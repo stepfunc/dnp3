@@ -12,7 +12,9 @@ use crate::master::association::{AssociationMap, MasterClock};
 use crate::master::error::{TaskError, TaskErrorKind};
 use crate::master::promise::Promise;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
-use crate::master::tasks::{NonReadDone, NonReadTask, ReadTask, SolicitedTask, TaskId};
+use crate::master::tasks::{
+    NonReadDone, NonReadStep, NonReadTask, ReadTask, SolicitedTask, TaskId,
+};
 use crate::master::TaskType;
 use crate::transport::FragmentAddr;
 
@@ -31,22 +33,9 @@ pub(super) struct TaskMeta {
     function: FunctionCode,
 }
 
-/// What names a task in its tracing span
-#[derive(Copy, Clone)]
-pub(super) struct TaskInfo {
-    pub(super) id: TaskId,
-    pub(super) dest: FragmentAddr,
-}
-
-impl TaskInfo {
-    pub(super) fn span(info: Option<Self>) -> tracing::Span {
-        match info {
-            Some(info) => {
-                tracing::info_span!("task", "type" = ?info.id, "dest" = info.dest.link.raw_value())
-            }
-            None => tracing::Span::none(),
-        }
-    }
+/// The tracing span of a task, named by its type and destination
+pub(super) fn task_span(id: TaskId, dest: FragmentAddr) -> tracing::Span {
+    tracing::info_span!("task", "type" = ?id, "dest" = dest.link.raw_value())
 }
 
 impl TaskMeta {
@@ -58,11 +47,8 @@ impl TaskMeta {
         }
     }
 
-    pub(super) fn info(self) -> TaskInfo {
-        TaskInfo {
-            id: TaskId::Function(self.function),
-            dest: self.dest,
-        }
+    pub(super) fn span(self) -> tracing::Span {
+        task_span(TaskId::Function(self.function), self.dest)
     }
 
     /// Tell the association's information callback that the task started
@@ -164,14 +150,19 @@ impl Started<NonReadDone> {
         };
         self.meta.notify_end(associations, result.map(|()| seq));
     }
+}
 
-    /// Fail a task that is done, replacing its outcome with `err`
+impl Started<NonReadStep> {
+    /// Fail a task that has another request to send, or that is done, replacing its outcome
     pub(super) fn fail<C: MasterClock>(
         self,
         associations: &mut AssociationMap<C>,
         err: TaskErrorKind,
     ) {
-        let task = self.task.into_task();
+        let task = match self.task {
+            NonReadStep::Next(task) => task,
+            NonReadStep::Done(done) => done.into_task(),
+        };
         Started {
             task,
             meta: self.meta,
@@ -209,11 +200,8 @@ pub(super) struct LinkCheck {
 }
 
 impl LinkCheck {
-    pub(super) fn info(&self) -> TaskInfo {
-        TaskInfo {
-            id: TaskId::LinkStatus,
-            dest: self.dest,
-        }
+    pub(super) fn span(&self) -> tracing::Span {
+        task_span(TaskId::LinkStatus, self.dest)
     }
 
     pub(super) fn complete(self) {

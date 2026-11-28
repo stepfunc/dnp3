@@ -8,8 +8,10 @@
 //! `AwaitFirst` and `Assembly`, plus the wait for a link status response (clause 9). The
 //! unsolicited reception states run per outstation, in `Association`.
 
+use std::ops::ControlFlow;
+
 use super::read::ReadOutcome;
-use super::started::{LinkCheck, Started, TaskInfo, TaskMeta};
+use super::started::{task_span, LinkCheck, Started, TaskMeta};
 use crate::app::format::write;
 use crate::app::parse::parser::Response;
 use crate::app::{ControlField, FunctionCode, Sequence, Timeout};
@@ -63,12 +65,12 @@ impl Phase {
         self.state = State::idle();
     }
 
-    /// The task the phase is running, for its tracing span
-    pub(super) fn task_info(&self) -> Option<TaskInfo> {
+    /// The tracing span of the task the phase is running
+    pub(super) fn span(&self) -> tracing::Span {
         match &self.state {
-            State::Waiting(waiting) => waiting.task_info(),
-            State::Staged(staged) => staged.task_info(),
-            State::InFlight => None,
+            State::Waiting(waiting) => waiting.span(),
+            State::Staged(staged) => staged.span(),
+            State::InFlight => tracing::Span::none(),
         }
     }
 
@@ -84,21 +86,17 @@ impl Phase {
     ) -> PollOutcome<'a> {
         let (staged, span) = match self.begin() {
             Active::Staged(staged) => {
-                let span = TaskInfo::span(staged.task_info());
+                let span = staged.span();
                 (staged, span)
             }
-            Active::Waiting(waiting) => match waiting.on_poll(associations) {
-                Polled::Wait(waiting, deadline) => {
-                    self.state = State::Waiting(waiting);
-                    return PollOutcome::Wait(deadline);
-                }
-                Polled::Started(State::Staged(staged), span) => (staged, span),
-                Polled::Started(state, _) => return self.next_task_now(state, associations),
+            Active::Waiting(waiting) => match self.next_staged(waiting, associations) {
+                ControlFlow::Continue(next) => next,
+                ControlFlow::Break(deadline) => return PollOutcome::Wait(deadline),
             },
         };
 
         // the task's span covers its start and each format of its requests
-        let _entered = span.enter();
+        let _span = span.entered();
         match staged.outbound(tx) {
             Ok(outbound) => {
                 self.state = State::Staged(staged);
@@ -106,7 +104,7 @@ impl Phase {
             }
             Err(err) => {
                 staged.fail(associations, err);
-                self.next_task_now(State::idle(), associations)
+                self.next_task_now(associations)
             }
         }
     }
@@ -149,13 +147,43 @@ impl Phase {
         }
     }
 
+    /// Expire a passed deadline, or take one step of the scheduler when idle. Either keep waiting,
+    /// until the deadline if there is one, or continue with a task's first request and its span
+    fn next_staged<C: MasterClock>(
+        &mut self,
+        waiting: Waiting,
+        associations: &mut AssociationMap<C>,
+    ) -> ControlFlow<Option<MonotonicTime>, (StagedTx, tracing::Span)> {
+        if let Some(deadline) = waiting.deadline() {
+            if !associations.clock().has_reached(deadline.at) {
+                self.state = State::Waiting(waiting);
+                return ControlFlow::Break(Some(deadline.at));
+            }
+            waiting
+                .span()
+                .in_scope(|| waiting.fail(associations, deadline.expired()));
+        }
+
+        self.state = State::idle();
+        match associations.next_task() {
+            Next::Now(task) => {
+                let span = task_span(task.details.get_id(), task.dest);
+                match span.in_scope(|| start(task, associations)) {
+                    Some(staged) => ControlFlow::Continue((staged, span)),
+                    None => ControlFlow::Break(Some(associations.clock().now())),
+                }
+            }
+            Next::NotBefore(time) => ControlFlow::Break(Some(time)),
+            Next::None => ControlFlow::Break(None),
+        }
+    }
+
     /// Return to the scheduler at once, after the driver's select, which runs before the next task
     fn next_task_now<'a, C: MasterClock>(
         &mut self,
-        state: State,
         associations: &AssociationMap<C>,
     ) -> PollOutcome<'a> {
-        self.state = state;
+        self.state = State::idle();
         PollOutcome::Wait(Some(associations.clock().now()))
     }
 }
@@ -164,14 +192,6 @@ impl Phase {
 pub(super) enum PollOutcome<'a> {
     Wait(Option<MonotonicTime>),
     Transmit(Outbound<'a>),
-}
-
-/// What [`Waiting::on_poll`] did
-enum Polled {
-    /// keep waiting, until the deadline if there is one
-    Wait(Waiting, Option<MonotonicTime>),
-    /// started a task, in the task's span
-    Started(State, tracing::Span),
 }
 
 enum State {
@@ -205,23 +225,28 @@ impl State {
             None => then.proceed(associations),
         }
     }
+}
 
-    /// Stage a task's next request, consuming the association's next sequence
-    fn request<C: MasterClock>(
-        task: Started<SolicitedTask>,
-        associations: &mut AssociationMap<C>,
-    ) -> Self {
-        match associations.get_mut(task.meta.dest.link) {
-            Ok(assoc) => Self::Staged(StagedTx::Request {
-                seq: assoc.increment_seq(),
-                task,
-            }),
-            Err(err) => {
-                task.fail(associations, err.into());
-                Self::idle()
-            }
+/// Stage a task's next request, or fail the task if its association is gone
+fn request<C: MasterClock>(
+    task: Started<SolicitedTask>,
+    associations: &mut AssociationMap<C>,
+) -> Option<StagedTx> {
+    match next_seq(associations, task.meta.dest) {
+        Ok(seq) => Some(StagedTx::Request { task, seq }),
+        Err(err) => {
+            task.fail(associations, err);
+            None
         }
     }
+}
+
+/// Consume the association's next sequence for a request to `dest`
+fn next_seq<C: MasterClock>(
+    associations: &mut AssociationMap<C>,
+    dest: FragmentAddr,
+) -> Result<Sequence, TaskErrorKind> {
+    Ok(associations.get_mut(dest.link)?.increment_seq())
 }
 
 /// When a task stops waiting for a response
@@ -269,12 +294,12 @@ enum Waiting {
 }
 
 impl Waiting {
-    fn task_info(&self) -> Option<TaskInfo> {
+    fn span(&self) -> tracing::Span {
         match self {
-            Self::Idle => None,
-            Self::AwaitFirst { task, .. } => Some(task.meta.info()),
-            Self::Assembly { read, .. } => Some(read.read.meta.info()),
-            Self::AwaitLinkStatus { check, .. } => Some(check.info()),
+            Self::Idle => tracing::Span::none(),
+            Self::AwaitFirst { task, .. } => task.meta.span(),
+            Self::Assembly { read, .. } => read.read.meta.span(),
+            Self::AwaitLinkStatus { check, .. } => check.span(),
         }
     }
 
@@ -293,33 +318,6 @@ impl Waiting {
             Self::AwaitFirst { task, .. } => task.fail(associations, err),
             Self::Assembly { read, .. } => read.read.fail(associations, err),
             Self::AwaitLinkStatus { check, .. } => check.fail(err),
-        }
-    }
-
-    /// Expire a passed deadline, or take one step of the scheduler when idle
-    fn on_poll<C: MasterClock>(self, associations: &mut AssociationMap<C>) -> Polled {
-        let Some(deadline) = self.deadline() else {
-            return Self::idle_poll(associations);
-        };
-        if !associations.clock().has_reached(deadline.at) {
-            return Polled::Wait(self, Some(deadline.at));
-        }
-        TaskInfo::span(self.task_info()).in_scope(|| self.fail(associations, deadline.expired()));
-        Self::idle_poll(associations)
-    }
-
-    fn idle_poll<C: MasterClock>(associations: &mut AssociationMap<C>) -> Polled {
-        match associations.next_task() {
-            Next::Now(task) => {
-                let span = TaskInfo::span(Some(TaskInfo {
-                    id: task.details.get_id(),
-                    dest: task.dest,
-                }));
-                let state = span.in_scope(|| start(task, associations));
-                Polled::Started(state, span)
-            }
-            Next::NotBefore(time) => Polled::Wait(Self::Idle, Some(time)),
-            Next::None => Polled::Wait(Self::Idle, None),
         }
     }
 
@@ -348,7 +346,7 @@ impl Waiting {
                 // any fragment from the outstation being checked fails the check, once processed
                 let confirm = handle_fragment_while_idle(associations, source, response).await;
                 let then = if source.link == check.dest.link {
-                    Then::Finish(Ending::LinkStatus(check))
+                    Then::FailLinkCheck(check)
                 } else {
                     Then::Wait(Self::AwaitLinkStatus { check, deadline })
                 };
@@ -362,18 +360,9 @@ impl Waiting {
                 warn_unexpected(response);
                 State::idle()
             }
-            Self::AwaitFirst {
-                task,
-                seq,
-                deadline,
-            } => {
-                if !is_response_to(task.meta.dest, seq, source, response) {
-                    return State::Waiting(Self::AwaitFirst {
-                        task,
-                        seq,
-                        deadline,
-                    });
-                }
+            Self::AwaitFirst { task, seq, .. }
+                if is_response_to(task.meta.dest, seq, source, response) =>
+            {
                 let Started { task, meta } = task;
                 match task {
                     SolicitedTask::Read(read) => {
@@ -390,12 +379,13 @@ impl Waiting {
                     }
                 }
             }
-            Self::Assembly { read, deadline } => {
-                if !is_response_to(read.read.meta.dest, read.seq, source, response) {
-                    return State::Waiting(Self::Assembly { read, deadline });
-                }
+            Self::Assembly { read, .. }
+                if is_response_to(read.read.meta.dest, read.seq, source, response) =>
+            {
                 read.on_fragment(associations, response, false).await
             }
+            // a response from another source, or with another sequence, leaves the wait as it was
+            waiting => State::Waiting(waiting),
         }
     }
 
@@ -438,34 +428,35 @@ impl Waiting {
     }
 }
 
-/// Start the task the scheduler returned, staging its first request
-fn start<C: MasterClock>(task: AssociationTask, associations: &mut AssociationMap<C>) -> State {
+/// Start the task the scheduler returned, staging its first request. Returns nothing if it failed,
+/// which was reported
+fn start<C: MasterClock>(
+    task: AssociationTask,
+    associations: &mut AssociationMap<C>,
+) -> Option<StagedTx> {
     let AssociationTask { dest, details } = task;
     match details {
         Task::Solicited(task) => {
             let (task_type, function) = task.identity();
             let meta = TaskMeta::new(dest, task_type, function);
             meta.notify_start(associations);
-            State::request(Started { task, meta }, associations)
+            request(Started { task, meta }, associations)
         }
         Task::NoResponse(task) => {
             let meta = TaskMeta::new(dest, TaskType::Command, task.function());
             meta.notify_start(associations);
             let task = Started { task, meta };
-            match associations.get_mut(dest.link) {
-                Ok(assoc) => State::Staged(StagedTx::NoResponse {
-                    seq: assoc.increment_seq(),
-                    task,
-                }),
+            match next_seq(associations, dest) {
+                Ok(seq) => Some(StagedTx::NoResponse { task, seq }),
                 Err(err) => {
-                    task.fail(associations, err.into());
-                    State::idle()
+                    task.fail(associations, err);
+                    None
                 }
             }
         }
         Task::LinkStatus(promise) => {
             tracing::info!("sending link status request (for {})", dest.link);
-            State::Staged(StagedTx::LinkStatus(LinkCheck { promise, dest }))
+            Some(StagedTx::LinkStatus(LinkCheck { promise, dest }))
         }
     }
 }
@@ -492,12 +483,12 @@ enum StagedTx {
 }
 
 impl StagedTx {
-    fn task_info(&self) -> Option<TaskInfo> {
+    fn span(&self) -> tracing::Span {
         match self {
-            Self::Request { task, .. } => Some(task.meta.info()),
-            Self::NoResponse { task, .. } => Some(task.meta.info()),
-            Self::LinkStatus(check) => Some(check.info()),
-            Self::Confirm { then, .. } => then.task_info(),
+            Self::Request { task, .. } => task.meta.span(),
+            Self::NoResponse { task, .. } => task.meta.span(),
+            Self::LinkStatus(check) => check.span(),
+            Self::Confirm { then, .. } => then.span(),
         }
     }
 
@@ -581,20 +572,21 @@ enum Then {
     Wait(Waiting),
     /// a non-final read fragment: the next fragment has the next sequence
     Assemble(ReadProgress),
-    /// a non-read task's next request
-    Send(Started<NonReadTask>),
-    /// the task completes
-    Finish(Ending),
+    /// the read's final fragment: the read completes
+    FinishRead(ReadProgress),
+    /// a non-read task sends its next request, or completes; its last request had this sequence
+    NonRead(Started<NonReadStep>, Sequence),
+    /// a fragment from the outstation being checked fails the check
+    FailLinkCheck(LinkCheck),
 }
 
 impl Then {
-    fn task_info(&self) -> Option<TaskInfo> {
+    fn span(&self) -> tracing::Span {
         match self {
-            Self::Wait(waiting) => waiting.task_info(),
-            Self::Assemble(read) | Self::Finish(Ending::Read(read)) => Some(read.read.meta.info()),
-            Self::Send(task) => Some(task.meta.info()),
-            Self::Finish(Ending::NonRead(task, _)) => Some(task.meta.info()),
-            Self::Finish(Ending::LinkStatus(check)) => Some(check.info()),
+            Self::Wait(waiting) => waiting.span(),
+            Self::Assemble(read) | Self::FinishRead(read) => read.read.meta.span(),
+            Self::NonRead(task, _) => task.meta.span(),
+            Self::FailLinkCheck(check) => check.span(),
         }
     }
 
@@ -602,15 +594,25 @@ impl Then {
         match self {
             Self::Wait(waiting) => State::Waiting(waiting),
             Self::Assemble(read) => read.await_next(associations),
-            Self::Send(task) => {
-                let task = Started {
-                    task: SolicitedTask::NonRead(task.task),
-                    meta: task.meta,
-                };
-                State::request(task, associations)
+            Self::FinishRead(read) => {
+                read.read.complete(associations, &read.outcome, read.seq);
+                State::idle()
             }
-            Self::Finish(ending) => {
-                ending.complete(associations);
+            Self::NonRead(Started { task, meta }, seq) => match task {
+                NonReadStep::Next(task) => {
+                    let task = Started {
+                        task: SolicitedTask::NonRead(task),
+                        meta,
+                    };
+                    request(task, associations).map_or_else(State::idle, State::Staged)
+                }
+                NonReadStep::Done(task) => {
+                    Started { task, meta }.complete(associations, seq);
+                    State::idle()
+                }
+            },
+            Self::FailLinkCheck(check) => {
+                check.fail(TaskErrorKind::UnexpectedResponseHeaders);
                 State::idle()
             }
         }
@@ -619,31 +621,9 @@ impl Then {
     fn fail<C: MasterClock>(self, associations: &mut AssociationMap<C>, err: TaskErrorKind) {
         match self {
             Self::Wait(waiting) => waiting.fail(associations, err),
-            Self::Assemble(read) | Self::Finish(Ending::Read(read)) => {
-                read.read.fail(associations, err)
-            }
-            Self::Send(task) => task.fail(associations, err),
-            Self::Finish(Ending::NonRead(task, _)) => task.fail(associations, err),
-            Self::Finish(Ending::LinkStatus(check)) => check.fail(err),
-        }
-    }
-}
-
-/// How a task that handled its last response completes
-enum Ending {
-    Read(ReadProgress),
-    /// with the sequence of its last request
-    NonRead(Started<NonReadDone>, Sequence),
-    /// a fragment from the outstation being checked fails the check
-    LinkStatus(LinkCheck),
-}
-
-impl Ending {
-    fn complete<C: MasterClock>(self, associations: &mut AssociationMap<C>) {
-        match self {
-            Self::Read(read) => read.read.complete(associations, &read.outcome, read.seq),
-            Self::NonRead(task, seq) => task.complete(associations, seq),
-            Self::LinkStatus(check) => check.fail(TaskErrorKind::UnexpectedResponseHeaders),
+            Self::Assemble(read) | Self::FinishRead(read) => read.read.fail(associations, err),
+            Self::NonRead(task, _) => task.fail(associations, err),
+            Self::FailLinkCheck(check) => check.fail(err),
         }
     }
 }
@@ -671,7 +651,7 @@ impl ReadProgress {
         let confirm = control.con.then(|| ControlField::request(self.seq));
         let dest = self.read.meta.dest;
         let then = if control.fin {
-            Then::Finish(Ending::Read(self))
+            Then::FinishRead(self)
         } else {
             Then::Assemble(self)
         };
@@ -711,11 +691,9 @@ impl ReadProgress {
     /// Wait for the next fragment, with the next sequence
     fn await_next<C: MasterClock>(mut self, associations: &mut AssociationMap<C>) -> State {
         let dest = self.read.meta.dest;
-        let next = associations
-            .get_mut(dest.link)
-            .map(|assoc| assoc.increment_seq())
-            .map_err(TaskErrorKind::from)
-            .and_then(|seq| Ok((seq, Deadline::after_write(associations, dest)?)));
+        let next = next_seq(associations, dest).and_then(|seq| {
+            Deadline::after_write(associations, dest).map(|deadline| (seq, deadline))
+        });
         match next {
             Ok((seq, deadline)) => {
                 self.seq = seq;
@@ -765,10 +743,7 @@ async fn on_non_read_response<C: MasterClock>(
         association.handle_non_read_response(task, response).await
     };
 
-    let then = match step {
-        NonReadStep::Next(task) => Then::Send(Started { task, meta }),
-        NonReadStep::Done(done) => Then::Finish(Ending::NonRead(Started { task: done, meta }, seq)),
-    };
+    let then = Then::NonRead(Started { task: step, meta }, seq);
     let confirm = (response.header.control.con && response.objects.is_ok())
         .then(|| ControlField::request(seq));
     State::confirm_then(confirm, meta.dest, then, associations)

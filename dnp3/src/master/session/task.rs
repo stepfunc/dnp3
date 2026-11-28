@@ -7,7 +7,6 @@
 use tracing::Instrument;
 
 use super::core::{MasterCore, Output, Transmit};
-use super::started::TaskInfo;
 use crate::app::parse::options::ParseOptions;
 use crate::decode::DecodeLevel;
 use crate::link::error::LinkError;
@@ -127,8 +126,10 @@ impl<T: Transport> MasterTask<T> {
 
     /// Process received master messages while there is no session
     pub(crate) async fn process_next_message(&mut self) -> Result<(), StopReason> {
-        let message = self.driver.control.messages.receive().await?;
-        self.driver.control.process(message, &mut self.core, false)
+        self.driver
+            .control
+            .next_message(self.core.associations(), false)
+            .await
     }
 
     async fn run_session(&mut self, io: &mut PhysLayer) -> RunError {
@@ -153,20 +154,20 @@ impl<T: Transport> MasterTask<T> {
     async fn run_step(&mut self, io: &mut PhysLayer) -> Result<(), RunError> {
         let deadline = match self.core.poll() {
             Output::Transmit(tx) => {
-                let span = TaskInfo::span(tx.task_info());
+                let span = tx.span();
                 return self.driver.transmit(io, tx).instrument(span).await;
             }
             Output::Wait(deadline) => deadline,
         };
 
-        let span = TaskInfo::span(self.core.task_info());
+        let span = self.core.span();
         async {
-            match self.driver.wait(io, deadline).await? {
-                Some(Wake::Message(message)) => {
-                    self.driver.control.process(message, &mut self.core, true)?
-                }
-                Some(Wake::Input(input)) => self.core.handle_input(input).await,
-                None => {}
+            let input = self
+                .driver
+                .wait(io, deadline, self.core.associations())
+                .await?;
+            if let Some(input) = input {
+                self.core.handle_input(input).await;
             }
             Ok(())
         }
@@ -178,12 +179,6 @@ impl<T: Transport> MasterTask<T> {
         self.core.abandon();
         self.driver.reset();
     }
-}
-
-/// What ended the driver's wait, other than the deadline
-enum Wake<'a> {
-    Message(Message),
-    Input(TransportResponse<'a>),
 }
 
 /// Tokio I/O, clock, and handle control owned separately from [`MasterCore`] so transmit and wait
@@ -209,21 +204,23 @@ impl<T: Transport> Driver<T> {
     }
 
     /// Wait for the next handle message, the deadline, or something read from the transport
-    async fn wait(
+    async fn wait<C: MasterClock>(
         &mut self,
         io: &mut PhysLayer,
         deadline: Option<MonotonicTime>,
-    ) -> Result<Option<Wake<'_>>, RunError> {
+        associations: &mut AssociationMap<C>,
+    ) -> Result<Option<TransportResponse<'_>>, RunError> {
         let level = self.control.decode_level;
         tokio::select! {
             biased;
-            message = self.control.messages.receive() => {
-                return Ok(Some(Wake::Message(message.map_err(StopReason::from)?)));
+            res = self.control.next_message(associations, true) => {
+                res?;
+                return Ok(None);
             }
             _ = self.clock.sleep_until(deadline) => return Ok(None),
             res = self.reader.read(io, level) => res?,
         }
-        Ok(self.reader.pop_response(level.application).map(Wake::Input))
+        Ok(self.reader.pop_response(level.application))
     }
 
     fn reset(&mut self) {
@@ -241,23 +238,22 @@ struct TaskControl {
 }
 
 impl TaskControl {
-    /// Process a handle message, passing those for the associations to the core. While
-    /// connected, a master message that leaves communication disabled stops the session
-    fn process<C: MasterClock>(
+    /// Receive and process the next handle message. While connected, a master message that leaves
+    /// communication disabled stops the session
+    async fn next_message<C: MasterClock>(
         &mut self,
-        message: Message,
-        core: &mut MasterCore<C>,
+        associations: &mut AssociationMap<C>,
         is_connected: bool,
     ) -> Result<(), StopReason> {
-        match message {
+        match self.messages.receive().await? {
             Message::Master(msg) => {
-                self.process_master_message(msg, core);
+                self.process_master_message(msg, associations);
                 if is_connected && self.enabled != Enabled::Yes {
                     return Err(StopReason::Disable);
                 }
             }
             Message::Association(msg) => {
-                if let Ok(association) = core.associations().get_mut(msg.address) {
+                if let Ok(association) = associations.get_mut(msg.address) {
                     association.process_message(msg.details, is_connected);
                 } else {
                     msg.on_association_failure();
@@ -267,7 +263,11 @@ impl TaskControl {
         Ok(())
     }
 
-    fn process_master_message<C: MasterClock>(&mut self, msg: MasterMsg, core: &mut MasterCore<C>) {
+    fn process_master_message<C: MasterClock>(
+        &mut self,
+        msg: MasterMsg,
+        associations: &mut AssociationMap<C>,
+    ) {
         match msg {
             MasterMsg::EnableCommunication(enabled) => {
                 match enabled {
@@ -278,13 +278,13 @@ impl TaskControl {
             }
             MasterMsg::AddAssociation(address, config, callbacks, promise) => {
                 promise.complete(
-                    core.associations()
+                    associations
                         .register(address, config, callbacks)
                         .map_err(Into::into),
                 );
             }
             MasterMsg::RemoveAssociation(address) => {
-                core.associations().remove(address);
+                associations.remove(address);
             }
             MasterMsg::SetDecodeLevel(level) => {
                 self.decode_level = level;

@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use super::phase::{Phase, PollOutcome};
-use super::started::TaskInfo;
 use crate::app::BufferSize;
 use crate::master::association::{AssociationMap, MasterClock};
 use crate::transport::{Outbound, TransportResponse};
@@ -36,14 +35,15 @@ impl<C: MasterClock> MasterCore<C> {
         &mut self.associations
     }
 
-    /// The task the core is running, for its tracing span
-    pub(super) fn task_info(&self) -> Option<TaskInfo> {
-        self.phase.task_info()
+    /// The tracing span of the task the core is running
+    pub(super) fn span(&self) -> tracing::Span {
+        self.phase.span()
     }
 
     /// Fail the active task with `err`, then reset every association, between communication sessions
     pub(super) fn reset(&mut self, err: RunError) {
-        TaskInfo::span(self.phase.task_info())
+        self.phase
+            .span()
             .in_scope(|| self.phase.reset(&mut self.associations, err));
         self.associations.reset(err);
     }
@@ -104,9 +104,9 @@ impl<'a, C: MasterClock> Transmit<'a, C> {
         self.outbound
     }
 
-    /// The task this transmission is for, for its tracing span
-    pub(super) fn task_info(&self) -> Option<TaskInfo> {
-        self.phase.task_info()
+    /// The tracing span of the task this transmission is for
+    pub(super) fn span(&self) -> tracing::Span {
+        self.phase.span()
     }
 
     /// Commit the state transition after the write completes.
