@@ -232,8 +232,8 @@ fn request<C: MasterClock>(
     task: Started<SolicitedTask>,
     associations: &mut AssociationMap<C>,
 ) -> Option<StagedTx> {
-    match next_seq(associations, task.meta.dest) {
-        Ok(seq) => Some(StagedTx::Request { task, seq }),
+    match next_request(associations, task.meta.dest) {
+        Ok((seq, timeout)) => Some(StagedTx::Request { task, seq, timeout }),
         Err(err) => {
             task.fail(associations, err);
             None
@@ -241,12 +241,14 @@ fn request<C: MasterClock>(
     }
 }
 
-/// Consume the association's next sequence for a request to `dest`
-fn next_seq<C: MasterClock>(
+/// Consume the association's next sequence for a request to `dest`, returning it with how long to
+/// wait for the response
+fn next_request<C: MasterClock>(
     associations: &mut AssociationMap<C>,
     dest: FragmentAddr,
-) -> Result<Sequence, TaskErrorKind> {
-    Ok(associations.get_mut(dest.link)?.increment_seq())
+) -> Result<(Sequence, Timeout), TaskErrorKind> {
+    let association = associations.get_mut(dest.link)?;
+    Ok((association.increment_seq(), association.response_timeout()))
 }
 
 /// When a task stops waiting for a response
@@ -257,16 +259,12 @@ struct Deadline {
 }
 
 impl Deadline {
-    /// The deadline for a response to what was just written to `dest`
-    fn after_write<C: MasterClock>(
-        associations: &AssociationMap<C>,
-        dest: FragmentAddr,
-    ) -> Result<Self, TaskErrorKind> {
-        let timeout = associations.get_timeout(dest.link)?;
-        Ok(Self {
+    /// The deadline for a response to what was just written
+    fn after_write<C: MasterClock>(timeout: Timeout, associations: &AssociationMap<C>) -> Self {
+        Self {
             at: timeout.deadline(associations.clock().now()),
             timeout,
-        })
+        }
     }
 
     fn expired(self) -> TaskErrorKind {
@@ -344,7 +342,12 @@ impl Waiting {
         match self {
             Self::AwaitLinkStatus { check, deadline } => {
                 // any fragment from the outstation being checked fails the check, once processed
-                let confirm = handle_fragment_while_idle(associations, source, response).await;
+                let confirm = if response.header.function.is_unsolicited() {
+                    handle_unsolicited(associations, source, response).await
+                } else {
+                    warn_unexpected(response);
+                    None
+                };
                 let then = if source.link == check.dest.link {
                     Then::FailLinkCheck(check)
                 } else {
@@ -446,8 +449,8 @@ fn start<C: MasterClock>(
             let meta = TaskMeta::new(dest, TaskType::Command, task.function());
             meta.notify_start(associations);
             let task = Started { task, meta };
-            match next_seq(associations, dest) {
-                Ok(seq) => Some(StagedTx::NoResponse { task, seq }),
+            match next_request(associations, dest) {
+                Ok((seq, _)) => Some(StagedTx::NoResponse { task, seq }),
                 Err(err) => {
                     task.fail(associations, err);
                     None
@@ -455,8 +458,18 @@ fn start<C: MasterClock>(
             }
         }
         Task::LinkStatus(promise) => {
-            tracing::info!("sending link status request (for {})", dest.link);
-            Some(StagedTx::LinkStatus(LinkCheck { promise, dest }))
+            let check = LinkCheck { promise, dest };
+            match associations.get_mut(dest.link) {
+                Ok(association) => {
+                    tracing::info!("sending link status request (for {})", dest.link);
+                    let timeout = association.response_timeout();
+                    Some(StagedTx::LinkStatus { check, timeout })
+                }
+                Err(err) => {
+                    check.fail(err.into());
+                    None
+                }
+            }
         }
     }
 }
@@ -464,17 +477,21 @@ fn start<C: MasterClock>(
 /// A transmission and what follows once it's written. It stays in the phase while a write is
 /// underway, until [`Phase::sent`] commits it.
 enum StagedTx {
-    /// a request whose response the task waits for
+    /// a request whose response the task waits for, for up to `timeout` after it's written
     Request {
         task: Started<SolicitedTask>,
         seq: Sequence,
+        timeout: Timeout,
     },
     /// a command that completes once it's written
     NoResponse {
         task: Started<CommandNoAckTask>,
         seq: Sequence,
     },
-    LinkStatus(LinkCheck),
+    LinkStatus {
+        check: LinkCheck,
+        timeout: Timeout,
+    },
     Confirm {
         to: FragmentAddr,
         control: ControlField,
@@ -487,7 +504,7 @@ impl StagedTx {
         match self {
             Self::Request { task, .. } => task.meta.span(),
             Self::NoResponse { task, .. } => task.meta.span(),
-            Self::LinkStatus(check) => check.span(),
+            Self::LinkStatus { check, .. } => check.span(),
             Self::Confirm { then, .. } => then.span(),
         }
     }
@@ -495,14 +512,14 @@ impl StagedTx {
     /// Format the transmission into `tx`
     fn outbound<'a>(&self, tx: &'a mut Buffer) -> Result<Outbound<'a>, TaskErrorKind> {
         let (destination, len) = match self {
-            Self::Request { task, seq } => (task.meta.dest, format(tx, *seq, &task.task)?),
+            Self::Request { task, seq, .. } => (task.meta.dest, format(tx, *seq, &task.task)?),
             Self::NoResponse { task, seq } => (task.meta.dest, format(tx, *seq, &task.task)?),
             Self::Confirm { to, control, .. } => {
                 let mut cursor = tx.write_cursor();
                 write::start_request(*control, FunctionCode::Confirm, &mut cursor)?;
                 (*to, cursor.written().len())
             }
-            Self::LinkStatus(check) => {
+            Self::LinkStatus { check, .. } => {
                 return Ok(Outbound::LinkStatusRequest {
                     destination: check.dest,
                 });
@@ -516,7 +533,7 @@ impl StagedTx {
         match self {
             Self::Request { task, .. } => task.fail(associations, err),
             Self::NoResponse { task, .. } => task.fail(associations, err),
-            Self::LinkStatus(check) => check.fail(err),
+            Self::LinkStatus { check, .. } => check.fail(err),
             Self::Confirm { then, .. } => then.fail(associations, err),
         }
     }
@@ -524,30 +541,19 @@ impl StagedTx {
     /// Commit the transition once this transmission is written
     fn on_sent<C: MasterClock>(self, associations: &mut AssociationMap<C>) -> State {
         match self {
-            Self::Request { task, seq } => {
-                match Deadline::after_write(associations, task.meta.dest) {
-                    Ok(deadline) => State::Waiting(Waiting::AwaitFirst {
-                        task,
-                        seq,
-                        deadline,
-                    }),
-                    Err(err) => {
-                        task.fail(associations, err);
-                        State::idle()
-                    }
-                }
-            }
+            Self::Request { task, seq, timeout } => State::Waiting(Waiting::AwaitFirst {
+                task,
+                seq,
+                deadline: Deadline::after_write(timeout, associations),
+            }),
             Self::NoResponse { task, seq } => {
                 task.complete(associations, seq);
                 State::idle()
             }
-            Self::LinkStatus(check) => match Deadline::after_write(associations, check.dest) {
-                Ok(deadline) => State::Waiting(Waiting::AwaitLinkStatus { check, deadline }),
-                Err(err) => {
-                    check.fail(err);
-                    State::idle()
-                }
-            },
+            Self::LinkStatus { check, timeout } => State::Waiting(Waiting::AwaitLinkStatus {
+                check,
+                deadline: Deadline::after_write(timeout, associations),
+            }),
             Self::Confirm { then, .. } => then.proceed(associations),
         }
     }
@@ -690,16 +696,12 @@ impl ReadProgress {
 
     /// Wait for the next fragment, with the next sequence
     fn await_next<C: MasterClock>(mut self, associations: &mut AssociationMap<C>) -> State {
-        let dest = self.read.meta.dest;
-        let next = next_seq(associations, dest).and_then(|seq| {
-            Deadline::after_write(associations, dest).map(|deadline| (seq, deadline))
-        });
-        match next {
-            Ok((seq, deadline)) => {
+        match next_request(associations, self.read.meta.dest) {
+            Ok((seq, timeout)) => {
                 self.seq = seq;
                 State::Waiting(Waiting::Assembly {
                     read: self,
-                    deadline,
+                    deadline: Deadline::after_write(timeout, associations),
                 })
             }
             Err(err) => {
@@ -769,19 +771,6 @@ async fn handle_unsolicited<C: MasterClock>(
     // confirm if required and the response wasn't ignored
     (valid && response.header.control.con)
         .then(|| ControlField::unsolicited(response.header.control.seq))
-}
-
-/// Process a fragment no task is waiting for, returning the confirm to send if it needs one
-async fn handle_fragment_while_idle<C: MasterClock>(
-    associations: &mut AssociationMap<C>,
-    source: FragmentAddr,
-    response: Response<'_>,
-) -> Option<ControlField> {
-    if response.header.function.is_unsolicited() {
-        return handle_unsolicited(associations, source, response).await;
-    }
-    warn_unexpected(response);
-    None
 }
 
 fn warn_unexpected(response: Response<'_>) {

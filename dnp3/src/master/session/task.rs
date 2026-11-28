@@ -115,13 +115,23 @@ impl<T: Transport> MasterTask<T> {
         self.core.associations().start();
     }
 
-    /// Run the master until an error or shutdown occurs.
+    /// Run the master until an error or shutdown occurs, then fail the active task, reset the
+    /// associations, and drain the handles' messages on shutdown.
     ///
-    /// Dropping this future drops the active task without reporting it, and resets the transport
-    /// as returning from it does.
+    /// Dropping this future drops the active task without notifying its association, so its
+    /// requester sees what a dropped promise or file reader reports, and resets the transport as
+    /// returning from it does.
     pub(crate) async fn run(&mut self, io: &mut PhysLayer) -> RunError {
         let mut guard = std::mem::DropGuard::new(self, Self::abandon);
-        guard.run_session(io).await
+        loop {
+            if let Err(err) = guard.run_step(io).await {
+                guard.core.reset(err);
+                if RunError::Stop(StopReason::Shutdown) == err {
+                    guard.driver.control.messages.close_and_drain();
+                }
+                return err;
+            }
+        }
     }
 
     /// Process received master messages while there is no session
@@ -130,23 +140,6 @@ impl<T: Transport> MasterTask<T> {
             .control
             .next_message(self.core.associations(), false)
             .await
-    }
-
-    async fn run_session(&mut self, io: &mut PhysLayer) -> RunError {
-        let err = self.run_steps(io).await;
-        self.core.reset(err);
-        if RunError::Stop(StopReason::Shutdown) == err {
-            self.driver.control.messages.close_and_drain();
-        }
-        err
-    }
-
-    async fn run_steps(&mut self, io: &mut PhysLayer) -> RunError {
-        loop {
-            if let Err(err) = self.run_step(io).await {
-                return err;
-            }
-        }
     }
 
     /// One step, in the span of the task it acts for: write what the core staged, or wait and

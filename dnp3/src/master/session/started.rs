@@ -8,7 +8,7 @@
 
 use super::read::ReadOutcome;
 use crate::app::{FunctionCode, Sequence};
-use crate::master::association::{AssociationMap, MasterClock};
+use crate::master::association::{Association, AssociationMap, MasterClock};
 use crate::master::error::{TaskError, TaskErrorKind};
 use crate::master::promise::Promise;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
@@ -58,18 +58,17 @@ impl TaskMeta {
         }
     }
 
-    /// Tell the association's information callback how the task ended: with the function it
-    /// started with and the sequence of its last request
+    /// Tell the association's information callback how the task ended. On success, with the
+    /// function it started with and the sequence of its last request, or for a read, of its last
+    /// fragment
     fn notify_end<C: MasterClock>(
         self,
-        associations: &mut AssociationMap<C>,
+        association: &mut Association<C>,
         result: Result<Sequence, TaskErrorKind>,
     ) {
-        if let Ok(assoc) = associations.get_mut(self.dest.link) {
-            match result {
-                Ok(seq) => assoc.notify_task_success(self.task_type, self.function, seq),
-                Err(err) => assoc.notify_task_fail(self.task_type, err),
-            }
+        match result {
+            Ok(seq) => association.notify_task_success(self.task_type, self.function, seq),
+            Err(err) => association.notify_task_fail(self.task_type, err),
         }
     }
 }
@@ -100,10 +99,12 @@ impl Started<ReadTask> {
             return self.fail(associations, err);
         }
         match associations.get_mut(self.meta.dest.link) {
-            Ok(assoc) => assoc.complete_read(self.task, outcome.events_without_request_errors()),
+            Ok(assoc) => {
+                assoc.complete_read(self.task, outcome.events_without_request_errors());
+                self.meta.notify_end(assoc, Ok(seq));
+            }
             Err(err) => self.task.on_task_error(err.into()),
         }
-        self.meta.notify_end(associations, Ok(seq));
     }
 
     pub(super) fn fail<C: MasterClock>(
@@ -112,10 +113,12 @@ impl Started<ReadTask> {
         err: TaskErrorKind,
     ) {
         match associations.get_mut(self.meta.dest.link) {
-            Ok(assoc) => assoc.fail_read(self.task, err),
+            Ok(assoc) => {
+                assoc.fail_read(self.task, err);
+                self.meta.notify_end(assoc, Err(err));
+            }
             Err(_) => self.task.on_task_error(err),
         }
-        self.meta.notify_end(associations, Err(err));
     }
 }
 
@@ -126,10 +129,12 @@ impl Started<NonReadTask> {
         err: TaskErrorKind,
     ) {
         match associations.get_mut(self.meta.dest.link) {
-            Ok(assoc) => assoc.fail_non_read(self.task, err),
+            Ok(assoc) => {
+                assoc.fail_non_read(self.task, err);
+                self.meta.notify_end(assoc, Err(err));
+            }
             Err(_) => self.task.on_task_error(err),
         }
-        self.meta.notify_end(associations, Err(err));
     }
 }
 
@@ -140,15 +145,13 @@ impl Started<NonReadDone> {
         associations: &mut AssociationMap<C>,
         seq: Sequence,
     ) {
-        let result = match associations.get_mut(self.meta.dest.link) {
-            Ok(assoc) => assoc.complete_non_read(self.task),
-            Err(err) => {
-                let err = err.into();
-                self.task.into_task().on_task_error(err);
-                Err(err)
+        match associations.get_mut(self.meta.dest.link) {
+            Ok(assoc) => {
+                let result = assoc.complete_non_read(self.task);
+                self.meta.notify_end(assoc, result.map(|()| seq));
             }
-        };
-        self.meta.notify_end(associations, result.map(|()| seq));
+            Err(err) => self.task.into_task().on_task_error(err.into()),
+        }
     }
 }
 
@@ -179,7 +182,9 @@ impl Started<CommandNoAckTask> {
         seq: Sequence,
     ) {
         self.task.complete();
-        self.meta.notify_end(associations, Ok(seq));
+        if let Ok(assoc) = associations.get_mut(self.meta.dest.link) {
+            self.meta.notify_end(assoc, Ok(seq));
+        }
     }
 
     pub(super) fn fail<C: MasterClock>(
@@ -188,7 +193,9 @@ impl Started<CommandNoAckTask> {
         err: TaskErrorKind,
     ) {
         self.task.on_task_error(err);
-        self.meta.notify_end(associations, Err(err));
+        if let Ok(assoc) = associations.get_mut(self.meta.dest.link) {
+            self.meta.notify_end(assoc, Err(err));
+        }
     }
 }
 
