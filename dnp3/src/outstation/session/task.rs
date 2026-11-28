@@ -10,10 +10,9 @@ use std::pin::pin;
 
 use tracing::Instrument;
 
-use super::core::{Outbound, Output, OutstationCore, Transmit};
+use super::core::{Output, OutstationCore, Transmit};
 use super::state::ConfirmWaitInfo;
 use crate::decode::DecodeLevel;
-use crate::link::error::LinkError;
 use crate::link::reader::LinkModes;
 use crate::link::{EndpointAddress, LinkRole};
 use crate::outstation::config::*;
@@ -266,7 +265,7 @@ impl<T: Transport> Driver<T> {
         let write_result = tokio::select! {
             biased;
             stop = self.control.wait_for_stop() => return Err(stop.into()),
-            res = write_outbound(&mut self.writer, io, level, tx.outbound()) => res,
+            res = self.writer.write_outbound(io, level, tx.outbound()) => res,
         };
 
         write_result?;
@@ -341,24 +340,6 @@ impl TaskControl {
             if let Err(stop) = self.next_message().await {
                 return stop;
             }
-        }
-    }
-}
-
-async fn write_outbound<T: Transport>(
-    writer: &mut TransportWriter<T>,
-    io: &mut PhysLayer,
-    level: DecodeLevel,
-    outbound: Outbound<'_>,
-) -> Result<(), LinkError> {
-    match outbound {
-        Outbound::Fragment { destination, bytes } => {
-            writer.write(io, level, destination, bytes).await
-        }
-        Outbound::LinkStatusRequest { destination } => {
-            writer
-                .send_link_status_request(io, level, destination)
-                .await
         }
     }
 }

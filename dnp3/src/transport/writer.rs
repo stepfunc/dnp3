@@ -9,7 +9,7 @@ use crate::app::parse::parser::{FragmentDisplay, ParsedFragment};
 use crate::decode::DecodeLevel;
 use crate::link::error::LinkError;
 use crate::phys::PhysLayer;
-use crate::transport::{FragmentAddr, Transport, TransportWrite};
+use crate::transport::{FragmentAddr, Outbound, Transport, TransportWrite};
 
 pub(crate) struct TransportWriter<T: Transport> {
     inner: T::Writer,
@@ -52,5 +52,22 @@ impl<T: Transport> TransportWriter<T> {
         dest: FragmentAddr,
     ) -> Result<(), LinkError> {
         self.inner.write_link_status_request(io, dest, level).await
+    }
+
+    /// Write what a sans-I/O core staged
+    pub(crate) async fn write_outbound(
+        &mut self,
+        io: &mut PhysLayer,
+        level: DecodeLevel,
+        outbound: Outbound<'_>,
+    ) -> Result<(), LinkError> {
+        match outbound {
+            Outbound::Fragment { destination, bytes } => {
+                self.write(io, level, destination, bytes).await
+            }
+            Outbound::LinkStatusRequest { destination } => {
+                self.send_link_status_request(io, level, destination).await
+            }
+        }
     }
 }

@@ -58,8 +58,8 @@ impl AutoTask {
         Ok(())
     }
 
-    /// Check the response, which completes the task
-    fn check_response(&self, response: Response<'_>) -> Result<(), TaskErrorKind> {
+    /// Check the response, whose outcome completes the task
+    pub(crate) fn check_response(&self, response: Response<'_>) -> Result<(), TaskErrorKind> {
         if !response.raw_objects.is_empty() {
             tracing::warn!("ignoring object headers in reply to {}", self.description());
         }
@@ -76,17 +76,6 @@ impl AutoTask {
 }
 
 impl<C: MasterClock> Association<C> {
-    /// Handle the response to an automatic task, which completes it
-    pub(crate) fn respond_auto_task(
-        &mut self,
-        task: AutoTask,
-        response: Response<'_>,
-    ) -> Result<(), TaskErrorKind> {
-        let result = task.check_response(response);
-        self.complete_auto_task(&task, result);
-        result
-    }
-
     /// Update the schedule with the outcome of an automatic task
     pub(crate) fn complete_auto_task(
         &mut self,

@@ -65,7 +65,7 @@ use crate::master::error::{TaskError, TaskErrorKind};
 use crate::master::request::ReadRequest;
 use crate::master::session::read::ReadOutcome;
 use crate::master::tasks::read::SingleReadTask;
-use crate::master::tasks::{NonReadTask, SolicitedTask};
+use crate::master::tasks::{NonReadStep, NonReadTask, SolicitedTask};
 use crate::master::test_fixtures::{callbacks, fragment_addr};
 use crate::util::test_support::run_paused;
 
@@ -876,9 +876,12 @@ impl System {
                         .unwrap()
                         .to_response()
                         .unwrap();
-                    let next = association.handle_non_read_response(task, response).await;
+                    let step = association.handle_non_read_response(task, response).await;
                     // every automatic task and the time sync procedure used here take one request
-                    prop_assert!(!matches!(next, Ok(Some(_))));
+                    let NonReadStep::Done(done) = step else {
+                        return Err(TestCaseError::fail("a task took a second request"));
+                    };
+                    let _: Result<(), TaskErrorKind> = association.complete_non_read(done);
                 }
             }
             Task::NoResponse(task) => task.on_task_error(TaskErrorKind::ResponseTimeout),
