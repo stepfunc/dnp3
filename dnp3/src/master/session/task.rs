@@ -16,15 +16,18 @@ use crate::master::messages::{MasterMsg, Message};
 use crate::master::MasterChannelConfig;
 use crate::phys::PhysLayer;
 use crate::transport::{RealTransport, Transport, TransportReader, TransportWriter};
-use crate::util::channel::Receiver;
+use crate::util::channel::RequestReceiver;
 use crate::util::clock::{MonotonicTime, TokioClock};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
+use crate::util::shutdown::ShutdownListener;
 
 /// Thin Tokio driver wiring [`MasterCore`] and a [`Transport`] to a [`PhysLayer`] and the
 /// handles' messages.
 pub(crate) struct MasterTask<T: Transport = RealTransport> {
-    core: MasterCore<TokioClock>,
+    // declared before the core, so a task dropped without `finish` closes its queue before the
+    // associations are dropped
     driver: Driver<T>,
+    core: MasterCore<TokioClock>,
 }
 
 impl MasterTask {
@@ -32,7 +35,7 @@ impl MasterTask {
         initial_state: Enabled,
         link_modes: LinkModes,
         config: MasterChannelConfig,
-        messages: Receiver<Message>,
+        messages: RequestReceiver<Message>,
     ) -> Self {
         Self::with_associations(
             initial_state,
@@ -48,7 +51,7 @@ impl MasterTask {
         associations: AssociationMap<TokioClock>,
         link_modes: LinkModes,
         config: MasterChannelConfig,
-        messages: Receiver<Message>,
+        messages: RequestReceiver<Message>,
     ) -> Self {
         Self::with_transport(enabled, associations, link_modes, config, messages)
     }
@@ -80,7 +83,7 @@ impl<T: Transport> MasterTask<T> {
         associations: AssociationMap<TokioClock>,
         link_modes: LinkModes,
         config: MasterChannelConfig,
-        messages: Receiver<Message>,
+        messages: RequestReceiver<Message>,
     ) -> Self {
         let clock = associations.clock();
         let (reader, writer) = crate::transport::create_transport_layer(
@@ -113,8 +116,8 @@ impl<T: Transport> MasterTask<T> {
         self.core.associations().start();
     }
 
-    /// Run the master until an error or shutdown occurs, then reset the associations, drain the
-    /// handles' messages on shutdown, and reset the transport.
+    /// Run the master until an error or shutdown occurs, then reset the transport, and the
+    /// associations unless it was shut down, which [`Self::finish`] completes.
     ///
     /// Dropping this future drops the active task without notifying its association, so its
     /// requester sees what a dropped promise or file reader reports, and resets the transport as
@@ -122,15 +125,20 @@ impl<T: Transport> MasterTask<T> {
     pub(crate) async fn run(&mut self, io: &mut PhysLayer) -> RunError {
         let mut driver = std::mem::DropGuard::new(&mut self.driver, Driver::reset);
         loop {
+            // a callback the last task ran can request shutdown, which then must not start
+            // another task
+            if driver.control.messages.is_shutdown() {
+                return RunError::Stop(StopReason::Shutdown);
+            }
             let (work, span) = self.core.schedule();
             if let Err(err) = driver
                 .run_work(io, &mut self.core, work)
                 .instrument(span)
                 .await
             {
-                self.core.reset(err);
-                if RunError::Stop(StopReason::Shutdown) == err {
-                    driver.control.messages.close_and_drain();
+                // a shutdown is terminal: `finish` drains the queue and then resets
+                if err != RunError::Stop(StopReason::Shutdown) {
+                    self.core.reset(err);
                 }
                 return err;
             }
@@ -143,6 +151,27 @@ impl<T: Transport> MasterTask<T> {
             .control
             .next_message(self.core.associations(), false)
             .await
+    }
+
+    /// True once shutdown is requested, or every handle is dropped
+    pub(crate) fn is_shutdown(&self) -> bool {
+        self.driver.control.messages.is_shutdown()
+    }
+
+    /// An observer of the shutdown signal, for waits outside the session
+    pub(crate) fn shutdown_listener(&self) -> ShutdownListener {
+        self.driver.control.messages.listener()
+    }
+
+    /// End the task for good: drain the request queue, so every queued request fails, then fail
+    /// the associations' requests with `Shutdown`
+    ///
+    /// Callers run nothing that can reach user code, including logging, between the session
+    /// stopping with `Shutdown` and this call.
+    pub(crate) async fn finish(self) {
+        let Self { driver, mut core } = self;
+        driver.control.messages.close_and_drain().await;
+        core.reset(RunError::Stop(StopReason::Shutdown));
     }
 }
 
@@ -197,9 +226,18 @@ impl<T: Transport> Driver<T> {
         io: &mut PhysLayer,
         tx: Transmit<'_, TokioClock>,
     ) -> Result<(), RunError> {
-        self.writer
-            .write_outbound(io, self.control.decode_level, tx.outbound())
-            .await?;
+        let write = self
+            .writer
+            .write_outbound(io, self.control.decode_level, tx.outbound());
+        // a shutdown must not surface as a link error, which would run the reconnect path and its
+        // callbacks
+        tokio::select! {
+            biased;
+            _ = self.control.messages.wait_for_shutdown() => {
+                return Err(RunError::Stop(StopReason::Shutdown));
+            }
+            res = write => res?,
+        }
         tx.sent();
         Ok(())
     }
@@ -237,7 +275,7 @@ impl<T: Transport> Driver<T> {
 /// Handle-driven control state kept separate from I/O so `tokio::select!` can borrow it alongside
 /// reads and writes.
 struct TaskControl {
-    messages: Receiver<Message>,
+    messages: RequestReceiver<Message>,
     enabled: Enabled,
     decode_level: DecodeLevel,
 }
