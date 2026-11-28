@@ -621,6 +621,37 @@ async fn every_task_confirms_a_response_with_con_rejected_by_iin2() {
     .await;
 }
 
+/// The response was handled, but a task isn't complete until its confirm is written
+#[tokio::test(start_paused = true)]
+async fn every_task_fails_with_a_link_error_when_its_confirm_write_fails() {
+    watchdog(async {
+        let err = LinkError::Stdio(ErrorKind::BrokenPipe);
+        for kind in KINDS {
+            let mut started = start(kind).await;
+            let response = with_con(kind.first_response(&started.request));
+            started.harness.io.read(&response);
+            started.harness.io.write_error(ErrorKind::BrokenPipe);
+
+            assert_eq!(
+                started.reply().await,
+                kind.failed(TaskErrorKind::Link(err)),
+                "{kind:?}"
+            );
+            assert_eq!(
+                (&mut started.harness.task).await.unwrap(),
+                RunError::Link(err),
+                "{kind:?}"
+            );
+            assert_eq!(
+                started.harness.assoc_events.pop(),
+                [kind.failure_event(TaskErrorKind::Link(err))],
+                "{kind:?}"
+            );
+        }
+    })
+    .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn no_task_confirms_a_response_with_con_whose_objects_do_not_parse() {
     watchdog(async {
