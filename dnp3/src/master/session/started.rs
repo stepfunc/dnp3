@@ -26,7 +26,7 @@ pub(super) struct Started<T> {
 /// started with, which a later request (OPERATE after SELECT) doesn't change
 #[derive(Copy, Clone)]
 pub(super) struct TaskMeta {
-    pub(super) dest: FragmentAddr,
+    dest: FragmentAddr,
     task_type: TaskType,
     function: FunctionCode,
 }
@@ -48,6 +48,10 @@ impl TaskMeta {
             task_type,
             function,
         }
+    }
+
+    pub(super) fn dest(&self) -> FragmentAddr {
+        self.dest
     }
 
     /// Tell the association's information callback how the task ended. On success, with the

@@ -167,7 +167,7 @@ fn request<C: MasterClock>(
     task: Started<SolicitedTask>,
     associations: &mut AssociationMap<C>,
 ) -> Option<StagedTx> {
-    match next_request(associations, task.meta.dest) {
+    match next_request(associations, task.meta.dest()) {
         Ok((seq, timeout)) => Some(StagedTx::Request { task, seq, timeout }),
         Err(err) => {
             task.fail(associations, err);
@@ -280,12 +280,12 @@ impl Waiting {
                 State::idle()
             }
             Self::AwaitFirst { task, seq, .. }
-                if is_response_to(task.meta.dest, seq, source, response) =>
+                if is_response_to(task.meta.dest(), seq, source, response) =>
             {
                 task.on_first_response(seq, associations, response).await
             }
             Self::Assembly { read, .. }
-                if is_response_to(read.read.meta.dest, read.seq, source, response) =>
+                if is_response_to(read.read.meta.dest(), read.seq, source, response) =>
             {
                 read.on_fragment(associations, response, false).await
             }
@@ -316,11 +316,11 @@ impl Waiting {
         err: TransportResponseError,
     ) -> State {
         match self {
-            Self::AwaitFirst { task, .. } if fails_task(source, task.meta.dest) => {
+            Self::AwaitFirst { task, .. } if fails_task(source, task.meta.dest()) => {
                 task.fail(associations, err.into());
                 State::idle()
             }
-            Self::Assembly { read, .. } if fails_task(source, read.read.meta.dest) => {
+            Self::Assembly { read, .. } if fails_task(source, read.read.meta.dest()) => {
                 read.read.fail(associations, err.into());
                 State::idle()
             }
@@ -478,8 +478,8 @@ impl StagedTx {
     /// Format the transmission into `tx`
     fn outbound<'a>(&self, tx: &'a mut Buffer) -> Result<Outbound<'a>, TaskErrorKind> {
         let (destination, len) = match self {
-            Self::Request { task, seq, .. } => (task.meta.dest, format(tx, *seq, &task.task)?),
-            Self::NoResponse { task, seq } => (task.meta.dest, format(tx, *seq, &task.task)?),
+            Self::Request { task, seq, .. } => (task.meta.dest(), format(tx, *seq, &task.task)?),
+            Self::NoResponse { task, seq } => (task.meta.dest(), format(tx, *seq, &task.task)?),
             Self::Confirm { to, control, .. } => {
                 let mut cursor = tx.write_cursor();
                 write::start_request(*control, FunctionCode::Confirm, &mut cursor)?;
@@ -620,7 +620,7 @@ impl ReadProgress {
         }
         let control = response.header.control;
         let confirm = control.con.then(|| ControlField::request(self.seq));
-        let dest = self.read.meta.dest;
+        let dest = self.read.meta.dest();
         let then = if control.fin {
             Then::FinishRead(self)
         } else {
@@ -647,7 +647,7 @@ impl ReadProgress {
         }
 
         // a response with IIN2 errors is still processed, and the errors decide the outcome at the end
-        let association = associations.get_mut(self.read.meta.dest.link)?;
+        let association = associations.get_mut(self.read.meta.dest().link)?;
         association.process_iin(response.header.iin);
         let objects = ProcessableResponse::new(response.objects).inspect_err(|err| {
             tracing::warn!("discarding response: {err}");
@@ -661,7 +661,7 @@ impl ReadProgress {
 
     /// Wait for the next fragment, with the next sequence
     fn await_next<C: MasterClock>(mut self, associations: &mut AssociationMap<C>) -> State {
-        match next_request(associations, self.read.meta.dest) {
+        match next_request(associations, self.read.meta.dest()) {
             Ok((seq, timeout)) => {
                 self.seq = seq;
                 State::Waiting(Waiting::Assembly {
@@ -691,7 +691,7 @@ impl Started<NonReadTask> {
         }
 
         // a response for a removed association isn't processed, so it isn't confirmed
-        let association = match associations.get_mut(self.meta.dest.link) {
+        let association = match associations.get_mut(self.meta.dest().link) {
             Ok(association) => association,
             Err(err) => {
                 self.fail(associations, err.into());
@@ -706,7 +706,7 @@ impl Started<NonReadTask> {
         let then = Then::NonRead(Started { task: step, meta }, seq);
         let confirm = (response.header.control.con && response.objects.is_ok())
             .then(|| ControlField::request(seq));
-        State::confirm_then(confirm, meta.dest, then, associations)
+        State::confirm_then(confirm, meta.dest(), then, associations)
     }
 }
 
