@@ -61,7 +61,6 @@ impl Phase {
         match self.state {
             State::Waiting(waiting) => waiting.fail(associations, err),
             State::Staged(staged) => staged.fail(associations, err),
-            State::InFlight => {}
         }
     }
 
@@ -76,22 +75,22 @@ impl Phase {
         tx: &'a mut Buffer,
         associations: &mut AssociationMap<C>,
     ) -> PollOutcome<'a> {
-        match self.begin() {
-            Active::Staged(staged) => match staged.outbound(tx) {
+        match self.take() {
+            State::Staged(staged) => match staged.outbound(tx) {
                 Ok(outbound) => {
                     self.state = State::Staged(staged);
                     PollOutcome::Transmit(outbound)
                 }
                 Err(err) => {
                     staged.fail(associations, err);
-                    self.finish()
+                    PollOutcome::Schedule
                 }
             },
-            Active::Waiting(waiting) => match waiting.deadline() {
-                None => self.finish(),
+            State::Waiting(waiting) => match waiting.deadline() {
+                None => PollOutcome::Schedule,
                 Some(deadline) if associations.clock().has_reached(deadline.at) => {
                     waiting.fail(associations, deadline.expired());
-                    self.finish()
+                    PollOutcome::Schedule
                 }
                 Some(deadline) => {
                     self.state = State::Waiting(waiting);
@@ -101,17 +100,17 @@ impl Phase {
         }
     }
 
-    /// Process one fragment or link-layer message, leaving `self` in [`State::InFlight`] while
-    /// awaiting callbacks
+    /// Process one fragment or link-layer message. The phase is idle while it awaits callbacks: if
+    /// the future is dropped, the task it holds is dropped with it
     pub(super) async fn input<C: MasterClock>(
         &mut self,
         associations: &mut AssociationMap<C>,
         input: TransportResponse<'_>,
     ) {
         credit_link_activity(associations, &input);
-        self.state = match self.begin() {
-            Active::Waiting(waiting) => waiting.on_input(associations, input).await,
-            Active::Staged(staged) => {
+        self.state = match self.take() {
+            State::Waiting(waiting) => waiting.on_input(associations, input).await,
+            State::Staged(staged) => {
                 tracing::warn!("ignoring input while a transmission is staged");
                 State::Staged(staged)
             }
@@ -121,28 +120,15 @@ impl Phase {
     /// Commit the post-send transition once the transmission [`Self::poll`] returned finishes
     /// writing. The transmit token's borrow keeps the phase staged until then.
     pub(super) fn sent<C: MasterClock>(&mut self, associations: &mut AssociationMap<C>) {
-        if let State::Staged(staged) = std::mem::replace(&mut self.state, State::InFlight) {
-            self.state = staged.on_sent(associations);
-        }
+        self.state = match self.take() {
+            State::Staged(staged) => staged.on_sent(associations),
+            waiting => waiting,
+        };
     }
 
-    /// Take the active state out, leaving [`State::InFlight`] in place. If a previous `input` was
-    /// dropped while in flight, its task was dropped with it, so the phase is idle.
-    fn begin(&mut self) -> Active {
-        match std::mem::replace(&mut self.state, State::InFlight) {
-            State::Waiting(waiting) => Active::Waiting(waiting),
-            State::Staged(staged) => Active::Staged(staged),
-            State::InFlight => {
-                tracing::warn!("recovering master core after abandoned operation");
-                Active::Waiting(Waiting::Idle)
-            }
-        }
-    }
-
-    /// The task ended and was reported, or there was none
-    fn finish<'a>(&mut self) -> PollOutcome<'a> {
-        self.state = State::idle();
-        PollOutcome::Schedule
+    /// Take the state out, leaving the phase idle until it's put back
+    fn take(&mut self) -> State {
+        std::mem::replace(&mut self.state, State::idle())
     }
 }
 
@@ -154,15 +140,6 @@ pub(super) enum PollOutcome<'a> {
 }
 
 enum State {
-    Waiting(Waiting),
-    Staged(StagedTx),
-    /// Placeholder while [`Phase::input`] owns the state. Observed at entry to `poll` or `input`,
-    /// it means that `input` was dropped without completing
-    InFlight,
-}
-
-/// Active (non-in-flight) state
-enum Active {
     Waiting(Waiting),
     Staged(StagedTx),
 }
