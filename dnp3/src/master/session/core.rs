@@ -35,12 +35,19 @@ impl<C: MasterClock> MasterCore<C> {
         &mut self.associations
     }
 
-    /// Take one step of the scheduler: the next task to run, or how long to idle
-    pub(super) fn schedule(&mut self) -> Work {
+    /// Take one step of the scheduler: the next task to run, or how long to idle, with the tracing
+    /// span everything done for it runs in, the task's or none when idle. The scheduler has
+    /// already prepared the task, which for a time sync reads the system time
+    pub(super) fn schedule(&mut self) -> (Work, tracing::Span) {
         match self.associations.next_task() {
-            Next::Now(task) => Work::Task(task),
-            Next::NotBefore(time) => Work::Idle(Some(time)),
-            Next::None => Work::Idle(None),
+            Next::Now(task) => {
+                let id = task.details.get_id();
+                let span =
+                    tracing::info_span!("task", "type" = ?id, "dest" = task.dest.link.raw_value());
+                (Work::Task(task), span)
+            }
+            Next::NotBefore(time) => (Work::Idle(Some(time)), tracing::Span::none()),
+            Next::None => (Work::Idle(None), tracing::Span::none()),
         }
     }
 
@@ -75,20 +82,6 @@ pub(super) enum Work {
     Task(AssociationTask),
     /// No task is ready: wait once, until this time if there is one
     Idle(Option<MonotonicTime>),
-}
-
-impl Work {
-    /// The tracing span everything done for the work runs in: the task's, or none when idle. The
-    /// scheduler has already prepared the task, which for a time sync reads the system time
-    pub(super) fn span(&self) -> tracing::Span {
-        match self {
-            Self::Task(task) => {
-                let id = task.details.get_id();
-                tracing::info_span!("task", "type" = ?id, "dest" = task.dest.link.raw_value())
-            }
-            Self::Idle(_) => tracing::Span::none(),
-        }
-    }
 }
 
 /// A task, or an idle wait, from its start until the scheduler runs again. It owns the task, so

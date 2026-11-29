@@ -122,8 +122,7 @@ impl<T: Transport> MasterTask<T> {
     pub(crate) async fn run(&mut self, io: &mut PhysLayer) -> RunError {
         let mut driver = std::mem::DropGuard::new(&mut self.driver, Driver::reset);
         loop {
-            let work = self.core.schedule();
-            let span = work.span();
+            let (work, span) = self.core.schedule();
             if let Err(err) = driver
                 .run_work(io, &mut self.core, work)
                 .instrument(span)
