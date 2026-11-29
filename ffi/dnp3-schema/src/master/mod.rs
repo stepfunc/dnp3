@@ -343,7 +343,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
     let add_poll_method = lib.define_method("add_poll", master_channel_class.clone())?
         .param("id", association_id.clone(), "Association on which to add the poll")?
         .param("request", requests.read_request.declaration(), "Request to perform")?
-        .param("period", DurationType::Milliseconds, "Period to wait between each poll (in ms)")?
+        .param("period", DurationType::Milliseconds, "Period to wait between each poll (in ms); 0 is treated as 1")?
         .returns(poll_id.clone(), "Id of the created poll")?
         .fails_with(shared.error_type.clone())?
         .doc(

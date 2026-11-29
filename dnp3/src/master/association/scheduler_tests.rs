@@ -23,7 +23,8 @@
 //! - a failed time sync blocks nothing and retries after the integrity scan, so a failed task
 //!   ahead of it holds up its retry;
 //! - a poll runs one period after it's added or after its last run ends, at once when demanded,
-//!   and again as soon as a run ends if it was demanded during the run;
+//!   and again as soon as a run ends if it was demanded during the run; a period shorter than
+//!   1 ms counts as 1 ms;
 //! - when nothing is ready, the channel sleeps until the earliest time something becomes ready.
 //!
 //! A fairness bound is checked as well: an association with ready work waits at most one pick per
@@ -62,6 +63,7 @@ use crate::app::parse::parser::ParsedFragment;
 use crate::app::{ControlField, Iin1, Iin2, ResponseFunction};
 use crate::link::error::LinkError;
 use crate::master::error::{TaskError, TaskErrorKind};
+use crate::master::poll::PollPeriod;
 use crate::master::request::ReadRequest;
 use crate::master::session::read::ReadOutcome;
 use crate::master::tasks::read::SingleReadTask;
@@ -934,6 +936,7 @@ async fn apply(
         Event::AddPoll(n, period) => {
             if let Some(index) = model.live(n) {
                 if let Some(association) = model.association(index) {
+                    let period = period.max(PollPeriod::MIN);
                     association.polls.push(Some(ModelPoll {
                         period,
                         next: now.saturating_add(period),

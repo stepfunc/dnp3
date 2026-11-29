@@ -25,11 +25,30 @@ pub(crate) struct Poll {
     /// Read request to perform
     request: ReadRequest,
     /// Period to wait between two polls
-    period: Duration,
+    period: PollPeriod,
     /// Next instant to send the request (`None` if it was just created)
     next: Option<MonotonicTime>,
     /// How many times the poll was demanded, so a run can tell if it was demanded meanwhile
     demands: u64,
+}
+
+/// How long a poll waits between runs: at least [`PollPeriod::MIN`], with no maximum. A run that fails before
+/// anything is written (a request too large for the transmit buffer) reschedules the poll one
+/// period later, so the master still waits, and reads its handles' messages, between runs
+#[derive(Copy, Clone)]
+pub(crate) struct PollPeriod(Duration);
+
+impl PollPeriod {
+    /// The shortest period, which shorter ones are raised to
+    pub(crate) const MIN: Duration = Duration::from_millis(1);
+
+    fn saturating(period: Duration) -> Self {
+        Self(period.max(Self::MIN))
+    }
+
+    fn after(self, now: MonotonicTime) -> Option<MonotonicTime> {
+        now.checked_add(self.0)
+    }
 }
 
 /// Map of all the polls of an association
@@ -146,11 +165,12 @@ impl PollMap {
 
 impl Poll {
     pub(crate) fn new(id: u64, request: ReadRequest, period: Duration, now: MonotonicTime) -> Self {
+        let period = PollPeriod::saturating(period);
         Self {
             id,
             request,
             period,
-            next: now.checked_add(period),
+            next: period.after(now),
             demands: 0,
         }
     }
@@ -160,7 +180,7 @@ impl Poll {
         Self {
             id,
             request,
-            period,
+            period: PollPeriod::saturating(period),
             next: None,
             demands: 0,
         }
@@ -168,7 +188,7 @@ impl Poll {
 
     #[cfg(feature = "unstable")]
     fn start(&mut self, now: MonotonicTime) {
-        self.next = now.checked_add(self.period);
+        self.next = self.period.after(now);
     }
 
     pub(crate) fn format(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
@@ -181,7 +201,7 @@ impl Poll {
     }
 
     pub(crate) fn reset_next(&mut self, now: MonotonicTime) {
-        self.next = now.checked_add(self.period)
+        self.next = self.period.after(now)
     }
 
     pub(crate) fn is_ready(&self, now: MonotonicTime) -> bool {

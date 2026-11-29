@@ -386,7 +386,7 @@ impl UdpMasterBuilder {
 }
 
 impl AssociationBuilder<'_> {
-    /// Add a periodic poll to the association.
+    /// Add a periodic poll to the association. A `period` under 1 ms is treated as 1 ms.
     ///
     /// Returns a [`PollHandle`] that can be used for post-run operations.
     /// Async methods on the handle require the task to be running.

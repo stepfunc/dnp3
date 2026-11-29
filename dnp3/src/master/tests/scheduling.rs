@@ -19,7 +19,8 @@
 //! - A poll first runs one period after it's added, and then one period after each run
 //!   completes, so a slow response delays the next run by as much. A failed run, whether it timed
 //!   out or was rejected, is rescheduled the same way and isn't retried sooner, unless the poll was
-//!   demanded while it ran.
+//!   demanded while it ran. A period under 1 ms counts as 1 ms, so a poll that fails before
+//!   anything is written doesn't hold up anything else, even with no period.
 //! - Demanding a poll runs it at once, and its next run is one period after that run completes.
 //!   Demanding a poll while it runs makes it run again as soon as that run completes or fails. A
 //!   removed poll never runs again.
@@ -40,7 +41,7 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::app::{BufferSize, FunctionCode, Iin, Iin1, Iin2, Sequence, Timeout};
+use crate::app::{BufferSize, FunctionCode, Iin, Iin1, Iin2, Sequence, Timeout, Variation};
 use crate::decode::DecodeLevel;
 use crate::link::reader::LinkModes;
 use crate::link::{EndpointAddress, LinkErrorMode};
@@ -411,6 +412,26 @@ async fn a_failed_poll_runs_again_one_period_after_it_fails() {
             .await;
 
         assert_eq!(harness.next().await, (secs(31), read(A, class(1))));
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_poll_with_no_period_that_cannot_be_sent_does_not_hold_up_other_requests() {
+    watchdog(async {
+        let mut harness = Harness::new();
+        let a = harness.add(A, quiet(1)).await;
+        // more object headers than fit in the transmit buffer: each run fails before anything is
+        // written
+        let too_large = (0..100).fold(ReadRequest::new(), |request, _| {
+            request.add_one_byte_range(Variation::Group1Var2, 0, 1)
+        });
+        let _poll = a.add_poll(too_large, Duration::ZERO).await.unwrap();
+
+        let user_read = spawn_read(&a, class(1));
+        assert_eq!(harness.next().await.1, read(A, class(1)));
+        harness.respond().await;
+        assert_eq!(user_read.await.unwrap(), Ok(()));
     })
     .await;
 }
