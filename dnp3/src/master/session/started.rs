@@ -32,18 +32,21 @@ pub(super) struct TaskMeta {
 }
 
 impl TaskMeta {
-    pub(super) fn new(dest: FragmentAddr, task_type: TaskType, function: FunctionCode) -> Self {
+    /// Start a task, telling the association's information callback, before its first request
+    /// takes a sequence
+    pub(super) fn start<C: MasterClock>(
+        dest: FragmentAddr,
+        task_type: TaskType,
+        function: FunctionCode,
+        associations: &mut AssociationMap<C>,
+    ) -> Self {
+        if let Ok(assoc) = associations.get_mut(dest.link) {
+            assoc.notify_task_start(task_type, function, assoc.seq());
+        }
         Self {
             dest,
             task_type,
             function,
-        }
-    }
-
-    /// Tell the association's information callback that the task started
-    pub(super) fn notify_start<C: MasterClock>(self, associations: &mut AssociationMap<C>) {
-        if let Ok(assoc) = associations.get_mut(self.dest.link) {
-            assoc.notify_task_start(self.task_type, self.function, assoc.seq());
         }
     }
 

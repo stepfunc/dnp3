@@ -680,7 +680,8 @@ impl<C: MasterClock> Association<C> {
         }
     }
 
-    /// Handle the response to a non-read task, without completing it
+    /// Handle the response to a non-read task, without completing it. A response with IIN2 bits
+    /// that reject the request fails the task
     pub(crate) async fn handle_non_read_response(
         &mut self,
         task: NonReadTask,
@@ -688,6 +689,10 @@ impl<C: MasterClock> Association<C> {
     ) -> NonReadStep {
         use NonReadDone as D;
         use NonReadTask as T;
+        let iin = response.header.iin;
+        if iin.has_bad_request_error() {
+            return NonReadStep::Done(D::Failed(task, TaskErrorKind::RejectedByIin2(iin)));
+        }
         match task {
             T::Auto(task) => {
                 // an automatic task takes one request

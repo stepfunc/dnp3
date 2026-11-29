@@ -18,8 +18,7 @@ use crate::master::error::TaskErrorKind;
 use crate::master::extract::ProcessableResponse;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
 use crate::master::tasks::{
-    AssociationTask, NonReadDone, NonReadStep, NonReadTask, ReadTask, RequestWriter, SolicitedTask,
-    Task,
+    AssociationTask, NonReadStep, NonReadTask, ReadTask, RequestWriter, SolicitedTask, Task,
 };
 use crate::master::TaskType;
 use crate::transport::{
@@ -51,7 +50,7 @@ impl Phase {
         associations: &mut AssociationMap<C>,
     ) -> Self {
         Self {
-            state: start(task, associations).map_or_else(State::idle, State::Staged),
+            state: StagedTx::first(task, associations).map_or_else(State::idle, State::Staged),
         }
     }
 
@@ -268,19 +267,9 @@ impl Waiting {
     ) -> State {
         match self {
             Self::AwaitLinkStatus { check, deadline } => {
-                // any fragment from the outstation being checked fails the check, once processed
-                let confirm = if response.header.function.is_unsolicited() {
-                    handle_unsolicited(associations, source, response).await
-                } else {
-                    warn_unexpected(response);
-                    None
-                };
-                let then = if source.link == check.dest.link {
-                    Then::FailLinkCheck(check)
-                } else {
-                    Then::Wait(Self::AwaitLinkStatus { check, deadline })
-                };
-                State::confirm_then(confirm, source, then, associations)
+                check
+                    .on_fragment(deadline, associations, source, response)
+                    .await
             }
             waiting if response.header.function.is_unsolicited() => {
                 let confirm = handle_unsolicited(associations, source, response).await;
@@ -293,21 +282,7 @@ impl Waiting {
             Self::AwaitFirst { task, seq, .. }
                 if is_response_to(task.meta.dest, seq, source, response) =>
             {
-                let Started { task, meta } = task;
-                match task {
-                    SolicitedTask::Read(read) => {
-                        let read = ReadProgress {
-                            read: Started { task: read, meta },
-                            outcome: ReadOutcome::default(),
-                            seq,
-                        };
-                        read.on_fragment(associations, response, true).await
-                    }
-                    SolicitedTask::NonRead(task) => {
-                        let task = Started { task, meta };
-                        on_non_read_response(task, seq, associations, response).await
-                    }
-                }
+                task.on_first_response(seq, associations, response).await
             }
             Self::Assembly { read, .. }
                 if is_response_to(read.read.meta.dest, read.seq, source, response) =>
@@ -358,44 +333,56 @@ impl Waiting {
     }
 }
 
-/// Start the task the scheduler returned, staging its first request. Returns nothing if it failed,
-/// which was reported
-fn start<C: MasterClock>(
-    task: AssociationTask,
-    associations: &mut AssociationMap<C>,
-) -> Option<StagedTx> {
-    let AssociationTask { dest, details } = task;
-    match details {
-        Task::Solicited(task) => {
-            let (task_type, function) = task.identity();
-            let meta = TaskMeta::new(dest, task_type, function);
-            meta.notify_start(associations);
-            request(Started { task, meta }, associations)
-        }
-        Task::NoResponse(task) => {
-            let meta = TaskMeta::new(dest, TaskType::Command, task.function());
-            meta.notify_start(associations);
-            let task = Started { task, meta };
-            match next_request(associations, dest) {
-                Ok((seq, _)) => Some(StagedTx::NoResponse { task, seq }),
-                Err(err) => {
-                    task.fail(associations, err);
-                    None
-                }
+impl LinkCheck {
+    /// Any fragment from the outstation being checked fails the check, once it's processed and any
+    /// confirm it needs is written. One from another outstation leaves the wait as it was
+    async fn on_fragment<C: MasterClock>(
+        self,
+        deadline: Deadline,
+        associations: &mut AssociationMap<C>,
+        source: FragmentAddr,
+        response: Response<'_>,
+    ) -> State {
+        let confirm = if response.header.function.is_unsolicited() {
+            handle_unsolicited(associations, source, response).await
+        } else {
+            warn_unexpected(response);
+            None
+        };
+        let then = if source.link == self.dest.link {
+            Then::FailLinkCheck(self)
+        } else {
+            Then::Wait(Waiting::AwaitLinkStatus {
+                check: self,
+                deadline,
+            })
+        };
+        State::confirm_then(confirm, source, then, associations)
+    }
+}
+
+impl Started<SolicitedTask> {
+    /// Handle the first response to the task's request with sequence `seq`
+    async fn on_first_response<C: MasterClock>(
+        self,
+        seq: Sequence,
+        associations: &mut AssociationMap<C>,
+        response: Response<'_>,
+    ) -> State {
+        let Started { task, meta } = self;
+        match task {
+            SolicitedTask::Read(read) => {
+                let read = ReadProgress {
+                    read: Started { task: read, meta },
+                    outcome: ReadOutcome::default(),
+                    seq,
+                };
+                read.on_fragment(associations, response, true).await
             }
-        }
-        Task::LinkStatus(promise) => {
-            let check = LinkCheck { promise, dest };
-            match associations.get_mut(dest.link) {
-                Ok(association) => {
-                    tracing::info!("sending link status request (for {})", dest.link);
-                    let timeout = association.response_timeout();
-                    Some(StagedTx::LinkStatus { check, timeout })
-                }
-                Err(err) => {
-                    check.fail(err.into());
-                    None
-                }
+            SolicitedTask::NonRead(task) => {
+                Started { task, meta }
+                    .on_response(seq, associations, response)
+                    .await
             }
         }
     }
@@ -427,6 +414,67 @@ enum StagedTx {
 }
 
 impl StagedTx {
+    /// The first transmission of a task the scheduler returned. Returns nothing if the task failed
+    /// to start, which was reported
+    fn first<C: MasterClock>(
+        task: AssociationTask,
+        associations: &mut AssociationMap<C>,
+    ) -> Option<Self> {
+        let AssociationTask { dest, details } = task;
+        match details {
+            Task::Solicited(task) => Self::start_solicited(dest, task, associations),
+            Task::NoResponse(task) => Self::start_no_response(dest, task, associations),
+            Task::LinkStatus(promise) => {
+                Self::start_link_check(LinkCheck { promise, dest }, associations)
+            }
+        }
+    }
+
+    fn start_solicited<C: MasterClock>(
+        dest: FragmentAddr,
+        task: SolicitedTask,
+        associations: &mut AssociationMap<C>,
+    ) -> Option<Self> {
+        let (task_type, function) = task.identity();
+        let meta = TaskMeta::start(dest, task_type, function, associations);
+        request(Started { task, meta }, associations)
+    }
+
+    /// A command that completes once it's written takes a sequence, and waits for no response
+    fn start_no_response<C: MasterClock>(
+        dest: FragmentAddr,
+        task: CommandNoAckTask,
+        associations: &mut AssociationMap<C>,
+    ) -> Option<Self> {
+        let meta = TaskMeta::start(dest, TaskType::Command, task.function(), associations);
+        let task = Started { task, meta };
+        match next_request(associations, dest) {
+            Ok((seq, _)) => Some(Self::NoResponse { task, seq }),
+            Err(err) => {
+                task.fail(associations, err);
+                None
+            }
+        }
+    }
+
+    /// A link status request has no application sequence and no task notifications
+    fn start_link_check<C: MasterClock>(
+        check: LinkCheck,
+        associations: &mut AssociationMap<C>,
+    ) -> Option<Self> {
+        match associations.get_mut(check.dest.link) {
+            Ok(association) => {
+                tracing::info!("sending link status request (for {})", check.dest.link);
+                let timeout = association.response_timeout();
+                Some(Self::LinkStatus { check, timeout })
+            }
+            Err(err) => {
+                check.fail(err.into());
+                None
+            }
+        }
+    }
+
     /// Format the transmission into `tx`
     fn outbound<'a>(&self, tx: &'a mut Buffer) -> Result<Outbound<'a>, TaskErrorKind> {
         let (destination, len) = match self {
@@ -513,19 +561,7 @@ impl Then {
                 read.read.complete(associations, &read.outcome, read.seq);
                 State::idle()
             }
-            Self::NonRead(Started { task, meta }, seq) => match task {
-                NonReadStep::Next(task) => {
-                    let task = Started {
-                        task: SolicitedTask::NonRead(task),
-                        meta,
-                    };
-                    request(task, associations).map_or_else(State::idle, State::Staged)
-                }
-                NonReadStep::Done(task) => {
-                    Started { task, meta }.complete(associations, seq);
-                    State::idle()
-                }
-            },
+            Self::NonRead(step, seq) => step.proceed(associations, seq),
             Self::FailLinkCheck(check) => {
                 check.fail(TaskErrorKind::UnexpectedResponseHeaders);
                 State::idle()
@@ -539,6 +575,26 @@ impl Then {
             Self::Assemble(read) | Self::FinishRead(read) => read.read.fail(associations, err),
             Self::NonRead(task, _) => task.fail(associations, err),
             Self::FailLinkCheck(check) => check.fail(err),
+        }
+    }
+}
+
+impl Started<NonReadStep> {
+    /// Send the task's next request, or complete it; its last request had sequence `seq`
+    fn proceed<C: MasterClock>(self, associations: &mut AssociationMap<C>, seq: Sequence) -> State {
+        let Started { task, meta } = self;
+        match task {
+            NonReadStep::Next(task) => {
+                let task = Started {
+                    task: SolicitedTask::NonRead(task),
+                    meta,
+                };
+                request(task, associations).map_or_else(State::idle, State::Staged)
+            }
+            NonReadStep::Done(task) => {
+                Started { task, meta }.complete(associations, seq);
+                State::idle()
+            }
         }
     }
 }
@@ -621,43 +677,37 @@ impl ReadProgress {
     }
 }
 
-/// Handle the response to a non-read task's request with sequence `seq`
-async fn on_non_read_response<C: MasterClock>(
-    task: Started<NonReadTask>,
-    seq: Sequence,
-    associations: &mut AssociationMap<C>,
-    response: Response<'_>,
-) -> State {
-    if !response.header.control.is_fir_and_fin() {
-        task.fail(associations, TaskErrorKind::MultiFragmentResponse);
-        return State::idle();
-    }
-
-    // a response for a removed association isn't processed, so it isn't confirmed
-    let association = match associations.get_mut(task.meta.dest.link) {
-        Ok(association) => association,
-        Err(err) => {
-            task.fail(associations, err.into());
+impl Started<NonReadTask> {
+    /// Handle the response to the task's request with sequence `seq`
+    async fn on_response<C: MasterClock>(
+        self,
+        seq: Sequence,
+        associations: &mut AssociationMap<C>,
+        response: Response<'_>,
+    ) -> State {
+        if !response.header.control.is_fir_and_fin() {
+            self.fail(associations, TaskErrorKind::MultiFragmentResponse);
             return State::idle();
         }
-    };
 
-    let Started { task, meta } = task;
-    let iin = response.header.iin;
-    association.process_iin(iin);
-    let step = if iin.has_bad_request_error() {
-        NonReadStep::Done(NonReadDone::Failed(
-            task,
-            TaskErrorKind::RejectedByIin2(iin),
-        ))
-    } else {
-        association.handle_non_read_response(task, response).await
-    };
+        // a response for a removed association isn't processed, so it isn't confirmed
+        let association = match associations.get_mut(self.meta.dest.link) {
+            Ok(association) => association,
+            Err(err) => {
+                self.fail(associations, err.into());
+                return State::idle();
+            }
+        };
 
-    let then = Then::NonRead(Started { task: step, meta }, seq);
-    let confirm = (response.header.control.con && response.objects.is_ok())
-        .then(|| ControlField::request(seq));
-    State::confirm_then(confirm, meta.dest, then, associations)
+        let Started { task, meta } = self;
+        association.process_iin(response.header.iin);
+        let step = association.handle_non_read_response(task, response).await;
+
+        let then = Then::NonRead(Started { task: step, meta }, seq);
+        let confirm = (response.header.control.con && response.objects.is_ok())
+            .then(|| ControlField::request(seq));
+        State::confirm_then(confirm, meta.dest, then, associations)
+    }
 }
 
 /// Process an unsolicited response, returning the confirm to send if it needs one
