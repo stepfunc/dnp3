@@ -65,10 +65,9 @@ pub(crate) struct Delivered {
 impl Delivered {
     /// Add a header whose values were passed to the handler
     pub(crate) fn add(&mut self, header: &ObjectHeader) {
-        if header.has_objects() {
-            self.values = true;
-            self.events = self.events || is_event(header);
-        }
+        let has_objects = header.has_objects();
+        self.values |= has_objects;
+        self.events |= has_objects && is_event(header);
     }
 
     /// Combine with what another fragment of the same read delivered
