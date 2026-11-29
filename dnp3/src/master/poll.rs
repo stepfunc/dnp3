@@ -32,9 +32,10 @@ pub(crate) struct Poll {
     demands: u64,
 }
 
-/// How long a poll waits between runs: at least [`PollPeriod::MIN`], with no maximum. A run that fails before
-/// anything is written (a request too large for the transmit buffer) reschedules the poll one
-/// period later, so the master still waits, and reads its handles' messages, between runs
+/// How long a poll waits between runs: at least [`PollPeriod::MIN`], with no maximum. A run that
+/// fails before anything is written (a request too large for the transmit buffer) is due again one
+/// period later. With a zero period it was due at once, and the master ran it again and again
+/// without reading its handles' messages
 #[derive(Copy, Clone)]
 pub(crate) struct PollPeriod(Duration);
 

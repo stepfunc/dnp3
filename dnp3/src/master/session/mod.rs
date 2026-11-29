@@ -6,11 +6,11 @@
 
 //! The master's application layer: a sans-I/O core and the Tokio driver that runs it.
 //!
-//! [`core::MasterCore`] owns the associations, the transmit buffer and the solicited response
-//! phase. It schedules tasks and stages their requests and confirms, and never writes.
-//! [`task::MasterTask`] runs each task the core schedules as one future in the task's tracing
-//! span: it writes what the core stages, waits for handle messages, the core's deadline and the
-//! transport, and passes each fragment to the core.
+//! [`core::MasterCore`] owns the associations and the transmit buffer, and schedules tasks. Each
+//! task, or idle wait, runs as a [`core::Running`] that owns its solicited response phase and
+//! stages requests and confirms, and never writes. [`task::MasterTask`] runs each one as a future
+//! in the task's tracing span: it writes what the `Running` stages, waits for handle messages, the
+//! deadline and the transport, and passes each fragment to it.
 
 mod core;
 mod phase;

@@ -44,36 +44,29 @@ impl Phase {
         }
     }
 
-    /// Fail the active task with `err`, wherever the phase holds it
-    pub(super) fn fail<C: MasterClock>(
-        &mut self,
+    /// Start a task the scheduler returned, staging its first request. A task that fails to start
+    /// was reported, and leaves the phase idle
+    pub(super) fn start<C: MasterClock>(
+        task: AssociationTask,
         associations: &mut AssociationMap<C>,
-        err: RunError,
-    ) {
+    ) -> Self {
+        Self {
+            state: start(task, associations).map_or_else(State::idle, State::Staged),
+        }
+    }
+
+    /// Fail the task with `err`, wherever the phase holds it
+    pub(super) fn fail<C: MasterClock>(self, associations: &mut AssociationMap<C>, err: RunError) {
         let err = TaskErrorKind::from(err);
-        match std::mem::replace(&mut self.state, State::idle()) {
+        match self.state {
             State::Waiting(waiting) => waiting.fail(associations, err),
             State::Staged(staged) => staged.fail(associations, err),
             State::InFlight => {}
         }
     }
 
-    /// Drop the active task without reporting, as dropping the run future does
-    pub(super) fn abandon(&mut self) {
-        self.state = State::idle();
-    }
-
-    /// Start a task the scheduler returned, staging its first request. A task that fails to start
-    /// was reported, and leaves the phase idle
-    pub(super) fn start<C: MasterClock>(
-        &mut self,
-        task: AssociationTask,
-        associations: &mut AssociationMap<C>,
-    ) {
-        self.state = start(task, associations).map_or_else(State::idle, State::Staged);
-    }
-
-    /// Expire a passed deadline and stage what to transmit, or report that the task finished.
+    /// Expire a passed deadline and stage what to transmit, or return to the scheduler once the
+    /// phase is idle.
     ///
     /// A returned [`PollOutcome::Transmit`] leaves its transmission staged while the transmit
     /// token is held, until [`Self::sent`] commits the post-send phase. If the token is dropped
@@ -146,16 +139,16 @@ impl Phase {
         }
     }
 
-    /// The task ended, and was reported
+    /// The task ended and was reported, or there was none
     fn finish<'a>(&mut self) -> PollOutcome<'a> {
         self.state = State::idle();
-        PollOutcome::Finished
+        PollOutcome::Schedule
     }
 }
 
-/// Outcome of [`Phase::poll`] for [`super::core::MasterCore`] to wrap into [`super::core::Output`]
+/// Outcome of [`Phase::poll`] for [`super::core::Running`] to wrap into [`super::core::Output`]
 pub(super) enum PollOutcome<'a> {
-    Finished,
+    Schedule,
     Wait(MonotonicTime),
     Transmit(Outbound<'a>),
 }

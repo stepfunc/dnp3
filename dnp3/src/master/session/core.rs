@@ -13,9 +13,9 @@ use crate::util::buffer::Buffer;
 use crate::util::clock::MonotonicTime;
 use crate::util::lifecycle::RunError;
 
-/// Sans-I/O DNP3 master application-layer protocol state machine.
+/// Sans-I/O DNP3 master application layer: the associations, their scheduler, and the transmit
+/// buffer. Each task, or idle wait, runs as a [`Running`] that owns its solicited response phase.
 pub(super) struct MasterCore<C: MasterClock> {
-    phase: Phase,
     tx: Buffer,
     associations: AssociationMap<C>,
 }
@@ -26,7 +26,6 @@ impl<C: MasterClock> MasterCore<C> {
         associations: AssociationMap<C>,
     ) -> Self {
         Self {
-            phase: Phase::idle(),
             tx: tx_buffer_size.create_buffer(),
             associations,
         }
@@ -45,15 +44,15 @@ impl<C: MasterClock> MasterCore<C> {
         }
     }
 
-    /// Start a task [`Self::schedule`] returned, staging its first request. Call it only once
-    /// [`Self::poll`] returned [`Output::Finished`], or before the first `poll`
-    pub(super) fn start(&mut self, task: AssociationTask) {
-        self.phase.start(task, &mut self.associations);
+    /// Start a task [`Self::schedule`] returned, staging its first request
+    pub(super) fn start(&mut self, task: AssociationTask) -> Running<'_, C> {
+        let phase = Phase::start(task, &mut self.associations);
+        self.run(phase)
     }
 
-    /// Fail the active task with `err`, when the session ends with it
-    pub(super) fn fail_task(&mut self, err: RunError) {
-        self.phase.fail(&mut self.associations, err);
+    /// Run with no task, to process what arrives while idle
+    pub(super) fn idle(&mut self) -> Running<'_, C> {
+        self.run(Phase::idle())
     }
 
     /// Reset every association, between communication sessions
@@ -61,45 +60,26 @@ impl<C: MasterClock> MasterCore<C> {
         self.associations.reset(err);
     }
 
-    /// Drop the active task without reporting it, as dropping the run future does
-    pub(super) fn abandon(&mut self) {
-        self.phase.abandon();
-    }
-
-    /// Drive the active task's timer, returning a [`Transmit`] borrow token to write, the deadline
-    /// to wait on, or that the task is finished.
-    pub(super) fn poll(&mut self) -> Output<'_, C> {
-        match self.phase.poll(&mut self.tx, &mut self.associations) {
-            PollOutcome::Finished => Output::Finished,
-            PollOutcome::Wait(deadline) => Output::Wait(deadline),
-            PollOutcome::Transmit(outbound) => Output::Transmit(Transmit {
-                outbound,
-                phase: &mut self.phase,
-                associations: &mut self.associations,
-            }),
+    fn run(&mut self, phase: Phase) -> Running<'_, C> {
+        Running {
+            phase,
+            tx: &mut self.tx,
+            associations: &mut self.associations,
         }
-    }
-
-    /// Process one fragment or link-layer message, staging any confirm or request to be returned
-    /// by the next [`Self::poll`].
-    ///
-    /// Don't call it while a transmission is staged: input is then credited as link activity and
-    /// otherwise ignored.
-    pub(super) async fn handle_input(&mut self, input: TransportResponse<'_>) {
-        self.phase.input(&mut self.associations, input).await;
     }
 }
 
 /// What the scheduler chose
 pub(super) enum Work {
-    /// Run this task until it finishes
+    /// Run this task until it ends
     Task(AssociationTask),
     /// No task is ready: wait once, until this time if there is one
     Idle(Option<MonotonicTime>),
 }
 
 impl Work {
-    /// The tracing span everything done for the work runs in: the task's, or none when idle
+    /// The tracing span everything done for the work runs in: the task's, or none when idle. The
+    /// scheduler has already prepared the task, which for a time sync reads the system time
     pub(super) fn span(&self) -> tracing::Span {
         match self {
             Self::Task(task) => {
@@ -111,23 +91,65 @@ impl Work {
     }
 }
 
-/// Output of [`MasterCore::poll`].
+/// A task, or an idle wait, from its start until the scheduler runs again. It owns the task, so
+/// dropping it drops the task without reporting it.
+pub(super) struct Running<'a, C: MasterClock> {
+    phase: Phase,
+    tx: &'a mut Buffer,
+    associations: &'a mut AssociationMap<C>,
+}
+
+impl<C: MasterClock> Running<'_, C> {
+    pub(super) fn associations(&mut self) -> &mut AssociationMap<C> {
+        self.associations
+    }
+
+    /// Drive the task's timer, returning a [`Transmit`] borrow token to write, the deadline to
+    /// wait on, or that it's time to schedule again.
+    pub(super) fn poll(&mut self) -> Output<'_, C> {
+        match self.phase.poll(self.tx, self.associations) {
+            PollOutcome::Schedule => Output::Schedule,
+            PollOutcome::Wait(deadline) => Output::Wait(deadline),
+            PollOutcome::Transmit(outbound) => Output::Transmit(Transmit {
+                outbound,
+                phase: &mut self.phase,
+                associations: self.associations,
+            }),
+        }
+    }
+
+    /// Process one fragment or link-layer message, staging any confirm or request to be returned
+    /// by the next [`Self::poll`].
+    ///
+    /// Don't call it while a transmission is staged: input is then credited as link activity and
+    /// otherwise ignored.
+    pub(super) async fn handle_input(&mut self, input: TransportResponse<'_>) {
+        self.phase.input(self.associations, input).await;
+    }
+
+    /// Fail the task with `err`, when the session ends with it
+    pub(super) fn fail(self, err: RunError) {
+        self.phase.fail(self.associations, err);
+    }
+}
+
+/// Output of [`Running::poll`].
 #[must_use]
 pub(super) enum Output<'a, C: MasterClock> {
     /// Transmit this payload, then call [`Transmit::sent`] once the write completes.
     Transmit(Transmit<'a, C>),
     /// Wait for input or a handle message, until this deadline for the response.
     Wait(MonotonicTime),
-    /// The task finished, and was reported: schedule the next one.
-    Finished,
+    /// The task ended and was reported, or there was none: run the scheduler.
+    Schedule,
 }
 
 /// Borrow token representing an outbound transmission in progress.
 ///
-/// Holding `Transmit<'_, C>` borrows `&mut MasterCore<C>`, statically preventing `handle_input`
-/// or another `poll` while a write is underway. Call [`Self::sent`] once the write completes, or
-/// fail the task with [`MasterCore::fail_task`] if the write fails. Dropping `Transmit` without
-/// calling [`Self::sent`] leaves the transmission staged, so the next `poll` offers it again.
+/// Holding `Transmit<'_, C>` borrows the [`Running`], statically preventing `handle_input` or
+/// another `poll` while a write is underway. Call [`Self::sent`] once the write completes, or fail
+/// the task with [`Running::fail`] if the write fails. Dropping `Transmit` without calling
+/// [`Self::sent`] leaves the transmission staged, so the next `poll` offers it again.
 #[must_use]
 pub(super) struct Transmit<'a, C: MasterClock> {
     outbound: Outbound<'a>,

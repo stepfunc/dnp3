@@ -6,7 +6,7 @@
 
 use tracing::Instrument;
 
-use super::core::{MasterCore, Output, Transmit, Work};
+use super::core::{MasterCore, Output, Running, Transmit, Work};
 use crate::app::parse::options::ParseOptions;
 use crate::decode::DecodeLevel;
 use crate::link::error::LinkError;
@@ -15,9 +15,7 @@ use crate::master::association::{AssociationMap, MasterClock};
 use crate::master::messages::{MasterMsg, Message};
 use crate::master::MasterChannelConfig;
 use crate::phys::PhysLayer;
-use crate::transport::{
-    RealTransport, Transport, TransportReader, TransportResponse, TransportWriter,
-};
+use crate::transport::{RealTransport, Transport, TransportReader, TransportWriter};
 use crate::util::channel::Receiver;
 use crate::util::clock::{MonotonicTime, TokioClock};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
@@ -115,21 +113,25 @@ impl<T: Transport> MasterTask<T> {
         self.core.associations().start();
     }
 
-    /// Run the master until an error or shutdown occurs, then reset the associations, and drain
-    /// the handles' messages on shutdown.
+    /// Run the master until an error or shutdown occurs, then reset the associations, drain the
+    /// handles' messages on shutdown, and reset the transport.
     ///
     /// Dropping this future drops the active task without notifying its association, so its
     /// requester sees what a dropped promise or file reader reports, and resets the transport as
     /// returning from it does.
     pub(crate) async fn run(&mut self, io: &mut PhysLayer) -> RunError {
+        let mut driver = std::mem::DropGuard::new(&mut self.driver, Driver::reset);
         loop {
             let work = self.core.schedule();
             let span = work.span();
-            if let Err(err) = self.run_work(io, work).instrument(span).await {
+            if let Err(err) = driver
+                .run_work(io, &mut self.core, work)
+                .instrument(span)
+                .await
+            {
                 self.core.reset(err);
-                self.driver.reset();
                 if RunError::Stop(StopReason::Shutdown) == err {
-                    self.driver.control.messages.close_and_drain();
+                    driver.control.messages.close_and_drain();
                 }
                 return err;
             }
@@ -143,52 +145,6 @@ impl<T: Transport> MasterTask<T> {
             .next_message(self.core.associations(), false)
             .await
     }
-
-    /// Run a task until it finishes, or idle once, failing the active task if the session ends
-    async fn run_work(&mut self, io: &mut PhysLayer, work: Work) -> Result<(), RunError> {
-        let mut guard = std::mem::DropGuard::new(self, Self::abandon);
-        let result = guard.drive(io, work).await;
-        let this = std::mem::DropGuard::dismiss(guard);
-        if let Err(err) = result {
-            this.core.fail_task(err);
-        }
-        result
-    }
-
-    async fn drive(&mut self, io: &mut PhysLayer, work: Work) -> Result<(), RunError> {
-        match work {
-            Work::Task(task) => self.core.start(task),
-            Work::Idle(until) => self.wait(io, until).await?,
-        }
-        loop {
-            match self.core.poll() {
-                Output::Transmit(tx) => self.driver.transmit(io, tx).await?,
-                Output::Wait(deadline) => self.wait(io, Some(deadline)).await?,
-                Output::Finished => return Ok(()),
-            }
-        }
-    }
-
-    /// Wait for a handle message, the deadline, or input, and process the input
-    async fn wait(
-        &mut self,
-        io: &mut PhysLayer,
-        deadline: Option<MonotonicTime>,
-    ) -> Result<(), RunError> {
-        let input = self
-            .driver
-            .wait(io, deadline, self.core.associations())
-            .await?;
-        if let Some(input) = input {
-            self.core.handle_input(input).await;
-        }
-        Ok(())
-    }
-
-    fn abandon(&mut self) {
-        self.core.abandon();
-        self.driver.reset();
-    }
 }
 
 /// Tokio I/O, clock, and handle control owned separately from [`MasterCore`] so transmit and wait
@@ -201,6 +157,42 @@ struct Driver<T: Transport> {
 }
 
 impl<T: Transport> Driver<T> {
+    /// Run a task until it ends, or idle once, failing the task if the session ends with it
+    async fn run_work(
+        &mut self,
+        io: &mut PhysLayer,
+        core: &mut MasterCore<TokioClock>,
+        work: Work,
+    ) -> Result<(), RunError> {
+        let mut running = match work {
+            Work::Task(task) => core.start(task),
+            Work::Idle(until) => {
+                let mut running = core.idle();
+                self.wait(io, until, &mut running).await?;
+                running
+            }
+        };
+        let result = self.drive(io, &mut running).await;
+        if let Err(err) = result {
+            running.fail(err);
+        }
+        result
+    }
+
+    async fn drive(
+        &mut self,
+        io: &mut PhysLayer,
+        running: &mut Running<'_, TokioClock>,
+    ) -> Result<(), RunError> {
+        loop {
+            match running.poll() {
+                Output::Transmit(tx) => self.transmit(io, tx).await?,
+                Output::Wait(deadline) => self.wait(io, Some(deadline), running).await?,
+                Output::Schedule => return Ok(()),
+            }
+        }
+    }
+
     async fn transmit(
         &mut self,
         io: &mut PhysLayer,
@@ -213,24 +205,28 @@ impl<T: Transport> Driver<T> {
         Ok(())
     }
 
-    /// Wait for the next handle message, the deadline, or something read from the transport
-    async fn wait<C: MasterClock>(
+    /// Wait for the next handle message, the deadline, or something read from the transport, and
+    /// process what was read
+    async fn wait(
         &mut self,
         io: &mut PhysLayer,
         deadline: Option<MonotonicTime>,
-        associations: &mut AssociationMap<C>,
-    ) -> Result<Option<TransportResponse<'_>>, RunError> {
+        running: &mut Running<'_, TokioClock>,
+    ) -> Result<(), RunError> {
         let level = self.control.decode_level;
         tokio::select! {
             biased;
-            res = self.control.next_message(associations, true) => {
+            res = self.control.next_message(running.associations(), true) => {
                 res?;
-                return Ok(None);
+                return Ok(());
             }
-            _ = self.clock.sleep_until(deadline) => return Ok(None),
+            _ = self.clock.sleep_until(deadline) => return Ok(()),
             res = self.reader.read(io, level) => res?,
         }
-        Ok(self.reader.pop_response(level.application))
+        if let Some(input) = self.reader.pop_response(level.application) {
+            running.handle_input(input).await;
+        }
+        Ok(())
     }
 
     fn reset(&mut self) {
