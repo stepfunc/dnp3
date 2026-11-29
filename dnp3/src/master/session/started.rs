@@ -12,9 +12,7 @@ use crate::master::association::{Association, AssociationMap, MasterClock};
 use crate::master::error::{TaskError, TaskErrorKind};
 use crate::master::promise::Promise;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
-use crate::master::tasks::{
-    NonReadDone, NonReadStep, NonReadTask, ReadTask, SolicitedTask, TaskId,
-};
+use crate::master::tasks::{NonReadDone, NonReadStep, NonReadTask, ReadTask, SolicitedTask};
 use crate::master::TaskType;
 use crate::transport::FragmentAddr;
 
@@ -33,11 +31,6 @@ pub(super) struct TaskMeta {
     function: FunctionCode,
 }
 
-/// The tracing span of a task, named by its type and destination
-pub(super) fn task_span(id: TaskId, dest: FragmentAddr) -> tracing::Span {
-    tracing::info_span!("task", "type" = ?id, "dest" = dest.link.raw_value())
-}
-
 impl TaskMeta {
     pub(super) fn new(dest: FragmentAddr, task_type: TaskType, function: FunctionCode) -> Self {
         Self {
@@ -45,10 +38,6 @@ impl TaskMeta {
             task_type,
             function,
         }
-    }
-
-    pub(super) fn span(self) -> tracing::Span {
-        task_span(TaskId::Function(self.function), self.dest)
     }
 
     /// Tell the association's information callback that the task started
@@ -207,10 +196,6 @@ pub(super) struct LinkCheck {
 }
 
 impl LinkCheck {
-    pub(super) fn span(&self) -> tracing::Span {
-        task_span(TaskId::LinkStatus, self.dest)
-    }
-
     pub(super) fn complete(self) {
         self.promise.complete(Ok(()));
     }

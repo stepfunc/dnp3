@@ -6,7 +6,7 @@
 
 use tracing::Instrument;
 
-use super::core::{MasterCore, Output, Transmit};
+use super::core::{MasterCore, Output, Transmit, Work};
 use crate::app::parse::options::ParseOptions;
 use crate::decode::DecodeLevel;
 use crate::link::error::LinkError;
@@ -115,19 +115,21 @@ impl<T: Transport> MasterTask<T> {
         self.core.associations().start();
     }
 
-    /// Run the master until an error or shutdown occurs, then fail the active task, reset the
-    /// associations, and drain the handles' messages on shutdown.
+    /// Run the master until an error or shutdown occurs, then reset the associations, and drain
+    /// the handles' messages on shutdown.
     ///
     /// Dropping this future drops the active task without notifying its association, so its
     /// requester sees what a dropped promise or file reader reports, and resets the transport as
     /// returning from it does.
     pub(crate) async fn run(&mut self, io: &mut PhysLayer) -> RunError {
-        let mut guard = std::mem::DropGuard::new(self, Self::abandon);
         loop {
-            if let Err(err) = guard.run_step(io).await {
-                guard.core.reset(err);
+            let work = self.core.schedule();
+            let span = work.span();
+            if let Err(err) = self.run_work(io, work).instrument(span).await {
+                self.core.reset(err);
+                self.driver.reset();
                 if RunError::Stop(StopReason::Shutdown) == err {
-                    guard.driver.control.messages.close_and_drain();
+                    self.driver.control.messages.close_and_drain();
                 }
                 return err;
             }
@@ -142,30 +144,45 @@ impl<T: Transport> MasterTask<T> {
             .await
     }
 
-    /// One step, in the span of the task it acts for: write what the core staged, or wait and
-    /// process what ended the wait
-    async fn run_step(&mut self, io: &mut PhysLayer) -> Result<(), RunError> {
-        let deadline = match self.core.poll() {
-            Output::Transmit(tx) => {
-                let span = tx.span();
-                return self.driver.transmit(io, tx).instrument(span).await;
-            }
-            Output::Wait(deadline) => deadline,
-        };
-
-        let span = self.core.span();
-        async {
-            let input = self
-                .driver
-                .wait(io, deadline, self.core.associations())
-                .await?;
-            if let Some(input) = input {
-                self.core.handle_input(input).await;
-            }
-            Ok(())
+    /// Run a task until it finishes, or idle once, failing the active task if the session ends
+    async fn run_work(&mut self, io: &mut PhysLayer, work: Work) -> Result<(), RunError> {
+        let mut guard = std::mem::DropGuard::new(self, Self::abandon);
+        let result = guard.drive(io, work).await;
+        let this = std::mem::DropGuard::dismiss(guard);
+        if let Err(err) = result {
+            this.core.fail_task(err);
         }
-        .instrument(span)
-        .await
+        result
+    }
+
+    async fn drive(&mut self, io: &mut PhysLayer, work: Work) -> Result<(), RunError> {
+        match work {
+            Work::Task(task) => self.core.start(task),
+            Work::Idle(until) => self.wait(io, until).await?,
+        }
+        loop {
+            match self.core.poll() {
+                Output::Transmit(tx) => self.driver.transmit(io, tx).await?,
+                Output::Wait(deadline) => self.wait(io, Some(deadline)).await?,
+                Output::Finished => return Ok(()),
+            }
+        }
+    }
+
+    /// Wait for a handle message, the deadline, or input, and process the input
+    async fn wait(
+        &mut self,
+        io: &mut PhysLayer,
+        deadline: Option<MonotonicTime>,
+    ) -> Result<(), RunError> {
+        let input = self
+            .driver
+            .wait(io, deadline, self.core.associations())
+            .await?;
+        if let Some(input) = input {
+            self.core.handle_input(input).await;
+        }
+        Ok(())
     }
 
     fn abandon(&mut self) {

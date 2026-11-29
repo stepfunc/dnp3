@@ -8,14 +8,12 @@
 //! `AwaitFirst` and `Assembly`, plus the wait for a link status response (clause 9). The
 //! unsolicited reception states run per outstation, in `Association`.
 
-use std::ops::ControlFlow;
-
 use super::read::ReadOutcome;
-use super::started::{task_span, LinkCheck, Started, TaskMeta};
+use super::started::{LinkCheck, Started, TaskMeta};
 use crate::app::format::write;
 use crate::app::parse::parser::Response;
 use crate::app::{ControlField, FunctionCode, Sequence, Timeout};
-use crate::master::association::{AssociationMap, MasterClock, Next};
+use crate::master::association::{AssociationMap, MasterClock};
 use crate::master::error::TaskErrorKind;
 use crate::master::extract::ProcessableResponse;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
@@ -47,7 +45,7 @@ impl Phase {
     }
 
     /// Fail the active task with `err`, wherever the phase holds it
-    pub(super) fn reset<C: MasterClock>(
+    pub(super) fn fail<C: MasterClock>(
         &mut self,
         associations: &mut AssociationMap<C>,
         err: RunError,
@@ -65,16 +63,17 @@ impl Phase {
         self.state = State::idle();
     }
 
-    /// The tracing span of the task the phase is running
-    pub(super) fn span(&self) -> tracing::Span {
-        match &self.state {
-            State::Waiting(waiting) => waiting.span(),
-            State::Staged(staged) => staged.span(),
-            State::InFlight => tracing::Span::none(),
-        }
+    /// Start a task the scheduler returned, staging its first request. A task that fails to start
+    /// was reported, and leaves the phase idle
+    pub(super) fn start<C: MasterClock>(
+        &mut self,
+        task: AssociationTask,
+        associations: &mut AssociationMap<C>,
+    ) {
+        self.state = start(task, associations).map_or_else(State::idle, State::Staged);
     }
 
-    /// Expire a passed deadline, start the next task, and stage what to transmit.
+    /// Expire a passed deadline and stage what to transmit, or report that the task finished.
     ///
     /// A returned [`PollOutcome::Transmit`] leaves its transmission staged while the transmit
     /// token is held, until [`Self::sent`] commits the post-send phase. If the token is dropped
@@ -84,28 +83,28 @@ impl Phase {
         tx: &'a mut Buffer,
         associations: &mut AssociationMap<C>,
     ) -> PollOutcome<'a> {
-        let (staged, span) = match self.begin() {
-            Active::Staged(staged) => {
-                let span = staged.span();
-                (staged, span)
-            }
-            Active::Waiting(waiting) => match self.next_staged(waiting, associations) {
-                ControlFlow::Continue(next) => next,
-                ControlFlow::Break(deadline) => return PollOutcome::Wait(deadline),
+        match self.begin() {
+            Active::Staged(staged) => match staged.outbound(tx) {
+                Ok(outbound) => {
+                    self.state = State::Staged(staged);
+                    PollOutcome::Transmit(outbound)
+                }
+                Err(err) => {
+                    staged.fail(associations, err);
+                    self.finish()
+                }
             },
-        };
-
-        // the task's span covers its start and each format of its requests
-        let _span = span.entered();
-        match staged.outbound(tx) {
-            Ok(outbound) => {
-                self.state = State::Staged(staged);
-                PollOutcome::Transmit(outbound)
-            }
-            Err(err) => {
-                staged.fail(associations, err);
-                self.next_task_now(associations)
-            }
+            Active::Waiting(waiting) => match waiting.deadline() {
+                None => self.finish(),
+                Some(deadline) if associations.clock().has_reached(deadline.at) => {
+                    waiting.fail(associations, deadline.expired());
+                    self.finish()
+                }
+                Some(deadline) => {
+                    self.state = State::Waiting(waiting);
+                    PollOutcome::Wait(deadline.at)
+                }
+            },
         }
     }
 
@@ -147,50 +146,17 @@ impl Phase {
         }
     }
 
-    /// Expire a passed deadline, or take one step of the scheduler when idle. Either keep waiting,
-    /// until the deadline if there is one, or continue with a task's first request and its span
-    fn next_staged<C: MasterClock>(
-        &mut self,
-        waiting: Waiting,
-        associations: &mut AssociationMap<C>,
-    ) -> ControlFlow<Option<MonotonicTime>, (StagedTx, tracing::Span)> {
-        if let Some(deadline) = waiting.deadline() {
-            if !associations.clock().has_reached(deadline.at) {
-                self.state = State::Waiting(waiting);
-                return ControlFlow::Break(Some(deadline.at));
-            }
-            waiting
-                .span()
-                .in_scope(|| waiting.fail(associations, deadline.expired()));
-        }
-
+    /// The task ended, and was reported
+    fn finish<'a>(&mut self) -> PollOutcome<'a> {
         self.state = State::idle();
-        match associations.next_task() {
-            Next::Now(task) => {
-                let span = task_span(task.details.get_id(), task.dest);
-                match span.in_scope(|| start(task, associations)) {
-                    Some(staged) => ControlFlow::Continue((staged, span)),
-                    None => ControlFlow::Break(Some(associations.clock().now())),
-                }
-            }
-            Next::NotBefore(time) => ControlFlow::Break(Some(time)),
-            Next::None => ControlFlow::Break(None),
-        }
-    }
-
-    /// Return to the scheduler at once, after the driver's select, which runs before the next task
-    fn next_task_now<'a, C: MasterClock>(
-        &mut self,
-        associations: &AssociationMap<C>,
-    ) -> PollOutcome<'a> {
-        self.state = State::idle();
-        PollOutcome::Wait(Some(associations.clock().now()))
+        PollOutcome::Finished
     }
 }
 
 /// Outcome of [`Phase::poll`] for [`super::core::MasterCore`] to wrap into [`super::core::Output`]
 pub(super) enum PollOutcome<'a> {
-    Wait(Option<MonotonicTime>),
+    Finished,
+    Wait(MonotonicTime),
     Transmit(Outbound<'a>),
 }
 
@@ -292,15 +258,6 @@ enum Waiting {
 }
 
 impl Waiting {
-    fn span(&self) -> tracing::Span {
-        match self {
-            Self::Idle => tracing::Span::none(),
-            Self::AwaitFirst { task, .. } => task.meta.span(),
-            Self::Assembly { read, .. } => read.read.meta.span(),
-            Self::AwaitLinkStatus { check, .. } => check.span(),
-        }
-    }
-
     fn deadline(&self) -> Option<Deadline> {
         match self {
             Self::Idle => None,
@@ -500,15 +457,6 @@ enum StagedTx {
 }
 
 impl StagedTx {
-    fn span(&self) -> tracing::Span {
-        match self {
-            Self::Request { task, .. } => task.meta.span(),
-            Self::NoResponse { task, .. } => task.meta.span(),
-            Self::LinkStatus { check, .. } => check.span(),
-            Self::Confirm { then, .. } => then.span(),
-        }
-    }
-
     /// Format the transmission into `tx`
     fn outbound<'a>(&self, tx: &'a mut Buffer) -> Result<Outbound<'a>, TaskErrorKind> {
         let (destination, len) = match self {
@@ -587,15 +535,6 @@ enum Then {
 }
 
 impl Then {
-    fn span(&self) -> tracing::Span {
-        match self {
-            Self::Wait(waiting) => waiting.span(),
-            Self::Assemble(read) | Self::FinishRead(read) => read.read.meta.span(),
-            Self::NonRead(task, _) => task.meta.span(),
-            Self::FailLinkCheck(check) => check.span(),
-        }
-    }
-
     fn proceed<C: MasterClock>(self, associations: &mut AssociationMap<C>) -> State {
         match self {
             Self::Wait(waiting) => State::Waiting(waiting),
