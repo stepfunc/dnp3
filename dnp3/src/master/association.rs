@@ -603,6 +603,11 @@ impl<C: MasterClock> Association<C> {
         self.polls.complete(run, self.clock.now())
     }
 
+    /// How long to wait for a response to a request
+    pub(crate) fn response_timeout(&self) -> Timeout {
+        self.config.response_timeout
+    }
+
     pub(crate) fn seq(&self) -> Sequence {
         self.seq
     }
@@ -941,13 +946,6 @@ impl<C: MasterClock> AssociationMap<C> {
         let now = self.clock.now();
         for association in self.map.values_mut() {
             association.start(now);
-        }
-    }
-
-    pub(crate) fn get_timeout(&self, address: EndpointAddress) -> Result<Timeout, TaskErrorKind> {
-        match self.map.get(&address) {
-            Some(x) => Ok(x.config.response_timeout),
-            None => Err(TaskErrorKind::NoSuchAssociation(address)),
         }
     }
 

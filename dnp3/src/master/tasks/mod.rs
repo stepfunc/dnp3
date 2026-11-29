@@ -271,26 +271,89 @@ impl RequestError for FileErrorKind {
     }
 }
 
-/// Handle a response, completing the task unless it has another request to send
+/// Handle a response, returning the task if it has another request to send, or its outcome
 async fn respond<T: ResponseTask>(
     mut task: T,
     response: Response<'_>,
-) -> Result<Option<T>, TaskErrorKind> {
-    match task.on_response(response).await {
-        Ok(Step::Next) => Ok(Some(task)),
-        Ok(Step::Done(output)) => {
-            task.complete(Ok(output));
-            Ok(None)
-        }
-        Err(err) => {
-            task.complete(Err(err));
-            Err(err.task_error())
-        }
-    }
+    next: impl FnOnce(T) -> NonReadTask,
+    done: impl FnOnce(Done<T>) -> NonReadDone,
+) -> NonReadStep {
+    let result = match task.on_response(response).await {
+        Ok(Step::Next) => return NonReadStep::Next(next(task)),
+        Ok(Step::Done(output)) => Ok(output),
+        Err(err) => Err(err),
+    };
+    NonReadStep::Done(done(Done { task, result }))
 }
 
 fn fail<T: ResponseTask>(task: T, err: TaskErrorKind) {
     task.complete(Err(err.into()))
+}
+
+/// A response task and its outcome, reported to its requester when it completes, after the
+/// response's confirm if it needs one
+pub(crate) struct Done<T: ResponseTask> {
+    task: T,
+    result: Result<T::Output, T::Error>,
+}
+
+impl<T: ResponseTask> Done<T> {
+    /// Report the outcome to the requester, returning it as the session sees it
+    fn complete(self) -> Result<(), TaskErrorKind> {
+        let result = match &self.result {
+            Ok(_) => Ok(()),
+            Err(err) => Err(err.task_error()),
+        };
+        self.task.complete(self.result);
+        result
+    }
+}
+
+/// What a non-read task does after it handles a response
+pub(crate) enum NonReadStep {
+    /// send the task's next request
+    Next(NonReadTask),
+    /// the task is done, and completes with this outcome
+    Done(NonReadDone),
+}
+
+/// A non-read task that is done, holding its outcome until it completes
+pub(crate) enum NonReadDone {
+    Auto(AutoTask, Result<(), TaskErrorKind>),
+    Command(Done<CommandTask>),
+    TimeSync(TimeSyncTask, Result<(), TimeSyncErrorKind>),
+    Restart(Done<OneShot<RestartType>>),
+    DeadBands(Done<OneShot<DeadBandsRequest>>),
+    EmptyResponseTask(Done<OneShot<EmptyResponseRequest>>),
+    FileRead(Done<FileReadTask>),
+    AuthFile(Done<OneShot<AuthFileRequest>>),
+    OpenFile(Done<OneShot<OpenFileRequest>>),
+    CloseFile(Done<OneShot<CloseFileRequest>>),
+    WriteFileBlock(Done<OneShot<WriteBlockRequest>>),
+    GetFileInfo(Done<OneShot<GetFileInfoRequest>>),
+    /// failed before or instead of handling a response, such as a rejection by IIN2
+    Failed(NonReadTask, TaskErrorKind),
+}
+
+impl NonReadDone {
+    /// The task, without its outcome
+    pub(crate) fn into_task(self) -> NonReadTask {
+        match self {
+            Self::Auto(task, _) => NonReadTask::Auto(task),
+            Self::Command(done) => NonReadTask::Command(done.task),
+            Self::TimeSync(task, _) => NonReadTask::TimeSync(task),
+            Self::Restart(done) => NonReadTask::Restart(done.task),
+            Self::DeadBands(done) => NonReadTask::DeadBands(done.task),
+            Self::EmptyResponseTask(done) => NonReadTask::EmptyResponseTask(done.task),
+            Self::FileRead(done) => NonReadTask::FileRead(done.task),
+            Self::AuthFile(done) => NonReadTask::AuthFile(done.task),
+            Self::OpenFile(done) => NonReadTask::OpenFile(done.task),
+            Self::CloseFile(done) => NonReadTask::CloseFile(done.task),
+            Self::WriteFileBlock(done) => NonReadTask::WriteFileBlock(done.task),
+            Self::GetFileInfo(done) => NonReadTask::GetFileInfo(done.task),
+            Self::Failed(task, _) => task,
+        }
+    }
 }
 
 /// A request that one response answers
@@ -380,6 +443,22 @@ pub(crate) enum NonReadTask {
     WriteFileBlock(OneShot<WriteBlockRequest>),
     /// get info about a file
     GetFileInfo(OneShot<GetFileInfoRequest>),
+}
+
+impl RequestWriter for SolicitedTask {
+    fn function(&self) -> FunctionCode {
+        match self {
+            Self::Read(task) => task.function(),
+            Self::NonRead(task) => task.function(),
+        }
+    }
+
+    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+        match self {
+            Self::Read(task) => task.write(writer),
+            Self::NonRead(task) => task.write(writer),
+        }
+    }
 }
 
 impl RequestWriter for ReadTask {
@@ -572,49 +651,70 @@ impl<C: MasterClock> Association<C> {
         }
     }
 
-    /// Handle the response to a non-read task, returning the task if it has another request
+    /// Complete a non-read task that is done: an automatic task or time synchronization updates the
+    /// schedule, any other task reports to its requester. Returns the outcome as the session sees it
+    pub(crate) fn complete_non_read(&mut self, done: NonReadDone) -> Result<(), TaskErrorKind> {
+        match done {
+            NonReadDone::Auto(task, result) => {
+                self.complete_auto_task(&task, result);
+                result
+            }
+            NonReadDone::TimeSync(task, result) => {
+                self.complete_time_sync(task, result);
+                result.map_err(RequestError::task_error)
+            }
+            NonReadDone::Command(done) => done.complete(),
+            NonReadDone::Restart(done) => done.complete(),
+            NonReadDone::DeadBands(done) => done.complete(),
+            NonReadDone::EmptyResponseTask(done) => done.complete(),
+            NonReadDone::FileRead(done) => done.complete(),
+            NonReadDone::AuthFile(done) => done.complete(),
+            NonReadDone::OpenFile(done) => done.complete(),
+            NonReadDone::CloseFile(done) => done.complete(),
+            NonReadDone::WriteFileBlock(done) => done.complete(),
+            NonReadDone::GetFileInfo(done) => done.complete(),
+            NonReadDone::Failed(task, err) => {
+                self.fail_non_read(task, err);
+                Err(err)
+            }
+        }
+    }
+
+    /// Handle the response to a non-read task, without completing it. A response with IIN2 bits
+    /// that reject the request fails the task
     pub(crate) async fn handle_non_read_response(
         &mut self,
         task: NonReadTask,
         response: Response<'_>,
-    ) -> Result<Option<NonReadTask>, TaskErrorKind> {
-        let next = match task {
-            NonReadTask::Auto(task) => {
+    ) -> NonReadStep {
+        use NonReadDone as D;
+        use NonReadTask as T;
+        let iin = response.header.iin;
+        if iin.has_bad_request_error() {
+            return NonReadStep::Done(D::Failed(task, TaskErrorKind::RejectedByIin2(iin)));
+        }
+        match task {
+            T::Auto(task) => {
                 // an automatic task takes one request
-                self.respond_auto_task(task, response)?;
-                None
+                let result = task.check_response(response);
+                NonReadStep::Done(D::Auto(task, result))
             }
-            NonReadTask::TimeSync(task) => self
-                .respond_time_sync(task, response)?
-                .map(NonReadTask::TimeSync),
-            NonReadTask::Command(task) => respond(task, response).await?.map(NonReadTask::Command),
-            NonReadTask::Restart(task) => respond(task, response).await?.map(NonReadTask::Restart),
-            NonReadTask::DeadBands(task) => {
-                respond(task, response).await?.map(NonReadTask::DeadBands)
+            T::TimeSync(task) => self.respond_time_sync(task, response),
+            T::Command(task) => respond(task, response, T::Command, D::Command).await,
+            T::Restart(task) => respond(task, response, T::Restart, D::Restart).await,
+            T::DeadBands(task) => respond(task, response, T::DeadBands, D::DeadBands).await,
+            T::EmptyResponseTask(task) => {
+                respond(task, response, T::EmptyResponseTask, D::EmptyResponseTask).await
             }
-            NonReadTask::EmptyResponseTask(task) => respond(task, response)
-                .await?
-                .map(NonReadTask::EmptyResponseTask),
-            NonReadTask::FileRead(task) => {
-                respond(task, response).await?.map(NonReadTask::FileRead)
+            T::FileRead(task) => respond(task, response, T::FileRead, D::FileRead).await,
+            T::GetFileInfo(task) => respond(task, response, T::GetFileInfo, D::GetFileInfo).await,
+            T::OpenFile(task) => respond(task, response, T::OpenFile, D::OpenFile).await,
+            T::CloseFile(task) => respond(task, response, T::CloseFile, D::CloseFile).await,
+            T::WriteFileBlock(task) => {
+                respond(task, response, T::WriteFileBlock, D::WriteFileBlock).await
             }
-            NonReadTask::GetFileInfo(task) => {
-                respond(task, response).await?.map(NonReadTask::GetFileInfo)
-            }
-            NonReadTask::OpenFile(task) => {
-                respond(task, response).await?.map(NonReadTask::OpenFile)
-            }
-            NonReadTask::CloseFile(task) => {
-                respond(task, response).await?.map(NonReadTask::CloseFile)
-            }
-            NonReadTask::WriteFileBlock(task) => respond(task, response)
-                .await?
-                .map(NonReadTask::WriteFileBlock),
-            NonReadTask::AuthFile(task) => {
-                respond(task, response).await?.map(NonReadTask::AuthFile)
-            }
-        };
-        Ok(next)
+            T::AuthFile(task) => respond(task, response, T::AuthFile, D::AuthFile).await,
+        }
     }
 }
 

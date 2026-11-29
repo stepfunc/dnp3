@@ -14,7 +14,7 @@ use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::DatabaseHandle;
 use crate::outstation::traits::{ControlHandler, OutstationApplication, OutstationInformation};
 use crate::phys::PhysAddr;
-use crate::transport::{FragmentAddr, TransportData};
+use crate::transport::{Outbound, TransportData};
 use crate::util::clock::{MonotonicClock, MonotonicTime};
 
 /// Sans-I/O DNP3 outstation application-layer protocol state machine.
@@ -128,16 +128,4 @@ impl<'a, C: MonotonicClock> Transmit<'a, C> {
     pub(super) fn sent(self) {
         self.phase.sent(self.ctx);
     }
-}
-
-/// What [`OutstationCore::poll`] wants the driver to transmit.
-#[derive(Copy, Clone, Debug)]
-pub(super) enum Outbound<'a> {
-    /// An application-layer fragment to segment and write to `destination`.
-    Fragment {
-        destination: FragmentAddr,
-        bytes: &'a [u8],
-    },
-    /// A link-layer `REQUEST_LINK_STATUS` keep-alive frame to write to `destination`.
-    LinkStatusRequest { destination: FragmentAddr },
 }

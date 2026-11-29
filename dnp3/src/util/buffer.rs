@@ -21,7 +21,7 @@ impl Buffer {
         WriteCursor::new(self.inner.as_mut())
     }
 
-    #[cfg(test)]
+    /// The first `length` bytes, if the buffer is that long
     pub(crate) fn get(&self, length: usize) -> Option<&[u8]> {
         self.inner.get(0..length)
     }

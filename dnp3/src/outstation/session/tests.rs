@@ -30,7 +30,7 @@ use crate::outstation::database::{
     Add, AnalogInputConfig, BinaryInputConfig, CounterConfig, DatabaseHandle,
     EventBinaryInputVariation, EventBufferConfig, EventClass, Update, UpdateOptions,
 };
-use crate::outstation::session::core::{Outbound, Output, OutstationCore, Transmit};
+use crate::outstation::session::core::{Output, OutstationCore, Transmit};
 use crate::outstation::session::state::ConfirmWaitInfo;
 use crate::outstation::session::task::OutstationTask;
 use crate::outstation::traits::{
@@ -41,7 +41,8 @@ use crate::outstation::traits::{
 use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer};
 use crate::transport::{
-    Fragment, FragmentAddr, FragmentInfo, LinkLayerMessage, LinkLayerMessageType, TransportData,
+    Fragment, FragmentAddr, FragmentInfo, LinkLayerMessage, LinkLayerMessageType, Outbound,
+    TransportData,
 };
 use crate::util::clock::{MonotonicClock, MonotonicTime};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};

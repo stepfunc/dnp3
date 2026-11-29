@@ -17,7 +17,7 @@ use crate::master::error::{TaskErrorKind, TimeSyncError, TimeSyncErrorKind};
 use crate::master::promise::Promise;
 use crate::master::request::TimeSyncProcedure;
 use crate::master::tasks::empty_response::expect_empty;
-use crate::master::tasks::{NonReadTask, RequestError, SolicitedTask, Step, Task};
+use crate::master::tasks::{NonReadDone, NonReadStep, NonReadTask, SolicitedTask, Step, Task};
 use crate::master::TaskType;
 
 use crate::util::clock::MonotonicTime;
@@ -193,23 +193,19 @@ impl<C: MasterClock> Association<C> {
         }
     }
 
-    /// Handle the response to a time synchronization, returning it if it has another request
+    /// Handle the response to a time synchronization, returning it if it has another request to
+    /// send, or its outcome
     pub(crate) fn respond_time_sync(
         &mut self,
         mut task: TimeSyncTask,
         response: Response<'_>,
-    ) -> Result<Option<TimeSyncTask>, TaskErrorKind> {
-        match self.time_sync_step(&mut task, response) {
-            Ok(Step::Next) => Ok(Some(task)),
-            Ok(Step::Done(())) => {
-                self.complete_time_sync(task, Ok(()));
-                Ok(None)
-            }
-            Err(err) => {
-                self.complete_time_sync(task, Err(err));
-                Err(err.task_error())
-            }
-        }
+    ) -> NonReadStep {
+        let result = match self.time_sync_step(&mut task, response) {
+            Ok(Step::Next) => return NonReadStep::Next(NonReadTask::TimeSync(task)),
+            Ok(Step::Done(())) => Ok(()),
+            Err(err) => Err(err),
+        };
+        NonReadStep::Done(NonReadDone::TimeSync(task, result))
     }
 
     /// Report the outcome of a time synchronization that ran
@@ -370,7 +366,10 @@ mod tests {
             .to_response()
             .unwrap();
 
-        association.handle_non_read_response(task, response).await
+        match association.handle_non_read_response(task, response).await {
+            NonReadStep::Next(task) => Ok(Some(task)),
+            NonReadStep::Done(done) => association.complete_non_read(done).map(|()| None),
+        }
     }
 
     struct SingleTimestampTestHandler {

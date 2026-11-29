@@ -10,6 +10,18 @@ use crate::link::header::BroadcastConfirmMode;
 use crate::link::EndpointAddress;
 use crate::phys::PhysAddr;
 
+/// What a sans-I/O core wants its driver to transmit
+#[derive(Copy, Clone, Debug)]
+pub(crate) enum Outbound<'a> {
+    /// An application-layer fragment to segment and write to `destination`
+    Fragment {
+        destination: FragmentAddr,
+        bytes: &'a [u8],
+    },
+    /// A link-layer `REQUEST_LINK_STATUS` frame to write to `destination`
+    LinkStatusRequest { destination: FragmentAddr },
+}
+
 #[derive(Debug, Copy, Clone)]
 pub(crate) struct FragmentAddr {
     /// remote link address

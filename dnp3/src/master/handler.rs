@@ -268,7 +268,8 @@ impl AssociationHandle {
 
     /// Add a poll to the association
     /// * `request` defines what data is being requested
-    /// * `period` defines how often the READ operation is performed
+    /// * `period` defines how often the READ operation is performed; a period under 1 ms is
+    ///   treated as 1 ms
     pub async fn add_poll(
         &self,
         request: ReadRequest,

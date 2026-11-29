@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use super::context::SessionContext;
-use super::core::Outbound;
 use super::response::Slots;
 use super::state::{
     ConfirmWaitInfo, ExpectedConfirm, FragmentType, Intake, ResponseKind, ResponseSeries,
@@ -14,7 +13,7 @@ use super::state::{
 use crate::app::{FunctionCode, ResponseHeader, Sequence};
 use crate::decode::AppDecodeLevel;
 use crate::outstation::traits::BroadcastAction;
-use crate::transport::{FragmentAddr, TransportData};
+use crate::transport::{FragmentAddr, Outbound, TransportData};
 use crate::util::clock::{MonotonicClock, MonotonicTime};
 
 /// Encapsulated outstation application-layer phase state machine.
