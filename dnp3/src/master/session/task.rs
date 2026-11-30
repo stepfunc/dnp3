@@ -179,8 +179,9 @@ impl<T: Transport> Driver<T> {
         io: &mut PhysLayer,
         core: &mut MasterCore<TokioClock>,
     ) -> Result<(), RunError> {
-        // the last task's callbacks, and the scheduler's own when it prepares a time sync, can
-        // request shutdown, which then must not start a task
+        // the last task's callbacks can request shutdown, and so can the user callbacks
+        // `schedule` runs when it starts a time sync (reading the time, or failing the sync
+        // without one), which then must not start the task
         self.check_shutdown()?;
         let (work, span) = core.schedule();
         self.check_shutdown()?;
