@@ -126,12 +126,6 @@ impl<T: Transport> MasterTask<T> {
         let mut driver = std::mem::DropGuard::new(&mut self.driver, Driver::reset);
         loop {
             if let Err(err) = driver.step(io, &mut self.core).await {
-                // a callback can request shutdown as the session fails, and a shutdown is
-                // terminal: `finish` drains the queue and then resets
-                if driver.control.messages.is_shutdown() {
-                    return RunError::Stop(StopReason::Shutdown);
-                }
-                self.core.reset(err);
                 return err;
             }
         }
@@ -177,7 +171,9 @@ struct Driver<T: Transport> {
 }
 
 impl<T: Transport> Driver<T> {
-    /// Schedule work and run it, unless shutdown is requested first
+    /// Schedule work and run it, unless shutdown is requested first, resetting the associations
+    /// if it fails. A shutdown requested by any callback on the way ends the step with
+    /// `Shutdown` and leaves the reset to [`MasterTask::finish`], which drains the queue first.
     async fn step(
         &mut self,
         io: &mut PhysLayer,
@@ -188,7 +184,13 @@ impl<T: Transport> Driver<T> {
         self.check_shutdown()?;
         let (work, span) = core.schedule();
         self.check_shutdown()?;
-        self.run_work(io, core, work).instrument(span).await
+        if let Err(err) = self.run_work(io, core, work).instrument(span).await {
+            // so can the callbacks of a failing task
+            self.check_shutdown()?;
+            core.reset(err);
+            return Err(err);
+        }
+        Ok(())
     }
 
     fn check_shutdown(&self) -> Result<(), RunError> {
