@@ -7,11 +7,11 @@
 use super::phase::{Phase, PollOutcome};
 use crate::app::BufferSize;
 use crate::master::association::{AssociationMap, MasterClock, Next};
+use crate::master::error::TaskErrorKind;
 use crate::master::tasks::AssociationTask;
 use crate::transport::{Outbound, TransportResponse};
 use crate::util::buffer::Buffer;
 use crate::util::clock::MonotonicTime;
-use crate::util::lifecycle::RunError;
 
 /// Sans-I/O DNP3 master application layer: the associations, their scheduler, and the transmit
 /// buffer. Each task, or idle wait, runs as a [`Running`] that owns its solicited response phase.
@@ -63,7 +63,7 @@ impl<C: MasterClock> MasterCore<C> {
     }
 
     /// Reset every association, between communication sessions
-    pub(super) fn reset(&mut self, err: RunError) {
+    pub(super) fn reset(&mut self, err: TaskErrorKind) {
         self.associations.reset(err);
     }
 
@@ -121,7 +121,7 @@ impl<C: MasterClock> Running<'_, C> {
     }
 
     /// Fail the task with `err`, when the session ends with it
-    pub(super) fn fail(self, err: RunError) {
+    pub(super) fn fail(self, err: TaskErrorKind) {
         self.phase.fail(self.associations, err);
     }
 }

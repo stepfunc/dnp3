@@ -12,6 +12,7 @@ use crate::decode::DecodeLevel;
 use crate::link::error::LinkError;
 use crate::link::reader::LinkModes;
 use crate::master::association::{AssociationMap, MasterClock};
+use crate::master::error::TaskErrorKind;
 use crate::master::messages::{MasterMsg, Message};
 use crate::master::MasterChannelConfig;
 use crate::phys::PhysLayer;
@@ -155,7 +156,7 @@ impl<T: Transport> MasterTask<T> {
     pub(crate) async fn finish(self) {
         let Self { mut core, driver } = self;
         driver.control.messages.close_and_drain().await;
-        core.reset(RunError::Stop(StopReason::Shutdown));
+        core.reset(TaskErrorKind::Shutdown);
     }
 }
 
@@ -184,7 +185,7 @@ impl<T: Transport> Driver<T> {
             // error, so the connection doesn't retry, and leave the reset to `finish`, which
             // drains the queue first
             self.check_shutdown()?;
-            core.reset(err);
+            core.reset(err.into());
             return Err(err);
         }
         Ok(())
@@ -214,7 +215,7 @@ impl<T: Transport> Driver<T> {
         };
         let result = self.drive(io, &mut running).await;
         if let Err(err) = result {
-            running.fail(err);
+            running.fail(err.into());
         }
         result
     }

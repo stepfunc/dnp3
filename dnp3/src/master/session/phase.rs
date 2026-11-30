@@ -27,7 +27,6 @@ use crate::transport::{
 };
 use crate::util::buffer::Buffer;
 use crate::util::clock::MonotonicTime;
-use crate::util::lifecycle::RunError;
 
 /// Encapsulated master application-layer phase state machine.
 ///
@@ -55,8 +54,11 @@ impl Phase {
     }
 
     /// Fail the task with `err`, wherever the phase holds it
-    pub(super) fn fail<C: MasterClock>(self, associations: &mut AssociationMap<C>, err: RunError) {
-        let err = TaskErrorKind::from(err);
+    pub(super) fn fail<C: MasterClock>(
+        self,
+        associations: &mut AssociationMap<C>,
+        err: TaskErrorKind,
+    ) {
         match self.state {
             State::Waiting(waiting) => waiting.fail(associations, err),
             State::Staged(staged) => staged.fail(associations, err),
