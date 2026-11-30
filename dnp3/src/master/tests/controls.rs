@@ -392,7 +392,7 @@ async fn operate_no_ack_fails_without_a_connection() {
             )
             .unwrap();
 
-        let (tx, rx) = crate::util::channel::request_queue();
+        let (channel, rx) = MasterChannel::create(MasterChannelType::Stream);
         let mut task = MasterTask::with_associations(
             Enabled::Yes,
             associations,
@@ -405,8 +405,7 @@ async fn operate_no_ack_fails_without_a_connection() {
             },
             rx,
         );
-        let association =
-            AssociationHandle::new(address, MasterChannel::new(tx, MasterChannelType::Stream));
+        let association = AssociationHandle::new(address, channel);
 
         let operate = tokio::spawn(async move { association.operate_no_ack(crob()).await });
         task.process_next_message().await.unwrap();

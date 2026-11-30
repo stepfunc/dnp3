@@ -68,12 +68,12 @@ impl<T: Transport> OutstationTask<T> {
         information: Box<dyn OutstationInformation>,
         control_handler: Box<dyn ControlHandler>,
     ) -> (Self, OutstationHandle) {
-        let (tx, rx) = crate::util::channel::request_queue();
-        let handle = DatabaseHandle::new(
+        let database = DatabaseHandle::new(
             config.read_header_limit(),
             config.class_zero,
             config.event_buffer_config,
         );
+        let (handle, rx) = OutstationHandle::create(database.clone());
         let (reader, writer) = T::new(
             link_modes,
             LinkRole::Outstation {
@@ -87,7 +87,7 @@ impl<T: Transport> OutstationTask<T> {
         let core = OutstationCore::new(
             &config,
             phys_addr,
-            handle.clone(),
+            database.clone(),
             application,
             information,
             control_handler,
@@ -99,7 +99,7 @@ impl<T: Transport> OutstationTask<T> {
                 clock,
                 reader,
                 writer: TransportWriter::new(writer),
-                database: handle.clone(),
+                database,
                 control: TaskControl {
                     messages: rx,
                     enabled: initial_state,
@@ -107,13 +107,7 @@ impl<T: Transport> OutstationTask<T> {
                 },
             },
         };
-        (
-            task,
-            OutstationHandle {
-                database: handle,
-                sender: tx,
-            },
-        )
+        (task, handle)
     }
 
     pub(crate) fn enabled(&self) -> Enabled {

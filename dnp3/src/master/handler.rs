@@ -40,7 +40,7 @@ use crate::master::{
 };
 use crate::phys::PhysAddr;
 use crate::transport::FragmentAddr;
-use crate::util::channel::RequestSender;
+use crate::util::channel::{RequestReceiver, RequestSender};
 use crate::util::lifecycle::Enabled;
 
 /// Master channels may be Udp or of a "stream" type such as TCP
@@ -108,11 +108,14 @@ impl MasterChannelConfig {
 }
 
 impl MasterChannel {
-    pub(crate) fn new(sender: RequestSender<Message>, channel_type: MasterChannelType) -> Self {
-        Self {
+    /// Create a channel and the queue its task receives from
+    pub(crate) fn create(channel_type: MasterChannelType) -> (Self, RequestReceiver<Message>) {
+        let (sender, receiver) = crate::util::channel::request_queue();
+        let channel = Self {
             sender,
             channel_type,
-        }
+        };
+        (channel, receiver)
     }
 
     /// Shut down the master task

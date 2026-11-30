@@ -141,7 +141,7 @@ impl Harness {
     fn new() -> Self {
         let (io, handle) = sfio_tokio_mock_io::mock();
         let mut io = PhysLayer::mock(io);
-        let (tx, rx) = crate::util::channel::request_queue();
+        let (channel, rx) = MasterChannel::create(MasterChannelType::Stream);
         let mut task = MasterTask::new(
             Enabled::Yes,
             LinkModes::stream(LinkErrorMode::Discard),
@@ -155,7 +155,7 @@ impl Harness {
         );
         tokio::spawn(async move { task.run(&mut io).await });
         Self {
-            master: MasterChannel::new(tx, MasterChannelType::Stream),
+            master: channel,
             io: handle,
             start: Instant::now(),
             last: None,

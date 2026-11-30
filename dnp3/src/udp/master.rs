@@ -29,7 +29,7 @@ pub fn spawn_master_udp(
     retry_delay: Timeout,
     config: MasterChannelConfig,
 ) -> MasterChannel {
-    let (tx, rx) = crate::util::channel::request_queue();
+    let (channel, rx) = MasterChannel::create(MasterChannelType::Udp);
     let link_modes = LinkModes {
         error_mode: LinkErrorMode::Discard,
         read_mode,
@@ -48,5 +48,5 @@ pub fn spawn_master_udp(
     };
 
     tokio::spawn(future);
-    MasterChannel::new(tx, MasterChannelType::Udp)
+    channel
 }

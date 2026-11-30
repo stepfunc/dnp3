@@ -30,7 +30,7 @@ pub fn spawn_master_serial(
     listener: Box<dyn Listener<PortState>>,
 ) -> MasterChannel {
     let log_path = path.to_owned();
-    let (tx, rx) = crate::util::channel::request_queue();
+    let (channel, rx) = MasterChannel::create(MasterChannelType::Stream);
     let task = MasterTask::new(Enabled::No, LinkModes::serial(), config, rx);
     let serial = super::task::SerialTask::new(
         path,
@@ -46,5 +46,5 @@ pub fn spawn_master_serial(
             .await;
     };
     tokio::spawn(future);
-    MasterChannel::new(tx, MasterChannelType::Stream)
+    channel
 }

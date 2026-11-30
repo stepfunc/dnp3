@@ -1183,8 +1183,7 @@ async fn adding_an_association_fails_for_a_used_address_or_the_wrong_channel_typ
             )
         );
 
-        let (tx, _rx) = crate::util::channel::request_queue();
-        let udp_channel = MasterChannel::new(tx, MasterChannelType::Udp);
+        let (udp_channel, _rx) = MasterChannel::create(MasterChannelType::Udp);
         let stream = udp_channel
             .add_association(
                 OTHER,
@@ -1807,14 +1806,13 @@ async fn shutdown_lets_a_pending_end_fragment_complete_before_the_session_ends()
 #[tokio::test(start_paused = true)]
 async fn shutdown_during_a_stalled_write_ends_the_session_without_a_link_error() {
     watchdog(async {
-        let (tx, rx) = crate::util::channel::request_queue();
+        let (master, rx) = MasterChannel::create(crate::master::MasterChannelType::Stream);
         let mut task = crate::master::session::task::MasterTask::new(
             crate::util::lifecycle::Enabled::Yes,
             crate::link::reader::LinkModes::test(),
             crate::master::MasterChannelConfig::new(EndpointAddress::raw(1)),
             rx,
         );
-        let master = MasterChannel::new(tx, crate::master::MasterChannelType::Stream);
         // smaller than any request, so the first write stalls
         let (stream, _peer) = tokio::io::duplex(4);
         let mut phys = crate::phys::PhysLayer::duplex(stream);
