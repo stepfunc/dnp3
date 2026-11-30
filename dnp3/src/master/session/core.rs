@@ -42,9 +42,10 @@ impl<C: MasterClock> MasterCore<C> {
             Next::Now(task) => {
                 let id = task.details.get_id();
                 let span =
-                    tracing::info_span!("task", "type" = ?id, "dest" = task.dest.link.raw_value());
-                let phase = span.in_scope(|| Phase::start(task, &mut self.associations));
-                (phase, span)
+                    tracing::info_span!("task", "type" = ?id, "dest" = task.dest.link.raw_value())
+                        .entered();
+                let phase = Phase::start(task, &mut self.associations);
+                (phase, span.exit())
             }
             Next::NotBefore(time) => (Phase::idle(Some(time)), tracing::Span::none()),
             Next::None => (Phase::idle(None), tracing::Span::none()),
