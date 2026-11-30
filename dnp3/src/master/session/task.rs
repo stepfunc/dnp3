@@ -223,8 +223,7 @@ impl<T: Transport> Driver<T> {
         loop {
             match running.poll() {
                 Output::Transmit(tx) => self.transmit(io, tx).await?,
-                Output::Wait(deadline) => self.wait(io, Some(deadline), running).await?,
-                Output::Idle(until) => self.wait(io, until, running).await?,
+                Output::Wait(deadline) => self.wait(io, deadline, running).await?,
                 Output::Schedule => return Ok(()),
             }
         }

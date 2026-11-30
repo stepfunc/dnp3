@@ -79,7 +79,7 @@ impl Phase {
         associations: &mut AssociationMap<C>,
     ) -> PollOutcome<'a> {
         match self.take() {
-            State::IdleUntil(until) => PollOutcome::Idle(until),
+            State::IdleUntil(until) => PollOutcome::Wait(until),
             State::Staged(staged) => match staged.outbound(tx) {
                 Ok(outbound) => {
                     self.state = State::Staged(staged);
@@ -98,7 +98,7 @@ impl Phase {
                 }
                 Some(deadline) => {
                     self.state = State::Waiting(waiting);
-                    PollOutcome::Wait(deadline.at)
+                    PollOutcome::Wait(Some(deadline.at))
                 }
             },
         }
@@ -140,8 +140,7 @@ impl Phase {
 /// Outcome of [`Phase::poll`] for [`super::core::Running`] to wrap into [`super::core::Output`]
 pub(super) enum PollOutcome<'a> {
     Schedule,
-    Wait(MonotonicTime),
-    Idle(Option<MonotonicTime>),
+    Wait(Option<MonotonicTime>),
     Transmit(Outbound<'a>),
 }
 

@@ -85,7 +85,6 @@ impl<C: MasterClock> Running<'_, C> {
         match self.phase.poll(self.tx, self.associations) {
             PollOutcome::Schedule => Output::Schedule,
             PollOutcome::Wait(deadline) => Output::Wait(deadline),
-            PollOutcome::Idle(until) => Output::Idle(until),
             PollOutcome::Transmit(outbound) => Output::Transmit(Transmit {
                 outbound,
                 phase: &mut self.phase,
@@ -114,11 +113,9 @@ impl<C: MasterClock> Running<'_, C> {
 pub(super) enum Output<'a, C: MasterClock> {
     /// Transmit this payload, then call [`Transmit::sent`] once the write completes.
     Transmit(Transmit<'a, C>),
-    /// Wait for input or a handle message, until this deadline for the response.
-    Wait(MonotonicTime),
-    /// No task is due: wait once for input or a handle message, until this time if there is one,
-    /// then poll again.
-    Idle(Option<MonotonicTime>),
+    /// Wait for input or a handle message, until this deadline if there is one: a response's,
+    /// or, when no task is due, the time the next one is.
+    Wait(Option<MonotonicTime>),
     /// The task ended and was reported, or there was none: run the scheduler.
     Schedule,
 }
