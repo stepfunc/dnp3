@@ -60,8 +60,9 @@ impl ShutdownListener {
 
     /// True if shutdown was requested, or every requesting half is dropped
     pub(crate) fn is_shutdown(&self) -> bool {
-        // the value alone misses a closure whose last value was `false`
-        *self.inner.borrow() || self.inner.is_closed()
+        // the value alone misses a closure whose last value was `false`; `has_changed` fails
+        // only once the channel is closed
+        *self.inner.borrow() || self.inner.has_changed().is_err()
     }
 }
 

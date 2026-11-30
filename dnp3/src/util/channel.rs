@@ -7,68 +7,6 @@
 use crate::app::Shutdown;
 use crate::util::shutdown::{shutdown_signal, ShutdownListener, ShutdownSignal};
 
-pub(crate) struct Receiver<T> {
-    inner: tokio::sync::mpsc::Receiver<T>,
-}
-
-pub(crate) struct Sender<T> {
-    inner: tokio::sync::mpsc::Sender<T>,
-}
-
-impl<T> Clone for Sender<T> {
-    fn clone(&self) -> Self {
-        Self {
-            inner: self.inner.clone(),
-        }
-    }
-}
-
-impl<T> std::fmt::Debug for Sender<T> {
-    fn fmt(&self, fmt: &mut std::fmt::Formatter) -> std::fmt::Result {
-        fmt.debug_struct("Sender")
-            .field("inner", &self.inner)
-            .finish()
-    }
-}
-
-pub(crate) fn request_channel<T>() -> (Sender<T>, Receiver<T>) {
-    let (tx, rx) = tokio::sync::mpsc::channel(16); // default size for all request channels
-    (Sender::new(tx), Receiver::new(rx))
-}
-
-impl<T> Receiver<T> {
-    fn new(inner: tokio::sync::mpsc::Receiver<T>) -> Self {
-        Receiver { inner }
-    }
-
-    pub(crate) async fn receive(&mut self) -> Result<T, Shutdown> {
-        match self.inner.recv().await {
-            Some(x) => Ok(x),
-            None => Err(Shutdown),
-        }
-    }
-}
-
-impl<T> Sender<T> {
-    fn new(inner: tokio::sync::mpsc::Sender<T>) -> Self {
-        Sender { inner }
-    }
-
-    pub(crate) async fn send(&self, value: T) -> Result<(), Shutdown> {
-        self.inner.send(value).await.map_err(|_| Shutdown)
-    }
-
-    /// True once the receiver is closed or dropped
-    pub(crate) fn is_closed(&self) -> bool {
-        self.inner.is_closed()
-    }
-
-    /// Wait until the receiver is closed or dropped
-    pub(crate) async fn closed(&self) {
-        self.inner.closed().await
-    }
-}
-
 /// Create a queue from API handles to a task, with a shutdown signal
 ///
 /// Shutdown is requested by [`RequestSender::shutdown`] on any clone, or by dropping every clone.

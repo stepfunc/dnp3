@@ -4,13 +4,15 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::convert::Infallible;
+
+use tokio::sync::mpsc;
 use tracing::Instrument;
 
 use crate::app::{Listener, Shutdown};
 use crate::outstation::session::task::OutstationTask;
 use crate::outstation::ConnectionState;
 use crate::phys::PhysLayer;
-use crate::util::channel::{request_channel, Receiver, Sender};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 
 /// message that gets sent to OutstationTaskAdapter when
@@ -29,7 +31,7 @@ impl NewSession {
 
 /// Wraps an outstation task allowing it to receive new physical layers from a server component
 pub(crate) struct ServerTask {
-    receiver: Receiver<NewSession>,
+    receiver: mpsc::Receiver<NewSession>,
     task: OutstationTask,
     listener: Box<dyn Listener<ConnectionState>>,
 }
@@ -38,8 +40,8 @@ impl ServerTask {
     pub(crate) fn create(
         task: OutstationTask,
         listener: Box<dyn Listener<ConnectionState>>,
-    ) -> (Self, Sender<NewSession>) {
-        let (tx, rx) = request_channel();
+    ) -> (Self, mpsc::Sender<NewSession>) {
+        let (tx, rx) = mpsc::channel(16);
         (
             Self {
                 receiver: rx,
@@ -53,8 +55,8 @@ impl ServerTask {
     async fn wait_for_session(&mut self) -> Result<NewSession, Shutdown> {
         loop {
             tokio::select! {
-                session = self.receiver.receive() => {
-                    return session;
+                session = self.receiver.recv() => {
+                    return session.ok_or(Shutdown);
                 }
                 ret = self.task.process_next_message() => {
                     if let Err(StopReason::Shutdown) = ret {
@@ -68,7 +70,11 @@ impl ServerTask {
     async fn run_one_session(&mut self, io: &mut PhysLayer) -> Result<NewSession, RunError> {
         // Let any in-flight `handle_input` finish before switching to a new connection,
         // while keeping writes and idle waits cancellable.
-        Ok(self.task.run_until(io, self.receiver.receive()).await??)
+        Ok(self
+            .task
+            .run_until(io, self.receiver.recv())
+            .await?
+            .ok_or(Shutdown)?)
     }
 
     pub(crate) async fn run_new_session(
@@ -103,14 +109,13 @@ impl ServerTask {
     }
 
     /// Run until shut down, then drain the outstation's request queue
-    pub(crate) async fn run(mut self) -> Result<(), Shutdown> {
-        let result = self.run_sessions().await;
+    pub(crate) async fn run(mut self) {
+        let Err(Shutdown) = self.run_sessions().await;
         self.task.finish().await;
-        result
     }
 
     /// Serve connections from the server, one at a time, until shut down
-    async fn run_sessions(&mut self) -> Result<(), Shutdown> {
+    async fn run_sessions(&mut self) -> Result<Infallible, Shutdown> {
         let mut session = None;
 
         loop {

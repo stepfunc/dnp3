@@ -720,31 +720,6 @@ mod lifecycle {
         }
     }
 
-    /// Ignores reads and task results
-    struct Quiet;
-
-    impl crate::master::ReadHandler for Quiet {
-        fn begin_fragment(
-            &mut self,
-            _: crate::master::ReadType,
-            _: crate::app::ResponseHeader,
-        ) -> MaybeAsync<()> {
-            MaybeAsync::ready(())
-        }
-
-        fn end_fragment(
-            &mut self,
-            _: crate::master::ReadType,
-            _: crate::app::ResponseHeader,
-        ) -> MaybeAsync<()> {
-            MaybeAsync::ready(())
-        }
-    }
-
-    impl crate::master::AssociationInformation for Quiet {}
-
-    impl crate::master::AssociationHandler for Quiet {}
-
     struct RecordingReader(Log);
 
     impl crate::master::FileReader for RecordingReader {
@@ -922,9 +897,9 @@ mod lifecycle {
                 .add_association(
                     EndpointAddress::try_new(OUTSTATION).unwrap(),
                     crate::master::AssociationConfig::quiet(),
-                    Box::new(Quiet),
-                    Box::new(Quiet),
-                    Box::new(Quiet),
+                    crate::master::test_fixtures::null(),
+                    crate::master::test_fixtures::null(),
+                    crate::master::test_fixtures::null(),
                 )
                 .await
                 .unwrap();

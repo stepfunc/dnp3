@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::Listener;
-use crate::app::Shutdown;
 use crate::link::error::LinkError;
 use crate::phys::PhysLayer;
 use crate::session::connection::{run_connection, Connection, OpenError};
@@ -13,7 +12,6 @@ use crate::session::Session;
 use crate::tcp::{
     ClientConnectionHandler, ClientState, ConnectionInfo, EndpointInner, PostConnectionHandler,
 };
-use crate::util::shutdown::ShutdownListener;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -68,19 +66,27 @@ impl ClientTask {
     }
 
     async fn connect(&mut self) -> Result<(PhysLayer, SocketAddr, Option<Arc<String>>), OpenError> {
+        // cancels resolving, connecting and any TLS handshake; the handler's callbacks are
+        // synchronous, so none is interrupted, and a cancelled connect is not a failed one
         let mut shutdown = self.session.shutdown_listener();
+        tokio::select! {
+            biased;
+            _ = shutdown.wait() => Err(OpenError::Shutdown),
+            res = self.connect_loop() => res,
+        }
+    }
+
+    async fn connect_loop(
+        &mut self,
+    ) -> Result<(PhysLayer, SocketAddr, Option<Arc<String>>), OpenError> {
         loop {
             // the handler can keep supplying endpoints that fail without waiting
-            if shutdown.is_shutdown() {
+            if self.session.is_shutdown() {
                 return Err(OpenError::Shutdown);
             }
             let conn_info = self.connect_handler.next().map_err(OpenError::Retry)?;
             let settings = conn_info.settings;
-            let connected = self
-                .connect_to_endpoint(conn_info, &mut shutdown)
-                .await
-                .map_err(|Shutdown| OpenError::Shutdown)?;
-            if let Some((phys, addr, hostname)) = connected {
+            if let Some((phys, addr, hostname)) = self.connect_to_endpoint(conn_info).await {
                 if let Some(master_address) = settings.master_address {
                     self.session.change_master_address(master_address);
                 }
@@ -92,50 +98,39 @@ impl ClientTask {
         }
     }
 
-    /// Connect to one endpoint, or fail if shutdown is requested while resolving or connecting
     async fn connect_to_endpoint(
         &mut self,
         info: ConnectionInfo,
-        shutdown: &mut ShutdownListener,
-    ) -> Result<Option<(PhysLayer, SocketAddr, Option<Arc<String>>)>, Shutdown> {
-        let hostname = match info.endpoint.inner {
-            EndpointInner::Address(addr) => {
-                let phys = self
-                    .connect_to_addr(addr, info.timeout, info.local_endpoint, None, shutdown)
-                    .await?;
-                return Ok(phys.map(|x| (x, addr, None)));
-            }
-            EndpointInner::Hostname(hostname) => hostname,
-        };
-
-        let resolved = tokio::select! {
-            _ = shutdown.wait() => return Err(Shutdown),
-            resolved = lookup_host(hostname.as_str()) => resolved,
-        };
-        let addrs = match resolved {
-            Ok(addrs) => addrs,
-            Err(err) => {
-                tracing::warn!("Unable to resolve: '{hostname}', err: {err}");
-                self.connect_handler.resolution_failed(hostname.as_str());
-                return Ok(None);
-            }
-        };
-
-        for addr in addrs {
-            let phys = self
-                .connect_to_addr(
-                    addr,
-                    info.timeout,
-                    info.local_endpoint,
-                    Some(hostname.as_str()),
-                    shutdown,
-                )
-                .await?;
-            if let Some(x) = phys {
-                return Ok(Some((x, addr, Some(hostname.clone()))));
-            }
+    ) -> Option<(PhysLayer, SocketAddr, Option<Arc<String>>)> {
+        match info.endpoint.inner {
+            EndpointInner::Address(addr) => self
+                .connect_to_addr(addr, info.timeout, info.local_endpoint, None)
+                .await
+                .map(|x| (x, addr, None)),
+            EndpointInner::Hostname(hostname) => match lookup_host(hostname.as_str()).await {
+                Ok(addrs) => {
+                    for addr in addrs {
+                        if let Some(x) = self
+                            .connect_to_addr(
+                                addr,
+                                info.timeout,
+                                info.local_endpoint,
+                                Some(hostname.as_str()),
+                            )
+                            .await
+                        {
+                            return Some((x, addr, Some(hostname.clone())));
+                        }
+                    }
+                    None
+                }
+                Err(err) => {
+                    tracing::warn!("Unable to resolve: '{hostname}', err: {err}");
+                    self.connect_handler.resolution_failed(hostname.as_str());
+                    None
+                }
+            },
         }
-        Ok(None)
     }
 
     async fn connect_to_addr(
@@ -144,8 +139,7 @@ impl ClientTask {
         timeout: Option<Duration>,
         local_endpoint: Option<SocketAddr>,
         hostname: Option<&str>,
-        shutdown: &mut ShutdownListener,
-    ) -> Result<Option<PhysLayer>, Shutdown> {
+    ) -> Option<PhysLayer> {
         let result = if addr.is_ipv4() {
             TcpSocket::new_v4()
         } else {
@@ -156,14 +150,14 @@ impl ClientTask {
             Ok(x) => x,
             Err(err) => {
                 tracing::warn!("unable to create socket: {}", err);
-                return Ok(None);
+                return None;
             }
         };
 
         if let Some(local) = local_endpoint {
             if let Err(err) = socket.bind(local) {
                 tracing::warn!("unable to bind socket to {}: {}", local, err);
-                return Ok(None);
+                return None;
             }
         }
 
@@ -173,20 +167,15 @@ impl ClientTask {
         }
         self.connect_handler.connecting(addr, hostname);
 
-        // covers the connect and any TLS handshake; a shutdown here is not a failed connect
-        let phys = tokio::select! {
-            _ = shutdown.wait() => return Err(Shutdown),
-            phys = Self::connect_socket(&self.post_connection, socket, addr, timeout) => phys,
-        };
+        let phys = self.connect_socket(socket, addr, timeout).await;
         if phys.is_none() {
             self.connect_handler.connect_failed(addr, hostname);
         }
-        Ok(phys)
+        phys
     }
 
-    /// Not a method: holding `&self` across its awaits would need the task to be `Sync`
     async fn connect_socket(
-        post_connection: &PostConnectionHandler,
+        &mut self,
         socket: TcpSocket,
         addr: SocketAddr,
         timeout: Option<Duration>,
@@ -217,7 +206,7 @@ impl ClientTask {
 
         crate::tcp::configure_client(&stream);
 
-        let phys = post_connection.post_connect(stream, &addr).await?;
+        let phys = self.post_connection.post_connect(stream, &addr).await?;
 
         tracing::info!("connected to {}", addr);
 

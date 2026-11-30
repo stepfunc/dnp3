@@ -174,6 +174,11 @@ impl<T: Transport> OutstationTask<T> {
         mut cancel: impl Future<Output = R> + Unpin,
     ) -> Result<R, RunError> {
         loop {
+            // a callback, or one run before the session started, can request shutdown, which
+            // then must not run the core's timers or stage another response
+            if self.driver.control.messages.is_shutdown() {
+                return Err(RunError::Stop(StopReason::Shutdown));
+            }
             let span = self.confirm_wait_span();
             if let ControlFlow::Break(val) = self.run_step(io, &mut cancel).instrument(span).await?
             {

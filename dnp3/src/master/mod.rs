@@ -37,7 +37,7 @@ mod relative_time_tests;
 pub(crate) mod session;
 pub(crate) mod tasks;
 #[cfg(test)]
-mod test_fixtures;
+pub(crate) mod test_fixtures;
 #[cfg(test)]
 mod test_objects;
 #[cfg(test)]

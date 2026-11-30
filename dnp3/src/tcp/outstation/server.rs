@@ -16,7 +16,6 @@ use crate::phys::{PhysAddr, PhysLayer, Socket};
 use crate::tcp::accept::{Acceptor, Listen};
 use crate::tcp::server_task::{NewSession, ServerTask as OutstationServerTask};
 use crate::tcp::{AddressFilter, FilterError, ServerHandle};
-use crate::util::channel::Sender;
 use crate::util::lifecycle::Enabled;
 use crate::util::shutdown::ShutdownListener;
 use std::net::SocketAddr;
@@ -26,7 +25,7 @@ struct OutstationInfo {
     filter: AddressFilter,
     handle: OutstationHandle,
     /// how we notify the outstation adapter task to switch to new socket
-    sender: Sender<NewSession>,
+    sender: tokio::sync::mpsc::Sender<NewSession>,
 }
 
 impl OutstationInfo {
@@ -161,10 +160,7 @@ impl Server {
             filter,
         )?;
 
-        let future = async move {
-            let _: Result<(), crate::app::Shutdown> = adapter.run().await;
-        };
-        Ok((handle, future))
+        Ok((handle, adapter.run()))
     }
 
     /// Associate an outstation with the TCP server and return a concrete task without spawning it.
@@ -339,8 +335,9 @@ impl Server {
         let mut acceptor = Acceptor::new(listener);
         loop {
             tokio::select! {
-                _ = self.accept_one(&mut acceptor) => {}
+                biased;
                 _ = shutdown_rx.wait() => break,
+                _ = self.accept_one(&mut acceptor) => {}
             }
         }
 
@@ -382,14 +379,15 @@ impl Server {
         // a route that goes away during the handshake or the handoff must not hold up the accept
         // loop, and with it every other outstation
         let result = tokio::select! {
-            result = Self::hand_off(&self.connection_handler, route, stream, id, addr) => result,
+            biased;
             _ = route.unavailable() => Err(Shutdown),
+            result = Self::hand_off(&self.connection_handler, route, stream, id, addr) => result,
         };
         if result.is_err() {
             tracing::warn!("outstation is shut down, closing connection from {}", addr);
         }
 
-        // retiring a route whose adapter went away after the handoff drops the socket queued for it
+        // retiring a route whose adapter went away after the handoff releases its handle and sender
         self.outstations.retain(OutstationInfo::is_available);
     }
 
@@ -403,7 +401,11 @@ impl Server {
         addr: SocketAddr,
     ) -> Result<(), Shutdown> {
         match handler.handle(stream, addr).await {
-            Some(phys) => route.sender.send(NewSession::new(id, phys)).await,
+            Some(phys) => route
+                .sender
+                .send(NewSession::new(id, phys))
+                .await
+                .map_err(|_| Shutdown),
             None => Ok(()),
         }
     }

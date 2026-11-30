@@ -261,6 +261,10 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
         };
 
         tokio::select! {
+            biased;
+            _ = self.shutdown_listener.wait() => {
+                Err(Shutdown)
+            }
             (stream, addr) = accept_connection  => {
                 Ok(TaskEvent::Accept(stream, addr))
             }
@@ -268,9 +272,6 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
                 // a task that panicked or was cancelled is a failure to identify the link
                 let res = res.unwrap_or_else(|err| Err(std::io::Error::other(err)));
                 Ok(TaskEvent::LinkId(res))
-            }
-            _ = self.shutdown_listener.wait() => {
-                Err(Shutdown)
             }
         }
     }
