@@ -8,7 +8,6 @@ use super::phase::{Phase, PollOutcome};
 use crate::app::BufferSize;
 use crate::master::association::{AssociationMap, MasterClock, Next};
 use crate::master::error::TaskErrorKind;
-use crate::master::tasks::AssociationTask;
 use crate::transport::{Outbound, TransportResponse};
 use crate::util::buffer::Buffer;
 use crate::util::clock::MonotonicTime;
@@ -35,31 +34,22 @@ impl<C: MasterClock> MasterCore<C> {
         &mut self.associations
     }
 
-    /// Take one step of the scheduler: the next task to run, or how long to idle, with the tracing
-    /// span everything done for it runs in, the task's or none when idle. The scheduler has
-    /// already prepared the task, which for a time sync reads the system time
-    pub(super) fn schedule(&mut self) -> (Work, tracing::Span) {
-        match self.associations.next_task() {
+    /// Take one step of the scheduler: start the next task, staging its first request, or idle
+    /// until one is due. Returns it with the tracing span everything done for it runs in, the
+    /// task's or none when idle. Preparing a time sync reads the system time
+    pub(super) fn schedule(&mut self) -> (Running<'_, C>, tracing::Span) {
+        let (phase, span) = match self.associations.next_task() {
             Next::Now(task) => {
                 let id = task.details.get_id();
                 let span =
                     tracing::info_span!("task", "type" = ?id, "dest" = task.dest.link.raw_value());
-                (Work::Task(task), span)
+                let phase = span.in_scope(|| Phase::start(task, &mut self.associations));
+                (phase, span)
             }
-            Next::NotBefore(time) => (Work::Idle(Some(time)), tracing::Span::none()),
-            Next::None => (Work::Idle(None), tracing::Span::none()),
-        }
-    }
-
-    /// Start a task [`Self::schedule`] returned, staging its first request
-    pub(super) fn start(&mut self, task: AssociationTask) -> Running<'_, C> {
-        let phase = Phase::start(task, &mut self.associations);
-        self.run(phase)
-    }
-
-    /// Run with no task, to process what arrives while idle
-    pub(super) fn idle(&mut self) -> Running<'_, C> {
-        self.run(Phase::idle())
+            Next::NotBefore(time) => (Phase::idle(Some(time)), tracing::Span::none()),
+            Next::None => (Phase::idle(None), tracing::Span::none()),
+        };
+        (self.run(phase), span)
     }
 
     /// Reset every association, between communication sessions
@@ -74,14 +64,6 @@ impl<C: MasterClock> MasterCore<C> {
             associations: &mut self.associations,
         }
     }
-}
-
-/// What the scheduler chose
-pub(super) enum Work {
-    /// Run this task until it ends
-    Task(AssociationTask),
-    /// No task is ready: wait once, until this time if there is one
-    Idle(Option<MonotonicTime>),
 }
 
 /// A task, or an idle wait, from its start until the scheduler runs again. It owns the task, so
@@ -103,6 +85,7 @@ impl<C: MasterClock> Running<'_, C> {
         match self.phase.poll(self.tx, self.associations) {
             PollOutcome::Schedule => Output::Schedule,
             PollOutcome::Wait(deadline) => Output::Wait(deadline),
+            PollOutcome::Idle(until) => Output::Idle(until),
             PollOutcome::Transmit(outbound) => Output::Transmit(Transmit {
                 outbound,
                 phase: &mut self.phase,
@@ -133,6 +116,9 @@ pub(super) enum Output<'a, C: MasterClock> {
     Transmit(Transmit<'a, C>),
     /// Wait for input or a handle message, until this deadline for the response.
     Wait(MonotonicTime),
+    /// No task is due: wait once for input or a handle message, until this time if there is one,
+    /// then poll again.
+    Idle(Option<MonotonicTime>),
     /// The task ended and was reported, or there was none: run the scheduler.
     Schedule,
 }

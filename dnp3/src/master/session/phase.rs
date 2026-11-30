@@ -36,9 +36,10 @@ pub(super) struct Phase {
 }
 
 impl Phase {
-    pub(super) fn idle() -> Self {
+    /// No task is due: the first poll waits once, until `until` if there is a time
+    pub(super) fn idle(until: Option<MonotonicTime>) -> Self {
         Self {
-            state: State::idle(),
+            state: State::IdleUntil(until),
         }
     }
 
@@ -60,6 +61,7 @@ impl Phase {
         err: TaskErrorKind,
     ) {
         match self.state {
+            State::IdleUntil(_) => {}
             State::Waiting(waiting) => waiting.fail(associations, err),
             State::Staged(staged) => staged.fail(associations, err),
         }
@@ -77,6 +79,7 @@ impl Phase {
         associations: &mut AssociationMap<C>,
     ) -> PollOutcome<'a> {
         match self.take() {
+            State::IdleUntil(until) => PollOutcome::Idle(until),
             State::Staged(staged) => match staged.outbound(tx) {
                 Ok(outbound) => {
                     self.state = State::Staged(staged);
@@ -110,6 +113,7 @@ impl Phase {
     ) {
         credit_link_activity(associations, &input);
         self.state = match self.take() {
+            State::IdleUntil(_) => Waiting::Idle.on_input(associations, input).await,
             State::Waiting(waiting) => waiting.on_input(associations, input).await,
             State::Staged(staged) => {
                 tracing::warn!("ignoring input while a transmission is staged");
@@ -137,10 +141,13 @@ impl Phase {
 pub(super) enum PollOutcome<'a> {
     Schedule,
     Wait(MonotonicTime),
+    Idle(Option<MonotonicTime>),
     Transmit(Outbound<'a>),
 }
 
 enum State {
+    /// Idle before the first poll, which waits once until this time if there is one
+    IdleUntil(Option<MonotonicTime>),
     Waiting(Waiting),
     Staged(StagedTx),
 }

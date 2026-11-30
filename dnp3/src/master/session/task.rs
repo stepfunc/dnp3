@@ -6,7 +6,7 @@
 
 use tracing::Instrument;
 
-use super::core::{MasterCore, Output, Running, Transmit, Work};
+use super::core::{MasterCore, Output, Running, Transmit};
 use crate::app::parse::options::ParseOptions;
 use crate::decode::DecodeLevel;
 use crate::link::error::LinkError;
@@ -179,8 +179,7 @@ impl<T: Transport> Driver<T> {
         // a write or a wait sees a shutdown, but a task can fail without either (a poll that
         // can't be formatted), and one that is due again each time would never reach them
         self.check_shutdown()?;
-        let (work, span) = core.schedule();
-        if let Err(err) = self.run_work(io, core, work).instrument(span).await {
+        if let Err(err) = self.run_work(io, core).await {
             // a failing task's callbacks can request shutdown: report it instead of the link
             // error, so the connection doesn't retry, and leave the reset to `finish`, which
             // drains the queue first
@@ -198,26 +197,22 @@ impl<T: Transport> Driver<T> {
         Ok(())
     }
 
-    /// Run a task until it ends, or idle once, failing the task if the session ends with it
+    /// Run the next task until it ends, or idle once, failing the task if the session ends with it
     async fn run_work(
         &mut self,
         io: &mut PhysLayer,
         core: &mut MasterCore<TokioClock>,
-        work: Work,
     ) -> Result<(), RunError> {
-        let mut running = match work {
-            Work::Task(task) => core.start(task),
-            Work::Idle(until) => {
-                let mut running = core.idle();
-                self.wait(io, until, &mut running).await?;
-                running
+        let (mut running, span) = core.schedule();
+        async {
+            let result = self.drive(io, &mut running).await;
+            if let Err(err) = result {
+                running.fail(err.into());
             }
-        };
-        let result = self.drive(io, &mut running).await;
-        if let Err(err) = result {
-            running.fail(err.into());
+            result
         }
-        result
+        .instrument(span)
+        .await
     }
 
     async fn drive(
@@ -229,6 +224,7 @@ impl<T: Transport> Driver<T> {
             match running.poll() {
                 Output::Transmit(tx) => self.transmit(io, tx).await?,
                 Output::Wait(deadline) => self.wait(io, Some(deadline), running).await?,
+                Output::Idle(until) => self.wait(io, until, running).await?,
                 Output::Schedule => return Ok(()),
             }
         }
