@@ -940,7 +940,7 @@ fn define_association_config(
             "Automatic tasks retry strategy",
         )?
         .add(&keep_alive,
-             DurationType::Seconds,
+             DurationType::Milliseconds,
              doc("Period of inactivity before sending a REQUEST_LINK_STATUS to the outstation").details("A value of zero turns keep-alives off. There is no maximum.")
         )?
         .add(&auto_integrity_scan_on_buffer_overflow,
