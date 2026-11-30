@@ -390,7 +390,7 @@ impl Server {
         // that goes away must not hold up the accept loop, and with it every other outstation
         let result = tokio::select! {
             biased;
-            _ = shutdown.wait() => Err(Shutdown),
+            _ = shutdown.wait() => return,
             _ = route.unavailable() => Err(Shutdown),
             result = Self::hand_off(&self.connection_handler, route, stream, id, addr) => result,
         };
