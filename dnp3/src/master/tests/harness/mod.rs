@@ -98,7 +98,7 @@ async fn create(
     };
 
     // Create the master session
-    let (tx, rx) = crate::util::channel::request_queue();
+    let (master, rx) = MasterChannel::create(MasterChannelType::Stream);
     let mut task = MasterTask::<MockTransport>::with_transport(
         Enabled::Yes,
         AssociationMap::new(),
@@ -106,8 +106,6 @@ async fn create(
         task_config,
         rx,
     );
-
-    let master = MasterChannel::new(tx, MasterChannelType::Stream);
 
     task.set_rx_frame_info(FrameInfo::new(
         outstation_address,

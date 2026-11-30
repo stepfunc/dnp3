@@ -353,7 +353,7 @@ impl SessionTask {
         accept: AcceptConfig,
         link_id: Option<&LinkIdentity>,
     ) -> Option<(Self, MasterChannel)> {
-        let (tx, rx) = crate::util::channel::request_queue();
+        let (channel, rx) = MasterChannel::create(MasterChannelType::Stream);
         let mut task = MasterTask::new(
             Enabled::No,
             LinkModes::stream(accept.error_mode),
@@ -371,7 +371,7 @@ impl SessionTask {
             phys,
             session: Session::master(task),
         };
-        Some((task, MasterChannel::new(tx, MasterChannelType::Stream)))
+        Some((task, channel))
     }
 
     fn spawn(self, addr: SocketAddr, conn_id: u64) {

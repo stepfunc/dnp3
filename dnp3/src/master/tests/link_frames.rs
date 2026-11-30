@@ -98,7 +98,7 @@ impl Harness {
     async fn create(info: Box<dyn AssociationInformation>) -> Self {
         let (io, handle) = sfio_tokio_mock_io::mock();
         let mut io = PhysLayer::mock(io);
-        let (tx, rx) = crate::util::channel::request_queue();
+        let (master, rx) = MasterChannel::create(MasterChannelType::Stream);
         let mut task = MasterTask::new(
             Enabled::Yes,
             LinkModes::stream(LinkErrorMode::Discard),
@@ -111,7 +111,6 @@ impl Harness {
             rx,
         );
         let task = tokio::spawn(async move { task.run(&mut io).await });
-        let master = MasterChannel::new(tx, MasterChannelType::Stream);
         let association = master
             .add_association(OUTSTATION, config(), null(), null(), info)
             .await

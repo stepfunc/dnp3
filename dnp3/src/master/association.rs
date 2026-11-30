@@ -33,7 +33,6 @@ use crate::master::{AssociationInformation, ReadHandler, ReadType, TaskType};
 use crate::master::promise::Promise;
 use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicClock, MonotonicTime, TokioClock};
-use crate::util::lifecycle::RunError;
 
 /// Configuration for a master association
 #[derive(Debug, Copy, Clone)]
@@ -579,8 +578,8 @@ impl<C: MasterClock> Association<C> {
         }
     }
 
-    fn reset(&mut self, err: RunError) {
-        self.fail_queued_requests(err.into());
+    fn reset(&mut self, err: TaskErrorKind) {
+        self.fail_queued_requests(err);
 
         // Reset the auto tasks
         self.auto_tasks.reset();
@@ -944,7 +943,7 @@ impl<C: MasterClock> AssociationMap<C> {
         }
     }
 
-    pub(crate) fn reset(&mut self, err: RunError) {
+    pub(crate) fn reset(&mut self, err: TaskErrorKind) {
         for association in &mut self.map.values_mut() {
             association.reset(err);
         }

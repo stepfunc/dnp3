@@ -138,14 +138,13 @@ mod tests {
 
     #[tokio::test]
     async fn retry_wait_accepts_a_delay_too_long_to_represent() {
-        let (tx, rx) = crate::util::channel::request_queue();
+        let (channel, rx) = MasterChannel::create(MasterChannelType::Stream);
         let mut session = Session::master(MasterTask::new(
             Enabled::Yes,
             LinkModes::test(),
             MasterChannelConfig::new(EndpointAddress::raw(1)),
             rx,
         ));
-        let channel = MasterChannel::new(tx, MasterChannelType::Stream);
 
         let (result, _) = tokio::join!(session.wait_for_retry(Duration::MAX), channel.disable());
         assert!(matches!(result, Err(StopReason::Disable)));

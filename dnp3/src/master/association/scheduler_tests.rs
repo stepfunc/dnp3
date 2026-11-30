@@ -1068,7 +1068,7 @@ async fn run(case: Case) -> Result<(), TestCaseError> {
             }
             Op::Reconnect => {
                 model.reconnect();
-                system.map.reset(RunError::Link(LinkError::Stdio(
+                system.map.reset(TaskErrorKind::Link(LinkError::Stdio(
                     std::io::ErrorKind::ConnectionReset,
                 )));
             }

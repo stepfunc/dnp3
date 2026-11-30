@@ -6,12 +6,13 @@
 
 use tracing::Instrument;
 
-use super::core::{MasterCore, Output, Running, Transmit, Work};
+use super::core::{MasterCore, Output, Running, Transmit};
 use crate::app::parse::options::ParseOptions;
 use crate::decode::DecodeLevel;
 use crate::link::error::LinkError;
 use crate::link::reader::LinkModes;
 use crate::master::association::{AssociationMap, MasterClock};
+use crate::master::error::TaskErrorKind;
 use crate::master::messages::{MasterMsg, Message};
 use crate::master::MasterChannelConfig;
 use crate::phys::PhysLayer;
@@ -155,7 +156,7 @@ impl<T: Transport> MasterTask<T> {
     pub(crate) async fn finish(self) {
         let Self { mut core, driver } = self;
         driver.control.messages.close_and_drain().await;
-        core.reset(RunError::Stop(StopReason::Shutdown));
+        core.reset(TaskErrorKind::Shutdown);
     }
 }
 
@@ -178,13 +179,12 @@ impl<T: Transport> Driver<T> {
         // a write or a wait sees a shutdown, but a task can fail without either (a poll that
         // can't be formatted), and one that is due again each time would never reach them
         self.check_shutdown()?;
-        let (work, span) = core.schedule();
-        if let Err(err) = self.run_work(io, core, work).instrument(span).await {
+        if let Err(err) = self.run_work(io, core).await {
             // a failing task's callbacks can request shutdown: report it instead of the link
             // error, so the connection doesn't retry, and leave the reset to `finish`, which
             // drains the queue first
             self.check_shutdown()?;
-            core.reset(err);
+            core.reset(err.into());
             return Err(err);
         }
         Ok(())
@@ -197,26 +197,22 @@ impl<T: Transport> Driver<T> {
         Ok(())
     }
 
-    /// Run a task until it ends, or idle once, failing the task if the session ends with it
+    /// Run the next task until it ends, or idle once, failing the task if the session ends with it
     async fn run_work(
         &mut self,
         io: &mut PhysLayer,
         core: &mut MasterCore<TokioClock>,
-        work: Work,
     ) -> Result<(), RunError> {
-        let mut running = match work {
-            Work::Task(task) => core.start(task),
-            Work::Idle(until) => {
-                let mut running = core.idle();
-                self.wait(io, until, &mut running).await?;
-                running
+        let (mut running, span) = core.schedule();
+        async {
+            let result = self.drive(io, &mut running).await;
+            if let Err(err) = result {
+                running.fail(err.into());
             }
-        };
-        let result = self.drive(io, &mut running).await;
-        if let Err(err) = result {
-            running.fail(err);
+            result
         }
-        result
+        .instrument(span)
+        .await
     }
 
     async fn drive(
@@ -227,7 +223,7 @@ impl<T: Transport> Driver<T> {
         loop {
             match running.poll() {
                 Output::Transmit(tx) => self.transmit(io, tx).await?,
-                Output::Wait(deadline) => self.wait(io, Some(deadline), running).await?,
+                Output::Wait(deadline) => self.wait(io, deadline, running).await?,
                 Output::Schedule => return Ok(()),
             }
         }

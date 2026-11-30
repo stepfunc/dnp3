@@ -13,7 +13,7 @@ use crate::app::Shutdown;
 use crate::decode::DecodeLevel;
 use crate::outstation::database::{Database, DatabaseHandle};
 use crate::outstation::session::task::{ConfigurationChange, OutstationMessage};
-use crate::util::channel::RequestSender;
+use crate::util::channel::{RequestReceiver, RequestSender};
 
 /// database API to add/remove/update values
 pub mod database;
@@ -47,6 +47,12 @@ impl std::fmt::Debug for OutstationHandle {
 }
 
 impl OutstationHandle {
+    /// Create a handle and the queue its task receives from
+    pub(crate) fn create(database: DatabaseHandle) -> (Self, RequestReceiver<OutstationMessage>) {
+        let (sender, receiver) = crate::util::channel::request_queue();
+        (Self { database, sender }, receiver)
+    }
+
     /// Get a handle to the associated database
     pub fn get_database_handle(&self) -> DatabaseHandle {
         self.database.clone()

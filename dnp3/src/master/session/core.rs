@@ -7,11 +7,10 @@
 use super::phase::{Phase, PollOutcome};
 use crate::app::BufferSize;
 use crate::master::association::{AssociationMap, MasterClock, Next};
-use crate::master::tasks::AssociationTask;
+use crate::master::error::TaskErrorKind;
 use crate::transport::{Outbound, TransportResponse};
 use crate::util::buffer::Buffer;
 use crate::util::clock::MonotonicTime;
-use crate::util::lifecycle::RunError;
 
 /// Sans-I/O DNP3 master application layer: the associations, their scheduler, and the transmit
 /// buffer. Each task, or idle wait, runs as a [`Running`] that owns its solicited response phase.
@@ -35,35 +34,27 @@ impl<C: MasterClock> MasterCore<C> {
         &mut self.associations
     }
 
-    /// Take one step of the scheduler: the next task to run, or how long to idle, with the tracing
-    /// span everything done for it runs in, the task's or none when idle. The scheduler has
-    /// already prepared the task, which for a time sync reads the system time
-    pub(super) fn schedule(&mut self) -> (Work, tracing::Span) {
-        match self.associations.next_task() {
+    /// Take one step of the scheduler: start the next task, staging its first request, or idle
+    /// until one is due. Returns it with the tracing span everything done for it runs in, the
+    /// task's or none when idle. Preparing a time sync reads the system time
+    pub(super) fn schedule(&mut self) -> (Running<'_, C>, tracing::Span) {
+        let (phase, span) = match self.associations.next_task() {
             Next::Now(task) => {
                 let id = task.details.get_id();
                 let span =
-                    tracing::info_span!("task", "type" = ?id, "dest" = task.dest.link.raw_value());
-                (Work::Task(task), span)
+                    tracing::info_span!("task", "type" = ?id, "dest" = task.dest.link.raw_value())
+                        .entered();
+                let phase = Phase::start(task, &mut self.associations);
+                (phase, span.exit())
             }
-            Next::NotBefore(time) => (Work::Idle(Some(time)), tracing::Span::none()),
-            Next::None => (Work::Idle(None), tracing::Span::none()),
-        }
-    }
-
-    /// Start a task [`Self::schedule`] returned, staging its first request
-    pub(super) fn start(&mut self, task: AssociationTask) -> Running<'_, C> {
-        let phase = Phase::start(task, &mut self.associations);
-        self.run(phase)
-    }
-
-    /// Run with no task, to process what arrives while idle
-    pub(super) fn idle(&mut self) -> Running<'_, C> {
-        self.run(Phase::idle())
+            Next::NotBefore(time) => (Phase::idle(Some(time)), tracing::Span::none()),
+            Next::None => (Phase::idle(None), tracing::Span::none()),
+        };
+        (self.run(phase), span)
     }
 
     /// Reset every association, between communication sessions
-    pub(super) fn reset(&mut self, err: RunError) {
+    pub(super) fn reset(&mut self, err: TaskErrorKind) {
         self.associations.reset(err);
     }
 
@@ -74,14 +65,6 @@ impl<C: MasterClock> MasterCore<C> {
             associations: &mut self.associations,
         }
     }
-}
-
-/// What the scheduler chose
-pub(super) enum Work {
-    /// Run this task until it ends
-    Task(AssociationTask),
-    /// No task is ready: wait once, until this time if there is one
-    Idle(Option<MonotonicTime>),
 }
 
 /// A task, or an idle wait, from its start until the scheduler runs again. It owns the task, so
@@ -121,7 +104,7 @@ impl<C: MasterClock> Running<'_, C> {
     }
 
     /// Fail the task with `err`, when the session ends with it
-    pub(super) fn fail(self, err: RunError) {
+    pub(super) fn fail(self, err: TaskErrorKind) {
         self.phase.fail(self.associations, err);
     }
 }
@@ -131,8 +114,9 @@ impl<C: MasterClock> Running<'_, C> {
 pub(super) enum Output<'a, C: MasterClock> {
     /// Transmit this payload, then call [`Transmit::sent`] once the write completes.
     Transmit(Transmit<'a, C>),
-    /// Wait for input or a handle message, until this deadline for the response.
-    Wait(MonotonicTime),
+    /// Wait for input or a handle message, until this deadline if there is one: a response's,
+    /// or, when no task is due, the time the next one is.
+    Wait(Option<MonotonicTime>),
     /// The task ended and was reported, or there was none: run the scheduler.
     Schedule,
 }

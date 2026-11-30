@@ -333,14 +333,10 @@ impl Server {
         tracing::info!("accepting connections");
 
         let mut acceptor = Acceptor::new(listener);
-        loop {
-            // a shutdown also cancels a connection being handed off. Biased, so it wins over a
-            // connection that is ready
-            tokio::select! {
-                biased;
-                _ = shutdown_rx.wait() => break,
-                _ = self.accept_one(&mut acceptor) => {}
-            }
+        while let Ok((stream, addr)) = Self::next_connection(&mut acceptor, &mut shutdown_rx).await
+        {
+            self.process_connection(stream, addr, &mut shutdown_rx)
+                .await;
         }
 
         tracing::info!("shutting down outstations");
@@ -354,13 +350,25 @@ impl Server {
         Shutdown
     }
 
-    async fn accept_one<L: Listen>(&mut self, acceptor: &mut Acceptor<L>) {
-        let (stream, addr) = acceptor.accept().await;
-        crate::tcp::configure_server(&stream);
-        self.process_connection(stream, addr).await;
+    async fn next_connection<L: Listen>(
+        acceptor: &mut Acceptor<L>,
+        shutdown: &mut ShutdownListener,
+    ) -> Result<(L::Stream, SocketAddr), Shutdown> {
+        // biased, so a shutdown wins over a connection that is ready
+        tokio::select! {
+            biased;
+            _ = shutdown.wait() => Err(Shutdown),
+            accepted = acceptor.accept() => Ok(accepted),
+        }
     }
 
-    async fn process_connection<S: Socket>(&mut self, stream: S, addr: SocketAddr) {
+    async fn process_connection<S: Socket>(
+        &mut self,
+        stream: S,
+        addr: SocketAddr,
+        shutdown: &mut ShutdownListener,
+    ) {
+        crate::tcp::configure_server(&stream);
         let id = self.connection_id;
         self.connection_id = self.connection_id.wrapping_add(1);
 
@@ -378,10 +386,11 @@ impl Server {
             return;
         };
 
-        // a route that goes away during the handshake or the handoff must not hold up the accept
-        // loop, and with it every other outstation
+        // a handshake or a handoff can stall: a shutdown of the server cuts it short, and a route
+        // that goes away must not hold up the accept loop, and with it every other outstation
         let result = tokio::select! {
             biased;
+            _ = shutdown.wait() => return,
             _ = route.unavailable() => Err(Shutdown),
             result = Self::hand_off(&self.connection_handler, route, stream, id, addr) => result,
         };
