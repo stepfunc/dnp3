@@ -265,13 +265,14 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
             _ = self.shutdown_listener.wait() => {
                 Err(Shutdown)
             }
-            (stream, addr) = accept_connection  => {
-                Ok(TaskEvent::Accept(stream, addr))
-            }
+            // reaping first frees slots, and can't starve accepts since the tasks are bounded
             Some(res) = self.link_id_tasks.join_next(), if !self.link_id_tasks.is_empty() => {
                 // a task that panicked or was cancelled is a failure to identify the link
                 let res = res.unwrap_or_else(|err| Err(std::io::Error::other(err)));
                 Ok(TaskEvent::LinkId(res))
+            }
+            (stream, addr) = accept_connection  => {
+                Ok(TaskEvent::Accept(stream, addr))
             }
         }
     }
@@ -955,6 +956,35 @@ mod tests {
                 server.events.recv().await,
                 Some(Event::StartWithLinkId(1024, 1))
             );
+        })
+        .await;
+    }
+
+    // catches accepting a waiting peer before handing off an identified one, which a steady stream
+    // of connections would starve
+    #[tokio::test(start_paused = true)]
+    async fn an_identified_peer_is_handed_off_before_the_next_peer_is_accepted() {
+        watchdog(async {
+            let (listener, mut peers) = FaultyListener::new(&[]);
+            let (mut first, first_addr) = peers.connect(LOOPBACK);
+            let mut server = FaultyServer::spawn(listener, true);
+            assert_eq!(server.events.recv().await, Some(Event::Accept));
+            peers.accepts(first_addr).await;
+
+            // the first peer's identification and the next peer are ready at the same time
+            first.write_all(&OUTSTATION_REQUEST).await.unwrap();
+            let (_next, next_addr) = peers.connect(LOOPBACK);
+
+            assert_eq!(
+                server.events.recv().await,
+                Some(Event::AcceptLinkId(1024, 1))
+            );
+            assert_eq!(
+                server.events.recv().await,
+                Some(Event::StartWithLinkId(1024, 1))
+            );
+            assert_eq!(server.events.recv().await, Some(Event::Accept));
+            peers.accepts(next_addr).await;
         })
         .await;
     }
