@@ -855,7 +855,7 @@ class Dnp3IntegrationPlugin extends IntegrationPlugin {
 
     // Outstation config
     dnp3Config.features.selfAddress = config.linkConfig.selfAddressSupport
-    dnp3Config.keepAliveTimeout = Duration.ofDays(30)
+    dnp3Config.keepAlive = Duration.ZERO
     dnp3Config.confirmTimeout = Duration.ofMillis(config.outstationConfig.confirmTimeoutMs)
     dnp3Config.selectTimeout = Duration.ofMillis(config.outstationConfig.selectTimeoutMs)
     dnp3Config.solicitedBufferSize = ushort(config.outstationConfig.fragmentSize)

@@ -41,7 +41,7 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::app::{BufferSize, FunctionCode, Iin, Iin1, Iin2, Sequence, Timeout, Variation};
+use crate::app::{BufferSize, FunctionCode, Iin, Iin1, Iin2, Period, Sequence, Timeout, Variation};
 use crate::decode::DecodeLevel;
 use crate::link::reader::LinkModes;
 use crate::link::{EndpointAddress, LinkErrorMode};
@@ -121,9 +121,9 @@ fn quiet(response_timeout: u64) -> AssociationConfig {
 }
 
 /// [`quiet`] with a keep-alive timeout
-fn keep_alive(response_timeout: u64, keep_alive_timeout: Duration) -> AssociationConfig {
+fn keep_alive(response_timeout: u64, keep_alive: Duration) -> AssociationConfig {
     AssociationConfig {
-        keep_alive_timeout: Some(Timeout::from_duration(keep_alive_timeout).unwrap()),
+        keep_alive: Some(Period::saturating(keep_alive)),
         ..quiet(response_timeout)
     }
 }

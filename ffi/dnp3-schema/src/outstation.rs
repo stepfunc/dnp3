@@ -872,7 +872,7 @@ fn define_outstation_config(
     let features = Name::create("features")?;
     let max_unsolicited_retries = Name::create("max_unsolicited_retries")?;
     let unsolicited_retry_delay = Name::create("unsolicited_retry_delay")?;
-    let keep_alive_timeout = Name::create("keep_alive_timeout")?;
+    let keep_alive = Name::create("keep_alive")?;
     let max_read_request_headers = Name::create("max_read_request_headers")?;
     let max_controls_per_request = Name::create("max_controls_per_request")?;
     let class_zero = Name::create("class_zero")?;
@@ -930,10 +930,10 @@ fn define_outstation_config(
             "Delay to wait before retrying an unsolicited response",
         )?
         .add(
-            &keep_alive_timeout,
+            &keep_alive,
             DurationType::Milliseconds,
-            doc("Delay of inactivity before sending a REQUEST_LINK_STATUS to the master")
-                .details("A value of zero means no automatic keep-alive will be sent."),
+            doc("Period of inactivity before sending a REQUEST_LINK_STATUS to the master")
+                .details("A value of zero turns keep-alives off. There is no maximum."),
         )?
         .add(&max_read_request_headers, Primitive::U16, doc("Limits the selections or headers processed in a READ request.").details("Internally, this controls the size of pre-allocated buffers used to process requests. A minimum value of 64 is always enforced.").details("A READ processed right away counts only the static selections it makes: one per static header that selects points, and one per class 0 type that has points. Event headers, and headers that select nothing, don't count. A READ that arrives while the outstation waits for an unsolicited confirm is held as pending, and holding it counts each header that parses, event headers included.").details("Past the limit, further selections or headers are ignored, the rest are answered, and the response sets the PARAMETER_ERROR IIN bit. Device attributes (group 0) have a separate, fixed limit of 32 selections per READ.").details("Independent of this limit, a READ whose selection visits more points, events or attribute sets than a fixed multiple of the database is answered with PARAMETER_ERROR and no objects."))?
         .add(&max_controls_per_request, Primitive::U16, doc("Maximum number of controls in a single request."))?
@@ -949,7 +949,7 @@ fn define_outstation_config(
         .default(&features, InitializerDefault::DefaultStruct)?
         .default(&max_unsolicited_retries, NumberValue::U32(u32::MAX))?
         .default(&unsolicited_retry_delay, Duration::from_secs(5))?
-        .default(&keep_alive_timeout, Duration::from_secs(60))?
+        .default(&keep_alive, Duration::from_secs(60))?
         .default(&max_read_request_headers, NumberValue::U16(64))?
         .default(&max_controls_per_request, NumberValue::U16(u16::MAX))?
         .default_struct(&class_zero)?

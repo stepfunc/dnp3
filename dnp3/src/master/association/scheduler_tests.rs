@@ -60,10 +60,9 @@ use super::*;
 use crate::app::format::write::start_response;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
-use crate::app::{ControlField, Iin1, Iin2, ResponseFunction};
+use crate::app::{ControlField, Iin1, Iin2, Period, ResponseFunction};
 use crate::link::error::LinkError;
 use crate::master::error::{TaskError, TaskErrorKind};
-use crate::master::poll::PollPeriod;
 use crate::master::request::ReadRequest;
 use crate::master::session::read::ReadOutcome;
 use crate::master::tasks::read::SingleReadTask;
@@ -169,9 +168,7 @@ impl Config {
                 .time_sync
                 .then_some(TimeSyncProcedure::DirectWriteAbsTime),
             auto_tasks_retry_strategy: RetryStrategy::new(self.retry_min, self.retry_max),
-            keep_alive_timeout: self
-                .keep_alive
-                .map(|delay| Timeout::from_duration(delay).unwrap()),
+            keep_alive: self.keep_alive.map(Period::saturating),
             auto_integrity_scan_on_buffer_overflow: self.integrity_on_overflow,
             event_scan_on_events_available: self.event_scan,
             max_queued_user_requests: 1000,
@@ -936,7 +933,7 @@ async fn apply(
         Event::AddPoll(n, period) => {
             if let Some(index) = model.live(n) {
                 if let Some(association) = model.association(index) {
-                    let period = period.max(PollPeriod::MIN);
+                    let period = period.max(Period::MIN);
                     association.polls.push(Some(ModelPoll {
                         period,
                         next: now.saturating_add(period),

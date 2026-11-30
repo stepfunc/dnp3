@@ -7,7 +7,7 @@
 use tokio::task::JoinHandle;
 use tokio::time::{Duration, Instant};
 
-use crate::app::{FunctionCode, Timeout};
+use crate::app::{FunctionCode, Period};
 use crate::decode::{
     AppDecodeLevel, DecodeLevel, LinkDecodeLevel, PhysDecodeLevel, TransportDecodeLevel,
 };
@@ -565,7 +565,7 @@ async fn unsolicited_confirm_wait_drops_requests_from_another_master() {
     }
 }
 
-const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(10);
+const KEEP_ALIVE_PERIOD: Duration = Duration::from_secs(10);
 const ACTIVITY_AT: Duration = Duration::from_secs(4);
 
 /// send `frame` at 4 seconds, expecting `response`, and return when the link status request goes out
@@ -575,7 +575,7 @@ async fn link_status_request_after(
     frame: &[u8],
     response: Option<(u16, &[u8])>,
 ) -> Duration {
-    config.keep_alive_timeout = Some(Timeout::from_duration(KEEP_ALIVE_TIMEOUT).unwrap());
+    config.keep_alive = Some(Period::saturating(KEEP_ALIVE_PERIOD));
     let start = Instant::now();
     let mut harness = LinkHarness::new(config, level);
     tokio::time::advance(ACTIVITY_AT).await;
@@ -603,7 +603,7 @@ async fn header_error_from_another_master_does_not_postpone_the_link_status_requ
                     None,
                 )
                 .await,
-                KEEP_ALIVE_TIMEOUT
+                KEEP_ALIVE_PERIOD
             );
         }
     }
@@ -622,7 +622,7 @@ async fn header_error_from_the_master_postpones_the_link_status_request() {
             assert_eq!(
                 link_status_request_after(get_default_config(), level, &from_master(app), response)
                     .await,
-                ACTIVITY_AT + KEEP_ALIVE_TIMEOUT
+                ACTIVITY_AT + KEEP_ALIVE_PERIOD
             );
         }
     }
@@ -652,7 +652,7 @@ async fn header_error_from_another_master_postpones_the_link_status_request_when
                     response,
                 )
                 .await,
-                ACTIVITY_AT + KEEP_ALIVE_TIMEOUT
+                ACTIVITY_AT + KEEP_ALIVE_PERIOD
             );
         }
     }
@@ -741,7 +741,7 @@ impl LinkHarness {
 }
 
 fn with_keep_alive(mut config: OutstationConfig) -> OutstationConfig {
-    config.keep_alive_timeout = Some(Timeout::from_duration(KEEP_ALIVE_TIMEOUT).unwrap());
+    config.keep_alive = Some(Period::saturating(KEEP_ALIVE_PERIOD));
     config
 }
 
@@ -756,7 +756,7 @@ async fn link_status_request_from_the_master_postpones_the_link_status_request()
     harness.exchange_link_status().await;
     harness.expect_nothing();
     harness.expect_link_status_request().await;
-    assert_eq!(start.elapsed(), ACTIVITY_AT + KEEP_ALIVE_TIMEOUT);
+    assert_eq!(start.elapsed(), ACTIVITY_AT + KEEP_ALIVE_PERIOD);
 }
 
 #[tokio::test(start_paused = true)]
@@ -775,7 +775,7 @@ async fn link_status_request_from_the_master_in_the_solicited_confirm_wait_postp
     // the confirm wait times out at 5 seconds, before the link status request is due
     harness.expect_link_status_request().await;
     harness.check_events(&[Event::SolicitedConfirmTimeout(0)]);
-    assert_eq!(start.elapsed(), ACTIVITY_AT + KEEP_ALIVE_TIMEOUT);
+    assert_eq!(start.elapsed(), ACTIVITY_AT + KEEP_ALIVE_PERIOD);
 }
 
 /// the null unsolicited response is sent again every 5 seconds, and the link status request is

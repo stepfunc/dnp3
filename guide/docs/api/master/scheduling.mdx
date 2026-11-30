@@ -24,7 +24,7 @@ Each association has its own automatic tasks, listed here in the order it runs t
 | Integrity scan | The association starts communicating, after the outstation restarts, and after its event buffer overflows, if configured |
 | Enable unsolicited reporting | The association starts communicating, and after the outstation restarts |
 | Event scan | The outstation reports events in a class enabled for automatic event scans |
-| Keep-alive | Nothing has been received from the outstation for the keep-alive timeout, if one is configured |
+| Keep-alive | Nothing has been received from the outstation for the keep-alive period, if one is configured |
 
 An association starts communicating each time the channel connects, including after a reconnect, and when you add it to a
 channel that is already connected. The startup steps are the [initialization](./association_config.mdx#initialization)

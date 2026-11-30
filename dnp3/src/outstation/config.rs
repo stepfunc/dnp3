@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::{BufferSize, Timeout};
+use crate::app::{BufferSize, Period, Timeout};
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
 use crate::outstation::database::{ClassZeroConfig, EventBufferConfig};
@@ -99,14 +99,14 @@ pub struct OutstationConfig {
         serde(default = "OutstationConfig::default_unsolicited_retry_delay")
     )]
     pub unsolicited_retry_delay: std::time::Duration,
-    /// time without any link activity before the outstation will send REQUEST_LINK_STATUS
+    /// period without any link activity before the outstation will send REQUEST_LINK_STATUS
     ///
-    /// A value of `None` will disable this feature
+    /// A value of `None` disables keep-alives
     #[cfg_attr(
         feature = "serialization",
-        serde(default = "OutstationConfig::default_keep_alive_timeout")
+        serde(default = "OutstationConfig::default_keep_alive")
     )]
-    pub keep_alive_timeout: Option<Timeout>,
+    pub keep_alive: Option<Period>,
     /// Limits the selections or headers processed in a READ request. Internally, this controls
     /// the size of pre-allocated buffers used to process requests. A minimum value of
     /// [`OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS`] is always enforced.
@@ -141,8 +141,8 @@ impl Feature {
 }
 
 impl OutstationConfig {
-    const fn default_keep_alive_timeout() -> Option<Timeout> {
-        Some(Timeout::saturating(core::time::Duration::from_secs(60)))
+    const fn default_keep_alive() -> Option<Period> {
+        Some(Period::saturating(core::time::Duration::from_secs(60)))
     }
 
     const fn default_unsolicited_retry_delay() -> core::time::Duration {
@@ -187,7 +187,7 @@ impl OutstationConfig {
             features: Features::default(),
             max_unsolicited_retries: None,
             unsolicited_retry_delay: Self::DEFAULT_UNSOLICITED_RETRY_DELAY,
-            keep_alive_timeout: Self::default_keep_alive_timeout(),
+            keep_alive: Self::default_keep_alive(),
             max_read_request_headers: None,
             max_controls_per_request: None,
             class_zero: ClassZeroConfig::default(),

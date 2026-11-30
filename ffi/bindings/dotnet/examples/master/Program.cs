@@ -480,7 +480,7 @@ class ExampleMaster
             EventClasses.None()
         )
         .WithAutoTimeSync(AutoTimeSync.Lan)
-        .WithKeepAliveTimeout(TimeSpan.FromSeconds(60));
+        .WithKeepAlive(TimeSpan.FromSeconds(60));
     }
     // ANCHOR_END: association_config
 

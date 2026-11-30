@@ -8,7 +8,7 @@
 
 use super::deferred::DeferredRead;
 use crate::app::parse::parser::HeaderCollection;
-use crate::app::{Iin1, ObjectParseError, RequestHeader, ResponseHeader, Sequence, Timeout};
+use crate::app::{Iin1, ObjectParseError, Period, RequestHeader, ResponseHeader, Sequence};
 use crate::link::header::BroadcastConfirmMode;
 use crate::master::EventClasses;
 use crate::outstation::config::Feature;
@@ -163,18 +163,15 @@ pub(super) enum ConfirmWaitInfo {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum KeepAlive {
     Disabled,
-    Enabled {
-        timeout: Timeout,
-        next: MonotonicTime,
-    },
+    Enabled { period: Period, next: MonotonicTime },
 }
 
 impl KeepAlive {
-    pub(super) fn new(timeout: Option<Timeout>, now: MonotonicTime) -> Self {
-        match timeout {
-            Some(timeout) => Self::Enabled {
-                timeout,
-                next: now.saturating_add(timeout.into()),
+    pub(super) fn new(period: Option<Period>, now: MonotonicTime) -> Self {
+        match period {
+            Some(period) => Self::Enabled {
+                period,
+                next: period.deadline(now),
             },
             None => Self::Disabled,
         }
@@ -195,8 +192,8 @@ impl KeepAlive {
     }
 
     pub(super) fn on_activity(&mut self, now: MonotonicTime) {
-        if let Self::Enabled { timeout, next } = self {
-            *next = now.saturating_add((*timeout).into());
+        if let Self::Enabled { period, next } = self {
+            *next = period.deadline(now);
         }
     }
 }
@@ -364,9 +361,9 @@ mod tests {
     #[test]
     fn keep_alive_enabled_transitions() {
         let t0 = MonotonicTime::from_elapsed(Duration::from_secs(5));
-        let timeout = Timeout::from_secs(60).unwrap();
+        let period = Period::saturating(Duration::from_secs(60));
 
-        let mut ka = KeepAlive::new(Some(timeout), t0);
+        let mut ka = KeepAlive::new(Some(period), t0);
         let expected_first = MonotonicTime::from_elapsed(Duration::from_secs(65));
         assert_eq!(ka.next_deadline(), Some(expected_first));
 
@@ -378,7 +375,7 @@ mod tests {
         assert!(ka.is_due(expected_first));
         assert!(ka.is_due(MonotonicTime::from_elapsed(Duration::from_secs(70))));
 
-        // activity pushes the deadline forward by timeout
+        // activity pushes the deadline forward by the period
         let activity_at = MonotonicTime::from_elapsed(Duration::from_secs(20));
         ka.on_activity(activity_at);
         let expected_second = MonotonicTime::from_elapsed(Duration::from_secs(80));

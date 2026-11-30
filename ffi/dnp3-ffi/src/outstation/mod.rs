@@ -6,7 +6,6 @@
 
 use std::ffi::CStr;
 use std::net::AddrParseError;
-use std::time::Duration;
 
 pub use database::*;
 use dnp3::app::{BufferSize, BufferSizeError, Listener, MaybeAsync, Timeout};
@@ -643,12 +642,6 @@ fn convert_outstation_config(
     let unsolicited_buffer_size = BufferSize::new(config.unsolicited_buffer_size() as usize)?;
     let rx_buffer_size = BufferSize::new(config.rx_buffer_size() as usize)?;
 
-    let keep_alive_timeout = if config.keep_alive_timeout() == Duration::default() {
-        None
-    } else {
-        Some(Timeout::from_duration(config.keep_alive_timeout())?)
-    };
-
     Ok(OutstationConfig {
         outstation_address,
         master_address,
@@ -662,7 +655,7 @@ fn convert_outstation_config(
         features: config.features().into(),
         max_unsolicited_retries: Some(config.max_unsolicited_retries() as usize),
         unsolicited_retry_delay: config.unsolicited_retry_delay(),
-        keep_alive_timeout,
+        keep_alive: crate::keep_alive(config.keep_alive()),
         class_zero: config.class_zero.into(),
         max_read_request_headers: Some(config.max_read_request_headers),
         max_controls_per_request: Some(config.max_controls_per_request),

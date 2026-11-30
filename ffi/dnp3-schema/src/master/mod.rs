@@ -899,7 +899,7 @@ fn define_association_config(
 
     let auto_time_sync = Name::create("auto_time_sync")?;
     let auto_tasks_retry_strategy = Name::create("auto_tasks_retry_strategy")?;
-    let keep_alive_timeout = Name::create("keep_alive_timeout")?;
+    let keep_alive = Name::create("keep_alive")?;
     let auto_integrity_scan_on_buffer_overflow =
         Name::create("auto_integrity_scan_on_buffer_overflow")?;
     let max_queued_user_requests = Name::create("max_queued_user_requests")?;
@@ -939,9 +939,9 @@ fn define_association_config(
             shared.retry_strategy.clone(),
             "Automatic tasks retry strategy",
         )?
-        .add(&keep_alive_timeout,
-             DurationType::Seconds,
-             doc("Delay of inactivity before sending a REQUEST_LINK_STATUS to the outstation").details("A value of zero means no automatic keep-alive.")
+        .add(&keep_alive,
+             DurationType::Milliseconds,
+             doc("Period of inactivity before sending a REQUEST_LINK_STATUS to the outstation").details("A value of zero turns keep-alives off. There is no maximum.")
         )?
         .add(&auto_integrity_scan_on_buffer_overflow,
              Primitive::Bool,
@@ -960,7 +960,7 @@ fn define_association_config(
         .default(&response_timeout, Duration::from_secs(5))?
         .default_variant(&auto_time_sync, "none")?
         .default_struct(&auto_tasks_retry_strategy)?
-        .default(&keep_alive_timeout, Duration::from_secs(60))?
+        .default(&keep_alive, Duration::from_secs(60))?
         .default(&auto_integrity_scan_on_buffer_overflow, true)?
         .default(&max_queued_user_requests, NumberValue::U16(16))?
         .end_initializer()?

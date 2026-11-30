@@ -15,7 +15,7 @@ use crate::app::parse::parser::Response;
 use crate::app::Timestamp;
 use crate::app::{ExponentialBackOff, FunctionCode, RetryStrategy};
 use crate::app::{Iin, ResponseHeader};
-use crate::app::{Sequence, Timeout};
+use crate::app::{Period, Sequence, Timeout};
 use crate::link::EndpointAddress;
 use crate::master::error::{AssociationErrorKind, TaskErrorKind, TimeSyncErrorKind};
 use crate::master::extract::{extract_measurements, Delivered, ProcessableResponse};
@@ -62,12 +62,12 @@ pub struct AssociationConfig {
     /// automatic tasks retry strategy
     #[cfg_attr(feature = "serialization", serde(default))]
     pub auto_tasks_retry_strategy: RetryStrategy,
-    /// Keep-alive timeout
+    /// Keep-alive period
     ///
-    /// When no bytes are received within this timeout value,
-    /// a `REQUEST_LINK_STATUS` request is sent
+    /// When no bytes are received for this period, a `REQUEST_LINK_STATUS` request is sent.
+    /// A value of `None` disables keep-alives
     #[cfg_attr(feature = "serialization", serde(default))]
-    pub keep_alive_timeout: Option<Timeout>,
+    pub keep_alive: Option<Period>,
     /// Automatic integrity scan when a `EVENT_BUFFER_OVERFLOW` is detected
     #[cfg_attr(feature = "serialization", serde(default))]
     pub auto_integrity_scan_on_buffer_overflow: bool,
@@ -104,7 +104,7 @@ impl AssociationConfig {
             startup_integrity_classes,
             auto_time_sync: None,
             auto_tasks_retry_strategy: RetryStrategy::default(),
-            keep_alive_timeout: None,
+            keep_alive: None,
             auto_integrity_scan_on_buffer_overflow: false,
             event_scan_on_events_available,
             max_queued_user_requests: Self::default_max_queued_user_requests(),
@@ -121,7 +121,7 @@ impl AssociationConfig {
             startup_integrity_classes: Classes::none(),
             auto_time_sync: None,
             auto_tasks_retry_strategy: RetryStrategy::default(),
-            keep_alive_timeout: None,
+            keep_alive: None,
             auto_integrity_scan_on_buffer_overflow: false,
             event_scan_on_events_available: EventClasses::none(),
             max_queued_user_requests: Self::default_max_queued_user_requests(),
@@ -138,7 +138,7 @@ impl Default for AssociationConfig {
             startup_integrity_classes: Classes::all(),
             auto_time_sync: None,
             auto_tasks_retry_strategy: RetryStrategy::default(),
-            keep_alive_timeout: None,
+            keep_alive: None,
             auto_integrity_scan_on_buffer_overflow: true,
             event_scan_on_events_available: EventClasses::none(),
             max_queued_user_requests: Self::default_max_queued_user_requests(),
@@ -482,9 +482,8 @@ impl<C: MasterClock> Association<C> {
     ) -> Self {
         let mut association = Self::create(address, config, callbacks, PollMap::new(), clock);
         let now = association.now();
-        association.next_link_status_deadline = config
-            .keep_alive_timeout
-            .map(|timeout| timeout.deadline(now));
+        association.next_link_status_deadline =
+            config.keep_alive.map(|period| period.deadline(now));
         association
     }
 
@@ -530,10 +529,8 @@ impl<C: MasterClock> Association<C> {
     #[cfg(feature = "unstable")]
     pub(crate) fn start(&mut self, now: MonotonicTime) {
         if self.polls.start(now) {
-            self.next_link_status_deadline = self
-                .config
-                .keep_alive_timeout
-                .map(|timeout| timeout.deadline(now));
+            self.next_link_status_deadline =
+                self.config.keep_alive.map(|period| period.deadline(now));
         }
     }
 
@@ -721,8 +718,8 @@ impl<C: MasterClock> Association<C> {
     pub(crate) fn on_link_activity(&mut self) {
         self.next_link_status_deadline = self
             .config
-            .keep_alive_timeout
-            .map(|timeout| timeout.deadline(self.clock.now()))
+            .keep_alive
+            .map(|period| period.deadline(self.clock.now()))
     }
 
     pub(crate) async fn handle_unsolicited_response(&mut self, response: &Response<'_>) -> bool {
@@ -1094,9 +1091,9 @@ mod timer_tests {
     use super::*;
     use crate::master::test_fixtures::{callbacks, fragment_addr, null};
 
-    fn deferred_association(keep_alive_timeout: Timeout) -> Association<TokioClock> {
+    fn deferred_association(keep_alive: Period) -> Association<TokioClock> {
         let mut config = AssociationConfig::quiet();
-        config.keep_alive_timeout = Some(keep_alive_timeout);
+        config.keep_alive = Some(keep_alive);
         Association::new_deferred(
             fragment_addr(EndpointAddress::try_new(1).unwrap()),
             config,
@@ -1107,29 +1104,29 @@ mod timer_tests {
 
     #[test]
     fn deferred_keep_alive_is_scheduled_from_start_time() {
-        let timeout = Timeout::from_secs(5).unwrap();
+        let period = Period::saturating(Duration::from_secs(5));
         let start = MonotonicTime::from_elapsed(Duration::from_secs(100));
-        let mut association = deferred_association(timeout);
+        let mut association = deferred_association(period);
 
         assert_eq!(association.next_link_status_deadline, None);
         association.start(start);
         assert_eq!(
             association.next_link_status_deadline,
-            Some(start.saturating_add(Duration::from(timeout)))
+            Some(start.saturating_add(Duration::from(period)))
         );
     }
 
     #[test]
     fn starting_twice_does_not_reset_keep_alive_deadline() {
-        let timeout = Timeout::from_secs(5).unwrap();
+        let period = Period::saturating(Duration::from_secs(5));
         let start = MonotonicTime::from_elapsed(Duration::from_secs(100));
-        let mut association = deferred_association(timeout);
+        let mut association = deferred_association(period);
 
         association.start(start);
         association.start(start.saturating_add(Duration::from_secs(1)));
         assert_eq!(
             association.next_link_status_deadline,
-            Some(start.saturating_add(Duration::from(timeout)))
+            Some(start.saturating_add(Duration::from(period)))
         );
     }
 }

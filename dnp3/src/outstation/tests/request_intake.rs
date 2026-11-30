@@ -12,7 +12,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::app::measurement::{BinaryInput, Flags, Time};
-use crate::app::{FunctionCode, Timeout};
+use crate::app::{FunctionCode, Period};
 use crate::link::header::BroadcastConfirmMode;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{Add, BinaryInputConfig, EventClass, Update, UpdateOptions};
@@ -786,12 +786,12 @@ async fn requests_in_the_unsolicited_confirm_wait_are_not_reported_to_the_inform
 
 // ---------- link activity ----------
 
-const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(7);
+const KEEP_ALIVE_PERIOD: Duration = Duration::from_secs(7);
 const ACTIVITY_AT: Duration = Duration::from_secs(4);
 
 fn keep_alive<F: FnOnce() -> OutstationConfig>(config: F) -> OutstationConfig {
     let mut config = config();
-    config.keep_alive_timeout = Some(Timeout::from_duration(KEEP_ALIVE_TIMEOUT).unwrap());
+    config.keep_alive = Some(Period::saturating(KEEP_ALIVE_PERIOD));
     config
 }
 
@@ -809,7 +809,7 @@ async fn requests_in_idle_postpone_the_link_status_request() {
             harness.expect_response(&expected).await;
         }
         harness.expect_response(LINK_STATUS_REQUEST).await;
-        assert_eq!(start.elapsed(), ACTIVITY_AT + KEEP_ALIVE_TIMEOUT);
+        assert_eq!(start.elapsed(), ACTIVITY_AT + KEEP_ALIVE_PERIOD);
     }
 }
 
@@ -839,7 +839,7 @@ async fn fragments_in_the_solicited_confirm_wait_postpone_the_link_status_reques
             .wait_for_events(&[Event::SolicitedConfirmTimeout(0)])
             .await;
         harness.expect_response(LINK_STATUS_REQUEST).await;
-        assert_eq!(start.elapsed(), ACTIVITY_AT + KEEP_ALIVE_TIMEOUT);
+        assert_eq!(start.elapsed(), ACTIVITY_AT + KEEP_ALIVE_PERIOD);
     }
 }
 

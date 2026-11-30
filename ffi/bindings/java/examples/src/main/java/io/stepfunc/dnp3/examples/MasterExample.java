@@ -250,7 +250,7 @@ public class MasterExample {
             // don't automatically scan Class 1/2/3 when the corresponding IIN bit is asserted
             EventClasses.none())
       .withAutoTimeSync(AutoTimeSync.LAN)
-      .withKeepAliveTimeout(Duration.ofSeconds(60));
+      .withKeepAlive(Duration.ofSeconds(60));
   }
   // ANCHOR_END: association_config
 
