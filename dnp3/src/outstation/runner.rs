@@ -45,9 +45,7 @@ impl OutstationTask {
         match self.inner {
             #[cfg(feature = "serial")]
             OutstationTaskType::Serial(task) => task.run().await,
-            OutstationTaskType::Tcp(mut task) => {
-                let _: Result<(), crate::app::Shutdown> = task.run().await;
-            }
+            OutstationTaskType::Tcp(task) => task.run().await,
         }
     }
 }

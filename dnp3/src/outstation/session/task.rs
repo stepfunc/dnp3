@@ -21,9 +21,10 @@ use crate::outstation::traits::{ControlHandler, OutstationApplication, Outstatio
 use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer};
 use crate::transport::{RealTransport, Transport, TransportData, TransportRead, TransportWriter};
-use crate::util::channel::Receiver;
+use crate::util::channel::RequestReceiver;
 use crate::util::clock::{MonotonicTime, TokioClock};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
+use crate::util::shutdown::ShutdownListener;
 
 /// Thin Tokio driver wiring [`OutstationCore`] and a [`Transport`] to a [`PhysLayer`] and
 /// [`DatabaseHandle`].
@@ -67,7 +68,7 @@ impl<T: Transport> OutstationTask<T> {
         information: Box<dyn OutstationInformation>,
         control_handler: Box<dyn ControlHandler>,
     ) -> (Self, OutstationHandle) {
-        let (tx, rx) = crate::util::channel::request_channel();
+        let (tx, rx) = crate::util::channel::request_queue();
         let handle = DatabaseHandle::new(
             config.read_header_limit(),
             config.class_zero,
@@ -123,6 +124,21 @@ impl<T: Transport> OutstationTask<T> {
         self.core.change_master_address(address);
     }
 
+    /// True once shutdown is requested, or every handle is dropped
+    pub(crate) fn is_shutdown(&self) -> bool {
+        self.driver.control.messages.is_shutdown()
+    }
+
+    /// An observer of the shutdown signal, for waits outside the session
+    pub(crate) fn shutdown_listener(&self) -> ShutdownListener {
+        self.driver.control.messages.listener()
+    }
+
+    /// Close and drain the request queue once the task has stopped for good
+    pub(crate) async fn finish(self) {
+        self.driver.control.messages.close_and_drain().await;
+    }
+
     /// Run the outstation task asynchronously until a `RunError` occurs.
     ///
     /// Cancel-safe: per-connection state is re-armed by `DropGuard` on teardown, so
@@ -157,6 +173,7 @@ impl<T: Transport> OutstationTask<T> {
         io: &mut PhysLayer,
         mut cancel: impl Future<Output = R> + Unpin,
     ) -> Result<R, RunError> {
+        // unlike the master's, every step writes or waits, and both see a shutdown
         loop {
             let span = self.confirm_wait_span();
             if let ControlFlow::Break(val) = self.run_step(io, &mut cancel).instrument(span).await?
@@ -230,7 +247,6 @@ impl OutstationTask<crate::transport::mock::MockTransport> {
 pub(crate) enum OutstationMessage {
     Enable,
     Disable,
-    Shutdown,
     Configuration(ConfigurationChange),
 }
 
@@ -262,6 +278,8 @@ impl<T: Transport> Driver<T> {
         tx: Transmit<'_, TokioClock>,
     ) -> Result<(), RunError> {
         let level = self.control.decode_level;
+        // a write can block on a peer that stops reading. Biased, so a shutdown or disable already
+        // requested writes nothing
         let write_result = tokio::select! {
             biased;
             stop = self.control.wait_for_stop() => return Err(stop.into()),
@@ -283,7 +301,7 @@ impl<T: Transport> Driver<T> {
         deadline: Option<MonotonicTime>,
     ) -> Result<Option<TransportData<'_>>, RunError> {
         let level = self.control.decode_level;
-
+        // biased, so a handle message, and with it a shutdown, wins over input or a deadline
         tokio::select! {
             biased;
             res = self.control.next_message() => {
@@ -308,7 +326,7 @@ impl<T: Transport> Driver<T> {
 /// Handle-driven control state kept separate from I/O so `tokio::select!` can borrow it alongside
 /// reads and writes.
 struct TaskControl {
-    messages: Receiver<OutstationMessage>,
+    messages: RequestReceiver<OutstationMessage>,
     enabled: Enabled,
     decode_level: DecodeLevel,
 }
@@ -316,7 +334,6 @@ struct TaskControl {
 impl TaskControl {
     async fn next_message(&mut self) -> Result<(), StopReason> {
         match self.messages.receive().await? {
-            OutstationMessage::Shutdown => Err(StopReason::Shutdown),
             OutstationMessage::Enable => {
                 tracing::info!("enable communication");
                 self.enabled = Enabled::Yes;

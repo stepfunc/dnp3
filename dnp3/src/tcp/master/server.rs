@@ -13,7 +13,7 @@ use crate::master::session::task::MasterTask;
 use crate::master::{MasterChannel, MasterChannelConfig, MasterChannelType};
 use crate::phys::{PhysLayer, Socket};
 use crate::session::Session;
-use crate::util::lifecycle::Enabled;
+use crate::util::lifecycle::{Enabled, RunError};
 use std::future::Future;
 
 use crate::app::parse::options::ParseOptions;
@@ -100,7 +100,7 @@ pub async fn spawn_master_tcp_server<C: ConnectionHandler>(
 
     let assigned_addr = listener.local_addr().ok();
 
-    let (token, shutdown_listener) = crate::util::shutdown::shutdown_token();
+    let (signal, shutdown_listener) = crate::util::shutdown::shutdown_signal();
 
     let accept_task = AcceptTask::new(listener, shutdown_listener, link_id_config, handler);
 
@@ -115,7 +115,7 @@ pub async fn spawn_master_tcp_server<C: ConnectionHandler>(
 
     let handle = ServerHandle {
         addr: assigned_addr,
-        _token: token,
+        signal,
     };
 
     Ok(handle)
@@ -260,17 +260,20 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
             }
         };
 
+        // biased, so a shutdown wins over connections and identified links that are ready
         tokio::select! {
-            (stream, addr) = accept_connection  => {
-                Ok(TaskEvent::Accept(stream, addr))
+            biased;
+            _ = self.shutdown_listener.wait() => {
+                Err(Shutdown)
             }
+            // reaping first frees slots, and can't starve accepts since the tasks are bounded
             Some(res) = self.link_id_tasks.join_next(), if !self.link_id_tasks.is_empty() => {
                 // a task that panicked or was cancelled is a failure to identify the link
                 let res = res.unwrap_or_else(|err| Err(std::io::Error::other(err)));
                 Ok(TaskEvent::LinkId(res))
             }
-            _ = self.shutdown_listener.listen() => {
-                Err(Shutdown)
+            (stream, addr) = accept_connection  => {
+                Ok(TaskEvent::Accept(stream, addr))
             }
         }
     }
@@ -350,7 +353,7 @@ impl SessionTask {
         accept: AcceptConfig,
         link_id: Option<&LinkIdentity>,
     ) -> Option<(Self, MasterChannel)> {
-        let (tx, rx) = crate::util::channel::request_channel();
+        let (tx, rx) = crate::util::channel::request_queue();
         let mut task = MasterTask::new(
             Enabled::No,
             LinkModes::stream(accept.error_mode),
@@ -372,19 +375,27 @@ impl SessionTask {
     }
 
     fn spawn(self, addr: SocketAddr, conn_id: u64) {
-        let future = async move {
-            let _: Result<(), crate::app::Shutdown> = self.run().await;
-        }
-        .instrument(tracing::info_span!("master-session", remote = ?addr, conn = conn_id));
+        let future = self
+            .run()
+            .instrument(tracing::info_span!("master-session", remote = ?addr, conn = conn_id));
 
         tokio::spawn(future);
     }
 
-    async fn run(mut self) -> Result<(), Shutdown> {
-        self.session.wait_for_enabled().await?;
-        let err = self.session.run(&mut self.phys).await;
-        tracing::info!("closing: {err}");
-        Ok(())
+    /// Run until shut down, disabled or the link fails, then end the session for good
+    async fn run(mut self) {
+        let result = self.serve().await;
+        // the queue drains before anything that can reach user code, including the log below
+        self.session.finish().await;
+        if let Some(err) = result {
+            tracing::info!("closing: {err}");
+        }
+    }
+
+    /// Wait to be enabled, then run the session. Returns nothing if shut down while waiting.
+    async fn serve(&mut self) -> Option<RunError> {
+        self.session.wait_for_enabled().await.ok()?;
+        Some(self.session.run(&mut self.phys).await)
     }
 }
 
@@ -793,13 +804,10 @@ mod tests {
                 events: events_tx,
                 channels: channels_tx,
             };
-            let (token, shutdown_listener) = crate::util::shutdown::shutdown_token();
+            let (signal, shutdown_listener) = crate::util::shutdown::shutdown_signal();
             let task = AcceptTask::new(listener, shutdown_listener, config, handler);
             Self {
-                handle: ServerHandle {
-                    addr: None,
-                    _token: token,
-                },
+                handle: ServerHandle { addr: None, signal },
                 task: tokio::spawn(task.run()),
                 events,
                 channels,
@@ -872,6 +880,18 @@ mod tests {
         .await;
     }
 
+    // catches a handle whose `shutdown` doesn't reach the accept loop: the handle is alive
+    #[tokio::test(start_paused = true)]
+    async fn shutting_down_the_server_stops_it() {
+        watchdog(async {
+            let (listener, _peers) = FaultyListener::new(&[]);
+            let server = FaultyServer::spawn(listener, false);
+            server.handle.shutdown();
+            let Shutdown = server.task.await.unwrap();
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn dropping_handle_during_connection_errors_stops_server() {
         static RESETS: [Fault; 1000] = [RESET; 1000];
@@ -937,6 +957,35 @@ mod tests {
                 server.events.recv().await,
                 Some(Event::StartWithLinkId(1024, 1))
             );
+        })
+        .await;
+    }
+
+    // catches accepting a waiting peer before handing off an identified one, which a steady stream
+    // of connections would starve
+    #[tokio::test(start_paused = true)]
+    async fn an_identified_peer_is_handed_off_before_the_next_peer_is_accepted() {
+        watchdog(async {
+            let (listener, mut peers) = FaultyListener::new(&[]);
+            let (mut first, first_addr) = peers.connect(LOOPBACK);
+            let mut server = FaultyServer::spawn(listener, true);
+            assert_eq!(server.events.recv().await, Some(Event::Accept));
+            peers.accepts(first_addr).await;
+
+            // the first peer's identification and the next peer are ready at the same time
+            first.write_all(&OUTSTATION_REQUEST).await.unwrap();
+            let (_next, next_addr) = peers.connect(LOOPBACK);
+
+            assert_eq!(
+                server.events.recv().await,
+                Some(Event::AcceptLinkId(1024, 1))
+            );
+            assert_eq!(
+                server.events.recv().await,
+                Some(Event::StartWithLinkId(1024, 1))
+            );
+            assert_eq!(server.events.recv().await, Some(Event::Accept));
+            peers.accepts(next_addr).await;
         })
         .await;
     }
