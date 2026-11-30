@@ -685,7 +685,7 @@ dnp3_association_config_t get_association_config(void)
         dnp3_event_classes_none());
 
     config.auto_time_sync = DNP3_AUTO_TIME_SYNC_LAN;
-    config.keep_alive_timeout = 60;
+    config.keep_alive = 60;
     return config;
 }
 // ANCHOR_END: association_config

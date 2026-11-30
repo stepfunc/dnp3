@@ -95,7 +95,7 @@ fn broadcast_fragment(data: &[u8], mode: BroadcastConfirmMode) -> TransportData<
 fn base_config() -> OutstationConfig {
     let mut config = OutstationConfig::new(OUTSTATION, MASTER, EventBufferConfig::all_types(10));
     config.features.unsolicited = Feature::Disabled;
-    config.keep_alive_timeout = None;
+    config.keep_alive = None;
     config.confirm_timeout = Timeout::from_secs(5).unwrap();
     config
 }
@@ -845,7 +845,7 @@ fn new_stalled_write_task() -> (
 ) {
     let mut config = OutstationConfig::new(OUTSTATION, MASTER, EventBufferConfig::all_types(5));
     config.features.unsolicited = Feature::Enabled;
-    config.keep_alive_timeout = None;
+    config.keep_alive = None;
 
     let (task, handle) = OutstationTask::create(
         Enabled::Yes,

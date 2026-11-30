@@ -458,7 +458,7 @@ dnp3::AssociationConfig get_association_config()
         dnp3::EventClasses::none()
     );
     config.auto_time_sync = dnp3::AutoTimeSync::lan;
-    config.keep_alive_timeout = std::chrono::seconds(60);
+    config.keep_alive = std::chrono::seconds(60);
     // ANCHOR_END: association_config
     return config;
 }

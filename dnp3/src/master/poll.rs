@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::app::format::write::HeaderWriter;
-use crate::app::Shutdown;
+use crate::app::{Period, Shutdown};
 use crate::master::association::Next;
 use crate::master::error::{PollError, PollErrorKind, TaskErrorKind};
 use crate::master::handler::AssociationHandle;
@@ -25,31 +25,19 @@ pub(crate) struct Poll {
     /// Read request to perform
     request: ReadRequest,
     /// Period to wait between two polls
-    period: PollPeriod,
+    period: Period,
     /// Next instant to send the request (`None` if it was just created)
     next: Option<MonotonicTime>,
     /// How many times the poll was demanded, so a run can tell if it was demanded meanwhile
     demands: u64,
 }
 
-/// How long a poll waits between runs: at least [`PollPeriod::MIN`], with no maximum. A run that
-/// fails before anything is written (a request too large for the transmit buffer) is due again one
-/// period later. With a zero period it was due at once, and the master ran it again and again
-/// without reading its handles' messages
-#[derive(Copy, Clone)]
-pub(crate) struct PollPeriod(Duration);
-
-impl PollPeriod {
-    /// The shortest period, which shorter ones are raised to
-    pub(crate) const MIN: Duration = Duration::from_millis(1);
-
-    fn saturating(period: Duration) -> Self {
-        Self(period.max(Self::MIN))
-    }
-
-    fn after(self, now: MonotonicTime) -> Option<MonotonicTime> {
-        now.checked_add(self.0)
-    }
+/// The time one period after `now`, or `None` past the end of time. A run that fails before
+/// anything is written (a request too large for the transmit buffer) is due again one period
+/// later, so a period is never zero: with a zero period the run was due at once, and the master
+/// ran it again and again without reading its handles' messages
+fn after(period: Period, now: MonotonicTime) -> Option<MonotonicTime> {
+    now.checked_add(period.into())
 }
 
 /// Map of all the polls of an association
@@ -166,12 +154,12 @@ impl PollMap {
 
 impl Poll {
     pub(crate) fn new(id: u64, request: ReadRequest, period: Duration, now: MonotonicTime) -> Self {
-        let period = PollPeriod::saturating(period);
+        let period = Period::saturating(period);
         Self {
             id,
             request,
             period,
-            next: period.after(now),
+            next: after(period, now),
             demands: 0,
         }
     }
@@ -181,7 +169,7 @@ impl Poll {
         Self {
             id,
             request,
-            period: PollPeriod::saturating(period),
+            period: Period::saturating(period),
             next: None,
             demands: 0,
         }
@@ -189,7 +177,7 @@ impl Poll {
 
     #[cfg(feature = "unstable")]
     fn start(&mut self, now: MonotonicTime) {
-        self.next = self.period.after(now);
+        self.next = after(self.period, now);
     }
 
     pub(crate) fn format(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
@@ -202,7 +190,7 @@ impl Poll {
     }
 
     pub(crate) fn reset_next(&mut self, now: MonotonicTime) {
-        self.next = self.period.after(now)
+        self.next = after(self.period, now)
     }
 
     pub(crate) fn is_ready(&self, now: MonotonicTime) -> bool {

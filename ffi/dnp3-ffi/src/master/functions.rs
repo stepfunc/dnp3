@@ -427,11 +427,7 @@ impl TryFrom<ffi::AssociationConfig> for AssociationConfig {
                 config.auto_tasks_retry_strategy.min_delay(),
                 config.auto_tasks_retry_strategy.max_delay(),
             ),
-            keep_alive_timeout: if config.keep_alive_timeout() == Duration::from_secs(0) {
-                None
-            } else {
-                Some(Timeout::from_duration(config.keep_alive_timeout())?)
-            },
+            keep_alive: crate::keep_alive(config.keep_alive()),
             auto_integrity_scan_on_buffer_overflow: config.auto_integrity_scan_on_buffer_overflow(),
             event_scan_on_events_available: convert_event_classes(
                 config.event_scan_on_events_available(),

@@ -54,7 +54,7 @@ impl<C: MonotonicClock> SessionContext<C> {
             parse_options: ParseOptions::get_static(),
             destination,
             state,
-            keep_alive: KeepAlive::new(config.keep_alive_timeout, now),
+            keep_alive: KeepAlive::new(config.keep_alive, now),
             db,
             application,
             info: information,

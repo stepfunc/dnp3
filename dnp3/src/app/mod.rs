@@ -11,6 +11,7 @@ pub use header::*;
 pub use listener::*;
 pub use maybe_async::MaybeAsync;
 pub(crate) use parse_error::*;
+pub use period::*;
 pub use retry::*;
 pub use sequence::*;
 pub use shutdown::*;
@@ -43,6 +44,7 @@ mod maybe_async;
 /// Measurement types, e.g. Binary, Analog, Counter, etc
 pub mod measurement;
 pub(crate) mod parse;
+mod period;
 mod retry;
 mod sequence;
 mod shutdown;

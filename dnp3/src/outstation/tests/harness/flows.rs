@@ -44,7 +44,7 @@ pub(crate) async fn expect_silence(harness: &mut OutstationHarness, duration: Du
 
 /// `config` without link status requests, which would break silences and the model's timeline
 pub(crate) fn without_keep_alive(mut config: OutstationConfig) -> OutstationConfig {
-    config.keep_alive_timeout = None;
+    config.keep_alive = None;
     config
 }
 

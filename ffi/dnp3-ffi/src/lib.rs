@@ -101,3 +101,8 @@ impl From<RuntimeError> for crate::ffi::ParamError {
         }
     }
 }
+
+/// The bindings have no optional duration, so a zero keep-alive turns keep-alives off
+fn keep_alive(value: std::time::Duration) -> Option<dnp3::app::Period> {
+    (!value.is_zero()).then(|| dnp3::app::Period::saturating(value))
+}
