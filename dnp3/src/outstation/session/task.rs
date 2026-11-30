@@ -158,72 +158,20 @@ impl<T: Transport> OutstationTask<T> {
         io: &mut PhysLayer,
         cancel: impl Future<Output = R>,
     ) -> Result<R, RunError> {
-        let mut guard = std::mem::DropGuard::new(self, Self::reset);
-        let cancel = pin!(cancel);
-        guard.run_session(io, cancel).await
-    }
-
-    /// Process received outstation messages while idle without a session.
-    pub(crate) async fn process_next_message(&mut self) -> Result<(), StopReason> {
-        self.driver.control.next_message().await
-    }
-
-    async fn run_session<R>(
-        &mut self,
-        io: &mut PhysLayer,
-        mut cancel: impl Future<Output = R> + Unpin,
-    ) -> Result<R, RunError> {
+        let mut task = std::mem::DropGuard::new(self, Self::reset);
+        let mut cancel = pin!(cancel);
         // unlike the master's, every step writes or waits, and both see a shutdown
         loop {
-            let span = self.confirm_wait_span();
-            if let ControlFlow::Break(val) = self.run_step(io, &mut cancel).instrument(span).await?
-            {
+            let OutstationTask { core, driver } = &mut *task;
+            if let ControlFlow::Break(val) = driver.step(io, core, &mut cancel).await? {
                 return Ok(val);
             }
         }
     }
 
-    fn confirm_wait_span(&self) -> tracing::Span {
-        match self.core.confirm_wait_info() {
-            Some(ConfirmWaitInfo::Solicited(ecsn)) => {
-                tracing::info_span!("SolConfirmWait", "ecsn" = ecsn.value())
-            }
-            Some(ConfirmWaitInfo::Unsolicited(seq)) => {
-                tracing::info_span!("UnsolConfirmWait", "seq" = seq.value())
-            }
-            None => tracing::Span::none(),
-        }
-    }
-
-    async fn run_step<R>(
-        &mut self,
-        io: &mut PhysLayer,
-        cancel: impl Future<Output = R>,
-    ) -> Result<ControlFlow<R>, RunError> {
-        let app_level = self.driver.control.decode_level.application;
-        let io_step = async {
-            match self.core.poll() {
-                Output::Transmit(tx) => {
-                    self.driver.transmit(io, tx).await?;
-                    Ok(None)
-                }
-                Output::Wait(deadline) => self.driver.wait(io, deadline).await,
-            }
-        };
-
-        let input = tokio::select! {
-            biased;
-            val = cancel => return Ok(ControlFlow::Break(val)),
-            res = io_step => res?,
-        };
-
-        if let Some(input) = input {
-            // In-flight `handle_input` runs to completion before switching TCP
-            // connections or shutting down.
-            self.core.handle_input(input, app_level).await;
-        }
-
-        Ok(ControlFlow::Continue(()))
+    /// Process received outstation messages while idle without a session.
+    pub(crate) async fn process_next_message(&mut self) -> Result<(), StopReason> {
+        self.driver.control.next_message().await
     }
 
     fn reset(&mut self) {
@@ -272,6 +220,45 @@ struct Driver<T: Transport> {
 }
 
 impl<T: Transport> Driver<T> {
+    /// Poll the core, write what it stages or wait, and hand it any input, unless `cancel`
+    /// resolves first
+    async fn step<R>(
+        &mut self,
+        io: &mut PhysLayer,
+        core: &mut OutstationCore<TokioClock>,
+        cancel: impl Future<Output = R>,
+    ) -> Result<ControlFlow<R>, RunError> {
+        let span = confirm_wait_span(core);
+        async {
+            let app_level = self.control.decode_level.application;
+            let io_step = async {
+                match core.poll() {
+                    Output::Transmit(tx) => {
+                        self.transmit(io, tx).await?;
+                        Ok(None)
+                    }
+                    Output::Wait(deadline) => self.wait(io, deadline).await,
+                }
+            };
+
+            let input = tokio::select! {
+                biased;
+                val = cancel => return Ok(ControlFlow::Break(val)),
+                res = io_step => res?,
+            };
+
+            if let Some(input) = input {
+                // In-flight `handle_input` runs to completion before switching TCP
+                // connections or shutting down.
+                core.handle_input(input, app_level).await;
+            }
+
+            Ok(ControlFlow::Continue(()))
+        }
+        .instrument(span)
+        .await
+    }
+
     async fn transmit(
         &mut self,
         io: &mut PhysLayer,
@@ -320,6 +307,19 @@ impl<T: Transport> Driver<T> {
     fn reset(&mut self) {
         self.reader.reset();
         self.writer.reset();
+    }
+}
+
+/// The span for a step, naming the confirm the outstation awaits, if any
+fn confirm_wait_span(core: &OutstationCore<TokioClock>) -> tracing::Span {
+    match core.confirm_wait_info() {
+        Some(ConfirmWaitInfo::Solicited(ecsn)) => {
+            tracing::info_span!("SolConfirmWait", "ecsn" = ecsn.value())
+        }
+        Some(ConfirmWaitInfo::Unsolicited(seq)) => {
+            tracing::info_span!("UnsolConfirmWait", "seq" = seq.value())
+        }
+        None => tracing::Span::none(),
     }
 }
 
