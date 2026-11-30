@@ -125,21 +125,13 @@ impl<T: Transport> MasterTask<T> {
     pub(crate) async fn run(&mut self, io: &mut PhysLayer) -> RunError {
         let mut driver = std::mem::DropGuard::new(&mut self.driver, Driver::reset);
         loop {
-            // a callback the last task ran can request shutdown, which then must not start
-            // another task
-            if driver.control.messages.is_shutdown() {
-                return RunError::Stop(StopReason::Shutdown);
-            }
-            let (work, span) = self.core.schedule();
-            if let Err(err) = driver
-                .run_work(io, &mut self.core, work)
-                .instrument(span)
-                .await
-            {
-                // a shutdown is terminal: `finish` drains the queue and then resets
-                if err != RunError::Stop(StopReason::Shutdown) {
-                    self.core.reset(err);
+            if let Err(err) = driver.step(io, &mut self.core).await {
+                // a callback can request shutdown as the session fails, and a shutdown is
+                // terminal: `finish` drains the queue and then resets
+                if driver.control.messages.is_shutdown() {
+                    return RunError::Stop(StopReason::Shutdown);
                 }
+                self.core.reset(err);
                 return err;
             }
         }
@@ -185,6 +177,27 @@ struct Driver<T: Transport> {
 }
 
 impl<T: Transport> Driver<T> {
+    /// Schedule work and run it, unless shutdown is requested first
+    async fn step(
+        &mut self,
+        io: &mut PhysLayer,
+        core: &mut MasterCore<TokioClock>,
+    ) -> Result<(), RunError> {
+        // the last task's callbacks, and the scheduler's own when it prepares a time sync, can
+        // request shutdown, which then must not start a task
+        self.check_shutdown()?;
+        let (work, span) = core.schedule();
+        self.check_shutdown()?;
+        self.run_work(io, core, work).instrument(span).await
+    }
+
+    fn check_shutdown(&self) -> Result<(), RunError> {
+        if self.control.messages.is_shutdown() {
+            return Err(RunError::Stop(StopReason::Shutdown));
+        }
+        Ok(())
+    }
+
     /// Run a task until it ends, or idle once, failing the task if the session ends with it
     async fn run_work(
         &mut self,

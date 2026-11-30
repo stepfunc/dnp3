@@ -832,6 +832,18 @@ mod lifecycle {
         .await;
     }
 
+    // catches a disabled master that reports `Disabled` before it checks for a shutdown requested
+    // before it first ran
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_before_a_disabled_master_runs_reports_only_shutdown() {
+        watchdog(async {
+            let (channel, mut timeline) = spawn_master(black_hole(), strategy());
+            channel.shutdown();
+            timeline.expect(secs(0), ClientState::Shutdown).await;
+        })
+        .await;
+    }
+
     // catches a shutdown raced around listener callbacks, which would drop the pending one
     #[tokio::test(start_paused = true)]
     async fn shutdown_lets_a_pending_listener_callback_complete() {

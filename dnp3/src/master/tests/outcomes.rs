@@ -9,6 +9,7 @@
 //! belong to the task are handled while it waits
 
 use std::io::ErrorKind;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1971,6 +1972,172 @@ async fn a_shutdown_requested_by_a_task_callback_starts_no_other_task() {
                 Sequence::new(0)
             )]
         );
+    })
+    .await;
+}
+
+/// Requests shutdown when asked for the time, and has none
+struct ShutdownWithoutTime(MasterChannel);
+
+impl AssociationHandler for ShutdownWithoutTime {
+    fn get_current_time(&self) -> Option<Timestamp> {
+        self.0.shutdown();
+        None
+    }
+}
+
+// catches a session that checks for shutdown only before scheduling: a time sync that can't start
+// is passed over within the same scheduler step, which would then start the poll due with it
+#[tokio::test(start_paused = true)]
+async fn a_shutdown_requested_while_scheduling_starts_no_task() {
+    watchdog(async {
+        let mut harness = create_association(AssociationConfig::quiet()).await;
+        let association = harness.association.clone();
+        let running = tokio::spawn(async move {
+            association
+                .read(ReadRequest::new().add_classes(Classes::class0()))
+                .await
+        });
+        next_request(&mut harness, 0, FunctionCode::Read).await;
+
+        // both wait for the running read, and the time sync goes first
+        let (info, mut events) = AssociationInformationEventHandler::pair();
+        let other = harness
+            .master
+            .add_association(
+                OTHER,
+                AssociationConfig::quiet(),
+                null(),
+                Box::new(ShutdownWithoutTime(harness.master.clone())),
+                Box::new(info),
+            )
+            .await
+            .unwrap();
+        other
+            .add_poll(
+                ReadRequest::new().add_classes(Classes::class0()),
+                Duration::from_millis(1),
+            )
+            .await
+            .unwrap();
+        let sync =
+            tokio::spawn(async move { other.synchronize_time(TimeSyncProcedure::Lan).await });
+        harness.barrier().await;
+        // the poll is due when the read completes
+        tokio::time::advance(Duration::from_millis(10)).await;
+
+        harness
+            .process_response(empty_response(Sequence::new(0)))
+            .await;
+        assert_eq!(running.await.unwrap(), Ok(()));
+        assert_eq!(
+            (&mut harness.task).await.unwrap(),
+            RunError::Stop(StopReason::Shutdown)
+        );
+        assert_eq!(
+            sync.await.unwrap(),
+            Err(TaskErrorKind::SystemTimeNotAvailable.into())
+        );
+        assert_eq!(events.pop(), []);
+    })
+    .await;
+}
+
+// catches a session that ends with the link error after the failed task's callback requested
+// shutdown: the queued read would fail with the link error, and the connection would report a
+// disconnect and wait to reconnect before shutting down
+#[tokio::test(start_paused = true)]
+async fn a_shutdown_requested_as_the_link_fails_ends_the_session_with_shutdown() {
+    watchdog(async {
+        let mut harness = create_association(AssociationConfig::quiet()).await;
+        let (info, _events) = AssociationInformationEventHandler::pair();
+        let other = harness
+            .master
+            .add_association(
+                OTHER,
+                AssociationConfig::quiet(),
+                null(),
+                null(),
+                Box::new(ShutdownOnFailure(harness.master.clone(), info)),
+            )
+            .await
+            .unwrap();
+        other
+            .add_poll(
+                ReadRequest::new().add_classes(Classes::class0()),
+                Duration::from_secs(1),
+            )
+            .await
+            .unwrap();
+        next_request(&mut harness, 0, FunctionCode::Read).await;
+        let association = harness.association.clone();
+        let queued = tokio::spawn(async move {
+            association
+                .read(ReadRequest::new().add_classes(Classes::class0()))
+                .await
+        });
+        harness.barrier().await;
+
+        harness.io.read_error(ErrorKind::ConnectionReset);
+        assert_eq!(
+            (&mut harness.task).await.unwrap(),
+            RunError::Stop(StopReason::Shutdown)
+        );
+        assert_eq!(queued.await.unwrap(), Err(TaskErrorKind::Shutdown.into()));
+    })
+    .await;
+}
+
+/// Counts how often it's asked for the time, and has none
+struct CountedTimeRequests(Arc<AtomicUsize>);
+
+impl AssociationHandler for CountedTimeRequests {
+    fn get_current_time(&self) -> Option<Timestamp> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        None
+    }
+}
+
+// catches a session that checks for shutdown only after scheduling: the scheduler would ask for
+// the time to prepare the queued time sync after the read's callback requested shutdown
+#[tokio::test(start_paused = true)]
+async fn a_shutdown_requested_by_a_task_callback_runs_no_scheduler_callback() {
+    watchdog(async {
+        let mut harness = create_association(AssociationConfig::quiet()).await;
+        let (info, _events) = AssociationInformationEventHandler::pair();
+        let time_requests = Arc::new(AtomicUsize::new(0));
+        let association = harness
+            .master
+            .add_association(
+                OTHER,
+                AssociationConfig::quiet(),
+                null(),
+                Box::new(CountedTimeRequests(time_requests.clone())),
+                Box::new(ShutdownOnFailure(harness.master.clone(), info)),
+            )
+            .await
+            .unwrap();
+        let reader = association.clone();
+        let read = tokio::spawn(async move {
+            reader
+                .read(ReadRequest::new().add_classes(Classes::class0()))
+                .await
+        });
+        next_request(&mut harness, 0, FunctionCode::Read).await;
+        // waits behind the read, which times out
+        let sync =
+            tokio::spawn(async move { association.synchronize_time(TimeSyncProcedure::Lan).await });
+
+        assert_eq!(
+            (&mut harness.task).await.unwrap(),
+            RunError::Stop(StopReason::Shutdown)
+        );
+        assert_eq!(
+            read.await.unwrap(),
+            Err(TaskErrorKind::ResponseTimeout.into())
+        );
+        assert_eq!(sync.await.unwrap(), Err(TaskErrorKind::Shutdown.into()));
+        assert_eq!(time_requests.load(Ordering::SeqCst), 0);
     })
     .await;
 }

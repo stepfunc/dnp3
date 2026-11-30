@@ -57,6 +57,10 @@ pub(crate) async fn run_connection<C: Connection>(connection: &mut C) {
 /// Wait until the session is enabled, then run it until it's disabled or shut down
 async fn run_enabled<C: Connection>(connection: &mut C) -> Result<Infallible, StopReason> {
     if connection.session().enabled() == Enabled::No {
+        // shutdown can be requested before the task first runs, or by the callback that just ran
+        if connection.session().is_shutdown() {
+            return Err(StopReason::Shutdown);
+        }
         connection.disabled().await;
         connection.session().wait_for_enabled().await?;
     }
