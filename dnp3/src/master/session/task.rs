@@ -24,10 +24,8 @@ use crate::util::shutdown::ShutdownListener;
 /// Thin Tokio driver wiring [`MasterCore`] and a [`Transport`] to a [`PhysLayer`] and the
 /// handles' messages.
 pub(crate) struct MasterTask<T: Transport = RealTransport> {
-    // declared before the core, so a task dropped without `finish` closes its queue before the
-    // associations are dropped
-    driver: Driver<T>,
     core: MasterCore<TokioClock>,
+    driver: Driver<T>,
 }
 
 impl MasterTask {
@@ -155,7 +153,7 @@ impl<T: Transport> MasterTask<T> {
     /// Callers run nothing that can reach user code, including logging, between the session
     /// stopping with `Shutdown` and this call.
     pub(crate) async fn finish(self) {
-        let Self { driver, mut core } = self;
+        let Self { mut core, driver } = self;
         driver.control.messages.close_and_drain().await;
         core.reset(RunError::Stop(StopReason::Shutdown));
     }
@@ -243,8 +241,9 @@ impl<T: Transport> Driver<T> {
         let write = self
             .writer
             .write_outbound(io, self.control.decode_level, tx.outbound());
-        // a write can block on a peer that stops reading. Biased, so a shutdown already requested
-        // writes nothing
+        // a write can block on a peer that stops reading. Unlike the outstation's, it can't process
+        // other handle messages: the fragment borrows the running task, and with it the
+        // associations they update. Biased, so a shutdown already requested writes nothing
         tokio::select! {
             biased;
             _ = self.control.messages.wait_for_shutdown() => {
