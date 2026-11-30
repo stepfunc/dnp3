@@ -39,6 +39,7 @@ impl Connection for UdpTask {
 
     async fn open(&mut self) -> Result<(PhysLayer, ()), OpenError> {
         let mut shutdown = self.session.shutdown_listener();
+        // biased, so a shutdown wins over an open that is ready
         let result = tokio::select! {
             biased;
             _ = shutdown.wait() => return Err(OpenError::Shutdown),

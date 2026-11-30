@@ -173,12 +173,8 @@ impl<T: Transport> OutstationTask<T> {
         io: &mut PhysLayer,
         mut cancel: impl Future<Output = R> + Unpin,
     ) -> Result<R, RunError> {
+        // unlike the master's, every step writes or waits, and both see a shutdown
         loop {
-            // a callback, or one run before the session started, can request shutdown, which
-            // then must not run the core's timers or stage another response
-            if self.driver.control.messages.is_shutdown() {
-                return Err(RunError::Stop(StopReason::Shutdown));
-            }
             let span = self.confirm_wait_span();
             if let ControlFlow::Break(val) = self.run_step(io, &mut cancel).instrument(span).await?
             {
@@ -282,6 +278,8 @@ impl<T: Transport> Driver<T> {
         tx: Transmit<'_, TokioClock>,
     ) -> Result<(), RunError> {
         let level = self.control.decode_level;
+        // a write can block on a peer that stops reading. Biased, so a shutdown or disable already
+        // requested writes nothing
         let write_result = tokio::select! {
             biased;
             stop = self.control.wait_for_stop() => return Err(stop.into()),
@@ -303,7 +301,7 @@ impl<T: Transport> Driver<T> {
         deadline: Option<MonotonicTime>,
     ) -> Result<Option<TransportData<'_>>, RunError> {
         let level = self.control.decode_level;
-
+        // biased, so a handle message, and with it a shutdown, wins over input or a deadline
         tokio::select! {
             biased;
             res = self.control.next_message() => {

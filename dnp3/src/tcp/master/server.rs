@@ -260,6 +260,7 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
             }
         };
 
+        // biased, so a shutdown wins over connections and identified links that are ready
         tokio::select! {
             biased;
             _ = self.shutdown_listener.wait() => {

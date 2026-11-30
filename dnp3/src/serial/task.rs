@@ -78,7 +78,7 @@ impl Connection for SerialTask {
             Ok(serial) => {
                 self.back_off.on_success();
                 tracing::info!("serial port open");
-                // a shutdown its callback requests stops the session before it starts
+                // a shutdown its callback requests is seen once the session runs
                 self.listener.update(PortState::Open).get().await;
                 Ok((PhysLayer::serial(serial), ()))
             }

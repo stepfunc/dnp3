@@ -171,22 +171,20 @@ struct Driver<T: Transport> {
 }
 
 impl<T: Transport> Driver<T> {
-    /// Schedule work and run it, unless shutdown is requested first, resetting the associations
-    /// if it fails. A shutdown requested by any callback on the way ends the step with
-    /// `Shutdown` and leaves the reset to [`MasterTask::finish`], which drains the queue first.
+    /// Schedule work and run it, resetting the associations if it fails
     async fn step(
         &mut self,
         io: &mut PhysLayer,
         core: &mut MasterCore<TokioClock>,
     ) -> Result<(), RunError> {
-        // the last task's callbacks can request shutdown, and so can the user callbacks
-        // `schedule` runs when it starts a time sync (reading the time, or failing the sync
-        // without one), which then must not start the task
+        // a write or a wait sees a shutdown, but a task can fail without either (a poll that
+        // can't be formatted), and one that is due again each time would never reach them
         self.check_shutdown()?;
         let (work, span) = core.schedule();
-        self.check_shutdown()?;
         if let Err(err) = self.run_work(io, core, work).instrument(span).await {
-            // so can the callbacks of a failing task
+            // a failing task's callbacks can request shutdown: report it instead of the link
+            // error, so the connection doesn't retry, and leave the reset to `finish`, which
+            // drains the queue first
             self.check_shutdown()?;
             core.reset(err);
             return Err(err);
@@ -245,8 +243,8 @@ impl<T: Transport> Driver<T> {
         let write = self
             .writer
             .write_outbound(io, self.control.decode_level, tx.outbound());
-        // a shutdown must not surface as a link error, which would run the reconnect path and its
-        // callbacks
+        // a write can block on a peer that stops reading. Biased, so a shutdown already requested
+        // writes nothing
         tokio::select! {
             biased;
             _ = self.control.messages.wait_for_shutdown() => {
@@ -267,6 +265,7 @@ impl<T: Transport> Driver<T> {
         running: &mut Running<'_, TokioClock>,
     ) -> Result<(), RunError> {
         let level = self.control.decode_level;
+        // biased, so a handle message, and with it a shutdown, wins over input or a deadline
         tokio::select! {
             biased;
             res = self.control.next_message(running.associations(), true) => {

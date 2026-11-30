@@ -334,6 +334,8 @@ impl Server {
 
         let mut acceptor = Acceptor::new(listener);
         loop {
+            // a shutdown also cancels a connection being handed off. Biased, so it wins over a
+            // connection that is ready
             tokio::select! {
                 biased;
                 _ = shutdown_rx.wait() => break,
