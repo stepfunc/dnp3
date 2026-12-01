@@ -1446,7 +1446,7 @@ dependencies = [
 [[package]]
 name = "sfio-tokio-ffi"
 version = "0.10.0"
-source = "git+https://github.com/stepfunc/tokio-ffi?rev=766dc72dbb25e60c9b500b972207ec585f81d90d#766dc72dbb25e60c9b500b972207ec585f81d90d"
+source = "git+https://github.com/stepfunc/tokio-ffi?rev=82be8939ad501e9ce8eb10518d8557b75831d92b#82be8939ad501e9ce8eb10518d8557b75831d92b"
 dependencies = [
  "oo-bindgen",
 ]
