@@ -82,25 +82,16 @@ impl<T> RequestSender<T> {
     /// Wait for the reply to a request already sent: its result, or `Shutdown` if no reply can
     /// come
     ///
-    /// A request carries the sending half of `reply`. Waiting on `reply` alone ends when the
-    /// task answers or when that sending half is dropped, which happens when the task drops the
-    /// request. That covers every way the task itself ends: [`RequestReceiver::close_and_drain`]
-    /// drops every request, including one published by a caller that already held a slot.
+    /// A request carries the sending half of `reply`. Waiting on `reply` alone can hang when the
+    /// task is dropped without draining its queue, as a Tokio runtime teardown does. A request
+    /// published through a slot taken before the receiver was dropped is never dropped itself
+    /// (tokio-rs/tokio#7714), so its reply sender lives on. Every `send` takes a slot and then
+    /// publishes into it. So a caller whose wait runs outside the torn-down runtime can hang:
+    /// blocking binding calls, or Rust futures on another executor.
     ///
-    /// It doesn't cover the task being dropped from outside, which is what a Tokio runtime
-    /// teardown does: the task is dropped at its next await and never drains its queue. Dropping
-    /// the receiver drops what is queued at that moment, but a caller that reserved a slot before
-    /// the teardown can publish its request afterwards. Nothing ever takes that request out of
-    /// the queue, and the queue lives on while any sender exists, the caller's own included. So
-    /// the sending half of `reply` is never dropped and a wait on `reply` alone never ends. The
-    /// bindings reach this: a call such as `getDecodeLevel` on a channel whose runtime is being
-    /// shut down.
-    ///
-    /// So the wait also ends when the queue's receiver is closed or dropped. Tokio wakes
-    /// `closed()` when that happens, before anything is drained, so a request published later
-    /// can't strand the caller. Ending early changes no result: once its queue is closed, a task
-    /// fails every request with `Shutdown`. The wait prefers `reply`, so a reply sent before the
-    /// queue closed is still returned.
+    /// Waiting also for the queue to close ends that wait, and changes no result: once its queue
+    /// is closed, a task fails every request with `Shutdown`. A reply sent before the close still
+    /// wins.
     pub(crate) async fn reply<R, E: From<Shutdown>>(
         &self,
         reply: tokio::sync::oneshot::Receiver<Result<R, E>>,
