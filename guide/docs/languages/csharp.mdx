@@ -72,11 +72,27 @@ Each field has a `With<FieldName>` method that sets the field and returns the st
 ### Classes
 
 Classes are mapped to C# classes. They have a private pointer to the underlying native resource. There are two types of generated classes in C#:
-* Generated classes that only have a private finalizer: These are automatically garbage collected, while native resources are deallocated in the class's finalize method. Most
-are short-lived objects such as `CommandSet`, `Request`, and `AddressFilter`. The exception is `Outstation`: an outstation created as a TCP or TLS client, or on a serial
-port or UDP socket, stops when it's garbage collected, so keep a reference to it for as long as it should run.
-* Generated classes that also provide a public `Shutdown` method: These represent long-lived resources such as `Runtime`, `MasterChannel`, or `OutstationServer`. They map to an asynchronous
-Rust task executing on the Tokio runtime. The `Shutdown` method lets you precisely control when the resource/task will stop. `MasterServer` also provides `Shutdown`.
+* Generated classes that only have a private finalizer: These are automatically garbage collected, while native resources are deallocated in the class's finalize method. These
+are short-lived objects such as `CommandSet`, `Request`, and `AddressFilter`.
+* Generated classes that also provide a public `Shutdown` method: `Runtime`, `MasterChannel`, `MasterServer`, `OutstationServer` and `Outstation`. They map to an asynchronous
+Rust task executing on the Tokio runtime, and `Shutdown` stops it when you choose. Calling it again does nothing, and later calls fail with a shutdown error. The object is
+still freed when it's garbage collected.
+
+These classes don't implement `IDisposable`. To stop one at the end of a block, wrap its `Shutdown` method:
+
+```csharp
+sealed class Scoped : IDisposable
+{
+    readonly Action stop;
+    public Scoped(Action stop) => this.stop = stop;
+    public void Dispose() => stop();
+}
+
+using (new Scoped(channel.Shutdown))
+{
+    // use the channel
+}
+```
 
 ### Asynchronous methods
 

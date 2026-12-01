@@ -209,6 +209,10 @@ Keep the channel for as long as you want to talk to the outstation. In Rust, cal
 `MasterChannel` and its `AssociationHandle`s, to end the session; in the bindings, shut the channel down when you're
 done with it.
 
+The callback owns the channel it receives. In C++, `start` gets a reference to an object the library owns, so
+move-construct the channel into its new owner, for example `std::make_unique<dnp3::MasterChannel>(std::move(channel))`,
+before returning. In C, a server whose `start` callback is left unset closes each accepted connection.
+
 The server doesn't track the channels it has created. When an outstation reconnects, it gets a new channel, so shut down
 the old one. Both examples keep their channels in a map keyed by the outstation's address and replace the old entry.
 

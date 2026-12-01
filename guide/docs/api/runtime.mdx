@@ -109,6 +109,14 @@ If you cannot ensure a clean shutdown, use `Runtime.set_shutdown_timeout(..)` to
 use this method if you are exiting the process anyway.
 :::
 
+Objects created on the runtime outlive it, and behave as if they had been shut down: calls that wait fail with
+`AlreadyShutdown`, requests that complete through a callback or a future fail with a shutdown error, and an outstation's
+`transaction` still works. Creating a new channel, outstation or server fails with `RuntimeDestroyed`. A file read made
+at the instant the runtime shuts down can report `aborted` only when its channel is destroyed.
+
+Don't shut the runtime down from inside a callback. It fails there with `RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC`, since the
+callback is running on one of the threads the shutdown would wait for.
+
 ### Shutdown examples
 
 <Tabs
