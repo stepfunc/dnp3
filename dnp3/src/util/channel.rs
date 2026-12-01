@@ -78,6 +78,23 @@ impl<T> RequestSender<T> {
     pub(crate) fn listener(&self) -> ShutdownListener {
         self.signal.listener()
     }
+
+    /// Wait for the reply to a value already sent, mapping a dropped reply to `Shutdown`
+    ///
+    /// Also fails once the queue's receiver is closed or dropped. A task dropped by a runtime
+    /// teardown can't drain its queue, so a value published after that stays in the queue, and
+    /// the reply sender inside it is never dropped.
+    pub(crate) async fn reply<R, E: From<Shutdown>>(
+        &self,
+        reply: tokio::sync::oneshot::Receiver<Result<R, E>>,
+    ) -> Result<R, E> {
+        tokio::select! {
+            // a reply sent before the queue closed wins
+            biased;
+            x = reply => x.unwrap_or_else(|_| Err(Shutdown.into())),
+            _ = self.inner.closed() => Err(Shutdown.into()),
+        }
+    }
 }
 
 impl<T> RequestReceiver<T> {
@@ -197,6 +214,38 @@ mod tests {
                 caller.try_recv(),
                 Err(tokio::sync::oneshot::error::TryRecvError::Closed)
             );
+        })
+        .await;
+    }
+
+    type Reply = tokio::sync::oneshot::Sender<Result<u8, Shutdown>>;
+
+    // catches a reply wait that only waits for the reply: a value published after the receiver
+    // was dropped without a drain, as a runtime teardown drops it, is never dropped
+    #[tokio::test]
+    async fn reply_fails_when_the_receiver_is_dropped_without_a_drain() {
+        watchdog(async {
+            let (tx, rx) = request_queue::<Reply>();
+            let permit = tx.inner.reserve().await.unwrap();
+            drop(rx);
+            let (reply, caller) = tokio::sync::oneshot::channel();
+            permit.send(reply);
+            assert_eq!(tx.reply(caller).await, Err(Shutdown));
+        })
+        .await;
+    }
+
+    // catches checking for a closed queue before the reply: a reply sent before the task closed
+    // its queue would be lost
+    #[tokio::test]
+    async fn reply_sent_before_the_queue_closed_is_returned() {
+        watchdog(async {
+            let (tx, mut rx) = request_queue::<Reply>();
+            let (reply, caller) = tokio::sync::oneshot::channel();
+            tx.send(reply).await.unwrap();
+            rx.receive().await.unwrap().send(Ok(7)).unwrap();
+            drop(rx);
+            assert_eq!(tx.reply(caller).await, Ok(7));
         })
         .await;
     }

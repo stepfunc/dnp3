@@ -17,7 +17,7 @@ use crate::master::error::{
 };
 use crate::master::messages::{AssociationMsg, AssociationMsgType, MasterMsg, Message};
 use crate::master::poll::{PollHandle, PollMsg};
-use crate::master::promise::{await_result, Promise};
+use crate::master::promise::Promise;
 use crate::master::request::{CommandHeaders, CommandMode, ReadRequest, TimeSyncProcedure};
 use crate::master::tasks::command::CommandTask;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
@@ -162,7 +162,7 @@ impl MasterChannel {
         let (promise, rx) = Promise::one_shot();
         self.send_master_message(MasterMsg::GetDecodeLevel(promise))
             .await?;
-        await_result(rx).await
+        self.sender.reply(rx).await
     }
 
     fn assert_channel_type(&self, required: MasterChannelType) -> Result<(), AssociationError> {
@@ -204,7 +204,8 @@ impl MasterChannel {
             promise,
         ))
         .await?;
-        await_result(rx)
+        self.sender
+            .reply(rx)
             .await
             .map(|_| AssociationHandle::new(address, self.clone()))
     }
@@ -238,7 +239,8 @@ impl MasterChannel {
             promise,
         ))
         .await?;
-        await_result(rx)
+        self.sender
+            .reply(rx)
             .await
             .map(|_| AssociationHandle::new(address, self.clone()))
     }
@@ -301,7 +303,7 @@ impl AssociationHandle {
         // the task alive after every other handle is dropped
         self.send_poll_message(PollMsg::AddPoll(request, period, promise))
             .await?;
-        let id = await_result(rx).await?;
+        let id = self.master.sender.reply(rx).await?;
         Ok(PollHandle::new(self.clone(), id))
     }
 
@@ -320,7 +322,7 @@ impl AssociationHandle {
         let (promise, rx) = Promise::one_shot();
         let task = SingleReadTask::new(request, promise);
         self.send_task(task).await?;
-        await_result(rx).await
+        self.master.sender.reply(rx).await
     }
 
     /// Perform an asynchronous request with the specified function code and object headers
@@ -339,7 +341,7 @@ impl AssociationHandle {
         let (promise, rx) = Promise::one_shot();
         let task = OneShot::new(EmptyResponseRequest::new(function, request), promise);
         self.send_task(task).await?;
-        await_result(rx).await
+        self.master.sender.reply(rx).await
     }
 
     /// Perform an asynchronous READ request with a custom read handler
@@ -353,7 +355,7 @@ impl AssociationHandle {
         let (promise, rx) = Promise::one_shot();
         let task = SingleReadTask::new_with_custom_handler(request, handler, promise);
         self.send_task(task).await?;
-        await_result(rx).await
+        self.master.sender.reply(rx).await
     }
 
     /// Perform an asynchronous operate request
@@ -367,7 +369,7 @@ impl AssociationHandle {
         let (promise, rx) = Promise::one_shot();
         let task = CommandTask::from_mode(mode, headers, promise);
         self.send_task(task).await?;
-        await_result(rx).await
+        self.master.sender.reply(rx).await
     }
 
     /// Perform an asynchronous `DIRECT_OPERATE_NO_ACK` (function code 0x06) request
@@ -380,7 +382,7 @@ impl AssociationHandle {
         let (promise, rx) = Promise::one_shot();
         self.send_task(CommandNoAckTask::new(headers, promise))
             .await?;
-        await_result(rx).await
+        self.master.sender.reply(rx).await
     }
 
     /// Perform a WARM_RESTART operation
@@ -401,7 +403,7 @@ impl AssociationHandle {
         let (promise, rx) = Promise::one_shot();
         let task = OneShot::new(restart_type, promise);
         self.send_task(task).await?;
-        await_result(rx).await
+        self.master.sender.reply(rx).await
     }
 
     /// Perform the specified time synchronization operation
@@ -412,7 +414,7 @@ impl AssociationHandle {
         let (promise, rx) = Promise::one_shot();
         self.queue_task(PendingTimeSync::user(procedure, promise).into())
             .await?;
-        await_result(rx).await
+        self.master.sender.reply(rx).await
     }
 
     /// Perform write one or more headers of analog input dead-bands to the outstation
@@ -420,7 +422,7 @@ impl AssociationHandle {
         let (promise, rx) = Promise::one_shot();
         let task = OneShot::new(DeadBandsRequest::new(headers), promise);
         self.send_task(task).await?;
-        await_result(rx).await
+        self.master.sender.reply(rx).await
     }
 
     /// Trigger the master to issue a REQUEST_LINK_STATUS function in advance of the link status timeout
@@ -433,7 +435,7 @@ impl AssociationHandle {
     pub async fn check_link_status(&self) -> Result<(), TaskError> {
         let (promise, rx) = Promise::one_shot();
         self.send_task(Task::LinkStatus(promise)).await?;
-        await_result(rx).await
+        self.master.sender.reply(rx).await
     }
 
     /// Obtain an [`AuthKey`] from the outstation which may then be used to open the file.
@@ -446,7 +448,7 @@ impl AssociationHandle {
         let task = OneShot::new(AuthFileRequest { credentials }, promise);
 
         self.send_task(task).await?;
-        await_result(rx).await
+        self.master.sender.reply(rx).await
     }
 
     /// Open a file on the outstation with the requested parameters
@@ -472,7 +474,7 @@ impl AssociationHandle {
         let task = OneShot::new(request, promise);
 
         self.send_task(task).await?;
-        await_result(rx).await
+        self.master.sender.reply(rx).await
     }
 
     /// Write a file block to the outstation
@@ -492,7 +494,7 @@ impl AssociationHandle {
         let task = OneShot::new(request, promise);
 
         self.send_task(task).await?;
-        await_result(rx).await
+        self.master.sender.reply(rx).await
     }
 
     /// Close a file on the outstation
@@ -502,7 +504,7 @@ impl AssociationHandle {
         let task = OneShot::new(CloseFileRequest { handle }, promise);
 
         self.send_task(task).await?;
-        await_result(rx).await
+        self.master.sender.reply(rx).await
     }
 
     /// Start an operation to READ a file from the outstation using a [`FileReader`] to receive data
@@ -537,7 +539,7 @@ impl AssociationHandle {
         let reader = Box::new(DirectoryReader::new(promise));
         self.read_file(dir_path, config.into(), reader, credentials)
             .await?;
-        await_result(rx).await
+        self.master.sender.reply(rx).await
     }
 
     /// Get information about a file
@@ -545,7 +547,7 @@ impl AssociationHandle {
         let (promise, reply) = Promise::one_shot();
         let task = OneShot::new(GetFileInfoRequest::new(file_path.to_string()), promise);
         self.send_task(task).await?;
-        await_result(reply).await
+        self.master.sender.reply(reply).await
     }
 
     pub(crate) async fn send_task<T: Into<Task>>(&self, task: T) -> Result<(), Shutdown> {
