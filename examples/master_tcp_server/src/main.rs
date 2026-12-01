@@ -94,14 +94,11 @@ impl dnp3::tcp::ConnectionHandler for ConnectionHandler {
         tracing::info!("accepted from {addr:?}:{source}");
         let mut decode_level = DecodeLevel::nothing();
         decode_level.application = AppDecodeLevel::ObjectValues;
+        let mut channel_config = MasterChannelConfig::new(EndpointAddress::try_new(1).unwrap());
+        channel_config.decode_level = decode_level;
         let config = AcceptConfig {
             error_mode: LinkErrorMode::Close,
-            config: MasterChannelConfig {
-                master_address: EndpointAddress::try_new(1).unwrap(),
-                decode_level,
-                tx_buffer_size: Default::default(),
-                rx_buffer_size: Default::default(),
-            },
+            config: channel_config,
         };
         Ok(config)
     }

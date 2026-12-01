@@ -49,7 +49,8 @@ impl std::fmt::Debug for OutstationHandle {
 impl OutstationHandle {
     /// Create a handle and the queue its task receives from
     pub(crate) fn create(database: DatabaseHandle) -> (Self, RequestReceiver<OutstationMessage>) {
-        let (sender, receiver) = crate::util::channel::request_queue();
+        let (sender, receiver) =
+            crate::util::channel::request_queue(crate::util::channel::DEFAULT_QUEUE_SIZE);
         (Self { database, sender }, receiver)
     }
 

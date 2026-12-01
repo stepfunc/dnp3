@@ -11,6 +11,8 @@
 //! crate, so it reaches `pub(crate)` constructors and fields, and the public types stay free of
 //! FFI-only methods.
 
+pub mod requests;
+
 use crate::app::{ParseErrorCause, Shutdown};
 use crate::link::EndpointAddress;
 use crate::master::error::{

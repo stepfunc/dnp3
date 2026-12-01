@@ -166,7 +166,8 @@ impl MasterBuilder {
     /// The channel can be cloned and stored for later use. Async operations
     /// on the channel require the task to be running.
     pub fn new(config: MasterChannelConfig) -> (Self, MasterChannel) {
-        let (channel, rx) = MasterChannel::create(MasterChannelType::Stream);
+        let (channel, rx) =
+            MasterChannel::create(MasterChannelType::Stream, config.request_queue_size);
         let builder = Self {
             channel: channel.clone(),
             rx,
@@ -304,7 +305,8 @@ impl UdpMasterBuilder {
     /// The channel can be cloned and stored for later use. Async operations
     /// on the channel require the task to be running.
     pub fn new(config: MasterChannelConfig) -> (Self, MasterChannel) {
-        let (channel, rx) = MasterChannel::create(MasterChannelType::Udp);
+        let (channel, rx) =
+            MasterChannel::create(MasterChannelType::Udp, config.request_queue_size);
         let builder = Self {
             channel: channel.clone(),
             rx,

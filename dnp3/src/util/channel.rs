@@ -4,14 +4,20 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::num::NonZeroUsize;
+
 use crate::app::Shutdown;
 use crate::util::shutdown::{shutdown_signal, ShutdownListener, ShutdownSignal};
 
+/// How many requests a queue holds unless configured otherwise
+pub(crate) const DEFAULT_QUEUE_SIZE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(15);
+
 /// Create a queue from API handles to a task, with a shutdown signal
 ///
-/// Shutdown is requested by [`RequestSender::shutdown`] on any clone, or by dropping every clone.
-pub(crate) fn request_queue<T>() -> (RequestSender<T>, RequestReceiver<T>) {
-    let (tx, rx) = tokio::sync::mpsc::channel(16); // default size for all request channels
+/// It holds `size` values, at most what Tokio supports. Shutdown is requested by
+/// [`RequestSender::shutdown`] on any clone, or by dropping every clone.
+pub(crate) fn request_queue<T>(size: NonZeroUsize) -> (RequestSender<T>, RequestReceiver<T>) {
+    let (tx, rx) = tokio::sync::mpsc::channel(size.get().min(tokio::sync::Semaphore::MAX_PERMITS));
     let (signal, listener) = shutdown_signal();
     (
         RequestSender { inner: tx, signal },
@@ -24,7 +30,8 @@ pub(crate) fn request_queue<T>() -> (RequestSender<T>, RequestReceiver<T>) {
 
 /// Sending half of [`request_queue`]
 pub(crate) struct RequestSender<T> {
-    inner: tokio::sync::mpsc::Sender<T>,
+    /// crate-private so the FFI bridge can enqueue without waiting
+    pub(crate) inner: tokio::sync::mpsc::Sender<T>,
     signal: ShutdownSignal,
 }
 
@@ -72,16 +79,6 @@ impl<T> RequestSender<T> {
     /// True once shutdown was requested through any sender
     pub(crate) fn is_shutdown(&self) -> bool {
         self.signal.is_shutdown()
-    }
-
-    /// True once shutdown was requested, or once the task's receiver is closed or dropped
-    ///
-    /// A closed receiver means the queue accepts no more work, though the task may still be
-    /// draining it. This lets a caller that doesn't wait for a reply learn that nothing will
-    /// handle its request.
-    #[cfg(any(feature = "ffi", test))]
-    pub(crate) fn is_shutdown_or_closed(&self) -> bool {
-        self.signal.is_shutdown() || self.inner.is_closed()
     }
 
     /// An observer of this queue's shutdown signal
@@ -160,7 +157,7 @@ mod tests {
     #[tokio::test]
     async fn send_after_shutdown_fails_without_queuing() {
         watchdog(async {
-            let (tx, mut rx) = request_queue::<u8>();
+            let (tx, mut rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE);
             tx.shutdown();
             assert_eq!(tx.send(1).await, Err(Shutdown));
             assert_eq!(
@@ -175,7 +172,7 @@ mod tests {
     #[tokio::test]
     async fn receive_fails_after_shutdown_with_values_queued() {
         watchdog(async {
-            let (tx, mut rx) = request_queue::<u8>();
+            let (tx, mut rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE);
             tx.send(1).await.unwrap();
             tx.shutdown();
             assert_eq!(rx.receive().await, Err(Shutdown));
@@ -187,7 +184,7 @@ mod tests {
     #[tokio::test]
     async fn dropping_one_sender_leaves_the_others_working() {
         watchdog(async {
-            let (tx, mut rx) = request_queue::<u8>();
+            let (tx, mut rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE);
             let clone = tx.clone();
             drop(tx);
             clone.send(1).await.unwrap();
@@ -202,7 +199,7 @@ mod tests {
     #[tokio::test]
     async fn drain_releases_a_sender_blocked_on_a_full_queue() {
         watchdog(async {
-            let (tx, rx) = request_queue::<u8>();
+            let (tx, rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE);
             while tx.inner.try_send(0).is_ok() {}
             let blocked = tokio::spawn({
                 let tx = tx.clone();
@@ -220,7 +217,7 @@ mod tests {
     #[tokio::test]
     async fn drain_drops_a_value_published_with_a_slot_held_across_the_close() {
         watchdog(async {
-            let (tx, rx) = request_queue::<tokio::sync::oneshot::Sender<()>>();
+            let (tx, rx) = request_queue::<tokio::sync::oneshot::Sender<()>>(DEFAULT_QUEUE_SIZE);
             let permit = tx.inner.reserve().await.unwrap();
             let (reply, mut caller) = tokio::sync::oneshot::channel();
             let publish = async move {
@@ -236,19 +233,6 @@ mod tests {
         .await;
     }
 
-    // catches checking only the shutdown flag: a task dropped without a shutdown request, as a
-    // runtime teardown does, leaves the flag clear but the queue closed
-    #[tokio::test]
-    async fn dropping_the_receiver_reads_as_shutdown_or_closed() {
-        watchdog(async {
-            let (tx, rx) = request_queue::<u8>();
-            assert!(!tx.is_shutdown_or_closed());
-            drop(rx);
-            assert!(tx.is_shutdown_or_closed());
-        })
-        .await;
-    }
-
     type Reply = tokio::sync::oneshot::Sender<Result<u8, Shutdown>>;
 
     // The runtime-teardown case: the task's receiver is dropped without a drain, then a caller
@@ -257,7 +241,7 @@ mod tests {
     #[tokio::test]
     async fn reply_fails_when_the_receiver_is_dropped_without_a_drain() {
         watchdog(async {
-            let (tx, rx) = request_queue::<Reply>();
+            let (tx, rx) = request_queue::<Reply>(DEFAULT_QUEUE_SIZE);
             let permit = tx.inner.reserve().await.unwrap();
             drop(rx);
             let (reply, caller) = tokio::sync::oneshot::channel();
@@ -273,7 +257,7 @@ mod tests {
     #[tokio::test]
     async fn reply_sent_before_the_queue_closed_is_returned() {
         watchdog(async {
-            let (tx, mut rx) = request_queue::<Reply>();
+            let (tx, mut rx) = request_queue::<Reply>(DEFAULT_QUEUE_SIZE);
             let (reply, caller) = tokio::sync::oneshot::channel();
             tx.send(reply).await.unwrap();
             rx.receive().await.unwrap().send(Ok(7)).unwrap();

@@ -138,7 +138,10 @@ mod tests {
 
     #[tokio::test]
     async fn retry_wait_accepts_a_delay_too_long_to_represent() {
-        let (channel, rx) = MasterChannel::create(MasterChannelType::Stream);
+        let (channel, rx) = MasterChannel::create(
+            MasterChannelType::Stream,
+            crate::util::channel::DEFAULT_QUEUE_SIZE,
+        );
         let mut session = Session::master(MasterTask::new(
             Enabled::Yes,
             LinkModes::test(),

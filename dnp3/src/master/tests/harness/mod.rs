@@ -95,10 +95,14 @@ async fn create(
         decode_level: AppDecodeLevel::ObjectValues.into(),
         tx_buffer_size: BufferSize::min(),
         rx_buffer_size: BufferSize::min(),
+        request_queue_size: crate::util::channel::DEFAULT_QUEUE_SIZE,
     };
 
     // Create the master session
-    let (master, rx) = MasterChannel::create(MasterChannelType::Stream);
+    let (master, rx) = MasterChannel::create(
+        MasterChannelType::Stream,
+        crate::util::channel::DEFAULT_QUEUE_SIZE,
+    );
     let mut task = MasterTask::<MockTransport>::with_transport(
         Enabled::Yes,
         AssociationMap::new(),

@@ -23,6 +23,7 @@ mod handler;
 mod read_handler;
 mod request;
 
+pub(crate) mod build_task;
 pub(crate) mod convert;
 pub(crate) mod extract;
 #[cfg(test)]

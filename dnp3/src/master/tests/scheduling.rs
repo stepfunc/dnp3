@@ -141,7 +141,10 @@ impl Harness {
     fn new() -> Self {
         let (io, handle) = sfio_tokio_mock_io::mock();
         let mut io = PhysLayer::mock(io);
-        let (channel, rx) = MasterChannel::create(MasterChannelType::Stream);
+        let (channel, rx) = MasterChannel::create(
+            MasterChannelType::Stream,
+            crate::util::channel::DEFAULT_QUEUE_SIZE,
+        );
         let mut task = MasterTask::new(
             Enabled::Yes,
             LinkModes::stream(LinkErrorMode::Discard),
@@ -150,6 +153,7 @@ impl Harness {
                 decode_level: DecodeLevel::nothing(),
                 tx_buffer_size: BufferSize::min(),
                 rx_buffer_size: BufferSize::min(),
+                request_queue_size: crate::util::channel::DEFAULT_QUEUE_SIZE,
             },
             rx,
         );
