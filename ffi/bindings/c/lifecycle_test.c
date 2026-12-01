@@ -352,7 +352,7 @@ static bool null_start_callback_releases_the_channel(void)
 static bool null_start_with_link_id_callback_releases_the_channel(void)
 {
     dnp3_connection_handler_t handler = {.accept = &accept_by_link_identity, .accept_with_link_id = &accept_identified};
-    return server_closes_the_connection(handler, "127.0.0.1:20144");
+    return server_closes_the_connection(handler, "127.0.0.1:20146");
 }
 
 // catches a destructor that only frees the channel: a request's task holds a handle to it, which

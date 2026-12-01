@@ -89,7 +89,6 @@ Avoid blocking in callbacks whenever possible. Defer blocking calls to dedicated
 :::note
 Binding methods that wait for the runtime to complete an operation, such as enabling or disabling a channel, adding an association or a poll, or changing an
 outstation's decode level, can't be called from a callback running on the runtime's threads. They fail with the `RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC` parameter error.
-A few callbacks run on your own thread instead, such as an outstation's `transaction`, where these methods work.
 :::
 
 If you have a case where some blocking is unavoidable, set the number of worker threads to a multiple of the number of system cores, such as 2x or 3x.

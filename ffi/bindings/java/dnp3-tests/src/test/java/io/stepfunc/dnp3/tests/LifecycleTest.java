@@ -621,7 +621,8 @@ class LifecycleTest {
 
   // catches an outstation disable() that needs a worker thread: here the only worker waits for
   // the database lock that the transaction holds, so such a disable() couldn't finish until the
-  // transaction ends
+  // transaction ends. Waiting on disable() inside a transaction is only safe because the
+  // outstation's request queue has room; applications must not do it
   @Test
   @Timeout(60)
   void disableDuringATransactionOnAOneWorkerRuntime() throws Exception {

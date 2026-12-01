@@ -49,12 +49,13 @@ impl OutstationServerState {
 
     /// Take the builder to bind it, leaving `BindFailed` until the bind succeeds
     fn take_for_bind(&mut self) -> Result<dnp3::tcp::Server, ffi::ParamError> {
-        self.configuring()?;
         match std::mem::replace(self, Self::BindFailed) {
             Self::Configuring(server) => Ok(server),
-            other => {
+            mut other => {
+                // put the state back, with the error a call that needs a configuring server gets
+                let error = other.configuring().err();
                 *self = other;
-                Err(ffi::ParamError::ServerBindError)
+                Err(error.unwrap_or(ffi::ParamError::ServerBindError))
             }
         }
     }
