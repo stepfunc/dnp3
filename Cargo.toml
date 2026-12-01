@@ -15,9 +15,9 @@ members = [
 ]
 
 [workspace.dependencies]
-sfio-tokio-ffi = "0.9.0"
-sfio-tracing-ffi = "0.9.0"
-oo-bindgen = "0.8.8"
+sfio-tokio-ffi = { git = "https://github.com/stepfunc/tokio-ffi", rev = "766dc72dbb25e60c9b500b972207ec585f81d90d" }
+sfio-tracing-ffi = { git = "https://github.com/stepfunc/tracing-ffi", rev = "e40480110ea6dbdab3ba96568e1a532a18b47536" }
+oo-bindgen = { git = "https://github.com/stepfunc/oo_bindgen", branch = "0.9" }
 tracing = "0.1"
 tracing-subscriber = "0.3"
 tokio = "1"

@@ -123,7 +123,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
         .fails_with(shared.error_type.clone())?
         .doc(
             doc("Create a master channel on the specified serial port")
-                .details("The returned master must be gracefully shutdown with {class:master_channel.[destructor]} when done.")
+                .details("Stop the returned master with {class:master_channel.shutdown()} when done, or by destroying it.")
         )?
         .build_static("create_serial_channel")?;
 
@@ -138,14 +138,23 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
         .fails_with(shared.error_type.clone())?
         .doc(
             doc("Create a UDP master channel on the local endpoint")
-                .details("The returned master must be gracefully shutdown with {class:master_channel.[destructor]} when done.")
+                .details("Stop the returned master with {class:master_channel.shutdown()} when done, or by destroying it.")
         )?
         .build_static("create_udp_channel")?;
 
     let channel_destructor = lib.define_destructor(
         master_channel_class.clone(),
-        "Shutdown a {class:master_channel} and release all resources",
+        "Shut down the {class:master_channel} and free it",
     )?;
+
+    let shutdown_method = lib
+        .define_method("shutdown", master_channel_class.clone())?
+        .doc(
+            doc("Shut down the channel")
+                .details("Requests still queued or waiting fail with a shutdown error, as does any later call. Calling it again does nothing.")
+                .details("The object must still be destroyed to free it."),
+        )?
+        .build()?;
 
     let master_channel_create_tls_fn = lib
         .define_function("master_channel_create_tls")?
@@ -763,6 +772,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
         .static_method(master_channel_create_tls_2_fn)?
         .static_method(master_channel_create_serial_fn)?
         .static_method(master_channel_create_udp_fn)?
+        .method(shutdown_method)?
         .method(enable_method)?
         .method(disable_method)?
         .method(add_association_method)?
@@ -792,7 +802,6 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
         .async_method(read_directory_async)?
         .async_method(read_directory_with_auth_async)?
         .async_method(check_link_status_async)?
-        .custom_destroy("shutdown")?
         .doc(
             doc("Represents a communication channel for a master station")
                 .details("To communicate with a particular outstation, you need to add an association with {class:master_channel.add_association()}.")
@@ -1021,6 +1030,7 @@ fn define_utc_timestamp(lib: &mut LibraryBuilder) -> BackTraced<UniversalStructH
 
 fn define_association_handler(lib: &mut LibraryBuilder) -> BackTraced<AsynchronousInterface> {
     let timestamp_utc = define_utc_timestamp(lib)?;
+    let invalid_timestamp = timestamp_utc.zero_parameter_initializer("invalid")?;
 
     let timestamp_utc = lib.define_interface(
         "association_handler",
@@ -1036,6 +1046,7 @@ fn define_association_handler(lib: &mut LibraryBuilder) -> BackTraced<Asynchrono
             timestamp_utc,
             "The current time",
         )?
+        .fallback_on_failure(invalid_timestamp)?
         .end_callback()?
         .build_async()?;
 
@@ -1571,6 +1582,7 @@ fn define_file_reader(
         )?
         .param("size", Primitive::U32, "Size of the file returned by the outstation")?
         .returns(Primitive::Bool, "True to continue, false to abort")?
+        .fallback_on_failure(PrimitiveValue::Bool(false))?
         .end_callback()?
         // block received
         .begin_callback("block_received",
@@ -1580,6 +1592,7 @@ fn define_file_reader(
         .param("block_num", Primitive::U32, "The block number which increments as the transfer proceeds")?
         .param("data", shared.byte_it.clone(), "{iterator} of bytes in the block")?
         .returns(Primitive::Bool, "True to continue, false to abort")?
+        .fallback_on_failure(PrimitiveValue::Bool(false))?
         .end_callback()?
         // aborted
         .begin_callback("aborted", "Called when the transfer is aborted before completion due to an error or user request")?

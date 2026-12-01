@@ -103,7 +103,10 @@ pub(crate) unsafe fn master_channel_create_tcp_2(
     options: *mut crate::ConnectOptions,
     listener: ffi::ClientStateListener,
 ) -> Result<*mut MasterChannel, ffi::ParamError> {
-    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let runtime = runtime
+        .as_ref()
+        .ok_or(ffi::ParamError::NullParameter)?
+        .handle()?;
     let config: MasterChannelConfig = config.try_into()?;
     let endpoints = endpoints.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let connect_options = options
@@ -124,7 +127,7 @@ pub(crate) unsafe fn master_channel_create_tcp_2(
     );
 
     let channel = MasterChannel {
-        runtime: runtime.handle(),
+        runtime: runtime.clone(),
         handle: channel,
     };
 
@@ -179,7 +182,10 @@ pub(crate) unsafe fn master_channel_create_tls_2(
     listener: ffi::ClientStateListener,
     tls_config: ffi::TlsClientConfig,
 ) -> Result<*mut MasterChannel, ffi::ParamError> {
-    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let runtime = runtime
+        .as_ref()
+        .ok_or(ffi::ParamError::NullParameter)?
+        .handle()?;
     let config: MasterChannelConfig = config.try_into()?;
     let endpoints = endpoints.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let connect_options = connect_options
@@ -203,7 +209,7 @@ pub(crate) unsafe fn master_channel_create_tls_2(
     );
 
     let channel = MasterChannel {
-        runtime: runtime.handle(),
+        runtime: runtime.clone(),
         handle: channel,
     };
 
@@ -284,7 +290,10 @@ pub(crate) unsafe fn master_channel_create_serial(
     retry_delay: Duration,
     listener: ffi::PortStateListener,
 ) -> Result<*mut MasterChannel, ffi::ParamError> {
-    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let runtime = runtime
+        .as_ref()
+        .ok_or(ffi::ParamError::NullParameter)?
+        .handle()?;
     let config: MasterChannelConfig = config.try_into()?;
 
     // enter the runtime context so that we can spawn
@@ -299,7 +308,7 @@ pub(crate) unsafe fn master_channel_create_serial(
     );
 
     let channel = MasterChannel {
-        runtime: runtime.handle(),
+        runtime: runtime.clone(),
         handle: channel,
     };
 
@@ -312,7 +321,10 @@ pub(crate) unsafe fn master_channel_create_udp(
     link_read_mode: ffi::LinkReadMode,
     retry_delay: Duration,
 ) -> Result<*mut MasterChannel, ffi::ParamError> {
-    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let runtime = runtime
+        .as_ref()
+        .ok_or(ffi::ParamError::NullParameter)?
+        .handle()?;
     let config: MasterChannelConfig = config.try_into()?;
     let local_endpoint: SocketAddr = local_endpoint.to_str()?.parse()?;
 
@@ -327,7 +339,7 @@ pub(crate) unsafe fn master_channel_create_udp(
     );
 
     let channel = MasterChannel {
-        runtime: runtime.handle(),
+        runtime: runtime.clone(),
         handle: channel,
     };
 
@@ -336,7 +348,15 @@ pub(crate) unsafe fn master_channel_create_udp(
 
 pub(crate) unsafe fn master_channel_destroy(channel: *mut MasterChannel) {
     if !channel.is_null() {
-        drop(Box::from_raw(channel));
+        let channel = Box::from_raw(channel);
+        // request tasks still running may hold clones of the handle
+        channel.handle.shutdown();
+    }
+}
+
+pub(crate) unsafe fn master_channel_shutdown(channel: *mut MasterChannel) {
+    if let Some(channel) = channel.as_ref() {
+        channel.handle.shutdown();
     }
 }
 

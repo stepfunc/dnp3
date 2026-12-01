@@ -20,7 +20,17 @@ pub(crate) fn define_server_components(
     let master_server = lib.declare_class("master_server")?;
     let link_id_config = define_link_id_config(lib, shared)?;
 
-    let destructor = lib.define_destructor(master_server.clone(), "Shutdown down the server")?;
+    let destructor =
+        lib.define_destructor(master_server.clone(), "Shut down the server and free it")?;
+
+    let shutdown = lib
+        .define_method("shutdown", master_server.clone())?
+        .doc(
+            doc("Shut down the server")
+                .details("The server stops accepting connections. Channels it already handed to the {interface:connection_handler} keep running until they are shut down. Calling it again does nothing.")
+                .details("The object must still be destroyed to free it."),
+        )?
+        .build()?;
 
     let create_tcp_server = lib
         .define_function("create_master_tcp_server")?
@@ -39,7 +49,7 @@ pub(crate) fn define_server_components(
     let _master_server = lib
         .define_class(&master_server)?
         .destructor(destructor)?
-        .disposable_destroy()?
+        .method(shutdown)?
         .doc("Class with methods used to spawn servers")?
         .static_method(create_tcp_server)?
         .build()?;

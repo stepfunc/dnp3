@@ -76,7 +76,7 @@ Classes are mapped to C# classes. They have a private pointer to the underlying 
 are short-lived objects such as `CommandSet`, `Request`, and `AddressFilter`. The exception is `Outstation`: an outstation created as a TCP or TLS client, or on a serial
 port or UDP socket, stops when it's garbage collected, so keep a reference to it for as long as it should run.
 * Generated classes that also provide a public `Shutdown` method: These represent long-lived resources such as `Runtime`, `MasterChannel`, or `OutstationServer`. They map to an asynchronous
-Rust task executing on the Tokio runtime. The `Shutdown` method lets you precisely control when the resource/task will stop. `MasterServer` implements `IDisposable` and provides `Dispose` instead.
+Rust task executing on the Tokio runtime. The `Shutdown` method lets you precisely control when the resource/task will stop. `MasterServer` also provides `Shutdown`.
 
 ### Asynchronous methods
 

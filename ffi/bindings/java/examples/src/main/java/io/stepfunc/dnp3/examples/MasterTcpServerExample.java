@@ -36,7 +36,8 @@ public class MasterTcpServerExample {
         final BlockingQueue<StartRequest> queue = new ArrayBlockingQueue<>(16);
         final ConnectionHandler handler = new ConnectionHandler(queue);
 
-        try (MasterServer server = MasterServer.createTcpServer(runtime, "127.0.0.1:20000", new LinkIdConfig(), handler)) {
+        final MasterServer server = MasterServer.createTcpServer(runtime, "127.0.0.1:20000", new LinkIdConfig(), handler);
+        try {
             // the channels are started on another thread, so this one can read the console
             final Thread starter = new Thread(() -> startChannels(queue));
             starter.setDaemon(true);
@@ -50,6 +51,8 @@ public class MasterTcpServerExample {
                 starter.interrupt();
                 starter.join();
             }
+        } finally {
+            server.shutdown();
         }
     }
 

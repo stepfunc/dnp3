@@ -14,7 +14,7 @@ use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 
 pub struct MasterServer {
-    _handle: ServerHandle,
+    handle: ServerHandle,
 }
 
 pub struct AcceptHandler {
@@ -31,18 +31,27 @@ pub(crate) unsafe fn master_server_destroy(instance: *mut MasterServer) {
     }
 }
 
+pub(crate) unsafe fn master_server_shutdown(instance: *mut MasterServer) {
+    if let Some(server) = instance.as_ref() {
+        server.handle.shutdown();
+    }
+}
+
 pub(crate) unsafe fn create_master_tcp_server(
     runtime: *mut crate::Runtime,
     local_addr: &CStr,
     link_id_config: ffi::LinkIdConfig,
     connection_handler: ffi::ConnectionHandler,
 ) -> Result<*mut MasterServer, ParamError> {
-    let runtime = runtime.as_ref().ok_or(ParamError::NullParameter)?;
+    let runtime = runtime
+        .as_ref()
+        .ok_or(ParamError::NullParameter)?
+        .handle()?;
     let local_addr: SocketAddr = local_addr.to_str()?.parse()?;
     let link_id_config: LinkIdConfig = link_id_config.into();
     let future = dnp3::tcp::spawn_master_tcp_server(local_addr, link_id_config, connection_handler);
-    let handle = runtime.handle().block_on(future)??;
-    Ok(Box::into_raw(Box::new(MasterServer { _handle: handle })))
+    let handle = runtime.block_on(future)??;
+    Ok(Box::into_raw(Box::new(MasterServer { handle })))
 }
 
 pub unsafe fn accept_handler_accept(

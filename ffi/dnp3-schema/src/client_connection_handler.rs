@@ -5,7 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use oo_bindgen::model::{
-    doc, AsynchronousInterface, BackTraced, DurationType, LibraryBuilder, Primitive, StringType,
+    doc, AsynchronousInterface, BackTraced, DurationType, DurationValue, LibraryBuilder, Primitive,
+    StringType,
 };
 
 pub(crate) fn define(
@@ -29,6 +30,7 @@ pub(crate) fn define(
         .param("addr", StringType, "Socket address that was disconnected")?
         .param("hostname", StringType, "Optional hostname (empty string if none)")?
         .returns(DurationType::Milliseconds, "Amount of time to sleep before attempting to reconnect")?
+        .fallback_on_failure(DurationValue::Milliseconds(5000))?
         .end_callback()?
         .begin_callback(
             "connecting",

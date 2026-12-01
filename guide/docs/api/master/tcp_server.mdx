@@ -214,7 +214,7 @@ the old one. Both examples keep their channels in a map keyed by the outstation'
 
 ## Shutting down
 
-In Rust, call `ServerHandle::shutdown`, or drop the `ServerHandle`, to stop the server. In the bindings, shut down the `MasterServer`: `close()` in Java,
-`Dispose()` in C#, its destructor in C++, or `dnp3_master_server_destroy()` in C.
+In Rust, call `ServerHandle::shutdown`, or drop the `ServerHandle`, to stop the server. In the bindings, call `shutdown()` on the `MasterServer`
+(`Shutdown()` in C#, `dnp3_master_server_shutdown()` in C), or destroy it.
 
 The server then stops accepting connections. Channels it has already created keep running until you shut them down.

@@ -32,6 +32,8 @@ enum OutstationServerState {
     Running(ServerHandle),
     /// Binding consumed the server and failed, so it can't be used again
     BindFailed,
+    /// Shut down, so it can't be used again
+    Shutdown,
 }
 
 pub struct OutstationServer {
@@ -49,13 +51,16 @@ pub unsafe fn outstation_server_create_tcp_server(
     link_error_mode: ffi::LinkErrorMode,
     address: &CStr,
 ) -> Result<*mut OutstationServer, ffi::ParamError> {
-    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let runtime = runtime
+        .as_ref()
+        .ok_or(ffi::ParamError::NullParameter)?
+        .handle()?;
     let address = address.to_string_lossy().parse()?;
 
     let server = dnp3::tcp::Server::new_tcp_server(link_error_mode.into(), address);
 
     Ok(Box::into_raw(Box::new(OutstationServer {
-        runtime: runtime.handle(),
+        runtime: runtime.clone(),
         state: OutstationServerState::Configuring(server),
     })))
 }
@@ -63,6 +68,16 @@ pub unsafe fn outstation_server_create_tcp_server(
 pub unsafe fn outstation_server_destroy(server: *mut OutstationServer) {
     if !server.is_null() {
         drop(Box::from_raw(server));
+    }
+}
+
+pub unsafe fn outstation_server_shutdown(server: *mut OutstationServer) {
+    if let Some(server) = server.as_mut() {
+        // dropping a configuring server or a running server's handle stops its outstations
+        drop(std::mem::replace(
+            &mut server.state,
+            OutstationServerState::Shutdown,
+        ));
     }
 }
 
@@ -85,7 +100,10 @@ pub unsafe fn outstation_server_create_tls_server(
 ) -> Result<*mut OutstationServer, ffi::ParamError> {
     use std::path::Path;
 
-    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let runtime = runtime
+        .as_ref()
+        .ok_or(ffi::ParamError::NullParameter)?
+        .handle()?;
     let address = address.to_str()?.parse()?;
 
     let password = match tls_config.password().to_str()? {
@@ -134,7 +152,7 @@ pub unsafe fn outstation_server_create_tls_server(
     let server = dnp3::tcp::Server::new_tls_server(link_error_mode.into(), address, tls_config);
 
     Ok(Box::into_raw(Box::new(OutstationServer {
-        runtime: runtime.handle(),
+        runtime: runtime.clone(),
         state: OutstationServerState::Configuring(server),
     })))
 }
@@ -155,6 +173,7 @@ pub unsafe fn outstation_server_add_outstation(
         OutstationServerState::Configuring(server) => server,
         OutstationServerState::Running(_) => return Err(ffi::ParamError::ServerAlreadyStarted),
         OutstationServerState::BindFailed => return Err(ffi::ParamError::ServerBindError),
+        OutstationServerState::Shutdown => return Err(ffi::ParamError::Consumed),
     };
 
     let config = convert_outstation_config(config)?;
@@ -196,6 +215,10 @@ pub unsafe fn outstation_server_bind(server: *mut OutstationServer) -> Result<()
                 return Err(ffi::ParamError::ServerAlreadyStarted);
             }
             OutstationServerState::BindFailed => return Err(ffi::ParamError::ServerBindError),
+            OutstationServerState::Shutdown => {
+                server.state = OutstationServerState::Shutdown;
+                return Err(ffi::ParamError::Consumed);
+            }
         };
 
     // Use the spawning variant inside the runtime context so its internal tokio::spawn and
@@ -212,6 +235,12 @@ pub unsafe fn outstation_destroy(outstation: *mut Outstation) {
     }
 }
 
+pub unsafe fn outstation_shutdown(outstation: *mut Outstation) {
+    if let Some(outstation) = outstation.as_ref() {
+        outstation.handle.shutdown();
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // TODO
 pub(crate) unsafe fn outstation_create_tcp_client(
     runtime: *mut crate::Runtime,
@@ -225,7 +254,10 @@ pub(crate) unsafe fn outstation_create_tcp_client(
     control_handler: ffi::ControlHandler,
     listener: ffi::ClientStateListener,
 ) -> Result<*mut crate::Outstation, ffi::ParamError> {
-    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let runtime = runtime
+        .as_ref()
+        .ok_or(ffi::ParamError::NullParameter)?
+        .handle()?;
     let endpoints = endpoints.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let connect_options = connect_options
         .as_ref()
@@ -249,7 +281,7 @@ pub(crate) unsafe fn outstation_create_tcp_client(
 
     let handle = Box::new(crate::Outstation {
         handle,
-        runtime: runtime.handle(),
+        runtime: runtime.clone(),
     });
 
     Ok(Box::into_raw(handle))
@@ -267,7 +299,10 @@ pub unsafe fn outstation_create_tcp_client_with_handler(
     listener: ffi::ClientStateListener,
     connection_handler: ffi::ClientConnectionHandler,
 ) -> Result<*mut crate::Outstation, ffi::ParamError> {
-    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let runtime = runtime
+        .as_ref()
+        .ok_or(ffi::ParamError::NullParameter)?
+        .handle()?;
     let span_name = span_name
         .to_str()
         .map_err(|_| ffi::ParamError::InvalidSocketAddress)?;
@@ -291,7 +326,7 @@ pub unsafe fn outstation_create_tcp_client_with_handler(
 
     let handle = Box::new(crate::Outstation {
         handle,
-        runtime: runtime.handle(),
+        runtime: runtime.clone(),
     });
 
     Ok(Box::into_raw(handle))
@@ -330,7 +365,10 @@ pub(crate) unsafe fn outstation_create_tls_client(
     listener: ffi::ClientStateListener,
     tls_config: ffi::TlsClientConfig,
 ) -> Result<*mut crate::Outstation, ffi::ParamError> {
-    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let runtime = runtime
+        .as_ref()
+        .ok_or(ffi::ParamError::NullParameter)?
+        .handle()?;
     let endpoints = endpoints.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let connect_options = connect_options
         .as_ref()
@@ -356,7 +394,7 @@ pub(crate) unsafe fn outstation_create_tls_client(
 
     let handle = Box::new(crate::Outstation {
         handle,
-        runtime: runtime.handle(),
+        runtime: runtime.clone(),
     });
 
     Ok(Box::into_raw(handle))
@@ -393,7 +431,10 @@ pub unsafe fn outstation_create_tls_client_with_handler(
     connection_handler: ffi::ClientConnectionHandler,
     tls_config: ffi::TlsClientConfig,
 ) -> Result<*mut crate::Outstation, ffi::ParamError> {
-    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let runtime = runtime
+        .as_ref()
+        .ok_or(ffi::ParamError::NullParameter)?
+        .handle()?;
     let span_name = span_name
         .to_str()
         .map_err(|_| ffi::ParamError::InvalidSocketAddress)?;
@@ -419,7 +460,7 @@ pub unsafe fn outstation_create_tls_client_with_handler(
 
     let handle = Box::new(crate::Outstation {
         handle,
-        runtime: runtime.handle(),
+        runtime: runtime.clone(),
     });
 
     Ok(Box::into_raw(handle))
@@ -449,7 +490,10 @@ pub unsafe fn outstation_create_serial_session(
     information: ffi::OutstationInformation,
     control_handler: ffi::ControlHandler,
 ) -> Result<*mut crate::Outstation, ffi::ParamError> {
-    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let runtime = runtime
+        .as_ref()
+        .ok_or(ffi::ParamError::NullParameter)?
+        .handle()?;
     let serial_path = serial_path.to_string_lossy();
     let config = convert_outstation_config(config)?;
 
@@ -465,7 +509,7 @@ pub unsafe fn outstation_create_serial_session(
 
     let handle = Box::new(crate::Outstation {
         handle,
-        runtime: runtime.handle(),
+        runtime: runtime.clone(),
     });
 
     Ok(Box::into_raw(handle))
@@ -531,7 +575,10 @@ pub(crate) unsafe fn outstation_create_serial_session_2(
     control_handler: ffi::ControlHandler,
     port_listener: ffi::PortStateListener,
 ) -> Result<*mut crate::Outstation, ffi::ParamError> {
-    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let runtime = runtime
+        .as_ref()
+        .ok_or(ffi::ParamError::NullParameter)?
+        .handle()?;
     let serial_path = serial_path.to_string_lossy();
     let config = convert_outstation_config(config)?;
 
@@ -549,7 +596,7 @@ pub(crate) unsafe fn outstation_create_serial_session_2(
 
     let handle = Box::new(crate::Outstation {
         handle,
-        runtime: runtime.handle(),
+        runtime: runtime.clone(),
     });
 
     Ok(Box::into_raw(handle))
@@ -563,7 +610,10 @@ pub(crate) unsafe fn outstation_create_udp(
     information: ffi::OutstationInformation,
     control_handler: ffi::ControlHandler,
 ) -> Result<*mut crate::Outstation, ffi::ParamError> {
-    let runtime = runtime.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let runtime = runtime
+        .as_ref()
+        .ok_or(ffi::ParamError::NullParameter)?
+        .handle()?;
     let config = convert_outstation_config(config)?;
     let udp_config = convert_udp_config(udp_config)?;
 
@@ -578,7 +628,7 @@ pub(crate) unsafe fn outstation_create_udp(
 
     let handle = Box::new(crate::Outstation {
         handle,
-        runtime: runtime.handle(),
+        runtime: runtime.clone(),
     });
 
     Ok(Box::into_raw(handle))

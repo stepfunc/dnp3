@@ -16,7 +16,7 @@ categories.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-jni = "0.19"
+jni = "0.22"
 dnp3-ffi = { path = "../dnp3-ffi", default-features = false }
 
 [features]
