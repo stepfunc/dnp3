@@ -38,7 +38,8 @@
     "walkdir",
     "winapi-util",
     "jobserver",
-    "pkg-config"
+    "pkg-config",
+    "rustc_version"
   ],
   "vendor": {
     "sfio-promise": {
@@ -217,21 +218,6 @@
               "Lines": [
                 "Copyright (c) 2018-2022 RustCrypto Developers",
                 "Copyright (c) 2018 Artyom Pavlov"
-              ]
-            }
-          }
-        }
-      ]
-    },
-    "cesu8": {
-      "id": "cesu8",
-      "source": "crates.io",
-      "licenses": [
-        {
-          "MIT": {
-            "copyright": {
-              "Lines": [
-                "Copyright (c) 2016 Eric Kidd"
               ]
             }
           }
@@ -650,6 +636,21 @@
     },
     "jni": {
       "id": "jni",
+      "source": "crates.io",
+      "licenses": [
+        {
+          "MIT": {
+            "copyright": {
+              "Lines": [
+                "Copyright (c) 2016 Prevoty, Inc. and jni-rs contributors"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "jni-macros": {
+      "id": "jni-macros",
       "source": "crates.io",
       "licenses": [
         {
@@ -1804,6 +1805,28 @@
                 "Copyright (C) 2017 - 2025, Stephan Mueller <smueller@chronox.de>."
               ]
             }
+          }
+        }
+      ]
+    },
+    "simd_cesu8": {
+      "id": "simd_cesu8",
+      "source": "crates.io",
+      "licenses": [
+        {
+          "MIT": {
+            "copyright": "NotPresent"
+          }
+        }
+      ]
+    },
+    "simdutf8": {
+      "id": "simdutf8",
+      "source": "crates.io",
+      "licenses": [
+        {
+          "MIT": {
+            "copyright": "NotPresent"
           }
         }
       ]
