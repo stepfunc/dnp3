@@ -79,11 +79,28 @@ impl<T> RequestSender<T> {
         self.signal.listener()
     }
 
-    /// Wait for the reply to a value already sent, mapping a dropped reply to `Shutdown`
+    /// Wait for the reply to a request already sent: its result, or `Shutdown` if no reply can
+    /// come
     ///
-    /// Also fails once the queue's receiver is closed or dropped. A task dropped by a runtime
-    /// teardown can't drain its queue, so a value published after that stays in the queue, and
-    /// the reply sender inside it is never dropped.
+    /// A request carries the sending half of `reply`. Waiting on `reply` alone ends when the
+    /// task answers or when that sending half is dropped, which happens when the task drops the
+    /// request. That covers every way the task itself ends: [`RequestReceiver::close_and_drain`]
+    /// drops every request, including one published by a caller that already held a slot.
+    ///
+    /// It doesn't cover the task being dropped from outside, which is what a Tokio runtime
+    /// teardown does: the task is dropped at its next await and never drains its queue. Dropping
+    /// the receiver drops what is queued at that moment, but a caller that reserved a slot before
+    /// the teardown can publish its request afterwards. Nothing ever takes that request out of
+    /// the queue, and the queue lives on while any sender exists, the caller's own included. So
+    /// the sending half of `reply` is never dropped and a wait on `reply` alone never ends. The
+    /// bindings reach this: a call such as `getDecodeLevel` on a channel whose runtime is being
+    /// shut down.
+    ///
+    /// So the wait also ends when the queue's receiver is closed or dropped. Tokio wakes
+    /// `closed()` when that happens, before anything is drained, so a request published later
+    /// can't strand the caller. Ending early changes no result: once its queue is closed, a task
+    /// fails every request with `Shutdown`. The wait prefers `reply`, so a reply sent before the
+    /// queue closed is still returned.
     pub(crate) async fn reply<R, E: From<Shutdown>>(
         &self,
         reply: tokio::sync::oneshot::Receiver<Result<R, E>>,
@@ -220,8 +237,9 @@ mod tests {
 
     type Reply = tokio::sync::oneshot::Sender<Result<u8, Shutdown>>;
 
-    // catches a reply wait that only waits for the reply: a value published after the receiver
-    // was dropped without a drain, as a runtime teardown drops it, is never dropped
+    // The runtime-teardown case: the task's receiver is dropped without a drain, then a caller
+    // that had already reserved a slot publishes its request. Nothing will ever drop that
+    // request or its reply sender, so a `reply` that waited only for the answer would hang here.
     #[tokio::test]
     async fn reply_fails_when_the_receiver_is_dropped_without_a_drain() {
         watchdog(async {
@@ -235,8 +253,9 @@ mod tests {
         .await;
     }
 
-    // catches checking for a closed queue before the reply: a reply sent before the task closed
-    // its queue would be lost
+    // The task answers, then its queue closes, so when the caller waits both the answer and the
+    // close are ready. The caller must get the answer. Fails if `reply` checks for the close
+    // first.
     #[tokio::test]
     async fn reply_sent_before_the_queue_closed_is_returned() {
         watchdog(async {
