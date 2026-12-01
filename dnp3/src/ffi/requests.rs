@@ -91,11 +91,11 @@ pub fn read_with_handler<C: Completion<Result<(), TaskError>>>(
     channel: &MasterChannel,
     address: EndpointAddress,
     request: ReadRequest,
-    handler: Box<dyn ReadHandler>,
+    handler: impl ReadHandler + 'static,
     make: impl FnOnce() -> C,
 ) -> Result<(), Refused> {
     try_queue(channel, || {
-        let task = build_task::read_with_handler(request, handler, promise(make));
+        let task = build_task::read_with_handler(request, Box::new(handler), promise(make));
         build_task::message(address, task)
     })
 }
@@ -185,13 +185,14 @@ pub fn synchronize_time<C: Completion<Result<(), TimeSyncError>>>(
 pub fn write_dead_bands<C: Completion<Result<(), TaskError>>>(
     channel: &MasterChannel,
     address: EndpointAddress,
-    headers: Vec<DeadBandHeader>,
+    headers: impl FnOnce() -> Vec<DeadBandHeader>,
     make: impl FnOnce() -> C,
 ) -> Result<(), Refused> {
+    // built only once queued, so a refused request leaves the caller's builder as it was
     try_queue(channel, || {
         build_task::message(
             address,
-            build_task::write_dead_bands(headers, promise(make)),
+            build_task::write_dead_bands(headers(), promise(make)),
         )
     })
 }
@@ -263,11 +264,12 @@ pub fn write_file_block<C: Completion<Result<(), FileError>>>(
     address: EndpointAddress,
     handle: FileHandle,
     block_number: BlockNumber,
-    block_data: Vec<u8>,
+    block_data: impl FnOnce() -> Vec<u8>,
     make: impl FnOnce() -> C,
 ) -> Result<(), Refused> {
+    // copied only once queued, so a refused request holds no copy of the block
     try_queue(channel, || {
-        let task = build_task::write_file_block(handle, block_number, block_data, promise(make));
+        let task = build_task::write_file_block(handle, block_number, block_data(), promise(make));
         build_task::message(address, task)
     })
 }

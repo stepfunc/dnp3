@@ -563,11 +563,15 @@ pub(crate) unsafe fn master_channel_write_dead_bands(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
     let request = request.as_mut().ok_or(ffi::ParamError::NullParameter)?;
-    let headers = request.build();
-    requests::write_dead_bands(&channel.handle, address, headers, || {
-        let promise = sfio_promise::wrap(callback);
-        move |res| promise.complete(res)
-    })?;
+    requests::write_dead_bands(
+        &channel.handle,
+        address,
+        || request.build(),
+        || {
+            let promise = sfio_promise::wrap(callback);
+            move |res| promise.complete(res)
+        },
+    )?;
     Ok(())
 }
 
@@ -606,7 +610,6 @@ pub(crate) unsafe fn master_channel_read_with_handler(
         .ok_or(ffi::ParamError::NullParameter)?
         .clone_inner();
 
-    let handler = Box::new(handler);
     requests::read_with_handler(&channel.handle, address, request, handler, || {
         let promise = sfio_promise::wrap(callback);
         move |res| promise.complete(res)
@@ -928,11 +931,10 @@ pub(crate) unsafe fn master_channel_write_file_block(
 ) -> Result<(), ffi::ParamError> {
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
-    let block_data = block_data
+    let block_data = &block_data
         .as_ref()
         .ok_or(ffi::ParamError::NullParameter)?
-        .inner
-        .clone();
+        .inner;
     let mut block_num = dnp3::ffi::block_number(block_number);
     if last_block {
         block_num.set_last();
@@ -943,7 +945,7 @@ pub(crate) unsafe fn master_channel_write_file_block(
         address,
         handle,
         block_num,
-        block_data,
+        || block_data.clone(),
         || {
             let promise = sfio_promise::wrap(callback);
             move |res| promise.complete(res)
