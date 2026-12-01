@@ -64,7 +64,7 @@ fn try_queue(channel: &MasterChannel, build: impl FnOnce() -> Message) -> Result
 }
 
 fn promise<T: Send + 'static, C: Completion<T>>(make: impl FnOnce() -> C) -> Promise<T> {
-    Promise::new(make())
+    Promise::callback(make())
 }
 
 /// Set the master's decode level

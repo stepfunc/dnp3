@@ -9,7 +9,9 @@
 //! Everything only the bindings need lives here, behind the one `ffi` feature gate in `lib.rs`.
 //! Don't add `#[cfg(feature = "ffi")]` items elsewhere in the crate: this module is inside the
 //! crate, so it reaches `pub(crate)` constructors and fields, and the public types stay free of
-//! FFI-only methods.
+//! FFI-only methods. Two kinds of `cfg_attr(not(feature = "ffi"), ...)` are the exception: public
+//! enums are `non_exhaustive` except under `ffi`, which has no semver and matches them
+//! exhaustively, and crate-private code only this module uses expects `dead_code` without `ffi`.
 
 pub mod requests;
 

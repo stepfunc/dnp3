@@ -6,10 +6,22 @@
 
 /// A reply that's sent once, if anyone is waiting for it
 ///
-/// It holds the completion to call: a oneshot sender for an async caller, or a callback from the
-/// bindings. A promise dropped before it completes drops its completion uncalled.
+/// An async caller waits on a oneshot receiver; the bindings pass a callback. A promise dropped
+/// before it completes drops its completion uncalled.
 pub(crate) struct Promise<T> {
-    completion: Option<Box<dyn FnOnce(T) + Send + Sync>>,
+    completion: Option<Completion<T>>,
+}
+
+enum Completion<T> {
+    OneShot(tokio::sync::oneshot::Sender<T>),
+    #[cfg_attr(
+        not(feature = "ffi"),
+        expect(
+            dead_code,
+            reason = "only the FFI bridge completes requests through a callback"
+        )
+    )]
+    Callback(Box<dyn FnOnce(T) + Send + Sync>),
 }
 
 impl<T> Promise<T> {
@@ -17,25 +29,37 @@ impl<T> Promise<T> {
         Self { completion: None }
     }
 
+    pub(crate) fn one_shot() -> (Self, tokio::sync::oneshot::Receiver<T>) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let promise = Self {
+            completion: Some(Completion::OneShot(tx)),
+        };
+        (promise, rx)
+    }
+
     pub(crate) fn complete(mut self, value: T) {
         if let Some(completion) = self.completion.take() {
-            completion(value);
+            match completion {
+                // the caller may have stopped waiting
+                Completion::OneShot(tx) => drop(tx.send(value)),
+                Completion::Callback(callback) => callback(value),
+            }
         }
     }
 }
 
 impl<T: Send + 'static> Promise<T> {
-    /// A promise that calls `completion` with the value
-    pub(crate) fn new(completion: impl FnOnce(T) + Send + Sync + 'static) -> Self {
+    /// A promise that calls `callback` with the value
+    #[cfg_attr(
+        not(feature = "ffi"),
+        expect(
+            dead_code,
+            reason = "only the FFI bridge completes requests through a callback"
+        )
+    )]
+    pub(crate) fn callback(callback: impl FnOnce(T) + Send + Sync + 'static) -> Self {
         Self {
-            completion: Some(Box::new(completion)),
+            completion: Some(Completion::Callback(Box::new(callback))),
         }
-    }
-
-    pub(crate) fn one_shot() -> (Self, tokio::sync::oneshot::Receiver<T>) {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        // the caller may have stopped waiting
-        let promise = Self::new(move |value| drop(tx.send(value)));
-        (promise, rx)
     }
 }
