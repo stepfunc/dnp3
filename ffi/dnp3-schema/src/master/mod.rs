@@ -113,17 +113,45 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
 
     let master_channel_create_serial_fn = lib
         .define_function("master_channel_create_serial")?
-        .param("runtime",shared.runtime_class.clone(), "Runtime to use to drive asynchronous operations of the master")?
-        .param("config",master_channel_config.clone(), "Generic configuration for the channel")?
-        .param("path", StringType, "Path to the serial device. Generally /dev/tty0 on Linux and COM1 on Windows.")?
-        .param("serial_params",shared.serial_port_settings.clone(), "Serial port settings")?
-        .param("open_retry_delay", DurationType::Milliseconds, "Delay between attempts to open the serial port")?
-        .param("listener",shared.port_state_listener.clone(), "Listener to receive updates on the status of the serial port")?
-        .returns(master_channel_class.clone(), "Handle to the master created, {null} if an error occurred")?
+        .param(
+            "runtime",
+            shared.runtime_class.clone(),
+            "Runtime to use to drive asynchronous operations of the master",
+        )?
+        .param(
+            "config",
+            master_channel_config.clone(),
+            "Generic configuration for the channel",
+        )?
+        .param(
+            "path",
+            StringType,
+            "Path to the serial device. Generally /dev/tty0 on Linux and COM1 on Windows.",
+        )?
+        .param(
+            "serial_params",
+            shared.serial_port_settings.clone(),
+            "Serial port settings",
+        )?
+        .param(
+            "open_retry_delay",
+            DurationType::Milliseconds,
+            "Delay between attempts to open the serial port",
+        )?
+        .param(
+            "listener",
+            shared.port_state_listener.clone(),
+            "Listener to receive updates on the status of the serial port",
+        )?
+        .returns(
+            master_channel_class.clone(),
+            "Handle to the master created, {null} if an error occurred",
+        )?
         .fails_with(shared.error_type.clone())?
         .doc(
-            doc("Create a master channel on the specified serial port")
-                .details("Stop the returned master with {class:master_channel.shutdown()} when done.")
+            doc("Create a master channel on the specified serial port").details(
+                "Stop the returned master with {class:master_channel.shutdown()} when done.",
+            ),
         )?
         .build_static("create_serial_channel")?;
 
