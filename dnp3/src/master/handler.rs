@@ -280,13 +280,6 @@ impl MasterChannel {
 }
 
 impl AssociationHandle {
-    /// constructor only used in the FFI
-    #[doc(hidden)]
-    #[cfg(feature = "ffi")]
-    pub fn create(address: EndpointAddress, master: MasterChannel) -> Self {
-        Self::new(address, master)
-    }
-
     pub(crate) fn new(address: EndpointAddress, master: MasterChannel) -> Self {
         Self { address, master }
     }
