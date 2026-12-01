@@ -231,12 +231,15 @@ namespace dnp3_tests
 
                 var entered = new ManualResetEventSlim();
                 var release = new ManualResetEventSlim();
+                // whether the handler was released rather than giving up; bounded so a broken
+                // shutdown can't hang the run
+                var released = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var blocking = new SmokeTest.ReadHandler
                 {
                     OnBinaryInput = () =>
                     {
                         entered.Set();
-                        release.Wait(WaitTimeout);
+                        released.TrySetResult(release.Wait(WaitTimeout));
                     }
                 };
                 var connected = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -252,10 +255,12 @@ namespace dnp3_tests
                 _ = channel.Read(association, Class0());
                 Assert.IsTrue(entered.Wait(WaitTimeout));
                 // a call in progress: it waits for the master's task
+                var starting = new ManualResetEventSlim();
                 var inProgress = Task.Run(() =>
                 {
                     try
                     {
+                        starting.Set();
                         channel.GetDecodeLevel();
                         return (ParamError?)null;
                     }
@@ -265,12 +270,19 @@ namespace dnp3_tests
                     }
                 });
 
+                Assert.IsTrue(starting.Wait(WaitTimeout));
+                // the call publishes its request on its own thread, without a worker, so by now
+                // it's queued behind the read that the handler is holding
+                await Task.Delay(200);
+
                 channel.Shutdown();
                 AssertParamError(ParamError.AlreadyShutdown, () => channel.Enable());
                 channel.Shutdown();
 
                 release.Set();
                 Assert.AreEqual(ParamError.AlreadyShutdown, await inProgress.WaitAsync(WaitTimeout));
+                // a shutdown that waited for the call could only return once the handler gave up
+                Assert.IsTrue(await released.Task.WaitAsync(WaitTimeout));
                 server.Shutdown();
             }
             finally

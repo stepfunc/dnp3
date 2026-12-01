@@ -327,14 +327,18 @@ class LifecycleTest {
 
       CountDownLatch entered = new CountDownLatch(1);
       CountDownLatch release = new CountDownLatch(1);
+      // whether the handler was released rather than giving up; bounded so a broken shutdown
+      // can't hang the run
+      CompletableFuture<Boolean> released = new CompletableFuture<>();
       ReadHandler blocking =
           new ReadHandler() {
             @Override
             public void handleBinaryInput(HeaderInfo info, List<BinaryInput> values) {
               entered.countDown();
               try {
-                release.await(WAIT_SECONDS, TimeUnit.SECONDS);
+                released.complete(release.await(WAIT_SECONDS, TimeUnit.SECONDS));
               } catch (InterruptedException e) {
+                released.complete(false);
                 Thread.currentThread().interrupt();
               }
             }
@@ -349,10 +353,12 @@ class LifecycleTest {
       channel.read(association, class0());
       assertTrue(entered.await(WAIT_SECONDS, TimeUnit.SECONDS));
       // a call in progress: it waits for the master's task
+      CountDownLatch starting = new CountDownLatch(1);
       CompletableFuture<ParamError> inProgress =
           CompletableFuture.supplyAsync(
               () -> {
                 try {
+                  starting.countDown();
                   channel.getDecodeLevel();
                   return null;
                 } catch (ParamException e) {
@@ -360,12 +366,19 @@ class LifecycleTest {
                 }
               });
 
+      assertTrue(starting.await(WAIT_SECONDS, TimeUnit.SECONDS));
+      // the call publishes its request on its own thread, without a worker, so by now it's queued
+      // behind the read that the handler is holding
+      Thread.sleep(200);
+
       channel.shutdown();
       assertParamError(ParamError.ALREADY_SHUTDOWN, channel::enable);
       channel.shutdown();
 
       release.countDown();
       assertEquals(ParamError.ALREADY_SHUTDOWN, inProgress.get(WAIT_SECONDS, TimeUnit.SECONDS));
+      // a shutdown that waited for the call could only return once the handler gave up
+      assertTrue(released.get(WAIT_SECONDS, TimeUnit.SECONDS));
       server.shutdown();
     } finally {
       runtime.shutdown();
@@ -596,8 +609,8 @@ class LifecycleTest {
                   result.complete(e);
                 }
               });
+      // the listener's first call, reporting the initial DISABLED state, needs no enable()
       created.complete(channel);
-      channel.enable();
 
       assertEquals(null, result.get(WAIT_SECONDS, TimeUnit.SECONDS));
       assertParamError(ParamError.ALREADY_SHUTDOWN, channel::enable);
@@ -616,7 +629,25 @@ class LifecycleTest {
     try {
       OutstationServer server =
           OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint(20123));
-      Outstation outstation = addOutstation(server, OUTSTATION_ADDRESS, AddressFilter.any());
+      // the outstation's task takes the database lock right after this callback, with nothing
+      // awaited in between, so once it runs the only worker is waiting for the lock
+      CountDownLatch requestStarted = new CountDownLatch(1);
+      Outstation outstation =
+          server.addOutstation(
+              // no startup unsolicited response, which could take the lock first, or defer the
+              // read without this callback
+              outstationConfig(OUTSTATION_ADDRESS)
+                  .withFeatures(new OutstationFeatures().withUnsolicited(false)),
+              new SmokeTest.TestOutstationApplication(),
+              new SmokeTest.TestOutstationInformation() {
+                @Override
+                public void processRequestFromIdle(RequestHeader header) {
+                  requestStarted.countDown();
+                }
+              },
+              new SmokeTest.TestControlHandler(),
+              state -> {},
+              AddressFilter.any());
       addBinaryInput(outstation);
       server.bind();
 
@@ -632,7 +663,10 @@ class LifecycleTest {
             // the read reaches the outstation, whose task then waits for the database lock
             channel.read(association, class0());
             try {
-              Thread.sleep(500);
+              if (!requestStarted.await(WAIT_SECONDS, TimeUnit.SECONDS)) {
+                returned.complete(false);
+                return;
+              }
               CompletableFuture<Void> disable = CompletableFuture.runAsync(outstation::disable);
               disable.get(WAIT_SECONDS, TimeUnit.SECONDS);
               returned.complete(true);

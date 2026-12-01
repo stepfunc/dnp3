@@ -13,6 +13,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <time.h>
 
 #define OUTSTATION_ADDRESS 1024
@@ -29,6 +30,9 @@ typedef struct state_t {
     bool read_succeeded;
     bool handler_entered;
     bool handler_released;
+    bool handler_release_timed_out;
+    bool handler_exited;
+    bool call_starting;
     bool call_done;
     dnp3_param_error_t call_result;
     dnp3_master_channel_t *channel;
@@ -75,6 +79,18 @@ static bool is_read_done(const state_t *state) { return state->read_done; }
 static bool is_handler_entered(const state_t *state) { return state->handler_entered; }
 static bool is_call_done(const state_t *state) { return state->call_done; }
 static bool is_released(const state_t *state) { return state->handler_released; }
+static bool is_call_starting(const state_t *state) { return state->call_starting; }
+static bool is_handler_exited(const state_t *state) { return state->handler_exited; }
+
+// for a wait that leaves a thread or callback still using the stack-allocated state: returning
+// would let it write to a dead frame, and running exit handlers while it's inside the library can
+// crash or hang
+static void fail_now(void)
+{
+    printf("lifecycle test failed\n");
+    fflush(NULL);
+    _Exit(1);
+}
 
 static bool check(bool condition, const char *what)
 {
@@ -147,7 +163,12 @@ static void block_in_binary_input(dnp3_header_info_t info, dnp3_binary_input_ite
     lock(state);
     state->handler_entered = true;
     unlock(state);
-    wait_for(state, &is_released, "the handler's release");
+    // bounded so a broken shutdown can't hang the run; the test checks that it didn't time out
+    bool released = wait_for(state, &is_released, "the handler's release");
+    lock(state);
+    state->handler_release_timed_out = !released;
+    state->handler_exited = true;
+    unlock(state);
 }
 
 static void on_read_complete(dnp3_nothing_t nothing, void *ctx)
@@ -171,6 +192,9 @@ static void *get_decode_level(void *ctx)
 {
     state_t *state = (state_t *)ctx;
     dnp3_decode_level_t level;
+    lock(state);
+    state->call_starting = true;
+    unlock(state);
     dnp3_param_error_t result = dnp3_master_channel_get_decode_level(state->channel, &level);
     lock(state);
     state->call_result = result;
@@ -350,8 +374,14 @@ static bool shutdown_overlaps_a_call_in_progress(void)
               // a call in progress: it waits for the master's task
               check(pthread_create(&thread, NULL, &get_decode_level, &state) == 0, "start the call");
     started = ok;
+    if (started && !wait_for(&state, &is_call_starting, "the call to start")) {
+        fail_now();
+    }
 
     if (ok) {
+        // the call publishes its request on the helper thread, without a worker, so by now it's
+        // queued behind the read that the handler is holding
+        sleep_ms(200);
         dnp3_master_channel_shutdown(state.channel);
         ok = check_param(dnp3_master_channel_enable(state.channel), DNP3_PARAM_ERROR_ALREADY_SHUTDOWN, "enable after shutdown");
         dnp3_master_channel_shutdown(state.channel);
@@ -362,12 +392,20 @@ static bool shutdown_overlaps_a_call_in_progress(void)
     unlock(&state);
     if (started) {
         if (!wait_for(&state, &is_call_done, "the call in progress")) {
-            // the thread may never return, so the process exits without joining it
-            return false;
+            fail_now();
         }
         pthread_join(thread, NULL);
         lock(&state);
         ok = ok && check_param(state.call_result, DNP3_PARAM_ERROR_ALREADY_SHUTDOWN, "the call in progress");
+        unlock(&state);
+    }
+    if (ok) {
+        if (!wait_for(&state, &is_handler_exited, "the read handler to return")) {
+            fail_now();
+        }
+        // a shutdown that waited for the call could only return once the handler gave up waiting
+        lock(&state);
+        ok = check(!state.handler_release_timed_out, "the handler was released, not timed out");
         unlock(&state);
     }
 
