@@ -78,6 +78,31 @@ impl<T> RequestSender<T> {
     pub(crate) fn listener(&self) -> ShutdownListener {
         self.signal.listener()
     }
+
+    /// Wait for the reply to a request already sent: its result, or `Shutdown` if no reply can
+    /// come
+    ///
+    /// A request carries the sending half of `reply`. Waiting on `reply` alone can hang when the
+    /// task is dropped without draining its queue, as a Tokio runtime teardown does. A request
+    /// published through a slot taken before the receiver was dropped is never dropped itself
+    /// (tokio-rs/tokio#7714), so its reply sender lives on. Every `send` takes a slot and then
+    /// publishes into it. So a caller whose wait runs outside the torn-down runtime can hang:
+    /// blocking binding calls, or Rust futures on another executor.
+    ///
+    /// Waiting also for the queue to close ends that wait, and changes no result: once its queue
+    /// is closed, a task fails every request with `Shutdown`. A reply sent before the close still
+    /// wins.
+    pub(crate) async fn reply<R, E: From<Shutdown>>(
+        &self,
+        reply: tokio::sync::oneshot::Receiver<Result<R, E>>,
+    ) -> Result<R, E> {
+        tokio::select! {
+            // a reply sent before the queue closed wins
+            biased;
+            x = reply => x.unwrap_or_else(|_| Err(Shutdown.into())),
+            _ = self.inner.closed() => Err(Shutdown.into()),
+        }
+    }
 }
 
 impl<T> RequestReceiver<T> {
@@ -197,6 +222,40 @@ mod tests {
                 caller.try_recv(),
                 Err(tokio::sync::oneshot::error::TryRecvError::Closed)
             );
+        })
+        .await;
+    }
+
+    type Reply = tokio::sync::oneshot::Sender<Result<u8, Shutdown>>;
+
+    // The runtime-teardown case: the task's receiver is dropped without a drain, then a caller
+    // that had already reserved a slot publishes its request. Nothing will ever drop that
+    // request or its reply sender, so a `reply` that waited only for the answer would hang here.
+    #[tokio::test]
+    async fn reply_fails_when_the_receiver_is_dropped_without_a_drain() {
+        watchdog(async {
+            let (tx, rx) = request_queue::<Reply>();
+            let permit = tx.inner.reserve().await.unwrap();
+            drop(rx);
+            let (reply, caller) = tokio::sync::oneshot::channel();
+            permit.send(reply);
+            assert_eq!(tx.reply(caller).await, Err(Shutdown));
+        })
+        .await;
+    }
+
+    // The task answers, then its queue closes, so when the caller waits both the answer and the
+    // close are ready. The caller must get the answer. Fails if `reply` checks for the close
+    // first.
+    #[tokio::test]
+    async fn reply_sent_before_the_queue_closed_is_returned() {
+        watchdog(async {
+            let (tx, mut rx) = request_queue::<Reply>();
+            let (reply, caller) = tokio::sync::oneshot::channel();
+            tx.send(reply).await.unwrap();
+            rx.receive().await.unwrap().send(Ok(7)).unwrap();
+            drop(rx);
+            assert_eq!(tx.reply(caller).await, Ok(7));
         })
         .await;
     }
