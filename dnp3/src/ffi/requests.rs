@@ -242,7 +242,7 @@ pub fn open_file<C: Completion<Result<OpenFile, FileError>>>(
     make: impl FnOnce() -> C,
 ) -> Result<(), Refused> {
     try_queue(channel, || {
-        let params = build_task::OpenFileParams {
+        let request = crate::master::tasks::file::open::OpenFileRequest {
             file_name: request.file_name,
             auth_key: request.auth_key,
             permissions: request.permissions,
@@ -250,7 +250,7 @@ pub fn open_file<C: Completion<Result<OpenFile, FileError>>>(
             file_mode: request.file_mode,
             max_block_size: request.max_block_size,
         };
-        build_task::message(address, build_task::open_file(params, promise(make)))
+        build_task::message(address, build_task::open_file(request, promise(make)))
     })
 }
 
@@ -311,18 +311,18 @@ pub fn read_directory<C: Completion<Result<Vec<FileInfo>, FileError>>>(
 
 /// See [`AssociationHandle::read_file`](crate::master::AssociationHandle::read_file)
 ///
-/// `make_reader` is called only once the request has a slot, so a refused request never builds
-/// the reader, and its abort is never reported.
+/// The task that reports `aborted` when it's dropped is built only once the request has a slot,
+/// so a refused request never reports it.
 pub fn read_file(
     channel: &MasterChannel,
     address: EndpointAddress,
     remote_file_path: String,
     config: FileReadConfig,
-    make_reader: impl FnOnce() -> Box<dyn FileReader>,
+    reader: impl FileReader + 'static,
     credentials: Option<FileCredentials>,
 ) -> Result<(), Refused> {
     try_queue(channel, || {
-        let task = build_task::read_file(remote_file_path, config, make_reader(), credentials);
+        let task = build_task::read_file(remote_file_path, config, Box::new(reader), credentials);
         build_task::message(address, task)
     })
 }

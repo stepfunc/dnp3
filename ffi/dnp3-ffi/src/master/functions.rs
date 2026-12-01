@@ -348,10 +348,21 @@ pub(crate) unsafe fn master_channel_create_udp(
     Ok(Box::into_raw(Box::new(channel)))
 }
 
+/// The completion of a request: `callback` in a promise that reports a failure if it's dropped
+/// uncompleted. Callers build it only once the request is queued, through `|| completion(..)`.
+fn completion<T, V>(callback: T) -> impl FnOnce(V) + Send + Sync + 'static
+where
+    T: sfio_promise::FutureType<V> + Send + Sync + 'static,
+    V: Send + Sync + 'static,
+{
+    let promise = sfio_promise::wrap(callback);
+    move |res| promise.complete(res)
+}
+
 pub(crate) unsafe fn master_channel_destroy(channel: *mut MasterChannel) {
     if !channel.is_null() {
         let channel = Box::from_raw(channel);
-        // request tasks still running may hold clones of the handle
+        // stop the master even if something else still holds a handle to it
         channel.handle.shutdown();
     }
 }
@@ -547,10 +558,7 @@ pub(crate) unsafe fn master_channel_read(
         .ok_or(ffi::ParamError::NullParameter)?
         .clone_inner();
 
-    requests::read(&channel.handle, address, request, || {
-        let promise = sfio_promise::wrap(callback);
-        move |res| promise.complete(res)
-    })?;
+    requests::read(&channel.handle, address, request, || completion(callback))?;
     Ok(())
 }
 
@@ -567,10 +575,7 @@ pub(crate) unsafe fn master_channel_write_dead_bands(
         &channel.handle,
         address,
         || request.build(),
-        || {
-            let promise = sfio_promise::wrap(callback);
-            move |res| promise.complete(res)
-        },
+        || completion(callback),
     )?;
     Ok(())
 }
@@ -590,8 +595,7 @@ pub(crate) unsafe fn master_channel_send_and_expect_empty_response(
         .ok_or(ffi::ParamError::NullParameter)?
         .clone_inner();
     requests::send_and_expect_empty_response(&channel.handle, address, function, request, || {
-        let promise = sfio_promise::wrap(callback);
-        move |res| promise.complete(res)
+        completion(callback)
     })?;
     Ok(())
 }
@@ -611,8 +615,7 @@ pub(crate) unsafe fn master_channel_read_with_handler(
         .clone_inner();
 
     requests::read_with_handler(&channel.handle, address, request, handler, || {
-        let promise = sfio_promise::wrap(callback);
-        move |res| promise.complete(res)
+        completion(callback)
     })?;
     Ok(())
 }
@@ -633,8 +636,7 @@ pub(crate) unsafe fn master_channel_operate(
         .build();
 
     requests::operate(&channel.handle, address, mode.into(), headers, || {
-        let promise = sfio_promise::wrap(callback);
-        move |res| promise.complete(res)
+        completion(callback)
     })?;
     Ok(())
 }
@@ -692,8 +694,7 @@ pub(crate) unsafe fn master_channel_synchronize_time(
     let address = EndpointAddress::try_new(association.address)?;
 
     requests::synchronize_time(&channel.handle, address, mode.into(), || {
-        let promise = sfio_promise::wrap(callback);
-        move |res| promise.complete(res)
+        completion(callback)
     })?;
     Ok(())
 }
@@ -706,10 +707,7 @@ pub(crate) unsafe fn master_channel_cold_restart(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
 
-    requests::cold_restart(&channel.handle, address, || {
-        let promise = sfio_promise::wrap(callback);
-        move |res| promise.complete(res)
-    })?;
+    requests::cold_restart(&channel.handle, address, || completion(callback))?;
     Ok(())
 }
 
@@ -721,10 +719,7 @@ pub(crate) unsafe fn master_channel_warm_restart(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
 
-    requests::warm_restart(&channel.handle, address, || {
-        let promise = sfio_promise::wrap(callback);
-        move |res| promise.complete(res)
-    })?;
+    requests::warm_restart(&channel.handle, address, || completion(callback))?;
     Ok(())
 }
 
@@ -780,14 +775,12 @@ unsafe fn master_channel_read_file_internal(
     let address = EndpointAddress::try_new(association.address)?;
     let remote_file_path = remote_file_path.to_str()?.to_string();
     let config: FileReadConfig = config.into();
-    // the reader reports `aborted` once built, so it's built only for a request that's queued
-    let make_reader = || -> Box<dyn dnp3::master::FileReader> { Box::new(reader) };
     requests::read_file(
         &channel.handle,
         address,
         remote_file_path,
         config,
-        make_reader,
+        reader,
         credentials,
     )?;
     Ok(())
@@ -843,10 +836,7 @@ unsafe fn master_channel_read_directory_generic(
         dir_path,
         config,
         credentials,
-        || {
-            let promise = sfio_promise::wrap(callback);
-            move |res| promise.complete(res)
-        },
+        || completion(callback),
     )?;
     Ok(())
 }
@@ -861,10 +851,7 @@ pub(crate) unsafe fn master_channel_get_file_info(
     let address = EndpointAddress::try_new(association.address)?;
     let file_name = file_name.to_str()?.to_string();
 
-    requests::get_file_info(&channel.handle, address, file_name, || {
-        let promise = sfio_promise::wrap(callback);
-        move |res| promise.complete(res)
-    })?;
+    requests::get_file_info(&channel.handle, address, file_name, || completion(callback))?;
     Ok(())
 }
 
@@ -884,8 +871,7 @@ pub(crate) unsafe fn master_channel_get_file_auth_key(
     };
 
     requests::get_file_auth_key(&channel.handle, address, credentials, || {
-        let promise = sfio_promise::wrap(callback);
-        move |res| promise.complete(res)
+        completion(callback)
     })?;
     Ok(())
 }
@@ -913,10 +899,7 @@ pub(crate) unsafe fn master_channel_open_file(
         file_mode: file_mode.into(),
         max_block_size,
     };
-    requests::open_file(&channel.handle, address, request, || {
-        let promise = sfio_promise::wrap(callback);
-        move |res| promise.complete(res)
-    })?;
+    requests::open_file(&channel.handle, address, request, || completion(callback))?;
     Ok(())
 }
 
@@ -946,10 +929,7 @@ pub(crate) unsafe fn master_channel_write_file_block(
         handle,
         block_num,
         || block_data.clone(),
-        || {
-            let promise = sfio_promise::wrap(callback);
-            move |res| promise.complete(res)
-        },
+        || completion(callback),
     )?;
     Ok(())
 }
@@ -963,10 +943,7 @@ pub(crate) unsafe fn master_channel_close_file(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
     let handle = FileHandle::new(file_handle);
-    requests::close_file(&channel.handle, address, handle, || {
-        let promise = sfio_promise::wrap(callback);
-        move |res| promise.complete(res)
-    })?;
+    requests::close_file(&channel.handle, address, handle, || completion(callback))?;
     Ok(())
 }
 
@@ -978,10 +955,7 @@ pub(crate) unsafe fn master_channel_check_link_status(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
 
-    requests::check_link_status(&channel.handle, address, || {
-        let promise = sfio_promise::wrap(callback);
-        move |res| promise.complete(res)
-    })?;
+    requests::check_link_status(&channel.handle, address, || completion(callback))?;
     Ok(())
 }
 

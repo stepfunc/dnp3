@@ -21,6 +21,7 @@ use crate::master::messages::{AssociationMsg, AssociationMsgType, MasterMsg, Mes
 use crate::master::poll::{PollHandle, PollMsg};
 use crate::master::promise::Promise;
 use crate::master::request::{CommandHeaders, CommandMode, ReadRequest, TimeSyncProcedure};
+use crate::master::tasks::file::open::OpenFileRequest;
 use crate::master::tasks::restart::RestartType;
 use crate::master::tasks::QueuedTask;
 use crate::master::{
@@ -458,7 +459,7 @@ impl AssociationHandle {
         max_block_size: u16,
     ) -> Result<OpenFile, FileError> {
         let (promise, rx) = Promise::one_shot();
-        let params = build_task::OpenFileParams {
+        let request = OpenFileRequest {
             file_name: file_name.to_string(),
             auth_key,
             permissions,
@@ -466,7 +467,7 @@ impl AssociationHandle {
             file_mode,
             max_block_size,
         };
-        self.queue(build_task::open_file(params, promise)).await?;
+        self.queue(build_task::open_file(request, promise)).await?;
         self.master.sender.reply(rx).await
     }
 

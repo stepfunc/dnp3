@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use crate::app::{FunctionCode, Permissions};
+use crate::app::FunctionCode;
 use crate::link::EndpointAddress;
 use crate::master::error::{CommandError, TaskError, TimeSyncError};
 use crate::master::messages::{AssociationMsg, AssociationMsgType, Message};
@@ -32,7 +32,7 @@ use crate::master::tasks::time::PendingTimeSync;
 use crate::master::tasks::{OneShot, QueuedTask, Task};
 use crate::master::{
     AuthKey, BlockNumber, DeadBandHeader, DirReadConfig, FileCredentials, FileError, FileHandle,
-    FileInfo, FileMode, FileReadConfig, FileReader, OpenFile, ReadHandler, Request,
+    FileInfo, FileReadConfig, FileReader, OpenFile, ReadHandler, Request,
 };
 
 /// The message that queues `task` on the association with `address`
@@ -110,28 +110,10 @@ pub(crate) fn get_file_auth_key(
     OneShot::new(AuthFileRequest { credentials }, promise).into()
 }
 
-/// The parameters of a file to open
-pub(crate) struct OpenFileParams {
-    pub(crate) file_name: String,
-    pub(crate) auth_key: AuthKey,
-    pub(crate) permissions: Permissions,
-    pub(crate) file_size: u32,
-    pub(crate) file_mode: FileMode,
-    pub(crate) max_block_size: u16,
-}
-
 pub(crate) fn open_file(
-    params: OpenFileParams,
+    request: OpenFileRequest,
     promise: Promise<Result<OpenFile, FileError>>,
 ) -> Task {
-    let request = OpenFileRequest {
-        file_name: params.file_name,
-        auth_key: params.auth_key,
-        file_size: params.file_size,
-        file_mode: params.file_mode,
-        permissions: params.permissions,
-        max_block_size: params.max_block_size,
-    };
     OneShot::new(request, promise).into()
 }
 
