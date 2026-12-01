@@ -1322,6 +1322,8 @@ fn define_outstation_application(
                             .details("The outstation applies an accepted request to its database itself, and only to events generated afterwards: buffered events keep their class. It then reports the request with a single call to {interface:outstation_application.begin_assign_class()}, a call to {interface:outstation_application.assign_class_all()} or {interface:outstation_application.assign_class_range()} for each point header in request order, and a single call to {interface:outstation_application.end_assign_class()}. A request with any error changes nothing and makes none of these calls.")
              )?
             .returns_with_default(PrimitiveValue::Bool(true), "True if the outstation should process ASSIGN_CLASS requests")?
+            // an implementation that fails refuses the request instead of allowing it
+            .fallback_on_failure(PrimitiveValue::Bool(false))?
             .end_callback()?
         .begin_callback("begin_assign_class", "Called before the point headers of an accepted ASSIGN_CLASS request are reported")?
             .returns_nothing_by_default()?

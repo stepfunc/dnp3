@@ -982,7 +982,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "oo-bindgen"
 version = "0.8.8"
-source = "git+https://github.com/stepfunc/oo_bindgen?branch=0.9#b7e0139ed0f7fd18aabe56b41d672f9cd6f9e400"
+source = "git+https://github.com/stepfunc/oo_bindgen?branch=0.9#aeb24f531922cecfc2b1fc6e9e772fece27d404a"
 dependencies = [
  "backtrace",
  "clap",
@@ -1883,7 +1883,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
