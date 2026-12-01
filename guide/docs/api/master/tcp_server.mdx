@@ -206,7 +206,7 @@ values={[
 </Tabs>
 
 Keep the channel for as long as you want to talk to the outstation. In Rust, call `MasterChannel::shutdown`, or drop the
-`MasterChannel` and its `AssociationHandle`s, to end the session; in the bindings, shut the channel down when you're
+`MasterChannel` and its `AssociationHandle`s and `PollHandle`s, to end the session; in the bindings, shut the channel down when you're
 done with it.
 
 The callback owns the channel it receives. In C++, `start` gets a reference to an object the library owns, so
@@ -219,6 +219,6 @@ the old one. Both examples keep their channels in a map keyed by the outstation'
 ## Shutting down
 
 In Rust, call `ServerHandle::shutdown`, or drop the `ServerHandle`, to stop the server. In the bindings, call `shutdown()` on the `MasterServer`
-(`Shutdown()` in C#, `dnp3_master_server_shutdown()` in C), or destroy it.
+(`Shutdown()` in C#, `dnp3_master_server_shutdown()` in C). In C and C++, destroying it also stops it.
 
 The server then stops accepting connections. Channels it has already created keep running until you shut them down.

@@ -190,16 +190,16 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared_def: &SharedDefinitions) -
 
     let bind = lib.define_method("bind", outstation_server.clone())?
         .fails_with(shared_def.error_type.clone())?
-        .doc(doc("Bind the server to the port and starts listening. Also starts all the outstations associated to it.")
-            .details("If binding fails, the server can't be used again: further calls to this method or {class:outstation_server.add_outstation()} fail with {enum:param_error.server_bind_error}. Destroy the server and create a new one to retry.")
+        .doc(doc("Bind the server to the port and start listening for its outstations.")
+            .details("If binding fails, the server can't be used again: further calls to this method or {class:outstation_server.add_outstation()} fail with {enum:param_error.server_bind_error}. Create a new server to retry.")
             .warning("Code that runs during this call, such as a logging callback or the destructor of an object passed to {class:outstation_server.add_outstation()}, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
         .build()?;
 
     let shutdown = lib.define_method("shutdown", outstation_server.clone())?
         .doc(doc("Shut down the server and the outstations added to it")
-            .details("The server stops accepting connections. A request in progress completes its callbacks, then its session ends, and each of the server's outstations stops.")
+            .details("The server stops accepting connections, and each of its outstations stops once it observes the request. This method returns without waiting for them: a request in progress completes its callbacks first.")
             .details("Afterwards, {class:outstation_server.add_outstation()} and {class:outstation_server.bind()} fail with {enum:param_error.consumed}. Calling it again does nothing.")
-            .details("The object must still be destroyed to free it.")
+            .details("Shutting down doesn't free the object.")
             .warning("Code that runs during this call, such as a logging callback or the destructor of an object passed to {class:outstation_server.add_outstation()}, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
         .build()?;
 
@@ -648,7 +648,7 @@ fn define_outstation(
             doc("Shut down the outstation")
                 .details("A request in progress completes its callbacks, then the session ends. Later calls that need the outstation fail with a shutdown error. Calling it again does nothing.")
                 .details("An outstation added to an {class:outstation_server} stops while the server and its other outstations keep running.")
-                .details("The object must still be destroyed to free it."),
+                .details("Shutting down doesn't free the object."),
         )?
         .build()?;
 

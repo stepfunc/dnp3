@@ -57,7 +57,7 @@ C# is an object-oriented language that supports all the abstract patterns modele
 C API errors are transformed into exceptions that contain the error `enum`.
 
 :::warning
-Uncaught exceptions thrown in callbacks will terminate the program. Your code should always wrap callback logic with `try/catch` syntax if there's a chance that the callback will throw.
+If an exception escapes a callback, the binding prints it to stderr and returns the callback's fallback value to the library, such as `HardwareError` from a control handler. Catch exceptions in your callbacks when your application needs to choose the outcome.
 :::
 
 ### Iterators
@@ -75,8 +75,8 @@ Classes are mapped to C# classes. They have a private pointer to the underlying 
 * Generated classes that only have a private finalizer: These are automatically garbage collected, while native resources are deallocated in the class's finalize method. These
 are short-lived objects such as `CommandSet`, `Request`, and `AddressFilter`.
 * Generated classes that also provide a public `Shutdown` method: `Runtime`, `MasterChannel`, `MasterServer`, `OutstationServer` and `Outstation`. They map to an asynchronous
-Rust task executing on the Tokio runtime, and `Shutdown` stops it when you choose. Calling it again does nothing, and later calls fail with a shutdown error. The object is
-still freed when it's garbage collected.
+Rust task executing on the Tokio runtime, and `Shutdown` stops it when you choose. Calling it again does nothing, and later calls fail with a shutdown error. Garbage
+collection also stops the object, so keep a reference to it for as long as it should run. An outstation added to an `OutstationServer` runs as long as the server does.
 
 These classes don't implement `IDisposable`. To stop one at the end of a block, wrap its `Shutdown` method:
 

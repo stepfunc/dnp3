@@ -70,7 +70,8 @@ flowchart TB
 `Runtime`, `MasterChannel`, `MasterServer`, `OutstationServer` and `Outstation` can be called from several threads at
 once, and calls made after `shutdown` fail cleanly. Builders, such as `ReadRequest`, `CommandSet`, `EndpointList` or
 `AddressFilter`, are not safe to use from more than one thread at a time. Objects passed to a callback, such as
-`Database` or `AcceptHandler`, are only valid during that callback, so don't keep them.
+`Database` or `AcceptHandler`, are only valid during that callback, so don't keep them. The exception is the
+`MasterChannel` passed to a `ConnectionHandler`'s `start` callbacks, which your application owns.
 
 ## Terms used in this guide
 

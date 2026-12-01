@@ -107,7 +107,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
         )?
         .add_error("already_shutdown", "The object was already shut down")?
         .add_error("runtime_creation_failure", "Failed to create Tokio runtime")?
-        .add_error("runtime_destroyed", "Runtime has already been disposed")?
+        .add_error("runtime_destroyed", "Runtime has already been shut down")?
         .add_error(
             "runtime_cannot_block_within_async",
             "Runtime cannot execute blocking call within asynchronous context",

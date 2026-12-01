@@ -68,7 +68,8 @@ values={[
 ## Enabling
 
 A channel doesn't communicate until you call `enable`, so you can add its associations and polls first. Call `disable`
-to stop communicating without losing them.
+to stop communicating without losing them. A channel created by a master server is different: it ends for good when
+it's disabled or its connection drops.
 
 ## Lifetime
 
@@ -77,7 +78,8 @@ the master fail with `AlreadyShutdown`, and requests that complete through a cal
 error. Calling `shutdown` again does nothing. In Java and .NET, a channel also shuts down when it's garbage collected,
 so keep a reference to it. In C and C++, destroying it shuts it down and frees it. In C, a channel you've shut down is
 still yours to destroy, but not while another thread is using it. In Rust, the channel runs until you call
-`MasterChannel::shutdown`, or until the `MasterChannel` and every `AssociationHandle` created from it are dropped.
+`MasterChannel::shutdown`, or until the `MasterChannel` and every `AssociationHandle` and `PollHandle` created from it
+are dropped.
 
 The master stops at its next wait, on a request, a timer or the connection. A callback that is running finishes first,
 so a request that overlaps the shutdown can still complete. Requests still queued then fail with a shutdown error. In

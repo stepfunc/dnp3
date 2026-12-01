@@ -88,7 +88,8 @@ Avoid blocking in callbacks whenever possible. Defer blocking calls to dedicated
 
 :::note
 Binding methods that wait for the runtime to complete an operation, such as enabling or disabling a channel, adding an association or a poll, or changing an
-outstation's decode level, can't be called from within a callback. They fail with the `RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC` parameter error.
+outstation's decode level, can't be called from a callback running on the runtime's threads. They fail with the `RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC` parameter error.
+A few callbacks run on your own thread instead, such as an outstation's `transaction`, where these methods work.
 :::
 
 If you have a case where some blocking is unavoidable, set the number of worker threads to a multiple of the number of system cores, such as 2x or 3x.
@@ -96,8 +97,8 @@ If you have a case where some blocking is unavoidable, set the number of worker 
 ## Shutdown
 
 Shutting down the runtime is typically one of the last operations your program should perform before exiting. The call
-to shutdown is synchronous and when it completes you are assured there are no longer any tasks running and all of the
-worker threads have been joined.
+to shutdown is synchronous and, unless you set a shutdown timeout, when it completes you are assured there are no longer
+any tasks running and all of the worker threads have been joined.
 
 :::warning
 A blocked worker thread can cause shutdown to deadlock. For example, if a communication channel makes a callback to user code
@@ -117,7 +118,11 @@ Objects created on the runtime outlive it, and behave as if they had been shut d
 at the instant the runtime shuts down can report `aborted` only when its channel is destroyed.
 
 Don't shut the runtime down from inside a callback. It fails there with `RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC`, since the
-callback is running on one of the threads the shutdown would wait for.
+callback is running on one of the threads the shutdown would wait for. From an outstation's `transaction` it can
+deadlock instead, since the runtime's tasks may be waiting for the database lock the transaction holds.
+
+In C and C++, a request's completion callback can run on the calling thread before the call returns, for example when a
+`read` is made after the runtime has shut down. Don't hold a lock across such a call that the callback needs.
 
 ### Shutdown examples
 

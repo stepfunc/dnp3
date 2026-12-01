@@ -123,7 +123,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
         .fails_with(shared.error_type.clone())?
         .doc(
             doc("Create a master channel on the specified serial port")
-                .details("Stop the returned master with {class:master_channel.shutdown()} when done, or by destroying it.")
+                .details("Stop the returned master with {class:master_channel.shutdown()} when done.")
         )?
         .build_static("create_serial_channel")?;
 
@@ -138,7 +138,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
         .fails_with(shared.error_type.clone())?
         .doc(
             doc("Create a UDP master channel on the local endpoint")
-                .details("Stop the returned master with {class:master_channel.shutdown()} when done, or by destroying it.")
+                .details("Stop the returned master with {class:master_channel.shutdown()} when done.")
         )?
         .build_static("create_udp_channel")?;
 
@@ -152,7 +152,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
         .doc(
             doc("Shut down the channel")
                 .details("Requests still queued or waiting fail with a shutdown error, as does any later call. Calling it again does nothing.")
-                .details("The object must still be destroyed to free it."),
+                .details("Shutting down doesn't free the object."),
         )?
         .build()?;
 
@@ -805,7 +805,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
         .doc(
             doc("Represents a communication channel for a master station")
                 .details("To communicate with a particular outstation, you need to add an association with {class:master_channel.add_association()}.")
-                .warning("The class methods that return a value (e.g. as {class:master_channel.add_association()}) cannot be called from within a callback.")
+                .warning("Methods that wait for the master, such as {class:master_channel.enable()} or {class:master_channel.add_association()}, cannot be called from a callback running on the runtime's threads.")
         )?
         .build()?;
 
