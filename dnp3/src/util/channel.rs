@@ -30,8 +30,7 @@ pub(crate) fn request_queue<T>(size: NonZeroUsize) -> (RequestSender<T>, Request
 
 /// Sending half of [`request_queue`]
 pub(crate) struct RequestSender<T> {
-    /// crate-private so the FFI bridge can enqueue without waiting
-    pub(crate) inner: tokio::sync::mpsc::Sender<T>,
+    inner: tokio::sync::mpsc::Sender<T>,
     signal: ShutdownSignal,
 }
 
@@ -69,6 +68,27 @@ impl<T> RequestSender<T> {
             return Err(Shutdown);
         }
         self.inner.send(value).await.map_err(|_| Shutdown)
+    }
+
+    /// Send the value `build` makes if the queue has room now, calling `build` only then
+    ///
+    /// Refused with `Full` while the queue is full, and with `Closed` once shutdown was requested
+    /// or the task closed its queue. A refused call never calls `build`.
+    #[cfg_attr(
+        all(not(feature = "ffi"), not(test)),
+        expect(dead_code, reason = "only the FFI bridge sends without waiting")
+    )]
+    pub(crate) fn try_send_with(
+        &self,
+        build: impl FnOnce() -> T,
+    ) -> Result<(), tokio::sync::mpsc::error::TrySendError<()>> {
+        // as in `send`: the task may not have closed its queue yet
+        if self.signal.is_shutdown() {
+            return Err(tokio::sync::mpsc::error::TrySendError::Closed(()));
+        }
+        let permit = self.inner.try_reserve()?;
+        permit.send(build());
+        Ok(())
     }
 
     /// Request shutdown. Calling it again, or after the task has ended, does nothing.
@@ -152,6 +172,67 @@ impl<T> RequestReceiver<T> {
 mod tests {
     use super::*;
     use crate::util::test_support::watchdog;
+    use tokio::sync::mpsc::error::{TryRecvError, TrySendError};
+
+    // catches a non-blocking send without the shutdown check, and one that builds its value
+    // before it knows it will send it
+    #[test]
+    fn try_send_after_shutdown_refuses_without_building() {
+        let (tx, _rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE);
+        tx.shutdown();
+        let mut built = false;
+        let result = tx.try_send_with(|| {
+            built = true;
+            1
+        });
+        assert_eq!(result, Err(TrySendError::Closed(())));
+        assert!(!built);
+    }
+
+    // catches a non-blocking send that builds its value before reserving a slot
+    #[test]
+    fn try_send_on_a_full_queue_refuses_without_building() {
+        let (tx, mut rx) = request_queue::<u8>(NonZeroUsize::MIN);
+        assert_eq!(tx.try_send_with(|| 1), Ok(()));
+        let mut built = false;
+        let result = tx.try_send_with(|| {
+            built = true;
+            2
+        });
+        assert_eq!(result, Err(TrySendError::Full(())));
+        assert!(!built);
+        assert_eq!(rx.inner.try_recv(), Ok(1));
+    }
+
+    // catches a non-blocking send that misreports a receiver dropped without a shutdown request,
+    // as a runtime teardown leaves it
+    #[test]
+    fn try_send_after_the_receiver_is_dropped_refuses_without_building() {
+        let (tx, rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE);
+        drop(rx);
+        let mut built = false;
+        let result = tx.try_send_with(|| {
+            built = true;
+            1
+        });
+        assert_eq!(result, Err(TrySendError::Closed(())));
+        assert!(!built);
+    }
+
+    // catches an accepted non-blocking send that loses its value
+    #[test]
+    fn try_send_with_room_queues_the_value() {
+        let (tx, mut rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE);
+        assert_eq!(tx.try_send_with(|| 7), Ok(()));
+        assert_eq!(rx.inner.try_recv(), Ok(7));
+        assert_eq!(rx.inner.try_recv(), Err(TryRecvError::Empty));
+    }
+
+    // catches a queue size passed to Tokio unclamped, which panics above its maximum
+    #[test]
+    fn the_largest_queue_size_is_clamped() {
+        let _queue = request_queue::<u8>(NonZeroUsize::MAX);
+    }
 
     // catches a send without the shutdown check: the task hasn't closed its queue yet
     #[tokio::test]

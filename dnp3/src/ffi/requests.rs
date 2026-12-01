@@ -50,17 +50,13 @@ impl<T, F: FnOnce(T) + Send + Sync + 'static> Completion<T> for F {}
 
 /// Queue the message `build` makes if the queue has room, building it only then
 fn try_queue(channel: &MasterChannel, build: impl FnOnce() -> Message) -> Result<(), Refused> {
-    let sender = &channel.sender;
-    // a request made right after `shutdown` would otherwise be queued until the task closes it
-    if sender.is_shutdown() {
-        return Err(Refused::Shutdown);
-    }
-    let permit = sender.inner.try_reserve().map_err(|err| match err {
-        TrySendError::Full(()) => Refused::QueueFull,
-        TrySendError::Closed(()) => Refused::Shutdown,
-    })?;
-    permit.send(build());
-    Ok(())
+    channel
+        .sender
+        .try_send_with(build)
+        .map_err(|err| match err {
+            TrySendError::Full(()) => Refused::QueueFull,
+            TrySendError::Closed(()) => Refused::Shutdown,
+        })
 }
 
 fn promise<T: Send + 'static, C: Completion<T>>(make: impl FnOnce() -> C) -> Promise<T> {

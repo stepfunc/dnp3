@@ -15,7 +15,7 @@ pub(crate) struct Promise<T> {
 enum Completion<T> {
     OneShot(tokio::sync::oneshot::Sender<T>),
     #[cfg_attr(
-        not(feature = "ffi"),
+        all(not(feature = "ffi"), not(test)),
         expect(
             dead_code,
             reason = "only the FFI bridge completes requests through a callback"
@@ -51,7 +51,7 @@ impl<T> Promise<T> {
 impl<T: Send + 'static> Promise<T> {
     /// A promise that calls `callback` with the value
     #[cfg_attr(
-        not(feature = "ffi"),
+        all(not(feature = "ffi"), not(test)),
         expect(
             dead_code,
             reason = "only the FFI bridge completes requests through a callback"
@@ -61,5 +61,36 @@ impl<T: Send + 'static> Promise<T> {
         Self {
             completion: Some(Completion::Callback(Box::new(callback))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // catches a callback promise that completes without calling its callback
+    #[test]
+    fn completing_a_callback_promise_calls_it_with_the_value() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let promise = Promise::callback(move |value: u8| {
+            tx.send(value).ok();
+        });
+        promise.complete(7);
+        assert_eq!(rx.try_recv(), Ok(7));
+    }
+
+    // catches a drop that calls the callback, which would complete the request twice for the
+    // bindings, whose callbacks report a failure themselves when dropped
+    #[test]
+    fn dropping_a_callback_promise_drops_the_callback_uncalled() {
+        let (tx, rx) = std::sync::mpsc::channel::<u8>();
+        let promise = Promise::callback(move |value: u8| {
+            tx.send(value).ok();
+        });
+        drop(promise);
+        assert_eq!(
+            rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        );
     }
 }

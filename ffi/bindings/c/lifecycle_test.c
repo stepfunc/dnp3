@@ -36,8 +36,9 @@ typedef struct state_t {
     bool call_done;
     bool second_read_done;
     bool second_read_shutdown;
-    int queued_reads_done;
-    bool refused_callback_called;
+    // outcomes of the full-queue test's reads: two queued, then one refused
+    int read_completed[3];
+    int read_failed[3];
     dnp3_param_error_t call_result;
     dnp3_master_channel_t *channel;
 } state_t;
@@ -85,7 +86,11 @@ static bool is_call_done(const state_t *state) { return state->call_done; }
 static bool is_released(const state_t *state) { return state->handler_released; }
 static bool is_call_starting(const state_t *state) { return state->call_starting; }
 static bool is_second_read_done(const state_t *state) { return state->second_read_done; }
-static bool are_queued_reads_done(const state_t *state) { return state->queued_reads_done >= 2 && state->read_done; }
+static bool are_queued_reads_done(const state_t *state)
+{
+    return state->read_done && state->read_completed[0] + state->read_failed[0] > 0 &&
+           state->read_completed[1] + state->read_failed[1] > 0;
+}
 static bool is_handler_exited(const state_t *state) { return state->handler_exited; }
 
 // for a wait that leaves a thread or callback still using the stack-allocated state: returning
@@ -222,30 +227,26 @@ static void on_second_read_failure(dnp3_read_error_t error, void *ctx)
     unlock(state);
 }
 
-static void on_queued_read_complete(dnp3_nothing_t nothing, void *ctx)
+// identifies one of the full-queue test's reads to its callbacks
+typedef struct read_slot_t {
+    state_t *state;
+    int index;
+} read_slot_t;
+
+static void on_slot_read_complete(dnp3_nothing_t nothing, void *ctx)
 {
-    state_t *state = (state_t *)ctx;
-    lock(state);
-    state->queued_reads_done++;
-    unlock(state);
+    read_slot_t *slot = (read_slot_t *)ctx;
+    lock(slot->state);
+    slot->state->read_completed[slot->index]++;
+    unlock(slot->state);
 }
 
-static void on_queued_read_failure(dnp3_read_error_t error, void *ctx)
+static void on_slot_read_failure(dnp3_read_error_t error, void *ctx)
 {
-    on_queued_read_complete(DNP3_NOTHING_NOTHING, ctx);
-}
-
-static void on_refused_read_complete(dnp3_nothing_t nothing, void *ctx)
-{
-    state_t *state = (state_t *)ctx;
-    lock(state);
-    state->refused_callback_called = true;
-    unlock(state);
-}
-
-static void on_refused_read_failure(dnp3_read_error_t error, void *ctx)
-{
-    on_refused_read_complete(DNP3_NOTHING_NOTHING, ctx);
+    read_slot_t *slot = (read_slot_t *)ctx;
+    lock(slot->state);
+    slot->state->read_failed[slot->index]++;
+    unlock(slot->state);
 }
 
 static void *get_decode_level(void *ctx)
@@ -563,8 +564,11 @@ static bool a_full_request_queue_refuses_the_request(void)
     dnp3_read_handler_t read_handler = {.handle_binary_input = &block_in_binary_input, .ctx = &state};
     dnp3_master_channel_config_t config = dnp3_master_channel_config_init(MASTER_ADDRESS);
     config.request_queue_size = 2;
-    dnp3_read_task_callback_t queued = {.on_complete = &on_queued_read_complete, .on_failure = &on_queued_read_failure, .ctx = &state};
-    dnp3_read_task_callback_t refused = {.on_complete = &on_refused_read_complete, .on_failure = &on_refused_read_failure, .ctx = &state};
+    read_slot_t slots[3] = {{&state, 0}, {&state, 1}, {&state, 2}};
+    dnp3_read_task_callback_t callbacks[3];
+    for (int i = 0; i < 3; i++) {
+        callbacks[i] = (dnp3_read_task_callback_t){.on_complete = &on_slot_read_complete, .on_failure = &on_slot_read_failure, .ctx = &slots[i]};
+    }
 
     bool ok = check(runtime != NULL, "create the runtime") &&
               check_param(create_outstation_server(runtime, "127.0.0.1:20147", &server, &outstation), DNP3_PARAM_ERROR_OK,
@@ -580,9 +584,9 @@ static bool a_full_request_queue_refuses_the_request(void)
     if (ok) {
         dnp3_read_request_t *request = dnp3_read_request_create();
         dnp3_read_request_add_classes(request, true, false, false, false);
-        ok = check_param(dnp3_master_channel_read(channel, association, request, queued), DNP3_PARAM_ERROR_OK, "queue the first read") &&
-             check_param(dnp3_master_channel_read(channel, association, request, queued), DNP3_PARAM_ERROR_OK, "queue the second read") &&
-             check_param(dnp3_master_channel_read(channel, association, request, refused), DNP3_PARAM_ERROR_TOO_MANY_REQUESTS,
+        ok = check_param(dnp3_master_channel_read(channel, association, request, callbacks[0]), DNP3_PARAM_ERROR_OK, "queue the first read") &&
+             check_param(dnp3_master_channel_read(channel, association, request, callbacks[1]), DNP3_PARAM_ERROR_OK, "queue the second read") &&
+             check_param(dnp3_master_channel_read(channel, association, request, callbacks[2]), DNP3_PARAM_ERROR_TOO_MANY_REQUESTS,
                          "a read on a full queue");
         dnp3_read_request_destroy(request);
     }
@@ -590,18 +594,16 @@ static bool a_full_request_queue_refuses_the_request(void)
     lock(&state);
     state.handler_released = true;
     unlock(&state);
-    if (ok) {
-        ok = wait_for(&state, &are_queued_reads_done, "the queued reads");
-        lock(&state);
-        ok = ok && check(!state.refused_callback_called, "the refused read's callback isn't called");
-        unlock(&state);
-    }
+    ok = ok && wait_for(&state, &are_queued_reads_done, "the queued reads");
 
     dnp3_master_channel_destroy(channel);
     dnp3_outstation_destroy(outstation);
     dnp3_outstation_server_destroy(server);
+    // nothing can call a callback once the runtime is gone, so a late call to the refused one shows up here
     dnp3_runtime_destroy(runtime);
-    return ok;
+    return ok && check(state.read_completed[0] == 1 && state.read_failed[0] == 0, "the first queued read succeeds once") &&
+           check(state.read_completed[1] == 1 && state.read_failed[1] == 0, "the second queued read succeeds once") &&
+           check(state.read_completed[2] == 0 && state.read_failed[2] == 0, "the refused read's callbacks are never called");
 }
 
 int main(void)
