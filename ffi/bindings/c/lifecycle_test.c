@@ -34,6 +34,8 @@ typedef struct state_t {
     bool handler_exited;
     bool call_starting;
     bool call_done;
+    bool second_read_done;
+    bool second_read_shutdown;
     dnp3_param_error_t call_result;
     dnp3_master_channel_t *channel;
 } state_t;
@@ -80,6 +82,7 @@ static bool is_handler_entered(const state_t *state) { return state->handler_ent
 static bool is_call_done(const state_t *state) { return state->call_done; }
 static bool is_released(const state_t *state) { return state->handler_released; }
 static bool is_call_starting(const state_t *state) { return state->call_starting; }
+static bool is_second_read_done(const state_t *state) { return state->second_read_done; }
 static bool is_handler_exited(const state_t *state) { return state->handler_exited; }
 
 // for a wait that leaves a thread or callback still using the stack-allocated state: returning
@@ -135,6 +138,17 @@ static void accept_any(const char *remote_addr, dnp3_accept_handler_t *acceptor,
     dnp3_accept_handler_accept(acceptor, DNP3_LINK_ERROR_MODE_CLOSE, dnp3_master_channel_config_init(MASTER_ADDRESS));
 }
 
+static void accept_by_link_identity(const char *remote_addr, dnp3_accept_handler_t *acceptor, void *ctx)
+{
+    dnp3_accept_handler_get_link_identity(acceptor);
+}
+
+static void accept_identified(const char *remote_addr, uint16_t source, uint16_t destination, dnp3_identified_link_handler_t *acceptor,
+                              void *ctx)
+{
+    dnp3_identified_link_handler_accept(acceptor, DNP3_LINK_ERROR_MODE_CLOSE, dnp3_master_channel_config_init(MASTER_ADDRESS));
+}
+
 static void add_points(dnp3_database_t *db, void *ctx)
 {
     dnp3_flags_t online = dnp3_flags_init(DNP3_FLAG_ONLINE);
@@ -185,6 +199,23 @@ static void on_read_failure(dnp3_read_error_t error, void *ctx)
     state_t *state = (state_t *)ctx;
     lock(state);
     state->read_done = true;
+    unlock(state);
+}
+
+static void on_second_read_complete(dnp3_nothing_t nothing, void *ctx)
+{
+    state_t *state = (state_t *)ctx;
+    lock(state);
+    state->second_read_done = true;
+    unlock(state);
+}
+
+static void on_second_read_failure(dnp3_read_error_t error, void *ctx)
+{
+    state_t *state = (state_t *)ctx;
+    lock(state);
+    state->second_read_done = true;
+    state->second_read_shutdown = error == DNP3_READ_ERROR_SHUTDOWN;
     unlock(state);
 }
 
@@ -270,9 +301,9 @@ static dnp3_runtime_t *create_runtime(void)
 
 // ---- tests ----
 
-// catches a server that leaks a channel nothing takes ownership of: with no start callback, the
-// session would wait forever with the outstation's connection open
-static bool null_start_callback_releases_the_channel(void)
+// connects an outstation to a master server with the given handler, and waits for the server to
+// close the connection
+static bool server_closes_the_connection(dnp3_connection_handler_t handler, const char *endpoint)
 {
     state_t state;
     init_state(&state);
@@ -280,12 +311,11 @@ static bool null_start_callback_releases_the_channel(void)
     dnp3_master_server_t *server = NULL;
     dnp3_outstation_t *outstation = NULL;
 
-    dnp3_connection_handler_t handler = {.accept = &accept_any};
     bool ok = check(runtime != NULL, "create the runtime") &&
-              check_param(dnp3_create_master_tcp_server(runtime, "127.0.0.1:20141", dnp3_link_id_config_init(), handler, &server),
+              check_param(dnp3_create_master_tcp_server(runtime, endpoint, dnp3_link_id_config_init(), handler, &server),
                           DNP3_PARAM_ERROR_OK, "create the master server");
     if (ok) {
-        dnp3_endpoint_list_t *endpoints = dnp3_endpoint_list_create("127.0.0.1:20141");
+        dnp3_endpoint_list_t *endpoints = dnp3_endpoint_list_create(endpoint);
         dnp3_connect_options_t *options = dnp3_connect_options_create();
         dnp3_outstation_application_t application = {0};
         dnp3_outstation_information_t information = {0};
@@ -306,6 +336,72 @@ static bool null_start_callback_releases_the_channel(void)
 
     dnp3_outstation_destroy(outstation);
     dnp3_master_server_destroy(server);
+    dnp3_runtime_destroy(runtime);
+    return ok;
+}
+
+// catches a server that leaks a channel nothing takes ownership of: with no start callback, the
+// session would wait forever with the outstation's connection open
+static bool null_start_callback_releases_the_channel(void)
+{
+    dnp3_connection_handler_t handler = {.accept = &accept_any};
+    return server_closes_the_connection(handler, "127.0.0.1:20141");
+}
+
+// the same for a connection accepted by its link identity, which takes a separate path
+static bool null_start_with_link_id_callback_releases_the_channel(void)
+{
+    dnp3_connection_handler_t handler = {.accept = &accept_by_link_identity, .accept_with_link_id = &accept_identified};
+    return server_closes_the_connection(handler, "127.0.0.1:20144");
+}
+
+// catches a destructor that only frees the channel: a request's task holds a handle to it, which
+// would keep the master running, so the queued read would succeed instead of failing with shutdown
+static bool destroying_a_channel_stops_it_while_a_request_holds_it(void)
+{
+    state_t state;
+    init_state(&state);
+    dnp3_runtime_t *runtime = create_runtime();
+    dnp3_outstation_server_t *server = NULL;
+    dnp3_outstation_t *outstation = NULL;
+    dnp3_association_id_t association;
+    dnp3_read_handler_t read_handler = {.handle_binary_input = &block_in_binary_input, .ctx = &state};
+    dnp3_read_task_callback_t second = {.on_complete = &on_second_read_complete, .on_failure = &on_second_read_failure, .ctx = &state};
+
+    bool ok = check(runtime != NULL, "create the runtime") &&
+              check_param(create_outstation_server(runtime, "127.0.0.1:20145", &server, &outstation), DNP3_PARAM_ERROR_OK,
+                          "create the outstation server") &&
+              check_param(dnp3_outstation_server_bind(server), DNP3_PARAM_ERROR_OK, "bind the server") &&
+              check_param(create_master(runtime, "127.0.0.1:20145", &state, read_handler, &state.channel, &association),
+                          DNP3_PARAM_ERROR_OK, "create the master") &&
+              check_param(dnp3_master_channel_enable(state.channel), DNP3_PARAM_ERROR_OK, "enable the master") &&
+              wait_for(&state, &is_connected, "the master to connect") &&
+              // the master's task is held in the read handler, so the second read waits behind it
+              check_param(start_read(state.channel, association, &state), DNP3_PARAM_ERROR_OK, "start the first read") &&
+              wait_for(&state, &is_handler_entered, "the read handler");
+    if (ok) {
+        dnp3_read_request_t *request = dnp3_read_request_create();
+        dnp3_read_request_add_classes(request, true, false, false, false);
+        ok = check_param(dnp3_master_channel_read(state.channel, association, request, second), DNP3_PARAM_ERROR_OK,
+                         "start the second read");
+        dnp3_read_request_destroy(request);
+    }
+    if (state.channel) {
+        dnp3_master_channel_destroy(state.channel);
+    }
+
+    lock(&state);
+    state.handler_released = true;
+    unlock(&state);
+    if (ok) {
+        ok = wait_for(&state, &is_second_read_done, "the second read");
+        lock(&state);
+        ok = ok && check(state.second_read_shutdown, "the second read fails with shutdown");
+        unlock(&state);
+    }
+
+    dnp3_outstation_destroy(outstation);
+    dnp3_outstation_server_destroy(server);
     dnp3_runtime_destroy(runtime);
     return ok;
 }
@@ -420,6 +516,8 @@ int main(void)
 {
     bool ok = true;
     ok = null_start_callback_releases_the_channel() && ok;
+    ok = null_start_with_link_id_callback_releases_the_channel() && ok;
+    ok = destroying_a_channel_stops_it_while_a_request_holds_it() && ok;
     ok = destroying_a_server_owned_wrapper_leaves_the_outstation_running() && ok;
     ok = shutdown_overlaps_a_call_in_progress() && ok;
     printf(ok ? "lifecycle test passed\n" : "lifecycle test failed\n");
