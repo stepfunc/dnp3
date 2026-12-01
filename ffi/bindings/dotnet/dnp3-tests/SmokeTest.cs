@@ -24,7 +24,7 @@ namespace dnp3_tests
         const ushort MasterAddress = 1;
         static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(10);
 
-        class Control
+        internal class Control
         {
             public ushort Index;
             public OpType OpType;
@@ -34,7 +34,7 @@ namespace dnp3_tests
             public uint OffTime;
         }
 
-        class OutstationApplication : IOutstationApplication
+        internal class OutstationApplication : IOutstationApplication
         {
             public ushort GetProcessingDelayMs() => 0;
             public WriteTimeResult WriteAbsoluteTime(ulong time) => WriteTimeResult.NotSupported;
@@ -67,7 +67,7 @@ namespace dnp3_tests
             public void EndConfirm(BufferState state) { }
         }
 
-        class OutstationInformation : IOutstationInformation
+        internal class OutstationInformation : IOutstationInformation
         {
             public void ProcessRequestFromIdle(RequestHeader header) { }
             public void BroadcastReceived(FunctionCode functionCode, BroadcastAction action) { }
@@ -83,7 +83,7 @@ namespace dnp3_tests
             public void ClearRestartIin() { }
         }
 
-        class ControlHandler : IControlHandler
+        internal class ControlHandler : IControlHandler
         {
             readonly TaskCompletionSource<Control> received = new TaskCompletionSource<Control>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -110,7 +110,7 @@ namespace dnp3_tests
         }
 
         // records binary input 0 and analog input 0; the read completes after the handler runs
-        class ReadHandler : IReadHandler
+        internal class ReadHandler : IReadHandler
         {
             readonly object mutex = new object();
             bool? binaryValue;
@@ -119,8 +119,12 @@ namespace dnp3_tests
             public bool? BinaryValue { get { lock (mutex) { return binaryValue; } } }
             public double? AnalogValue { get { lock (mutex) { return analogValue; } } }
 
+            // called on the master's task each time binary inputs are received
+            public Action OnBinaryInput = () => { };
+
             public void HandleBinaryInput(HeaderInfo info, ICollection<BinaryInput> values)
             {
+                OnBinaryInput();
                 foreach (var value in values)
                 {
                     if (value.Index == 0) { lock (mutex) { binaryValue = value.Value; } }
@@ -160,7 +164,7 @@ namespace dnp3_tests
             public void HandleBitStringAttr(HeaderInfo info, BitStringAttr attr, byte set, byte variation, ICollection<byte> value) { }
         }
 
-        class AssociationInformation : IAssociationInformation
+        internal class AssociationInformation : IAssociationInformation
         {
             public void TaskStart(TaskType taskType, FunctionCode functionCode, byte seq) { }
             public void TaskSuccess(TaskType taskType, FunctionCode functionCode, byte seq) { }

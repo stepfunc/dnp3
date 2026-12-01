@@ -184,20 +184,23 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared_def: &SharedDefinitions) -
         .fails_with(shared_def.error_type.clone())?
         .doc(doc("Add an outstation to the server.")
             .details("The returned {class:outstation} can be used to modify points of the outstation.")
-            .details("In order for the outstation to run, the TCP server must be running. Use {class:outstation_server.bind()} to run it."))?
+            .details("In order for the outstation to run, the TCP server must be running. Use {class:outstation_server.bind()} to run it.")
+            .warning("Code that runs during this call, such as a logging callback or the destructor of an object passed to {class:outstation_server.add_outstation()}, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
         .build()?;
 
     let bind = lib.define_method("bind", outstation_server.clone())?
         .fails_with(shared_def.error_type.clone())?
         .doc(doc("Bind the server to the port and starts listening. Also starts all the outstations associated to it.")
-            .details("If binding fails, the server can't be used again: further calls to this method or {class:outstation_server.add_outstation()} fail with {enum:param_error.server_bind_error}. Destroy the server and create a new one to retry."))?
+            .details("If binding fails, the server can't be used again: further calls to this method or {class:outstation_server.add_outstation()} fail with {enum:param_error.server_bind_error}. Destroy the server and create a new one to retry.")
+            .warning("Code that runs during this call, such as a logging callback or the destructor of an object passed to {class:outstation_server.add_outstation()}, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
         .build()?;
 
     let shutdown = lib.define_method("shutdown", outstation_server.clone())?
         .doc(doc("Shut down the server and the outstations added to it")
             .details("The server stops accepting connections. A request in progress completes its callbacks, then its session ends, and each of the server's outstations stops.")
             .details("Afterwards, {class:outstation_server.add_outstation()} and {class:outstation_server.bind()} fail with {enum:param_error.consumed}. Calling it again does nothing.")
-            .details("The object must still be destroyed to free it."))?
+            .details("The object must still be destroyed to free it.")
+            .warning("Code that runs during this call, such as a logging callback or the destructor of an object passed to {class:outstation_server.add_outstation()}, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
         .build()?;
 
     let destructor = lib.define_destructor(
@@ -656,7 +659,10 @@ fn define_outstation(
             types.database_transaction.clone(),
             "Interface on which to execute the transaction",
         )?
-        .doc("Acquire a mutex on the underlying database and apply a set of changes as a transaction")?
+        .doc(
+            doc("Acquire a mutex on the underlying database and apply a set of changes as a transaction")
+                .warning("Do not shut down the {class:runtime} from inside the callback: the runtime's tasks may be waiting for the database lock that the transaction holds."),
+        )?
         .build()?;
 
     let set_decode_level = lib
@@ -1766,6 +1772,7 @@ fn define_address_filter(
         .doc(
             doc("Filters connecting client by their IP address to associate a connecting master with an outstation on the server")
                 .details("Address filters must be DISJOINT, i.e. two filters cannot accept the same IP address. The {class:outstation_server.add_outstation()} method will fail if the filter conflicts with a previously added filter.")
+                .details("Not safe to use from more than one thread at a time.")
         )?
         .build()?;
 

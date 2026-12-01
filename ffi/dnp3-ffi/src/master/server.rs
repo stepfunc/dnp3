@@ -138,6 +138,10 @@ impl dnp3::tcp::ConnectionHandler for ffi::ConnectionHandler {
     }
 
     async fn start(&mut self, channel: MasterChannel, addr: SocketAddr) {
+        // without a callback to take ownership, dropping the channel here releases it
+        if self.start.is_none() {
+            return;
+        }
         let addr = match CString::new(addr.to_string()) {
             Ok(x) => x,
             Err(_) => return,
@@ -175,6 +179,10 @@ impl dnp3::tcp::ConnectionHandler for ffi::ConnectionHandler {
         source: u16,
         destination: u16,
     ) {
+        // without a callback to take ownership, dropping the channel here releases it
+        if self.start_with_link_id.is_none() {
+            return;
+        }
         let addr = match CString::new(addr.to_string()) {
             Ok(x) => x,
             Err(_) => return,

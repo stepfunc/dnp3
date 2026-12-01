@@ -80,9 +80,24 @@ add_executable(cpp_smoke_test smoke_test.cpp ${DNP3_CPP_FILE})
 target_link_libraries(cpp_smoke_test PRIVATE dnp3_cpp)
 add_test(NAME cpp_smoke_test COMMAND cpp_smoke_test)
 
-set_tests_properties(smoke_test cpp_smoke_test PROPERTIES TIMEOUT 60)
+# lifetime and shutdown of the handle objects; the C test uses POSIX threads
+if(NOT WIN32)
+    add_executable(lifecycle_test lifecycle_test.c)
+    target_link_libraries(lifecycle_test PRIVATE dnp3 Threads::Threads)
+    add_test(NAME lifecycle_test COMMAND lifecycle_test)
+endif()
 
-foreach(test smoke_test cpp_smoke_test)
+add_executable(cpp_lifecycle_test lifecycle_test.cpp ${DNP3_CPP_FILE})
+target_link_libraries(cpp_lifecycle_test PRIVATE dnp3_cpp Threads::Threads)
+add_test(NAME cpp_lifecycle_test COMMAND cpp_lifecycle_test)
+
+set(tests smoke_test cpp_smoke_test cpp_lifecycle_test)
+if(NOT WIN32)
+    list(APPEND tests lifecycle_test)
+endif()
+set_tests_properties(${tests} PROPERTIES TIMEOUT 60)
+
+foreach(test ${tests})
     add_custom_command(TARGET ${test} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:dnp3> $<TARGET_FILE_DIR:${test}>
     )

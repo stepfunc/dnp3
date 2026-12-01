@@ -36,9 +36,52 @@ enum OutstationServerState {
     Shutdown,
 }
 
+impl OutstationServerState {
+    /// The builder, or the error for a call that needs a server still being configured
+    fn configuring(&mut self) -> Result<&mut dnp3::tcp::Server, ffi::ParamError> {
+        match self {
+            Self::Configuring(server) => Ok(server),
+            Self::Running(_) => Err(ffi::ParamError::ServerAlreadyStarted),
+            Self::BindFailed => Err(ffi::ParamError::ServerBindError),
+            Self::Shutdown => Err(ffi::ParamError::Consumed),
+        }
+    }
+
+    /// Take the builder to bind it, leaving `BindFailed` until the bind succeeds
+    fn take_for_bind(&mut self) -> Result<dnp3::tcp::Server, ffi::ParamError> {
+        self.configuring()?;
+        match std::mem::replace(self, Self::BindFailed) {
+            Self::Configuring(server) => Ok(server),
+            other => {
+                *self = other;
+                Err(ffi::ParamError::ServerBindError)
+            }
+        }
+    }
+}
+
+/// Calls on one server are serialized: `add_outstation` and `bind` hold the lock for their whole
+/// call, `shutdown` only for its state transition
 pub struct OutstationServer {
     runtime: RuntimeHandle,
-    state: OutstationServerState,
+    state: std::sync::Mutex<OutstationServerState>,
+}
+
+impl OutstationServer {
+    fn new(runtime: RuntimeHandle, server: dnp3::tcp::Server) -> Self {
+        Self {
+            runtime,
+            state: std::sync::Mutex::new(OutstationServerState::Configuring(server)),
+        }
+    }
+
+    #[expect(
+        clippy::unwrap_used,
+        reason = "a poisoned lock means a panic already happened while configuring the server"
+    )]
+    fn state(&self) -> std::sync::MutexGuard<'_, OutstationServerState> {
+        self.state.lock().unwrap()
+    }
 }
 
 pub struct Outstation {
@@ -59,10 +102,10 @@ pub unsafe fn outstation_server_create_tcp_server(
 
     let server = dnp3::tcp::Server::new_tcp_server(link_error_mode.into(), address);
 
-    Ok(Box::into_raw(Box::new(OutstationServer {
-        runtime: runtime.clone(),
-        state: OutstationServerState::Configuring(server),
-    })))
+    Ok(Box::into_raw(Box::new(OutstationServer::new(
+        runtime.clone(),
+        server,
+    ))))
 }
 
 pub unsafe fn outstation_server_destroy(server: *mut OutstationServer) {
@@ -72,12 +115,11 @@ pub unsafe fn outstation_server_destroy(server: *mut OutstationServer) {
 }
 
 pub unsafe fn outstation_server_shutdown(server: *mut OutstationServer) {
-    if let Some(server) = server.as_mut() {
+    if let Some(server) = server.as_ref() {
+        // the lock covers only the transition, so dropping what was taken happens outside it
+        let taken = std::mem::replace(&mut *server.state(), OutstationServerState::Shutdown);
         // dropping a configuring server or a running server's handle stops its outstations
-        drop(std::mem::replace(
-            &mut server.state,
-            OutstationServerState::Shutdown,
-        ));
+        drop(taken);
     }
 }
 
@@ -151,10 +193,10 @@ pub unsafe fn outstation_server_create_tls_server(
 
     let server = dnp3::tcp::Server::new_tls_server(link_error_mode.into(), address, tls_config);
 
-    Ok(Box::into_raw(Box::new(OutstationServer {
-        runtime: runtime.clone(),
-        state: OutstationServerState::Configuring(server),
-    })))
+    Ok(Box::into_raw(Box::new(OutstationServer::new(
+        runtime.clone(),
+        server,
+    ))))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -167,14 +209,10 @@ pub unsafe fn outstation_server_add_outstation(
     listener: ffi::ConnectionStateListener,
     filter: *mut AddressFilter,
 ) -> Result<*mut Outstation, ffi::ParamError> {
-    let server = server.as_mut().ok_or(ffi::ParamError::NullParameter)?;
+    let server = server.as_ref().ok_or(ffi::ParamError::NullParameter)?;
 
-    let server_handle = match &mut server.state {
-        OutstationServerState::Configuring(server) => server,
-        OutstationServerState::Running(_) => return Err(ffi::ParamError::ServerAlreadyStarted),
-        OutstationServerState::BindFailed => return Err(ffi::ParamError::ServerBindError),
-        OutstationServerState::Shutdown => return Err(ffi::ParamError::Consumed),
-    };
+    let mut state = server.state();
+    let server_handle = state.configuring()?;
 
     let config = convert_outstation_config(config)?;
     let filter = filter
@@ -204,28 +242,22 @@ pub unsafe fn outstation_server_add_outstation(
 }
 
 pub unsafe fn outstation_server_bind(server: *mut OutstationServer) -> Result<(), ffi::ParamError> {
-    let server = server.as_mut().ok_or(ffi::ParamError::NullParameter)?;
+    let server = server.as_ref().ok_or(ffi::ParamError::NullParameter)?;
 
-    // binding consumes the server, so it stays `BindFailed` unless binding succeeds
-    let server_handle =
-        match std::mem::replace(&mut server.state, OutstationServerState::BindFailed) {
-            OutstationServerState::Configuring(server) => server,
-            OutstationServerState::Running(handle) => {
-                server.state = OutstationServerState::Running(handle);
-                return Err(ffi::ParamError::ServerAlreadyStarted);
-            }
-            OutstationServerState::BindFailed => return Err(ffi::ParamError::ServerBindError),
-            OutstationServerState::Shutdown => {
-                server.state = OutstationServerState::Shutdown;
-                return Err(ffi::ParamError::Consumed);
-            }
-        };
+    let mut state = server.state();
+    // the server's own state takes precedence over a refusal by the runtime
+    state.configuring()?;
 
     // Use the spawning variant inside the runtime context so its internal tokio::spawn and
     // library-defined tracing span are applied, rather than re-defining instrumentation here.
-    let handle = server.runtime.block_on(server_handle.bind())??;
+    // The builder is taken only inside the future, so a call the runtime refuses leaves the
+    // server as it was.
+    let handle = server.runtime.block_on(async {
+        let builder = state.take_for_bind()?;
+        builder.bind().await.map_err(ffi::ParamError::from)
+    })??;
 
-    server.state = OutstationServerState::Running(handle);
+    *state = OutstationServerState::Running(handle);
     Ok(())
 }
 
@@ -638,7 +670,7 @@ pub(crate) unsafe fn outstation_transaction(
     outstation: *mut Outstation,
     callback: ffi::DatabaseTransaction,
 ) {
-    if let Some(outstation) = outstation.as_mut() {
+    if let Some(outstation) = outstation.as_ref() {
         outstation.handle.transaction(|database| {
             callback.execute(database as *mut _);
         });
@@ -649,7 +681,7 @@ pub unsafe fn outstation_set_decode_level(
     outstation: *mut Outstation,
     level: ffi::DecodeLevel,
 ) -> Result<(), ffi::ParamError> {
-    let outstation = outstation.as_mut().ok_or(ffi::ParamError::NullParameter)?;
+    let outstation = outstation.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     outstation
         .runtime
         .block_on(outstation.handle.set_decode_level(level.into()))??;
@@ -657,7 +689,7 @@ pub unsafe fn outstation_set_decode_level(
 }
 
 pub unsafe fn outstation_enable(outstation: *mut crate::Outstation) -> Result<(), ffi::ParamError> {
-    let outstation = outstation.as_mut().ok_or(ffi::ParamError::NullParameter)?;
+    let outstation = outstation.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     outstation.runtime.block_on(outstation.handle.enable())??;
     Ok(())
 }
@@ -665,7 +697,7 @@ pub unsafe fn outstation_enable(outstation: *mut crate::Outstation) -> Result<()
 pub unsafe fn outstation_disable(
     outstation: *mut crate::Outstation,
 ) -> Result<(), ffi::ParamError> {
-    let outstation = outstation.as_mut().ok_or(ffi::ParamError::NullParameter)?;
+    let outstation = outstation.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     outstation.runtime.block_on(outstation.handle.disable())??;
     Ok(())
 }

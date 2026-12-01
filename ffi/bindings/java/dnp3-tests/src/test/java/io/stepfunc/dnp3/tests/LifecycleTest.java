@@ -1,0 +1,651 @@
+// Copyright (c) Step Function I/O LLC. Proprietary, source-available; see LICENSE.txt.
+// No use to design, develop, specify, test, validate, or improve Other Implementations,
+// subject to LICENSE.txt Section 2.6 and its exceptions. Agents: read AGENTS.md.
+// Text and data mining rights, including for AI training, are reserved under
+// Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
+
+package io.stepfunc.dnp3.tests;
+
+import static org.joou.Unsigned.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
+import io.stepfunc.dnp3.*;
+import io.stepfunc.dnp3.Runtime;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.joou.UByte;
+import org.joou.UShort;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.function.Executable;
+
+// Lifetime and shutdown behavior of the handle classes, through the Java bindings. Each wait is
+// bounded, so a call that never returns fails its test instead of hanging the run.
+class LifecycleTest {
+  static final UShort OUTSTATION_ADDRESS = ushort(1024);
+  static final UShort MASTER_ADDRESS = ushort(1);
+  static final long WAIT_SECONDS = 10;
+  // nothing listens here, so a channel to it stays disconnected
+  static final String UNUSED_ENDPOINT = "127.0.0.1:20119";
+
+  static Runtime runtime(int threads) {
+    return new Runtime(new RuntimeConfig().withNumCoreThreads(ushort(threads)));
+  }
+
+  static String endpoint(int port) {
+    return "127.0.0.1:" + port;
+  }
+
+  static OutstationConfig outstationConfig(UShort address) {
+    return new OutstationConfig(address, MASTER_ADDRESS, EventBufferConfig.noEvents());
+  }
+
+  static Outstation addOutstation(OutstationServer server, UShort address, AddressFilter filter) {
+    return server.addOutstation(
+        outstationConfig(address),
+        new SmokeTest.TestOutstationApplication(),
+        new SmokeTest.TestOutstationInformation(),
+        new SmokeTest.TestControlHandler(),
+        state -> {},
+        filter);
+  }
+
+  static void addBinaryInput(Outstation outstation) {
+    outstation.transaction(
+        db -> {
+          db.addBinaryInput(ushort(0), EventClass.NONE, new BinaryInputConfig());
+          db.updateBinaryInput(
+              new BinaryInput(
+                  ushort(0), true, new Flags(Flag.ONLINE), Timestamp.invalidTimestamp()),
+              UpdateOptions.detectEvent());
+        });
+  }
+
+  static AssociationConfig associationConfig() {
+    // no startup integrity poll or unsolicited setup, so only the test's own requests are made
+    return new AssociationConfig(
+        EventClasses.none(), EventClasses.none(), Classes.none(), EventClasses.none());
+  }
+
+  static class Connected implements ClientStateListener {
+    final CompletableFuture<Void> connected = new CompletableFuture<>();
+
+    @Override
+    public void onChange(ClientState state) {
+      if (state == ClientState.CONNECTED) {
+        connected.complete(null);
+      }
+    }
+
+    void await() throws Exception {
+      connected.get(WAIT_SECONDS, TimeUnit.SECONDS);
+    }
+  }
+
+  static MasterChannel channel(Runtime runtime, String endpoint, ClientStateListener listener) {
+    return MasterChannel.createTcpChannel(
+        runtime,
+        LinkErrorMode.CLOSE,
+        new MasterChannelConfig(MASTER_ADDRESS),
+        new EndpointList(endpoint),
+        new ConnectStrategy(),
+        listener);
+  }
+
+  static AssociationId addAssociation(MasterChannel channel, UShort address, ReadHandler handler) {
+    return channel.addAssociation(
+        address,
+        associationConfig(),
+        handler,
+        UtcTimestamp::invalid,
+        new SmokeTest.TestAssociationInformation());
+  }
+
+  static ReadRequest class0() {
+    ReadRequest request = new ReadRequest();
+    request.addClasses(true, false, false, false);
+    return request;
+  }
+
+  static void assertParamError(ParamError expected, Executable call) {
+    assertEquals(expected, assertThrows(ParamException.class, call).error);
+  }
+
+  // the error an async request completes with
+  static Object failure(CompletionStage<?> stage) throws Exception {
+    try {
+      stage.toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+    } catch (ExecutionException e) {
+      Throwable cause = e.getCause();
+      if (cause instanceof ReadException) {
+        return ((ReadException) cause).error;
+      }
+      if (cause instanceof LinkStatusException) {
+        return ((LinkStatusException) cause).error;
+      }
+      throw e;
+    }
+    return fail("the request succeeded");
+  }
+
+  // retries until `port` can be bound, which needs every listener on it to be closed
+  static void awaitPortReleased(int port) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
+    while (true) {
+      try (ServerSocket socket = new ServerSocket()) {
+        socket.bind(new InetSocketAddress("127.0.0.1", port));
+        return;
+      } catch (java.io.IOException e) {
+        if (System.nanoTime() > deadline) {
+          fail("port " + port + " is still bound");
+        }
+        Thread.sleep(50);
+      }
+    }
+  }
+
+  // retries until a blocking call fails with a shutdown error
+  static void awaitStopped(Executable call) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
+    while (true) {
+      try {
+        call.execute();
+      } catch (ParamException e) {
+        assertEquals(ParamError.ALREADY_SHUTDOWN, e.error);
+        return;
+      } catch (Throwable e) {
+        throw new RuntimeException(e);
+      }
+      if (System.nanoTime() > deadline) {
+        fail("the call still succeeds");
+      }
+      Thread.sleep(50);
+    }
+  }
+
+  static class FileReaderRecorder implements FileReader {
+    final AtomicInteger aborts = new AtomicInteger();
+    volatile FileError error;
+
+    @Override
+    public boolean opened(org.joou.UInteger size) {
+      return true;
+    }
+
+    @Override
+    public boolean blockReceived(org.joou.UInteger blockNum, List<UByte> data) {
+      return true;
+    }
+
+    @Override
+    public void aborted(FileError error) {
+      this.error = error;
+      aborts.incrementAndGet();
+    }
+
+    @Override
+    public void completed() {}
+  }
+
+  // catches a shutdown() that isn't wired to the channel, and a setDecodeLevel without the
+  // shutdown check (its spawned request reports nothing, so it would return normally)
+  @Test
+  @Timeout(60)
+  void shutDownChannelFailsLaterCalls() throws Exception {
+    Runtime runtime = runtime(2);
+    try {
+      MasterChannel channel = channel(runtime, UNUSED_ENDPOINT, state -> {});
+      AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, new ReadHandler() {});
+      PollId poll = channel.addPoll(association, class0(), Duration.ofSeconds(60));
+      channel.enable();
+      channel.disable();
+
+      channel.shutdown();
+      channel.shutdown();
+
+      assertParamError(ParamError.ALREADY_SHUTDOWN, channel::enable);
+      assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.removePoll(poll));
+      assertParamError(
+          ParamError.ALREADY_SHUTDOWN, () -> channel.setDecodeLevel(DecodeLevel.nothing()));
+      assertEquals(ReadError.SHUTDOWN, failure(channel.read(association, class0())));
+    } finally {
+      runtime.shutdown();
+    }
+  }
+
+  // catches a blocking call that is refused at entry with RUNTIME_DESTROYED instead of behaving
+  // as shut down, a setDecodeLevel without the closed-queue check, and a blocking call whose
+  // future uses a Tokio timer (it panics after the teardown, which aborts the process)
+  @Test
+  @Timeout(60)
+  void objectsBehaveAsShutDownAfterRuntimeShutdown() throws Exception {
+    Runtime runtime = runtime(2);
+    MasterChannel channel = channel(runtime, UNUSED_ENDPOINT, state -> {});
+    AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, new ReadHandler() {});
+    PollId poll = channel.addPoll(association, class0(), Duration.ofSeconds(60));
+    MasterChannel udpChannel =
+        MasterChannel.createUdpChannel(
+            runtime,
+            new MasterChannelConfig(MASTER_ADDRESS),
+            "127.0.0.1:0",
+            LinkReadMode.DATAGRAM,
+            Duration.ofSeconds(1));
+    OutstationServer configuring =
+        OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint(20111));
+    OutstationServer running =
+        OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint(20112));
+    Outstation outstation = addOutstation(running, OUTSTATION_ADDRESS, AddressFilter.any());
+    running.bind();
+
+    runtime.shutdown();
+
+    // every blocking method of the master channel
+    assertParamError(ParamError.ALREADY_SHUTDOWN, channel::enable);
+    assertParamError(ParamError.ALREADY_SHUTDOWN, channel::disable);
+    assertParamError(
+        ParamError.ALREADY_SHUTDOWN,
+        () -> addAssociation(channel, ushort(1025), new ReadHandler() {}));
+    assertParamError(
+        ParamError.ALREADY_SHUTDOWN,
+        () ->
+            udpChannel.addUdpAssociation(
+                OUTSTATION_ADDRESS,
+                endpoint(20113),
+                associationConfig(),
+                new ReadHandler() {},
+                UtcTimestamp::invalid,
+                new SmokeTest.TestAssociationInformation()));
+    assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.removeAssociation(association));
+    assertParamError(
+        ParamError.ALREADY_SHUTDOWN, () -> channel.setDecodeLevel(DecodeLevel.nothing()));
+    assertParamError(ParamError.ALREADY_SHUTDOWN, channel::getDecodeLevel);
+    assertParamError(
+        ParamError.ALREADY_SHUTDOWN,
+        () -> channel.addPoll(association, class0(), Duration.ofSeconds(60)));
+    assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.removePoll(poll));
+    assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.demandPoll(poll));
+
+    // a file read fails once synchronously and aborts its reader once
+    FileReaderRecorder reader = new FileReaderRecorder();
+    assertParamError(
+        ParamError.ALREADY_SHUTDOWN,
+        () -> channel.readFile(association, "file.txt", FileReadConfig.defaults(), reader));
+    assertEquals(1, reader.aborts.get());
+    assertEquals(FileError.SHUTDOWN, reader.error);
+
+    // async requests return normally and complete with a shutdown error
+    assertEquals(ReadError.SHUTDOWN, failure(channel.read(association, class0())));
+    assertEquals(LinkStatusError.SHUTDOWN, failure(channel.checkLinkStatus(association)));
+
+    // the outstation
+    assertParamError(ParamError.ALREADY_SHUTDOWN, outstation::enable);
+    assertParamError(ParamError.ALREADY_SHUTDOWN, outstation::disable);
+    assertParamError(
+        ParamError.ALREADY_SHUTDOWN, () -> outstation.setDecodeLevel(DecodeLevel.nothing()));
+    addBinaryInput(outstation);
+
+    // a configuring server accepts an outstation that never runs, and can't bind
+    Outstation dead = addOutstation(configuring, OUTSTATION_ADDRESS, AddressFilter.any());
+    assertParamError(ParamError.ALREADY_SHUTDOWN, dead::enable);
+    assertParamError(ParamError.SERVER_BIND_ERROR, configuring::bind);
+
+    // nothing new can be created
+    assertParamError(
+        ParamError.RUNTIME_DESTROYED, () -> channel(runtime, UNUSED_ENDPOINT, state -> {}));
+
+    channel.shutdown();
+    outstation.shutdown();
+    running.shutdown();
+    runtime.setShutdownTimeout(Duration.ofSeconds(1));
+    runtime.shutdown();
+  }
+
+  // catches a shutdown() that waits for calls already in progress, which here would wait for a
+  // read handler that is only released after shutdown() returns
+  @Test
+  @Timeout(60)
+  void shutdownOverlapsACallInProgress() throws Exception {
+    Runtime runtime = runtime(2);
+    try {
+      OutstationServer server =
+          OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint(20114));
+      Outstation outstation = addOutstation(server, OUTSTATION_ADDRESS, AddressFilter.any());
+      addBinaryInput(outstation);
+      server.bind();
+
+      CountDownLatch entered = new CountDownLatch(1);
+      CountDownLatch release = new CountDownLatch(1);
+      ReadHandler blocking =
+          new ReadHandler() {
+            @Override
+            public void handleBinaryInput(HeaderInfo info, List<BinaryInput> values) {
+              entered.countDown();
+              try {
+                release.await(WAIT_SECONDS, TimeUnit.SECONDS);
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+            }
+          };
+      Connected listener = new Connected();
+      MasterChannel channel = channel(runtime, endpoint(20114), listener);
+      AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, blocking);
+      channel.enable();
+      listener.await();
+
+      // the master's task is held in the read handler
+      channel.read(association, class0());
+      assertTrue(entered.await(WAIT_SECONDS, TimeUnit.SECONDS));
+      // a call in progress: it waits for the master's task
+      CompletableFuture<ParamError> inProgress =
+          CompletableFuture.supplyAsync(
+              () -> {
+                try {
+                  channel.getDecodeLevel();
+                  return null;
+                } catch (ParamException e) {
+                  return e.error;
+                }
+              });
+
+      channel.shutdown();
+      assertParamError(ParamError.ALREADY_SHUTDOWN, channel::enable);
+      channel.shutdown();
+
+      release.countDown();
+      assertEquals(ParamError.ALREADY_SHUTDOWN, inProgress.get(WAIT_SECONDS, TimeUnit.SECONDS));
+      server.shutdown();
+    } finally {
+      runtime.shutdown();
+    }
+  }
+
+  // catches a transaction that is refused once the outstation is shut down
+  @Test
+  @Timeout(60)
+  void transactionWorksAfterShutdown() throws Exception {
+    Runtime runtime = runtime(2);
+    try {
+      OutstationServer server =
+          OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint(20115));
+      Outstation outstation = addOutstation(server, OUTSTATION_ADDRESS, AddressFilter.any());
+      outstation.shutdown();
+
+      addBinaryInput(outstation);
+      CompletableFuture<Boolean> value = new CompletableFuture<>();
+      outstation.transaction(db -> value.complete(db.getBinaryInput(ushort(0)).value));
+      assertEquals(Boolean.TRUE, value.getNow(null));
+      server.shutdown();
+    } finally {
+      runtime.shutdown();
+    }
+  }
+
+  // catches an Outstation.shutdown() that isn't wired, and one that stops the whole server
+  @Test
+  @Timeout(60)
+  void shuttingDownOneOutstationLeavesTheServerRunning() throws Exception {
+    Runtime runtime = runtime(2);
+    try {
+      OutstationServer server =
+          OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint(20116));
+      Outstation stopped = addOutstation(server, ushort(1024), new AddressFilter("127.0.0.2"));
+      Outstation running = addOutstation(server, ushort(1025), new AddressFilter("127.0.0.1"));
+      addBinaryInput(running);
+      server.bind();
+
+      stopped.shutdown();
+      assertParamError(ParamError.ALREADY_SHUTDOWN, stopped::enable);
+
+      Connected listener = new Connected();
+      MasterChannel channel = channel(runtime, endpoint(20116), listener);
+      AssociationId association = addAssociation(channel, ushort(1025), new ReadHandler() {});
+      channel.enable();
+      listener.await();
+      channel.read(association, class0()).toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+      running.enable();
+
+      channel.shutdown();
+      server.shutdown();
+    } finally {
+      runtime.shutdown();
+    }
+  }
+
+  // catches a server shutdown that keeps its listener open, and errors other than CONSUMED
+  // after it
+  @Test
+  @Timeout(60)
+  void outstationServerShutdown() throws Exception {
+    Runtime runtime = runtime(2);
+    try {
+      OutstationServer server =
+          OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint(20117));
+      addOutstation(server, OUTSTATION_ADDRESS, AddressFilter.any());
+      server.bind();
+
+      server.shutdown();
+      server.shutdown();
+
+      assertParamError(
+          ParamError.CONSUMED, () -> addOutstation(server, ushort(1025), AddressFilter.any()));
+      assertParamError(ParamError.CONSUMED, server::bind);
+      awaitPortReleased(20117);
+    } finally {
+      runtime.shutdown();
+    }
+  }
+
+  // catches an addOutstation error path that consumes the server being configured
+  @Test
+  @Timeout(60)
+  void failedAddOutstationLeavesTheServerUsable() throws Exception {
+    Runtime runtime = runtime(2);
+    try {
+      OutstationServer server =
+          OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint(20118));
+      Outstation first = addOutstation(server, OUTSTATION_ADDRESS, AddressFilter.any());
+      addBinaryInput(first);
+      assertParamError(
+          ParamError.ADDRESS_FILTER_CONFLICT,
+          () -> addOutstation(server, ushort(1025), AddressFilter.any()));
+      server.bind();
+
+      Connected listener = new Connected();
+      MasterChannel channel = channel(runtime, endpoint(20118), listener);
+      AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, new ReadHandler() {});
+      channel.enable();
+      listener.await();
+      channel.read(association, class0()).toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
+
+      channel.shutdown();
+      server.shutdown();
+    } finally {
+      runtime.shutdown();
+    }
+  }
+
+  // catches a bind() that takes the server before the runtime admits the call, which would
+  // leave it unusable after a call made from a callback
+  @Test
+  @Timeout(60)
+  void bindFromACallbackFailsAndLeavesTheServerUsable() throws Exception {
+    Runtime runtime = runtime(2);
+    try {
+      OutstationServer server =
+          OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint(20120));
+      addOutstation(server, OUTSTATION_ADDRESS, AddressFilter.any());
+
+      CompletableFuture<ParamError> fromCallback = new CompletableFuture<>();
+      AtomicBoolean tried = new AtomicBoolean();
+      MasterChannel channel =
+          channel(
+              runtime,
+              UNUSED_ENDPOINT,
+              state -> {
+                if (tried.getAndSet(true)) {
+                  return;
+                }
+                try {
+                  server.bind();
+                  fromCallback.complete(null);
+                } catch (ParamException e) {
+                  fromCallback.complete(e.error);
+                }
+              });
+      channel.enable();
+      assertEquals(
+          ParamError.RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC,
+          fromCallback.get(WAIT_SECONDS, TimeUnit.SECONDS));
+      channel.shutdown();
+
+      server.bind();
+      server.shutdown();
+    } finally {
+      runtime.shutdown();
+    }
+  }
+
+  // catches a shutdown of a configuring server that leaves its outstations waiting forever
+  @Test
+  @Timeout(60)
+  void shuttingDownAConfiguringServerStopsItsOutstations() throws Exception {
+    Runtime runtime = runtime(2);
+    try {
+      OutstationServer server =
+          OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint(20121));
+      Outstation outstation = addOutstation(server, OUTSTATION_ADDRESS, AddressFilter.any());
+
+      server.shutdown();
+
+      awaitStopped(outstation::enable);
+    } finally {
+      runtime.shutdown();
+    }
+  }
+
+  // catches a MasterServer.shutdown() that leaves the listener open until the object is freed
+  @Test
+  @Timeout(60)
+  void masterServerShutdownClosesTheListener() throws Exception {
+    Runtime runtime = runtime(2);
+    try {
+      MasterServer server =
+          MasterServer.createTcpServer(
+              runtime,
+              endpoint(20122),
+              new LinkIdConfig(),
+              new ConnectionHandler() {
+                @Override
+                public void accept(String remoteAddr, AcceptHandler acceptor) {}
+
+                @Override
+                public void start(String remoteAddr, MasterChannel channel) {}
+
+                @Override
+                public void acceptWithLinkId(
+                    String remoteAddr,
+                    UShort source,
+                    UShort destination,
+                    IdentifiedLinkHandler acceptor) {}
+
+                @Override
+                public void startWithLinkId(
+                    String remoteAddr, UShort source, UShort destination, MasterChannel channel) {}
+              });
+
+      server.shutdown();
+      server.shutdown();
+
+      awaitPortReleased(20122);
+    } finally {
+      runtime.shutdown();
+    }
+  }
+
+  // catches a shutdown() that doesn't stop the channel when called from a callback, such as one
+  // that needs to block on the runtime, which a callback can't do
+  @Test
+  @Timeout(60)
+  void shutdownFromInsideACallback() throws Exception {
+    Runtime runtime = runtime(2);
+    try {
+      CompletableFuture<MasterChannel> created = new CompletableFuture<>();
+      CompletableFuture<Throwable> result = new CompletableFuture<>();
+      MasterChannel channel =
+          channel(
+              runtime,
+              UNUSED_ENDPOINT,
+              state -> {
+                try {
+                  created.get(WAIT_SECONDS, TimeUnit.SECONDS).shutdown();
+                  result.complete(null);
+                } catch (Throwable e) {
+                  result.complete(e);
+                }
+              });
+      created.complete(channel);
+      channel.enable();
+
+      assertEquals(null, result.get(WAIT_SECONDS, TimeUnit.SECONDS));
+      assertParamError(ParamError.ALREADY_SHUTDOWN, channel::enable);
+    } finally {
+      runtime.shutdown();
+    }
+  }
+
+  // catches an outstation disable() that needs a worker thread: here the only worker waits for
+  // the database lock that the transaction holds, so such a disable() couldn't finish until the
+  // transaction ends
+  @Test
+  @Timeout(60)
+  void disableDuringATransactionOnAOneWorkerRuntime() throws Exception {
+    Runtime runtime = runtime(1);
+    try {
+      OutstationServer server =
+          OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint(20123));
+      Outstation outstation = addOutstation(server, OUTSTATION_ADDRESS, AddressFilter.any());
+      addBinaryInput(outstation);
+      server.bind();
+
+      Connected listener = new Connected();
+      MasterChannel channel = channel(runtime, endpoint(20123), listener);
+      AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, new ReadHandler() {});
+      channel.enable();
+      listener.await();
+
+      CompletableFuture<Boolean> returned = new CompletableFuture<>();
+      outstation.transaction(
+          db -> {
+            // the read reaches the outstation, whose task then waits for the database lock
+            channel.read(association, class0());
+            try {
+              Thread.sleep(500);
+              CompletableFuture<Void> disable = CompletableFuture.runAsync(outstation::disable);
+              disable.get(WAIT_SECONDS, TimeUnit.SECONDS);
+              returned.complete(true);
+            } catch (Exception e) {
+              returned.complete(false);
+            }
+          });
+      assertEquals(Boolean.TRUE, returned.getNow(false));
+
+      channel.shutdown();
+      server.shutdown();
+    } finally {
+      runtime.shutdown();
+    }
+  }
+}

@@ -1466,7 +1466,10 @@ fn define_command_builder(
         .method(add_u8_g41v4)?
         .method(add_u16_g41v4)?
         .method(finish_header)?
-        .doc("Builder type used to construct command requests")?
+        .doc(
+            doc("Builder type used to construct command requests")
+                .details("Not safe to use from more than one thread at a time."),
+        )?
         .build()?;
 
     Ok(command_set)

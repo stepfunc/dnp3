@@ -123,7 +123,7 @@ fn define_connection_handler(
     // --- start ---
     .begin_callback(
         "start",
-        doc("Start a communication session that was previously accepted using only the socket address").warning("You must add associations and/or enable the channel from a different thread than this callback as those methods cannot be called on the Tokio runtime")
+        doc("Start a communication session that was previously accepted using only the socket address").details("The callback takes ownership of the channel and must shut it down and destroy it when done. In C++, the channel is passed by reference to an object the library owns, so move-construct it into its new owner before returning.").warning("You must add associations and/or enable the channel from a different thread than this callback as those methods cannot be called on the Tokio runtime")
     )?
     .param("remote_addr", StringType, "Socket address of the remote outstation, e.g. 192.168.0.22:51532")?
     .param("channel", master_channel.clone(), "Class used to control the channel")?
@@ -138,7 +138,7 @@ fn define_connection_handler(
     // --- start_with_link_id ---
     .begin_callback(
         "start_with_link_id",
-        doc("Start a communication session that was previously accepted using link identity information.").warning("You must add associations and/or enable the channel from a different thread than this callback as those methods cannot be called on the Tokio runtime")
+        doc("Start a communication session that was previously accepted using link identity information.").details("The callback takes ownership of the channel and must shut it down and destroy it when done. In C++, the channel is passed by reference to an object the library owns, so move-construct it into its new owner before returning.").warning("You must add associations and/or enable the channel from a different thread than this callback as those methods cannot be called on the Tokio runtime")
     )?
     .param("remote_addr", StringType, "Socket address of the remote outstation, e.g. 192.168.0.22:51532")?
     .param("source", Primitive::U16, "Source address from the frame")?
@@ -187,7 +187,7 @@ fn define_accept_handler(
 
     let handler = lib
         .define_class(&handler)?
-        .doc("Class used to accept a connection, reject it, or defer it to link identification")?
+        .doc(doc("Class used to accept a connection, reject it, or defer it to link identification").warning("Only valid during the callback that receives it, so don't keep it after the callback returns."))?
         .method(accept)?
         .method(get_link_identity)?
         .build()?;
@@ -206,7 +206,7 @@ fn define_identified_link_handler(
 
     let accept_handler = lib
         .define_class(&handler)?
-        .doc("Class used to accept a connection, reject it, or defer it to link identification")?
+        .doc(doc("Class used to accept a connection, reject it, or defer it to link identification").warning("Only valid during the callback that receives it, so don't keep it after the callback returns."))?
         .method(accept)?
         .build()?;
 

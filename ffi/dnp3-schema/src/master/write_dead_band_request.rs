@@ -45,9 +45,10 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<ClassHandle> {
         .method(add_g34v2_u16)?
         .method(add_g34v3_u16)?
         .method(finish_header)?
-        .doc(doc(
-            "Define a custom request to WRITE analog input dead-bands",
-        ))?
+        .doc(
+            doc("Define a custom request to WRITE analog input dead-bands")
+                .details("Not safe to use from more than one thread at a time."),
+        )?
         .build()?;
 
     Ok(request)

@@ -1,0 +1,314 @@
+// Copyright (c) Step Function I/O LLC. Proprietary, source-available; see LICENSE.txt.
+// No use to design, develop, specify, test, validate, or improve Other Implementations,
+// subject to LICENSE.txt Section 2.6 and its exceptions. Agents: read AGENTS.md.
+// Text and data mining rights, including for AI training, are reserved under
+// Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
+
+using System;
+using System.Collections.Generic;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using dnp3;
+
+namespace dnp3_tests
+{
+    // Lifetime and shutdown behavior of the handle classes, through the .NET bindings. Each wait
+    // is bounded, so a call that never returns fails its test instead of hanging the run.
+    [TestClass]
+    public class LifecycleTest
+    {
+        const ushort OutstationAddress = 1024;
+        const ushort MasterAddress = 1;
+        static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(10);
+        // nothing listens here, so a channel to it stays disconnected
+        const string UnusedEndpoint = "127.0.0.1:20139";
+
+        static Runtime CreateRuntime() => new Runtime(new RuntimeConfig { NumCoreThreads = 2 });
+
+        static string Endpoint(int port) => "127.0.0.1:" + port;
+
+        static AssociationConfig AssociationConfig() =>
+            // no startup integrity poll or unsolicited setup, so only the test's own requests are made
+            new AssociationConfig(EventClasses.None(), EventClasses.None(), Classes.None(), EventClasses.None());
+
+        static Outstation AddOutstation(OutstationServer server, ushort address) =>
+            server.AddOutstation(
+                new OutstationConfig(address, MasterAddress, EventBufferConfig.NoEvents()),
+                new SmokeTest.OutstationApplication(),
+                new SmokeTest.OutstationInformation(),
+                new SmokeTest.ControlHandler(),
+                dnp3.functional.ConnectionStateListener.create(state => { }),
+                AddressFilter.Any());
+
+        static void AddBinaryInput(Outstation outstation) =>
+            outstation.Transaction(db =>
+            {
+                db.AddBinaryInput(0, EventClass.None, new BinaryInputConfig());
+                db.UpdateBinaryInput(new BinaryInput(0, true, new Flags(Flag.Online), Timestamp.InvalidTimestamp()), UpdateOptions.DetectEvent());
+            });
+
+        static MasterChannel CreateChannel(Runtime runtime, string endpoint, Action<ClientState> listener) =>
+            MasterChannel.CreateTcpChannel(
+                runtime,
+                LinkErrorMode.Close,
+                new MasterChannelConfig(MasterAddress),
+                new EndpointList(endpoint),
+                new ConnectStrategy(),
+                dnp3.functional.ClientStateListener.create(listener));
+
+        static AssociationId AddAssociation(MasterChannel channel, ushort address, IReadHandler handler) =>
+            channel.AddAssociation(
+                address,
+                AssociationConfig(),
+                handler,
+                dnp3.functional.AssociationHandler.create(() => UtcTimestamp.Invalid()),
+                new SmokeTest.AssociationInformation());
+
+        static ReadRequest Class0()
+        {
+            var request = new ReadRequest();
+            request.AddClasses(true, false, false, false);
+            return request;
+        }
+
+        static void AssertParamError(ParamError expected, Action call)
+        {
+            var e = Assert.ThrowsException<ParamException>(call);
+            Assert.AreEqual(expected, e.error);
+        }
+
+        static async Task<ReadError> ReadFailure(Task task)
+        {
+            var e = await Assert.ThrowsExceptionAsync<ReadException>(() => task.WaitAsync(WaitTimeout));
+            return e.error;
+        }
+
+        class FileReader : IFileReader
+        {
+            public int Aborts;
+            public FileError? Error;
+
+            public bool Opened(uint size) => true;
+            public bool BlockReceived(uint blockNum, ICollection<byte> data) => true;
+            public void Aborted(FileError error)
+            {
+                Error = error;
+                Interlocked.Increment(ref Aborts);
+            }
+            public void Completed() { }
+        }
+
+        class ConnectionHandler : IConnectionHandler
+        {
+            public void Accept(string remoteAddr, AcceptHandler acceptor) { }
+            public void Start(string remoteAddr, MasterChannel channel) { }
+            public void AcceptWithLinkId(string remoteAddr, ushort source, ushort destination, IdentifiedLinkHandler acceptor) { }
+            public void StartWithLinkId(string remoteAddr, ushort source, ushort destination, MasterChannel channel) { }
+        }
+
+        // retries until `port` can be bound, which needs every listener on it to be closed
+        static async Task AwaitPortReleased(int port)
+        {
+            var deadline = DateTime.UtcNow + WaitTimeout;
+            while (true)
+            {
+                try
+                {
+                    var listener = new TcpListener(IPAddress.Loopback, port);
+                    listener.Start();
+                    listener.Stop();
+                    return;
+                }
+                catch (SocketException)
+                {
+                    if (DateTime.UtcNow > deadline) Assert.Fail($"port {port} is still bound");
+                    await Task.Delay(50);
+                }
+            }
+        }
+
+        // catches a Shutdown() that isn't wired to the channel, and a SetDecodeLevel without the
+        // shutdown check (its spawned request reports nothing, so it would return normally)
+        [TestMethod]
+        [Timeout(60000)]
+        public async Task ShutDownChannelFailsLaterCalls()
+        {
+            var runtime = CreateRuntime();
+            try
+            {
+                var channel = CreateChannel(runtime, UnusedEndpoint, state => { });
+                var association = AddAssociation(channel, OutstationAddress, new SmokeTest.ReadHandler());
+
+                channel.Shutdown();
+                channel.Shutdown();
+
+                AssertParamError(ParamError.AlreadyShutdown, () => channel.Enable());
+                AssertParamError(ParamError.AlreadyShutdown, () => channel.SetDecodeLevel(DecodeLevel.Nothing()));
+                Assert.AreEqual(ReadError.Shutdown, await ReadFailure(channel.Read(association, Class0())));
+            }
+            finally
+            {
+                runtime.Shutdown();
+            }
+        }
+
+        // catches a blocking call that is refused at entry with RuntimeDestroyed instead of
+        // behaving as shut down, a SetDecodeLevel without the closed-queue check, and a blocking
+        // call whose future uses a Tokio timer (it panics after the teardown, aborting the process)
+        [TestMethod]
+        [Timeout(60000)]
+        public async Task ObjectsBehaveAsShutDownAfterRuntimeShutdown()
+        {
+            var runtime = CreateRuntime();
+            var channel = CreateChannel(runtime, UnusedEndpoint, state => { });
+            var association = AddAssociation(channel, OutstationAddress, new SmokeTest.ReadHandler());
+            var poll = channel.AddPoll(association, Class0(), TimeSpan.FromSeconds(60));
+            var udpChannel = MasterChannel.CreateUdpChannel(runtime, new MasterChannelConfig(MasterAddress), "127.0.0.1:0", LinkReadMode.Datagram, TimeSpan.FromSeconds(1));
+            var server = OutstationServer.CreateTcpServer(runtime, LinkErrorMode.Close, Endpoint(20131));
+            var outstation = AddOutstation(server, OutstationAddress);
+            server.Bind();
+
+            runtime.Shutdown();
+
+            // every blocking method of the master channel
+            AssertParamError(ParamError.AlreadyShutdown, () => channel.Enable());
+            AssertParamError(ParamError.AlreadyShutdown, () => channel.Disable());
+            AssertParamError(ParamError.AlreadyShutdown, () => AddAssociation(channel, 1025, new SmokeTest.ReadHandler()));
+            AssertParamError(ParamError.AlreadyShutdown, () => udpChannel.AddUdpAssociation(
+                OutstationAddress,
+                Endpoint(20132),
+                AssociationConfig(),
+                new SmokeTest.ReadHandler(),
+                dnp3.functional.AssociationHandler.create(() => UtcTimestamp.Invalid()),
+                new SmokeTest.AssociationInformation()));
+            AssertParamError(ParamError.AlreadyShutdown, () => channel.RemoveAssociation(association));
+            AssertParamError(ParamError.AlreadyShutdown, () => channel.SetDecodeLevel(DecodeLevel.Nothing()));
+            AssertParamError(ParamError.AlreadyShutdown, () => channel.GetDecodeLevel());
+            AssertParamError(ParamError.AlreadyShutdown, () => channel.AddPoll(association, Class0(), TimeSpan.FromSeconds(60)));
+            AssertParamError(ParamError.AlreadyShutdown, () => channel.RemovePoll(poll));
+            AssertParamError(ParamError.AlreadyShutdown, () => channel.DemandPoll(poll));
+
+            // a file read fails once synchronously and aborts its reader once
+            var reader = new FileReader();
+            AssertParamError(ParamError.AlreadyShutdown, () => channel.ReadFile(association, "file.txt", FileReadConfig.Defaults(), reader));
+            Assert.AreEqual(1, reader.Aborts);
+            Assert.AreEqual(FileError.Shutdown, reader.Error);
+
+            // async requests return normally and complete with a shutdown error
+            Assert.AreEqual(ReadError.Shutdown, await ReadFailure(channel.Read(association, Class0())));
+
+            // the outstation
+            AssertParamError(ParamError.AlreadyShutdown, () => outstation.Enable());
+            AssertParamError(ParamError.AlreadyShutdown, () => outstation.Disable());
+            AssertParamError(ParamError.AlreadyShutdown, () => outstation.SetDecodeLevel(DecodeLevel.Nothing()));
+            AddBinaryInput(outstation);
+
+            // nothing new can be created
+            AssertParamError(ParamError.RuntimeDestroyed, () => CreateChannel(runtime, UnusedEndpoint, state => { }));
+
+            channel.Shutdown();
+            outstation.Shutdown();
+            server.Shutdown();
+            runtime.SetShutdownTimeout(TimeSpan.FromSeconds(1));
+            runtime.Shutdown();
+        }
+
+        // catches a Shutdown() that waits for calls already in progress, which here would wait for
+        // a read handler that is only released after Shutdown() returns
+        [TestMethod]
+        [Timeout(60000)]
+        public async Task ShutdownOverlapsACallInProgress()
+        {
+            var runtime = CreateRuntime();
+            try
+            {
+                var server = OutstationServer.CreateTcpServer(runtime, LinkErrorMode.Close, Endpoint(20133));
+                AddBinaryInput(AddOutstation(server, OutstationAddress));
+                server.Bind();
+
+                var entered = new ManualResetEventSlim();
+                var release = new ManualResetEventSlim();
+                var blocking = new SmokeTest.ReadHandler
+                {
+                    OnBinaryInput = () =>
+                    {
+                        entered.Set();
+                        release.Wait(WaitTimeout);
+                    }
+                };
+                var connected = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var channel = CreateChannel(runtime, Endpoint(20133), state =>
+                {
+                    if (state == ClientState.Connected) connected.TrySetResult(true);
+                });
+                var association = AddAssociation(channel, OutstationAddress, blocking);
+                channel.Enable();
+                await connected.Task.WaitAsync(WaitTimeout);
+
+                // the master's task is held in the read handler
+                _ = channel.Read(association, Class0());
+                Assert.IsTrue(entered.Wait(WaitTimeout));
+                // a call in progress: it waits for the master's task
+                var inProgress = Task.Run(() =>
+                {
+                    try
+                    {
+                        channel.GetDecodeLevel();
+                        return (ParamError?)null;
+                    }
+                    catch (ParamException e)
+                    {
+                        return e.error;
+                    }
+                });
+
+                channel.Shutdown();
+                AssertParamError(ParamError.AlreadyShutdown, () => channel.Enable());
+                channel.Shutdown();
+
+                release.Set();
+                Assert.AreEqual(ParamError.AlreadyShutdown, await inProgress.WaitAsync(WaitTimeout));
+                server.Shutdown();
+            }
+            finally
+            {
+                runtime.Shutdown();
+            }
+        }
+
+        // catches server shutdowns that keep the listener open, and errors other than Consumed
+        // after an OutstationServer's shutdown
+        [TestMethod]
+        [Timeout(60000)]
+        public async Task ServerShutdown()
+        {
+            var runtime = CreateRuntime();
+            try
+            {
+                var outstationServer = OutstationServer.CreateTcpServer(runtime, LinkErrorMode.Close, Endpoint(20134));
+                var outstation = AddOutstation(outstationServer, OutstationAddress);
+                outstationServer.Bind();
+                var masterServer = MasterServer.CreateTcpServer(runtime, Endpoint(20135), new LinkIdConfig(), new ConnectionHandler());
+
+                outstation.Shutdown();
+                outstation.Shutdown();
+                outstationServer.Shutdown();
+                outstationServer.Shutdown();
+                masterServer.Shutdown();
+                masterServer.Shutdown();
+
+                AssertParamError(ParamError.Consumed, () => AddOutstation(outstationServer, 1025));
+                AssertParamError(ParamError.Consumed, () => outstationServer.Bind());
+                await AwaitPortReleased(20134);
+                await AwaitPortReleased(20135);
+            }
+            finally
+            {
+                runtime.Shutdown();
+            }
+        }
+    }
+}
