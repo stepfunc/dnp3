@@ -14,6 +14,7 @@
     clippy::not_unsafe_ptr_arg_deref,
     clippy::let_unit_value,
     clippy::uninlined_format_args,
+    clippy::too_many_arguments,
     unused_variables,
     dead_code,
     static_mut_refs

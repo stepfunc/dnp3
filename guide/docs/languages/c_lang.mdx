@@ -114,6 +114,12 @@ Class "member functions" are simply functions that take a pointer to the opaque 
 int opaque_type_get_special_value(opaque_type_t* instance);
 ```
 
+Channels, servers and outstations also have a `_shutdown` function, which stops them without freeing them. Afterwards,
+functions that wait for the object fail with `DNP3_PARAM_ERROR_ALREADY_SHUTDOWN`, requests such as `read` report the
+shutdown through their callback, and an outstation's `transaction` still runs. A shut-down `OutstationServer` fails
+`add_outstation` and `bind` with `DNP3_PARAM_ERROR_CONSUMED`. Calling `_shutdown` again does nothing. You still own the object afterwards
+and must call its destroy function, but not while another thread is using it.
+
 ### Interfaces
 
 C accomplishes function polymorphism using function pointers. Interfaces are simply collections of function pointers

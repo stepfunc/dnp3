@@ -184,17 +184,29 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared_def: &SharedDefinitions) -
         .fails_with(shared_def.error_type.clone())?
         .doc(doc("Add an outstation to the server.")
             .details("The returned {class:outstation} can be used to modify points of the outstation.")
-            .details("In order for the outstation to run, the TCP server must be running. Use {class:outstation_server.bind()} to run it."))?
+            .details("In order for the outstation to run, the TCP server must be running. Use {class:outstation_server.bind()} to run it.")
+            .warning("Code that runs during this call, such as a logging callback or the destructor of an object passed to {class:outstation_server.add_outstation()}, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
         .build()?;
 
     let bind = lib.define_method("bind", outstation_server.clone())?
         .fails_with(shared_def.error_type.clone())?
-        .doc(doc("Bind the server to the port and starts listening. Also starts all the outstations associated to it.")
-            .details("If binding fails, the server can't be used again: further calls to this method or {class:outstation_server.add_outstation()} fail with {enum:param_error.server_bind_error}. Destroy the server and create a new one to retry."))?
+        .doc(doc("Bind the server to the port and start listening for its outstations.")
+            .details("If binding fails, the server can't be used again: further calls to this method or {class:outstation_server.add_outstation()} fail with {enum:param_error.server_bind_error}. Create a new server to retry.")
+            .warning("Code that runs during this call, such as a logging callback or the destructor of an object passed to {class:outstation_server.add_outstation()}, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
         .build()?;
 
-    let destructor = lib
-        .define_destructor(outstation_server.clone(), "Gracefully shutdown all the outstations associated to this server, stops the server and release resources.")?;
+    let shutdown = lib.define_method("shutdown", outstation_server.clone())?
+        .doc(doc("Shut down the server and the outstations added to it")
+            .details("The server stops accepting connections, and each of its outstations stops once it observes the request. This method returns without waiting for them: a request in progress completes its callbacks first.")
+            .details("Afterwards, {class:outstation_server.add_outstation()} and {class:outstation_server.bind()} fail with {enum:param_error.consumed}. Calling it again does nothing.")
+            .details("Shutting down doesn't free the object.")
+            .warning("Code that runs during this call, such as a logging callback or the destructor of an object passed to {class:outstation_server.add_outstation()}, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
+        .build()?;
+
+    let destructor = lib.define_destructor(
+        outstation_server.clone(),
+        "Shut down the server and the outstations added to it, then free it.",
+    )?;
 
     lib.define_class(&outstation_server)?
         .static_method(outstation_server_tcp_create)?
@@ -202,10 +214,10 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared_def: &SharedDefinitions) -
         .destructor(destructor)?
         .method(add_outstation)?
         .method(bind)?
-        .custom_destroy("shutdown")?
+        .method(shutdown)?
         .doc(doc("TCP server that listens for connections and routes the messages to outstations.")
         .details("To add outstations to it, use {class:outstation_server.add_outstation()}. Once all the outstations are added, the server can be started with {class:outstation_server.bind()}.")
-        .details("{class:outstation_server.[destructor]} is used to gracefully shutdown all the outstations and the server."))?
+        .details("{class:outstation_server.shutdown()} stops the server and all of its outstations."))?
         .build()?;
 
     Ok(())
@@ -627,8 +639,18 @@ fn define_outstation(
 
     let destructor = lib.define_destructor(
         outstation.clone(),
-        doc("Free resources of the outstation.").warning("An outstation created with a TCP client, TLS client, serial, or UDP method stops when it is destroyed. An outstation added to an {class:outstation_server} keeps running until the server is shut down with {class:outstation_server.[destructor]}.")
+        doc("Free the outstation.").warning("An outstation created with a TCP client, TLS client, serial, or UDP method stops when it is destroyed. An outstation added to an {class:outstation_server} keeps running until it is shut down with {class:outstation.shutdown()} or the server is shut down with {class:outstation_server.shutdown()}.")
     )?;
+
+    let shutdown = lib
+        .define_method("shutdown", outstation.clone())?
+        .doc(
+            doc("Shut down the outstation")
+                .details("A request in progress completes its callbacks, then the session ends. Later calls that need the outstation fail with a shutdown error. Calling it again does nothing.")
+                .details("An outstation added to an {class:outstation_server} stops while the server and its other outstations keep running.")
+                .details("Shutting down doesn't free the object."),
+        )?
+        .build()?;
 
     let execute_transaction = lib
         .define_method("transaction", outstation.clone())?
@@ -637,7 +659,10 @@ fn define_outstation(
             types.database_transaction.clone(),
             "Interface on which to execute the transaction",
         )?
-        .doc("Acquire a mutex on the underlying database and apply a set of changes as a transaction")?
+        .doc(
+            doc("Acquire a mutex on the underlying database and apply a set of changes as a transaction")
+                .warning("Do not shut down the {class:runtime} from inside the callback: the runtime's tasks may be waiting for the database lock that the transaction holds."),
+        )?
         .build()?;
 
     let set_decode_level = lib
@@ -670,6 +695,7 @@ fn define_outstation(
         .static_method(outstation_create_tls_client_fn)?
         .static_method(outstation_create_tls_client_with_handler_fn)?
         .static_method(outstation_create_udp)?
+        .method(shutdown)?
         .method(enable)?
         .method(disable)?
         .method(execute_transaction)?
@@ -1130,6 +1156,7 @@ fn define_outstation_application(
     database_handle: &ClassHandle,
 ) -> BackTraced<AsynchronousInterface> {
     let restart_delay = define_restart_delay(lib)?;
+    let restart_not_supported = restart_delay.zero_parameter_initializer("not_supported")?;
 
     let point_type = lib
         .define_enum("point_type")?
@@ -1190,6 +1217,8 @@ fn define_outstation_application(
         .build()?;
 
     let application_iin = define_application_iin(lib)?;
+    let application_iin_init = application_iin.zero_parameter_initializer("init")?;
+    let write_time_not_supported = write_time_result.value("not_supported")?;
 
     let buffer_state = define_buffer_state(lib, shared)?;
 
@@ -1205,21 +1234,26 @@ fn define_outstation_application(
             .details("The value returned by this method is used in conjunction with the DELAY_MEASUREMENT function code and returned in a g52v2 time delay object as part of a non-LAN time synchronization procedure.")
             .details("It represents the processing delay from receiving the request to sending the response. This parameter should almost always use the default value of zero as only an RTOS or bare metal system would have access to this level of timing. Modern hardware can almost always respond in less than 1 millisecond anyway."))?
             .returns(Primitive::U16, "Processing delay, in milliseconds")?
+            .fallback_on_failure(PrimitiveValue::U16(0))?
             .end_callback()?
         .begin_callback("write_absolute_time", "Handle a write of the absolute time during time synchronization procedures.")?
             .param("time", Primitive::U64, "Received time in milliseconds since EPOCH (only 48 bits are used)")?
             .returns(write_time_result, "Result of the write time operation")?
+            .fallback_on_failure(write_time_not_supported)?
             .end_callback()?
         .begin_callback("get_application_iin", "Returns the application-controlled IIN bits")?
             .returns(application_iin, "Application IIN bits")?
+            .fallback_on_failure(application_iin_init)?
             .end_callback()?
         .begin_callback("cold_restart", doc("Request that the outstation perform a cold restart")
             .details("The outstation will not automatically restart. It is the responsibility of the user application to handle this request and take the appropriate action."))?
             .returns(restart_delay.clone(), "The restart delay")?
+            .fallback_on_failure(restart_not_supported.clone())?
             .end_callback()?
         .begin_callback("warm_restart", doc("Request that the outstation perform a warm restart")
             .details("The outstation will not automatically restart. It is the responsibility of the user application to handle this request and take the appropriate action."))?
             .returns(restart_delay, "The restart delay")?
+            .fallback_on_failure(restart_not_supported)?
             .end_callback()?
         .begin_callback("freeze_counters_all", "Freeze all the counters")?
             .param("freeze_type", freeze_type.clone(), "Type of freeze operation")?
@@ -1288,6 +1322,8 @@ fn define_outstation_application(
                             .details("The outstation applies an accepted request to its database itself, and only to events generated afterwards: buffered events keep their class. It then reports the request with a single call to {interface:outstation_application.begin_assign_class()}, a call to {interface:outstation_application.assign_class_all()} or {interface:outstation_application.assign_class_range()} for each point header in request order, and a single call to {interface:outstation_application.end_assign_class()}. A request with any error changes nothing and makes none of these calls.")
              )?
             .returns_with_default(PrimitiveValue::Bool(true), "True if the outstation should process ASSIGN_CLASS requests")?
+            // an implementation that fails refuses the request instead of allowing it
+            .fallback_on_failure(PrimitiveValue::Bool(false))?
             .end_callback()?
         .begin_callback("begin_assign_class", "Called before the point headers of an accepted ASSIGN_CLASS request are reported")?
             .returns_nothing_by_default()?
@@ -1525,6 +1561,9 @@ fn define_control_handler(
         .details(select_details_1)
         .details(select_details_2);
 
+    // what a select or operate returns when the user's implementation fails
+    let command_failed = shared_def.command_status.value("hardware_error")?;
+
     let control_handler = lib
         .define_interface(
             "control_handler",
@@ -1552,6 +1591,7 @@ fn define_control_handler(
             "Database handle",
         )?
         .returns(shared_def.command_status.clone(), "Command status")?
+        .fallback_on_failure(command_failed.clone())?
         .end_callback()?
         //------
         .begin_callback("operate_g12v1", "Operate a control point")?
@@ -1564,6 +1604,7 @@ fn define_control_handler(
             "Database handle",
         )?
         .returns(shared_def.command_status.clone(), "Command status")?
+        .fallback_on_failure(command_failed.clone())?
         .end_callback()?
         //------
         .begin_callback("select_g41v1", select_g40_doc.clone())?
@@ -1575,6 +1616,7 @@ fn define_control_handler(
             "Database handle",
         )?
         .returns(shared_def.command_status.clone(), "Command status")?
+        .fallback_on_failure(command_failed.clone())?
         .end_callback()?
         //------
         .begin_callback("operate_g41v1", "Operate a control point")?
@@ -1587,6 +1629,7 @@ fn define_control_handler(
             "Database handle",
         )?
         .returns(shared_def.command_status.clone(), "Command status")?
+        .fallback_on_failure(command_failed.clone())?
         .end_callback()?
         //------
         .begin_callback("select_g41v2", select_g40_doc.clone())?
@@ -1598,6 +1641,7 @@ fn define_control_handler(
             "Database handle",
         )?
         .returns(shared_def.command_status.clone(), "Command status")?
+        .fallback_on_failure(command_failed.clone())?
         .end_callback()?
         //------
         .begin_callback("operate_g41v2", "Operate a control point")?
@@ -1610,6 +1654,7 @@ fn define_control_handler(
             "Database handle",
         )?
         .returns(shared_def.command_status.clone(), "Command status")?
+        .fallback_on_failure(command_failed.clone())?
         .end_callback()?
         //------
         .begin_callback("select_g41v3", select_g40_doc.clone())?
@@ -1621,6 +1666,7 @@ fn define_control_handler(
             "Database handle",
         )?
         .returns(shared_def.command_status.clone(), "Command status")?
+        .fallback_on_failure(command_failed.clone())?
         .end_callback()?
         //------
         .begin_callback("operate_g41v3", "Operate a control point")?
@@ -1633,6 +1679,7 @@ fn define_control_handler(
             "Database handle",
         )?
         .returns(shared_def.command_status.clone(), "Command status")?
+        .fallback_on_failure(command_failed.clone())?
         .end_callback()?
         //------
         .begin_callback("select_g41v4", select_g40_doc)?
@@ -1644,6 +1691,7 @@ fn define_control_handler(
             "Database handle",
         )?
         .returns(shared_def.command_status.clone(), "Command status")?
+        .fallback_on_failure(command_failed.clone())?
         .end_callback()?
         //------
         .begin_callback("operate_g41v4", "Operate a control point")?
@@ -1656,6 +1704,7 @@ fn define_control_handler(
             "Database handle",
         )?
         .returns(shared_def.command_status.clone(), "Command status")?
+        .fallback_on_failure(command_failed.clone())?
         .end_callback()?
         //------
         .build_async()?;
@@ -1725,6 +1774,7 @@ fn define_address_filter(
         .doc(
             doc("Filters connecting client by their IP address to associate a connecting master with an outstation on the server")
                 .details("Address filters must be DISJOINT, i.e. two filters cannot accept the same IP address. The {class:outstation_server.add_outstation()} method will fail if the filter conflicts with a previously added filter.")
+                .details("Not safe to use from more than one thread at a time.")
         )?
         .build()?;
 

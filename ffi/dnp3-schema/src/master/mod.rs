@@ -113,17 +113,45 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
 
     let master_channel_create_serial_fn = lib
         .define_function("master_channel_create_serial")?
-        .param("runtime",shared.runtime_class.clone(), "Runtime to use to drive asynchronous operations of the master")?
-        .param("config",master_channel_config.clone(), "Generic configuration for the channel")?
-        .param("path", StringType, "Path to the serial device. Generally /dev/tty0 on Linux and COM1 on Windows.")?
-        .param("serial_params",shared.serial_port_settings.clone(), "Serial port settings")?
-        .param("open_retry_delay", DurationType::Milliseconds, "Delay between attempts to open the serial port")?
-        .param("listener",shared.port_state_listener.clone(), "Listener to receive updates on the status of the serial port")?
-        .returns(master_channel_class.clone(), "Handle to the master created, {null} if an error occurred")?
+        .param(
+            "runtime",
+            shared.runtime_class.clone(),
+            "Runtime to use to drive asynchronous operations of the master",
+        )?
+        .param(
+            "config",
+            master_channel_config.clone(),
+            "Generic configuration for the channel",
+        )?
+        .param(
+            "path",
+            StringType,
+            "Path to the serial device. Generally /dev/tty0 on Linux and COM1 on Windows.",
+        )?
+        .param(
+            "serial_params",
+            shared.serial_port_settings.clone(),
+            "Serial port settings",
+        )?
+        .param(
+            "open_retry_delay",
+            DurationType::Milliseconds,
+            "Delay between attempts to open the serial port",
+        )?
+        .param(
+            "listener",
+            shared.port_state_listener.clone(),
+            "Listener to receive updates on the status of the serial port",
+        )?
+        .returns(
+            master_channel_class.clone(),
+            "Handle to the master created, {null} if an error occurred",
+        )?
         .fails_with(shared.error_type.clone())?
         .doc(
-            doc("Create a master channel on the specified serial port")
-                .details("The returned master must be gracefully shutdown with {class:master_channel.[destructor]} when done.")
+            doc("Create a master channel on the specified serial port").details(
+                "Stop the returned master with {class:master_channel.shutdown()} when done.",
+            ),
         )?
         .build_static("create_serial_channel")?;
 
@@ -138,14 +166,23 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
         .fails_with(shared.error_type.clone())?
         .doc(
             doc("Create a UDP master channel on the local endpoint")
-                .details("The returned master must be gracefully shutdown with {class:master_channel.[destructor]} when done.")
+                .details("Stop the returned master with {class:master_channel.shutdown()} when done.")
         )?
         .build_static("create_udp_channel")?;
 
     let channel_destructor = lib.define_destructor(
         master_channel_class.clone(),
-        "Shutdown a {class:master_channel} and release all resources",
+        "Shut down the {class:master_channel} and free it",
     )?;
+
+    let shutdown_method = lib
+        .define_method("shutdown", master_channel_class.clone())?
+        .doc(
+            doc("Shut down the channel")
+                .details("Requests still queued or waiting fail with a shutdown error, as does any later call. Calling it again does nothing.")
+                .details("Shutting down doesn't free the object."),
+        )?
+        .build()?;
 
     let master_channel_create_tls_fn = lib
         .define_function("master_channel_create_tls")?
@@ -763,6 +800,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
         .static_method(master_channel_create_tls_2_fn)?
         .static_method(master_channel_create_serial_fn)?
         .static_method(master_channel_create_udp_fn)?
+        .method(shutdown_method)?
         .method(enable_method)?
         .method(disable_method)?
         .method(add_association_method)?
@@ -792,11 +830,10 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
         .async_method(read_directory_async)?
         .async_method(read_directory_with_auth_async)?
         .async_method(check_link_status_async)?
-        .custom_destroy("shutdown")?
         .doc(
             doc("Represents a communication channel for a master station")
                 .details("To communicate with a particular outstation, you need to add an association with {class:master_channel.add_association()}.")
-                .warning("The class methods that return a value (e.g. as {class:master_channel.add_association()}) cannot be called from within a callback.")
+                .warning("Methods that wait for the master, such as {class:master_channel.enable()} or {class:master_channel.add_association()}, cannot be called from a callback running on the runtime's threads.")
         )?
         .build()?;
 
@@ -1021,6 +1058,7 @@ fn define_utc_timestamp(lib: &mut LibraryBuilder) -> BackTraced<UniversalStructH
 
 fn define_association_handler(lib: &mut LibraryBuilder) -> BackTraced<AsynchronousInterface> {
     let timestamp_utc = define_utc_timestamp(lib)?;
+    let invalid_timestamp = timestamp_utc.zero_parameter_initializer("invalid")?;
 
     let timestamp_utc = lib.define_interface(
         "association_handler",
@@ -1036,6 +1074,7 @@ fn define_association_handler(lib: &mut LibraryBuilder) -> BackTraced<Asynchrono
             timestamp_utc,
             "The current time",
         )?
+        .fallback_on_failure(invalid_timestamp)?
         .end_callback()?
         .build_async()?;
 
@@ -1455,7 +1494,10 @@ fn define_command_builder(
         .method(add_u8_g41v4)?
         .method(add_u16_g41v4)?
         .method(finish_header)?
-        .doc("Builder type used to construct command requests")?
+        .doc(
+            doc("Builder type used to construct command requests")
+                .details("Not safe to use from more than one thread at a time."),
+        )?
         .build()?;
 
     Ok(command_set)
@@ -1571,6 +1613,7 @@ fn define_file_reader(
         )?
         .param("size", Primitive::U32, "Size of the file returned by the outstation")?
         .returns(Primitive::Bool, "True to continue, false to abort")?
+        .fallback_on_failure(PrimitiveValue::Bool(false))?
         .end_callback()?
         // block received
         .begin_callback("block_received",
@@ -1580,6 +1623,7 @@ fn define_file_reader(
         .param("block_num", Primitive::U32, "The block number which increments as the transfer proceeds")?
         .param("data", shared.byte_it.clone(), "{iterator} of bytes in the block")?
         .returns(Primitive::Bool, "True to continue, false to abort")?
+        .fallback_on_failure(PrimitiveValue::Bool(false))?
         .end_callback()?
         // aborted
         .begin_callback("aborted", "Called when the transfer is aborted before completion due to an error or user request")?

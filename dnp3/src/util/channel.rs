@@ -74,6 +74,16 @@ impl<T> RequestSender<T> {
         self.signal.is_shutdown()
     }
 
+    /// True once shutdown was requested, or once the task's receiver is closed or dropped
+    ///
+    /// A closed receiver means the queue accepts no more work, though the task may still be
+    /// draining it. This lets a caller that doesn't wait for a reply learn that nothing will
+    /// handle its request.
+    #[cfg(any(feature = "ffi", test))]
+    pub(crate) fn is_shutdown_or_closed(&self) -> bool {
+        self.signal.is_shutdown() || self.inner.is_closed()
+    }
+
     /// An observer of this queue's shutdown signal
     pub(crate) fn listener(&self) -> ShutdownListener {
         self.signal.listener()
@@ -222,6 +232,19 @@ mod tests {
                 caller.try_recv(),
                 Err(tokio::sync::oneshot::error::TryRecvError::Closed)
             );
+        })
+        .await;
+    }
+
+    // catches checking only the shutdown flag: a task dropped without a shutdown request, as a
+    // runtime teardown does, leaves the flag clear but the queue closed
+    #[tokio::test]
+    async fn dropping_the_receiver_reads_as_shutdown_or_closed() {
+        watchdog(async {
+            let (tx, rx) = request_queue::<u8>();
+            assert!(!tx.is_shutdown_or_closed());
+            drop(rx);
+            assert!(tx.is_shutdown_or_closed());
         })
         .await;
     }

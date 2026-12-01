@@ -375,6 +375,7 @@ pub(crate) fn define(
         .doc(
             doc("Handle typed used to perform transactions on the database inside of control and freeze callbacks")
                 .details("This type has the same transaction method as {class:outstation.transaction()} but it is only used in these callbacks.")
+                .warning("Only valid during the callback that receives it, so don't keep it after the callback returns.")
         )?
         .build()?;
 

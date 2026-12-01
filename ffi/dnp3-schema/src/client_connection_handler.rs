@@ -5,7 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use oo_bindgen::model::{
-    doc, AsynchronousInterface, BackTraced, DurationType, LibraryBuilder, Primitive, StringType,
+    doc, AsynchronousInterface, BackTraced, DurationType, DurationValue, LibraryBuilder, Primitive,
+    StringType,
 };
 
 pub(crate) fn define(
@@ -29,6 +30,7 @@ pub(crate) fn define(
         .param("addr", StringType, "Socket address that was disconnected")?
         .param("hostname", StringType, "Optional hostname (empty string if none)")?
         .returns(DurationType::Milliseconds, "Amount of time to sleep before attempting to reconnect")?
+        .fallback_on_failure(DurationValue::Milliseconds(5000))?
         .end_callback()?
         .begin_callback(
             "connecting",
@@ -168,7 +170,8 @@ fn define_connection_info(
             doc("Builder for configuring connection parameters")
                 .details("Instances are passed to {class:next_endpoint_action.connect_to()} inside {interface:client_connection_handler.next()}.")
                 .details("You may construct a new instance for each callback to {interface:client_connection_handler.next()} or reuse a single instance to reduce allocations.")
-                .details("When reusing, call {class:connection_info.clear_timeout()} or {class:connection_info.clear_local_endpoint()} before setting new values if you need to revert to the default timeout or adapter selection."),
+                .details("When reusing, call {class:connection_info.clear_timeout()} or {class:connection_info.clear_local_endpoint()} before setting new values if you need to revert to the default timeout or adapter selection.")
+                .details("Not safe to use from more than one thread at a time."),
         )?
         .build()?;
 
@@ -210,7 +213,7 @@ fn define_next_endpoint_action(
         .define_class(&next_endpoint_action)?
         .method(connect_to)?
         .method(sleep_for)?
-        .doc("Action object used by ClientConnectionHandler.next() to specify the next connection attempt or sleep duration")?
+        .doc(doc("Action object used by ClientConnectionHandler.next() to specify the next connection attempt or sleep duration").warning("Only valid during the callback that receives it, so don't keep it after the callback returns."))?
         .build()?;
 
     Ok(next_endpoint_action)

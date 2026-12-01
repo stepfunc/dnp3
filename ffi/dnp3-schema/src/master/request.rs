@@ -81,6 +81,7 @@ fn define_read_request(
             doc("The object headers of a READ, for one-time reads and polls")
             .details("Only headers that are valid in a READ can be added. A request that writes or freezes objects is a {class:request}.")
             .details("Whenever a method takes a read request as a parameter, the request is internally copied. Therefore, it is possible to reuse the same requests over and over.")
+            .details("Not safe to use from more than one thread at a time.")
         )?
         .build()?;
 
@@ -176,6 +177,7 @@ fn define_request(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> BackT
             doc("The object headers of a request that expects an empty response, such as a WRITE or a FREEZE")
             .details("Reads and polls take a {class:read_request} instead.")
             .details("Whenever a method takes a request as a parameter, the request is internally copied. Therefore, it is possible to reuse the same requests over and over.")
+            .details("Not safe to use from more than one thread at a time.")
         )?
         .build()?;
 

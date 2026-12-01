@@ -136,6 +136,13 @@ impl MasterChannel {
         self.sender.shutdown();
     }
 
+    /// FFI only: true once the channel was shut down or its task stopped accepting requests
+    #[doc(hidden)]
+    #[cfg(feature = "ffi")]
+    pub fn is_shutdown_or_closed(&self) -> bool {
+        self.sender.is_shutdown_or_closed()
+    }
+
     /// enable communications
     pub async fn enable(&self) -> Result<(), Shutdown> {
         self.send_master_message(MasterMsg::EnableCommunication(Enabled::Yes))

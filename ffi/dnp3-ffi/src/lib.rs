@@ -82,7 +82,7 @@ impl From<crate::runtime::RuntimeError> for std::os::raw::c_int {
 
 impl From<dnp3::app::Shutdown> for crate::ffi::ParamError {
     fn from(_: dnp3::app::Shutdown) -> Self {
-        crate::ffi::ParamError::MasterAlreadyShutdown
+        crate::ffi::ParamError::AlreadyShutdown
     }
 }
 

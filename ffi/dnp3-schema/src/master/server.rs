@@ -20,7 +20,17 @@ pub(crate) fn define_server_components(
     let master_server = lib.declare_class("master_server")?;
     let link_id_config = define_link_id_config(lib, shared)?;
 
-    let destructor = lib.define_destructor(master_server.clone(), "Shutdown down the server")?;
+    let destructor =
+        lib.define_destructor(master_server.clone(), "Shut down the server and free it")?;
+
+    let shutdown = lib
+        .define_method("shutdown", master_server.clone())?
+        .doc(
+            doc("Shut down the server")
+                .details("The server stops accepting connections. Channels it already handed to the {interface:connection_handler} keep running until they are shut down. Calling it again does nothing.")
+                .details("Shutting down doesn't free the object."),
+        )?
+        .build()?;
 
     let create_tcp_server = lib
         .define_function("create_master_tcp_server")?
@@ -39,7 +49,7 @@ pub(crate) fn define_server_components(
     let _master_server = lib
         .define_class(&master_server)?
         .destructor(destructor)?
-        .disposable_destroy()?
+        .method(shutdown)?
         .doc("Class with methods used to spawn servers")?
         .static_method(create_tcp_server)?
         .build()?;
@@ -113,7 +123,7 @@ fn define_connection_handler(
     // --- start ---
     .begin_callback(
         "start",
-        doc("Start a communication session that was previously accepted using only the socket address").warning("You must add associations and/or enable the channel from a different thread than this callback as those methods cannot be called on the Tokio runtime")
+        doc("Start a communication session that was previously accepted using only the socket address").details("The callback takes ownership of the channel: keep it for as long as the session should run, and shut it down when done. In C++, the channel is passed by reference to an object the library owns, so move-construct it into its new owner before returning.").warning("You must add associations and/or enable the channel from a different thread than this callback as those methods cannot be called on the Tokio runtime")
     )?
     .param("remote_addr", StringType, "Socket address of the remote outstation, e.g. 192.168.0.22:51532")?
     .param("channel", master_channel.clone(), "Class used to control the channel")?
@@ -128,7 +138,7 @@ fn define_connection_handler(
     // --- start_with_link_id ---
     .begin_callback(
         "start_with_link_id",
-        doc("Start a communication session that was previously accepted using link identity information.").warning("You must add associations and/or enable the channel from a different thread than this callback as those methods cannot be called on the Tokio runtime")
+        doc("Start a communication session that was previously accepted using link identity information.").details("The callback takes ownership of the channel: keep it for as long as the session should run, and shut it down when done. In C++, the channel is passed by reference to an object the library owns, so move-construct it into its new owner before returning.").warning("You must add associations and/or enable the channel from a different thread than this callback as those methods cannot be called on the Tokio runtime")
     )?
     .param("remote_addr", StringType, "Socket address of the remote outstation, e.g. 192.168.0.22:51532")?
     .param("source", Primitive::U16, "Source address from the frame")?
@@ -177,7 +187,7 @@ fn define_accept_handler(
 
     let handler = lib
         .define_class(&handler)?
-        .doc("Class used to accept a connection, reject it, or defer it to link identification")?
+        .doc(doc("Class used to accept a connection, reject it, or defer it to link identification").warning("Only valid during the callback that receives it, so don't keep it after the callback returns."))?
         .method(accept)?
         .method(get_link_identity)?
         .build()?;
@@ -196,7 +206,7 @@ fn define_identified_link_handler(
 
     let accept_handler = lib
         .define_class(&handler)?
-        .doc("Class used to accept a connection, reject it, or defer it to link identification")?
+        .doc(doc("Class used to accept a connection, reject it, or defer it to link identification").warning("Only valid during the callback that receives it, so don't keep it after the callback returns."))?
         .method(accept)?
         .build()?;
 

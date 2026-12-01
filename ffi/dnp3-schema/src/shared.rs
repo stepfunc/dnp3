@@ -105,9 +105,9 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
             "server_bind_error",
             "Server failed to bind to the specified port",
         )?
-        .add_error("master_already_shutdown", "Master was already shutdown")?
+        .add_error("already_shutdown", "The object was already shut down")?
         .add_error("runtime_creation_failure", "Failed to create Tokio runtime")?
-        .add_error("runtime_destroyed", "Runtime has already been disposed")?
+        .add_error("runtime_destroyed", "Runtime has already been shut down")?
         .add_error(
             "runtime_cannot_block_within_async",
             "Runtime cannot execute blocking call within asynchronous context",
@@ -532,7 +532,7 @@ fn define_endpoint_list(lib: &mut LibraryBuilder) -> BackTraced<ClassHandle> {
         .constructor(constructor)?
         .destructor(destructor)?
         .method(add_method)?
-        .doc(doc("List of IP endpoints.").details("You can write IP addresses or DNS names and the port to connect to. e.g. \"127.0.0.1:20000\" or \"dnp3.myorg.com:20000\"."))?
+        .doc(doc("List of IP endpoints.").details("You can write IP addresses or DNS names and the port to connect to. e.g. \"127.0.0.1:20000\" or \"dnp3.myorg.com:20000\".").details("Not safe to use from more than one thread at a time."))?
         .build()?;
 
     Ok(endpoint_list)
@@ -608,7 +608,10 @@ fn define_connect_options(
 
     let options = lib
         .define_class(&options)?
-        .doc("Options that control how TCP connections are established")?
+        .doc(
+            doc("Options that control how TCP connections are established")
+                .details("Not safe to use from more than one thread at a time."),
+        )?
         .constructor(constructor)?
         .destructor(destructor)?
         .method(set_timeout)?

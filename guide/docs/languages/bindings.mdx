@@ -65,6 +65,14 @@ flowchart TB
     classDef user fill:#ffffff,stroke:#888888,stroke-dasharray:4 4,color:#333333
 ```
 
+## Threads and object lifetimes
+
+`Runtime`, `MasterChannel`, `MasterServer`, `OutstationServer` and `Outstation` can be called from several threads at
+once, and calls made after `shutdown` fail cleanly. Builders, such as `ReadRequest`, `CommandSet`, `EndpointList` or
+`AddressFilter`, are not safe to use from more than one thread at a time. Objects passed to a callback, such as
+`Database` or `AcceptHandler`, are only valid during that callback, so don't keep them. The exception is the
+`MasterChannel` passed to a `ConnectionHandler`'s `start` callbacks, which your application owns.
+
 ## Terms used in this guide
 
 The guide describes the API with general terms. This is what each one is in your language; the language pages have
