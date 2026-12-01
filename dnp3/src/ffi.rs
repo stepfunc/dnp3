@@ -4,19 +4,47 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! Internal bridge for `dnp3-ffi`. Not part of the public Rust API.
+//! Internal bridge for `dnp3-ffi`. Not part of the public Rust API and exempt from semver.
+//!
+//! Everything only the bindings need lives here, behind the one `ffi` feature gate in `lib.rs`.
+//! Don't add `#[cfg(feature = "ffi")]` items elsewhere in the crate: this module is inside the
+//! crate, so it reaches `pub(crate)` constructors and fields, and the public types stay free of
+//! FFI-only methods.
 
 use crate::app::{ParseErrorCause, Shutdown};
+use crate::link::EndpointAddress;
 use crate::master::error::{
     AssociationError, AssociationErrorKind, CommandError, CommandErrorKind, CommandResponseError,
     PollError, PollErrorKind, TaskError, TaskErrorKind, TimeSyncError, TimeSyncErrorKind,
 };
+use crate::master::file::BlockNumber;
 use crate::master::file::{FileError, FileErrorKind};
+use crate::master::{AssociationHandle, MasterChannel, PollHandle};
 use crate::outstation::database::{AttrDefError, AttrDefErrorKind};
 
 /// Construct a [`Shutdown`] value for FFI promise drop handlers.
 pub fn shutdown() -> Shutdown {
     Shutdown
+}
+
+/// A handle to the association with `address` on `channel`, which the bindings identify by address
+pub fn association(address: EndpointAddress, channel: MasterChannel) -> AssociationHandle {
+    AssociationHandle::new(address, channel)
+}
+
+/// A handle to the poll with `id` on `association`, which the bindings identify by id
+pub fn poll(association: AssociationHandle, id: u64) -> PollHandle {
+    PollHandle::new(association, id)
+}
+
+/// The id by which the bindings identify `poll`
+pub fn poll_id(poll: &PollHandle) -> u64 {
+    poll.id
+}
+
+/// A file block number from its raw value, top bit included
+pub fn block_number(raw: u32) -> BlockNumber {
+    BlockNumber::new(raw)
 }
 
 /// Classification of [`TaskError`] for the FFI bindings.

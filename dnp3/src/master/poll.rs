@@ -226,7 +226,7 @@ impl PollMsg {
 #[derive(Clone)]
 pub struct PollHandle {
     association: AssociationHandle,
-    id: u64,
+    pub(crate) id: u64,
 }
 
 impl std::fmt::Debug for PollHandle {
@@ -238,20 +238,6 @@ impl std::fmt::Debug for PollHandle {
 }
 
 impl PollHandle {
-    /// FFI only
-    #[doc(hidden)]
-    #[cfg(feature = "ffi")]
-    pub fn get_id(&self) -> u64 {
-        self.id
-    }
-
-    /// FFI only
-    #[doc(hidden)]
-    #[cfg(feature = "ffi")]
-    pub fn create(association: AssociationHandle, id: u64) -> Self {
-        Self::new(association, id)
-    }
-
     pub(crate) fn new(association: AssociationHandle, id: u64) -> Self {
         Self { association, id }
     }
