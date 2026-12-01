@@ -86,6 +86,12 @@ For example, when you receive a log message via a callback, a synchronous call t
 
 Avoid blocking in callbacks whenever possible. Defer blocking calls to dedicated worker threads, such as a separate thread that writes log messages to file.
 
+A master request's completion callback, and in Java the stages that depend on the returned future, run on the master
+channel's task, as its other callbacks do, so blocking there stalls every association on the channel. Don't wait in
+one for another request on the same channel: the channel can't take that request until the callback returns, so the
+wait never ends. In Java, run blocking work in the `...Async` stage variants. .NET completes a request's `Task` on the
+thread pool.
+
 :::note
 Binding methods that wait for the runtime to complete an operation, such as enabling or disabling a channel, adding an association or a poll, or changing an
 outstation's decode level, can't be called from a callback running on the runtime's threads. They fail with the `RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC` parameter error.
@@ -119,9 +125,6 @@ or a file read its `aborted`, only when its channel is destroyed.
 Don't shut the runtime down from inside a callback. It fails there with `RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC`, since the
 callback is running on one of the threads the shutdown would wait for. From an outstation's `transaction` it can
 deadlock instead, since the runtime's tasks may be waiting for the database lock the transaction holds.
-
-In C and C++, a request's completion callback can run on the calling thread before the call returns, for example when a
-`read` is made after the runtime has shut down. Don't hold a lock across such a call that the callback needs.
 
 ### Shutdown examples
 

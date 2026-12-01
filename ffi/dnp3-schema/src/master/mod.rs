@@ -1024,7 +1024,7 @@ fn define_master_channel_config(
         .add(decode_level.clone(), shared.decode_level.clone(), "Decoding level for this master. You can modify this later on with {class:master_channel.set_decode_level()}.")?
         .add(tx_buffer_size.clone(), Primitive::U16, doc("TX buffer size").details("Must be at least 249"))?
         .add(rx_buffer_size.clone(), Primitive::U16, doc("RX buffer size").details("Must be at least 2048"))?
-        .add(request_queue_size.clone(), Primitive::U16, doc("How many requests the channel's queue holds (0 is treated as 1)").details("A request made while the queue is full fails with {enum:param_error.too_many_requests} without being made."))?
+        .add(request_queue_size.clone(), Primitive::U16, doc("How many requests the channel's queue holds (0 is treated as 1)").details("While the queue is full, a request that completes through a callback or a future, {class:master_channel.set_decode_level()} and {class:master_channel.read_file()} fail with {enum:param_error.too_many_requests} without being made. Methods that wait for the master's answer wait for space instead."))?
         .end_fields()?
         .begin_initializer("init", InitializerType::Normal, "Initialize {struct:master_channel_config} to default values")?
         .default_struct(&decode_level)?
