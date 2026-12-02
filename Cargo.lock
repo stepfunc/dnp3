@@ -121,6 +121,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "anyhow"
+version = "1.0.105"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
+
+[[package]]
 name = "assert_matches"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -477,6 +483,7 @@ dependencies = [
 name = "dnp3-bindings"
 version = "2.0.0-M1"
 dependencies = [
+ "anyhow",
  "dnp3-schema",
  "oo-bindgen",
  "tracing",
@@ -983,8 +990,9 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "oo-bindgen"
 version = "0.8.8"
-source = "git+https://github.com/stepfunc/oo_bindgen?branch=0.9#f7336964e266cc3ff1237cd0591918015f42ccb0"
+source = "git+https://github.com/stepfunc/oo_bindgen?branch=0.9#041ee9554e4e2aa8f22f267c49df9c8e53f277c2"
 dependencies = [
+ "anyhow",
  "backtrace",
  "clap",
  "dunce",
