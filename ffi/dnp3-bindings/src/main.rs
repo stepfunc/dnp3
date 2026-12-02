@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-fn main() {
+fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::INFO)
         .with_target(false)
@@ -19,8 +19,10 @@ fn main() {
         ffi_path: Path::new("ffi/dnp3-ffi-c").into(),
         java_group_id: "io.stepfunc",
         destination_path: Path::new("ffi/bindings").into(),
-        library: std::rc::Rc::new(dnp3_schema::build_lib().unwrap()),
+        library: std::rc::Rc::new(
+            dnp3_schema::build_lib().map_err(|err| anyhow::anyhow!("invalid schema: {err}"))?,
+        ),
     };
 
-    oo_bindgen::cli::run(builder_settings);
+    oo_bindgen::cli::run(builder_settings)
 }
