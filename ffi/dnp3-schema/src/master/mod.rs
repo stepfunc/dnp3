@@ -55,10 +55,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
             shared.client_state_listener.clone(),
             "TCP connection listener used to receive updates on the status of the connection",
         )?
-        .returns(
-            master_channel_class.clone(),
-            "Handle to the master created, {null} if an error occurred",
-        )?
+        .returns(master_channel_class.clone(), "Handle to the master created")?
         .fails_with(shared.error_type.clone())?
         .doc("Create a master channel that connects to the specified TCP endpoint(s)")?
         .build_static("create_tcp_channel")?;
@@ -102,7 +99,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
         )?
         .returns(
             master_channel_class.clone(),
-            "Handle to the master created, {null} if an error occurred",
+            "Handle to the master created",
         )?
         .fails_with(shared.error_type.clone())?
         .doc(
@@ -143,10 +140,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
             shared.port_state_listener.clone(),
             "Listener to receive updates on the status of the serial port",
         )?
-        .returns(
-            master_channel_class.clone(),
-            "Handle to the master created, {null} if an error occurred",
-        )?
+        .returns(master_channel_class.clone(), "Handle to the master created")?
         .fails_with(shared.error_type.clone())?
         .doc(
             doc("Create a master channel on the specified serial port").details(
@@ -162,7 +156,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
         .param("local_endpoint", StringType, "Local endpoint on which to bind the UDP socket")?
         .param("link_read_mode", shared.link_read_mode.clone(), "Determines how the link-layer parser treats frame that span datagrams. Typically set to {enum:link_read_mode.datagram}")?
         .param("retry_delay", DurationType::Milliseconds, "Amount of time to wait after a failed attempt to bind the UDP socket")?
-        .returns(master_channel_class.clone(), "Handle to the master created, {null} if an error occurred")?
+        .returns(master_channel_class.clone(), "Handle to the master created")?
         .fails_with(shared.error_type.clone())?
         .doc(
             doc("Create a UDP master channel on the local endpoint")
@@ -223,7 +217,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
         )?
         .returns(
             master_channel_class.clone(),
-            "Handle to the master created, {null} if an error occurred",
+            "Handle to the master created",
         )?
         .fails_with(shared.error_type.clone())?
         .doc("Create a master channel that connects to the specified TCP endpoint(s) and establish a TLS session with the remote.")?
@@ -273,7 +267,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
         )?
         .returns(
             master_channel_class.clone(),
-            "Handle to the master created, {null} if an error occurred",
+            "Handle to the master created",
         )?
         .fails_with(shared.error_type.clone())?
         .doc(

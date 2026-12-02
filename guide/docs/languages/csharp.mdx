@@ -35,11 +35,7 @@ The library targets .NET 8 (`net8.0`), so it runs on .NET 8 and later. It doesn'
 Interface methods that have a default, such as optional callbacks, are default interface methods: an implementation
 overrides only the methods it needs.
 
-## Dependencies
-
-The package depends on one open source package, which NuGet retrieves:
-
-* [System.Collections.Immutable](https://www.nuget.org/packages/System.Collections.Immutable) - MIT - immutable collections
+The API is annotated for nullable reference types: no argument, return value, struct field or callback argument is null.
 
 ## Mapping
 
