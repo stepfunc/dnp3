@@ -8,7 +8,7 @@ slug: /c_sharp
 import useBaseUrl from '@docusaurus/useBaseUrl';
 
 We distribute the .NET bindings as a [NuGet package](https://www.nuget.org/packages/dnp3). Internally, the C API is called using [P/Invoke](https://learn.microsoft.com/en-us/dotnet/standard/native-interop/pinvoke).
-The bindings are .NET Standard 2.0 compatible and include platform-specific shared libraries that are automatically loaded by the .NET runtime.
+The bindings target .NET 8 and include platform-specific shared libraries that are automatically loaded by the .NET runtime.
 
 Shared libraries for the following platforms are included in the Nuget package:
 
@@ -29,24 +29,16 @@ are not supported in production.
 
 ## Supported .NET versions
 
-The library targets .NET Standard 2.0, meaning it supports .NET Core 2.0+, .NET 5+ and .NET Framework 4.6.1+ (although at least 4.7.2 is recommended).
-A complete compatibility table is available on [Microsoft website](https://learn.microsoft.com/en-us/dotnet/standard/net-standard?tabs=net-standard-2-0).
+The library targets .NET 8 (`net8.0`), so it runs on .NET 8 and later. It doesn't support .NET Framework, .NET Core or
+.NET Standard.
 
-Version 2.0 will not support .NET Framework. It will target .NET Standard 2.1, which .NET Framework doesn't implement, so
-that the bindings' interfaces can have default methods. .NET Core 3.0 and later, and .NET 5 and later, will keep working.
+Interface methods that have a default, such as optional callbacks, are default interface methods: an implementation
+overrides only the methods it needs.
 
-:::note
-On .NET Framework, you need to specify the platform you are targeting. The library currently does not support the `AnyCPU` platform. You need to
-set the platform to either `x64` or `x86` in order for the MSBuild script to properly copy the DLL in the build directory.
+The API is annotated for nullable reference types: no argument, return value, struct field or callback argument is null.
 
-For .NET Core and .NET 5+, the proper DLL is automatically loaded even with the `AnyCPU` platform.
-:::
-
-## Dependencies
-
-The package depends on one open source package, which NuGet retrieves:
-
-* [System.Collections.Immutable](https://www.nuget.org/packages/System.Collections.Immutable) - MIT - immutable collections
+The library is trimmable and compatible with NativeAOT, so an application that uses it can be published with
+`PublishTrimmed`, or with `PublishAot` on the [platforms NativeAOT supports](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/#platformarchitecture-restrictions).
 
 ## Mapping
 

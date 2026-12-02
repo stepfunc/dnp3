@@ -494,7 +494,7 @@ fn define_outstation(
         )?
         .returns(
             outstation.clone(),
-            "Outstation instance or {null} if the port cannot be opened",
+            "Outstation instance",
         )?
         .fails_with(shared.error_type.clone())?
         .doc(
@@ -540,7 +540,7 @@ fn define_outstation(
         )?
         .returns(
             outstation.clone(),
-            "Outstation instance or {null} if an error occurred",
+            "Outstation instance",
         )?
         .fails_with(shared.error_type.clone())?
         .doc(
@@ -588,7 +588,7 @@ fn define_outstation(
         )?
         .returns(
             outstation.clone(),
-            "Outstation instance or {null} if an error occurred",
+            "Outstation instance",
         )?
         .fails_with(shared.error_type.clone())?
         .doc(
@@ -628,7 +628,7 @@ fn define_outstation(
         )?
         .returns(
             outstation.clone(),
-            "Outstation instance or {null} if an error occurred",
+            "Outstation instance",
         )?
         .fails_with(shared.error_type.clone())?
         .doc(
