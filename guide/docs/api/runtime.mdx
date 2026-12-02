@@ -162,7 +162,7 @@ Runtime shutdown is implicit when the runtime object gets destroyed.
 ```
 
 :::note
-If you don't call `Shutdown` before exiting, the JVM will shutdown the runtime in its finalize method. However, garbage collection is not deterministic, so your program may never properly exit. Always explicitly shut down the runtime before exiting.
+If you don't call `shutdown()` before exiting, the runtime may be shut down once it's garbage collected. Garbage collection isn't deterministic, so your program may never exit cleanly. Always shut down the runtime explicitly before exiting.
 :::
 
 </TabItem>
@@ -173,7 +173,7 @@ If you don't call `Shutdown` before exiting, the JVM will shutdown the runtime i
 ```
 
 :::note
-If you don't call `Shutdown` before exiting, the .NET runtime will shut down the runtime in its finalizer. Always explicitly shut down the runtime instead of relying on this behavior.
+If you don't call `Shutdown` before exiting, the runtime may be shut down once it's garbage collected. Always shut down the runtime explicitly instead of relying on this.
 :::
 
 </TabItem>
