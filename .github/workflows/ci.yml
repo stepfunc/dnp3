@@ -1,3 +1,6 @@
+# While 2.0 is in development, pull requests skip the feature matrix and the MSRV check; manual
+# runs and tags run everything. The full configuration is kept in
+# .github/ci-full/ci.yml.
 name: CI
 on:
   push:
@@ -45,6 +48,7 @@ jobs:
         run: cargo clippy -p dnp3 --no-default-features --features ffi,serial,tls-aws-lc,serialization,unstable -- -D warnings
   # Build the workspace with the feature permutations not built by default
   features:
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -74,6 +78,7 @@ jobs:
         run: cargo clippy -p dnp3 --all-targets ${{ matrix.feature-args }} -- -D warnings
   # Check the workspace with the minimum supported Rust version declared in Cargo.toml
   msrv:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -519,8 +524,8 @@ jobs:
     uses: $/.github/workflows/conformance.yml
   # The one roll-up check: branch protection and the merge queue require it, and the release jobs
   # wait on it. It passes only if every job the event runs passed. Packaging (with the
-  # documentation and platform builds it needs) is skipped on a PR's own pushes, and conformance
-  # runs only on tags; those skips are the only ones that pass
+  # documentation and platform builds it needs), the feature matrix and the MSRV check are skipped
+  # on a PR's own pushes, and conformance runs only on tags; those skips are the only ones that pass
   quality-gate:
     needs: [linting, features, msrv, test, semver, no-panic, bindings-test, packaging, conformance]
     if: always()
@@ -535,7 +540,7 @@ jobs:
           echo "$NEEDS"
           echo "$NEEDS" | jq -e --arg event "$EVENT" --arg tag "$TAG_PUSH" 'to_entries | all(
             .value.result == "success"
-            or (.value.result == "skipped" and .key == "packaging" and $event == "pull_request")
+            or (.value.result == "skipped" and (.key == "packaging" or .key == "features" or .key == "msrv") and $event == "pull_request")
             or (.value.result == "skipped" and .key == "conformance" and $tag != "true"))'
 
   # Release jobs - each can run independently and is idempotent
