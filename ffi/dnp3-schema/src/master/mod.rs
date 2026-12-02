@@ -179,7 +179,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
         .define_method("shutdown", master_channel_class.clone())?
         .doc(
             doc("Shut down the channel")
-                .details("Requests still queued or waiting fail with a shutdown error, as does any later call. Calling it again does nothing.")
+                .details("Requests still queued or waiting fail with a shutdown error, and later calls fail with {enum:param_error.already_shutdown}. Calling it again does nothing.")
                 .details("Shutting down doesn't free the object."),
         )?
         .build()?;
@@ -1016,6 +1016,7 @@ fn define_master_channel_config(
 
     let tx_buffer_size = Name::create("tx_buffer_size")?;
     let rx_buffer_size = Name::create("rx_buffer_size")?;
+    let request_queue_size = Name::create("request_queue_size")?;
 
     let config = lib.define_universal_struct(config)?
         .doc("Configuration for a MasterChannel that is independent of the physical layer")?
@@ -1023,11 +1024,13 @@ fn define_master_channel_config(
         .add(decode_level.clone(), shared.decode_level.clone(), "Decoding level for this master. You can modify this later on with {class:master_channel.set_decode_level()}.")?
         .add(tx_buffer_size.clone(), Primitive::U16, doc("TX buffer size").details("Must be at least 249"))?
         .add(rx_buffer_size.clone(), Primitive::U16, doc("RX buffer size").details("Must be at least 2048"))?
+        .add(request_queue_size.clone(), Primitive::U16, doc("How many requests the channel's queue holds (0 is treated as 1)").details("While the queue is full, a request that completes through a callback or a future, {class:master_channel.set_decode_level()} and {class:master_channel.read_file()} fail with {enum:param_error.too_many_requests} without being made. Methods that wait for the master's answer wait for space instead."))?
         .end_fields()?
         .begin_initializer("init", InitializerType::Normal, "Initialize {struct:master_channel_config} to default values")?
         .default_struct(&decode_level)?
         .default(&tx_buffer_size, NumberValue::U16(2048))?
         .default(&rx_buffer_size, NumberValue::U16(2048))?
+        .default(&request_queue_size, NumberValue::U16(128))?
         .end_initializer()?
         .build()?;
 

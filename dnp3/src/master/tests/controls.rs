@@ -392,7 +392,10 @@ async fn operate_no_ack_fails_without_a_connection() {
             )
             .unwrap();
 
-        let (channel, rx) = MasterChannel::create(MasterChannelType::Stream);
+        let (channel, rx) = MasterChannel::create(
+            MasterChannelType::Stream,
+            crate::util::channel::DEFAULT_QUEUE_SIZE,
+        );
         let mut task = MasterTask::with_associations(
             Enabled::Yes,
             associations,
@@ -402,6 +405,7 @@ async fn operate_no_ack_fails_without_a_connection() {
                 decode_level: AppDecodeLevel::Nothing.into(),
                 tx_buffer_size: BufferSize::min(),
                 rx_buffer_size: BufferSize::min(),
+                request_queue_size: crate::util::channel::DEFAULT_QUEUE_SIZE,
             },
             rx,
         );

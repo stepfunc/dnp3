@@ -104,7 +104,7 @@ pub(crate) fn wire_master_client(
     connection_handler: PostConnectionHandler,
     listener: Box<dyn Listener<ClientState>>,
 ) -> (ClientTask, MasterChannel) {
-    let (channel, rx) = MasterChannel::create(channel_type);
+    let (channel, rx) = MasterChannel::create(channel_type, config.request_queue_size);
     let session = Session::master(MasterTask::new(Enabled::No, link_modes, config, rx));
     let client = ClientTask::new(session, connect_handler, connection_handler, listener);
     (client, channel)

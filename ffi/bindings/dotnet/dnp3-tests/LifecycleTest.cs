@@ -80,12 +80,6 @@ namespace dnp3_tests
             Assert.AreEqual(expected, e.error);
         }
 
-        static async Task<ReadError> ReadFailure(Task task)
-        {
-            var e = await Assert.ThrowsExceptionAsync<ReadException>(() => task.WaitAsync(WaitTimeout));
-            return e.error;
-        }
-
         class FileReader : IFileReader
         {
             public int Aborts;
@@ -130,11 +124,11 @@ namespace dnp3_tests
             }
         }
 
-        // catches a Shutdown() that isn't wired to the channel, and a SetDecodeLevel without the
-        // shutdown check (its spawned request reports nothing, so it would return normally)
+        // catches a Shutdown() that isn't wired to the channel, and a request queued after the
+        // shutdown instead of being refused
         [TestMethod]
         [Timeout(60000)]
-        public async Task ShutDownChannelFailsLaterCalls()
+        public void ShutDownChannelFailsLaterCalls()
         {
             var runtime = CreateRuntime();
             try
@@ -147,7 +141,7 @@ namespace dnp3_tests
 
                 AssertParamError(ParamError.AlreadyShutdown, () => channel.Enable());
                 AssertParamError(ParamError.AlreadyShutdown, () => channel.SetDecodeLevel(DecodeLevel.Nothing()));
-                Assert.AreEqual(ReadError.Shutdown, await ReadFailure(channel.Read(association, Class0())));
+                AssertParamError(ParamError.AlreadyShutdown, () => channel.Read(association, Class0()));
             }
             finally
             {
@@ -156,11 +150,11 @@ namespace dnp3_tests
         }
 
         // catches a blocking call that is refused at entry with RuntimeDestroyed instead of
-        // behaving as shut down, a SetDecodeLevel without the closed-queue check, and a blocking
+        // behaving as shut down, a request queued on a closed queue instead of refused, and a blocking
         // call whose future uses a Tokio timer (it panics after the teardown, aborting the process)
         [TestMethod]
         [Timeout(60000)]
-        public async Task ObjectsBehaveAsShutDownAfterRuntimeShutdown()
+        public void ObjectsBehaveAsShutDownAfterRuntimeShutdown()
         {
             var runtime = CreateRuntime();
             var channel = CreateChannel(runtime, UnusedEndpoint, state => { });
@@ -191,14 +185,13 @@ namespace dnp3_tests
             AssertParamError(ParamError.AlreadyShutdown, () => channel.RemovePoll(poll));
             AssertParamError(ParamError.AlreadyShutdown, () => channel.DemandPoll(poll));
 
-            // a file read fails once synchronously and aborts its reader once
+            // a refused file read fails synchronously and never reports an abort
             var reader = new FileReader();
             AssertParamError(ParamError.AlreadyShutdown, () => channel.ReadFile(association, "file.txt", FileReadConfig.Defaults(), reader));
-            Assert.AreEqual(1, reader.Aborts);
-            Assert.AreEqual(FileError.Shutdown, reader.Error);
+            Assert.AreEqual(0, reader.Aborts);
 
-            // async requests return normally and complete with a shutdown error
-            Assert.AreEqual(ReadError.Shutdown, await ReadFailure(channel.Read(association, Class0())));
+            // async requests are refused synchronously too
+            AssertParamError(ParamError.AlreadyShutdown, () => channel.Read(association, Class0()));
 
             // the outstation
             AssertParamError(ParamError.AlreadyShutdown, () => outstation.Enable());

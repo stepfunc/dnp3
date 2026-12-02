@@ -30,7 +30,7 @@ pub fn spawn_master_serial(
     listener: Box<dyn Listener<PortState>>,
 ) -> MasterChannel {
     let log_path = path.to_owned();
-    let (channel, rx) = MasterChannel::create(MasterChannelType::Stream);
+    let (channel, rx) = MasterChannel::create(MasterChannelType::Stream, config.request_queue_size);
     let task = MasterTask::new(Enabled::No, LinkModes::serial(), config, rx);
     let serial = super::task::SerialTask::new(
         path,

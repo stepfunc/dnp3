@@ -127,6 +127,10 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
             "consumed",
             "This object is consumed and cannot be used again",
         )?
+        .add_error(
+            "too_many_requests",
+            "The channel's request queue is full, so the request wasn't made; retry once earlier requests complete",
+        )?
         .doc("Error type used throughout the library")?
         .build()?;
 

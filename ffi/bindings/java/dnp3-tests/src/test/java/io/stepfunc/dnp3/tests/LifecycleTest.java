@@ -19,9 +19,7 @@ import java.net.ServerSocket;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -123,23 +121,6 @@ class LifecycleTest {
     assertEquals(expected, assertThrows(ParamException.class, call).error);
   }
 
-  // the error an async request completes with
-  static Object failure(CompletionStage<?> stage) throws Exception {
-    try {
-      stage.toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
-    } catch (ExecutionException e) {
-      Throwable cause = e.getCause();
-      if (cause instanceof ReadException) {
-        return ((ReadException) cause).error;
-      }
-      if (cause instanceof LinkStatusException) {
-        return ((LinkStatusException) cause).error;
-      }
-      throw e;
-    }
-    return fail("the request succeeded");
-  }
-
   // retries until `port` can be bound, which needs every listener on it to be closed
   static void awaitPortReleased(int port) throws Exception {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
@@ -199,8 +180,8 @@ class LifecycleTest {
     public void completed() {}
   }
 
-  // catches a shutdown() that isn't wired to the channel, and a setDecodeLevel without the
-  // shutdown check (its spawned request reports nothing, so it would return normally)
+  // catches a shutdown() that isn't wired to the channel, and a request queued after the
+  // shutdown instead of being refused
   @Test
   @Timeout(60)
   void shutDownChannelFailsLaterCalls() throws Exception {
@@ -219,14 +200,15 @@ class LifecycleTest {
       assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.removePoll(poll));
       assertParamError(
           ParamError.ALREADY_SHUTDOWN, () -> channel.setDecodeLevel(DecodeLevel.nothing()));
-      assertEquals(ReadError.SHUTDOWN, failure(channel.read(association, class0())));
+      assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.read(association, class0()));
     } finally {
       runtime.shutdown();
     }
   }
 
   // catches a blocking call that is refused at entry with RUNTIME_DESTROYED instead of behaving
-  // as shut down, a setDecodeLevel without the closed-queue check, and a blocking call whose
+  // as shut down, a request queued on a closed queue instead of refused, a refused file read
+  // that still reports an abort, and a blocking call whose
   // future uses a Tokio timer (it panics after the teardown, which aborts the process)
   @Test
   @Timeout(60)
@@ -277,17 +259,16 @@ class LifecycleTest {
     assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.removePoll(poll));
     assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.demandPoll(poll));
 
-    // a file read fails once synchronously and aborts its reader once
+    // a refused file read fails synchronously and never reports an abort
     FileReaderRecorder reader = new FileReaderRecorder();
     assertParamError(
         ParamError.ALREADY_SHUTDOWN,
         () -> channel.readFile(association, "file.txt", FileReadConfig.defaults(), reader));
-    assertEquals(1, reader.aborts.get());
-    assertEquals(FileError.SHUTDOWN, reader.error);
+    assertEquals(0, reader.aborts.get());
 
-    // async requests return normally and complete with a shutdown error
-    assertEquals(ReadError.SHUTDOWN, failure(channel.read(association, class0())));
-    assertEquals(LinkStatusError.SHUTDOWN, failure(channel.checkLinkStatus(association)));
+    // async requests are refused synchronously too
+    assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.read(association, class0()));
+    assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.checkLinkStatus(association));
 
     // the outstation
     assertParamError(ParamError.ALREADY_SHUTDOWN, outstation::enable);
@@ -677,6 +658,64 @@ class LifecycleTest {
           });
       assertEquals(Boolean.TRUE, returned.getNow(false));
 
+      channel.shutdown();
+      server.shutdown();
+    } finally {
+      runtime.shutdown();
+    }
+  }
+
+  // catches requests buffered outside the channel's queue, as spawned tasks would be: with the
+  // master held in a read handler, two more reads fill a queue of two, and the next one must be
+  // refused at once instead of returning normally
+  @Test
+  @Timeout(60)
+  void aFullRequestQueueRefusesTheRequest() throws Exception {
+    Runtime runtime = runtime(2);
+    try {
+      OutstationServer server =
+          OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint(20124));
+      addBinaryInput(addOutstation(server, OUTSTATION_ADDRESS, AddressFilter.any()));
+      server.bind();
+
+      CountDownLatch entered = new CountDownLatch(1);
+      CountDownLatch release = new CountDownLatch(1);
+      ReadHandler blocking =
+          new ReadHandler() {
+            @Override
+            public void handleBinaryInput(HeaderInfo info, List<BinaryInput> values) {
+              entered.countDown();
+              try {
+                release.await(WAIT_SECONDS, TimeUnit.SECONDS);
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+            }
+          };
+      Connected listener = new Connected();
+      MasterChannel channel =
+          MasterChannel.createTcpChannel(
+              runtime,
+              LinkErrorMode.CLOSE,
+              new MasterChannelConfig(MASTER_ADDRESS).withRequestQueueSize(ushort(2)),
+              new EndpointList(endpoint(20124)),
+              new ConnectStrategy(),
+              listener);
+      AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, blocking);
+      channel.enable();
+      listener.await();
+
+      // the master's task is held in the read handler, so it takes nothing from its queue
+      CompletableFuture<Nothing> held = channel.read(association, class0()).toCompletableFuture();
+      assertTrue(entered.await(WAIT_SECONDS, TimeUnit.SECONDS));
+      CompletableFuture<Nothing> second = channel.read(association, class0()).toCompletableFuture();
+      CompletableFuture<Nothing> third = channel.read(association, class0()).toCompletableFuture();
+      assertParamError(ParamError.TOO_MANY_REQUESTS, () -> channel.read(association, class0()));
+
+      release.countDown();
+      held.get(WAIT_SECONDS, TimeUnit.SECONDS);
+      second.get(WAIT_SECONDS, TimeUnit.SECONDS);
+      third.get(WAIT_SECONDS, TimeUnit.SECONDS);
       channel.shutdown();
       server.shutdown();
     } finally {

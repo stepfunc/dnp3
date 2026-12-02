@@ -29,7 +29,7 @@ pub fn spawn_master_udp(
     retry_delay: Timeout,
     config: MasterChannelConfig,
 ) -> MasterChannel {
-    let (channel, rx) = MasterChannel::create(MasterChannelType::Udp);
+    let (channel, rx) = MasterChannel::create(MasterChannelType::Udp, config.request_queue_size);
     let link_modes = LinkModes {
         error_mode: LinkErrorMode::Discard,
         read_mode,

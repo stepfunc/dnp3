@@ -353,7 +353,8 @@ impl SessionTask {
         accept: AcceptConfig,
         link_id: Option<&LinkIdentity>,
     ) -> Option<(Self, MasterChannel)> {
-        let (channel, rx) = MasterChannel::create(MasterChannelType::Stream);
+        let (channel, rx) =
+            MasterChannel::create(MasterChannelType::Stream, accept.config.request_queue_size);
         let mut task = MasterTask::new(
             Enabled::No,
             LinkModes::stream(accept.error_mode),

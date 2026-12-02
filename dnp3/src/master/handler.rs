@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::net::SocketAddr;
+use std::num::NonZeroUsize;
 use std::time::{Duration, SystemTime};
 
 use crate::app::*;
@@ -12,6 +13,7 @@ use crate::app::*;
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
 use crate::master::association::{AssociationCallbacks, AssociationConfig};
+use crate::master::build_task;
 use crate::master::error::{
     AssociationError, AssociationErrorKind, CommandError, PollError, TaskError, TimeSyncError,
 };
@@ -19,21 +21,9 @@ use crate::master::messages::{AssociationMsg, AssociationMsgType, MasterMsg, Mes
 use crate::master::poll::{PollHandle, PollMsg};
 use crate::master::promise::Promise;
 use crate::master::request::{CommandHeaders, CommandMode, ReadRequest, TimeSyncProcedure};
-use crate::master::tasks::command::CommandTask;
-use crate::master::tasks::command_no_ack::CommandNoAckTask;
-use crate::master::tasks::deadbands::DeadBandsRequest;
-use crate::master::tasks::empty_response::EmptyResponseRequest;
-use crate::master::tasks::file::authenticate::AuthFileRequest;
-use crate::master::tasks::file::close::CloseFileRequest;
-use crate::master::tasks::file::directory::DirectoryReader;
-use crate::master::tasks::file::get_info::GetFileInfoRequest;
 use crate::master::tasks::file::open::OpenFileRequest;
-use crate::master::tasks::file::read::{FileReadTask, FileReaderType};
-use crate::master::tasks::file::write_block::WriteBlockRequest;
-use crate::master::tasks::read::SingleReadTask;
 use crate::master::tasks::restart::RestartType;
-use crate::master::tasks::time::PendingTimeSync;
-use crate::master::tasks::{OneShot, QueuedTask, Task};
+use crate::master::tasks::QueuedTask;
 use crate::master::{
     AuthKey, BlockNumber, DeadBandHeader, DirReadConfig, FileCredentials, FileError, FileHandle,
     FileInfo, FileMode, FileReadConfig, FileReader, OpenFile, ReadHandler, Request,
@@ -61,7 +51,7 @@ pub enum MasterChannelType {
 #[derive(Debug, Clone)]
 pub struct MasterChannel {
     channel_type: MasterChannelType,
-    sender: RequestSender<Message>,
+    pub(crate) sender: RequestSender<Message>,
 }
 
 /// Handle used to make requests against a particular outstation associated with the master channel
@@ -93,6 +83,15 @@ pub struct MasterChannelConfig {
     /// Must be at least 2048.
     #[cfg_attr(feature = "serialization", serde(default))]
     pub rx_buffer_size: BufferSize<2048, 2048>,
+    /// How many requests the channel's queue holds, at most what Tokio supports
+    ///
+    /// A Rust caller waits for space in a full queue. The bindings can't wait, so they fail the
+    /// request with `TooManyRequests` instead.
+    #[cfg_attr(
+        feature = "serialization",
+        serde(default = "MasterChannelConfig::default_request_queue_size")
+    )]
+    pub request_queue_size: NonZeroUsize,
 }
 
 impl MasterChannelConfig {
@@ -103,14 +102,22 @@ impl MasterChannelConfig {
             decode_level: DecodeLevel::nothing(),
             tx_buffer_size: BufferSize::default(),
             rx_buffer_size: BufferSize::default(),
+            request_queue_size: Self::default_request_queue_size(),
         }
+    }
+
+    fn default_request_queue_size() -> NonZeroUsize {
+        crate::util::channel::DEFAULT_QUEUE_SIZE
     }
 }
 
 impl MasterChannel {
-    /// Create a channel and the queue its task receives from
-    pub(crate) fn create(channel_type: MasterChannelType) -> (Self, RequestReceiver<Message>) {
-        let (sender, receiver) = crate::util::channel::request_queue();
+    /// Create a channel and the queue its task receives from, holding `queue_size` requests
+    pub(crate) fn create(
+        channel_type: MasterChannelType,
+        queue_size: NonZeroUsize,
+    ) -> (Self, RequestReceiver<Message>) {
+        let (sender, receiver) = crate::util::channel::request_queue(queue_size);
         let channel = Self {
             sender,
             channel_type,
@@ -134,13 +141,6 @@ impl MasterChannel {
     /// task at its next yield, including inside a user callback that is awaiting.
     pub fn shutdown(&self) {
         self.sender.shutdown();
-    }
-
-    /// FFI only: true once the channel was shut down or its task stopped accepting requests
-    #[doc(hidden)]
-    #[cfg(feature = "ffi")]
-    pub fn is_shutdown_or_closed(&self) -> bool {
-        self.sender.is_shutdown_or_closed()
     }
 
     /// enable communications
@@ -320,8 +320,7 @@ impl AssociationHandle {
     /// If successful, the [ReadHandler] will process the received measurement data
     pub async fn read(&self, request: ReadRequest) -> Result<(), TaskError> {
         let (promise, rx) = Promise::one_shot();
-        let task = SingleReadTask::new(request, promise);
-        self.send_task(task).await?;
+        self.queue(build_task::read(request, promise)).await?;
         self.master.sender.reply(rx).await
     }
 
@@ -339,8 +338,8 @@ impl AssociationHandle {
         request: Request,
     ) -> Result<(), TaskError> {
         let (promise, rx) = Promise::one_shot();
-        let task = OneShot::new(EmptyResponseRequest::new(function, request), promise);
-        self.send_task(task).await?;
+        self.queue(build_task::empty_response(function, request, promise))
+            .await?;
         self.master.sender.reply(rx).await
     }
 
@@ -353,8 +352,8 @@ impl AssociationHandle {
         handler: Box<dyn ReadHandler>,
     ) -> Result<(), TaskError> {
         let (promise, rx) = Promise::one_shot();
-        let task = SingleReadTask::new_with_custom_handler(request, handler, promise);
-        self.send_task(task).await?;
+        self.queue(build_task::read_with_handler(request, handler, promise))
+            .await?;
         self.master.sender.reply(rx).await
     }
 
@@ -367,8 +366,8 @@ impl AssociationHandle {
         headers: CommandHeaders,
     ) -> Result<(), CommandError> {
         let (promise, rx) = Promise::one_shot();
-        let task = CommandTask::from_mode(mode, headers, promise);
-        self.send_task(task).await?;
+        self.queue(build_task::operate(mode, headers, promise))
+            .await?;
         self.master.sender.reply(rx).await
     }
 
@@ -380,7 +379,7 @@ impl AssociationHandle {
     /// guarantee about the order or rate at which the outstation can process commands.
     pub async fn operate_no_ack(&self, headers: CommandHeaders) -> Result<(), TaskError> {
         let (promise, rx) = Promise::one_shot();
-        self.send_task(CommandNoAckTask::new(headers, promise))
+        self.queue(build_task::operate_no_ack(headers, promise))
             .await?;
         self.master.sender.reply(rx).await
     }
@@ -401,8 +400,8 @@ impl AssociationHandle {
 
     async fn restart(&self, restart_type: RestartType) -> Result<Duration, TaskError> {
         let (promise, rx) = Promise::one_shot();
-        let task = OneShot::new(restart_type, promise);
-        self.send_task(task).await?;
+        self.queue(build_task::restart(restart_type, promise))
+            .await?;
         self.master.sender.reply(rx).await
     }
 
@@ -412,7 +411,7 @@ impl AssociationHandle {
         procedure: TimeSyncProcedure,
     ) -> Result<(), TimeSyncError> {
         let (promise, rx) = Promise::one_shot();
-        self.queue_task(PendingTimeSync::user(procedure, promise).into())
+        self.queue(build_task::synchronize_time(procedure, promise))
             .await?;
         self.master.sender.reply(rx).await
     }
@@ -420,8 +419,8 @@ impl AssociationHandle {
     /// Perform write one or more headers of analog input dead-bands to the outstation
     pub async fn write_dead_bands(&self, headers: Vec<DeadBandHeader>) -> Result<(), TaskError> {
         let (promise, rx) = Promise::one_shot();
-        let task = OneShot::new(DeadBandsRequest::new(headers), promise);
-        self.send_task(task).await?;
+        self.queue(build_task::write_dead_bands(headers, promise))
+            .await?;
         self.master.sender.reply(rx).await
     }
 
@@ -434,7 +433,7 @@ impl AssociationHandle {
     /// [`TaskError`] even though the link may still be alive.
     pub async fn check_link_status(&self) -> Result<(), TaskError> {
         let (promise, rx) = Promise::one_shot();
-        self.send_task(Task::LinkStatus(promise)).await?;
+        self.queue(build_task::check_link_status(promise)).await?;
         self.master.sender.reply(rx).await
     }
 
@@ -444,10 +443,8 @@ impl AssociationHandle {
         credentials: FileCredentials,
     ) -> Result<AuthKey, FileError> {
         let (promise, rx) = Promise::one_shot();
-
-        let task = OneShot::new(AuthFileRequest { credentials }, promise);
-
-        self.send_task(task).await?;
+        self.queue(build_task::get_file_auth_key(credentials, promise))
+            .await?;
         self.master.sender.reply(rx).await
     }
 
@@ -462,18 +459,15 @@ impl AssociationHandle {
         max_block_size: u16,
     ) -> Result<OpenFile, FileError> {
         let (promise, rx) = Promise::one_shot();
-
         let request = OpenFileRequest {
             file_name: file_name.to_string(),
             auth_key,
+            permissions,
             file_size,
             file_mode,
-            permissions,
             max_block_size,
         };
-        let task = OneShot::new(request, promise);
-
-        self.send_task(task).await?;
+        self.queue(build_task::open_file(request, promise)).await?;
         self.master.sender.reply(rx).await
     }
 
@@ -485,25 +479,15 @@ impl AssociationHandle {
         block_data: Vec<u8>,
     ) -> Result<(), FileError> {
         let (promise, rx) = Promise::one_shot();
-
-        let request = WriteBlockRequest {
-            handle,
-            block_number,
-            block_data,
-        };
-        let task = OneShot::new(request, promise);
-
-        self.send_task(task).await?;
+        let task = build_task::write_file_block(handle, block_number, block_data, promise);
+        self.queue(task).await?;
         self.master.sender.reply(rx).await
     }
 
     /// Close a file on the outstation
     pub async fn close_file(&self, handle: FileHandle) -> Result<(), FileError> {
         let (promise, rx) = Promise::one_shot();
-
-        let task = OneShot::new(CloseFileRequest { handle }, promise);
-
-        self.send_task(task).await?;
+        self.queue(build_task::close_file(handle, promise)).await?;
         self.master.sender.reply(rx).await
     }
 
@@ -515,13 +499,9 @@ impl AssociationHandle {
         reader: Box<dyn FileReader>,
         credentials: Option<FileCredentials>,
     ) -> Result<(), Shutdown> {
-        let task = FileReadTask::start(
-            remote_file_path.to_string(),
-            config,
-            FileReaderType::from_reader(reader),
-            credentials,
-        );
-        self.send_task(task).await
+        let path = remote_file_path.to_string();
+        self.queue(build_task::read_file(path, config, reader, credentials))
+            .await
     }
 
     /// Read a file directory
@@ -536,27 +516,44 @@ impl AssociationHandle {
         credentials: Option<FileCredentials>,
     ) -> Result<Vec<FileInfo>, FileError> {
         let (promise, rx) = Promise::one_shot();
-        let reader = Box::new(DirectoryReader::new(promise));
-        self.read_file(dir_path, config.into(), reader, credentials)
-            .await?;
+        let path = dir_path.to_string();
+        self.queue(build_task::read_directory(
+            path,
+            config,
+            credentials,
+            promise,
+        ))
+        .await?;
         self.master.sender.reply(rx).await
     }
 
     /// Get information about a file
     pub async fn get_file_info<T: ToString>(&self, file_path: T) -> Result<FileInfo, FileError> {
-        let (promise, reply) = Promise::one_shot();
-        let task = OneShot::new(GetFileInfoRequest::new(file_path.to_string()), promise);
-        self.send_task(task).await?;
-        self.master.sender.reply(reply).await
+        let (promise, rx) = Promise::one_shot();
+        self.queue(build_task::get_file_info(file_path.to_string(), promise))
+            .await?;
+        self.master.sender.reply(rx).await
     }
 
-    pub(crate) async fn send_task<T: Into<Task>>(&self, task: T) -> Result<(), Shutdown> {
-        self.queue_task(QueuedTask::Ready(task.into())).await
+    /// Queue a task, as the tests do to reach tasks the public API doesn't expose directly
+    #[cfg(test)]
+    pub(crate) async fn send_task(
+        &self,
+        task: impl Into<crate::master::tasks::Task>,
+    ) -> Result<(), Shutdown> {
+        self.queue(task.into()).await
     }
 
+    /// Queue a task that isn't ready to send as is, as the tests do
+    #[cfg(test)]
     pub(crate) async fn queue_task(&self, task: QueuedTask) -> Result<(), Shutdown> {
+        self.queue(task).await
+    }
+
+    async fn queue(&self, task: impl Into<QueuedTask>) -> Result<(), Shutdown> {
         self.master
-            .send_association_message(self.address, AssociationMsgType::QueueTask(task))
+            .sender
+            .send(build_task::message(self.address, task))
             .await
     }
 

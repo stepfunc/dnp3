@@ -6,6 +6,7 @@
 
 use std::ffi::{CStr, CString};
 use std::net::SocketAddr;
+use std::num::NonZeroUsize;
 use std::ptr::{null, null_mut};
 use std::str::Utf8Error;
 use std::time::Duration;
@@ -14,6 +15,7 @@ use dnp3::app::{
     BufferSize, ConnectStrategy, Listener, MaybeAsync, PermissionSet, Permissions, RetryStrategy,
     Timeout, TimeoutRangeError, Timestamp,
 };
+use dnp3::ffi::requests;
 use dnp3::ffi::{
     AssociationErrorClass, CommandErrorClass, PollErrorClass, TaskErrorClass, TimeSyncErrorClass,
 };
@@ -346,10 +348,21 @@ pub(crate) unsafe fn master_channel_create_udp(
     Ok(Box::into_raw(Box::new(channel)))
 }
 
+/// The completion of a request: `callback` in a promise that reports a failure if it's dropped
+/// uncompleted. Callers build it only once the request is queued, through `|| completion(..)`.
+fn completion<T, V>(callback: T) -> impl FnOnce(V) + Send + Sync + 'static
+where
+    T: sfio_promise::FutureType<V> + Send + Sync + 'static,
+    V: Send + Sync + 'static,
+{
+    let promise = sfio_promise::wrap(callback);
+    move |res| promise.complete(res)
+}
+
 pub(crate) unsafe fn master_channel_destroy(channel: *mut MasterChannel) {
     if !channel.is_null() {
         let channel = Box::from_raw(channel);
-        // request tasks still running may hold clones of the handle
+        // stop the master even if something else still holds a handle to it
         channel.handle.shutdown();
     }
 }
@@ -545,16 +558,7 @@ pub(crate) unsafe fn master_channel_read(
         .ok_or(ffi::ParamError::NullParameter)?
         .clone_inner();
 
-    let promise = sfio_promise::wrap(callback);
-
-    let handle = dnp3::ffi::association(address, channel.handle.clone());
-
-    let task = async move {
-        let res = handle.read(request).await;
-        promise.complete(res);
-    };
-
-    channel.runtime.spawn(task)?;
+    requests::read(&channel.handle, address, request, || completion(callback))?;
     Ok(())
 }
 
@@ -567,17 +571,12 @@ pub(crate) unsafe fn master_channel_write_dead_bands(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
     let request = request.as_mut().ok_or(ffi::ParamError::NullParameter)?;
-    let promise = sfio_promise::wrap(callback);
-    let headers = request.build();
-
-    let handle = dnp3::ffi::association(address, channel.handle.clone());
-
-    let task = async move {
-        let res = handle.write_dead_bands(headers).await;
-        promise.complete(res);
-    };
-
-    channel.runtime.spawn(task)?;
+    requests::write_dead_bands(
+        &channel.handle,
+        address,
+        || request.build(),
+        || completion(callback),
+    )?;
     Ok(())
 }
 
@@ -595,18 +594,9 @@ pub(crate) unsafe fn master_channel_send_and_expect_empty_response(
         .as_ref()
         .ok_or(ffi::ParamError::NullParameter)?
         .clone_inner();
-    let promise = sfio_promise::wrap(callback);
-
-    let handle = dnp3::ffi::association(address, channel.handle.clone());
-
-    let task = async move {
-        let res = handle
-            .send_and_expect_empty_response(function, request)
-            .await;
-        promise.complete(res);
-    };
-
-    channel.runtime.spawn(task)?;
+    requests::send_and_expect_empty_response(&channel.handle, address, function, request, || {
+        completion(callback)
+    })?;
     Ok(())
 }
 
@@ -624,16 +614,9 @@ pub(crate) unsafe fn master_channel_read_with_handler(
         .ok_or(ffi::ParamError::NullParameter)?
         .clone_inner();
 
-    let promise = sfio_promise::wrap(callback);
-
-    let handle = dnp3::ffi::association(address, channel.handle.clone());
-
-    let task = async move {
-        let res = handle.read_with_handler(request, Box::new(handler)).await;
-        promise.complete(res);
-    };
-
-    channel.runtime.spawn(task)?;
+    requests::read_with_handler(&channel.handle, address, request, handler, || {
+        completion(callback)
+    })?;
     Ok(())
 }
 
@@ -652,16 +635,9 @@ pub(crate) unsafe fn master_channel_operate(
         .clone()
         .build();
 
-    let promise = sfio_promise::wrap(callback);
-
-    let handle = dnp3::ffi::association(address, channel.handle.clone());
-
-    let task = async move {
-        let res = handle.operate(mode.into(), headers).await;
-        promise.complete(res);
-    };
-
-    channel.runtime.spawn(task)?;
+    requests::operate(&channel.handle, address, mode.into(), headers, || {
+        completion(callback)
+    })?;
     Ok(())
 }
 
@@ -679,19 +655,10 @@ pub(crate) unsafe fn master_channel_operate_no_ack(
         .clone()
         .build();
 
-    let promise = sfio_promise::wrap(callback);
-
-    let handle = dnp3::ffi::association(address, channel.handle.clone());
-
-    let task = async move {
-        let res = handle
-            .operate_no_ack(headers)
-            .await
-            .map_err(CommandError::from);
-        promise.complete(res);
-    };
-
-    channel.runtime.spawn(task)?;
+    requests::operate_no_ack(&channel.handle, address, headers, || {
+        let promise = sfio_promise::wrap(callback);
+        move |res: Result<(), TaskError>| promise.complete(res.map_err(CommandError::from))
+    })?;
     Ok(())
 }
 
@@ -726,15 +693,9 @@ pub(crate) unsafe fn master_channel_synchronize_time(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
 
-    let association = dnp3::ffi::association(address, channel.handle.clone());
-    let promise = sfio_promise::wrap(callback);
-
-    let task = async move {
-        let res = association.synchronize_time(mode.into()).await;
-        promise.complete(res);
-    };
-
-    channel.runtime.spawn(task)?;
+    requests::synchronize_time(&channel.handle, address, mode.into(), || {
+        completion(callback)
+    })?;
     Ok(())
 }
 
@@ -746,15 +707,7 @@ pub(crate) unsafe fn master_channel_cold_restart(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
 
-    let association = dnp3::ffi::association(address, channel.handle.clone());
-    let promise = sfio_promise::wrap(callback);
-
-    let task = async move {
-        let res = association.cold_restart().await;
-        promise.complete(res);
-    };
-
-    channel.runtime.spawn(task)?;
+    requests::cold_restart(&channel.handle, address, || completion(callback))?;
     Ok(())
 }
 
@@ -766,15 +719,7 @@ pub(crate) unsafe fn master_channel_warm_restart(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
 
-    let association = dnp3::ffi::association(address, channel.handle.clone());
-    let promise = sfio_promise::wrap(callback);
-
-    let task = async move {
-        let res = association.warm_restart().await;
-        promise.complete(res);
-    };
-
-    channel.runtime.spawn(task)?;
+    requests::warm_restart(&channel.handle, address, || completion(callback))?;
     Ok(())
 }
 
@@ -828,16 +773,16 @@ unsafe fn master_channel_read_file_internal(
 ) -> Result<(), ffi::ParamError> {
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
-    let association = dnp3::ffi::association(address, channel.handle.clone());
     let remote_file_path = remote_file_path.to_str()?.to_string();
     let config: FileReadConfig = config.into();
-
-    channel.runtime.block_on(async move {
-        association
-            .read_file(remote_file_path, config, Box::new(reader), credentials)
-            .await
-    })??;
-
+    requests::read_file(
+        &channel.handle,
+        address,
+        remote_file_path,
+        config,
+        reader,
+        credentials,
+    )?;
     Ok(())
 }
 
@@ -884,17 +829,15 @@ unsafe fn master_channel_read_directory_generic(
     let address = EndpointAddress::try_new(association.address)?;
     let dir_path = dir_path.to_str()?.to_string();
 
-    let association = dnp3::ffi::association(address, channel.handle.clone());
-
-    let promise = sfio_promise::wrap(callback);
-    let task = async move {
-        let res = association
-            .read_directory(dir_path, config.into(), credentials)
-            .await;
-        promise.complete(res);
-    };
-
-    channel.runtime.spawn(task)?;
+    let config = config.into();
+    requests::read_directory(
+        &channel.handle,
+        address,
+        dir_path,
+        config,
+        credentials,
+        || completion(callback),
+    )?;
     Ok(())
 }
 
@@ -908,14 +851,7 @@ pub(crate) unsafe fn master_channel_get_file_info(
     let address = EndpointAddress::try_new(association.address)?;
     let file_name = file_name.to_str()?.to_string();
 
-    let association = dnp3::ffi::association(address, channel.handle.clone());
-    let promise = sfio_promise::wrap(callback);
-    let task = async move {
-        let res = association.get_file_info(file_name).await;
-        promise.complete(res);
-    };
-
-    channel.runtime.spawn(task)?;
+    requests::get_file_info(&channel.handle, address, file_name, || completion(callback))?;
     Ok(())
 }
 
@@ -934,16 +870,9 @@ pub(crate) unsafe fn master_channel_get_file_auth_key(
         password: password.to_str()?.to_string(),
     };
 
-    let promise = sfio_promise::wrap(callback);
-
-    let association = dnp3::ffi::association(address, channel.handle.clone());
-
-    let task = async move {
-        let res = association.get_file_auth_key(credentials).await;
-        promise.complete(res);
-    };
-
-    channel.runtime.spawn(task)?;
+    requests::get_file_auth_key(&channel.handle, address, credentials, || {
+        completion(callback)
+    })?;
     Ok(())
 }
 
@@ -962,24 +891,15 @@ pub(crate) unsafe fn master_channel_open_file(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
     let file_name = file_name.to_str()?.to_string();
-    let association = dnp3::ffi::association(address, channel.handle.clone());
-    let promise = sfio_promise::wrap(callback);
-
-    let task = async move {
-        let res = association
-            .open_file(
-                file_name,
-                AuthKey::new(auth_key),
-                permissions.into(),
-                file_size,
-                file_mode.into(),
-                max_block_size,
-            )
-            .await;
-        promise.complete(res);
+    let request = requests::OpenFileRequest {
+        file_name,
+        auth_key: AuthKey::new(auth_key),
+        permissions: permissions.into(),
+        file_size,
+        file_mode: file_mode.into(),
+        max_block_size,
     };
-
-    channel.runtime.spawn(task)?;
+    requests::open_file(&channel.handle, address, request, || completion(callback))?;
     Ok(())
 }
 
@@ -994,27 +914,23 @@ pub(crate) unsafe fn master_channel_write_file_block(
 ) -> Result<(), ffi::ParamError> {
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
-    let association = dnp3::ffi::association(address, channel.handle.clone());
-    let block_data = block_data
+    let block_data = &block_data
         .as_ref()
         .ok_or(ffi::ParamError::NullParameter)?
-        .inner
-        .clone();
-    let promise = sfio_promise::wrap(callback);
-
+        .inner;
     let mut block_num = dnp3::ffi::block_number(block_number);
     if last_block {
         block_num.set_last();
     }
-
-    let task = async move {
-        let res = association
-            .write_file_block(FileHandle::new(file_handle), block_num, block_data)
-            .await;
-        promise.complete(res);
-    };
-
-    channel.runtime.spawn(task)?;
+    let handle = FileHandle::new(file_handle);
+    requests::write_file_block(
+        &channel.handle,
+        address,
+        handle,
+        block_num,
+        || block_data.clone(),
+        || completion(callback),
+    )?;
     Ok(())
 }
 
@@ -1026,15 +942,8 @@ pub(crate) unsafe fn master_channel_close_file(
 ) -> Result<(), ffi::ParamError> {
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
-    let association = dnp3::ffi::association(address, channel.handle.clone());
-    let promise = sfio_promise::wrap(callback);
-
-    let task = async move {
-        let res = association.close_file(FileHandle::new(file_handle)).await;
-        promise.complete(res);
-    };
-
-    channel.runtime.spawn(task)?;
+    let handle = FileHandle::new(file_handle);
+    requests::close_file(&channel.handle, address, handle, || completion(callback))?;
     Ok(())
 }
 
@@ -1046,15 +955,7 @@ pub(crate) unsafe fn master_channel_check_link_status(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
 
-    let association = dnp3::ffi::association(address, channel.handle.clone());
-    let promise = sfio_promise::wrap(callback);
-
-    let task = async move {
-        let res = association.check_link_status().await;
-        promise.complete(res);
-    };
-
-    channel.runtime.spawn(task)?;
+    requests::check_link_status(&channel.handle, address, || completion(callback))?;
     Ok(())
 }
 
@@ -1063,14 +964,7 @@ pub(crate) unsafe fn master_channel_set_decode_level(
     level: ffi::DecodeLevel,
 ) -> Result<(), ffi::ParamError> {
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    // nothing reports the outcome of the spawned request, so refuse here what it would refuse
-    if channel.handle.is_shutdown_or_closed() {
-        return Err(ffi::ParamError::AlreadyShutdown);
-    }
-    let handle = channel.handle.clone();
-    channel
-        .runtime
-        .spawn(async move { handle.set_decode_level(level.into()).await })?;
+    requests::set_decode_level(&channel.handle, level.into())?;
     Ok(())
 }
 
@@ -1205,6 +1099,8 @@ impl TryFrom<ffi::MasterChannelConfig> for MasterChannelConfig {
             decode_level: config.decode_level().clone().into(),
             tx_buffer_size: BufferSize::new(config.tx_buffer_size() as usize)?,
             rx_buffer_size: BufferSize::new(config.rx_buffer_size() as usize)?,
+            request_queue_size: NonZeroUsize::new(config.request_queue_size().into())
+                .unwrap_or(NonZeroUsize::MIN),
         })
     }
 }

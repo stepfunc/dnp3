@@ -1183,7 +1183,10 @@ async fn adding_an_association_fails_for_a_used_address_or_the_wrong_channel_typ
             )
         );
 
-        let (udp_channel, _rx) = MasterChannel::create(MasterChannelType::Udp);
+        let (udp_channel, _rx) = MasterChannel::create(
+            MasterChannelType::Udp,
+            crate::util::channel::DEFAULT_QUEUE_SIZE,
+        );
         let stream = udp_channel
             .add_association(
                 OTHER,
@@ -1806,7 +1809,10 @@ async fn shutdown_lets_a_pending_end_fragment_complete_before_the_session_ends()
 #[tokio::test(start_paused = true)]
 async fn shutdown_during_a_stalled_write_ends_the_session_without_a_link_error() {
     watchdog(async {
-        let (master, rx) = MasterChannel::create(crate::master::MasterChannelType::Stream);
+        let (master, rx) = MasterChannel::create(
+            crate::master::MasterChannelType::Stream,
+            crate::util::channel::DEFAULT_QUEUE_SIZE,
+        );
         let mut task = crate::master::session::task::MasterTask::new(
             crate::util::lifecycle::Enabled::Yes,
             crate::link::reader::LinkModes::test(),

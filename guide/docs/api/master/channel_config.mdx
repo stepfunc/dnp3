@@ -73,9 +73,9 @@ it's disabled or its connection drops.
 
 ## Lifetime
 
-Keep the channel for as long as it should run, and call `shutdown` when you're done. Afterwards, calls that wait for
-the master fail with `AlreadyShutdown`, and requests that complete through a callback or a future fail with a shutdown
-error. Calling `shutdown` again does nothing. In Java and .NET, a channel also shuts down when it's garbage collected,
+Keep the channel for as long as it should run, and call `shutdown` when you're done. Afterwards, calls fail with
+`AlreadyShutdown` (`Shutdown` in Rust), and the bindings refuse a request before making it, so its callback or future
+never completes. Calling `shutdown` again does nothing. In Java and .NET, a channel also shuts down when it's garbage collected,
 so keep a reference to it. In C and C++, destroying it shuts it down and frees it. In C, a channel you've shut down is
 still yours to destroy, but not while another thread is using it. In Rust, the channel runs until you call
 `MasterChannel::shutdown`, or until the `MasterChannel` and every `AssociationHandle` and `PollHandle` created from it
@@ -83,8 +83,19 @@ are dropped.
 
 The master stops at its next wait, on a request, a timer or the connection. A callback that is running finishes first,
 so a request that overlaps the shutdown can still complete. Requests still queued then fail with a shutdown error. In
-Rust they have failed before the channel's final state is reported; in the bindings the failure can be delivered after
-it. Shutting down the runtime is different: it stops each task at its next yield, even one waiting inside a callback.
+Rust, C, C++ and Java they have failed before the channel's final state is reported; in .NET the failure can be
+delivered after it. Shutting down the runtime is different: it stops each task at its next yield, even one waiting inside a callback.
+
+## Request queue
+
+Requests wait in the channel's queue until the master takes them, and each association then queues its own, up to
+`AssociationConfig`'s `max_queued_user_requests` (beyond that, a request fails with `TooManyRequests` through its
+callback or future). In Rust, a request made while the channel's queue is full waits for space. In the bindings, a
+request that completes through a callback or future, `setDecodeLevel` and `readFile` can't wait, so they're refused at
+once with the `TooManyRequests` parameter error, before they're made: limit how many requests you have outstanding and
+retry later. Methods that wait for the master's answer, such as `enable`, `addAssociation` or `getDecodeLevel`, wait for
+space instead. `MasterChannelConfig`'s `request_queue_size` sets how many requests the channel's queue
+holds, 16 by default in Rust and 128 in the bindings.
 
 ## Logging at runtime
 
