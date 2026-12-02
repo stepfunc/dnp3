@@ -37,6 +37,9 @@ overrides only the methods it needs.
 
 The API is annotated for nullable reference types: no argument, return value, struct field or callback argument is null.
 
+The library is trimmable and compatible with NativeAOT, so an application that uses it can be published with
+`PublishTrimmed`, or with `PublishAot` on the [platforms NativeAOT supports](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/#platformarchitecture-restrictions).
+
 ## Mapping
 
 C# is an object-oriented language that supports all the abstract patterns modeled in the code generator. Here's what you need to know.
