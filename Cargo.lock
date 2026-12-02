@@ -982,7 +982,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "oo-bindgen"
 version = "0.8.8"
-source = "git+https://github.com/stepfunc/oo_bindgen?branch=0.9#150ae0a3740a8b7019508c34dd098398b6f8984e"
+source = "git+https://github.com/stepfunc/oo_bindgen?branch=0.9#f7336964e266cc3ff1237cd0591918015f42ccb0"
 dependencies = [
  "backtrace",
  "clap",
