@@ -465,6 +465,7 @@ dependencies = [
  "serde_json",
  "sfio-rustls-config",
  "sfio-tokio-mock-io",
+ "thiserror",
  "tokio",
  "tokio-rustls",
  "tokio-serial",

@@ -829,22 +829,11 @@ impl OctetString {
 }
 
 /// Error returned when creating an octet string longer than 255 bytes
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("octet string length {len} exceeds the maximum of 255 bytes")]
 pub struct OctetStringLengthError {
     len: usize,
 }
-
-impl core::fmt::Display for OctetStringLengthError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(
-            f,
-            "octet string length {} exceeds the maximum of 255 bytes",
-            self.len
-        )
-    }
-}
-
-impl core::error::Error for OctetStringLengthError {}
 
 /// The low 16 bits of a counter, which is how a 32-bit counter rolls over in a 16-bit variation
 pub(crate) fn low_16_bits(value: u32) -> u16 {

@@ -382,43 +382,28 @@ pub trait Get<T> {
 }
 
 /// Errors that can occur when manipulating attributes
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
 pub struct AttrDefError(pub(crate) AttrDefErrorKind);
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum AttrDefErrorKind {
     /// The attribute is already defined
+    #[error("The requested attribute is already defined")]
     AlreadyDefined,
     /// The attribute does not match the type expected for set 0
+    #[error("{0}")]
     BadType(TypeError),
     /// The variation is reserved (0, 254 or 255) and cannot be defined, written, or retrieved
+    #[error("Reserved variation cannot be defined: {0}")]
     ReservedVariation(u8),
     /// The attribute is not writable
+    #[error("Attribute with set = {0:?} and var = {1} cannot be written")]
     NotWritable(AttrSet, u8),
     /// The attribute value cannot be encoded, e.g. a string longer than 255 bytes
+    #[error("{0}")]
     BadValue(BadAttribute),
 }
-
-impl core::fmt::Display for AttrDefError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self.0 {
-            AttrDefErrorKind::BadType(x) => core::fmt::Display::fmt(&x, f),
-            AttrDefErrorKind::ReservedVariation(x) => {
-                write!(f, "Reserved variation cannot be defined: {x}")
-            }
-            AttrDefErrorKind::NotWritable(set, var) => write!(
-                f,
-                "Attribute with set = {set:?} and var = {var} cannot be written"
-            ),
-            AttrDefErrorKind::AlreadyDefined => {
-                f.write_str("The requested attribute is already defined")
-            }
-            AttrDefErrorKind::BadValue(x) => write!(f, "{x}"),
-        }
-    }
-}
-
-impl core::error::Error for AttrDefError {}
 
 impl From<TypeError> for AttrDefErrorKind {
     fn from(value: TypeError) -> Self {

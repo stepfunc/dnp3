@@ -1211,7 +1211,8 @@ impl OwnedAttrValue {
 }
 
 /// Expected type X but received type Y
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("attribute type {actual:?} does not match expected type {expected:?}")]
 pub struct TypeError {
     pub(crate) expected: AttrDataType,
     pub(crate) actual: AttrDataType,
@@ -1222,18 +1223,6 @@ impl TypeError {
         Self { expected, actual }
     }
 }
-
-impl core::fmt::Display for TypeError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(
-            f,
-            "attribute type {:?} does not match expected type {:?}",
-            self.actual, self.expected
-        )
-    }
-}
-
-impl core::error::Error for TypeError {}
 
 impl<'a> AttrValue<'a> {
     pub(crate) fn format(&self, f: &mut Formatter) -> std::fmt::Result {
@@ -1517,58 +1506,37 @@ impl<'a> Attribute<'a> {
 }
 
 /// Possible errors when parsing device attributes
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum AttrParseError {
     /// End of buffer
+    #[error("attr read error")]
     ReadError,
     /// Unknown data type code
+    #[error("Unknown attribute data type: {0}")]
     UnknownDataType(u8),
     /// Only 1, 2, and 4 byte lengths are supported
+    #[error("Unsupported attribute integer length: {0}")]
     BadIntegerLength(u8),
     /// Only 4 and 8 byte floats are supported
+    #[error("Bad attribute floating point length: {0}")]
     BadFloatLength(u8),
     /// Time length must be 6
+    #[error("Time attribute length {0} != 6")]
     BadTimeLength(u8),
     /// Attribute lists must be even in length (2*N) where N is number of pairs
+    #[error("Attribute list has non-even length: {0}")]
     BadAttrListLength(u16),
     /// Visible string is not UTF-8. The DNP3 standard doesn't really define what "visible" means
     /// but this handles ASCII and is more flexible for non-english users.
+    #[error("Attribute visible string is not UTF8: {0}")]
     BadVisibleString(Utf8Error),
     /// Set identifier is not u8
+    #[error("Attribute range or prefix is not [0,255] - value: {0}")]
     SetIdNotU8(u16),
     /// Count != 1
+    #[error("Attribute count {0} != 1")]
     CountNotOne(usize),
 }
-
-impl Display for AttrParseError {
-    fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
-        match self {
-            AttrParseError::ReadError => f.write_str("attr read error"),
-            AttrParseError::UnknownDataType(x) => write!(f, "Unknown attribute data type: {x}"),
-            AttrParseError::BadIntegerLength(x) => {
-                write!(f, "Unsupported attribute integer length: {x}")
-            }
-            AttrParseError::BadFloatLength(x) => {
-                write!(f, "Bad attribute floating point length: {x}")
-            }
-            AttrParseError::BadTimeLength(x) => {
-                write!(f, "Time attribute length {x} != 6")
-            }
-            AttrParseError::BadAttrListLength(x) => {
-                write!(f, "Attribute list has non-even length: {x}")
-            }
-            AttrParseError::BadVisibleString(x) => {
-                write!(f, "Attribute visible string is not UTF8: {x}")
-            }
-            AttrParseError::SetIdNotU8(id) => {
-                write!(f, "Attribute range or prefix is not [0,255] - value: {id}")
-            }
-            AttrParseError::CountNotOne(count) => write!(f, "Attribute count {count} != 1"),
-        }
-    }
-}
-
-impl std::error::Error for AttrParseError {}
 
 impl From<ReadError> for AttrParseError {
     fn from(_: ReadError) -> Self {
