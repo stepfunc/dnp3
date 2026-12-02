@@ -132,24 +132,32 @@ impl Default for DirReadConfig {
 }
 
 /// Errors that can occur during file operations
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
 pub struct FileError(pub(crate) FileErrorKind);
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum FileErrorKind {
     /// Outstation returned an error status code
+    #[error("bad status code: {0:?}")]
     BadStatus(FileStatus),
     /// File handle returned did not match request
+    #[error("file handle returned by outstation did not match the request")]
     WrongHandle,
     /// Outstation indicated no permission to access file
+    #[error("no permission")]
     NoPermission,
     /// Received an unexpected block number
+    #[error("bad block number")]
     BadBlockNum,
     /// File transfer aborted by user
+    #[error("aborted by user")]
     AbortByUser,
     /// Exceeded the maximum length specified by the user
+    #[error("exceeded maximum received length")]
     MaxLengthExceeded,
     /// Generic task error occurred
+    #[error("{0}")]
     Task(TaskErrorKind),
 }
 
@@ -216,28 +224,6 @@ impl From<TaskError> for FileError {
     }
 }
 
-impl std::fmt::Display for FileErrorKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            FileErrorKind::BadStatus(s) => write!(f, "bad status code: {s:?}"),
-            FileErrorKind::NoPermission => f.write_str("no permission"),
-            FileErrorKind::BadBlockNum => f.write_str("bad block number"),
-            FileErrorKind::AbortByUser => f.write_str("aborted by user"),
-            FileErrorKind::Task(t) => std::fmt::Display::fmt(t, f),
-            FileErrorKind::MaxLengthExceeded => f.write_str("exceeded maximum received length"),
-            FileErrorKind::WrongHandle => {
-                f.write_str("file handle returned by outstation did not match the request")
-            }
-        }
-    }
-}
-
-impl std::fmt::Display for FileError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(&self.0, f)
-    }
-}
-
 /// Mode used when opening files
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FileMode {
@@ -274,8 +260,6 @@ impl FileMode {
         }
     }
 }
-
-impl std::error::Error for FileError {}
 
 /// Describes whether a file operation should continue (No) or abort (Yes)
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
@@ -370,20 +354,12 @@ pub struct BlockNumber(u32);
 
 /// Error returned when a block cannot be incremented
 #[non_exhaustive]
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "File block number is at maximum value of {} and cannot be incremented",
+    BlockNumber::MAX_VALUE
+)]
 pub struct FailedBlockIncrement;
-
-impl std::fmt::Display for FailedBlockIncrement {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(
-            f,
-            "File block number is at maximum value of {} and cannot be incremented",
-            BlockNumber::MAX_VALUE
-        )
-    }
-}
-
-impl std::error::Error for FailedBlockIncrement {}
 
 impl BlockNumber {
     const TOP_BIT: u32 = 0x80_00_00_00;

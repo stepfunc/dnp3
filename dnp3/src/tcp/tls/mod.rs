@@ -79,12 +79,15 @@ pub enum CertificateMode {
 }
 
 /// TLS-related errors
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
 pub struct TlsError(pub(crate) TlsErrorKind);
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub(crate) enum TlsErrorKind {
+    #[error("invalid DNS name")]
     InvalidDnsName,
+    #[error("TLS configuration error: {0}")]
     Config(sfio_rustls_config::Error),
 }
 
@@ -97,17 +100,6 @@ impl TlsError {
         Self(TlsErrorKind::Config(err))
     }
 }
-
-impl std::fmt::Display for TlsError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.0 {
-            TlsErrorKind::InvalidDnsName => f.write_str("invalid DNS name"),
-            TlsErrorKind::Config(err) => write!(f, "TLS configuration error: {err}"),
-        }
-    }
-}
-
-impl std::error::Error for TlsError {}
 
 /// Minimum TLS version to allow
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

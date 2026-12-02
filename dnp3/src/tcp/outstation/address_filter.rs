@@ -17,16 +17,9 @@ pub struct WildcardIPv4 {
 
 /// Error returned when an IPv4 wildcard is not in the correct format
 #[non_exhaustive]
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid IPv4 wildcard address")]
 pub struct BadIpv4Wildcard;
-
-impl std::fmt::Display for BadIpv4Wildcard {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("invalid IPv4 wildcard address")
-    }
-}
-
-impl std::error::Error for BadIpv4Wildcard {}
 
 fn get_byte(value: &str) -> Result<Option<u8>, BadIpv4Wildcard> {
     match value {
@@ -142,16 +135,9 @@ impl AddressFilter {
 
 /// Error type returned when a filter conflicts with another filter
 #[non_exhaustive]
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("filter conflicts with an existing filter")]
 pub struct FilterError;
-
-impl std::error::Error for FilterError {}
-
-impl std::fmt::Display for FilterError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("filter conflicts with an existing filter")
-    }
-}
 
 #[cfg(test)]
 mod test {

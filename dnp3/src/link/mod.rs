@@ -93,7 +93,8 @@ pub enum LinkReadMode {
 pub struct EndpointAddress(u16);
 
 /// The specified address is special and may not be used as an EndpointAddress
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("special address ({address}) may not be used as a master or outstation address")]
 pub struct SpecialAddressError {
     address: u16,
 }
@@ -102,18 +103,6 @@ impl SpecialAddressError {
     /// Returns the rejected special address
     pub fn address(&self) -> u16 {
         self.address
-    }
-}
-
-impl core::error::Error for SpecialAddressError {}
-
-impl core::fmt::Display for SpecialAddressError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(
-            f,
-            "special address ({}) may not be used as a master or outstation address",
-            self.address
-        )
     }
 }
 

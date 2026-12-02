@@ -6,13 +6,6 @@
 
 /// Indicates that a task has been shut down
 #[non_exhaustive]
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("request could not be completed because the task has shut down")]
 pub struct Shutdown;
-
-impl std::fmt::Display for Shutdown {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str("request could not be completed because the task has shut down")
-    }
-}
-
-impl std::error::Error for Shutdown {}

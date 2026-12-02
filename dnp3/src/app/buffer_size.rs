@@ -26,7 +26,8 @@ impl<const MIN_SIZE: usize, const DEFAULT_SIZE: usize> TryFrom<usize>
 }
 
 /// Error type returned for invalid buffer sizes
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("provided size {provided} is less than the minimum allowed size of {min}")]
 pub struct BufferSizeError {
     provided: usize,
     min: usize,
@@ -74,18 +75,6 @@ impl<const MIN_SIZE: usize, const DEFAULT_SIZE: usize> Default
         Self(Self::DEFAULT.max(Self::MIN))
     }
 }
-
-impl core::fmt::Display for BufferSizeError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(
-            f,
-            "provided size {} is less than the minimum allowed size of {}",
-            self.provided, self.min,
-        )
-    }
-}
-
-impl core::error::Error for BufferSizeError {}
 
 #[cfg(test)]
 mod test {
