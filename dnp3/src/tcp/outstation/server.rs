@@ -7,7 +7,6 @@
 use std::future::Future;
 use std::net::SocketAddr;
 
-use tokio::sync::mpsc::error::TrySendError;
 use tracing::Instrument;
 
 use crate::app::{Listener, Shutdown};
@@ -19,14 +18,15 @@ use crate::phys::{PhysLayer, Socket};
 use crate::tcp::accept::{Acceptor, Listen};
 use crate::tcp::no_delay::configure_no_delay;
 use crate::tcp::server_task::{NewSession, ServerRoute};
+use crate::tcp::session_slot::SessionOffer;
 use crate::tcp::{AddressFilter, FilterError, ServerHandle, TcpServer};
 use crate::util::shutdown::ShutdownListener;
 
 struct OutstationInfo {
     filter: AddressFilter,
     handle: OutstationHandle,
-    /// how we notify the outstation adapter task to switch to new socket
-    sender: tokio::sync::mpsc::Sender<NewSession>,
+    /// hands the outstation's adapter each connection for it
+    sender: SessionOffer,
 }
 
 impl OutstationInfo {
@@ -289,9 +289,8 @@ impl Router {
     /// Complete any TLS handshake and pass the connection to the outstation's adapter. Fails only
     /// if the adapter is gone; a failed handshake was logged and is dropped.
     ///
-    /// A running outstation takes each connection as it arrives, so its queue fills only while its
-    /// task isn't running: the connection is then closed, rather than waiting and holding up the
-    /// accept loop, and with it every other outstation.
+    /// The handoff never waits, so an outstation that isn't taking connections, such as one whose
+    /// task isn't running, can't hold up the accept loop and every other outstation.
     async fn hand_off<S: Socket>(
         handler: &ServerConnectionHandler,
         route: &OutstationInfo,
@@ -302,16 +301,7 @@ impl Router {
         let Some(phys) = handler.handle(stream, addr).await else {
             return Ok(());
         };
-        match route.sender.try_send(NewSession::new(id, phys)) {
-            Ok(()) => Ok(()),
-            Err(TrySendError::Full(_)) => {
-                tracing::warn!(
-                    "outstation isn't taking connections, closing connection from {addr}"
-                );
-                Ok(())
-            }
-            Err(TrySendError::Closed(_)) => Err(Shutdown),
-        }
+        route.sender.offer(NewSession::new(id, phys))
     }
 }
 
@@ -1411,6 +1401,56 @@ mod tests {
 
                 open.send(()).unwrap();
                 stopped_task.await.unwrap();
+            })
+            .await;
+        }
+
+        /// outstation 1024, which sends nothing until it is asked
+        fn quiet_outstation_1024() -> OutstationConfig {
+            let mut config = test_support::outstation_config(1024, 1);
+            config.unsolicited = false;
+            config
+        }
+
+        // catches a server that drops the newest connection, or queues every one, while its
+        // outstation is held in a callback: once released, it should serve only the newest
+        #[tokio::test(start_paused = true)]
+        async fn an_outstation_held_in_a_callback_then_serves_the_newest_connection() {
+            watchdog(async {
+                let mut server = Server::new(
+                    TcpServer::new("127.0.0.1:0".parse().unwrap()),
+                    LinkErrorMode::Close,
+                );
+                let (entered_tx, entered) = tokio::sync::oneshot::channel();
+                let (open, gate) = tokio::sync::oneshot::channel();
+                let (_handle, future) = add_outstation_no_spawn(
+                    &mut server,
+                    quiet_outstation_1024(),
+                    Box::new(NullApplication),
+                    Box::new(HeldConnected {
+                        entered: Some(entered_tx),
+                        gate: Some(gate),
+                    }),
+                    AddressFilter::Exact(LOOPBACK),
+                )
+                .unwrap();
+                tokio::spawn(future);
+                let (_handle, mut peers) = run_in_memory(server);
+
+                let (_held, _) = peers.connect(LOOPBACK);
+                entered.await.unwrap();
+                let mut waiting: Vec<_> = (0..17).map(|_| peers.connect(LOOPBACK).0).collect();
+                tokio::time::sleep(SETTLE).await;
+                open.send(()).unwrap();
+
+                let mut newest = waiting.pop().unwrap();
+                newest.write_all(&MASTER_REQUEST).await.unwrap();
+                let mut reply = [0; OUTSTATION_REPLY.len()];
+                newest.read_exact(&mut reply).await.unwrap();
+                assert_eq!(reply, OUTSTATION_REPLY);
+                for older in &mut waiting {
+                    assert_closed(older).await;
+                }
             })
             .await;
         }

@@ -7,7 +7,6 @@
 use std::convert::Infallible;
 use std::net::SocketAddr;
 
-use tokio::sync::mpsc;
 use tracing::Instrument;
 
 use crate::app::{Listener, Shutdown};
@@ -15,6 +14,7 @@ use crate::link::reader::LinkModes;
 use crate::outstation::session::task::OutstationTask;
 use crate::outstation::ConnectionState;
 use crate::phys::PhysLayer;
+use crate::tcp::session_slot::{session_slot, SessionInbox, SessionOffer};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 
 /// message that gets sent to OutstationTaskAdapter when
@@ -33,7 +33,7 @@ impl NewSession {
 
 /// What an outstation added to a server needs to receive its connections, before it runs
 pub(crate) struct ServerRoute {
-    receiver: mpsc::Receiver<NewSession>,
+    inbox: SessionInbox,
     listener: Box<dyn Listener<ConnectionState>>,
     pub(crate) link_modes: LinkModes,
     /// the server's address, if it's known before the server binds
@@ -46,15 +46,15 @@ impl ServerRoute {
         listener: Box<dyn Listener<ConnectionState>>,
         link_modes: LinkModes,
         listen: Option<SocketAddr>,
-    ) -> (Self, mpsc::Sender<NewSession>) {
-        let (tx, receiver) = mpsc::channel(16);
+    ) -> (Self, SessionOffer) {
+        let (offer, inbox) = session_slot();
         let route = Self {
-            receiver,
+            inbox,
             listener,
             link_modes,
             listen,
         };
-        (route, tx)
+        (route, offer)
     }
 
     /// The span of the outstation with `address` on this route
@@ -69,7 +69,7 @@ impl ServerRoute {
 
     pub(crate) fn into_adapter(self, task: OutstationTask) -> SessionAdapter {
         SessionAdapter {
-            receiver: self.receiver,
+            inbox: self.inbox,
             task,
             listener: self.listener,
         }
@@ -78,7 +78,7 @@ impl ServerRoute {
 
 /// Wraps an outstation task allowing it to receive new physical layers from a server component
 pub(crate) struct SessionAdapter {
-    receiver: mpsc::Receiver<NewSession>,
+    inbox: SessionInbox,
     task: OutstationTask,
     listener: Box<dyn Listener<ConnectionState>>,
 }
@@ -87,7 +87,7 @@ impl SessionAdapter {
     async fn wait_for_session(&mut self) -> Result<NewSession, Shutdown> {
         loop {
             tokio::select! {
-                session = self.receiver.recv() => {
+                session = self.inbox.next() => {
                     return session.ok_or(Shutdown);
                 }
                 ret = self.task.process_next_message() => {
@@ -104,7 +104,7 @@ impl SessionAdapter {
         // while keeping writes and idle waits cancellable.
         Ok(self
             .task
-            .run_until(io, self.receiver.recv())
+            .run_until(io, self.inbox.next())
             .await?
             .ok_or(Shutdown)?)
     }

@@ -199,7 +199,7 @@ fn spawn_outstation_with(
 ) -> OutstationHandle {
     let udp_config = OutstationUdpConfig::new(local, remote)
         .socket_mode(socket_mode)
-        .retry(RetryStrategy::new(secs(1), secs(4)));
+        .retry(RetryStrategy::new(secs(2), secs(3)));
     let (handle, task) = outstation_builder(config).udp(udp_config);
     spawn_null_outstation(task);
     handle
@@ -409,12 +409,13 @@ async fn outstation_retries_failed_binds_as_its_config_says() {
         let _handle = spawn_outstation(local, remote);
         settle().await;
 
-        // binds fail at 0, 1 and 3 seconds; the next try, at 7 seconds, finds the address free
-        tokio::time::sleep_until(started.checked_add(millis(3001)).unwrap()).await;
+        // with 2 to 3 seconds, binds fail at 0 and 2 seconds and the next try, at 5 seconds, finds
+        // the address free; the default 1 to 10 seconds would bind at 3, a fixed 2 seconds at 4
+        tokio::time::sleep_until(started.checked_add(millis(2001)).unwrap()).await;
         drop(blocker);
-        tokio::time::sleep_until(started.checked_add(millis(6999)).unwrap()).await;
+        tokio::time::sleep_until(started.checked_add(millis(4999)).unwrap()).await;
         assert!(!is_bound(local));
-        tokio::time::sleep_until(started.checked_add(millis(7001)).unwrap()).await;
+        tokio::time::sleep_until(started.checked_add(millis(5001)).unwrap()).await;
         assert!(is_bound(local));
     })
     .await;

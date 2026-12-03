@@ -12,3 +12,4 @@ pub use server::*;
 
 /// wraps a session so that it can switch communication sessions
 pub(crate) mod server_task;
+pub(crate) mod session_slot;
