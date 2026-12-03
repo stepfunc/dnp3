@@ -1440,17 +1440,18 @@ mod tests {
                 let (_held, _) = peers.connect(LOOPBACK);
                 entered.await.unwrap();
                 let mut waiting: Vec<_> = (0..17).map(|_| peers.connect(LOOPBACK).0).collect();
-                tokio::time::sleep(SETTLE).await;
+                let mut newest = waiting.pop().unwrap();
+                // each newer connection closes the one before it while the callback still holds
+                // the outstation
+                for older in &mut waiting {
+                    assert_closed(older).await;
+                }
                 open.send(()).unwrap();
 
-                let mut newest = waiting.pop().unwrap();
                 newest.write_all(&MASTER_REQUEST).await.unwrap();
                 let mut reply = [0; OUTSTATION_REPLY.len()];
                 newest.read_exact(&mut reply).await.unwrap();
                 assert_eq!(reply, OUTSTATION_REPLY);
-                for older in &mut waiting {
-                    assert_closed(older).await;
-                }
             })
             .await;
         }

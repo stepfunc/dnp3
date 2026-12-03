@@ -92,6 +92,13 @@ impl SessionInbox {
     }
 }
 
+impl Drop for SessionInbox {
+    /// A connection offered but not taken is closed with the outstation that would have taken it
+    fn drop(&mut self) {
+        drop(self.take());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,16 +153,21 @@ mod tests {
         .await;
     }
 
-    // catches a server that keeps offering to an outstation that is gone
+    // catches a server that keeps offering to an outstation that is gone, and a connection left open
+    // after the outstation that would have taken it is gone
     #[tokio::test]
     async fn the_offer_side_sees_the_outstation_go() {
         watchdog(async {
             let (offer, inbox) = session_slot();
             assert!(!offer.is_closed());
+            let (pending, mut pending_far) = session(1);
+            offer.offer(pending).unwrap();
             drop(inbox);
+            // the connection offered but never taken closes with the outstation
+            assert_closed(&mut pending_far).await;
             offer.closed().await;
             assert!(offer.is_closed());
-            let (refused, mut far) = session(1);
+            let (refused, mut far) = session(2);
             assert_eq!(offer.offer(refused), Err(Shutdown));
             assert_closed(&mut far).await;
         })
