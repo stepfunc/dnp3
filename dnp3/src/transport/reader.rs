@@ -37,12 +37,12 @@ impl TransportReader<crate::transport::mock::MockTransport> {
 impl<T: Transport> TransportReader<T> {
     pub(crate) fn new(inner: T::Reader) -> Self {
         Self {
-            parse_options: ParseOptions::get_static(),
+            parse_options: ParseOptions::default(),
             inner,
         }
     }
 
-    /// Parse with `options` instead of those read when the reader was created
+    /// Parse responses with `options` instead of the defaults
     pub(crate) fn set_parse_options(&mut self, options: ParseOptions) {
         self.parse_options = options;
     }

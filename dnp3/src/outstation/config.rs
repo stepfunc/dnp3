@@ -4,10 +4,9 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::app::parse::options::ParseOptions;
 use crate::app::{BufferSize, Period, Timeout};
-use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
-use crate::outstation::database::{ClassZeroConfig, EventBufferConfig};
 
 /// Outstation configuration parameters
 ///
@@ -16,11 +15,9 @@ use crate::outstation::database::{ClassZeroConfig, EventBufferConfig};
 pub struct OutstationConfig {
     pub(crate) outstation_address: EndpointAddress,
     pub(crate) master_address: EndpointAddress,
-    pub(crate) event_buffer_config: EventBufferConfig,
     pub(crate) solicited_buffer_size: BufferSize,
     pub(crate) unsolicited_buffer_size: BufferSize,
     pub(crate) rx_buffer_size: BufferSize,
-    pub(crate) decode_level: DecodeLevel,
     pub(crate) confirm_timeout: Timeout,
     pub(crate) select_timeout: Timeout,
     pub(crate) self_address: bool,
@@ -30,9 +27,8 @@ pub struct OutstationConfig {
     pub(crate) max_unsolicited_retries: Option<usize>,
     pub(crate) unsolicited_retry_delay: std::time::Duration,
     pub(crate) keep_alive: Option<Period>,
-    pub(crate) max_read_request_headers: Option<u16>,
     pub(crate) max_controls_per_request: Option<u16>,
-    pub(crate) class_zero: ClassZeroConfig,
+    pub(crate) parse_zero_length_strings: bool,
 }
 
 impl OutstationConfig {
@@ -44,8 +40,6 @@ impl OutstationConfig {
         std::time::Duration::from_secs(5)
     }
 
-    /// Default number of object headers supported in a READ request
-    pub const DEFAULT_MAX_READ_REQUEST_HEADERS: u16 = 64;
     /// Default confirmation timeout
     pub const DEFAULT_CONFIRM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
     /// Default select timeout
@@ -54,29 +48,22 @@ impl OutstationConfig {
     pub const DEFAULT_UNSOLICITED_RETRY_DELAY: std::time::Duration =
         Self::default_unsolicited_retry_delay();
 
-    /// The configured READ selection limit, raised to the default if it's smaller
-    pub(crate) fn read_header_limit(&self) -> u16 {
-        self.max_read_request_headers
-            .map_or(Self::DEFAULT_MAX_READ_REQUEST_HEADERS, |x| {
-                x.max(Self::DEFAULT_MAX_READ_REQUEST_HEADERS)
-            })
+    /// How requests are parsed
+    pub(crate) fn parse_options(&self) -> ParseOptions {
+        ParseOptions {
+            parse_zero_length_strings: self.parse_zero_length_strings,
+        }
     }
 
     /// constructs an `OutstationConfig` with default settings, except for the
     /// master and outstation link addresses which really don't have good defaults
-    pub fn new(
-        outstation_address: EndpointAddress,
-        master_address: EndpointAddress,
-        event_buffer_config: EventBufferConfig,
-    ) -> Self {
+    pub fn new(outstation_address: EndpointAddress, master_address: EndpointAddress) -> Self {
         Self {
             outstation_address,
             master_address,
-            event_buffer_config,
             solicited_buffer_size: BufferSize::default(),
             unsolicited_buffer_size: BufferSize::default(),
             rx_buffer_size: BufferSize::default(),
-            decode_level: DecodeLevel::nothing(),
             confirm_timeout: Timeout::default(),
             select_timeout: Timeout::default(),
             self_address: false,
@@ -86,9 +73,8 @@ impl OutstationConfig {
             max_unsolicited_retries: None,
             unsolicited_retry_delay: Self::DEFAULT_UNSOLICITED_RETRY_DELAY,
             keep_alive: Self::default_keep_alive(),
-            max_read_request_headers: None,
             max_controls_per_request: None,
-            class_zero: ClassZeroConfig::default(),
+            parse_zero_length_strings: false,
         }
     }
 
@@ -116,24 +102,6 @@ impl OutstationConfig {
     pub fn rx_buffer_size(self, value: BufferSize) -> Self {
         Self {
             rx_buffer_size: value,
-            ..self
-        }
-    }
-
-    /// Event buffer configuration
-    #[must_use]
-    pub fn event_buffer_config(self, value: EventBufferConfig) -> Self {
-        Self {
-            event_buffer_config: value,
-            ..self
-        }
-    }
-
-    /// Initial decoding level (default: [`DecodeLevel::nothing`])
-    #[must_use]
-    pub fn decode_level(self, value: DecodeLevel) -> Self {
-        Self {
-            decode_level: value,
             ..self
         }
     }
@@ -231,33 +199,6 @@ impl OutstationConfig {
         }
     }
 
-    /// Limits the selections or headers processed in a READ request (default: `None`, which
-    /// means [`OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS`])
-    ///
-    /// Internally, this controls the size of pre-allocated buffers used to process requests. A
-    /// minimum value of [`OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS`] is always enforced.
-    ///
-    /// A READ processed right away counts only the static selections it makes: one per static
-    /// header that selects points, and one per class 0 type that has points. Event headers,
-    /// and headers that select nothing, don't count. A READ that arrives while the outstation
-    /// waits for an unsolicited confirm is held as pending, and holding it counts each header
-    /// that parses, event headers included.
-    ///
-    /// Past the limit, further selections or headers are ignored, the rest are answered, and
-    /// the response sets the PARAMETER_ERROR IIN bit. Device attributes (group 0) have a
-    /// separate, fixed limit of 32 selections per READ.
-    ///
-    /// Independent of this limit, a READ whose selection visits more points, events or attribute
-    /// sets than a fixed multiple of the database is answered with PARAMETER_ERROR and no
-    /// objects.
-    #[must_use]
-    pub fn max_read_request_headers(self, value: Option<u16>) -> Self {
-        Self {
-            max_read_request_headers: value,
-            ..self
-        }
-    }
-
     /// Maximum number of controls in a single request; `None` means no limit (default: `None`)
     #[must_use]
     pub fn max_controls_per_request(self, value: Option<u16>) -> Self {
@@ -267,11 +208,13 @@ impl OutstationConfig {
         }
     }
 
-    /// Controls responses to class 0 READ requests (default: [`ClassZeroConfig::default`])
+    /// Parse zero-length octet strings, such as g110v0, instead of rejecting them (default: false)
+    ///
+    /// Off by default because accepting them makes resource exhaustion easier.
     #[must_use]
-    pub fn class_zero(self, value: ClassZeroConfig) -> Self {
+    pub fn parse_zero_length_strings(self, value: bool) -> Self {
         Self {
-            class_zero: value,
+            parse_zero_length_strings: value,
             ..self
         }
     }

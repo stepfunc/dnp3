@@ -117,8 +117,8 @@ use crate::app::{BufferSize, FunctionCode, Timeout};
 use crate::link::header::BroadcastConfirmMode;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{
-    Add, AnalogInputConfig, CounterConfig, Database, EventBufferConfig, EventClass, Update,
-    UpdateInfo, UpdateOptions,
+    Add, AnalogInputConfig, CounterConfig, Database, DatabaseConfig, EventBufferConfig, EventClass,
+    Update, UpdateInfo, UpdateOptions,
 };
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::BroadcastAction;
@@ -1707,14 +1707,16 @@ fn config(setup: Setup) -> OutstationConfig {
     config.confirm_timeout = Timeout::from_millis(setup.confirm_ms).unwrap();
     config.unsolicited_retry_delay = Duration::from_millis(setup.retry_ms);
     config.max_unsolicited_retries = setup.max_retries;
-    config.event_buffer_config = EventBufferConfig {
-        max_counter: setup.max_counter,
-        max_analog: setup.max_analog,
-        ..EventBufferConfig::all_types(0)
-    };
     config.solicited_buffer_size = BufferSize::new(setup.solicited_size).unwrap();
     config.unsolicited_buffer_size = BufferSize::new(setup.unsolicited_size).unwrap();
     config
+}
+
+fn database(setup: Setup) -> DatabaseConfig {
+    let events = EventBufferConfig::all_types(0)
+        .max_counter(setup.max_counter)
+        .max_analog(setup.max_analog);
+    DatabaseConfig::new(events)
 }
 
 fn add_points(db: &mut Database) {
@@ -1808,7 +1810,7 @@ async fn step(
 }
 
 async fn check_model(setup: Setup, ops: Vec<Op>) {
-    let mut harness = new_harness(config(setup));
+    let mut harness = new_harness_with(config(setup), database(setup));
     harness.handle.database.transaction(add_points);
     let start = Instant::now();
     let mut model = Model::new(setup);

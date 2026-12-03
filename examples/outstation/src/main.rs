@@ -25,7 +25,7 @@ use tokio_util::codec::LinesCodec;
 
 use dnp3::serial::*;
 use dnp3::tcp::tls::*;
-use dnp3::udp::{spawn_outstation_udp, OutstationUdpConfig, UdpSocketMode};
+use dnp3::udp::{OutstationUdpConfig, UdpSocketMode};
 use dnp3_cli_utils::serial::{DataBitsArg, FlowControlArg, ParityArg, StopBitsArg};
 use dnp3_cli_utils::LogLevel;
 
@@ -237,7 +237,7 @@ async fn run_tcp_server(
     cli: &CliArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // ANCHOR: create_tcp_server
-    let server = Server::new_tcp_server(LinkErrorMode::Close, endpoint);
+    let server = Server::new(TcpServer::new(endpoint), LinkErrorMode::Close);
     // ANCHOR_END: create_tcp_server
 
     run_server(server, cli).await
@@ -249,15 +249,8 @@ async fn run_tcp_client(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let client = TcpClient::new(EndpointList::new(endpoint.to_string()))
         .listener(LogListener::create("client"));
-    let outstation = spawn_outstation_tcp_client(
-        client,
-        get_outstation_config_from_cli(cli),
-        Box::new(ExampleOutstationApplication::new()),
-        Box::new(ExampleOutstationInformation),
-        Box::new(ExampleControlHandler),
-    );
-
-    initialize_database(&outstation);
+    let (outstation, task) = create_outstation(cli).tcp_client(client);
+    spawn_outstation(task);
     // a TCP client outstation starts disabled: enable it to start connecting
     outstation.enable().await?;
     run_outstation(outstation).await
@@ -268,23 +261,10 @@ async fn run_udp(
     remote_endpoint: SocketAddr,
     cli: &CliArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let udp_config = OutstationUdpConfig {
-        local_endpoint,
-        remote_endpoint,
-        socket_mode: UdpSocketMode::OneToOne,
-        link_read_mode: LinkReadMode::Datagram,
-        retry_delay: Timeout::from_secs(5)?,
-    };
-
-    let outstation = spawn_outstation_udp(
-        udp_config,
-        get_outstation_config_from_cli(cli),
-        Box::new(ExampleOutstationApplication::new()),
-        Box::new(ExampleOutstationInformation),
-        Box::new(ExampleControlHandler),
-    );
-
-    initialize_database(&outstation);
+    let udp_config = OutstationUdpConfig::new(local_endpoint, remote_endpoint)
+        .socket_mode(UdpSocketMode::OneToOne);
+    let (outstation, task) = create_outstation(cli).udp(udp_config);
+    spawn_outstation(task);
     run_outstation(outstation).await
 }
 
@@ -306,22 +286,16 @@ async fn run_serial(
         .parity(parity.into())
         .flow_control(flow_control.into());
 
-    let outstation = spawn_outstation_serial_2(
-        port,
-        settings,
-        get_outstation_config_from_cli(cli),
-        RetryStrategy::new(Duration::from_secs(1), Duration::from_secs(60)),
-        // customizable trait that controls outstation behavior
-        Box::new(ExampleOutstationApplication::new()),
-        // customizable trait to receive events about what the outstation is doing
-        Box::new(ExampleOutstationInformation),
-        // customizable trait to process control requests from the master
-        Box::new(ExampleControlHandler),
-        LogListener::create("port"),
-    );
+    let port = SerialPort::new(port, settings)
+        .retry(RetryStrategy::new(
+            Duration::from_secs(1),
+            Duration::from_secs(60),
+        ))
+        .listener(LogListener::create("port"));
+    let (outstation, task) = create_outstation(cli).serial(port);
+    spawn_outstation(task);
     // ANCHOR_END: create_serial_server
 
-    initialize_database(&outstation);
     run_outstation(outstation).await
 }
 
@@ -331,7 +305,8 @@ async fn run_tls_server(
     cli: &CliArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // ANCHOR: create_tls_server
-    let server = Server::new_tls_server(LinkErrorMode::Close, endpoint, config);
+    let mut server = Server::new(TcpServer::new(endpoint), LinkErrorMode::Close);
+    server.tls(config);
     // ANCHOR_END: create_tls_server
 
     run_server(server, cli).await
@@ -339,80 +314,100 @@ async fn run_tls_server(
 
 async fn run_server(mut server: Server, cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
     // ANCHOR: tcp_server_add_outstation
-    let outstation = server.add_outstation(
-        get_outstation_config_from_cli(cli),
-        Box::new(ExampleOutstationApplication::new()),
-        Box::new(ExampleOutstationInformation),
-        Box::new(ExampleControlHandler),
-        LogListener::create("connection"),
+    let (outstation, task) = server.add_outstation(
+        create_outstation(cli),
         AddressFilter::Any,
+        LogListener::create("connection"),
     )?;
+    spawn_outstation(task);
     // ANCHOR_END: tcp_server_add_outstation
-
-    // set up the outstation's database before the server starts accepting connections
-    initialize_database(&outstation);
 
     // ANCHOR: tcp_server_bind
     // dropping the ServerHandle shuts down the server and outstation(s)
-    let _server_handle = server.bind().await?;
+    let (_server_handle, task) = server.bind().await?;
+    tokio::spawn(task.run());
     // ANCHOR_END: tcp_server_bind
 
     run_outstation(outstation).await
 }
 
-/// Add the example's points and attributes to the database
-fn initialize_database(outstation: &OutstationHandle) {
-    // ANCHOR: database_init
-    outstation.transaction(|db| {
-        // initialize POINT_COUNT points of each type
-        for i in 0..POINT_COUNT {
-            db.add(
-                i,
-                Some(EventClass::Class1),
-                // you can explicitly specify the configuration for each point ...
-                BinaryInputConfig::default()
-                    .s_var(StaticBinaryInputVariation::Group1Var1)
-                    .e_var(EventBinaryInputVariation::Group2Var2),
-            );
-            db.add(
-                i,
-                Some(EventClass::Class1),
-                // ... or just use the defaults
-                DoubleBitBinaryInputConfig::default(),
-            );
-            db.add(
-                i,
-                Some(EventClass::Class1),
-                BinaryOutputStatusConfig::default(),
-            );
-            db.add(i, Some(EventClass::Class1), CounterConfig::default());
-            db.add(i, Some(EventClass::Class1), FrozenCounterConfig::default());
-            db.add(
-                i,
-                Some(EventClass::Class1),
-                AnalogInputConfig::default()
-                    .s_var(StaticAnalogInputVariation::Group30Var1)
-                    .e_var(EventAnalogInputVariation::Group32Var1)
-                    .deadband(AnalogDeadband::default()),
-            );
-            db.add(
-                i,
-                Some(EventClass::Class1),
-                AnalogOutputStatusConfig::default(),
-            );
-            db.add(i, Some(EventClass::Class1), OctetStringConfig::default());
-        }
+/// The builder of the example's outstation, with a database holding its points
+fn create_outstation(cli: &CliArgs) -> OutstationBuilder {
+    // ANCHOR: outstation_builder
+    let database = DatabaseConfig::new(get_event_buffer_config());
+    OutstationBuilder::new(get_outstation_config_from_cli(cli), database)
+        // add the points before the outstation exists
+        .database(initialize_database)
+        // override the default decoding
+        .decode_level(AppDecodeLevel::ObjectValues.into())
+    // ANCHOR_END: outstation_builder
+}
 
-        // define device attributes made available to the master
-        let _ = db.define_attr(
-            AttrProp::default(),
-            StringAttr::DeviceManufacturersName.with_value("Step Function I/O"),
+/// Spawn the outstation's task with the example's handlers
+fn spawn_outstation(task: OutstationTask) {
+    // ANCHOR: run_outstation_task
+    tokio::spawn(task.run(
+        // customizable trait that controls outstation behavior
+        Box::new(ExampleOutstationApplication::new()),
+        // customizable trait to receive events about what the outstation is doing
+        Box::new(ExampleOutstationInformation),
+        // customizable trait to process control requests from the master
+        Box::new(ExampleControlHandler),
+    ));
+    // ANCHOR_END: run_outstation_task
+}
+
+/// Add the example's points and attributes to the database
+fn initialize_database(db: &mut Database) {
+    // ANCHOR: database_init
+    // initialize POINT_COUNT points of each type
+    for i in 0..POINT_COUNT {
+        db.add(
+            i,
+            Some(EventClass::Class1),
+            // you can explicitly specify the configuration for each point ...
+            BinaryInputConfig::default()
+                .s_var(StaticBinaryInputVariation::Group1Var1)
+                .e_var(EventBinaryInputVariation::Group2Var2),
         );
-        let _ = db.define_attr(
-            AttrProp::writable(),
-            StringAttr::UserAssignedLocation.with_value("Bend, OR"),
+        db.add(
+            i,
+            Some(EventClass::Class1),
+            // ... or just use the defaults
+            DoubleBitBinaryInputConfig::default(),
         );
-    });
+        db.add(
+            i,
+            Some(EventClass::Class1),
+            BinaryOutputStatusConfig::default(),
+        );
+        db.add(i, Some(EventClass::Class1), CounterConfig::default());
+        db.add(i, Some(EventClass::Class1), FrozenCounterConfig::default());
+        db.add(
+            i,
+            Some(EventClass::Class1),
+            AnalogInputConfig::default()
+                .s_var(StaticAnalogInputVariation::Group30Var1)
+                .e_var(EventAnalogInputVariation::Group32Var1)
+                .deadband(AnalogDeadband::default()),
+        );
+        db.add(
+            i,
+            Some(EventClass::Class1),
+            AnalogOutputStatusConfig::default(),
+        );
+        db.add(i, Some(EventClass::Class1), OctetStringConfig::default());
+    }
+
+    // define device attributes made available to the master
+    let _ = db.define_attr(
+        AttrProp::default(),
+        StringAttr::DeviceManufacturersName.with_value("Step Function I/O"),
+    );
+    let _ = db.define_attr(
+        AttrProp::writable(),
+        StringAttr::UserAssignedLocation.with_value("Bend, OR"),
+    );
     // ANCHOR_END: database_init
 }
 
@@ -573,10 +568,7 @@ fn get_outstation_config_from_cli(cli: &CliArgs) -> OutstationConfig {
         cli.outstation_address,
         // master address
         cli.master_address,
-        get_event_buffer_config(),
-    )
-    // override the default decoding
-    .decode_level(AppDecodeLevel::ObjectValues.into());
+    );
     // ANCHOR_END: outstation_config
     config
 }

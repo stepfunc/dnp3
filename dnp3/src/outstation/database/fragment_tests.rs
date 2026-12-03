@@ -36,13 +36,14 @@ use std::collections::BTreeSet;
 use proptest::prelude::*;
 use scursor::WriteCursor;
 
+use crate::outstation::database::DatabaseConfig;
+
 use crate::app::attr::{AttrProp, AttrSet, OwnedAttrValue, OwnedAttribute};
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, QualifierCode, ResponseHeader, Timestamp, Variation as V};
 use crate::master::extract_recorder::{extract, Value};
 use crate::master::HeaderInfo;
-use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::*;
 use crate::outstation::OutstationApplication;
 
@@ -340,7 +341,7 @@ impl Spec {
 
     fn database(&self) -> DatabaseHandle {
         let handle = DatabaseHandle::new(
-            OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS,
+            DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
             ClassZeroConfig::default(),
             EventBufferConfig::all_types(64),
         );

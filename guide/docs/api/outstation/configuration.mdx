@@ -36,6 +36,21 @@ values={[
 {{#include ../examples/outstation/src/main.rs:outstation_config}}
 ```
 
+In Rust, the event buffers, the class 0 contents and the READ selection limit are part of a `DatabaseConfig`. The
+`OutstationBuilder` takes the configuration and the `DatabaseConfig`, creates the database, and lets you add its points;
+the decode level is set on it too:
+
+```rust
+{{#include ../examples/outstation/src/main.rs:outstation_builder}}
+```
+
+The builder's transport method returns the outstation's handle and an `OutstationTask`. Spawn the future its `run`
+returns, which takes the outstation's handlers:
+
+```rust
+{{#include ../examples/outstation/src/main.rs:run_outstation_task}}
+```
+
 </TabItem>
 <TabItem value="C">
 

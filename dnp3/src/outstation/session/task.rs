@@ -16,7 +16,7 @@ use crate::decode::DecodeLevel;
 use crate::link::reader::LinkModes;
 use crate::link::{EndpointAddress, LinkRole};
 use crate::outstation::config::*;
-use crate::outstation::database::DatabaseHandle;
+use crate::outstation::database::{Database, DatabaseHandle};
 use crate::outstation::traits::{ControlHandler, OutstationApplication, OutstationInformation};
 use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer};
@@ -33,47 +33,51 @@ pub(crate) struct OutstationTask<T: Transport = RealTransport> {
     driver: Driver<T>,
 }
 
-impl OutstationTask {
-    /// Create an `OutstationTask` and return it along with an `OutstationHandle` for controlling it.
-    pub(crate) fn create(
-        initial_state: Enabled,
-        link_modes: LinkModes,
+/// What an outstation session is made from, apart from its transport and handlers: the user's
+/// configuration and database, the queue its handle sends to, and its decode level
+pub(crate) struct OutstationSetup {
+    pub(crate) config: OutstationConfig,
+    pub(crate) database: DatabaseHandle,
+    pub(crate) messages: RequestReceiver<OutstationMessage>,
+    pub(crate) decode_level: DecodeLevel,
+}
+
+impl OutstationSetup {
+    /// The setup of an outstation with `database`, and the handle that controls it
+    pub(crate) fn new(
         config: OutstationConfig,
-        phys_addr: PhysAddr,
-        application: Box<dyn OutstationApplication>,
-        information: Box<dyn OutstationInformation>,
-        control_handler: Box<dyn ControlHandler>,
+        database: Database,
+        decode_level: DecodeLevel,
     ) -> (Self, OutstationHandle) {
-        Self::with_transport(
-            initial_state,
-            link_modes,
+        let database = DatabaseHandle::from_database(database);
+        let (handle, messages) = OutstationHandle::create(database.clone());
+        let setup = Self {
             config,
-            phys_addr,
-            application,
-            information,
-            control_handler,
-        )
+            database,
+            messages,
+            decode_level,
+        };
+        (setup, handle)
     }
 }
 
 impl<T: Transport> OutstationTask<T> {
-    /// Create an `OutstationTask` over a transport and return it along with an `OutstationHandle`
-    /// for controlling it.
+    /// The session of `setup`, over a transport with `link_modes`
     pub(crate) fn with_transport(
         initial_state: Enabled,
         link_modes: LinkModes,
-        config: OutstationConfig,
         phys_addr: PhysAddr,
+        setup: OutstationSetup,
         application: Box<dyn OutstationApplication>,
         information: Box<dyn OutstationInformation>,
         control_handler: Box<dyn ControlHandler>,
-    ) -> (Self, OutstationHandle) {
-        let database = DatabaseHandle::new(
-            config.read_header_limit(),
-            config.class_zero,
-            config.event_buffer_config,
-        );
-        let (handle, rx) = OutstationHandle::create(database.clone());
+    ) -> Self {
+        let OutstationSetup {
+            config,
+            database,
+            messages,
+            decode_level,
+        } = setup;
         let (reader, writer) = T::new(
             link_modes,
             LinkRole::Outstation {
@@ -82,7 +86,6 @@ impl<T: Transport> OutstationTask<T> {
             config.outstation_address,
             config.rx_buffer_size.value(),
         );
-        let decode_level = config.decode_level;
         let clock = TokioClock::new();
         let core = OutstationCore::new(
             &config,
@@ -93,7 +96,7 @@ impl<T: Transport> OutstationTask<T> {
             control_handler,
             clock,
         );
-        let task = Self {
+        Self {
             core,
             driver: Driver {
                 clock,
@@ -101,13 +104,12 @@ impl<T: Transport> OutstationTask<T> {
                 writer: TransportWriter::new(writer),
                 database,
                 control: TaskControl {
-                    messages: rx,
+                    messages,
                     enabled: initial_state,
                     decode_level,
                 },
             },
-        };
-        (task, handle)
+        }
     }
 
     pub(crate) fn enabled(&self) -> Enabled {

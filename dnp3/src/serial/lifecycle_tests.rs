@@ -18,10 +18,10 @@ use std::time::Duration;
 use crate::app::RetryStrategy;
 use crate::link::EndpointAddress;
 use crate::master::{MasterBuilder, MasterChannel, MasterChannelConfig, MasterConfig};
-use crate::outstation::{DefaultControlHandler, OutstationHandle};
-use crate::serial::{PortState, SerialSettings};
+use crate::outstation::OutstationHandle;
+use crate::serial::{PortState, SerialPort, SerialSettings};
 use crate::util::test_support::{
-    outstation_config, watchdog, NullApplication, NullInformation, Timeline,
+    outstation_builder, outstation_config, spawn_null_outstation, watchdog, Timeline,
 };
 
 const MISSING_PORT: &str = "/path/that/does/not/exist/dnp3-test";
@@ -32,16 +32,11 @@ const fn secs(x: u64) -> Duration {
 
 fn spawn_outstation(path: &str, retry: RetryStrategy) -> (OutstationHandle, Timeline<PortState>) {
     let (listener, timeline) = Timeline::new();
-    let handle = crate::serial::spawn_outstation_serial_2(
-        path,
-        SerialSettings::default(),
-        outstation_config(1024, 1),
-        retry,
-        Box::new(NullApplication),
-        Box::new(NullInformation),
-        DefaultControlHandler::create(),
-        listener,
-    );
+    let port = SerialPort::new(path, SerialSettings::default())
+        .retry(retry)
+        .listener(listener);
+    let (handle, task) = outstation_builder(outstation_config(1024, 1)).serial(port);
+    spawn_null_outstation(task);
     (handle, timeline)
 }
 
@@ -50,7 +45,7 @@ fn spawn_master(path: &str, retry_delay: Duration) -> (MasterChannel, Timeline<P
     let (builder, channel) = MasterBuilder::new(MasterChannelConfig::new(MasterConfig::new(
         EndpointAddress::try_new(1).unwrap(),
     )));
-    let port = crate::serial::SerialPort::new(path, SerialSettings::default())
+    let port = SerialPort::new(path, SerialSettings::default())
         .retry(RetryStrategy::new(retry_delay, retry_delay))
         .listener(listener);
     tokio::spawn(builder.serial(port).run());
@@ -99,14 +94,15 @@ async fn master_starts_disabled_and_retries_failed_opens_with_a_fixed_delay() {
 #[cfg(target_os = "linux")]
 mod pty {
     use super::*;
-    use crate::app::Timeout;
+    use crate::app::{Listener, MaybeAsync, Timeout};
+    use crate::master::MasterTask;
     use crate::outstation::OutstationConfig;
     use crate::util::test_support::{
         MASTER_REPLY, MASTER_REQUEST, NULL_UNSOLICITED_HEADER, OUTSTATION_REPLY, OUTSTATION_REQUEST,
     };
     use std::path::PathBuf;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio_serial::{SerialPort, SerialStream};
+    use tokio_serial::{SerialPort as _, SerialStream};
 
     /// A path in the temporary directory that is removed when dropped
     struct Link(PathBuf);
@@ -176,54 +172,31 @@ mod pty {
         assert_eq!(reply, OUTSTATION_REPLY);
     }
 
+    // catches an outstation that opens the path again instead of using the port opened, and one
+    // that stops when that first session ends instead of reopening the path
     #[tokio::test]
-    async fn legacy_outstation_ends_with_its_session_without_reopening_the_port() {
-        watchdog(async {
-            let link = Link::new("legacy-outstation");
-            let mut controller = link.connect();
-            let handle = crate::serial::spawn_outstation_serial(
-                link.path(),
-                SerialSettings::default(),
-                session_config(),
-                Box::new(NullApplication),
-                Box::new(NullInformation),
-                DefaultControlHandler::create(),
-            )
-            .unwrap();
-            exchange(&mut controller).await;
-            tokio::time::pause();
-
-            // end the session, and offer a new port at the same path
-            drop(controller);
-            link.remove();
-            let mut next = link.connect();
-            tokio::time::sleep(secs(10)).await;
-            handle.enable().await.unwrap_err();
-            assert_closed(&mut next).await;
-        })
-        .await;
-    }
-
-    #[cfg(feature = "unstable")]
-    #[tokio::test]
-    async fn opened_outstation_runs_until_its_session_ends() {
+    async fn outstation_on_an_opened_port_uses_it_then_reopens_the_path() {
         watchdog(async {
             let link = Link::new("opened-outstation");
             let mut controller = link.connect();
-            let (outstation, _handle) = crate::serial::SerialOutstation::new(
-                session_config(),
-                Box::new(NullApplication),
-                Box::new(NullInformation),
-                DefaultControlHandler::create(),
-            );
-            let task = outstation
-                .open(link.path(), SerialSettings::default())
+            let (listener, mut timeline) = Timeline::new();
+            let port = SerialPort::new(link.path(), SerialSettings::default())
+                .retry(RetryStrategy::new(secs(1), secs(1)))
+                .listener(listener)
+                .open()
                 .unwrap();
-            let task = tokio::spawn(task.run());
+            // only the descriptor already open reaches this pseudo-terminal now
+            link.remove();
+            let (_handle, task) = outstation_builder(session_config()).open_serial(port);
+            spawn_null_outstation(task);
+            timeline.expect_state(PortState::Open).await;
             exchange(&mut controller).await;
 
             drop(controller);
-            task.await.unwrap();
+            let mut controller = link.connect();
+            timeline.expect_state(PortState::Wait(secs(1))).await;
+            timeline.expect_state(PortState::Open).await;
+            exchange(&mut controller).await;
         })
         .await;
     }
@@ -333,11 +306,7 @@ mod pty {
     fn opened_master(
         path: &str,
         enabled: bool,
-    ) -> (
-        crate::master::MasterTask,
-        MasterChannel,
-        Timeline<PortState>,
-    ) {
+    ) -> (MasterTask, MasterChannel, Timeline<PortState>) {
         let (listener, timeline) = Timeline::new();
         let (task, channel) = opened_master_with(path, enabled, listener);
         (task, channel, timeline)
@@ -348,9 +317,9 @@ mod pty {
     fn opened_master_with(
         path: &str,
         enabled: bool,
-        listener: Box<dyn crate::app::Listener<PortState>>,
-    ) -> (crate::master::MasterTask, MasterChannel) {
-        let port = crate::serial::SerialPort::new(path, SerialSettings::default())
+        listener: Box<dyn Listener<PortState>>,
+    ) -> (MasterTask, MasterChannel) {
+        let port = SerialPort::new(path, SerialSettings::default())
             .retry(RetryStrategy::new(secs(1), secs(1)))
             .listener(listener)
             .open()
@@ -427,16 +396,16 @@ mod pty {
         release: Option<tokio::sync::oneshot::Receiver<()>>,
     }
 
-    impl crate::app::Listener<PortState> for ShutdownGate {
-        fn update(&mut self, value: PortState) -> crate::app::MaybeAsync<()> {
+    impl Listener<PortState> for ShutdownGate {
+        fn update(&mut self, value: PortState) -> MaybeAsync<()> {
             if value != PortState::Shutdown {
-                return crate::app::MaybeAsync::ready(());
+                return MaybeAsync::ready(());
             }
             if let Some(shutdown) = self.shutdown.take() {
                 shutdown.send(()).unwrap();
             }
             let release = self.release.take();
-            crate::app::MaybeAsync::asynchronous(async move {
+            MaybeAsync::asynchronous(async move {
                 if let Some(release) = release {
                     drop(release.await);
                 }
@@ -481,7 +450,7 @@ mod pty {
             let _context = runtime.enter();
             link.connect()
         };
-        let err = crate::serial::SerialPort::new(link.path(), SerialSettings::default())
+        let err = SerialPort::new(link.path(), SerialSettings::default())
             .open()
             .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::Other);

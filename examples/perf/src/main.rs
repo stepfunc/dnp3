@@ -264,49 +264,52 @@ impl Pair {
     }
 
     async fn spawn_outstation(config: TestConfig) -> (ServerHandle, OutstationHandle) {
-        let mut server =
-            Server::new_tcp_server(LinkErrorMode::Close, SocketAddr::new(Self::LOCALHOST, 0));
-        let outstation = server
-            .add_outstation(
-                Self::get_outstation_config(config.outstation_level),
-                Box::new(NullOutstationApplication),
-                Box::new(NullOutstationInformation),
-                // accept every control without touching the database, so that DIRECT_OPERATE
-                // times the success path and generates no events
-                DefaultControlHandler::with_status(CommandStatus::Success),
-                NullListener::create(),
-                AddressFilter::Any,
-            )
+        let mut server = Server::new(
+            TcpServer::new(SocketAddr::new(Self::LOCALHOST, 0)),
+            LinkErrorMode::Close,
+        );
+
+        let database = DatabaseConfig::new(EventBufferConfig::all_types(100));
+        let builder = OutstationBuilder::new(Self::get_outstation_config(), database)
+            .database(|db| {
+                for i in 0..=config.max_index {
+                    db.add(
+                        i,
+                        Some(EventClass::Class1),
+                        BinaryInputConfig::default()
+                            .s_var(StaticBinaryInputVariation::Group1Var2)
+                            .e_var(EventBinaryInputVariation::Group2Var2),
+                    );
+                    db.add(
+                        i,
+                        Some(EventClass::Class1),
+                        CounterConfig::default()
+                            .s_var(StaticCounterVariation::Group20Var2)
+                            .e_var(EventCounterVariation::Group22Var5),
+                    );
+                    db.add(
+                        i,
+                        Some(EventClass::Class1),
+                        AnalogInputConfig::default()
+                            .s_var(StaticAnalogInputVariation::Group30Var1)
+                            .e_var(EventAnalogInputVariation::Group32Var3),
+                    );
+                }
+            })
+            .decode_level(config.outstation_level);
+        let (outstation, task) = server
+            .add_outstation(builder, AddressFilter::Any, NullListener::create())
             .unwrap();
+        tokio::spawn(task.run(
+            Box::new(NullOutstationApplication),
+            Box::new(NullOutstationInformation),
+            // accept every control without touching the database, so that DIRECT_OPERATE
+            // times the success path and generates no events
+            DefaultControlHandler::with_status(CommandStatus::Success),
+        ));
 
-        // set up the database
-        outstation.transaction(|db| {
-            for i in 0..=config.max_index {
-                db.add(
-                    i,
-                    Some(EventClass::Class1),
-                    BinaryInputConfig::default()
-                        .s_var(StaticBinaryInputVariation::Group1Var2)
-                        .e_var(EventBinaryInputVariation::Group2Var2),
-                );
-                db.add(
-                    i,
-                    Some(EventClass::Class1),
-                    CounterConfig::default()
-                        .s_var(StaticCounterVariation::Group20Var2)
-                        .e_var(EventCounterVariation::Group22Var5),
-                );
-                db.add(
-                    i,
-                    Some(EventClass::Class1),
-                    AnalogInputConfig::default()
-                        .s_var(StaticAnalogInputVariation::Group30Var1)
-                        .e_var(EventAnalogInputVariation::Group32Var3),
-                );
-            }
-        });
-
-        let server_handle = server.bind().await.unwrap();
+        let (server_handle, task) = server.bind().await.unwrap();
+        tokio::spawn(task.run());
 
         (server_handle, outstation)
     }
@@ -364,13 +367,8 @@ impl Pair {
         AssociationConfig::quiet().enable_unsol_classes(EventClasses::all())
     }
 
-    fn get_outstation_config(level: DecodeLevel) -> OutstationConfig {
-        OutstationConfig::new(
-            Self::outstation_address(),
-            Self::master_address(),
-            EventBufferConfig::all_types(100),
-        )
-        .decode_level(level)
+    fn get_outstation_config() -> OutstationConfig {
+        OutstationConfig::new(Self::outstation_address(), Self::master_address())
     }
 }
 

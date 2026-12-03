@@ -5,14 +5,16 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::convert::Infallible;
+use std::net::SocketAddr;
 
-use tokio::sync::mpsc;
 use tracing::Instrument;
 
 use crate::app::{Listener, Shutdown};
+use crate::link::reader::LinkModes;
 use crate::outstation::session::task::OutstationTask;
 use crate::outstation::ConnectionState;
 use crate::phys::PhysLayer;
+use crate::tcp::session_slot::{session_slot, SessionInbox, SessionOffer};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 
 /// message that gets sent to OutstationTaskAdapter when
@@ -29,33 +31,63 @@ impl NewSession {
     }
 }
 
+/// What an outstation added to a server needs to receive its connections, before it runs
+pub(crate) struct ServerRoute {
+    inbox: SessionInbox,
+    listener: Box<dyn Listener<ConnectionState>>,
+    pub(crate) link_modes: LinkModes,
+    /// the server's address, if it's known before the server binds
+    listen: Option<SocketAddr>,
+}
+
+impl ServerRoute {
+    /// A route, and the sender through which the server hands it connections
+    pub(crate) fn create(
+        listener: Box<dyn Listener<ConnectionState>>,
+        link_modes: LinkModes,
+        listen: Option<SocketAddr>,
+    ) -> (Self, SessionOffer) {
+        let (offer, inbox) = session_slot();
+        let route = Self {
+            inbox,
+            listener,
+            link_modes,
+            listen,
+        };
+        (route, offer)
+    }
+
+    /// The span of the outstation with `address` on this route
+    pub(crate) fn span(&self, address: u16) -> tracing::Span {
+        match self.listen {
+            Some(listen) => {
+                tracing::info_span!("dnp3-outstation-tcp", "listen" = ?listen, "addr" = address)
+            }
+            None => tracing::info_span!("dnp3-outstation-tcp", "addr" = address),
+        }
+    }
+
+    pub(crate) fn into_adapter(self, task: OutstationTask) -> SessionAdapter {
+        SessionAdapter {
+            inbox: self.inbox,
+            task,
+            listener: self.listener,
+        }
+    }
+}
+
 /// Wraps an outstation task allowing it to receive new physical layers from a server component
-pub(crate) struct ServerTask {
-    receiver: mpsc::Receiver<NewSession>,
+pub(crate) struct SessionAdapter {
+    inbox: SessionInbox,
     task: OutstationTask,
     listener: Box<dyn Listener<ConnectionState>>,
 }
 
-impl ServerTask {
-    pub(crate) fn create(
-        task: OutstationTask,
-        listener: Box<dyn Listener<ConnectionState>>,
-    ) -> (Self, mpsc::Sender<NewSession>) {
-        let (tx, rx) = mpsc::channel(16);
-        (
-            Self {
-                receiver: rx,
-                task,
-                listener,
-            },
-            tx,
-        )
-    }
-
+impl SessionAdapter {
     async fn wait_for_session(&mut self) -> Result<NewSession, Shutdown> {
         loop {
             tokio::select! {
-                session = self.receiver.recv() => {
+                session = self.inbox.next() => {
                     return session.ok_or(Shutdown);
                 }
                 ret = self.task.process_next_message() => {
@@ -72,7 +104,7 @@ impl ServerTask {
         // while keeping writes and idle waits cancellable.
         Ok(self
             .task
-            .run_until(io, self.receiver.recv())
+            .run_until(io, self.inbox.next())
             .await?
             .ok_or(Shutdown)?)
     }

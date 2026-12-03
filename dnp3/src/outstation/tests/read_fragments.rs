@@ -14,7 +14,6 @@ use std::ops::Range;
 use crate::app::attr::*;
 use crate::app::measurement::*;
 use crate::app::BufferSize;
-use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::*;
 use crate::outstation::tests::harness::*;
 use crate::outstation::BufferState;
@@ -46,11 +45,14 @@ const FIN_SEQ_2: u8 = 0x42;
 /// fragment
 const EVENTS_IN_MIN_FRAGMENT: u16 = 80;
 
-fn config_with_buffer(size: usize) -> OutstationConfig {
+/// a harness whose solicited fragments are `size` bytes, buffering 100 events of each type
+fn harness_with_buffer(size: usize) -> OutstationHarness {
     let mut config = get_default_config();
     config.solicited_buffer_size = BufferSize::new(size).unwrap();
-    config.event_buffer_config = EventBufferConfig::all_types(100);
-    config
+    new_harness_with(
+        config,
+        DatabaseConfig::new(EventBufferConfig::all_types(100)),
+    )
 }
 
 /// the fragment size that g2v1 events 0 to `count - 1` exactly fill
@@ -146,7 +148,7 @@ fn add_oversize_octet_string(db: &mut Database) {
 #[tokio::test]
 async fn unreadable_octet_string_ends_read_without_confirm() {
     crate::util::test_support::watchdog(async {
-        let mut harness = new_harness(config_with_buffer(<BufferSize>::MIN));
+        let mut harness = harness_with_buffer(<BufferSize>::MIN);
         harness
             .handle
             .database
@@ -166,7 +168,7 @@ async fn unreadable_octet_string_ends_read_without_confirm() {
 #[tokio::test]
 async fn unreadable_octet_string_ends_later_fragment_without_confirm() {
     crate::util::test_support::watchdog(async {
-        let mut harness = new_harness(config_with_buffer(<BufferSize>::MIN));
+        let mut harness = harness_with_buffer(<BufferSize>::MIN);
         harness.handle.database.transaction(|db| {
             db.add(0, None, BinaryInputConfig::default());
             add_oversize_octet_string(db);
@@ -244,7 +246,7 @@ async fn expect_first_and_confirm(
 async fn events_that_exactly_fill_a_fragment_leave_static_data_for_the_next() {
     let count = EVENTS_IN_MIN_FRAGMENT;
     assert_eq!(exact_fragment_for_events(count), <BufferSize>::MIN);
-    let mut harness = new_harness(config_with_buffer(<BufferSize>::MIN));
+    let mut harness = harness_with_buffer(<BufferSize>::MIN);
     harness
         .handle
         .database
@@ -293,7 +295,7 @@ const COUNTER_0_EVENT: &[u8] = &[
 #[tokio::test]
 async fn event_one_byte_past_a_fragment_moves_to_the_next_ahead_of_static_data() {
     let binaries = BINARIES_BEFORE_COUNTER;
-    let mut harness = new_harness(config_with_buffer(COUNTER_ONE_BYTE_SHORT));
+    let mut harness = harness_with_buffer(COUNTER_ONE_BYTE_SHORT);
     harness
         .handle
         .database
@@ -341,7 +343,7 @@ const VALUES_AFTER_ONE_EVENT: u16 = 230;
 #[tokio::test]
 async fn an_event_and_static_data_that_exactly_fill_a_fragment_are_sent_in_one() {
     let count = VALUES_AFTER_ONE_EVENT;
-    let mut harness = new_harness(config_with_buffer(<BufferSize>::MIN));
+    let mut harness = harness_with_buffer(<BufferSize>::MIN);
     harness.handle.database.transaction(add_binaries(count, 1));
 
     let expected = response(
@@ -364,7 +366,7 @@ async fn an_event_and_static_data_that_exactly_fill_a_fragment_are_sent_in_one()
 #[tokio::test]
 async fn static_value_one_byte_past_an_event_fragment_is_sent_in_the_next() {
     let count = VALUES_AFTER_ONE_EVENT + 1;
-    let mut harness = new_harness(config_with_buffer(<BufferSize>::MIN));
+    let mut harness = harness_with_buffer(<BufferSize>::MIN);
     harness.handle.database.transaction(add_binaries(count, 1));
 
     harness
@@ -396,7 +398,7 @@ async fn static_value_one_byte_past_an_event_fragment_is_sent_in_the_next() {
 #[tokio::test]
 async fn events_that_exactly_fill_a_fragment_leave_attributes_for_the_next() {
     let count = EVENTS_IN_MIN_FRAGMENT;
-    let mut harness = new_harness(config_with_buffer(<BufferSize>::MIN));
+    let mut harness = harness_with_buffer(<BufferSize>::MIN);
     harness
         .handle
         .database
@@ -427,7 +429,7 @@ async fn events_that_exactly_fill_a_fragment_leave_attributes_for_the_next() {
 #[tokio::test]
 async fn event_one_byte_past_a_fragment_moves_to_the_next_ahead_of_attributes() {
     let binaries = BINARIES_BEFORE_COUNTER;
-    let mut harness = new_harness(config_with_buffer(COUNTER_ONE_BYTE_SHORT));
+    let mut harness = harness_with_buffer(COUNTER_ONE_BYTE_SHORT);
     harness
         .handle
         .database
@@ -475,7 +477,7 @@ const VALUES_BEFORE_ONE_ATTRIBUTE: u16 = 230;
 #[tokio::test]
 async fn static_data_and_an_attribute_that_exactly_fill_a_fragment_are_sent_in_one() {
     let count = VALUES_BEFORE_ONE_ATTRIBUTE;
-    let mut harness = new_harness(config_with_buffer(<BufferSize>::MIN));
+    let mut harness = harness_with_buffer(<BufferSize>::MIN);
     harness.handle.database.transaction(add_binaries(count, 0));
     harness
         .handle
@@ -500,7 +502,7 @@ async fn static_data_and_an_attribute_that_exactly_fill_a_fragment_are_sent_in_o
 #[tokio::test]
 async fn attribute_one_byte_past_a_static_fragment_is_sent_in_the_next() {
     let count = VALUES_BEFORE_ONE_ATTRIBUTE;
-    let mut harness = new_harness(config_with_buffer(<BufferSize>::MIN));
+    let mut harness = harness_with_buffer(<BufferSize>::MIN);
     harness.handle.database.transaction(add_binaries(count, 0));
     harness
         .handle
@@ -534,7 +536,7 @@ const COUNTERS_IN_MIN_FRAGMENT: u16 = 47;
 #[tokio::test]
 async fn class_0_and_attributes_span_fragments_without_a_confirm_for_the_last() {
     let count = 2 * COUNTERS_IN_MIN_FRAGMENT + 6;
-    let mut harness = new_harness(config_with_buffer(<BufferSize>::MIN));
+    let mut harness = harness_with_buffer(<BufferSize>::MIN);
     harness.handle.database.transaction(|db| {
         for index in 0..count {
             db.add(index, Some(EventClass::Class1), CounterConfig::default());
@@ -620,7 +622,7 @@ const UNSYNCHRONIZED_START: u64 = 1000;
 #[tokio::test]
 async fn unsynchronized_g2v2_events_continue_after_a_new_cto_in_the_next_fragment() {
     let count = RELATIVE_EVENTS_IN_MIN_FRAGMENT;
-    let mut harness = new_harness(config_with_buffer(<BufferSize>::MIN));
+    let mut harness = harness_with_buffer(<BufferSize>::MIN);
     harness.handle.database.transaction(|db| {
         for index in 0..count + 2 {
             db.add(
@@ -698,7 +700,7 @@ async fn unsynchronized_g4v2_event_whose_cto_does_not_fit_starts_the_next_fragme
             Time::synchronized(SYNCHRONIZED_START + 100),
         ])
         .collect();
-    let mut harness = new_harness(config_with_buffer(CTO_EVENT_ONE_BYTE_SHORT));
+    let mut harness = harness_with_buffer(CTO_EVENT_ONE_BYTE_SHORT);
     harness.handle.database.transaction(|db| {
         for (index, time) in (0..).zip(times.iter().copied()) {
             db.add(
@@ -780,8 +782,10 @@ async fn confirm_unsolicited(
 async fn enabled_unsolicited_harness(size: usize) -> OutstationHarness {
     let mut config = get_default_unsolicited_config();
     config.unsolicited_buffer_size = BufferSize::new(size).unwrap();
-    config.event_buffer_config = EventBufferConfig::all_types(100);
-    let mut harness = new_harness(config);
+    let mut harness = new_harness_with(
+        config,
+        DatabaseConfig::new(EventBufferConfig::all_types(100)),
+    );
     confirm_null_unsolicited(&mut harness).await;
     enable_unsolicited(&mut harness).await;
     harness

@@ -9,6 +9,8 @@
     reason = "tests compute expected counts and fragment sizes"
 )]
 
+use crate::outstation::database::DatabaseConfig;
+
 use crate::app::attr::*;
 use crate::app::measurement::*;
 use crate::app::BufferSize;
@@ -32,10 +34,12 @@ const READ_CLASS_1: &[u8] = &[0x3C, 0x02, 0x06];
 /// g0v254 (all attributes), 8-bit start/stop, set 0
 const READ_ALL_ATTRIBUTES_SET_0: &[u8] = &[0x00, 0xFE, 0x00, 0x00, 0x00];
 
-fn config_with_max_read_headers(max: Option<u16>) -> OutstationConfig {
-    let mut config = get_default_config();
-    config.max_read_request_headers = max;
-    config
+/// the harness's database, selecting up to `max` headers per READ if given
+fn database_with_max_read_selection(max: Option<u16>) -> DatabaseConfig {
+    match max {
+        Some(max) => default_database().max_read_selection(max),
+        None => default_database(),
+    }
 }
 
 fn read_request(header: &[u8], count: usize) -> Vec<u8> {
@@ -64,8 +68,8 @@ fn binary_0_response(reported: usize, iin2: u8) -> Vec<u8> {
     response
 }
 
-async fn test_binary_0_reads(config: OutstationConfig, count: usize, reported: usize, iin2: u8) {
-    let mut harness = new_harness(config);
+async fn test_binary_0_reads(database: DatabaseConfig, count: usize, reported: usize, iin2: u8) {
+    let mut harness = new_harness_with(get_default_config(), database);
     harness.handle.database.transaction(add_binary_0);
     harness
         .test_request_response(
@@ -77,15 +81,15 @@ async fn test_binary_0_reads(config: OutstationConfig, count: usize, reported: u
 
 #[tokio::test]
 async fn read_with_the_default_header_limit_has_no_error() {
-    let max = usize::from(OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS);
-    test_binary_0_reads(config_with_max_read_headers(None), max, max, 0).await;
+    let max = usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION);
+    test_binary_0_reads(database_with_max_read_selection(None), max, max, 0).await;
 }
 
 #[tokio::test]
 async fn read_past_the_default_header_limit_sets_parameter_error() {
-    let max = usize::from(OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS);
+    let max = usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION);
     test_binary_0_reads(
-        config_with_max_read_headers(None),
+        database_with_max_read_selection(None),
         max + 1,
         max,
         iin2::PARAMETER_ERROR,
@@ -95,9 +99,9 @@ async fn read_past_the_default_header_limit_sets_parameter_error() {
 
 #[tokio::test]
 async fn read_header_limit_follows_the_configured_value() {
-    test_binary_0_reads(config_with_max_read_headers(Some(100)), 100, 100, 0).await;
+    test_binary_0_reads(database_with_max_read_selection(Some(100)), 100, 100, 0).await;
     test_binary_0_reads(
-        config_with_max_read_headers(Some(100)),
+        database_with_max_read_selection(Some(100)),
         101,
         100,
         iin2::PARAMETER_ERROR,
@@ -107,10 +111,10 @@ async fn read_header_limit_follows_the_configured_value() {
 
 #[tokio::test]
 async fn read_header_limit_below_the_default_uses_the_default() {
-    let max = usize::from(OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS);
-    test_binary_0_reads(config_with_max_read_headers(Some(10)), max, max, 0).await;
+    let max = usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION);
+    test_binary_0_reads(database_with_max_read_selection(Some(10)), max, max, 0).await;
     test_binary_0_reads(
-        config_with_max_read_headers(Some(10)),
+        database_with_max_read_selection(Some(10)),
         max + 1,
         max,
         iin2::PARAMETER_ERROR,
@@ -142,7 +146,7 @@ async fn class_0_read_uses_a_static_selection_per_installed_type() {
 #[tokio::test]
 async fn read_of_event_classes_past_the_header_limit_has_no_error() {
     let mut harness = new_harness(get_default_config());
-    let count = usize::from(OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS) + 1;
+    let count = usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION) + 1;
     harness
         .test_request_response(&read_request(READ_CLASS_1, count), &empty_response(0, 0))
         .await;
@@ -162,9 +166,10 @@ async fn deferred_read(
     header: &[u8],
     count: usize,
 ) -> Vec<u8> {
-    let mut config = get_default_unsolicited_config();
-    config.max_read_request_headers = max_read_headers;
-    let mut harness = new_harness(config);
+    let mut harness = new_harness_with(
+        get_default_unsolicited_config(),
+        database_with_max_read_selection(max_read_headers),
+    );
 
     harness.expect_response(&null_unsolicited(0)).await;
     harness.send_and_process(&unsolicited_confirm(0)).await;
@@ -195,7 +200,7 @@ async fn deferred_read(
 
 #[tokio::test]
 async fn deferred_read_with_the_default_header_limit_has_no_error() {
-    let max = usize::from(OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS);
+    let max = usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION);
     assert_eq!(deferred_read_iin2(None, READ_BINARY_0, max).await, 0);
 }
 
@@ -214,13 +219,13 @@ async fn deferred_read_past_the_configured_header_limit_sets_parameter_error() {
 
 #[tokio::test]
 async fn deferred_read_header_limit_below_the_default_uses_the_default() {
-    let max = usize::from(OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS);
+    let max = usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION);
     assert_eq!(deferred_read_iin2(Some(10), READ_BINARY_0, max).await, 0);
 }
 
 #[tokio::test]
 async fn deferred_read_past_the_default_when_configured_below_it_sets_parameter_error() {
-    let max = usize::from(OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS);
+    let max = usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION);
     assert_eq!(
         deferred_read_iin2(Some(10), READ_BINARY_0, max + 1).await,
         iin2::PARAMETER_ERROR
@@ -229,13 +234,13 @@ async fn deferred_read_past_the_default_when_configured_below_it_sets_parameter_
 
 #[tokio::test]
 async fn deferred_read_of_event_classes_at_the_header_limit_has_no_error() {
-    let max = usize::from(OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS);
+    let max = usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION);
     assert_eq!(deferred_read_iin2(None, READ_CLASS_1, max).await, 0);
 }
 
 #[tokio::test]
 async fn deferred_read_header_limit_counts_event_class_headers() {
-    let max = usize::from(OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS);
+    let max = usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION);
     assert_eq!(
         deferred_read_iin2(None, READ_CLASS_1, max + 1).await,
         iin2::PARAMETER_ERROR
@@ -273,8 +278,8 @@ fn define_serial_number(database: &mut Database) {
 /// g0v248 (device serial number), set 0, visible string "S"
 const SERIAL_NUMBER: &[u8] = &[0x00, 0xF8, 0x00, 0x00, 0x00, 0x01, 0x01, b'S'];
 
-async fn test_attribute_reads(config: OutstationConfig, count: usize, reported: usize, iin2: u8) {
-    let mut harness = new_harness(config);
+async fn test_attribute_reads(database: DatabaseConfig, count: usize, reported: usize, iin2: u8) {
+    let mut harness = new_harness_with(get_default_config(), database);
     harness.handle.database.transaction(define_serial_number);
     let mut response = empty_response(0, iin2).to_vec();
     for _ in 0..reported {
@@ -287,18 +292,18 @@ async fn test_attribute_reads(config: OutstationConfig, count: usize, reported: 
 
 #[tokio::test]
 async fn read_of_32_attribute_selections_has_no_error() {
-    test_attribute_reads(get_default_config(), 32, 32, 0).await;
+    test_attribute_reads(default_database(), 32, 32, 0).await;
 }
 
 #[tokio::test]
 async fn read_of_33_attribute_selections_sets_parameter_error() {
-    test_attribute_reads(get_default_config(), 33, 32, iin2::PARAMETER_ERROR).await;
+    test_attribute_reads(default_database(), 33, 32, iin2::PARAMETER_ERROR).await;
 }
 
 #[tokio::test]
 async fn attribute_selection_limit_does_not_follow_the_header_limit() {
     test_attribute_reads(
-        config_with_max_read_headers(Some(100)),
+        database_with_max_read_selection(Some(100)),
         33,
         32,
         iin2::PARAMETER_ERROR,

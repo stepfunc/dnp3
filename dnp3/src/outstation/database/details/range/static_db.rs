@@ -11,7 +11,6 @@ use std::ops::RangeBounds;
 use crate::app::measurement::*;
 use crate::app::parse::range::Range;
 use crate::app::Iin2;
-use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::assign::Assignment;
 use crate::outstation::database::config::AnalogDeadband;
 use crate::outstation::database::details::family::Family;
@@ -20,6 +19,7 @@ use crate::outstation::database::details::range::writer::RangeWriter;
 use crate::outstation::database::details::{Visits, WriteProgress};
 use crate::outstation::database::read::StaticTarget;
 use crate::outstation::database::variations::*;
+use crate::outstation::database::DatabaseConfig;
 use crate::outstation::database::{ClassZeroConfig, EventClass, EventMode, UpdateOptions};
 use crate::outstation::{PointIndices, PointType};
 
@@ -346,7 +346,7 @@ pub(crate) struct StaticDatabase {
 impl Default for StaticDatabase {
     fn default() -> Self {
         Self::new(
-            OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS,
+            DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
             ClassZeroConfig::default(),
         )
     }
@@ -1934,12 +1934,12 @@ mod tests {
         let mut db = db_with_one_counter();
         assert_eq!(
             selections_until_parameter_error(&mut db),
-            usize::from(OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS)
+            usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION)
         );
         // a selection past the limit selects nothing
         assert_eq!(
             db.selection_count(),
-            usize::from(OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS)
+            usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION)
         );
     }
 
@@ -1951,7 +1951,7 @@ mod tests {
         assert_eq!(db.selection_count(), 0);
         assert_eq!(
             selections_until_parameter_error(&mut db),
-            usize::from(OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS)
+            usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION)
         );
     }
 }

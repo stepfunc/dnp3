@@ -85,13 +85,17 @@ fn check_confirmed(harness: &mut OutstationHarness, cleared: Range<u64>, remaini
 fn min_fragment_config() -> OutstationConfig {
     let mut config = get_default_config();
     config.solicited_buffer_size = BufferSize::min();
-    config.event_buffer_config = EventBufferConfig::all_types(100);
     config
+}
+
+/// room for the events of a two-fragment READ
+fn events_database() -> DatabaseConfig {
+    DatabaseConfig::new(EventBufferConfig::all_types(100))
 }
 
 /// one more event than fits in the first of a series of minimum fragments
 async fn two_fragment_harness() -> (OutstationHarness, Vec<u8>, Vec<u8>) {
-    let mut harness = new_harness(min_fragment_config());
+    let mut harness = new_harness_with(min_fragment_config(), events_database());
     let count = EVENTS_IN_MIN_FRAGMENT + 1;
     add_binary_events(&mut harness.handle.database, count);
 
@@ -109,8 +113,11 @@ async fn two_fragment_harness() -> (OutstationHarness, Vec<u8>, Vec<u8>) {
 
 /// an outstation whose null unsolicited response was confirmed and that sends unsolicited
 /// responses for every class
-async fn enabled_unsolicited_harness(config: OutstationConfig) -> OutstationHarness {
-    let mut harness = new_harness(config);
+async fn enabled_unsolicited_harness(
+    config: OutstationConfig,
+    database: DatabaseConfig,
+) -> OutstationHarness {
+    let mut harness = new_harness_with(config, database);
     confirm_null_unsolicited(&mut harness).await;
     enable_unsolicited(&mut harness).await;
     harness.check_no_events();
@@ -142,8 +149,7 @@ async fn expect_unsolicited_retry(harness: &mut OutstationHarness, seq: u8, expe
 async fn partial_unsolicited_response_is_resent_byte_for_byte() {
     let mut config = get_default_unsolicited_config();
     config.unsolicited_buffer_size = BufferSize::min();
-    config.event_buffer_config = EventBufferConfig::all_types(100);
-    let mut harness = enabled_unsolicited_harness(config).await;
+    let mut harness = enabled_unsolicited_harness(config, events_database()).await;
 
     let count = EVENTS_IN_MIN_FRAGMENT + 1;
     add_binary_events(&mut harness.handle.database, count);
@@ -169,7 +175,7 @@ async fn partial_unsolicited_response_is_resent_byte_for_byte() {
 /// objects, and its repeat is the same error
 #[tokio::test]
 async fn control_response_that_does_not_fit_is_resent_without_objects() {
-    let mut harness = new_harness(min_fragment_config());
+    let mut harness = new_harness_with(min_fragment_config(), events_database());
     set_processing_delay(&harness, 0x1234);
 
     harness
@@ -218,7 +224,7 @@ async fn control_response_is_the_executed_echo_not_the_fit_probe() {
 async fn fit_probe_in_the_unsolicited_confirm_wait_leaves_the_unsolicited_response() {
     let mut config = get_default_unsolicited_config();
     config.solicited_buffer_size = BufferSize::min();
-    let mut harness = enabled_unsolicited_harness(config).await;
+    let mut harness = enabled_unsolicited_harness(config, default_database()).await;
     let unsolicited = unsolicited_event(&mut harness, 1).await;
 
     let select = select_that_does_not_fit(1);
@@ -243,7 +249,8 @@ async fn fit_probe_in_the_unsolicited_confirm_wait_leaves_the_unsolicited_respon
 /// wait: its response and repeats are the executed echo, and the unsolicited retry is unchanged
 #[tokio::test(start_paused = true)]
 async fn failed_control_in_the_unsolicited_confirm_wait_repeats_the_executed_echo() {
-    let mut harness = enabled_unsolicited_harness(get_default_unsolicited_config()).await;
+    let mut harness =
+        enabled_unsolicited_harness(get_default_unsolicited_config(), default_database()).await;
     let unsolicited = unsolicited_event(&mut harness, 1).await;
     harness.set_control_status(7, CommandStatus::HardwareError);
 
@@ -346,7 +353,8 @@ async fn no_ack_request_clears_the_response_and_the_next_request_rebuilds_it() {
 /// solicited request is answered again
 #[tokio::test]
 async fn reconnect_rebuilds_both_responses() {
-    let mut harness = enabled_unsolicited_harness(get_default_unsolicited_config()).await;
+    let mut harness =
+        enabled_unsolicited_harness(get_default_unsolicited_config(), default_database()).await;
     set_processing_delay(&harness, 0x1234);
     harness
         .test_request_response(
@@ -379,7 +387,8 @@ async fn reconnect_rebuilds_both_responses() {
 /// from their own slot, and the unsolicited retry from its own
 #[tokio::test(start_paused = true)]
 async fn solicited_responses_in_the_unsolicited_confirm_wait_leave_the_unsolicited_response() {
-    let mut harness = enabled_unsolicited_harness(get_default_unsolicited_config()).await;
+    let mut harness =
+        enabled_unsolicited_harness(get_default_unsolicited_config(), default_database()).await;
     set_processing_delay(&harness, 0x1234);
     let unsolicited = unsolicited_event(&mut harness, 1).await;
 
@@ -414,7 +423,8 @@ async fn solicited_responses_in_the_unsolicited_confirm_wait_leave_the_unsolicit
 /// an unsolicited response built after a solicited one leaves the solicited response to repeat
 #[tokio::test(start_paused = true)]
 async fn unsolicited_response_in_idle_leaves_the_solicited_response() {
-    let mut harness = enabled_unsolicited_harness(get_default_unsolicited_config()).await;
+    let mut harness =
+        enabled_unsolicited_harness(get_default_unsolicited_config(), default_database()).await;
     set_processing_delay(&harness, 0x1234);
 
     let delay = with_objects(empty_response(1, 0), &g52v2(0x1234));

@@ -16,10 +16,11 @@
 
 use scursor::WriteCursor;
 
+use crate::outstation::database::DatabaseConfig;
+
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, Iin2};
-use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::*;
 
 const NONE: Iin2 = Iin2::new(0);
@@ -39,7 +40,7 @@ const COMMAND_EVENTS: &[u8] = &[13, 1, 6];
 
 fn handle(events: EventBufferConfig) -> DatabaseHandle {
     DatabaseHandle::new(
-        OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS,
+        DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         ClassZeroConfig::default(),
         events,
     )
@@ -199,7 +200,7 @@ fn static_headers_past_the_selection_limit_cost_nothing() {
     // the 64 selections fill the queue, and the full headers after them are skipped with IIN2.2
     // without visiting the 1000 points
     let mut db = binary_inputs(0..1000);
-    let max = usize::from(OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS);
+    let max = usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION);
     let expected = each_alone(&mut db, &vec![BINARY_0; max]);
     let request = [repeat(BINARY_0, max), repeat(ALL_BINARY, 20)].concat();
     assert_eq!(read(&mut db, &request), (PE, expected));

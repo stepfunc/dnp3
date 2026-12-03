@@ -9,6 +9,7 @@ use crate::link::error::LinkError;
 use crate::phys::PhysLayer;
 use crate::session::connection::{run_connection, Connection, OpenError};
 use crate::session::Session;
+use crate::tcp::no_delay::configure_no_delay;
 use crate::tcp::{
     ClientConnectionHandler, ClientState, ConnectionInfo, EndpointInner, PostConnectionHandler,
     TcpClient,
@@ -204,7 +205,7 @@ impl ClientTask {
             }
         };
 
-        crate::tcp::configure_no_delay(self.no_delay, &stream);
+        configure_no_delay(self.no_delay, &stream);
 
         let phys = self.post_connection.post_connect(stream, &addr).await?;
 

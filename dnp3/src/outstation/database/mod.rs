@@ -169,6 +169,66 @@ impl Default for ClassZeroConfig {
     }
 }
 
+/// How a [`Database`] buffers events, which points it reports in class 0, and how many object
+/// headers a READ may select
+///
+/// Built with [`DatabaseConfig::new`] and consuming setters for everything that has a default.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct DatabaseConfig {
+    pub(crate) event_buffer_config: EventBufferConfig,
+    pub(crate) class_zero: ClassZeroConfig,
+    pub(crate) max_read_selection: u16,
+}
+
+impl DatabaseConfig {
+    /// Default, and minimum, number of object headers a READ request may select
+    pub const DEFAULT_MAX_READ_SELECTION: u16 = 64;
+
+    /// A database that buffers events as `event_buffer_config` says
+    pub fn new(event_buffer_config: EventBufferConfig) -> Self {
+        Self {
+            event_buffer_config,
+            class_zero: ClassZeroConfig::default(),
+            max_read_selection: Self::DEFAULT_MAX_READ_SELECTION,
+        }
+    }
+
+    /// The point types reported in class 0 (default: [`ClassZeroConfig::default`])
+    #[must_use]
+    pub fn class_zero(self, value: ClassZeroConfig) -> Self {
+        Self {
+            class_zero: value,
+            ..self
+        }
+    }
+
+    /// Limits the selections or headers processed in a READ request (default and minimum:
+    /// [`DatabaseConfig::DEFAULT_MAX_READ_SELECTION`]); a smaller value is raised to the minimum
+    ///
+    /// Internally, this controls the size of pre-allocated buffers used to process requests.
+    ///
+    /// A READ processed right away counts only the static selections it makes: one per static
+    /// header that selects points, and one per class 0 type that has points. Event headers,
+    /// and headers that select nothing, don't count. A READ that arrives while the outstation
+    /// waits for an unsolicited confirm is held as pending, and holding it counts each header
+    /// that parses, event headers included.
+    ///
+    /// Past the limit, further selections or headers are ignored, the rest are answered, and
+    /// the response sets the PARAMETER_ERROR IIN bit. Device attributes (group 0) have a
+    /// separate, fixed limit of 32 selections per READ.
+    ///
+    /// Independent of this limit, a READ whose selection visits more points, events or attribute
+    /// sets than a fixed multiple of the database is answered with PARAMETER_ERROR and no
+    /// objects.
+    #[must_use]
+    pub fn max_read_selection(self, value: u16) -> Self {
+        Self {
+            max_read_selection: value.max(Self::DEFAULT_MAX_READ_SELECTION),
+            ..self
+        }
+    }
+}
+
 /// Maximum number of events for each type.
 ///
 /// A value of zero means that events will not be buffered for that type. Start from
@@ -490,10 +550,16 @@ impl From<AttrDefErrorKind> for AttrDefError {
     }
 }
 
-/// Core database implementation shared between an outstation task and the user facing API.
-/// This type is always guarded by a `DatabaseHandle` which provides a transactional API.
+/// The points, events and attributes of an outstation
+///
+/// An [`OutstationBuilder`](crate::outstation::OutstationBuilder) creates it from a
+/// [`DatabaseConfig`]; add its points with
+/// [`OutstationBuilder::database`](crate::outstation::OutstationBuilder::database), then change it
+/// through the outstation's [`DatabaseHandle`] in transactions. It has no public constructor, so a
+/// transaction can't replace the outstation's database with another.
 pub struct Database {
     pub(crate) inner: details::database::Database,
+    max_read_selection: u16,
 }
 
 impl std::fmt::Debug for Database {
@@ -503,8 +569,18 @@ impl std::fmt::Debug for Database {
 }
 
 impl Database {
-    /// Create a database by specified how it will buffer events
-    pub(crate) fn new(
+    /// An empty database, configured by `config`
+    pub(crate) fn new(config: DatabaseConfig) -> Self {
+        Self::create(
+            config.max_read_selection,
+            config.class_zero,
+            config.event_buffer_config,
+        )
+    }
+
+    /// A database selecting up to `max_read_selection` headers per READ, which isn't raised to the
+    /// minimum
+    pub(crate) fn create(
         max_read_selection: u16,
         class_zero_config: ClassZeroConfig,
         config: EventBufferConfig,
@@ -512,6 +588,7 @@ impl Database {
         warn_output_status_events_outside_class_zero(&class_zero_config, &config);
         Self {
             inner: details::database::Database::new(max_read_selection, class_zero_config, config),
+            max_read_selection,
         }
     }
 
@@ -576,6 +653,7 @@ fn warn_output_status_events_outside_class_zero(
 pub struct DatabaseHandle {
     inner: Arc<Mutex<Database>>,
     notify: Arc<tokio::sync::Notify>,
+    max_read_selection: u16,
 }
 
 impl std::fmt::Debug for DatabaseHandle {
@@ -615,19 +693,30 @@ impl DatabaseHandle {
         self.notify.notified().await
     }
 
+    #[cfg(test)]
     pub(crate) fn new(
         max_read_selection: u16,
         class_zero_config: ClassZeroConfig,
         event_config: EventBufferConfig,
     ) -> Self {
+        Self::from_database(Database::create(
+            max_read_selection,
+            class_zero_config,
+            event_config,
+        ))
+    }
+
+    pub(crate) fn from_database(database: Database) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(Database::new(
-                max_read_selection,
-                class_zero_config,
-                event_config,
-            ))),
+            max_read_selection: database.max_read_selection,
+            inner: Arc::new(Mutex::new(database)),
             notify: Arc::new(tokio::sync::Notify::new()),
         }
+    }
+
+    /// The number of object headers a READ may select, which a deferred READ also holds
+    pub(crate) fn max_read_selection(&self) -> u16 {
+        self.max_read_selection
     }
 
     pub(crate) fn get_events_info(&self) -> EventsInfo {
@@ -946,7 +1035,6 @@ impl Get<OctetString> for Database {
 mod test {
     use super::*;
     use crate::app::Timestamp;
-    use crate::outstation::config::OutstationConfig;
 
     const fn binary(val: bool) -> BinaryInput {
         BinaryInput::new(val, Flags::ONLINE, Time::Synchronized(Timestamp::zero()))
@@ -954,8 +1042,8 @@ mod test {
 
     #[test]
     fn returns_no_point_if_point_not_added() {
-        let mut db = Database::new(
-            OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS,
+        let mut db = Database::create(
+            DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
             ClassZeroConfig::default(),
             EventBufferConfig::all_types(10),
         );
@@ -967,8 +1055,8 @@ mod test {
 
     #[test]
     fn returns_no_event_if_buffer_space_zero() {
-        let mut db = Database::new(
-            OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS,
+        let mut db = Database::create(
+            DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
             ClassZeroConfig::default(),
             EventBufferConfig::all_types(0),
         );
@@ -981,8 +1069,8 @@ mod test {
 
     #[test]
     fn returns_created_if_event_detected() {
-        let mut db = Database::new(
-            OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS,
+        let mut db = Database::create(
+            DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
             ClassZeroConfig::default(),
             EventBufferConfig::all_types(3),
         );
@@ -1003,8 +1091,8 @@ mod test {
 
     #[test]
     fn returns_overflow_when_event_discarded() {
-        let mut db = Database::new(
-            OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS,
+        let mut db = Database::create(
+            DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
             ClassZeroConfig::default(),
             EventBufferConfig::all_types(1),
         );
@@ -1031,8 +1119,8 @@ mod test {
 
     #[test]
     fn returns_overflow_no_event_if_no_change() {
-        let mut db = Database::new(
-            OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS,
+        let mut db = Database::create(
+            DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
             ClassZeroConfig::default(),
             EventBufferConfig::all_types(1),
         );
@@ -1051,8 +1139,8 @@ mod test {
     const VALID_DEADBANDS: [f64; 5] = [0.0, -0.0, 1.5, 1e-310, f64::INFINITY];
 
     fn empty_db() -> Database {
-        Database::new(
-            OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS,
+        Database::create(
+            DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
             ClassZeroConfig::default(),
             EventBufferConfig::all_types(1),
         )
@@ -1091,8 +1179,8 @@ mod test {
 
     #[test]
     fn infinite_analog_input_deadband_only_reports_flag_and_nan_changes() {
-        let mut db = Database::new(
-            OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS,
+        let mut db = Database::create(
+            DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
             ClassZeroConfig::default(),
             EventBufferConfig::all_types(10),
         );
@@ -1139,8 +1227,8 @@ mod test {
 
     #[test]
     fn infinite_analog_output_status_deadband_only_reports_flag_and_nan_changes() {
-        let mut db = Database::new(
-            OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS,
+        let mut db = Database::create(
+            DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
             ClassZeroConfig::default(),
             EventBufferConfig::all_types(10),
         );
@@ -1201,7 +1289,7 @@ mod test {
         use crate::util::test_support::poll_once;
 
         let handle = DatabaseHandle::new(
-            OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS,
+            DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
             ClassZeroConfig::default(),
             EventBufferConfig::all_types(5),
         );

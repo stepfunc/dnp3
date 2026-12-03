@@ -24,6 +24,7 @@ use crate::master::{MasterChannel, MasterChannelConfig};
 use crate::phys::{PhysLayer, Socket};
 use crate::session::Session;
 use crate::tcp::accept::{Acceptor, Listen};
+use crate::tcp::no_delay::configure_no_delay;
 use crate::tcp::{ServerHandle, TcpServer};
 use crate::util::lifecycle::{Enabled, RunError};
 use crate::util::shutdown::ShutdownListener;
@@ -348,7 +349,7 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
                 Ok(TaskEvent::LinkId(res))
             }
             (stream, addr) = accept_connection  => {
-                crate::tcp::configure_no_delay(self.no_delay, &stream);
+                configure_no_delay(self.no_delay, &stream);
                 Ok(TaskEvent::Accept(stream, addr))
             }
         }

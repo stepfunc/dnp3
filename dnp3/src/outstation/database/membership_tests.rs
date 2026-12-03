@@ -37,11 +37,12 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use proptest::prelude::*;
 use scursor::WriteCursor;
 
+use crate::outstation::database::DatabaseConfig;
+
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::FunctionCode;
 use crate::master::extract_recorder::{extract, Value};
-use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::*;
 
 /// Indices of the generated points
@@ -258,7 +259,7 @@ fn check(spec: &Spec) -> Result<(), TestCaseError> {
         octet_string: false,
     };
     let mut handle = DatabaseHandle::new(
-        OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS,
+        DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         handle_config,
         EventBufferConfig::all_types(0),
     );

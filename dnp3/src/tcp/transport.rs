@@ -141,6 +141,14 @@ impl TcpServer {
         }
     }
 
+    /// The address it binds, or the listener's own, for the spans of its outstations
+    pub(crate) fn address(&self) -> Option<SocketAddr> {
+        match &self.bind {
+            Bind::Address(addr) => Some(*addr),
+            Bind::Listener(listener) => listener.local_addr().ok(),
+        }
+    }
+
     /// The listener, bound now if it was given as an address
     pub(crate) async fn bind(self) -> std::io::Result<TcpListener> {
         match self.bind {

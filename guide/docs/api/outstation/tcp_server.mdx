@@ -100,7 +100,7 @@ values={[
 {{#include ../examples/outstation/src/main.rs:tcp_server_add_outstation}}
 ```
 
-The Rust `add_outstation` method spawns the outstation onto the Tokio runtime, so it must be called from within the runtime. Use `add_outstation_no_spawn` if you want to spawn the returned future yourself.
+In Rust, `add_outstation` takes the outstation's `OutstationBuilder`, and returns its handle and the `OutstationTask` to spawn with its handlers.
 
 </TabItem>
 <TabItem value="C">
@@ -212,5 +212,5 @@ values={[
 :::note
 Binding may fail if the underlying socket bind/listen calls fail, such as when another process is already bound to that port.
 
-The Rust `bind` method spawns the server onto the Tokio runtime, so it must be called from within the runtime. Use `bind_no_spawn` if you want to spawn the returned future yourself.
+In Rust, `bind` returns the server's handle and the `ServerTask` whose `run` future accepts connections.
 :::
