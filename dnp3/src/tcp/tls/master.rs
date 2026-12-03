@@ -13,7 +13,7 @@ use crate::app::{ConnectStrategy, Listener};
 use crate::link::LinkErrorMode;
 use crate::master::{MasterChannel, MasterChannelConfig};
 use crate::phys::{PhysLayer, Socket};
-use crate::tcp::tls::{CertificateMode, HandshakeError, MinTlsVersion, TlsError};
+use crate::tcp::tls::{HandshakeError, MinTlsVersion, TlsError};
 use crate::tcp::{
     spawn_master_client, ClientConnectionHandler, ClientState, ConnectOptions, SimpleConnectHandler,
 };
@@ -99,39 +99,6 @@ pub fn spawn_master_tls_client_3(
 }
 
 impl TlsClientConfig {
-    /// Legacy method for creating a client TLS configuration
-    #[deprecated(
-        since = "1.4.1",
-        note = "Please use `full_pki` or `self_signed` instead"
-    )]
-    pub fn new(
-        server_name: &str,
-        peer_cert_path: &Path,
-        local_cert_path: &Path,
-        private_key_path: &Path,
-        password: Option<&str>,
-        min_tls_version: MinTlsVersion,
-        certificate_mode: CertificateMode,
-    ) -> Result<Self, TlsError> {
-        match certificate_mode {
-            CertificateMode::AuthorityBased => Self::full_pki(
-                Some(server_name.to_string()),
-                peer_cert_path,
-                local_cert_path,
-                private_key_path,
-                password,
-                min_tls_version,
-            ),
-            CertificateMode::SelfSigned => Self::self_signed(
-                peer_cert_path,
-                local_cert_path,
-                private_key_path,
-                password,
-                min_tls_version,
-            ),
-        }
-    }
-
     /// Create a TLS client configuration that expects a full PKI with an authority, and possibly
     /// intermediate CA certificates.
     ///

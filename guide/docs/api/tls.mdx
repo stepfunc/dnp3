@@ -68,8 +68,9 @@ is equivalent to locking your doors and leaving the key under the doormat.
 
 ### Certificate mode
 
-The `certificate_mode` parameter determines how the presented peer certificate
-is validated.
+The certificate mode determines how the presented peer certificate is validated. The bindings take it as the
+`certificate_mode` parameter; in Rust, `full_pki` builds an authority-based configuration and `self_signed` a self-signed
+one.
 
 ### Authority-based
 

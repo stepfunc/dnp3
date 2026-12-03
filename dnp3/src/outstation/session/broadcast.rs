@@ -29,7 +29,7 @@ impl<C: MonotonicClock> SessionContext<C> {
         header: RequestHeader,
         objects: Result<HeaderCollection<'_>, ObjectParseError>,
     ) -> BroadcastAction {
-        if self.config.broadcast.is_disabled() {
+        if !self.config.broadcast {
             tracing::warn!(
                 "ignoring broadcast request (broadcast support disabled): {:?}",
                 header.function

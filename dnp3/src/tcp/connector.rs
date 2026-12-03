@@ -78,10 +78,14 @@ impl ConnectionInfo {
         }
     }
 
-    /// Sets a user-level connection timeout. This field defaults to [`None`]
-    /// meaning that OS's default timeout mechanism is used.
-    pub fn set_timeout(&mut self, timeout: Duration) {
-        self.timeout = Some(timeout);
+    /// Sets a user-level connection timeout. Without one, the OS's default timeout mechanism is
+    /// used.
+    #[must_use]
+    pub fn timeout(self, timeout: Duration) -> Self {
+        Self {
+            timeout: Some(timeout),
+            ..self
+        }
     }
 
     /// Set the local address to which the socket is bound.
@@ -101,8 +105,12 @@ impl ConnectionInfo {
     /// Typically you should specify port 0 to let the OS assign an ephemeral port while
     /// forcing a specific network adapter. Using a specific non-zero port is rarely needed
     /// for client connections and may cause bind failures if the port is already in use.
-    pub fn set_local_endpoint(&mut self, local: SocketAddr) {
-        self.local_endpoint = Some(local);
+    #[must_use]
+    pub fn local_endpoint(self, local: SocketAddr) -> Self {
+        Self {
+            local_endpoint: Some(local),
+            ..self
+        }
     }
 
     /// Change the master address for this and all subsequent connections.
@@ -113,8 +121,14 @@ impl ConnectionInfo {
     /// when connecting to a backup master.
     ///
     /// By default, the outstation uses the master address specified in its configuration.
-    pub fn set_master_address(&mut self, address: EndpointAddress) {
-        self.settings.master_address = Some(address);
+    #[must_use]
+    pub fn master_address(self, address: EndpointAddress) -> Self {
+        Self {
+            settings: SessionSettings {
+                master_address: Some(address),
+            },
+            ..self
+        }
     }
 }
 
@@ -215,14 +229,11 @@ impl ClientConnectionHandler for SimpleConnectHandler {
             }
             Some(x) => {
                 self.next = self.next.saturating_add(1);
-                let mut info = ConnectionInfo::new(x.clone());
-                if let Some(x) = self.options.timeout {
-                    info.set_timeout(x);
-                }
-                if let Some(x) = self.options.local_endpoint {
-                    info.set_local_endpoint(x);
-                }
-                Ok(info)
+                Ok(ConnectionInfo {
+                    timeout: self.options.timeout,
+                    local_endpoint: self.options.local_endpoint,
+                    ..ConnectionInfo::new(x.clone())
+                })
             }
         }
     }

@@ -10,7 +10,7 @@ use super::state::{KeepAlive, SessionState};
 use crate::app::parse::options::ParseOptions;
 use crate::app::Timeout;
 use crate::link::EndpointAddress;
-use crate::outstation::config::{Feature, OutstationConfig};
+use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::DatabaseHandle;
 use crate::outstation::traits::{ControlHandler, OutstationApplication, OutstationInformation};
 use crate::phys::PhysAddr;
@@ -43,7 +43,7 @@ impl<C: MonotonicClock> SessionContext<C> {
         clock: C,
     ) -> Self {
         let session_config = SessionConfig::from(config);
-        let state = SessionState::new(config.read_header_limit(), config.features.unsolicited);
+        let state = SessionState::new(config.read_header_limit(), config.unsolicited);
         let destination = FragmentAddr {
             link: config.master_address,
             phys: phys_addr,
@@ -69,10 +69,7 @@ impl<C: MonotonicClock> SessionContext<C> {
     }
 
     pub(super) fn required_master_address(&self) -> Option<EndpointAddress> {
-        match self.config.respond_to_any_master {
-            Feature::Enabled => None,
-            Feature::Disabled => Some(self.destination.link),
-        }
+        (!self.config.respond_to_any_master).then_some(self.destination.link)
     }
 
     /// Clear written events on confirmation: `begin_confirm` and `end_confirm` run outside the
@@ -89,8 +86,8 @@ impl<C: MonotonicClock> SessionContext<C> {
 pub(super) struct SessionConfig {
     pub(super) confirm_timeout: Timeout,
     pub(super) select_timeout: Timeout,
-    pub(super) broadcast: Feature,
-    pub(super) respond_to_any_master: Feature,
+    pub(super) broadcast: bool,
+    pub(super) respond_to_any_master: bool,
     pub(super) max_unsolicited_retries: Option<usize>,
     pub(super) unsolicited_retry_delay: Duration,
     pub(super) max_controls_per_request: Option<u16>,
@@ -101,8 +98,8 @@ impl From<&OutstationConfig> for SessionConfig {
         SessionConfig {
             confirm_timeout: config.confirm_timeout,
             select_timeout: config.select_timeout,
-            broadcast: config.features.broadcast,
-            respond_to_any_master: config.features.respond_to_any_master,
+            broadcast: config.broadcast,
+            respond_to_any_master: config.respond_to_any_master,
             max_unsolicited_retries: config.max_unsolicited_retries,
             unsolicited_retry_delay: config.unsolicited_retry_delay,
             max_controls_per_request: config.max_controls_per_request,

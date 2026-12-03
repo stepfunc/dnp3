@@ -55,16 +55,19 @@ impl LinkIdConfig {
     /// Set the maximum number of simultaneous tasks used to perform link identification
     ///
     /// New connections are until a task is available
+    #[must_use]
     pub fn max_tasks(self, max_tasks: NonZeroUsize) -> Self {
         Self { max_tasks, ..self }
     }
 
     /// Set the maximum number of time period to wait before receiving a link frame from the outstation
+    #[must_use]
     pub fn timeout(self, timeout: Timeout) -> Self {
         Self { timeout, ..self }
     }
 
     /// Set the decode level to use when reading the link header used for identification
+    #[must_use]
     pub fn decode_level(self, decode_level: PhysDecodeLevel) -> Self {
         Self {
             decode_level,

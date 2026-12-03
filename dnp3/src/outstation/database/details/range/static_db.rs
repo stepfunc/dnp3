@@ -13,6 +13,7 @@ use crate::app::parse::range::Range;
 use crate::app::Iin2;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::assign::Assignment;
+use crate::outstation::database::config::AnalogDeadband;
 use crate::outstation::database::details::family::Family;
 use crate::outstation::database::details::range::traits::StaticVariation;
 use crate::outstation::database::details::range::writer::RangeWriter;
@@ -797,7 +798,15 @@ impl Deadband<u32> {
 impl Deadband<f64> {
     /// Analog dead-bands must be zero or positive, which rejects NaN
     pub(crate) fn analog(value: f64) -> Option<Self> {
-        (value >= 0.0).then_some(Self { deadband: value })
+        AnalogDeadband::new(value).ok().map(Self::from)
+    }
+}
+
+impl From<AnalogDeadband> for Deadband<f64> {
+    fn from(value: AnalogDeadband) -> Self {
+        Self {
+            deadband: value.into(),
+        }
     }
 }
 

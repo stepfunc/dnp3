@@ -63,7 +63,16 @@ fn binary_inputs(indices: impl Iterator<Item = u16>) -> DatabaseHandle {
 
 /// a database of one binary input with `count` class 1 events, in a buffer of `count` slots
 fn binary_events(count: u16) -> DatabaseHandle {
-    let database = handle(EventBufferConfig::new(count, 0, 0, 0, 0, 0, 0, 0));
+    let database = handle(EventBufferConfig {
+        max_binary: count,
+        max_double_binary: 0,
+        max_binary_output_status: 0,
+        max_counter: 0,
+        max_frozen_counter: 0,
+        max_analog: 0,
+        max_analog_output_status: 0,
+        max_octet_string: 0,
+    });
     database.transaction(|db| {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
         for value in 0..count {

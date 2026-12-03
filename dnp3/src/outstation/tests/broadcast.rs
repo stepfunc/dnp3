@@ -11,7 +11,6 @@
 
 use crate::app::{FunctionCode, Timestamp};
 use crate::link::header::BroadcastConfirmMode;
-use crate::outstation::config::Feature;
 use crate::outstation::traits::BroadcastAction;
 use crate::outstation::{FreezeIndices, FreezeInterval, FreezeType};
 use crate::util::test_support::watchdog;
@@ -38,7 +37,7 @@ async fn expect_broadcast_iin(harness: &mut OutstationHarness, seq: u8, iin1: u8
 }
 
 struct Case {
-    broadcast: Feature,
+    broadcast: bool,
     request: &'static [u8],
     /// the callbacks, ending with `broadcast_received`
     events: &'static [Event],
@@ -53,7 +52,7 @@ const fn processed(function: FunctionCode) -> Event {
 const CASES: &[Case] = &[
     // WRITE of the absolute time
     Case {
-        broadcast: Feature::Enabled,
+        broadcast: true,
         request: &[
             0xC0, 0x02, 50, 1, 0x07, 1, 0xC0, 0x24, 0x0E, 0xDA, 0x77, 0x01,
         ],
@@ -65,14 +64,14 @@ const CASES: &[Case] = &[
     },
     // WRITE of IIN1.7 = 0, which clears the restart IIN
     Case {
-        broadcast: Feature::Enabled,
+        broadcast: true,
         request: &[0xC0, 0x02, 80, 1, 0x00, 7, 7, 0x00],
         events: &[Event::ClearRestartIIN, processed(FunctionCode::Write)],
         iin1: 0,
     },
     // IMMEDIATE_FREEZE_NR of all counters
     Case {
-        broadcast: Feature::Enabled,
+        broadcast: true,
         request: &[0xC0, 0x08, 20, 0, 0x06],
         events: &[
             Event::Freeze(FreezeIndices::All, FreezeType::ImmediateFreeze),
@@ -82,7 +81,7 @@ const CASES: &[Case] = &[
     },
     // FREEZE_CLEAR_NR of counters 0 to 10
     Case {
-        broadcast: Feature::Enabled,
+        broadcast: true,
         request: &[0xC0, 0x0A, 20, 0, 0x00, 0, 10],
         events: &[
             Event::Freeze(FreezeIndices::Range(0, 10), FreezeType::FreezeAndClear),
@@ -92,7 +91,7 @@ const CASES: &[Case] = &[
     },
     // FREEZE_AT_TIME_NR of all counters
     Case {
-        broadcast: Feature::Enabled,
+        broadcast: true,
         request: &[
             0xC0, 0x0C, 50, 2, 0x07, 1, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0xAA, 0xBB, 0xCC, 0xDD,
             20, 0, 0x06,
@@ -111,7 +110,7 @@ const CASES: &[Case] = &[
     },
     // IMMEDIATE_FREEZE_NR whose object header is cut short
     Case {
-        broadcast: Feature::Enabled,
+        broadcast: true,
         request: &[0xC0, 0x08, 20, 0],
         events: &[Event::BroadcastReceived(
             FunctionCode::ImmediateFreezeNoResponse,
@@ -121,7 +120,7 @@ const CASES: &[Case] = &[
     },
     // IMMEDIATE_FREEZE_NR of all counters, with broadcast support disabled
     Case {
-        broadcast: Feature::Disabled,
+        broadcast: false,
         request: &[0xC0, 0x08, 20, 0, 0x06],
         events: &[Event::BroadcastReceived(
             FunctionCode::ImmediateFreezeNoResponse,
@@ -136,7 +135,7 @@ async fn broadcast_requests_have_their_effect_without_a_response() {
     watchdog(async {
         for case in CASES {
             let mut config = get_default_config();
-            config.features.broadcast = case.broadcast;
+            config.broadcast = case.broadcast;
             let mut harness = new_harness(config);
 
             send_broadcast(&mut harness, case.request).await;

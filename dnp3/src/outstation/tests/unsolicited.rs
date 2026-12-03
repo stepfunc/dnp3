@@ -506,7 +506,7 @@ async fn sends_unsolicited_from_one_update() {
                 AnalogInputConfig {
                     s_var: StaticAnalogInputVariation::Group30Var1,
                     e_var: EventAnalogInputVariation::Group32Var1, // 5  bytes
-                    deadband: 0.0,
+                    deadband: AnalogDeadband::new(0.0).unwrap(),
                 },
             );
         }
@@ -670,7 +670,7 @@ async fn read_after_an_unsolicited_build_that_wrote_nothing_reports_only_what_it
     confirm_null_unsolicited(&mut harness).await;
 
     harness.handle.database.transaction(|db| {
-        db.add(0, Some(EventClass::Class1), OctetStringConfig);
+        db.add(0, Some(EventClass::Class1), OctetStringConfig::default());
         db.add(0, Some(EventClass::Class2), BinaryInputConfig::default());
         db.update(
             0,

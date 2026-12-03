@@ -58,12 +58,7 @@ impl ConnectionHandler {
         let assoc = channel
             .add_association(
                 EndpointAddress::try_new(source)?,
-                AssociationConfig::new(
-                    EventClasses::all(),
-                    EventClasses::all(),
-                    Classes::all(),
-                    EventClasses::none(),
-                ),
+                AssociationConfig::default(),
                 Box::new(NullReadHandler),
                 Box::new(NullAssociationHandler),
                 Box::new(NullAssociationInformation),

@@ -78,13 +78,13 @@ impl ConnectionInfo {
         let mut info = dnp3::tcp::ConnectionInfo::new(endpoint);
 
         if let Some(timeout) = self.timeout {
-            info.set_timeout(timeout);
+            info = info.timeout(timeout);
         }
         if let Some(local) = self.local_endpoint {
-            info.set_local_endpoint(local);
+            info = info.local_endpoint(local);
         }
         if let Some(addr) = self.master_address {
-            info.set_master_address(addr);
+            info = info.master_address(addr);
         }
 
         Ok(info)

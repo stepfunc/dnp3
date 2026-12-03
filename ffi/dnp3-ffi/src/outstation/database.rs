@@ -69,10 +69,16 @@ macro_rules! implement_database_point_operations {
             point_class: ffi::EventClass,
             config: $ffi_config_type,
         ) -> bool {
-            if let Some(database) = database.as_mut() {
-                return database.add(index, point_class.into(), <$lib_config_type>::from(config));
+            let Some(database) = database.as_mut() else {
+                return false;
+            };
+            match <$lib_config_type>::try_from(config) {
+                Ok(config) => database.add(index, point_class.into(), config),
+                Err(err) => {
+                    tracing::warn!("point {index} not added: {err}");
+                    false
+                }
             }
-            false
         }
 
         pub(crate) unsafe fn $remove_name(database: *mut Database, index: u16) -> bool {
@@ -267,7 +273,7 @@ pub(crate) unsafe fn database_add_octet_string(
     point_class: ffi::EventClass,
 ) -> bool {
     if let Some(database) = database.as_mut() {
-        return database.add(index, point_class.into(), OctetStringConfig);
+        return database.add(index, point_class.into(), OctetStringConfig::default());
     }
     false
 }
@@ -522,10 +528,9 @@ impl From<&ffi::Timestamp> for Option<Time> {
 
 impl From<ffi::BinaryInputConfig> for BinaryInputConfig {
     fn from(from: ffi::BinaryInputConfig) -> Self {
-        Self {
-            s_var: from.static_variation().into(),
-            e_var: from.event_variation().into(),
-        }
+        Self::default()
+            .s_var(from.static_variation().into())
+            .e_var(from.event_variation().into())
     }
 }
 
@@ -541,10 +546,9 @@ impl From<ffi::BinaryInput> for BinaryInput {
 
 impl From<ffi::DoubleBitBinaryInputConfig> for DoubleBitBinaryInputConfig {
     fn from(from: ffi::DoubleBitBinaryInputConfig) -> Self {
-        Self {
-            s_var: from.static_variation().into(),
-            e_var: from.event_variation().into(),
-        }
+        Self::default()
+            .s_var(from.static_variation().into())
+            .e_var(from.event_variation().into())
     }
 }
 
@@ -565,10 +569,9 @@ impl From<ffi::DoubleBitBinaryInput> for DoubleBitBinaryInput {
 
 impl From<ffi::BinaryOutputStatusConfig> for BinaryOutputStatusConfig {
     fn from(from: ffi::BinaryOutputStatusConfig) -> Self {
-        Self {
-            s_var: from.static_variation().into(),
-            e_var: from.event_variation().into(),
-        }
+        Self::default()
+            .s_var(from.static_variation().into())
+            .e_var(from.event_variation().into())
     }
 }
 
@@ -584,11 +587,10 @@ impl From<ffi::BinaryOutputStatus> for BinaryOutputStatus {
 
 impl From<ffi::CounterConfig> for CounterConfig {
     fn from(from: ffi::CounterConfig) -> Self {
-        Self {
-            s_var: from.static_variation().into(),
-            e_var: from.event_variation().into(),
-            deadband: from.deadband(),
-        }
+        Self::default()
+            .s_var(from.static_variation().into())
+            .e_var(from.event_variation().into())
+            .deadband(from.deadband())
     }
 }
 
@@ -604,11 +606,10 @@ impl From<ffi::Counter> for Counter {
 
 impl From<ffi::FrozenCounterConfig> for FrozenCounterConfig {
     fn from(from: ffi::FrozenCounterConfig) -> Self {
-        Self {
-            s_var: from.static_variation().into(),
-            e_var: from.event_variation().into(),
-            deadband: from.deadband(),
-        }
+        Self::default()
+            .s_var(from.static_variation().into())
+            .e_var(from.event_variation().into())
+            .deadband(from.deadband())
     }
 }
 
@@ -622,13 +623,14 @@ impl From<ffi::FrozenCounter> for FrozenCounter {
     }
 }
 
-impl From<ffi::AnalogInputConfig> for AnalogInputConfig {
-    fn from(from: ffi::AnalogInputConfig) -> Self {
-        Self {
-            s_var: from.static_variation().into(),
-            e_var: from.event_variation().into(),
-            deadband: from.deadband(),
-        }
+impl TryFrom<ffi::AnalogInputConfig> for AnalogInputConfig {
+    type Error = InvalidDeadband;
+
+    fn try_from(from: ffi::AnalogInputConfig) -> Result<Self, Self::Error> {
+        Ok(Self::default()
+            .s_var(from.static_variation().into())
+            .e_var(from.event_variation().into())
+            .deadband(AnalogDeadband::new(from.deadband())?))
     }
 }
 
@@ -642,13 +644,14 @@ impl From<ffi::AnalogInput> for AnalogInput {
     }
 }
 
-impl From<ffi::AnalogOutputStatusConfig> for AnalogOutputStatusConfig {
-    fn from(from: ffi::AnalogOutputStatusConfig) -> Self {
-        Self {
-            s_var: from.static_variation().into(),
-            e_var: from.event_variation().into(),
-            deadband: from.deadband(),
-        }
+impl TryFrom<ffi::AnalogOutputStatusConfig> for AnalogOutputStatusConfig {
+    type Error = InvalidDeadband;
+
+    fn try_from(from: ffi::AnalogOutputStatusConfig) -> Result<Self, Self::Error> {
+        Ok(Self::default()
+            .s_var(from.static_variation().into())
+            .e_var(from.event_variation().into())
+            .deadband(AnalogDeadband::new(from.deadband())?))
     }
 }
 

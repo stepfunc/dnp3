@@ -11,7 +11,7 @@ pub use database::*;
 use dnp3::app::{BufferSize, BufferSizeError, Listener, MaybeAsync, Timeout};
 use dnp3::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
 use dnp3::outstation::database::{ClassZeroConfig, EventBufferConfig};
-use dnp3::outstation::{ConnectionState, Feature, Features, OutstationConfig, OutstationHandle};
+use dnp3::outstation::{ConnectionState, OutstationConfig, OutstationHandle};
 use dnp3::tcp::{FilterError, ServerHandle};
 pub use struct_constructors::*;
 
@@ -725,24 +725,26 @@ fn convert_outstation_config(
     let unsolicited_buffer_size = BufferSize::new(config.unsolicited_buffer_size() as usize)?;
     let rx_buffer_size = BufferSize::new(config.rx_buffer_size() as usize)?;
 
-    Ok(OutstationConfig {
-        outstation_address,
-        master_address,
-        event_buffer_config,
-        solicited_buffer_size,
-        unsolicited_buffer_size,
-        rx_buffer_size,
-        decode_level: config.decode_level().clone().into(),
-        confirm_timeout: Timeout::from_duration(config.confirm_timeout())?,
-        select_timeout: Timeout::from_duration(config.select_timeout())?,
-        features: config.features().into(),
-        max_unsolicited_retries: Some(config.max_unsolicited_retries() as usize),
-        unsolicited_retry_delay: config.unsolicited_retry_delay(),
-        keep_alive: crate::keep_alive(config.keep_alive()),
-        class_zero: config.class_zero.into(),
-        max_read_request_headers: Some(config.max_read_request_headers),
-        max_controls_per_request: Some(config.max_controls_per_request),
-    })
+    let features = config.features();
+    Ok(
+        OutstationConfig::new(outstation_address, master_address, event_buffer_config)
+            .solicited_buffer_size(solicited_buffer_size)
+            .unsolicited_buffer_size(unsolicited_buffer_size)
+            .rx_buffer_size(rx_buffer_size)
+            .decode_level(config.decode_level().clone().into())
+            .confirm_timeout(Timeout::from_duration(config.confirm_timeout())?)
+            .select_timeout(Timeout::from_duration(config.select_timeout())?)
+            .self_address(features.self_address())
+            .broadcast(features.broadcast())
+            .unsolicited(features.unsolicited())
+            .respond_to_any_master(features.respond_to_any_master())
+            .max_unsolicited_retries(Some(config.max_unsolicited_retries() as usize))
+            .unsolicited_retry_delay(config.unsolicited_retry_delay())
+            .keep_alive(crate::keep_alive(config.keep_alive()))
+            .class_zero(config.class_zero.into())
+            .max_read_request_headers(Some(config.max_read_request_headers))
+            .max_controls_per_request(Some(config.max_controls_per_request)),
+    )
 }
 
 impl Listener<ConnectionState> for ffi::ConnectionStateListener {
@@ -770,51 +772,31 @@ impl From<ConnectionState> for ffi::ConnectionState {
     }
 }
 
-impl From<&ffi::OutstationFeatures> for Features {
-    fn from(from: &ffi::OutstationFeatures) -> Self {
-        fn to_feature(value: bool) -> Feature {
-            match value {
-                true => Feature::Enabled,
-                false => Feature::Disabled,
-            }
-        }
-
-        Features {
-            self_address: to_feature(from.self_address()),
-            broadcast: to_feature(from.broadcast()),
-            unsolicited: to_feature(from.unsolicited()),
-            respond_to_any_master: to_feature(from.respond_to_any_master()),
-        }
-    }
-}
-
 impl From<ffi::ClassZeroConfig> for ClassZeroConfig {
     fn from(from: ffi::ClassZeroConfig) -> Self {
-        ClassZeroConfig {
-            binary: from.binary(),
-            double_bit_binary: from.double_bit_binary(),
-            binary_output_status: from.binary_output_status(),
-            counter: from.counter(),
-            frozen_counter: from.frozen_counter(),
-            analog: from.analog(),
-            analog_output_status: from.analog_output_status(),
-            octet_string: from.octet_string(),
-        }
+        ClassZeroConfig::default()
+            .binary(from.binary())
+            .double_bit_binary(from.double_bit_binary())
+            .binary_output_status(from.binary_output_status())
+            .counter(from.counter())
+            .frozen_counter(from.frozen_counter())
+            .analog(from.analog())
+            .analog_output_status(from.analog_output_status())
+            .octet_string(from.octet_string())
     }
 }
 
 impl From<&ffi::EventBufferConfig> for EventBufferConfig {
     fn from(from: &ffi::EventBufferConfig) -> Self {
-        EventBufferConfig {
-            max_binary: from.max_binary(),
-            max_double_binary: from.max_double_bit_binary(),
-            max_binary_output_status: from.max_binary_output_status(),
-            max_counter: from.max_counter(),
-            max_frozen_counter: from.max_frozen_counter(),
-            max_analog: from.max_analog(),
-            max_analog_output_status: from.max_analog_output_status(),
-            max_octet_string: from.max_octet_string(),
-        }
+        EventBufferConfig::no_events()
+            .max_binary(from.max_binary())
+            .max_double_binary(from.max_double_bit_binary())
+            .max_binary_output_status(from.max_binary_output_status())
+            .max_counter(from.max_counter())
+            .max_frozen_counter(from.max_frozen_counter())
+            .max_analog(from.max_analog())
+            .max_analog_output_status(from.max_analog_output_status())
+            .max_octet_string(from.max_octet_string())
     }
 }
 

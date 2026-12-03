@@ -581,7 +581,7 @@ fn analog_infinity_stays_infinite_in_single_precision_variations() {
 #[rustfmt::skip]
 fn analog_input_dead_band_variations() {
     let setup = |db: &mut Database| {
-        db.add(INDEX, None, AnalogInputConfig { deadband: 1000.25, ..Default::default() });
+        db.add(INDEX, None, AnalogInputConfig { deadband: AnalogDeadband::new(1000.25).unwrap(), ..Default::default() });
     };
     // the default variation is the float
     assert_eq!(respond(setup, &[34, 0, 0x06]), ok(&[34, 3, 1, 3, 0, 3, 0, 0, 16, 122, 68]));
@@ -595,13 +595,13 @@ fn analog_input_dead_band_variations() {
 #[rustfmt::skip]
 fn analog_input_dead_bands_round_half_away_from_zero_and_clamp_to_single_precision() {
     let half = |db: &mut Database| {
-        db.add(INDEX, None, AnalogInputConfig { deadband: 2.5, ..Default::default() });
+        db.add(INDEX, None, AnalogInputConfig { deadband: AnalogDeadband::new(2.5).unwrap(), ..Default::default() });
     };
     assert_eq!(respond(half, &[34, 1, 0x06]), ok(&[34, 1, 1, 3, 0, 3, 0, 3, 0]));
     assert_eq!(respond(half, &[34, 2, 0x06]), ok(&[34, 2, 1, 3, 0, 3, 0, 3, 0, 0, 0]));
     // a finite deadband past the f32 range is the largest f32
     let huge = |db: &mut Database| {
-        db.add(INDEX, None, AnalogInputConfig { deadband: 1e300, ..Default::default() });
+        db.add(INDEX, None, AnalogInputConfig { deadband: AnalogDeadband::new(1e300).unwrap(), ..Default::default() });
     };
     assert_eq!(respond(huge, &[34, 3, 0x06]), ok(&[34, 3, 1, 3, 0, 3, 0, 255, 255, 127, 127]));
 }
@@ -712,7 +712,7 @@ const FAMILIES: [Family; 8] = [
     Family {
         static_group: 110,
         event_group: 111,
-        add: |db, class| db.add(INDEX, class, OctetStringConfig),
+        add: |db, class| db.add(INDEX, class, OctetStringConfig::default()),
         update: |db, step, options| db.update2(INDEX, &octet_string(1, step), options),
         remove: |db| Remove::<OctetString>::remove(db, INDEX),
         exists: |db| Get::<OctetString>::get(db, INDEX).is_some(),
@@ -948,8 +948,8 @@ fn counter_types_detect_changes_past_the_deadband() {
 fn analog_types_detect_changes_past_the_deadband() {
     let handle = new_handle();
     handle.transaction(|db| {
-        db.add(INDEX, Some(EventClass::Class1), AnalogInputConfig { deadband: 1.5, ..Default::default() });
-        db.add(INDEX, Some(EventClass::Class1), AnalogOutputStatusConfig { deadband: 1.5, ..Default::default() });
+        db.add(INDEX, Some(EventClass::Class1), AnalogInputConfig { deadband: AnalogDeadband::new(1.5).unwrap(), ..Default::default() });
+        db.add(INDEX, Some(EventClass::Class1), AnalogOutputStatusConfig { deadband: AnalogDeadband::new(1.5).unwrap(), ..Default::default() });
         let options = UpdateOptions::default();
         let analog = |v| AnalogInput::new(v, Flags::ONLINE, time());
         let output = |v| AnalogOutputStatus::new(v, Flags::ONLINE, time());
@@ -987,12 +987,12 @@ fn analog_types_detect_changes_to_and_from_nan_and_infinity() {
     handle.transaction(|db| {
         // the f64 event variations report every value exactly
         db.add(INDEX, Some(EventClass::Class1), AnalogInputConfig {
-            deadband: 1.5,
+            deadband: AnalogDeadband::new(1.5).unwrap(),
             e_var: EventAnalogInputVariation::Group32Var6,
             ..Default::default()
         });
         db.add(INDEX, Some(EventClass::Class1), AnalogOutputStatusConfig {
-            deadband: 1.5,
+            deadband: AnalogDeadband::new(1.5).unwrap(),
             e_var: EventAnalogOutputStatusVariation::Group42Var6,
             ..Default::default()
         });
@@ -1045,12 +1045,12 @@ fn infinite_analog_deadband_reports_changes_to_and_from_nan() {
     handle.transaction(|db| {
         // the f64 event variations report every value exactly
         db.add(INDEX, Some(EventClass::Class1), AnalogInputConfig {
-            deadband: f64::INFINITY,
+            deadband: AnalogDeadband::new(f64::INFINITY).unwrap(),
             e_var: EventAnalogInputVariation::Group32Var6,
             ..Default::default()
         });
         db.add(INDEX, Some(EventClass::Class1), AnalogOutputStatusConfig {
-            deadband: f64::INFINITY,
+            deadband: AnalogDeadband::new(f64::INFINITY).unwrap(),
             e_var: EventAnalogOutputStatusVariation::Group42Var6,
             ..Default::default()
         });
@@ -1118,7 +1118,11 @@ fn analog_deadband_written_to_the_database_applies_to_detection() {
 fn octet_strings_detect_any_change_in_their_bytes() {
     let handle = new_handle();
     handle.transaction(|db| {
-        db.add(INDEX, Some(EventClass::Class1), OctetStringConfig);
+        db.add(
+            INDEX,
+            Some(EventClass::Class1),
+            OctetStringConfig::default(),
+        );
         let options = UpdateOptions::default();
         // the initial value is a single zero
         assert_eq!(
@@ -1167,7 +1171,15 @@ fn confirm(handle: &mut DatabaseHandle) -> (Vec<u64>, BufferState) {
 fn each_type_has_its_own_event_limit() {
     let mut handle = handle_with(
         ClassZeroConfig::default(),
-        EventBufferConfig::new(1, 2, 3, 4, 5, 6, 7, 8),
+        EventBufferConfig::no_events()
+            .max_binary(1)
+            .max_double_binary(2)
+            .max_binary_output_status(3)
+            .max_counter(4)
+            .max_frozen_counter(5)
+            .max_analog(6)
+            .max_analog_output_status(7)
+            .max_octet_string(8),
     );
     handle.transaction(|db| {
         let mut id = 0;
@@ -1268,7 +1280,15 @@ const CLASS_0_HEADERS: [&[u8]; 8] = [
 fn class_zero_reports_each_enabled_type_in_order() {
     let only = |n: usize| {
         let [a, b, c, d, e, f, g, h]: [bool; 8] = std::array::from_fn(|i| i == n);
-        ClassZeroConfig::new(a, b, c, d, e, f, g, h)
+        ClassZeroConfig::default()
+            .binary(a)
+            .double_bit_binary(b)
+            .binary_output_status(c)
+            .counter(d)
+            .frozen_counter(e)
+            .analog(f)
+            .analog_output_status(g)
+            .octet_string(h)
     };
     for (n, expected) in CLASS_0_HEADERS.iter().enumerate() {
         let mut handle = handle_with(only(n), EventBufferConfig::all_types(10));
@@ -1276,7 +1296,15 @@ fn class_zero_reports_each_enabled_type_in_order() {
         assert_eq!(read(&mut handle, &CLASS_0), ok(expected));
     }
 
-    let all = ClassZeroConfig::new(true, true, true, true, true, true, true, true);
+    let all = ClassZeroConfig::default()
+        .binary(true)
+        .double_bit_binary(true)
+        .binary_output_status(true)
+        .counter(true)
+        .frozen_counter(true)
+        .analog(true)
+        .analog_output_status(true)
+        .octet_string(true);
     let mut handle = handle_with(all, EventBufferConfig::all_types(10));
     handle.transaction(all_types);
     assert_eq!(read(&mut handle, &CLASS_0), ok(&CLASS_0_HEADERS.concat()));
@@ -1676,7 +1704,7 @@ fn static_octet_strings_use_their_length_as_the_variation() {
     let mut handle = new_handle();
     handle.transaction(|db| {
         for (index, len) in [(0, 0), (1, 1), (2, 1), (3, 255), (4, 2)] {
-            db.add(index, None, OctetStringConfig);
+            db.add(index, None, OctetStringConfig::default());
             db.update(index, &octet_string(len, 0xAA), UpdateOptions::no_event());
         }
     });
@@ -1697,7 +1725,11 @@ fn octet_string_events_use_their_length_as_the_variation() {
     let mut handle = new_handle();
     handle.transaction(|db| {
         for index in 0..4 {
-            db.add(index, Some(EventClass::Class1), OctetStringConfig);
+            db.add(
+                index,
+                Some(EventClass::Class1),
+                OctetStringConfig::default(),
+            );
         }
         for (index, len) in [(0, 1), (1, 1), (2, 255), (3, 0), (0, 2)] {
             db.update(index, &octet_string(len, 0xBB), UpdateOptions::default());
@@ -1978,7 +2010,11 @@ fn octet_string_event_headers_at_exact_fit_and_one_byte_short() {
     let mut handle = new_handle();
     handle.transaction(|db| {
         for index in 0..3 {
-            db.add(index, Some(EventClass::Class1), OctetStringConfig);
+            db.add(
+                index,
+                Some(EventClass::Class1),
+                OctetStringConfig::default(),
+            );
         }
         // a header of two 3-byte strings (15 bytes), then one of a 2-byte string (9 bytes)
         for (index, len) in [(0, 3), (1, 3), (2, 2)] {
@@ -2031,7 +2067,7 @@ fn static_octet_string_headers_at_exact_fit_and_one_byte_short() {
     handle.transaction(|db| {
         // a range of two 3-byte strings (13 bytes), then one of a 2-byte string (9 bytes)
         for (index, len) in [(0, 3), (1, 3), (2, 2)] {
-            db.add(index, None, OctetStringConfig);
+            db.add(index, None, OctetStringConfig::default());
             db.update(index, &octet_string(len, 0xDD), UpdateOptions::no_event());
         }
     });
@@ -2080,7 +2116,7 @@ fn the_most_events_of_a_type_fit_in_one_header() {
     let max = u16::MAX;
     let mut handle = handle_with(
         ClassZeroConfig::default(),
-        EventBufferConfig::new(max, 0, 0, 0, 0, 0, 0, 0),
+        EventBufferConfig::no_events().max_binary(max),
     );
     handle.transaction(|db| {
         db.add(
@@ -2160,10 +2196,10 @@ fn online_binary(value: bool) -> BinaryInput {
 }
 
 fn add_binary(db: &mut Database, index: u16, value: bool) {
-    let config = BinaryInputConfig::new(
-        StaticBinaryInputVariation::Group1Var2,
-        EventBinaryInputVariation::Group2Var1,
-    );
+    let config = BinaryInputConfig {
+        s_var: StaticBinaryInputVariation::Group1Var2,
+        e_var: EventBinaryInputVariation::Group2Var1,
+    };
     assert!(db.add(index, None, config));
     db.update(index, &online_binary(value), UpdateOptions::no_event());
 }
@@ -2252,11 +2288,11 @@ fn point_removed_and_added_again_between_fragments_is_not_in_the_response() {
 }
 
 fn add_analog(db: &mut Database, index: u16, value: f64, deadband: f64) {
-    let config = AnalogInputConfig::new(
-        StaticAnalogInputVariation::Group30Var2,
-        EventAnalogInputVariation::Group32Var1,
-        deadband,
-    );
+    let config = AnalogInputConfig {
+        s_var: StaticAnalogInputVariation::Group30Var2,
+        e_var: EventAnalogInputVariation::Group32Var1,
+        deadband: AnalogDeadband::new(deadband).unwrap(),
+    };
     assert!(db.add(index, None, config));
     db.update(
         index,

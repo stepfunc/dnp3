@@ -312,7 +312,7 @@ fn add(db: &mut Database, x: &Point) -> bool {
             let config = AnalogInputConfig {
                 s_var: *s.get(StaticAnalogInputVariation::ALL),
                 e_var: *e.get(EventAnalogInputVariation::ALL),
-                deadband: x.deadband,
+                deadband: AnalogDeadband::new(x.deadband).unwrap(),
             };
             db.add(index, class, config)
         }
@@ -324,7 +324,7 @@ fn add(db: &mut Database, x: &Point) -> bool {
             };
             db.add(index, class, config)
         }
-        Kind::OctetString => db.add(index, class, OctetStringConfig),
+        Kind::OctetString => db.add(index, class, OctetStringConfig::default()),
     }
 }
 

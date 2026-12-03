@@ -1024,7 +1024,7 @@ mod tests {
     /// after a sleep the server and the outstation have processed everything sent before it.
     mod sessions {
         use super::*;
-        use crate::outstation::{DefaultControlHandler, Feature};
+        use crate::outstation::DefaultControlHandler;
         use crate::tcp::accept::test_util::assert_closed;
         use crate::util::test_support::{Timeline, MASTER_REQUEST, OUTSTATION_REPLY};
         use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -1050,7 +1050,7 @@ mod tests {
 
         fn spawn_with_app(application: Box<dyn OutstationApplication>) -> Fixture {
             let mut config = crate::util::test_support::outstation_config(1024, 1);
-            config.features.unsolicited = Feature::Disabled;
+            config.unsolicited = false;
             let mut server =
                 Server::new_tcp_server(LinkErrorMode::Close, "127.0.0.1:0".parse().unwrap());
             let (listener, states) = Timeline::new();

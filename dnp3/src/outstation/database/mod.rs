@@ -65,52 +65,91 @@ pub enum EventClass {
 }
 
 /// Controls which types are reported during a class 0 READ
+///
+/// [`ClassZeroConfig::default`] reports every type except Octet Strings, for conformance to the
+/// standard; the setters change one type each.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct ClassZeroConfig {
-    /// If true, Binary Inputs are reported in Class 0 READ requests
-    pub binary: bool,
-    /// If true, Double-bit Binary Inputs are reported in Class 0 READ requests
-    pub double_bit_binary: bool,
-    /// If true, Binary Output Status points are reported in Class 0 READ requests
-    pub binary_output_status: bool,
-    /// If true, Counters are reported in Class 0 READ requests
-    pub counter: bool,
-    /// If true, Frozen Counters are reported in Class 0 READ requests
-    pub frozen_counter: bool,
-    /// If true, Analog Inputs are reported in Class 0 READ requests
-    pub analog: bool,
-    /// If true, Analog Output Status points are reported in Class 0 READ requests
-    pub analog_output_status: bool,
-    /// If true, Octet Strings are reported in Class 0 READ requests
-    /// This field defaults to `false` for conformance to the standard
-    pub octet_string: bool,
+    pub(crate) binary: bool,
+    pub(crate) double_bit_binary: bool,
+    pub(crate) binary_output_status: bool,
+    pub(crate) counter: bool,
+    pub(crate) frozen_counter: bool,
+    pub(crate) analog: bool,
+    pub(crate) analog_output_status: bool,
+    pub(crate) octet_string: bool,
 }
 
 impl ClassZeroConfig {
-    /// construct a `ClassZeroConfig` from its fields
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one inclusion flag per static measurement type"
-    )]
-    pub fn new(
-        binary: bool,
-        double_bit_binary: bool,
-        binary_output_status: bool,
-        counter: bool,
-        frozen_counter: bool,
-        analog: bool,
-        analog_output_status: bool,
-        octet_string: bool,
-    ) -> Self {
-        ClassZeroConfig {
-            binary,
-            double_bit_binary,
-            binary_output_status,
-            counter,
-            frozen_counter,
-            analog,
-            analog_output_status,
-            octet_string,
+    /// Report Binary Inputs in Class 0 READ requests (default: `true`)
+    #[must_use]
+    pub fn binary(self, value: bool) -> Self {
+        Self {
+            binary: value,
+            ..self
+        }
+    }
+
+    /// Report Double-bit Binary Inputs in Class 0 READ requests (default: `true`)
+    #[must_use]
+    pub fn double_bit_binary(self, value: bool) -> Self {
+        Self {
+            double_bit_binary: value,
+            ..self
+        }
+    }
+
+    /// Report Binary Output Status points in Class 0 READ requests (default: `true`)
+    #[must_use]
+    pub fn binary_output_status(self, value: bool) -> Self {
+        Self {
+            binary_output_status: value,
+            ..self
+        }
+    }
+
+    /// Report Counters in Class 0 READ requests (default: `true`)
+    #[must_use]
+    pub fn counter(self, value: bool) -> Self {
+        Self {
+            counter: value,
+            ..self
+        }
+    }
+
+    /// Report Frozen Counters in Class 0 READ requests (default: `true`)
+    #[must_use]
+    pub fn frozen_counter(self, value: bool) -> Self {
+        Self {
+            frozen_counter: value,
+            ..self
+        }
+    }
+
+    /// Report Analog Inputs in Class 0 READ requests (default: `true`)
+    #[must_use]
+    pub fn analog(self, value: bool) -> Self {
+        Self {
+            analog: value,
+            ..self
+        }
+    }
+
+    /// Report Analog Output Status points in Class 0 READ requests (default: `true`)
+    #[must_use]
+    pub fn analog_output_status(self, value: bool) -> Self {
+        Self {
+            analog_output_status: value,
+            ..self
+        }
+    }
+
+    /// Report Octet Strings in Class 0 READ requests (default: `false`)
+    #[must_use]
+    pub fn octet_string(self, value: bool) -> Self {
+        Self {
+            octet_string: value,
+            ..self
         }
     }
 }
@@ -132,31 +171,34 @@ impl Default for ClassZeroConfig {
 
 /// Maximum number of events for each type.
 ///
-/// A value of zero means that events will not be buffered for that type.
+/// A value of zero means that events will not be buffered for that type. Start from
+/// [`EventBufferConfig::all_types`] or [`EventBufferConfig::no_events`] and change single types
+/// with the setters.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct EventBufferConfig {
-    /// maximum number of binary input events (g2)
-    pub max_binary: u16,
-    /// maximum number of double bit binary input events (g4)
-    pub max_double_binary: u16,
-    /// maximum number of binary output status events (g11)
-    pub max_binary_output_status: u16,
-    /// maximum number of counter events (g22)
-    pub max_counter: u16,
-    /// maximum number of frozen counter events (g23)
-    pub max_frozen_counter: u16,
-    /// maximum number of analog events (g32)
-    pub max_analog: u16,
-    /// maximum number of analog output status events (g42)
-    pub max_analog_output_status: u16,
-    /// maximum number of octet string events (g111)
-    pub max_octet_string: u16,
+    pub(crate) max_binary: u16,
+    pub(crate) max_double_binary: u16,
+    pub(crate) max_binary_output_status: u16,
+    pub(crate) max_counter: u16,
+    pub(crate) max_frozen_counter: u16,
+    pub(crate) max_analog: u16,
+    pub(crate) max_analog_output_status: u16,
+    pub(crate) max_octet_string: u16,
 }
 
 impl EventBufferConfig {
     /// initialize with the same maximum values for all types
     pub fn all_types(max: u16) -> Self {
-        Self::new(max, max, max, max, max, max, max, max)
+        Self {
+            max_binary: max,
+            max_double_binary: max,
+            max_binary_output_status: max,
+            max_counter: max,
+            max_frozen_counter: max,
+            max_analog: max,
+            max_analog_output_status: max,
+            max_octet_string: max,
+        }
     }
 
     /// initialize the configuration to support no events
@@ -164,30 +206,75 @@ impl EventBufferConfig {
         Self::all_types(0)
     }
 
-    /// create a configuration specifying the max for each type individually
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the event buffer configuration has a limit per event type"
-    )]
-    pub fn new(
-        max_binary: u16,
-        max_double_binary: u16,
-        max_binary_output_status: u16,
-        max_counter: u16,
-        max_frozen_counter: u16,
-        max_analog: u16,
-        max_analog_output_status: u16,
-        max_octet_string: u16,
-    ) -> Self {
+    /// Maximum number of binary input events (g2)
+    #[must_use]
+    pub fn max_binary(self, value: u16) -> Self {
         Self {
-            max_binary,
-            max_double_binary,
-            max_binary_output_status,
-            max_counter,
-            max_frozen_counter,
-            max_analog,
-            max_analog_output_status,
-            max_octet_string,
+            max_binary: value,
+            ..self
+        }
+    }
+
+    /// Maximum number of double bit binary input events (g4)
+    #[must_use]
+    pub fn max_double_binary(self, value: u16) -> Self {
+        Self {
+            max_double_binary: value,
+            ..self
+        }
+    }
+
+    /// Maximum number of binary output status events (g11)
+    #[must_use]
+    pub fn max_binary_output_status(self, value: u16) -> Self {
+        Self {
+            max_binary_output_status: value,
+            ..self
+        }
+    }
+
+    /// Maximum number of counter events (g22)
+    #[must_use]
+    pub fn max_counter(self, value: u16) -> Self {
+        Self {
+            max_counter: value,
+            ..self
+        }
+    }
+
+    /// Maximum number of frozen counter events (g23)
+    #[must_use]
+    pub fn max_frozen_counter(self, value: u16) -> Self {
+        Self {
+            max_frozen_counter: value,
+            ..self
+        }
+    }
+
+    /// Maximum number of analog events (g32)
+    #[must_use]
+    pub fn max_analog(self, value: u16) -> Self {
+        Self {
+            max_analog: value,
+            ..self
+        }
+    }
+
+    /// Maximum number of analog output status events (g42)
+    #[must_use]
+    pub fn max_analog_output_status(self, value: u16) -> Self {
+        Self {
+            max_analog_output_status: value,
+            ..self
+        }
+    }
+
+    /// Maximum number of octet string events (g111)
+    #[must_use]
+    pub fn max_octet_string(self, value: u16) -> Self {
+        Self {
+            max_octet_string: value,
+            ..self
         }
     }
 
@@ -270,7 +357,7 @@ pub trait Add<T> {
     /// Add a measurement to the database
     ///
     /// Returns false, leaving the database unchanged, if a point of this type already exists
-    /// at the index or the configuration is invalid (e.g. a NaN or negative analog deadband)
+    /// at the index
     ///
     /// A point added after a READ selected its range isn't part of that response, even if the
     /// response has fragments still to send. A later READ that selects the point reports it.
@@ -727,13 +814,7 @@ impl Add<FrozenCounterConfig> for Database {
 
 impl Add<AnalogInputConfig> for Database {
     fn add(&mut self, index: u16, class: Option<EventClass>, config: AnalogInputConfig) -> bool {
-        let Some(deadband) = Deadband::analog(config.deadband) else {
-            tracing::warn!(
-                "analog input {index} not added, invalid deadband: {}",
-                config.deadband
-            );
-            return false;
-        };
+        let deadband = Deadband::from(config.deadband);
         let config = PointConfig::<AnalogInput>::new(class, deadband, config.s_var, config.e_var);
         self.inner.add(index, config)
     }
@@ -746,13 +827,7 @@ impl Add<AnalogOutputStatusConfig> for Database {
         class: Option<EventClass>,
         config: AnalogOutputStatusConfig,
     ) -> bool {
-        let Some(deadband) = Deadband::analog(config.deadband) else {
-            tracing::warn!(
-                "analog output status {index} not added, invalid deadband: {}",
-                config.deadband
-            );
-            return false;
-        };
+        let deadband = Deadband::from(config.deadband);
         let config =
             PointConfig::<AnalogOutputStatus>::new(class, deadband, config.s_var, config.e_var);
         self.inner.add(index, config)
@@ -984,37 +1059,16 @@ mod test {
     }
 
     #[test]
-    fn rejects_analog_input_with_invalid_deadband() {
+    fn analog_deadband_rejects_negative_and_nan() {
         for deadband in INVALID_DEADBANDS {
-            let mut db = empty_db();
-            let config = AnalogInputConfig {
-                deadband,
-                ..Default::default()
-            };
-            assert!(!db.add(0, Some(EventClass::Class1), config), "{deadband}");
-            assert!(Get::<AnalogInput>::get(&db, 0).is_none(), "{deadband}");
-        }
-    }
-
-    #[test]
-    fn rejects_analog_output_status_with_invalid_deadband() {
-        for deadband in INVALID_DEADBANDS {
-            let mut db = empty_db();
-            let config = AnalogOutputStatusConfig {
-                deadband,
-                ..Default::default()
-            };
-            assert!(!db.add(0, Some(EventClass::Class1), config), "{deadband}");
-            assert!(
-                Get::<AnalogOutputStatus>::get(&db, 0).is_none(),
-                "{deadband}"
-            );
+            assert!(AnalogDeadband::new(deadband).is_err(), "{deadband}");
         }
     }
 
     #[test]
     fn accepts_analog_points_with_valid_deadband() {
-        for deadband in VALID_DEADBANDS {
+        for value in VALID_DEADBANDS {
+            let deadband = AnalogDeadband::new(value).unwrap();
             let mut db = empty_db();
             let input = AnalogInputConfig {
                 deadband,
@@ -1024,13 +1078,10 @@ mod test {
                 deadband,
                 ..Default::default()
             };
-            assert!(db.add(0, Some(EventClass::Class1), input), "{deadband}");
-            assert!(db.add(0, Some(EventClass::Class1), output), "{deadband}");
-            assert!(Get::<AnalogInput>::get(&db, 0).is_some(), "{deadband}");
-            assert!(
-                Get::<AnalogOutputStatus>::get(&db, 0).is_some(),
-                "{deadband}"
-            );
+            assert!(db.add(0, Some(EventClass::Class1), input), "{value}");
+            assert!(db.add(0, Some(EventClass::Class1), output), "{value}");
+            assert!(Get::<AnalogInput>::get(&db, 0).is_some(), "{value}");
+            assert!(Get::<AnalogOutputStatus>::get(&db, 0).is_some(), "{value}");
         }
     }
 
@@ -1046,7 +1097,7 @@ mod test {
             EventBufferConfig::all_types(10),
         );
         let config = AnalogInputConfig {
-            deadband: f64::INFINITY,
+            deadband: AnalogDeadband::new(f64::INFINITY).unwrap(),
             ..Default::default()
         };
         assert!(db.add(0, Some(EventClass::Class1), config));
@@ -1094,7 +1145,7 @@ mod test {
             EventBufferConfig::all_types(10),
         );
         let config = AnalogOutputStatusConfig {
-            deadband: f64::INFINITY,
+            deadband: AnalogDeadband::new(f64::INFINITY).unwrap(),
             ..Default::default()
         };
         assert!(db.add(0, Some(EventClass::Class1), config));

@@ -77,7 +77,7 @@ impl<T: Transport> OutstationTask<T> {
         let (reader, writer) = T::new(
             link_modes,
             LinkRole::Outstation {
-                self_address: config.features.self_address == Feature::Enabled,
+                self_address: config.self_address,
             },
             config.outstation_address,
             config.rx_buffer_size.value(),

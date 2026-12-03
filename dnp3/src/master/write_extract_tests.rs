@@ -114,11 +114,11 @@ impl Points {
             Points::AnalogOutputStatus(x) => {
                 load(db, x, AnalogOutputStatusConfig::default(), event)
             }
-            Points::OctetString(x) => load(db, x, OctetStringConfig, event),
+            Points::OctetString(x) => load(db, x, OctetStringConfig::default(), event),
             Points::DeadBand(x) => {
                 for (index, deadband) in x {
                     let config = AnalogInputConfig {
-                        deadband: *deadband,
+                        deadband: AnalogDeadband::new(*deadband).unwrap(),
                         ..Default::default()
                     };
                     assert!(db.add(*index, None, config));

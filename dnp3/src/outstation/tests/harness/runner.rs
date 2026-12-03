@@ -9,7 +9,7 @@ use crate::decode::AppDecodeLevel;
 use crate::link::header::{BroadcastConfirmMode, FrameInfo, FrameType};
 use crate::link::reader::LinkModes;
 use crate::link::EndpointAddress;
-use crate::outstation::config::{Feature, OutstationConfig};
+use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::EventBufferConfig;
 use crate::outstation::session::task::OutstationTask;
 use crate::outstation::tests::harness::{
@@ -27,7 +27,7 @@ use tokio::task::JoinHandle;
 
 pub(crate) fn get_default_config() -> OutstationConfig {
     let mut config = get_default_unsolicited_config();
-    config.features.unsolicited = Feature::Disabled;
+    config.unsolicited = false;
     config
 }
 

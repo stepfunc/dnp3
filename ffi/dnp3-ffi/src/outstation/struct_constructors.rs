@@ -7,18 +7,26 @@
 use std::ffi::CStr;
 use std::net::IpAddr;
 
-use dnp3::outstation::database::EventBufferConfig;
 use dnp3::outstation::RestartDelay;
 use dnp3::tcp::{BadIpv4Wildcard, WildcardIPv4};
 
 use crate::ffi;
 
 pub fn event_buffer_config_all_types(max: u16) -> ffi::EventBufferConfig {
-    EventBufferConfig::all_types(max).into()
+    ffi::EventBufferConfigFields {
+        max_binary: max,
+        max_double_bit_binary: max,
+        max_binary_output_status: max,
+        max_counter: max,
+        max_frozen_counter: max,
+        max_analog: max,
+        max_analog_output_status: max,
+        max_octet_string: max,
+    }
 }
 
 pub fn event_buffer_config_no_events() -> ffi::EventBufferConfig {
-    EventBufferConfig::no_events().into()
+    event_buffer_config_all_types(0)
 }
 
 pub fn restart_delay_not_supported() -> ffi::RestartDelay {
@@ -98,21 +106,6 @@ pub unsafe fn address_filter_add(
 pub unsafe fn address_filter_destroy(address_filter: *mut AddressFilter) {
     if !address_filter.is_null() {
         drop(Box::from_raw(address_filter));
-    }
-}
-
-impl From<EventBufferConfig> for ffi::EventBufferConfig {
-    fn from(from: EventBufferConfig) -> Self {
-        ffi::EventBufferConfigFields {
-            max_binary: from.max_binary,
-            max_double_bit_binary: from.max_double_binary,
-            max_binary_output_status: from.max_binary_output_status,
-            max_counter: from.max_counter,
-            max_frozen_counter: from.max_frozen_counter,
-            max_analog: from.max_analog,
-            max_analog_output_status: from.max_analog_output_status,
-            max_octet_string: from.max_octet_string,
-        }
     }
 }
 

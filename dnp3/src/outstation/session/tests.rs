@@ -25,7 +25,7 @@ use crate::decode::AppDecodeLevel;
 use crate::link::header::BroadcastConfirmMode;
 use crate::link::reader::LinkModes;
 use crate::link::EndpointAddress;
-use crate::outstation::config::{Feature, OutstationConfig};
+use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{
     Add, AnalogInputConfig, BinaryInputConfig, CounterConfig, DatabaseHandle,
     EventBinaryInputVariation, EventBufferConfig, EventClass, Update, UpdateOptions,
@@ -94,7 +94,7 @@ fn broadcast_fragment(data: &[u8], mode: BroadcastConfirmMode) -> TransportData<
 
 fn base_config() -> OutstationConfig {
     let mut config = OutstationConfig::new(OUTSTATION, MASTER, EventBufferConfig::all_types(10));
-    config.features.unsolicited = Feature::Disabled;
+    config.unsolicited = false;
     config.keep_alive = None;
     config.confirm_timeout = Timeout::from_secs(5).unwrap();
     config
@@ -384,7 +384,7 @@ fn dropped_in_flight_handle_input_resets_core_and_db_on_next_poll_and_input() {
     for trigger in [RecoverVia::Poll, RecoverVia::HandleInput] {
         let clock = TestClock::new();
         let mut config = base_config();
-        config.features.unsolicited = Feature::Enabled;
+        config.unsolicited = true;
         let mut db = new_db(&config);
         add_class_1_binary_event(&mut db);
         db.with_database(|db| {
@@ -681,8 +681,8 @@ fn exchange_ok(core: &mut OutstationCore<&TestClock>, req: &[u8]) {
 fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock() {
     let clock = TestClock::new();
     let mut config = base_config();
-    config.features.unsolicited = Feature::Enabled;
-    config.features.broadcast = Feature::Enabled;
+    config.unsolicited = true;
+    config.broadcast = true;
     config.confirm_timeout = Timeout::from_secs(2).unwrap();
 
     let db = new_db(&config);
@@ -844,7 +844,7 @@ fn new_stalled_write_task() -> (
     tokio::io::DuplexStream,
 ) {
     let mut config = OutstationConfig::new(OUTSTATION, MASTER, EventBufferConfig::all_types(5));
-    config.features.unsolicited = Feature::Enabled;
+    config.unsolicited = true;
     config.keep_alive = None;
 
     let (task, handle) = OutstationTask::create(

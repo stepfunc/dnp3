@@ -129,18 +129,18 @@ impl Model {
             Op::Add(kind, index, reported) => {
                 let added = match reported {
                     Reported::Binary(state, flags) => {
-                        let config = BinaryInputConfig::new(
-                            StaticBinaryInputVariation::Group1Var2,
-                            EventBinaryInputVariation::Group2Var1,
-                        );
+                        let config = BinaryInputConfig {
+                            s_var: StaticBinaryInputVariation::Group1Var2,
+                            e_var: EventBinaryInputVariation::Group2Var1,
+                        };
                         db.add(index, None, config) && update_binary(db, index, state, flags)
                     }
                     Reported::DeadBand(deadband) => {
-                        let config = AnalogInputConfig::new(
-                            StaticAnalogInputVariation::Group30Var1,
-                            EventAnalogInputVariation::Group32Var1,
-                            f64::from(deadband),
-                        );
+                        let config = AnalogInputConfig {
+                            s_var: StaticAnalogInputVariation::Group30Var1,
+                            e_var: EventAnalogInputVariation::Group32Var1,
+                            deadband: AnalogDeadband::new(f64::from(deadband)).unwrap(),
+                        };
                         db.add(index, None, config)
                     }
                 };

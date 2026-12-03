@@ -301,13 +301,12 @@ async fn run_serial(
 ) -> Result<(), Box<dyn std::error::Error>> {
     // ANCHOR: create_serial_server
     // Setup serial settings with values from Clap
-    let settings = SerialSettings {
-        baud_rate,
-        data_bits: data_bits.into(),
-        stop_bits: stop_bits.into(),
-        parity: parity.into(),
-        flow_control: flow_control.into(),
-    };
+    let settings = SerialSettings::default()
+        .baud_rate(baud_rate)
+        .data_bits(data_bits.into())
+        .stop_bits(stop_bits.into())
+        .parity(parity.into())
+        .flow_control(flow_control.into());
 
     let outstation = spawn_outstation_serial_2(
         port,
@@ -373,10 +372,9 @@ fn initialize_database(outstation: &OutstationHandle) {
                 i,
                 Some(EventClass::Class1),
                 // you can explicitly specify the configuration for each point ...
-                BinaryInputConfig {
-                    s_var: StaticBinaryInputVariation::Group1Var1,
-                    e_var: EventBinaryInputVariation::Group2Var2,
-                },
+                BinaryInputConfig::default()
+                    .s_var(StaticBinaryInputVariation::Group1Var1)
+                    .e_var(EventBinaryInputVariation::Group2Var2),
             );
             db.add(
                 i,
@@ -394,18 +392,17 @@ fn initialize_database(outstation: &OutstationHandle) {
             db.add(
                 i,
                 Some(EventClass::Class1),
-                AnalogInputConfig {
-                    s_var: StaticAnalogInputVariation::Group30Var1,
-                    e_var: EventAnalogInputVariation::Group32Var1,
-                    deadband: 0.0,
-                },
+                AnalogInputConfig::default()
+                    .s_var(StaticAnalogInputVariation::Group30Var1)
+                    .e_var(EventAnalogInputVariation::Group32Var1)
+                    .deadband(AnalogDeadband::default()),
             );
             db.add(
                 i,
                 Some(EventClass::Class1),
                 AnalogOutputStatusConfig::default(),
             );
-            db.add(i, Some(EventClass::Class1), OctetStringConfig);
+            db.add(i, Some(EventClass::Class1), OctetStringConfig::default());
         }
 
         // define device attributes made available to the master
@@ -573,32 +570,30 @@ fn print_help() {
 fn get_outstation_config_from_cli(cli: &CliArgs) -> OutstationConfig {
     // ANCHOR: outstation_config
     // create an outstation configuration with values from CLI
-    let mut config = OutstationConfig::new(
+    let config = OutstationConfig::new(
         // outstation address
         cli.outstation_address,
         // master address
         cli.master_address,
         get_event_buffer_config(),
-    );
-
+    )
     // override the default decoding
-    config.decode_level.application = AppDecodeLevel::ObjectValues;
+    .decode_level(AppDecodeLevel::ObjectValues.into());
     // ANCHOR_END: outstation_config
     config
 }
 
 // ANCHOR: event_buffer_config
 fn get_event_buffer_config() -> EventBufferConfig {
-    EventBufferConfig::new(
-        10, // binary
-        10, // double-bit binary
-        10, // binary output status
-        5,  // counter
-        5,  // frozen counter
-        5,  // analog
-        5,  // analog output status
-        3,  // octet string
-    )
+    EventBufferConfig::no_events()
+        .max_binary(10)
+        .max_double_binary(10)
+        .max_binary_output_status(10)
+        .max_counter(5)
+        .max_frozen_counter(5)
+        .max_analog(5)
+        .max_analog_output_status(5)
+        .max_octet_string(3)
 }
 // ANCHOR_END: event_buffer_config
 

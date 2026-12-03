@@ -25,7 +25,7 @@ use crate::master::{
     AssociationConfig, AssociationHandle, AssociationHandler, AssociationInformation, Classes,
     MasterChannel, MasterChannelConfig, ReadHandler, ReadRequest,
 };
-use crate::outstation::{DefaultControlHandler, Feature, OutstationConfig, OutstationHandle};
+use crate::outstation::{DefaultControlHandler, OutstationConfig, OutstationHandle};
 use crate::udp::{OutstationUdpConfig, UdpSocketMode};
 use crate::util::test_support::{
     outstation_config, watchdog, NullApplication, NullInformation, MASTER_REPLY, MASTER_REQUEST,
@@ -368,7 +368,7 @@ impl AssociationInformation for NullAssociationInformation {}
 /// Outstation 1024 at `local`, answering master 1 and sending no unsolicited responses
 fn spawn_quiet_outstation(local: SocketAddr, master: SocketAddr) -> OutstationHandle {
     let mut config = outstation_config(1024, 1);
-    config.features.unsolicited = Feature::Disabled;
+    config.unsolicited = false;
     spawn_outstation_with(UdpSocketMode::OneToMany, config, local, master)
 }
 

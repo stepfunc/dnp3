@@ -11,7 +11,6 @@ use crate::app::parse::parser::HeaderCollection;
 use crate::app::{Iin1, ObjectParseError, Period, RequestHeader, ResponseHeader, Sequence};
 use crate::link::header::BroadcastConfirmMode;
 use crate::master::EventClasses;
-use crate::outstation::config::Feature;
 use crate::outstation::control::select::SelectState;
 use crate::transport::{FragmentAddr, FragmentInfo};
 use crate::util::clock::MonotonicTime;
@@ -99,10 +98,11 @@ pub(super) enum UnsolicitedState {
 }
 
 impl UnsolicitedState {
-    fn from_feature(feature: Feature) -> Self {
-        match feature {
-            Feature::Disabled => Self::Disabled,
-            Feature::Enabled => Self::NullRequired,
+    fn new(enabled: bool) -> Self {
+        if enabled {
+            Self::NullRequired
+        } else {
+            Self::Disabled
         }
     }
 }
@@ -278,13 +278,13 @@ pub(super) struct SessionState {
 }
 
 impl SessionState {
-    pub(super) fn new(max_read_headers: u16, unsolicited: Feature) -> Self {
+    pub(super) fn new(max_read_headers: u16, unsolicited: bool) -> Self {
         Self {
             enabled_unsolicited_classes: EventClasses::none(),
             restart_iin_asserted: true,
             last_valid_request: None,
             select: None,
-            unsolicited: UnsolicitedState::from_feature(unsolicited),
+            unsolicited: UnsolicitedState::new(unsolicited),
             unsolicited_seq: Sequence::default(),
             deferred_read: DeferredRead::new(max_read_headers),
             last_recorded_time: None,

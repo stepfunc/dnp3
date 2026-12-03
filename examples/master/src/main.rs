@@ -347,13 +347,12 @@ fn create_serial_channel(
     flow_control: FlowControlArg,
 ) -> Result<MasterChannel, Box<dyn std::error::Error>> {
     // ANCHOR: create_serial_channel
-    let settings = SerialSettings {
-        baud_rate,
-        data_bits: data_bits.into(),
-        stop_bits: stop_bits.into(),
-        parity: parity.into(),
-        flow_control: flow_control.into(),
-    };
+    let settings = SerialSettings::default()
+        .baud_rate(baud_rate)
+        .data_bits(data_bits.into())
+        .stop_bits(stop_bits.into())
+        .parity(parity.into())
+        .flow_control(flow_control.into());
 
     let channel = spawn_master_serial(
         get_master_channel_config(master_address)?,
@@ -692,19 +691,17 @@ fn get_master_channel_config(
 
 // ANCHOR: association_config
 fn get_association_config() -> AssociationConfig {
-    let mut config = AssociationConfig::new(
+    AssociationConfig::default()
         // disable unsolicited first (Class 1/2/3)
-        EventClasses::all(),
+        .disable_unsol_classes(EventClasses::all())
         // after the integrity poll, enable unsolicited (Class 1/2/3)
-        EventClasses::all(),
+        .enable_unsol_classes(EventClasses::all())
         // perform startup integrity poll with Class 1/2/3/0
-        Classes::all(),
+        .startup_integrity_classes(Classes::all())
         // don't automatically scan Class 1/2/3 when the corresponding IIN bit is asserted
-        EventClasses::none(),
-    );
-    config.auto_time_sync = Some(TimeSyncProcedure::Lan);
-    config.keep_alive = Some(Period::saturating(Duration::from_secs(60)));
-    config
+        .event_scan_on_events_available(EventClasses::none())
+        .auto_time_sync(Some(TimeSyncProcedure::Lan))
+        .keep_alive(Some(Period::saturating(Duration::from_secs(60))))
 }
 // ANCHOR_END: association_config
 

@@ -98,7 +98,7 @@ fn setup(db: &mut Database) {
         db.update(index, &AnalogInput::new(7.0, flags, time()), options);
         db.add(index, class_3, AnalogOutputStatusConfig::default());
         db.update(index, &AnalogOutputStatus::new(8.0, flags, time()), options);
-        db.add(index, class_3, OctetStringConfig);
+        db.add(index, class_3, OctetStringConfig::default());
         db.update(index, &OctetString::new(&[9]).unwrap(), options);
     }
     db.define_attr(

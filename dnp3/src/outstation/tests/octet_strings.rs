@@ -14,9 +14,9 @@ async fn objects_of_same_length_are_encoded_in_a_single_header() {
     let mut harness = new_harness(get_default_config());
 
     harness.handle.transaction(|db| {
-        db.add(0, Some(Class1), OctetStringConfig);
-        db.add(1, Some(Class1), OctetStringConfig);
-        db.add(2, Some(Class1), OctetStringConfig);
+        db.add(0, Some(Class1), OctetStringConfig::default());
+        db.add(1, Some(Class1), OctetStringConfig::default());
+        db.add(2, Some(Class1), OctetStringConfig::default());
     });
 
     // respond with a single header with 3 group 110 var 1, indices 0 to 2 all containing value [0x00]
@@ -35,7 +35,7 @@ async fn can_transmit_zero_length_octet_string() {
 
     harness.handle.transaction(|db| {
         for i in 0..3 {
-            db.add(i, Some(Class1), OctetStringConfig);
+            db.add(i, Some(Class1), OctetStringConfig::default());
             db.update(
                 i,
                 &OctetString::new(&[]).unwrap(),
@@ -64,9 +64,9 @@ async fn objects_of_different_lengths_are_encoded_in_individual_headers() {
     let value2 = OctetString::new(&[0xAA, 0xBB, 0xCC]).unwrap();
 
     harness.handle.transaction(|db| {
-        db.add(0, None, OctetStringConfig);
-        db.add(1, None, OctetStringConfig);
-        db.add(2, None, OctetStringConfig);
+        db.add(0, None, OctetStringConfig::default());
+        db.add(1, None, OctetStringConfig::default());
+        db.add(2, None, OctetStringConfig::default());
 
         db.update(0, &value0, UpdateOptions::default());
         db.update(1, &value1, UpdateOptions::default());
@@ -96,8 +96,8 @@ async fn events_with_same_length_are_encoded_in_the_same_header() {
     let value1 = OctetString::new(&[0xBB]).unwrap();
 
     harness.handle.transaction(|db| {
-        db.add(0, Some(Class2), OctetStringConfig);
-        db.add(1, Some(Class2), OctetStringConfig);
+        db.add(0, Some(Class2), OctetStringConfig::default());
+        db.add(1, Some(Class2), OctetStringConfig::default());
 
         db.update(0, &value0, UpdateOptions::default());
         db.update(1, &value1, UpdateOptions::default());
@@ -125,8 +125,8 @@ async fn events_with_different_lengths_use_different_headers() {
     let value1 = OctetString::new(&[0xAA, 0xBB]).unwrap();
 
     harness.handle.transaction(|db| {
-        db.add(0, Some(Class2), OctetStringConfig);
-        db.add(1, Some(Class2), OctetStringConfig);
+        db.add(0, Some(Class2), OctetStringConfig::default());
+        db.add(1, Some(Class2), OctetStringConfig::default());
 
         db.update(0, &value0, UpdateOptions::default());
         db.update(1, &value1, UpdateOptions::default());
