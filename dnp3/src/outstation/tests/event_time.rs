@@ -27,7 +27,10 @@ fn add_binary_inputs(db: &mut Database, e_var: EventBinaryInputVariation) {
         db.add(
             index,
             Some(EventClass::Class1),
-            BinaryInputConfig::new(StaticBinaryInputVariation::Group1Var2, e_var),
+            BinaryInputConfig {
+                s_var: StaticBinaryInputVariation::Group1Var2,
+                e_var,
+            },
         );
     }
 }
@@ -150,10 +153,10 @@ async fn reports_mixed_events_for_the_default_g4v2_in_order_of_occurrence() {
         db.add(
             0,
             Some(EventClass::Class1),
-            DoubleBitBinaryInputConfig::new(
-                StaticDoubleBitBinaryInputVariation::Group3Var2,
-                EventDoubleBitBinaryInputVariation::Group4Var2,
-            ),
+            DoubleBitBinaryInputConfig {
+                s_var: StaticDoubleBitBinaryInputVariation::Group3Var2,
+                e_var: EventDoubleBitBinaryInputVariation::Group4Var2,
+            },
         );
         for (value, time) in [
             (DoubleBit::DeterminedOn, Time::unsynchronized(1)),
@@ -198,7 +201,10 @@ fn add_binary_output_status(db: &mut Database, e_var: EventBinaryOutputStatusVar
     db.add(
         0,
         Some(EventClass::Class1),
-        BinaryOutputStatusConfig::new(StaticBinaryOutputStatusVariation::Group10Var2, e_var),
+        BinaryOutputStatusConfig {
+            s_var: StaticBinaryOutputStatusVariation::Group10Var2,
+            e_var,
+        },
     );
     db.update(
         0,
@@ -215,7 +221,11 @@ fn add_counter(db: &mut Database, e_var: EventCounterVariation) {
     db.add(
         0,
         Some(EventClass::Class1),
-        CounterConfig::new(StaticCounterVariation::Group20Var1, e_var, 0),
+        CounterConfig {
+            s_var: StaticCounterVariation::Group20Var1,
+            e_var,
+            deadband: 0,
+        },
     );
     db.update(
         0,
@@ -232,7 +242,11 @@ fn add_frozen_counter(db: &mut Database, e_var: EventFrozenCounterVariation) {
     db.add(
         0,
         Some(EventClass::Class1),
-        FrozenCounterConfig::new(StaticFrozenCounterVariation::Group21Var1, e_var, 0),
+        FrozenCounterConfig {
+            s_var: StaticFrozenCounterVariation::Group21Var1,
+            e_var,
+            deadband: 0,
+        },
     );
     db.update(
         0,
@@ -249,7 +263,11 @@ fn add_analog_input(db: &mut Database, e_var: EventAnalogInputVariation, times: 
     db.add(
         0,
         Some(EventClass::Class1),
-        AnalogInputConfig::new(StaticAnalogInputVariation::Group30Var1, e_var, 0.0),
+        AnalogInputConfig {
+            s_var: StaticAnalogInputVariation::Group30Var1,
+            e_var,
+            deadband: AnalogDeadband::new(0.0).unwrap(),
+        },
     );
     for (value, &time) in (5..).zip(times) {
         db.update(
@@ -268,7 +286,11 @@ fn add_analog_output_status(db: &mut Database, e_var: EventAnalogOutputStatusVar
     db.add(
         0,
         Some(EventClass::Class1),
-        AnalogOutputStatusConfig::new(StaticAnalogOutputStatusVariation::Group40Var1, e_var, 0.0),
+        AnalogOutputStatusConfig {
+            s_var: StaticAnalogOutputStatusVariation::Group40Var1,
+            e_var,
+            deadband: AnalogDeadband::new(0.0).unwrap(),
+        },
     );
     db.update(
         0,

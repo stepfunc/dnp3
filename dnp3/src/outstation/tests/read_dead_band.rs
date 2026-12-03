@@ -4,12 +4,12 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::outstation::database::{Add, AnalogInputConfig, EventClass};
+use crate::outstation::database::{Add, AnalogDeadband, AnalogInputConfig, EventClass};
 use crate::outstation::tests::harness::*;
 
 fn config(deadband: f64) -> AnalogInputConfig {
     AnalogInputConfig {
-        deadband,
+        deadband: AnalogDeadband::new(deadband).unwrap(),
         ..Default::default()
     }
 }

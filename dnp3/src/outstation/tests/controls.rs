@@ -14,7 +14,6 @@ use tokio::time::Duration;
 use crate::app::variations::{Group41Var2, Group41Var3, Group41Var4};
 use crate::app::{BufferSize, FunctionCode};
 use crate::link::header::BroadcastConfirmMode;
-use crate::outstation::config::Feature;
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::{BroadcastAction, OperateType};
 
@@ -94,7 +93,7 @@ async fn performs_direct_operate_no_ack_via_broadcast() {
 #[tokio::test]
 async fn broadcast_support_can_be_disabled() {
     let mut config = get_default_config();
-    config.features.broadcast = Feature::Disabled;
+    config.broadcast = false;
 
     let mut harness = new_harness_for_broadcast(config, BroadcastConfirmMode::Mandatory);
 

@@ -18,7 +18,7 @@ use crate::outstation::{
     OutstationInformation,
 };
 use crate::phys::{PhysAddr, PhysLayer, Socket};
-use crate::tcp::tls::{CertificateMode, HandshakeError, MinTlsVersion, TlsClientConfig, TlsError};
+use crate::tcp::tls::{HandshakeError, MinTlsVersion, TlsClientConfig, TlsError};
 use crate::tcp::{
     ClientConnectionHandler, ClientState, ConnectOptions, EndpointList, PostConnectionHandler,
     SimpleConnectHandler,
@@ -119,39 +119,6 @@ impl std::fmt::Debug for TlsServerConfig {
 }
 
 impl TlsServerConfig {
-    /// Legacy method of creating a TLS server configuration
-    #[deprecated(
-        since = "1.4.1",
-        note = "Please use `full_pki` or `self_signed` instead"
-    )]
-    pub fn new(
-        client_subject_name: &str,
-        peer_cert_path: &Path,
-        local_cert_path: &Path,
-        private_key_path: &Path,
-        password: Option<&str>,
-        min_tls_version: MinTlsVersion,
-        certificate_mode: CertificateMode,
-    ) -> Result<Self, TlsError> {
-        match certificate_mode {
-            CertificateMode::AuthorityBased => Self::full_pki(
-                Some(client_subject_name.to_string()),
-                peer_cert_path,
-                local_cert_path,
-                private_key_path,
-                password,
-                min_tls_version,
-            ),
-            CertificateMode::SelfSigned => Self::self_signed(
-                peer_cert_path,
-                local_cert_path,
-                private_key_path,
-                password,
-                min_tls_version,
-            ),
-        }
-    }
-
     /// Create a TLS server configuration that expects a full PKI with an authority, and possibly
     /// intermediate CA certificates.
     ///

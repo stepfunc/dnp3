@@ -448,25 +448,24 @@ impl TryFrom<ffi::AssociationConfig> for AssociationConfig {
     type Error = ffi::ParamError;
 
     fn try_from(config: ffi::AssociationConfig) -> Result<Self, Self::Error> {
-        Ok(AssociationConfig {
-            response_timeout: Timeout::from_duration(Duration::from_millis(
+        Ok(AssociationConfig::default()
+            .response_timeout(Timeout::from_duration(Duration::from_millis(
                 config.response_timeout,
-            ))?,
-            disable_unsol_classes: convert_event_classes(config.disable_unsol_classes()),
-            enable_unsol_classes: convert_event_classes(config.enable_unsol_classes()),
-            startup_integrity_classes: convert_classes(config.startup_integrity_classes()),
-            auto_time_sync: convert_auto_time_sync(&config.auto_time_sync()),
-            auto_tasks_retry_strategy: RetryStrategy::new(
+            ))?)
+            .disable_unsol_classes(convert_event_classes(config.disable_unsol_classes()))
+            .enable_unsol_classes(convert_event_classes(config.enable_unsol_classes()))
+            .startup_integrity_classes(convert_classes(config.startup_integrity_classes()))
+            .auto_time_sync(convert_auto_time_sync(&config.auto_time_sync()))
+            .auto_tasks_retry_strategy(RetryStrategy::new(
                 config.auto_tasks_retry_strategy.min_delay(),
                 config.auto_tasks_retry_strategy.max_delay(),
-            ),
-            keep_alive: crate::keep_alive(config.keep_alive()),
-            auto_integrity_scan_on_buffer_overflow: config.auto_integrity_scan_on_buffer_overflow(),
-            event_scan_on_events_available: convert_event_classes(
+            ))
+            .keep_alive(crate::keep_alive(config.keep_alive()))
+            .auto_integrity_scan_on_buffer_overflow(config.auto_integrity_scan_on_buffer_overflow())
+            .event_scan_on_events_available(convert_event_classes(
                 config.event_scan_on_events_available(),
-            ),
-            max_queued_user_requests: config.max_queued_user_requests as usize,
-        })
+            ))
+            .max_queued_user_requests(config.max_queued_user_requests as usize))
     }
 }
 
@@ -724,12 +723,10 @@ pub(crate) unsafe fn master_channel_warm_restart(
 }
 
 fn credentials(user_name: &CStr, password: &CStr) -> Result<FileCredentials, ffi::ParamError> {
-    let user_name = user_name.to_str()?.to_string();
-    let password = password.to_str()?.to_string();
-    Ok(FileCredentials {
-        user_name,
-        password,
-    })
+    Ok(FileCredentials::new(
+        user_name.to_str()?,
+        password.to_str()?,
+    ))
 }
 
 pub(crate) unsafe fn master_channel_read_file(
@@ -865,10 +862,7 @@ pub(crate) unsafe fn master_channel_get_file_auth_key(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
 
-    let credentials = FileCredentials {
-        user_name: user_name.to_str()?.to_string(),
-        password: password.to_str()?.to_string(),
-    };
+    let credentials = FileCredentials::new(user_name.to_str()?, password.to_str()?);
 
     requests::get_file_auth_key(&channel.handle, address, credentials, || {
         completion(callback)
@@ -1120,29 +1114,28 @@ impl From<ffi::RetryStrategy> for RetryStrategy {
 #[cfg(feature = "serial")]
 impl From<ffi::SerialSettings> for SerialSettings {
     fn from(from: ffi::SerialSettings) -> Self {
-        Self {
-            baud_rate: from.baud_rate(),
-            data_bits: match from.data_bits() {
+        Self::default()
+            .baud_rate(from.baud_rate())
+            .data_bits(match from.data_bits() {
                 ffi::DataBits::Five => DataBits::Five,
                 ffi::DataBits::Six => DataBits::Six,
                 ffi::DataBits::Seven => DataBits::Seven,
                 ffi::DataBits::Eight => DataBits::Eight,
-            },
-            flow_control: match from.flow_control() {
+            })
+            .flow_control(match from.flow_control() {
                 ffi::FlowControl::None => FlowControl::None,
                 ffi::FlowControl::Software => FlowControl::Software,
                 ffi::FlowControl::Hardware => FlowControl::Hardware,
-            },
-            parity: match from.parity() {
+            })
+            .parity(match from.parity() {
                 ffi::Parity::None => Parity::None,
                 ffi::Parity::Odd => Parity::Odd,
                 ffi::Parity::Even => Parity::Even,
-            },
-            stop_bits: match from.stop_bits() {
+            })
+            .stop_bits(match from.stop_bits() {
                 ffi::StopBits::One => StopBits::One,
                 ffi::StopBits::Two => StopBits::Two,
-            },
-        }
+            })
     }
 }
 
@@ -1247,16 +1240,6 @@ impl From<ffi::MinTlsVersion> for MinTlsVersion {
     }
 }
 
-#[cfg(feature = "enable-tls")]
-impl From<ffi::CertificateMode> for CertificateMode {
-    fn from(from: ffi::CertificateMode) -> Self {
-        match from {
-            ffi::CertificateMode::AuthorityBased => Self::AuthorityBased,
-            ffi::CertificateMode::SelfSigned => Self::SelfSigned,
-        }
-    }
-}
-
 impl From<ffi::ConnectStrategy> for ConnectStrategy {
     fn from(value: ffi::ConnectStrategy) -> Self {
         ConnectStrategy::new(
@@ -1309,19 +1292,17 @@ define_task_from_impl!(FileError, BadResponse);
 
 impl From<ffi::FileReadConfig> for FileReadConfig {
     fn from(value: ffi::FileReadConfig) -> Self {
-        Self {
-            max_block_size: value.max_block_size,
-            max_file_size: value.max_file_size as usize,
-        }
+        Self::new()
+            .max_block_size(value.max_block_size)
+            .max_file_size(value.max_file_size as usize)
     }
 }
 
 impl From<ffi::DirReadConfig> for DirReadConfig {
     fn from(value: ffi::DirReadConfig) -> Self {
-        Self {
-            max_block_size: value.max_block_size,
-            max_file_size: value.max_file_size as usize,
-        }
+        Self::new()
+            .max_block_size(value.max_block_size)
+            .max_file_size(value.max_file_size as usize)
     }
 }
 

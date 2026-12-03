@@ -508,7 +508,7 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let mut black_hole = ConnectionInfo::new(Endpoint::address(BLACK_HOLE));
-            black_hole.set_timeout(Duration::from_secs(3));
+            black_hole = black_hole.timeout(Duration::from_secs(3));
             let attempts = vec![black_hole, ConnectionInfo::new(Endpoint::address(addr))];
             let (mut task, mut rx, _channel) =
                 client_task_with(attempts, PostConnectionHandler::Tcp);
@@ -667,7 +667,7 @@ mod tests {
             let addr = listener.local_addr().unwrap();
             // the listener holds the local endpoint, so binding to it fails
             let mut bind_fails = ConnectionInfo::new(Endpoint::address(addr));
-            bind_fails.set_local_endpoint(addr);
+            bind_fails = bind_fails.local_endpoint(addr);
             let attempts = vec![bind_fails, ConnectionInfo::new(Endpoint::address(addr))];
             let (mut task, mut rx, _channel) =
                 client_task_with(attempts, PostConnectionHandler::Tcp);
@@ -688,7 +688,7 @@ mod tests {
             let addr = listener.local_addr().unwrap();
             // the listener holds the local endpoint, so binding to it fails
             let mut bind_fails = ConnectionInfo::new(Endpoint::address(addr));
-            bind_fails.set_local_endpoint(addr);
+            bind_fails = bind_fails.local_endpoint(addr);
             let (states, mut timeline) = Timeline::new();
             let (mut task, mut rx, _channel) =
                 client_task_listening(vec![bind_fails], PostConnectionHandler::Tcp, states);
@@ -716,7 +716,7 @@ mod tests {
             let addr = listener.local_addr().unwrap();
             let local = std::net::Ipv4Addr::new(127, 0, 0, 2);
             let mut info = ConnectionInfo::new(Endpoint::address(addr));
-            info.set_local_endpoint((local, 0).into());
+            info = info.local_endpoint((local, 0).into());
             let (mut task, mut rx, _channel) =
                 client_task_with(vec![info], PostConnectionHandler::Tcp);
 

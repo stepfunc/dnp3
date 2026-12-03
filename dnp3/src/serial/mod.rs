@@ -5,34 +5,164 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use tokio_serial::SerialStream;
-pub use tokio_serial::{DataBits, FlowControl, Parity, StopBits};
 
-/// serial port settings
+/// Number of data bits per character
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum DataBits {
+    /// 5 bits per character
+    Five,
+    /// 6 bits per character
+    Six,
+    /// 7 bits per character
+    Seven,
+    #[default]
+    /// 8 bits per character
+    Eight,
+}
+
+impl From<DataBits> for tokio_serial::DataBits {
+    fn from(value: DataBits) -> Self {
+        match value {
+            DataBits::Five => Self::Five,
+            DataBits::Six => Self::Six,
+            DataBits::Seven => Self::Seven,
+            DataBits::Eight => Self::Eight,
+        }
+    }
+}
+
+/// Flow control
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum FlowControl {
+    #[default]
+    /// No flow control
+    None,
+    /// Software flow control (XON/XOFF)
+    Software,
+    /// Hardware flow control (RTS/CTS)
+    Hardware,
+}
+
+impl From<FlowControl> for tokio_serial::FlowControl {
+    fn from(value: FlowControl) -> Self {
+        match value {
+            FlowControl::None => Self::None,
+            FlowControl::Software => Self::Software,
+            FlowControl::Hardware => Self::Hardware,
+        }
+    }
+}
+
+/// Parity checking
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Parity {
+    #[default]
+    /// No parity bit
+    None,
+    /// Odd parity
+    Odd,
+    /// Even parity
+    Even,
+}
+
+impl From<Parity> for tokio_serial::Parity {
+    fn from(value: Parity) -> Self {
+        match value {
+            Parity::None => Self::None,
+            Parity::Odd => Self::Odd,
+            Parity::Even => Self::Even,
+        }
+    }
+}
+
+/// Number of stop bits
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum StopBits {
+    #[default]
+    /// One stop bit
+    One,
+    /// Two stop bits
+    Two,
+}
+
+impl From<StopBits> for tokio_serial::StopBits {
+    fn from(value: StopBits) -> Self {
+        match value {
+            StopBits::One => Self::One,
+            StopBits::Two => Self::Two,
+        }
+    }
+}
+
+/// Serial port settings
+///
+/// [`SerialSettings::default`] is 9600 baud, 8 data bits, no parity, one stop bit and no flow
+/// control; the setters change single settings.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct SerialSettings {
-    /// baud rate of the port
-    pub baud_rate: u32,
-    /// number of data bits
-    pub data_bits: DataBits,
-    /// types of flow control
-    pub flow_control: FlowControl,
-    /// number of stop bits
-    pub stop_bits: StopBits,
-    /// parity setting
-    pub parity: Parity,
+    pub(crate) baud_rate: u32,
+    pub(crate) data_bits: DataBits,
+    pub(crate) flow_control: FlowControl,
+    pub(crate) stop_bits: StopBits,
+    pub(crate) parity: Parity,
 }
 
 impl SerialSettings {
+    /// Baud rate of the port (default: 9600)
+    #[must_use]
+    pub fn baud_rate(self, value: u32) -> Self {
+        Self {
+            baud_rate: value,
+            ..self
+        }
+    }
+
+    /// Number of data bits (default: [`DataBits::Eight`])
+    #[must_use]
+    pub fn data_bits(self, value: DataBits) -> Self {
+        Self {
+            data_bits: value,
+            ..self
+        }
+    }
+
+    /// Flow control (default: [`FlowControl::None`])
+    #[must_use]
+    pub fn flow_control(self, value: FlowControl) -> Self {
+        Self {
+            flow_control: value,
+            ..self
+        }
+    }
+
+    /// Number of stop bits (default: [`StopBits::One`])
+    #[must_use]
+    pub fn stop_bits(self, value: StopBits) -> Self {
+        Self {
+            stop_bits: value,
+            ..self
+        }
+    }
+
+    /// Parity (default: [`Parity::None`])
+    #[must_use]
+    pub fn parity(self, value: Parity) -> Self {
+        Self {
+            parity: value,
+            ..self
+        }
+    }
+
     pub(crate) fn apply(
         &self,
         builder: tokio_serial::SerialPortBuilder,
     ) -> tokio_serial::SerialPortBuilder {
         builder
             .baud_rate(self.baud_rate)
-            .data_bits(self.data_bits)
-            .flow_control(self.flow_control)
-            .stop_bits(self.stop_bits)
-            .parity(self.parity)
+            .data_bits(self.data_bits.into())
+            .flow_control(self.flow_control.into())
+            .stop_bits(self.stop_bits.into())
+            .parity(self.parity.into())
     }
 }
 
@@ -40,10 +170,10 @@ impl Default for SerialSettings {
     fn default() -> Self {
         Self {
             baud_rate: 9600,
-            data_bits: DataBits::Eight,
-            flow_control: FlowControl::None,
-            stop_bits: StopBits::One,
-            parity: Parity::None,
+            data_bits: DataBits::default(),
+            flow_control: FlowControl::default(),
+            stop_bits: StopBits::default(),
+            parity: Parity::default(),
         }
     }
 }

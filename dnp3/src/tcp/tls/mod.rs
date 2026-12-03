@@ -51,29 +51,6 @@ async fn handshake<S>(
     }
 }
 
-/// Determines how the certificate(s) presented by the peer are validated
-///
-/// This validation always occurs **after** the handshake signature has been
-/// verified.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CertificateMode {
-    /// Validates the peer certificate against one or more configured trust anchors
-    ///
-    /// This mode uses the default certificate verifier in `rustls` to ensure that
-    /// the chain of certificates presented by the peer is valid against one of
-    /// the configured trust anchors.
-    ///
-    /// The name verification is relaxed to allow for certificates that do not contain
-    /// the SAN extension. In these cases the name is verified using the Common Name instead.
-    AuthorityBased,
-    /// Validates that the peer presents a single certificate which is a byte-for-byte match
-    /// against the configured peer certificate.
-    ///
-    /// The certificate is parsed only to ensure that the `NotBefore` and `NotAfter`
-    /// are valid for the current system time.
-    SelfSigned,
-}
-
 /// TLS-related errors
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]

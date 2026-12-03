@@ -196,7 +196,7 @@ impl crate::tcp::ClientConnectionHandler for NewMasterHandler {
 
     fn next(&mut self) -> Result<crate::tcp::ConnectionInfo, Duration> {
         let mut info = crate::tcp::ConnectionInfo::new(crate::tcp::Endpoint::address(self.0));
-        info.set_master_address(EndpointAddress::raw(NEW_MASTER));
+        info = info.master_address(EndpointAddress::raw(NEW_MASTER));
         Ok(info)
     }
 }

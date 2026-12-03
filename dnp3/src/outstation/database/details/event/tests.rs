@@ -619,8 +619,16 @@ fn op() -> impl Strategy<Value = Op> {
 }
 
 fn config() -> impl Strategy<Value = EventBufferConfig> {
-    prop::collection::vec(0u16..4, KINDS.len())
-        .prop_map(|m| EventBufferConfig::new(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7]))
+    prop::collection::vec(0u16..4, KINDS.len()).prop_map(|m| EventBufferConfig {
+        max_binary: m[0],
+        max_double_binary: m[1],
+        max_binary_output_status: m[2],
+        max_counter: m[3],
+        max_frozen_counter: m[4],
+        max_analog: m[5],
+        max_analog_output_status: m[6],
+        max_octet_string: m[7],
+    })
 }
 
 proptest! {
@@ -704,7 +712,16 @@ fn a_type_read_changes_the_variation_within_a_group() {
 /// every type at once in only some runs.
 #[test]
 fn each_type_holds_exactly_its_configured_maximum() {
-    let config = EventBufferConfig::new(1, 2, 3, 0, 1, 2, 3, 2);
+    let config = EventBufferConfig {
+        max_binary: 1,
+        max_double_binary: 2,
+        max_binary_output_status: 3,
+        max_counter: 0,
+        max_frozen_counter: 1,
+        max_analog: 2,
+        max_analog_output_status: 3,
+        max_octet_string: 2,
+    };
     let mut buffer = EventBuffer::new(config);
     let mut model = Model::new(config);
     model.check(&buffer);

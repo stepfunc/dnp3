@@ -14,7 +14,7 @@ use crate::decode::{
 use crate::link::header::{AnyAddress, BroadcastConfirmMode, ControlField, Header};
 use crate::link::reader::LinkModes;
 use crate::link::test_data;
-use crate::outstation::config::{Feature, OutstationConfig};
+use crate::outstation::config::OutstationConfig;
 use crate::outstation::session::task::OutstationTask;
 use crate::outstation::traits::{BroadcastAction, OperateType};
 use crate::outstation::OutstationHandle;
@@ -229,7 +229,7 @@ async fn request_to_the_self_address_is_dropped_unless_enabled() {
         harness.probe().await;
 
         let mut config = get_default_config();
-        config.features.self_address = Feature::Enabled;
+        config.self_address = true;
         let mut harness = LinkHarness::new(config, level);
         harness
             .send(&request(SELF_ADDRESS, MASTER, &read_class_0(1)))
@@ -271,7 +271,7 @@ async fn valid_requests_from_another_master_are_dropped() {
 #[tokio::test]
 async fn requests_from_another_master_are_answered_when_any_master_is_allowed() {
     let mut config = get_default_config();
-    config.features.respond_to_any_master = Feature::Enabled;
+    config.respond_to_any_master = true;
     for level in decode_levels() {
         let mut harness = LinkHarness::new(config, level);
         harness
@@ -312,7 +312,7 @@ async fn unknown_function_is_answered_only_from_the_configured_master() {
 #[tokio::test]
 async fn unknown_function_from_another_master_is_answered_when_any_master_is_allowed() {
     let mut config = get_default_config();
-    config.features.respond_to_any_master = Feature::Enabled;
+    config.respond_to_any_master = true;
     for level in decode_levels() {
         let mut harness = LinkHarness::new(config, level);
         for app in UNKNOWN_FUNCTIONS_SEQ_1 {
@@ -632,7 +632,7 @@ async fn header_error_from_the_master_postpones_the_link_status_request() {
 async fn header_error_from_another_master_postpones_the_link_status_request_when_any_master_is_allowed(
 ) {
     let mut config = get_default_config();
-    config.features.respond_to_any_master = Feature::Enabled;
+    config.respond_to_any_master = true;
     for level in decode_levels() {
         for (app, response) in [
             (

@@ -35,62 +35,26 @@ use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicClock, MonotonicTime, TokioClock};
 
 /// Configuration for a master association
+///
+/// Start from [`AssociationConfig::default`] or [`AssociationConfig::quiet`] and change it with the
+/// setters.
 #[derive(Debug, Copy, Clone)]
 pub struct AssociationConfig {
-    /// timeout for responses on this association
-    pub response_timeout: Timeout,
-    /// The event classes to disable on startup
-    pub disable_unsol_classes: EventClasses,
-    /// The event classes to enable on startup
-    pub enable_unsol_classes: EventClasses,
-    /// Startup integrity classes to ask on master startup and when an outstation restart is detected.
-    ///
-    /// For conformance, this should be Class 1230.
-    pub startup_integrity_classes: Classes,
-    /// automatic time synchronization based on NEED_TIME IIN bit
-    pub auto_time_sync: Option<TimeSyncProcedure>,
-    /// automatic tasks retry strategy
-    pub auto_tasks_retry_strategy: RetryStrategy,
-    /// Keep-alive period
-    ///
-    /// When no bytes are received for this period, a `REQUEST_LINK_STATUS` request is sent.
-    /// A value of `None` disables keep-alives
-    pub keep_alive: Option<Period>,
-    /// Automatic integrity scan when a `EVENT_BUFFER_OVERFLOW` is detected
-    pub auto_integrity_scan_on_buffer_overflow: bool,
-    /// Classes to perform an automatic class scan when their IIN bit is detected
-    pub event_scan_on_events_available: EventClasses,
-    /// The maximum number of user requests (e.g. commands, adhoc reads, etc) that will be queued
-    /// before back-pressure is applied by failing additional requests with a [`crate::master::TaskError`].
-    pub max_queued_user_requests: usize,
+    pub(crate) response_timeout: Timeout,
+    pub(crate) disable_unsol_classes: EventClasses,
+    pub(crate) enable_unsol_classes: EventClasses,
+    pub(crate) startup_integrity_classes: Classes,
+    pub(crate) auto_time_sync: Option<TimeSyncProcedure>,
+    pub(crate) auto_tasks_retry_strategy: RetryStrategy,
+    pub(crate) keep_alive: Option<Period>,
+    pub(crate) auto_integrity_scan_on_buffer_overflow: bool,
+    pub(crate) event_scan_on_events_available: EventClasses,
+    pub(crate) max_queued_user_requests: usize,
 }
 
 impl AssociationConfig {
     const fn default_max_queued_user_requests() -> usize {
         16
-    }
-
-    /// Construct an `AssociationConfig` specifying the unsolicited, integrity, and auto event scan behaviors
-    ///
-    /// Other fields are set to defaults
-    pub fn new(
-        disable_unsol_classes: EventClasses,
-        enable_unsol_classes: EventClasses,
-        startup_integrity_classes: Classes,
-        event_scan_on_events_available: EventClasses,
-    ) -> Self {
-        Self {
-            response_timeout: Timeout::default(),
-            disable_unsol_classes,
-            enable_unsol_classes,
-            startup_integrity_classes,
-            auto_time_sync: None,
-            auto_tasks_retry_strategy: RetryStrategy::default(),
-            keep_alive: None,
-            auto_integrity_scan_on_buffer_overflow: false,
-            event_scan_on_events_available,
-            max_queued_user_requests: Self::default_max_queued_user_requests(),
-        }
     }
 
     /// Construct an `AssociationConfig` which will not perform any of the default handshaking
@@ -107,6 +71,104 @@ impl AssociationConfig {
             auto_integrity_scan_on_buffer_overflow: false,
             event_scan_on_events_available: EventClasses::none(),
             max_queued_user_requests: Self::default_max_queued_user_requests(),
+        }
+    }
+
+    /// Timeout for responses on this association (default: [`Timeout::default`])
+    #[must_use]
+    pub fn response_timeout(self, value: Timeout) -> Self {
+        Self {
+            response_timeout: value,
+            ..self
+        }
+    }
+
+    /// Event classes to disable on startup (default: all)
+    #[must_use]
+    pub fn disable_unsol_classes(self, value: EventClasses) -> Self {
+        Self {
+            disable_unsol_classes: value,
+            ..self
+        }
+    }
+
+    /// Event classes to enable on startup (default: all)
+    #[must_use]
+    pub fn enable_unsol_classes(self, value: EventClasses) -> Self {
+        Self {
+            enable_unsol_classes: value,
+            ..self
+        }
+    }
+
+    /// Integrity classes to ask for on startup and when an outstation restart is detected
+    /// (default: all)
+    ///
+    /// For conformance, this should be Class 1230.
+    #[must_use]
+    pub fn startup_integrity_classes(self, value: Classes) -> Self {
+        Self {
+            startup_integrity_classes: value,
+            ..self
+        }
+    }
+
+    /// Automatic time synchronization based on the NEED_TIME IIN bit; `None` disables it
+    /// (default: `None`)
+    #[must_use]
+    pub fn auto_time_sync(self, value: Option<TimeSyncProcedure>) -> Self {
+        Self {
+            auto_time_sync: value,
+            ..self
+        }
+    }
+
+    /// Retry strategy for automatic tasks (default: [`RetryStrategy::default`])
+    #[must_use]
+    pub fn auto_tasks_retry_strategy(self, value: RetryStrategy) -> Self {
+        Self {
+            auto_tasks_retry_strategy: value,
+            ..self
+        }
+    }
+
+    /// Keep-alive period (default: `None`)
+    ///
+    /// When no bytes are received for this period, a `REQUEST_LINK_STATUS` request is sent.
+    /// `None` disables keep-alives.
+    #[must_use]
+    pub fn keep_alive(self, value: Option<Period>) -> Self {
+        Self {
+            keep_alive: value,
+            ..self
+        }
+    }
+
+    /// Perform an integrity scan when `EVENT_BUFFER_OVERFLOW` is detected (default: `true`)
+    #[must_use]
+    pub fn auto_integrity_scan_on_buffer_overflow(self, value: bool) -> Self {
+        Self {
+            auto_integrity_scan_on_buffer_overflow: value,
+            ..self
+        }
+    }
+
+    /// Classes to scan automatically when their IIN bit is detected (default: none)
+    #[must_use]
+    pub fn event_scan_on_events_available(self, value: EventClasses) -> Self {
+        Self {
+            event_scan_on_events_available: value,
+            ..self
+        }
+    }
+
+    /// Maximum number of user requests (commands, ad hoc reads, ...) queued before
+    /// back-pressure fails additional requests with a [`crate::master::TaskError`] (default: 16)
+    #[must_use]
+    pub fn max_queued_user_requests(self, value: usize) -> Self {
+        Self {
+            max_queued_user_requests: value,
+            ..self
         }
     }
 }

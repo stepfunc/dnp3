@@ -285,28 +285,23 @@ impl Pair {
                 db.add(
                     i,
                     Some(EventClass::Class1),
-                    BinaryInputConfig::new(
-                        StaticBinaryInputVariation::Group1Var2,
-                        EventBinaryInputVariation::Group2Var2,
-                    ),
+                    BinaryInputConfig::default()
+                        .s_var(StaticBinaryInputVariation::Group1Var2)
+                        .e_var(EventBinaryInputVariation::Group2Var2),
                 );
                 db.add(
                     i,
                     Some(EventClass::Class1),
-                    CounterConfig::new(
-                        StaticCounterVariation::Group20Var2,
-                        EventCounterVariation::Group22Var5,
-                        0,
-                    ),
+                    CounterConfig::default()
+                        .s_var(StaticCounterVariation::Group20Var2)
+                        .e_var(EventCounterVariation::Group22Var5),
                 );
                 db.add(
                     i,
                     Some(EventClass::Class1),
-                    AnalogInputConfig::new(
-                        StaticAnalogInputVariation::Group30Var1,
-                        EventAnalogInputVariation::Group32Var3,
-                        0.0,
-                    ),
+                    AnalogInputConfig::default()
+                        .s_var(StaticAnalogInputVariation::Group30Var1)
+                        .e_var(EventAnalogInputVariation::Group32Var3),
                 );
             }
         });
@@ -374,19 +369,16 @@ impl Pair {
     }
 
     fn get_association_config() -> AssociationConfig {
-        let mut config = AssociationConfig::quiet();
-        config.enable_unsol_classes = EventClasses::all();
-        config
+        AssociationConfig::quiet().enable_unsol_classes(EventClasses::all())
     }
 
     fn get_outstation_config(level: DecodeLevel) -> OutstationConfig {
-        let mut config = OutstationConfig::new(
+        OutstationConfig::new(
             Self::outstation_address(),
             Self::master_address(),
             EventBufferConfig::all_types(100),
-        );
-        config.decode_level = level;
-        config
+        )
+        .decode_level(level)
     }
 }
 

@@ -135,7 +135,7 @@ fn define_serial_number(value: &str) -> impl FnMut(&mut Database) {
 }
 
 fn add_oversize_octet_string(db: &mut Database) {
-    assert!(db.add(0, None, OctetStringConfig));
+    assert!(db.add(0, None, OctetStringConfig::default()));
     db.update(
         0,
         &OctetString::new(&[7; 255]).unwrap(),
@@ -626,10 +626,10 @@ async fn unsynchronized_g2v2_events_continue_after_a_new_cto_in_the_next_fragmen
             db.add(
                 index,
                 Some(EventClass::Class1),
-                BinaryInputConfig::new(
-                    StaticBinaryInputVariation::Group1Var2,
-                    EventBinaryInputVariation::Group2Var2,
-                ),
+                BinaryInputConfig {
+                    s_var: StaticBinaryInputVariation::Group1Var2,
+                    e_var: EventBinaryInputVariation::Group2Var2,
+                },
             );
             db.update(
                 index,
@@ -704,10 +704,10 @@ async fn unsynchronized_g4v2_event_whose_cto_does_not_fit_starts_the_next_fragme
             db.add(
                 index,
                 Some(EventClass::Class1),
-                DoubleBitBinaryInputConfig::new(
-                    StaticDoubleBitBinaryInputVariation::Group3Var2,
-                    EventDoubleBitBinaryInputVariation::Group4Var2,
-                ),
+                DoubleBitBinaryInputConfig {
+                    s_var: StaticDoubleBitBinaryInputVariation::Group3Var2,
+                    e_var: EventDoubleBitBinaryInputVariation::Group4Var2,
+                },
             );
             db.update(
                 index,

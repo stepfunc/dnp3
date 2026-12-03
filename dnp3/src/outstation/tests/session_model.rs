@@ -115,7 +115,7 @@ use tokio::time::{Duration, Instant};
 use crate::app::measurement::{AnalogInput, Counter, Flags, Time};
 use crate::app::{BufferSize, FunctionCode, Timeout};
 use crate::link::header::BroadcastConfirmMode;
-use crate::outstation::config::{Feature, OutstationConfig};
+use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{
     Add, AnalogInputConfig, CounterConfig, Database, EventBufferConfig, EventClass, Update,
     UpdateInfo, UpdateOptions,
@@ -1702,16 +1702,8 @@ fn setup() -> impl Strategy<Value = Setup> {
 
 fn config(setup: Setup) -> OutstationConfig {
     let mut config = without_keep_alive(get_default_unsolicited_config());
-    config.features.unsolicited = if setup.unsolicited {
-        Feature::Enabled
-    } else {
-        Feature::Disabled
-    };
-    config.features.broadcast = if setup.broadcast {
-        Feature::Enabled
-    } else {
-        Feature::Disabled
-    };
+    config.unsolicited = setup.unsolicited;
+    config.broadcast = setup.broadcast;
     config.confirm_timeout = Timeout::from_millis(setup.confirm_ms).unwrap();
     config.unsolicited_retry_delay = Duration::from_millis(setup.retry_ms);
     config.max_unsolicited_retries = setup.max_retries;

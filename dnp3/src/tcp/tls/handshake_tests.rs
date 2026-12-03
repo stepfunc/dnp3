@@ -22,9 +22,7 @@ use tokio_rustls::rustls::{
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use crate::tcp::accept::test_util::PIPE;
-use crate::tcp::tls::{
-    CertificateMode, HandshakeError, MinTlsVersion, TlsClientConfig, TlsServerConfig,
-};
+use crate::tcp::tls::{HandshakeError, MinTlsVersion, TlsClientConfig, TlsServerConfig};
 use crate::util::test_support::tls::{
     ca_chain, cert, client_config, rustls_client, rustls_server, server_config,
 };
@@ -32,6 +30,14 @@ use crate::util::test_support::watchdog;
 
 /// The subject name of both certificates the authority issued
 const NAME: &str = "test.com";
+
+/// How the configurations validate the peer: against an authority, or a pinned self-signed
+/// certificate
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CertificateMode {
+    AuthorityBased,
+    SelfSigned,
+}
 
 const MODES: [CertificateMode; 2] = [CertificateMode::AuthorityBased, CertificateMode::SelfSigned];
 

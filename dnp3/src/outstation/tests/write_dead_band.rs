@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::outstation::database::{Add, AnalogInputConfig, EventClass};
+use crate::outstation::database::{Add, AnalogDeadband, AnalogInputConfig, EventClass};
 use crate::outstation::tests::harness::*;
 
 #[tokio::test]
@@ -37,7 +37,7 @@ fn harness_with_analog_input() -> OutstationHarness {
 fn harness_with_deadband(deadband: f64) -> OutstationHarness {
     let harness = new_harness(get_default_config());
     let config = AnalogInputConfig {
-        deadband,
+        deadband: AnalogDeadband::new(deadband).unwrap(),
         ..Default::default()
     };
     harness
@@ -300,7 +300,7 @@ async fn ranged_write_of_g34_applies_the_valid_deadbands_around_rejected_ones() 
     for range in ranges {
         let mut harness = new_harness(get_default_config());
         let config = AnalogInputConfig {
-            deadband: 9.0,
+            deadband: AnalogDeadband::new(9.0).unwrap(),
             ..Default::default()
         };
         harness.handle.database.transaction(|db| {
@@ -352,7 +352,7 @@ async fn ranged_write_of_g34_stores_negative_deadbands_as_zero_and_rejects_nan()
     for range in ranges {
         let mut harness = new_harness(get_default_config());
         let config = AnalogInputConfig {
-            deadband: 9.0,
+            deadband: AnalogDeadband::new(9.0).unwrap(),
             ..Default::default()
         };
         harness.handle.database.transaction(|db| {

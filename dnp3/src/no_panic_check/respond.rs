@@ -419,64 +419,84 @@ fn add(db: &mut Database, source: &mut Source) {
         0 => db.add(
             index,
             class,
-            BinaryInputConfig::new(
-                source.pick(StaticBinaryInputVariation::ALL),
-                source.pick(EventBinaryInputVariation::ALL),
-            ),
+            BinaryInputConfig {
+                s_var: source.pick(StaticBinaryInputVariation::ALL),
+                e_var: source.pick(EventBinaryInputVariation::ALL),
+            },
         ),
         1 => db.add(
             index,
             class,
-            DoubleBitBinaryInputConfig::new(
-                source.pick(StaticDoubleBitBinaryInputVariation::ALL),
-                source.pick(EventDoubleBitBinaryInputVariation::ALL),
-            ),
+            DoubleBitBinaryInputConfig {
+                s_var: source.pick(StaticDoubleBitBinaryInputVariation::ALL),
+                e_var: source.pick(EventDoubleBitBinaryInputVariation::ALL),
+            },
         ),
         2 => db.add(
             index,
             class,
-            BinaryOutputStatusConfig::new(
-                source.pick(StaticBinaryOutputStatusVariation::ALL),
-                source.pick(EventBinaryOutputStatusVariation::ALL),
-            ),
+            BinaryOutputStatusConfig {
+                s_var: source.pick(StaticBinaryOutputStatusVariation::ALL),
+                e_var: source.pick(EventBinaryOutputStatusVariation::ALL),
+            },
         ),
         3 => db.add(
             index,
             class,
-            CounterConfig::new(
-                source.pick(StaticCounterVariation::ALL),
-                source.pick(EventCounterVariation::ALL),
-                source.u32(),
-            ),
+            CounterConfig {
+                s_var: source.pick(StaticCounterVariation::ALL),
+                e_var: source.pick(EventCounterVariation::ALL),
+                deadband: source.u32(),
+            },
         ),
         4 => db.add(
             index,
             class,
-            FrozenCounterConfig::new(
-                source.pick(StaticFrozenCounterVariation::ALL),
-                source.pick(EventFrozenCounterVariation::ALL),
-                source.u32(),
-            ),
+            FrozenCounterConfig {
+                s_var: source.pick(StaticFrozenCounterVariation::ALL),
+                e_var: source.pick(EventFrozenCounterVariation::ALL),
+                deadband: source.u32(),
+            },
         ),
-        5 => db.add(
-            index,
-            class,
-            AnalogInputConfig::new(
-                source.pick(StaticAnalogInputVariation::ALL),
-                source.pick(EventAnalogInputVariation::ALL),
-                f64::from_bits(source.u64()),
-            ),
-        ),
-        6 => db.add(
-            index,
-            class,
-            AnalogOutputStatusConfig::new(
-                source.pick(StaticAnalogOutputStatusVariation::ALL),
-                source.pick(EventAnalogOutputStatusVariation::ALL),
-                f64::from_bits(source.u64()),
-            ),
-        ),
-        _ => db.add(index, class, OctetStringConfig),
+        5 => {
+            let s_var = source.pick(StaticAnalogInputVariation::ALL);
+
+            let e_var = source.pick(EventAnalogInputVariation::ALL);
+
+            AnalogDeadband::new(f64::from_bits(source.u64())).is_ok_and(|deadband| {
+                db.add(
+                    index,
+                    class,
+                    AnalogInputConfig {
+                        s_var,
+
+                        e_var,
+
+                        deadband,
+                    },
+                )
+            })
+        }
+        6 => {
+            let s_var = source.pick(StaticAnalogOutputStatusVariation::ALL);
+
+            let e_var = source.pick(EventAnalogOutputStatusVariation::ALL);
+
+            AnalogDeadband::new(f64::from_bits(source.u64())).is_ok_and(|deadband| {
+                db.add(
+                    index,
+                    class,
+                    AnalogOutputStatusConfig {
+                        s_var,
+
+                        e_var,
+
+                        deadband,
+                    },
+                )
+            })
+        }
+        _ => db.add(index, class, OctetStringConfig::default()),
     };
     black_box(added);
 }
@@ -629,16 +649,16 @@ fn fragment_info(source: &mut Source) -> FragmentInfo {
 }
 
 fn event_buffer_config(source: &mut Source) -> EventBufferConfig {
-    EventBufferConfig::new(
-        source.u16(),
-        source.u16(),
-        source.u16(),
-        source.u16(),
-        source.u16(),
-        source.u16(),
-        source.u16(),
-        source.u16(),
-    )
+    EventBufferConfig {
+        max_binary: source.u16(),
+        max_double_binary: source.u16(),
+        max_binary_output_status: source.u16(),
+        max_counter: source.u16(),
+        max_frozen_counter: source.u16(),
+        max_analog: source.u16(),
+        max_analog_output_status: source.u16(),
+        max_octet_string: source.u16(),
+    }
 }
 
 fn class_zero_config(source: &mut Source) -> ClassZeroConfig {

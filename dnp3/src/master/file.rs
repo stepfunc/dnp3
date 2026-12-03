@@ -13,10 +13,18 @@ use std::fmt::Debug;
 /// Credentials for obtaining a file authorization token from the outstation
 #[derive(Clone)]
 pub struct FileCredentials {
-    /// User name
-    pub user_name: String,
-    /// Password
-    pub password: String,
+    pub(crate) user_name: String,
+    pub(crate) password: String,
+}
+
+impl FileCredentials {
+    /// Credentials from a user name and password
+    pub fn new(user_name: impl Into<String>, password: impl Into<String>) -> Self {
+        Self {
+            user_name: user_name.into(),
+            password: password.into(),
+        }
+    }
 }
 
 impl Debug for FileCredentials {
@@ -48,13 +56,8 @@ pub struct FileInfo {
 /// Configuration related to reading a file
 #[derive(Copy, Clone, Debug)]
 pub struct FileReadConfig {
-    /// Maximum block size requested by the master during the file open
-    pub max_block_size: u16,
-    /// Maximum file size accepted by the master
-    ///
-    /// This limit applies to the total number of bytes actually returned in READ operations.
-    /// The file size reported by the outstation in the OPEN response is not checked against it.
-    pub max_file_size: usize,
+    pub(crate) max_block_size: u16,
+    pub(crate) max_file_size: usize,
 }
 
 /// Files can be opened for writing by creating/truncating or appending to an existing file
@@ -76,15 +79,10 @@ impl From<FileWriteMode> for FileMode {
 }
 
 /// Configuration related to reading a directory
-///
-///
 #[derive(Copy, Clone, Debug)]
 pub struct DirReadConfig {
-    /// Maximum block size requested by the master during the file open
-    pub max_block_size: u16,
-    /// Maximum number of bytes that may be accumulated while reading
-    /// directory information
-    pub max_file_size: usize,
+    pub(crate) max_block_size: u16,
+    pub(crate) max_file_size: usize,
 }
 
 impl From<DirReadConfig> for FileReadConfig {
@@ -97,11 +95,32 @@ impl From<DirReadConfig> for FileReadConfig {
 }
 
 impl FileReadConfig {
-    /// Creates a new configuration with maximum values for the file size and max file bytes
+    /// Creates a new configuration with maximum values for the block size and file size
     pub fn new() -> Self {
         Self {
             max_block_size: u16::MAX,
             max_file_size: usize::MAX,
+        }
+    }
+
+    /// Maximum block size requested by the master during the file open (default: `u16::MAX`)
+    #[must_use]
+    pub fn max_block_size(self, value: u16) -> Self {
+        Self {
+            max_block_size: value,
+            ..self
+        }
+    }
+
+    /// Maximum file size accepted by the master (default: `usize::MAX`)
+    ///
+    /// This limit applies to the total number of bytes actually returned in READ operations.
+    /// The file size reported by the outstation in the OPEN response is not checked against it.
+    #[must_use]
+    pub fn max_file_size(self, value: usize) -> Self {
+        Self {
+            max_file_size: value,
+            ..self
         }
     }
 }
@@ -110,11 +129,31 @@ impl DirReadConfig {
     /// Default maximum number of bytes read
     pub const DEFAULT_MAX_SIZE: usize = 2048;
 
-    /// Creates a new configuration with maximum values for the file size and max file bytes
+    /// Creates a new configuration with the maximum block size and
+    /// [`DirReadConfig::DEFAULT_MAX_SIZE`]
     pub fn new() -> Self {
         Self {
             max_block_size: u16::MAX,
             max_file_size: Self::DEFAULT_MAX_SIZE,
+        }
+    }
+
+    /// Maximum block size requested by the master during the file open (default: `u16::MAX`)
+    #[must_use]
+    pub fn max_block_size(self, value: u16) -> Self {
+        Self {
+            max_block_size: value,
+            ..self
+        }
+    }
+
+    /// Maximum number of bytes that may be accumulated while reading directory information
+    /// (default: [`DirReadConfig::DEFAULT_MAX_SIZE`])
+    #[must_use]
+    pub fn max_file_size(self, value: usize) -> Self {
+        Self {
+            max_file_size: value,
+            ..self
         }
     }
 }
