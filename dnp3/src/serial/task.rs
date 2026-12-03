@@ -44,8 +44,12 @@ impl SerialTask {
         let Self {
             session,
             mut listener,
+            held,
             ..
         } = self;
+        // a port opened before the task ran, and never used, is closed before the listener hears
+        // of the shutdown
+        drop(held);
         session.finish().await;
         listener.update(PortState::Shutdown).get().await;
     }

@@ -106,11 +106,7 @@ fn outstation_config() -> OutstationConfig {
 /// Spawn a disabled master with no associations on `client`
 fn spawn_master_on(client: TcpClient) -> MasterChannel {
     let (builder, channel) = MasterBuilder::new(master_config());
-    tokio::spawn(
-        builder
-            .tcp_client(client)
-            .run(|_| panic!("no associations")),
-    );
+    tokio::spawn(builder.tcp_client(client).run());
     channel
 }
 

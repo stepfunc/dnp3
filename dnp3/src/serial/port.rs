@@ -66,8 +66,9 @@ impl SerialPort {
     /// A task that starts disabled keeps the port open until it is first enabled. Dropping the
     /// task without running it closes the port.
     ///
-    /// Call it inside a Tokio runtime, which registers the port with its reactor: outside one, it
-    /// fails with [`std::io::ErrorKind::Other`].
+    /// Call it inside a Tokio runtime with I/O enabled, which registers the port with its reactor.
+    /// Outside a runtime it fails with [`std::io::ErrorKind::Other`]; in a runtime built without
+    /// I/O, Tokio panics.
     pub fn open(self) -> std::io::Result<OpenSerialPort> {
         if tokio::runtime::Handle::try_current().is_err() {
             return Err(std::io::Error::other(

@@ -75,7 +75,7 @@ fn spawn_master(address: SocketAddr) -> UdpMasterChannel {
 fn spawn_master_with(address: SocketAddr, retry: RetryStrategy) -> UdpMasterChannel {
     let (builder, channel) = UdpMasterBuilder::new(master_config());
     let endpoint = UdpEndpoint::new(address).retry(retry);
-    tokio::spawn(builder.udp(endpoint).run(|_| panic!("no associations")));
+    tokio::spawn(builder.udp(endpoint).run());
     channel
 }
 
@@ -414,11 +414,7 @@ async fn master_enabled_by_its_builder_binds_without_being_enabled() {
         let (mut builder, _channel) = UdpMasterBuilder::new(master_config());
         builder.enable();
         drop(reservation);
-        tokio::spawn(
-            builder
-                .udp(UdpEndpoint::new(address))
-                .run(|_| panic!("no associations")),
-        );
+        tokio::spawn(builder.udp(UdpEndpoint::new(address)).run());
         settle().await;
         assert!(is_bound(address));
         exchange_with_master(address).await;
@@ -442,16 +438,13 @@ async fn master_udp_association_added_before_the_run_reads_from_its_destination(
                 EndpointAddress::try_new(1024).unwrap(),
                 outstation,
                 AssociationConfig::quiet(),
-            )
-            .unwrap()
-            .into_handle();
-        tokio::spawn(builder.udp(UdpEndpoint::new(master)).run(|_| {
-            (
                 Box::new(NullReadHandler),
                 Box::new(NullAssociationHandler),
                 Box::new(NullAssociationInformation),
             )
-        }));
+            .unwrap()
+            .into_handle();
+        tokio::spawn(builder.udp(UdpEndpoint::new(master)).run());
         assert_eq!(association.read(class0_read()).await, Ok(()));
     })
     .await;

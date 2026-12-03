@@ -6,6 +6,7 @@
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
+use std::time::Duration;
 
 use xxhash_rust::xxh64::xxh64;
 
@@ -20,7 +21,7 @@ use crate::master::extract::{extract_measurements, Delivered, ProcessableRespons
 use crate::master::handler::AssociationHandler;
 use crate::master::messages::AssociationMsgType;
 use crate::master::poll::{Poll, PollMap, PollMsg};
-use crate::master::request::{Classes, EventClasses, TimeSyncProcedure};
+use crate::master::request::{Classes, EventClasses, ReadRequest, TimeSyncProcedure};
 use crate::master::tasks::auto::AutoTask;
 use crate::master::tasks::time::PendingTimeSync;
 use crate::master::tasks::{AssociationTask, QueuedTask, ReadTask, Task};
@@ -520,30 +521,7 @@ impl<C: MasterClock> Association<C> {
         callbacks: AssociationCallbacks,
         clock: C,
     ) -> Self {
-        let mut association = Self::create(address, config, callbacks, PollMap::new(), clock);
-        let now = association.now();
-        association.next_link_status_deadline =
-            config.keep_alive.map(|period| period.deadline(now));
-        association
-    }
-    fn new_deferred(
-        address: FragmentAddr,
-        config: AssociationConfig,
-        callbacks: AssociationCallbacks,
-        polls: PollMap,
-        clock: C,
-    ) -> Self {
-        Self::create(address, config, callbacks, polls, clock)
-    }
-
-    /// An association without a keep-alive deadline yet
-    fn create(
-        address: FragmentAddr,
-        config: AssociationConfig,
-        callbacks: AssociationCallbacks,
-        polls: PollMap,
-        clock: C,
-    ) -> Self {
+        let now = clock.now();
         Self {
             address,
             seq: Sequence::default(),
@@ -552,8 +530,8 @@ impl<C: MasterClock> Association<C> {
             auto_tasks: TaskStates::new(),
             callbacks,
             config,
-            polls,
-            next_link_status_deadline: None,
+            polls: PollMap::new(),
+            next_link_status_deadline: config.keep_alive.map(|period| period.deadline(now)),
             startup_integrity_done: false,
             events_available: EventClasses::none(),
             clock,
@@ -564,11 +542,10 @@ impl<C: MasterClock> Association<C> {
     pub(crate) fn now(&self) -> MonotonicTime {
         self.clock.now()
     }
-    pub(crate) fn start(&mut self, now: MonotonicTime) {
-        if self.polls.start(now) {
-            self.next_link_status_deadline =
-                self.config.keep_alive.map(|period| period.deadline(now));
-        }
+
+    /// Add a poll whose first run is one period from now, returning its id
+    fn add_poll(&mut self, request: ReadRequest, period: Duration) -> u64 {
+        self.polls.add(request, period, self.clock.now())
     }
 
     pub(crate) fn process_message(&mut self, msg: AssociationMsgType, is_connected: bool) {
@@ -593,7 +570,7 @@ impl<C: MasterClock> Association<C> {
     fn process_poll_message(&mut self, msg: PollMsg) {
         match msg {
             PollMsg::AddPoll(request, period, callback) => {
-                callback.complete(Ok(self.polls.add(request, period, self.clock.now())));
+                callback.complete(Ok(self.add_poll(request, period)));
             }
             PollMsg::RemovePoll(id) => {
                 self.polls.remove(id);
@@ -967,14 +944,6 @@ impl<C: MasterClock> AssociationMap<C> {
         self.clock
     }
 
-    /// Start every association's deferred timers from one instant
-    pub(crate) fn start(&mut self) {
-        let now = self.clock.now();
-        for association in self.map.values_mut() {
-            association.start(now);
-        }
-    }
-
     pub(crate) fn reset(&mut self, err: TaskErrorKind) {
         for association in &mut self.map.values_mut() {
             association.reset(err);
@@ -992,16 +961,20 @@ impl<C: MasterClock> AssociationMap<C> {
         self.insert(association).map(|_| ())
     }
 
-    /// Add an association whose timers, and those of its `polls`, start with the master
-    pub(crate) fn register_deferred(
+    /// Add an association with `polls`, which it numbers from 0 in order
+    pub(crate) fn register_with_polls(
         &mut self,
         address: FragmentAddr,
         config: AssociationConfig,
         callbacks: AssociationCallbacks,
-        polls: PollMap,
+        polls: impl IntoIterator<Item = (ReadRequest, Duration)>,
     ) -> Result<(), AssociationErrorKind> {
-        let association = Association::new_deferred(address, config, callbacks, polls, self.clock);
-        self.insert(association).map(|_| ())
+        let association = Association::new(address, config, callbacks, self.clock);
+        let association = self.insert(association)?;
+        for (request, period) in polls {
+            association.add_poll(request, period);
+        }
+        Ok(())
     }
 
     /// Insert an association built on this map's clock
@@ -1112,52 +1085,5 @@ mod retry_tests {
 
     fn unreachable_task() -> QueuedTask {
         panic!("the task isn't due")
-    }
-}
-
-#[cfg(test)]
-mod timer_tests {
-    use super::*;
-    use crate::master::test_fixtures::{callbacks, fragment_addr, null};
-    use std::time::Duration;
-
-    fn deferred_association(keep_alive: Period) -> Association<TokioClock> {
-        let mut config = AssociationConfig::quiet();
-        config.keep_alive = Some(keep_alive);
-        Association::new_deferred(
-            fragment_addr(EndpointAddress::try_new(1).unwrap()),
-            config,
-            callbacks(null()),
-            PollMap::new_deferred(),
-            TokioClock::new(),
-        )
-    }
-
-    #[test]
-    fn deferred_keep_alive_is_scheduled_from_start_time() {
-        let period = Period::saturating(Duration::from_secs(5));
-        let start = MonotonicTime::from_elapsed(Duration::from_secs(100));
-        let mut association = deferred_association(period);
-
-        assert_eq!(association.next_link_status_deadline, None);
-        association.start(start);
-        assert_eq!(
-            association.next_link_status_deadline,
-            Some(start.saturating_add(Duration::from(period)))
-        );
-    }
-
-    #[test]
-    fn starting_twice_does_not_reset_keep_alive_deadline() {
-        let period = Period::saturating(Duration::from_secs(5));
-        let start = MonotonicTime::from_elapsed(Duration::from_secs(100));
-        let mut association = deferred_association(period);
-
-        association.start(start);
-        association.start(start.saturating_add(Duration::from_secs(1)));
-        assert_eq!(
-            association.next_link_status_deadline,
-            Some(start.saturating_add(Duration::from(period)))
-        );
     }
 }

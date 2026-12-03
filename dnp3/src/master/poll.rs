@@ -42,27 +42,13 @@ fn after(period: Period, now: MonotonicTime) -> Option<MonotonicTime> {
 
 /// Map of all the polls of an association
 pub(crate) struct PollMap {
-    timer_state: TimerState,
     id: u64,
     polls: BTreeMap<u64, Poll>,
-}
-#[derive(Copy, Clone, PartialEq)]
-enum TimerState {
-    Deferred,
-    Running,
 }
 
 impl PollMap {
     pub(crate) fn new() -> Self {
         Self {
-            timer_state: TimerState::Running,
-            id: 0,
-            polls: BTreeMap::new(),
-        }
-    }
-    pub(crate) fn new_deferred() -> Self {
-        Self {
-            timer_state: TimerState::Deferred,
             id: 0,
             polls: BTreeMap::new(),
         }
@@ -76,27 +62,8 @@ impl PollMap {
     ) -> u64 {
         let id = self.id;
         self.id = self.id.wrapping_add(1);
-        let poll = match self.timer_state {
-            TimerState::Deferred => Poll::new_deferred(id, request, period),
-            TimerState::Running => Poll::new(id, request, period, now),
-        };
-        self.polls.insert(id, poll);
+        self.polls.insert(id, Poll::new(id, request, period, now));
         id
-    }
-
-    /// Start all timers that were deferred during configuration.
-    ///
-    /// Returns `true` only when this call transitions the map to running.
-    pub(crate) fn start(&mut self, now: MonotonicTime) -> bool {
-        if self.timer_state == TimerState::Running {
-            return false;
-        }
-
-        self.timer_state = TimerState::Running;
-        for poll in self.polls.values_mut() {
-            poll.start(now);
-        }
-        true
     }
 
     pub(crate) fn remove(&mut self, id: u64) -> bool {
@@ -153,18 +120,6 @@ impl Poll {
             demands: 0,
         }
     }
-    fn new_deferred(id: u64, request: ReadRequest, period: Duration) -> Self {
-        Self {
-            id,
-            request,
-            period: Period::saturating(period),
-            next: None,
-            demands: 0,
-        }
-    }
-    fn start(&mut self, now: MonotonicTime) {
-        self.next = after(self.period, now);
-    }
 
     pub(crate) fn format(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
         self.request.format(writer)
@@ -209,7 +164,11 @@ impl PollMsg {
 }
 
 /// Handle to a poll bound to a master association
+///
+/// Dropping it leaves the poll running. Like every handle made from the master's channel, it
+/// keeps the master running while it exists.
 #[derive(Clone)]
+#[must_use = "dropping the handle leaves the poll running, but the master shuts down once its channel and every handle to it are dropped"]
 pub struct PollHandle {
     association: AssociationHandle,
     pub(crate) id: u64,
@@ -242,47 +201,5 @@ impl PollHandle {
         self.association
             .send_poll_message(PollMsg::RemovePoll(self.id))
             .await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::master::Classes;
-
-    fn request() -> ReadRequest {
-        ReadRequest::new().add_classes(Classes::all())
-    }
-
-    #[test]
-    fn deferred_polls_are_scheduled_from_start_time() {
-        let period = Duration::from_secs(5);
-        let start = MonotonicTime::from_elapsed(Duration::from_secs(100));
-        let mut polls = PollMap::new_deferred();
-        polls.add(request(), period, start);
-
-        assert!(matches!(polls.next(start), Next::None));
-        assert!(polls.start(start));
-
-        match polls.next(start) {
-            Next::NotBefore(deadline) => assert_eq!(deadline, start.saturating_add(period)),
-            _ => panic!("expected a scheduled poll"),
-        }
-    }
-
-    #[test]
-    fn starting_twice_does_not_reset_poll_deadlines() {
-        let period = Duration::from_secs(5);
-        let start = MonotonicTime::from_elapsed(Duration::from_secs(100));
-        let mut polls = PollMap::new_deferred();
-        polls.add(request(), period, start);
-
-        assert!(polls.start(start));
-        assert!(!polls.start(start.saturating_add(Duration::from_secs(1))));
-
-        match polls.next(start) {
-            Next::NotBefore(deadline) => assert_eq!(deadline, start.saturating_add(period)),
-            _ => panic!("expected a scheduled poll"),
-        }
     }
 }

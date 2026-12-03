@@ -105,44 +105,6 @@ impl MasterChannel {
             channel,
         }))
     }
-
-    fn shutdown(&self) {
-        match &self.channel {
-            Channel::Stream(x) => x.shutdown(),
-            Channel::Udp(x) => x.shutdown(),
-        }
-    }
-
-    async fn enable(&self) -> Result<(), dnp3::app::Shutdown> {
-        match &self.channel {
-            Channel::Stream(x) => x.enable().await,
-            Channel::Udp(x) => x.enable().await,
-        }
-    }
-
-    async fn disable(&self) -> Result<(), dnp3::app::Shutdown> {
-        match &self.channel {
-            Channel::Stream(x) => x.disable().await,
-            Channel::Udp(x) => x.disable().await,
-        }
-    }
-
-    async fn get_decode_level(&self) -> Result<dnp3::decode::DecodeLevel, dnp3::app::Shutdown> {
-        match &self.channel {
-            Channel::Stream(x) => x.get_decode_level().await,
-            Channel::Udp(x) => x.get_decode_level().await,
-        }
-    }
-
-    async fn remove_association(
-        &self,
-        address: EndpointAddress,
-    ) -> Result<(), dnp3::app::Shutdown> {
-        match &self.channel {
-            Channel::Stream(x) => x.remove_association(address).await,
-            Channel::Udp(x) => x.remove_association(address).await,
-        }
-    }
 }
 
 /// Builds the channel's master and spawns it with no associations, which the bindings add later
@@ -152,34 +114,12 @@ fn spawn_stream_master(
     terminal: impl FnOnce(MasterBuilder) -> MasterTask,
 ) -> Result<*mut MasterChannel, ffi::ParamError> {
     let (builder, channel) = MasterBuilder::new(config);
-    runtime.spawn(terminal(builder).run(no_associations))?;
+    runtime.spawn(terminal(builder).run())?;
     Ok(MasterChannel::create(
         runtime.clone(),
         Channel::Stream(channel),
     ))
 }
-
-/// The `run` factory of a master with no associations, which is never called
-fn no_associations(
-    _: EndpointAddress,
-) -> (
-    Box<dyn ReadHandler>,
-    Box<dyn AssociationHandler>,
-    Box<dyn AssociationInformation>,
-) {
-    (
-        Box::new(NullReadHandler),
-        Box::new(NullAssociationHandler),
-        Box::new(NullAssociationInformation),
-    )
-}
-
-struct NullReadHandler;
-impl ReadHandler for NullReadHandler {}
-struct NullAssociationHandler;
-impl AssociationHandler for NullAssociationHandler {}
-struct NullAssociationInformation;
-impl AssociationInformation for NullAssociationInformation {}
 
 /// The TCP client for `endpoints`, with the options and globals the bindings set
 pub(crate) unsafe fn tcp_client(
@@ -424,7 +364,7 @@ pub(crate) unsafe fn master_channel_create_udp(
         .retry(RetryStrategy::new(retry_delay, retry_delay));
 
     let (builder, channel) = UdpMasterBuilder::new(config);
-    runtime.spawn(builder.udp(endpoint).run(no_associations))?;
+    runtime.spawn(builder.udp(endpoint).run())?;
     Ok(MasterChannel::create(
         runtime.clone(),
         Channel::Udp(channel),
@@ -446,13 +386,13 @@ pub(crate) unsafe fn master_channel_destroy(channel: *mut MasterChannel) {
     if !channel.is_null() {
         let channel = Box::from_raw(channel);
         // stop the master even if something else still holds a handle to it
-        channel.shutdown();
+        channel.handle.shutdown();
     }
 }
 
 pub(crate) unsafe fn master_channel_shutdown(channel: *mut MasterChannel) {
     if let Some(channel) = channel.as_ref() {
-        channel.shutdown();
+        channel.handle.shutdown();
     }
 }
 
@@ -460,7 +400,7 @@ pub(crate) unsafe fn master_channel_enable(
     channel: *mut crate::MasterChannel,
 ) -> Result<(), ffi::ParamError> {
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    channel.runtime.block_on(channel.enable())??;
+    channel.runtime.block_on(channel.handle.enable())??;
     Ok(())
 }
 
@@ -468,7 +408,7 @@ pub(crate) unsafe fn master_channel_disable(
     channel: *mut crate::MasterChannel,
 ) -> Result<(), ffi::ParamError> {
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    channel.runtime.block_on(channel.disable())??;
+    channel.runtime.block_on(channel.handle.disable())??;
     Ok(())
 }
 
@@ -573,7 +513,7 @@ pub(crate) unsafe fn master_channel_remove_association(
 
     channel
         .runtime
-        .block_on(channel.remove_association(endpoint))??;
+        .block_on(channel.handle.remove_association(endpoint))??;
 
     Ok(())
 }
@@ -1050,7 +990,9 @@ pub(crate) unsafe fn master_channel_get_decode_level(
 ) -> Result<ffi::DecodeLevel, ffi::ParamError> {
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
 
-    let result = channel.runtime.block_on(channel.get_decode_level())??;
+    let result = channel
+        .runtime
+        .block_on(channel.handle.get_decode_level())??;
 
     Ok(result.into())
 }

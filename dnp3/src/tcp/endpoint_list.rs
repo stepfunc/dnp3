@@ -27,8 +27,8 @@ pub struct EndpointList {
 }
 
 impl EndpointList {
-    pub(crate) fn endpoints(&self) -> Vec<Endpoint> {
-        self.endpoints.iter().cloned().map(Endpoint::from).collect()
+    pub(crate) fn endpoints(self) -> Vec<Endpoint> {
+        self.endpoints.into_iter().map(Endpoint::from).collect()
     }
 
     /// Create a list with a main endpoint

@@ -1902,7 +1902,7 @@ async fn a_shutdown_requested_by_a_task_callback_starts_no_other_task() {
             .unwrap();
         // neither can be formatted, so the first fails without waiting
         for _ in 0..2 {
-            association
+            let _poll = association
                 .add_poll(
                     ReadRequest::new().add_all_objects(Variation::Group0(0)),
                     Duration::from_secs(1),
@@ -1950,7 +1950,7 @@ async fn a_shutdown_requested_as_the_link_fails_ends_the_session_with_shutdown()
             )
             .await
             .unwrap();
-        other
+        let _poll = other
             .add_poll(
                 ReadRequest::new().add_classes(Classes::class0()),
                 Duration::from_secs(1),

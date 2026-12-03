@@ -325,26 +325,25 @@ impl Pair {
 
         let (mut builder, master) =
             MasterBuilder::new(Self::get_master_config(config.master_level));
+        let handler = TestHandler {
+            count: 0,
+            measurements: measurements.clone().forever(),
+            tx,
+        };
         let assoc = builder
-            .add_association(Self::outstation_address(), Self::get_association_config())
+            .add_association(
+                Self::outstation_address(),
+                Self::get_association_config(),
+                Box::new(handler),
+                Box::new(TestAssociationHandler),
+                Box::new(TestAssociationInformation),
+            )
             .unwrap()
             .into_handle();
         builder.enable();
 
         let client = TcpClient::new(EndpointList::new(format!("127.0.0.1:{port}")));
-        let cycle = measurements.clone();
-        tokio::spawn(builder.tcp_client(client).run(move |_| {
-            let handler = TestHandler {
-                count: 0,
-                measurements: cycle.forever(),
-                tx: tx.clone(),
-            };
-            (
-                Box::new(handler),
-                Box::new(TestAssociationHandler),
-                Box::new(TestAssociationInformation),
-            )
-        }));
+        tokio::spawn(builder.tcp_client(client).run());
 
         (master, assoc, measurements, rx)
     }

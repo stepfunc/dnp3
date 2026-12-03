@@ -53,7 +53,7 @@ fn spawn_master(path: &str, retry_delay: Duration) -> (MasterChannel, Timeline<P
     let port = crate::serial::SerialPort::new(path, SerialSettings::default())
         .retry(RetryStrategy::new(retry_delay, retry_delay))
         .listener(listener);
-    tokio::spawn(builder.serial(port).run(|_| panic!("no associations")));
+    tokio::spawn(builder.serial(port).run());
     (channel, timeline)
 }
 
@@ -339,6 +339,17 @@ mod pty {
         Timeline<PortState>,
     ) {
         let (listener, timeline) = Timeline::new();
+        let (task, channel) = opened_master_with(path, enabled, listener);
+        (task, channel, timeline)
+    }
+
+    /// The task of a master with no associations, on the port at `path` opened now, reporting
+    /// its port's states to `listener`
+    fn opened_master_with(
+        path: &str,
+        enabled: bool,
+        listener: Box<dyn crate::app::Listener<PortState>>,
+    ) -> (crate::master::MasterTask, MasterChannel) {
         let port = crate::serial::SerialPort::new(path, SerialSettings::default())
             .retry(RetryStrategy::new(secs(1), secs(1)))
             .listener(listener)
@@ -350,7 +361,7 @@ mod pty {
         if enabled {
             builder.enable();
         }
-        (builder.open_serial(port), channel, timeline)
+        (builder.open_serial(port), channel)
     }
 
     // catches a master that reopens the port by path instead of using the one opened, and one that
@@ -363,7 +374,7 @@ mod pty {
             let (task, _channel, mut timeline) = opened_master(link.path(), true);
             // only the descriptor already open reaches this pseudo-terminal now
             link.remove();
-            tokio::spawn(task.run(|_| panic!("no associations")));
+            tokio::spawn(task.run());
             timeline.expect_state(PortState::Open).await;
             exchange_with_master(&mut controller).await;
 
@@ -384,7 +395,7 @@ mod pty {
             let mut controller = link.connect();
             let (task, channel, mut timeline) = opened_master(link.path(), false);
             link.remove();
-            tokio::spawn(task.run(|_| panic!("no associations")));
+            tokio::spawn(task.run());
             timeline.expect(secs(0), PortState::Disabled).await;
 
             tokio::time::sleep(secs(10)).await;
@@ -408,5 +419,71 @@ mod pty {
             assert_closed(&mut controller).await;
         })
         .await;
+    }
+
+    /// Reports the shutdown of the port, then holds the shutdown until released
+    struct ShutdownGate {
+        shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+        release: Option<tokio::sync::oneshot::Receiver<()>>,
+    }
+
+    impl crate::app::Listener<PortState> for ShutdownGate {
+        fn update(&mut self, value: PortState) -> crate::app::MaybeAsync<()> {
+            if value != PortState::Shutdown {
+                return crate::app::MaybeAsync::ready(());
+            }
+            if let Some(shutdown) = self.shutdown.take() {
+                shutdown.send(()).unwrap();
+            }
+            let release = self.release.take();
+            crate::app::MaybeAsync::asynchronous(async move {
+                if let Some(release) = release {
+                    drop(release.await);
+                }
+            })
+        }
+    }
+
+    // catches an opened port, never used because the master was never enabled, that stays open
+    // until after the listener hears of the shutdown
+    #[tokio::test]
+    async fn a_never_enabled_master_closes_its_opened_port_before_reporting_its_shutdown() {
+        watchdog(async {
+            let link = Link::new("opened-master-shutdown");
+            let mut controller = link.connect();
+            let (shutdown_tx, shutdown) = tokio::sync::oneshot::channel();
+            let (release, release_rx) = tokio::sync::oneshot::channel();
+            let gate = ShutdownGate {
+                shutdown: Some(shutdown_tx),
+                release: Some(release_rx),
+            };
+            let (task, channel) = opened_master_with(link.path(), false, Box::new(gate));
+            let run = tokio::spawn(task.run());
+
+            channel.shutdown();
+            shutdown.await.unwrap();
+            assert_closed(&mut controller).await;
+            release.send(()).unwrap();
+            run.await.unwrap();
+        })
+        .await;
+    }
+
+    // catches an open outside a runtime that panics instead of failing
+    #[test]
+    fn opening_a_port_outside_a_runtime_fails() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap();
+        let link = Link::new("open-outside-runtime");
+        let _controller = {
+            let _context = runtime.enter();
+            link.connect()
+        };
+        let err = crate::serial::SerialPort::new(link.path(), SerialSettings::default())
+            .open()
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Other);
     }
 }

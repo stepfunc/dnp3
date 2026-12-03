@@ -193,11 +193,13 @@ pub(crate) struct SimpleConnectHandler {
 impl SimpleConnectHandler {
     pub(crate) fn create(list: EndpointList) -> Box<dyn ClientConnectionHandler> {
         let strategy = list.connect_strategy;
+        let local_endpoint = list.local_endpoint;
+        let timeout = list.connect_timeout;
         Box::new(Self {
             next: 0,
             endpoints: list.endpoints(),
-            local_endpoint: list.local_endpoint,
-            timeout: list.connect_timeout,
+            local_endpoint,
+            timeout,
             backoff: ExponentialBackOff::new(RetryStrategy::new(
                 strategy.min_connect_delay,
                 strategy.max_connect_delay,

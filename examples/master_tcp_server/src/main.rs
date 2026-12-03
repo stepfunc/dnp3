@@ -76,7 +76,7 @@ impl dnp3::tcp::ConnectionHandler for ConnectionHandler {
         Ok(AcceptAction::GetLinkIdentity)
     }
 
-    async fn start(&mut self, _: AcceptedSession, _: SocketAddr) {
+    async fn start(&mut self, _: MasterChannel, _: SocketAddr) {
         // only sessions with a link identity are accepted
     }
 
@@ -95,15 +95,13 @@ impl dnp3::tcp::ConnectionHandler for ConnectionHandler {
 
     async fn start_with_link_id(
         &mut self,
-        session: AcceptedSession,
+        mut channel: MasterChannel,
         _addr: SocketAddr,
         source: u16,
         destination: u16,
     ) {
         tracing::info!("start with source = {source} dest = {destination}");
 
-        tokio::spawn(session.task.run());
-        let mut channel = session.channel;
         match Self::setup_channel(&mut channel, source).await {
             Ok(_) => {
                 self.channels.insert(source, channel);

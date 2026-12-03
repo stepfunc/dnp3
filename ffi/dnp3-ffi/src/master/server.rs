@@ -7,9 +7,7 @@
 use crate::ffi;
 use crate::ffi::ParamError;
 use dnp3::app::Timeout;
-use dnp3::tcp::{
-    AcceptAction, AcceptConfig, AcceptedSession, LinkIdConfig, Reject, ServerHandle, TcpServer,
-};
+use dnp3::tcp::{AcceptAction, AcceptConfig, LinkIdConfig, Reject, ServerHandle, TcpServer};
 use std::ffi::{CStr, CString};
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
@@ -137,12 +135,12 @@ impl dnp3::tcp::ConnectionHandler for ffi::ConnectionHandler {
         }
     }
 
-    async fn start(&mut self, session: AcceptedSession, addr: SocketAddr) {
-        // without a callback to take ownership, dropping the session here closes it
+    async fn start(&mut self, channel: dnp3::master::MasterChannel, addr: SocketAddr) {
+        // without a callback to take ownership, dropping the channel here releases it
         if self.start.is_none() {
             return;
         }
-        let Some((addr, channel)) = run_session(session, addr) else {
+        let Some((addr, channel)) = binding_channel(channel, addr) else {
             return;
         };
         Self::start(self, &addr, channel);
@@ -165,32 +163,29 @@ impl dnp3::tcp::ConnectionHandler for ffi::ConnectionHandler {
 
     async fn start_with_link_id(
         &mut self,
-        session: AcceptedSession,
+        channel: dnp3::master::MasterChannel,
         addr: SocketAddr,
         source: u16,
         destination: u16,
     ) {
-        // without a callback to take ownership, dropping the session here closes it
+        // without a callback to take ownership, dropping the channel here releases it
         if self.start_with_link_id.is_none() {
             return;
         }
-        let Some((addr, channel)) = run_session(session, addr) else {
+        let Some((addr, channel)) = binding_channel(channel, addr) else {
             return;
         };
         Self::start_with_link_id(self, &addr, source, destination, channel);
     }
 }
 
-/// Spawn an accepted session, returning the address and channel to give the callback. Returns
-/// nothing, closing the session, if the address can't be a C string.
-fn run_session(
-    session: AcceptedSession,
+/// The address and channel of an accepted session to give the callback. Returns nothing,
+/// releasing the channel, if the address can't be a C string.
+fn binding_channel(
+    channel: dnp3::master::MasterChannel,
     addr: SocketAddr,
 ) -> Option<(CString, *mut crate::MasterChannel)> {
     let addr = CString::new(addr.to_string()).ok()?;
-    let runtime = tokio::runtime::Handle::current();
-    runtime.spawn(session.task.run());
-    let channel =
-        crate::MasterChannel::accepted(crate::RuntimeHandle::new(runtime), session.channel);
-    Some((addr, channel))
+    let runtime = crate::RuntimeHandle::new(tokio::runtime::Handle::current());
+    Some((addr, crate::MasterChannel::accepted(runtime, channel)))
 }

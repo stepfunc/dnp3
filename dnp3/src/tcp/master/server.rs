@@ -125,14 +125,15 @@ impl MasterServer {
     /// The handle reports the address bound, which tells a server bound to port 0 its port.
     /// Shutting it down, or dropping it, stops accepting; sessions already accepted keep running.
     pub async fn bind(self) -> std::io::Result<(ServerHandle, MasterServerTask)> {
-        let span = tracing::info_span!("master-tcp-server", addr = ?self.server.address());
         let no_delay = self.server.no_delay;
         let listener = self.server.bind().await?;
-        let (signal, shutdown) = crate::util::shutdown::shutdown_signal();
-        let handle = ServerHandle {
-            addr: listener.local_addr().ok(),
-            signal,
+        let addr = listener.local_addr().ok();
+        let span = match addr {
+            Some(addr) => tracing::info_span!("master-tcp-server", addr = ?addr),
+            None => tracing::info_span!("master-tcp-server"),
         };
+        let (signal, shutdown) = crate::util::shutdown::shutdown_signal();
+        let handle = ServerHandle { addr, signal };
         let task = MasterServerTask {
             listener,
             no_delay,
@@ -148,20 +149,25 @@ impl MasterServerTask {
     /// The future that accepts connections, passing each to `handler`, until the server's handle
     /// shuts it down or is dropped
     pub fn run<C: ConnectionHandler>(self, handler: C) -> impl Future<Output = Shutdown> + Send {
-        let task = AcceptTask::new(
-            self.listener,
-            self.shutdown,
-            self.link_id_config,
-            self.no_delay,
-            handler,
-        );
+        let span = self.span.clone();
+        let task = self.into_accept_task(handler);
         async move {
             tracing::info!("accepting connections");
             let Shutdown = task.run().await;
             tracing::info!("shutdown");
             Shutdown
         }
-        .instrument(self.span)
+        .instrument(span)
+    }
+
+    fn into_accept_task<C: ConnectionHandler>(self, handler: C) -> AcceptTask<C, TcpListener> {
+        AcceptTask::new(
+            self.listener,
+            self.shutdown,
+            self.link_id_config,
+            self.no_delay,
+            handler,
+        )
     }
 }
 
@@ -195,34 +201,6 @@ impl AcceptConfig {
     }
 }
 
-/// An accepted connection's master: the channel that controls it and the task that runs it
-///
-/// Spawn the task's [`run`](AcceptedTask::run) future, then add associations through the
-/// channel and enable it. The session starts disabled.
-#[derive(Debug)]
-pub struct AcceptedSession {
-    /// Controls the session's master
-    pub channel: MasterChannel,
-    /// Runs the session's master
-    pub task: AcceptedTask,
-}
-
-/// Runs the master of one accepted connection
-///
-/// Dropping it without running it closes the connection and shuts the master down.
-#[must_use = "an AcceptedTask does nothing unless you call .run()"]
-pub struct AcceptedTask {
-    phys: PhysLayer,
-    session: Session,
-    span: tracing::Span,
-}
-
-impl std::fmt::Debug for AcceptedTask {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AcceptedTask").finish_non_exhaustive()
-    }
-}
-
 /// Determines what action will be taken when a TCP connection is accepted from an outstation
 #[derive(Copy, Clone, Debug)]
 pub enum AcceptAction {
@@ -245,10 +223,11 @@ pub trait ConnectionHandler: Send + 'static {
 
     /// Start a session accepted using only the socket address
     ///
-    /// Spawn the session's task, then add associations through its channel and enable it.
+    /// The session is already running, disabled: add associations through its channel and enable
+    /// it. The session ends once the channel and every handle made from it have been dropped.
     fn start(
         &mut self,
-        session: AcceptedSession,
+        channel: MasterChannel,
         addr: SocketAddr,
     ) -> impl Future<Output = ()> + Send;
 
@@ -262,10 +241,11 @@ pub trait ConnectionHandler: Send + 'static {
 
     /// Start a session accepted using link identity information
     ///
-    /// Spawn the session's task, then add associations through its channel and enable it.
+    /// The session is already running, disabled: add associations through its channel and enable
+    /// it. The session ends once the channel and every handle made from it have been dropped.
     fn start_with_link_id(
         &mut self,
-        session: AcceptedSession,
+        channel: MasterChannel,
         addr: SocketAddr,
         source: u16,
         destination: u16,
@@ -321,7 +301,6 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
         match event {
             TaskEvent::Accept(stream, addr) => {
                 tracing::info!("accepted connection from {addr:?}");
-                crate::tcp::configure_no_delay(self.no_delay, &stream);
                 self.handle_accept(stream, addr).await;
             }
             TaskEvent::LinkId(res) => match res {
@@ -363,6 +342,7 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
                 Ok(TaskEvent::LinkId(res))
             }
             (stream, addr) = accept_connection  => {
+                crate::tcp::configure_no_delay(self.no_delay, &stream);
                 Ok(TaskEvent::Accept(stream, addr))
             }
         }
@@ -411,7 +391,7 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
         link_id: Option<LinkIdentity>,
     ) {
         let conn_id = self.next_conn_id();
-        let Some(session) = AcceptedTask::create(phys, addr, conn_id, accept, link_id.as_ref())
+        let Some(channel) = SessionTask::spawn(phys, addr, conn_id, accept, link_id.as_ref())
         else {
             return;
         };
@@ -419,24 +399,42 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
         match link_id {
             Some(id) => {
                 self.handler
-                    .start_with_link_id(session, addr, id.source, id.destination)
+                    .start_with_link_id(channel, addr, id.source, id.destination)
                     .await
             }
-            None => self.handler.start(session, addr).await,
+            None => self.handler.start(channel, addr).await,
         }
     }
 }
 
-// Creating the session outside the generic `AcceptTask` keeps the session future from being
-// compiled again in every crate that instantiates `MasterServerTask::run`.
-impl AcceptedTask {
-    fn create(
+/// The master of one accepted connection
+struct SessionTask {
+    phys: PhysLayer,
+    session: Session,
+}
+
+// Creating and spawning the session outside the generic `AcceptTask` keeps the session future
+// from being compiled again in every crate that instantiates `MasterServerTask::run`.
+impl SessionTask {
+    /// Spawn the session, disabled, returning the channel that controls it
+    fn spawn(
         phys: PhysLayer,
         addr: SocketAddr,
         conn_id: u64,
         accept: AcceptConfig,
         link_id: Option<&LinkIdentity>,
-    ) -> Option<AcceptedSession> {
+    ) -> Option<MasterChannel> {
+        let (task, channel) = Self::create(phys, accept, link_id)?;
+        let span = tracing::info_span!("master-session", remote = ?addr, conn = conn_id);
+        tokio::spawn(task.run().instrument(span));
+        Some(channel)
+    }
+
+    fn create(
+        phys: PhysLayer,
+        accept: AcceptConfig,
+        link_id: Option<&LinkIdentity>,
+    ) -> Option<(Self, MasterChannel)> {
         let (channel, rx) = MasterChannel::create(accept.config.request_queue_size);
         let mut task = MasterTask::new(
             Enabled::No,
@@ -453,24 +451,12 @@ impl AcceptedTask {
         let task = Self {
             phys,
             session: Session::master(task),
-            span: tracing::info_span!("master-session", remote = ?addr, conn = conn_id),
         };
-        Some(AcceptedSession { channel, task })
-    }
-
-    /// The future that runs the session until it is shut down, its link fails, or the channel
-    /// and every handle made from it have been dropped
-    pub fn run(self) -> impl Future<Output = ()> + Send + 'static {
-        let span = self.span.clone();
-        // boxed so that the crate that polls it, which may not be this one, reaches the session
-        // through a vtable instead of compiling it again
-        let future: std::pin::Pin<Box<dyn Future<Output = ()> + Send>> =
-            Box::pin(self.run_session().instrument(span));
-        future
+        Some((task, channel))
     }
 
     /// Run until shut down, disabled or the link fails, then end the session for good
-    async fn run_session(mut self) {
+    async fn run(mut self) {
         let result = self.serve().await;
         // the queue drains before anything that can reach user code, including the log below
         self.session.finish().await;
@@ -496,7 +482,7 @@ struct LinkIdentity {
 }
 
 /// Spawn a task to identify the remote link layer, outside the generic `AcceptTask` for the same
-/// reason as [`AcceptedTask::create`]
+/// reason as [`SessionTask::spawn`]
 fn spawn_identify_link(
     tasks: &mut JoinSet<LinkIdResult>,
     config: &LinkIdConfig,
@@ -604,13 +590,6 @@ mod tests {
         )))
     }
 
-    impl Handler {
-        fn run(&self, session: AcceptedSession) {
-            tokio::spawn(session.task.run());
-            self.channels.send(session.channel).unwrap();
-        }
-    }
-
     impl ConnectionHandler for Handler {
         async fn accept(&mut self, _: SocketAddr) -> Result<AcceptAction, Reject> {
             self.events.send(Event::Accept).unwrap();
@@ -623,9 +602,9 @@ mod tests {
             }
         }
 
-        async fn start(&mut self, session: AcceptedSession, _: SocketAddr) {
+        async fn start(&mut self, channel: MasterChannel, _: SocketAddr) {
             self.events.send(Event::Start).unwrap();
-            self.run(session);
+            self.channels.send(channel).unwrap();
         }
 
         async fn accept_link_id(
@@ -646,7 +625,7 @@ mod tests {
 
         async fn start_with_link_id(
             &mut self,
-            session: AcceptedSession,
+            channel: MasterChannel,
             _: SocketAddr,
             source: u16,
             destination: u16,
@@ -654,20 +633,22 @@ mod tests {
             self.events
                 .send(Event::StartWithLinkId(source, destination))
                 .unwrap();
-            self.run(session);
+            self.channels.send(channel).unwrap();
         }
     }
 
-    /// Accepts every connection without identifying it, and hands over each session unstarted
-    struct Unstarted(mpsc::UnboundedSender<AcceptedSession>);
+    /// Accepts every connection without identifying it, and waits for a reply through each
+    /// channel before handing it over
+    struct Awaiting(mpsc::UnboundedSender<MasterChannel>);
 
-    impl ConnectionHandler for Unstarted {
+    impl ConnectionHandler for Awaiting {
         async fn accept(&mut self, _: SocketAddr) -> Result<AcceptAction, Reject> {
             Ok(AcceptAction::Accept(accept_config()))
         }
 
-        async fn start(&mut self, session: AcceptedSession, _: SocketAddr) {
-            self.0.send(session).unwrap();
+        async fn start(&mut self, channel: MasterChannel, _: SocketAddr) {
+            channel.get_decode_level().await.unwrap();
+            self.0.send(channel).unwrap();
         }
 
         async fn accept_link_id(
@@ -679,28 +660,47 @@ mod tests {
             Err(Reject)
         }
 
-        async fn start_with_link_id(&mut self, _: AcceptedSession, _: SocketAddr, _: u16, _: u16) {}
+        async fn start_with_link_id(&mut self, _: MasterChannel, _: SocketAddr, _: u16, _: u16) {}
     }
 
-    /// Bind `server`, connect to it, and return the session it accepts, with the connection and
-    /// the server's handle
-    async fn accept_one(server: TcpServer) -> (AcceptedSession, TcpStream, ServerHandle) {
+    // catches a session spawned after the handler's start returns, or not at all, so that a
+    // handler awaiting its channel stalls the server
+    #[tokio::test]
+    async fn a_handler_that_awaits_its_channel_while_starting_does_not_stall_the_server() {
+        watchdog(async {
+            let (server, task) = MasterServer::new(
+                TcpServer::new("127.0.0.1:0".parse().unwrap()),
+                LinkIdConfig::new(),
+            )
+            .bind()
+            .await
+            .unwrap();
+            let (tx, mut channels) = mpsc::unbounded_channel();
+            tokio::spawn(task.run(Awaiting(tx)));
+            let addr = server.local_addr().unwrap();
+            let _first = TcpStream::connect(addr).await.unwrap();
+            let _second = TcpStream::connect(addr).await.unwrap();
+            channels.recv().await.unwrap();
+            channels.recv().await.unwrap();
+        })
+        .await;
+    }
+
+    /// Bind `server`, connect to it, and return the stream its accept task accepts, with the
+    /// connection and the server's handle
+    async fn accept_one(server: TcpServer) -> (TcpStream, TcpStream, ServerHandle) {
         let (handle, task) = MasterServer::new(server, LinkIdConfig::new())
             .bind()
             .await
             .unwrap();
-        let (tx, mut sessions) = mpsc::unbounded_channel();
-        tokio::spawn(task.run(Unstarted(tx)));
+        let (tx, _) = mpsc::unbounded_channel();
+        let mut task = task.into_accept_task(Awaiting(tx));
         let stream = TcpStream::connect(handle.local_addr().unwrap())
             .await
             .unwrap();
-        (sessions.recv().await.unwrap(), stream, handle)
-    }
-
-    fn no_delay(session: &AcceptedSession) -> bool {
-        match session.task.phys.io() {
-            crate::phys::PhysIo::Tcp(stream) => stream.nodelay().unwrap(),
-            _ => panic!("not a TCP stream"),
+        match task.next_event().await {
+            Ok(TaskEvent::Accept(accepted, _)) => (accepted, stream, handle),
+            _ => panic!("no connection accepted"),
         }
     }
 
@@ -709,11 +709,11 @@ mod tests {
     async fn accepted_connections_get_the_no_delay_of_their_server() {
         watchdog(async {
             let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
-            let (session, _stream, _server) = accept_one(TcpServer::new(addr)).await;
-            assert!(no_delay(&session));
-            let (session, _stream, _server) =
+            let (accepted, _stream, _server) = accept_one(TcpServer::new(addr)).await;
+            assert!(accepted.nodelay().unwrap());
+            let (accepted, _stream, _server) =
                 accept_one(TcpServer::new(addr).no_delay(false)).await;
-            assert!(!no_delay(&session));
+            assert!(!accepted.nodelay().unwrap());
         })
         .await;
     }
@@ -724,7 +724,7 @@ mod tests {
         watchdog(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let (_session, stream, server) = accept_one(TcpServer::from_listener(listener)).await;
+            let (_accepted, stream, server) = accept_one(TcpServer::from_listener(listener)).await;
             assert_eq!(server.local_addr(), Some(addr));
             assert_eq!(stream.peer_addr().unwrap(), addr);
         })
@@ -758,11 +758,9 @@ mod tests {
             .parse_zero_length_strings(parse);
         let accept = AcceptConfig::new(MasterChannelConfig::new(master));
         let addr = "127.0.0.1:20000".parse().unwrap();
-        let session = AcceptedTask::create(PhysLayer::mock(io), addr, 0, accept, None).unwrap();
-        tokio::spawn(session.task.run());
+        let channel = SessionTask::spawn(PhysLayer::mock(io), addr, 0, accept, None).unwrap();
 
-        let association = session
-            .channel
+        let association = channel
             .add_association(
                 EndpointAddress::try_new(1024).unwrap(),
                 crate::master::AssociationConfig::quiet(),
@@ -772,7 +770,7 @@ mod tests {
             )
             .await
             .unwrap();
-        session.channel.enable().await.unwrap();
+        channel.enable().await.unwrap();
         let read = tokio::spawn(async move {
             let request =
                 crate::master::ReadRequest::new().add_classes(crate::master::Classes::class0());

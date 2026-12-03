@@ -165,16 +165,16 @@ impl Channel {
         (Self { sender }, receiver)
     }
 
-    fn shutdown(&self) {
+    pub(crate) fn shutdown(&self) {
         self.sender.shutdown();
     }
 
-    async fn enable(&self) -> Result<(), Shutdown> {
+    pub(crate) async fn enable(&self) -> Result<(), Shutdown> {
         self.send_master_message(MasterMsg::EnableCommunication(Enabled::Yes))
             .await
     }
 
-    async fn disable(&self) -> Result<(), Shutdown> {
+    pub(crate) async fn disable(&self) -> Result<(), Shutdown> {
         self.send_master_message(MasterMsg::EnableCommunication(Enabled::No))
             .await
     }
@@ -184,7 +184,7 @@ impl Channel {
             .await
     }
 
-    async fn get_decode_level(&self) -> Result<DecodeLevel, Shutdown> {
+    pub(crate) async fn get_decode_level(&self) -> Result<DecodeLevel, Shutdown> {
         let (promise, rx) = Promise::one_shot();
         self.send_master_message(MasterMsg::GetDecodeLevel(promise))
             .await?;
@@ -208,7 +208,10 @@ impl Channel {
             .map(|_| AssociationHandle::new(address.link, self.clone()))
     }
 
-    async fn remove_association(&self, address: EndpointAddress) -> Result<(), Shutdown> {
+    pub(crate) async fn remove_association(
+        &self,
+        address: EndpointAddress,
+    ) -> Result<(), Shutdown> {
         self.send_master_message(MasterMsg::RemoveAssociation(address))
             .await
     }

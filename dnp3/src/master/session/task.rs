@@ -104,9 +104,6 @@ impl<T: Transport> MasterTask<T> {
     pub(crate) fn enabled(&self) -> Enabled {
         self.driver.control.enabled
     }
-    pub(crate) fn start(&mut self) {
-        self.core.associations().start();
-    }
 
     /// Run the master until an error or shutdown occurs, then reset the transport, and the
     /// associations unless it was shut down, which [`Self::finish`] completes.

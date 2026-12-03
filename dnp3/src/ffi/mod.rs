@@ -36,6 +36,33 @@ pub fn shutdown() -> Shutdown {
 #[derive(Clone, Debug)]
 pub struct Requests(pub(crate) Channel);
 
+impl Requests {
+    /// Shut the master down
+    pub fn shutdown(&self) {
+        self.0.shutdown();
+    }
+
+    /// Enable the master's communication
+    pub async fn enable(&self) -> Result<(), Shutdown> {
+        self.0.enable().await
+    }
+
+    /// Disable the master's communication
+    pub async fn disable(&self) -> Result<(), Shutdown> {
+        self.0.disable().await
+    }
+
+    /// The master's decode level
+    pub async fn get_decode_level(&self) -> Result<crate::decode::DecodeLevel, Shutdown> {
+        self.0.get_decode_level().await
+    }
+
+    /// Remove the association with `address`
+    pub async fn remove_association(&self, address: EndpointAddress) -> Result<(), Shutdown> {
+        self.0.remove_association(address).await
+    }
+}
+
 impl From<&MasterChannel> for Requests {
     fn from(channel: &MasterChannel) -> Self {
         Self(channel.inner().clone())

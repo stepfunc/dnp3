@@ -35,16 +35,14 @@ values={[
 {{#include ../examples/master/src/main.rs:association_create}}
 ```
 
-In Rust, an association added to the `MasterBuilder` gets its handlers when the master runs: `MasterTask::run` takes a
-function that returns them for each association's address.
+In Rust, associations are added to the `MasterBuilder` before the master runs, or later through its `MasterChannel`.
+Then the master is given its transport, and the future that `MasterTask::run` returns is spawned:
 
 ```rust
 {{#include ../examples/master/src/main.rs:spawn_master}}
-
-{{#include ../examples/master/src/main.rs:association_handlers}}
 ```
 
-An association added later, through the `MasterChannel`, takes its handlers directly.
+The master shuts down once the channel and every handle made from it are dropped, so keep at least one of them.
 
 </TabItem>
 <TabItem value="C">

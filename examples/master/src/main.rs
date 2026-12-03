@@ -289,17 +289,23 @@ fn spawn_stream_master(
     config: MasterChannelConfig,
     outstation_address: EndpointAddress,
     transport: impl FnOnce(MasterBuilder) -> MasterTask,
-) -> Result<(Channel, AssociationHandle, PollHandle), Box<dyn std::error::Error>> {
     // ANCHOR: association_create
+) -> Result<(Channel, AssociationHandle, PollHandle), Box<dyn std::error::Error>> {
     let (mut builder, channel) = MasterBuilder::new(config);
-    let mut association = builder.add_association(outstation_address, get_association_config())?;
+    let mut association = builder.add_association(
+        outstation_address,
+        get_association_config(),
+        Box::new(ExampleReadHandler),
+        Box::new(ExampleAssociationHandler),
+        Box::new(ExampleAssociationInformation),
+    )?;
     // ANCHOR_END: association_create
     let poll = add_event_poll(&mut association);
     let association = association.into_handle();
     // ANCHOR: spawn_master
     // communicate as soon as the master runs
     builder.enable();
-    tokio::spawn(transport(builder).run(association_handlers));
+    tokio::spawn(transport(builder).run());
     // ANCHOR_END: spawn_master
     Ok((Channel::Stream(channel), association, poll))
 }
@@ -316,12 +322,15 @@ fn spawn_udp_master(
         outstation_address,
         remote_endpoint,
         get_association_config(),
+        Box::new(ExampleReadHandler),
+        Box::new(ExampleAssociationHandler),
+        Box::new(ExampleAssociationInformation),
     )?;
     let poll = add_event_poll(&mut association);
     let association = association.into_handle();
     builder.enable();
     let task = builder.udp(UdpEndpoint::new(local_endpoint));
-    tokio::spawn(task.run(association_handlers));
+    tokio::spawn(task.run());
     // ANCHOR_END: create_udp_master
     Ok((Channel::Udp(channel), association, poll))
 }
@@ -334,23 +343,6 @@ fn add_event_poll(association: &mut AssociationBuilder<'_>) -> PollHandle {
     )
     // ANCHOR_END: add_poll
 }
-
-// ANCHOR: association_handlers
-// the handlers of each association added before the master runs
-fn association_handlers(
-    _address: EndpointAddress,
-) -> (
-    Box<dyn ReadHandler>,
-    Box<dyn AssociationHandler>,
-    Box<dyn AssociationInformation>,
-) {
-    (
-        Box::new(ExampleReadHandler),
-        Box::new(ExampleAssociationHandler),
-        Box::new(ExampleAssociationInformation),
-    )
-}
-// ANCHOR_END: association_handlers
 
 fn create_tcp_client(endpoint: SocketAddr) -> TcpClient {
     // ANCHOR: create_tcp_client
