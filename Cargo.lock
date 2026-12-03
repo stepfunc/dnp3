@@ -467,8 +467,6 @@ dependencies = [
  "no-panic",
  "proptest",
  "scursor",
- "serde",
- "serde_json",
  "sfio-rustls-config",
  "sfio-tokio-mock-io",
  "thiserror",

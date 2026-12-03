@@ -11,10 +11,6 @@ use crate::outstation::database::{ClassZeroConfig, EventBufferConfig};
 
 /// describes whether an optional feature is enabled or disabled
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub enum Feature {
     /// feature is enabled
     Enabled,
@@ -24,10 +20,6 @@ pub enum Feature {
 
 /// Optional features that can be enabled or disabled
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 #[cfg_attr(not(feature = "ffi"), non_exhaustive)]
 pub struct Features {
     /// if enabled, the outstation responds to the self address (default == Disabled)
@@ -58,10 +50,6 @@ impl Default for Features {
 
 /// Outstation configuration parameters
 #[derive(Copy, Clone, Debug)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub struct OutstationConfig {
     /// address of the outstation
     pub outstation_address: EndpointAddress,
@@ -70,42 +58,26 @@ pub struct OutstationConfig {
     /// event buffers configuration
     pub event_buffer_config: EventBufferConfig,
     /// buffer size for transmitted solicited responses
-    #[cfg_attr(feature = "serialization", serde(default))]
     pub solicited_buffer_size: BufferSize,
     /// buffer size for transmitted unsolicited responses
-    #[cfg_attr(feature = "serialization", serde(default))]
     pub unsolicited_buffer_size: BufferSize,
     /// buffer size for received requests, i.e. the transport reassembly buffer
-    #[cfg_attr(feature = "serialization", serde(default))]
     pub rx_buffer_size: BufferSize,
     /// initial decoding level
-    #[cfg_attr(feature = "serialization", serde(default))]
     pub decode_level: DecodeLevel,
     /// confirm timeout for solicited and unsolicited responses
-    #[cfg_attr(feature = "serialization", serde(default))]
     pub confirm_timeout: Timeout,
     /// timeout after which a matching OPERATE will fail with [`CommandStatus::Timeout`](crate::app::control::CommandStatus::Timeout)
-    #[cfg_attr(feature = "serialization", serde(default))]
     pub select_timeout: Timeout,
     /// optional features that can be enabled
-    #[cfg_attr(feature = "serialization", serde(default))]
     pub features: Features,
     /// number of non-regenerated unsolicited retries to perform
-    #[cfg_attr(feature = "serialization", serde(default))]
     pub max_unsolicited_retries: Option<usize>,
     /// amount of time to wait after a failed unsolicited response series before starting another series
-    #[cfg_attr(
-        feature = "serialization",
-        serde(default = "OutstationConfig::default_unsolicited_retry_delay")
-    )]
     pub unsolicited_retry_delay: std::time::Duration,
     /// period without any link activity before the outstation will send REQUEST_LINK_STATUS
     ///
     /// A value of `None` disables keep-alives
-    #[cfg_attr(
-        feature = "serialization",
-        serde(default = "OutstationConfig::default_keep_alive")
-    )]
     pub keep_alive: Option<Period>,
     /// Limits the selections or headers processed in a READ request. Internally, this controls
     /// the size of pre-allocated buffers used to process requests. A minimum value of
@@ -124,13 +96,10 @@ pub struct OutstationConfig {
     /// Independent of this limit, a READ whose selection visits more points, events or attribute
     /// sets than a fixed multiple of the database is answered with PARAMETER_ERROR and no
     /// objects.
-    #[cfg_attr(feature = "serialization", serde(default))]
     pub max_read_request_headers: Option<u16>,
     /// Maximum number of controls in a single request
-    #[cfg_attr(feature = "serialization", serde(default))]
     pub max_controls_per_request: Option<u16>,
     /// controls responses to class 0 READ requests
-    #[cfg_attr(feature = "serialization", serde(default))]
     pub class_zero: ClassZeroConfig,
 }
 
@@ -192,31 +161,5 @@ impl OutstationConfig {
             max_controls_per_request: None,
             class_zero: ClassZeroConfig::default(),
         }
-    }
-}
-
-#[cfg(test)]
-#[cfg(feature = "serialization")]
-mod test {
-
-    #[test]
-    fn deserialization_allows_defaults() {
-        serde_json::from_str::<super::OutstationConfig>("{}").unwrap_err();
-
-        let data = r#"{
-            "outstation_address": 64,
-            "master_address": 99,
-            "event_buffer_config": {
-                "max_binary": 7
-            }
-        }"#;
-
-        let config = serde_json::from_str::<super::OutstationConfig>(data).unwrap();
-
-        assert_eq!(config.outstation_address.raw_value(), 64);
-        assert_eq!(config.master_address.raw_value(), 99);
-        assert_eq!(config.event_buffer_config.max_binary, 7);
-        assert_eq!(config.event_buffer_config.max_analog, 0);
-        assert_eq!(config.rx_buffer_size.value(), 2048);
     }
 }

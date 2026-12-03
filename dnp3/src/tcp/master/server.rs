@@ -30,10 +30,6 @@ use tracing::Instrument;
 
 /// Configuration that controls how the server performs remote link identification
 #[derive(Copy, Clone, Debug)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub struct LinkIdConfig {
     max_tasks: NonZeroUsize,
     timeout: Timeout,

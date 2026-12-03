@@ -123,12 +123,6 @@ object OutstationVariationModule extends Module {
 
     commented(s"Enum representing all possible `${e.family.name}` ${e.kind} variations").eol ++
     "#[derive(Copy, Clone, Debug, PartialEq, Eq)]".eol ++
-    "#[cfg_attr(".eol ++
-    indent {
-      "feature = \"serialization\",".eol ++
-      "derive(serde::Serialize, serde::Deserialize)".eol
-    } ++
-    ")]".eol ++
     bracket(s"$visibility enum ${e.name}") {
       e.variations.iterator.flatMap { v =>
         commented(v.fullDesc).eol ++

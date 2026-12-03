@@ -8,26 +8,14 @@ use crate::outstation::database::variations::*;
 
 // This is always g111vX
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub(crate) struct EventOctetStringVariation;
 
 // This is always g110vX
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub(crate) struct StaticOctetStringVariation;
 
 /// configuration for a `BinaryInput` point
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub struct BinaryInputConfig {
     /// default static variation
     pub s_var: StaticBinaryInputVariation,
@@ -37,10 +25,6 @@ pub struct BinaryInputConfig {
 
 /// configuration for a `DoubleBitBinaryInput` point
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub struct DoubleBitBinaryInputConfig {
     /// default static variation
     pub s_var: StaticDoubleBitBinaryInputVariation,
@@ -50,10 +34,6 @@ pub struct DoubleBitBinaryInputConfig {
 
 /// configuration for a `BinaryOutputStatus` point
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub struct BinaryOutputStatusConfig {
     /// default static variation
     pub s_var: StaticBinaryOutputStatusVariation,
@@ -63,10 +43,6 @@ pub struct BinaryOutputStatusConfig {
 
 /// configuration for a `Counter` point
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub struct CounterConfig {
     /// default static variation
     pub s_var: StaticCounterVariation,
@@ -78,10 +54,6 @@ pub struct CounterConfig {
 
 /// configuration for a `FrozenCounter` point
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub struct FrozenCounterConfig {
     /// default static variation
     pub s_var: StaticFrozenCounterVariation,
@@ -93,10 +65,6 @@ pub struct FrozenCounterConfig {
 
 /// configuration for an `AnalogInput` point
 #[derive(Copy, Clone, Debug, PartialEq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub struct AnalogInputConfig {
     /// default static variation
     pub s_var: StaticAnalogInputVariation,
@@ -110,10 +78,6 @@ pub struct AnalogInputConfig {
 
 /// configuration for an `AnalogOutputStatus` point
 #[derive(Copy, Clone, Debug, PartialEq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub struct AnalogOutputStatusConfig {
     /// default static variation
     pub s_var: StaticAnalogOutputStatusVariation,
@@ -128,10 +92,6 @@ pub struct AnalogOutputStatusConfig {
 /// Octet strings don't actually need any configuration b/c the transmitted variation is determined
 /// by the size. This struct is more of a placeholder required by a couple of internal traits.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub struct OctetStringConfig;
 
 impl BinaryInputConfig {

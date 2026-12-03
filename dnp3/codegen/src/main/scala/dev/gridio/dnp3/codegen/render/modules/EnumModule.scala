@@ -79,16 +79,8 @@ class EnumModule(enums: List[EnumModel]) extends Module {
         "#[derive(Copy, Clone, Debug, PartialEq, Eq)]"
       }
 
-      def serde = {
-        "#[cfg_attr(".eol ++ indentation {
-          "feature = \"serialization\",".eol ++
-          "derive(serde::Serialize, serde::Deserialize)".eol
-        } ++ ")]".eol
-      }
-
       model.comments.map(commented).iterator ++
         derives.eol ++
-        serde ++
         bracket(s"pub enum ${model.name}") {
           if(model.captureUnknownValues) {
             values ++ Iterator(commented("captures any value not defined in the enumeration"), "Unknown(u8),")

@@ -10,11 +10,6 @@ use crate::util::clock::MonotonicTime;
 
 /// A wrapper around a std::time::Duration that ensures values are in the range `[1ms .. 1hour]`
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[cfg_attr(feature = "serialization", serde(try_from = "Duration"))]
 pub struct Timeout(Duration);
 
 impl From<Timeout> for Duration {
@@ -198,35 +193,5 @@ mod test {
                 "{input:?}"
             );
         }
-    }
-
-    #[cfg(feature = "serialization")]
-    #[test]
-    fn deserialization_checks_the_range() {
-        let cases = [
-            (Duration::ZERO, None),
-            (JUST_BELOW_MIN, None),
-            (Timeout::MIN, Some(Timeout::MIN)),
-            (Timeout::MAX, Some(Timeout::MAX)),
-            (JUST_ABOVE_MAX, None),
-        ];
-
-        for (input, expected) in cases {
-            let json = serde_json::to_string(&input).unwrap();
-            let parsed = serde_json::from_str::<Timeout>(&json)
-                .ok()
-                .map(Duration::from);
-            assert_eq!(parsed, expected, "{input:?}");
-        }
-    }
-
-    #[cfg(feature = "serialization")]
-    #[test]
-    fn serializes_as_the_inner_duration() {
-        let timeout = Timeout::from_millis(1500).unwrap();
-        assert_eq!(
-            serde_json::to_value(timeout).unwrap(),
-            serde_json::to_value(Duration::from_millis(1500)).unwrap()
-        );
     }
 }

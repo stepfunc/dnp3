@@ -21,10 +21,6 @@ use crate::app::Variation;
 
 /// Enum representing all possible `BinaryInput` static variations
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub enum StaticBinaryInputVariation {
     /// Binary Input - Packed format
     Group1Var1,
@@ -34,10 +30,6 @@ pub enum StaticBinaryInputVariation {
 
 /// Enum representing all possible `BinaryInput` event variations
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub enum EventBinaryInputVariation {
     /// Binary Input Event - Without time
     Group2Var1,
@@ -55,10 +47,6 @@ pub enum EventBinaryInputVariation {
 
 /// Enum representing all possible `DoubleBitBinaryInput` static variations
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub enum StaticDoubleBitBinaryInputVariation {
     /// Double-bit Binary Input - Packed format
     Group3Var1,
@@ -68,10 +56,6 @@ pub enum StaticDoubleBitBinaryInputVariation {
 
 /// Enum representing all possible `DoubleBitBinaryInput` event variations
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub enum EventDoubleBitBinaryInputVariation {
     /// Double-bit Binary Input Event - Without time
     Group4Var1,
@@ -89,10 +73,6 @@ pub enum EventDoubleBitBinaryInputVariation {
 
 /// Enum representing all possible `BinaryOutputStatus` static variations
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub enum StaticBinaryOutputStatusVariation {
     /// Binary Output - Packed format
     Group10Var1,
@@ -102,10 +82,6 @@ pub enum StaticBinaryOutputStatusVariation {
 
 /// Enum representing all possible `BinaryOutputStatus` event variations
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub enum EventBinaryOutputStatusVariation {
     /// Binary Output Event - Without time
     Group11Var1,
@@ -117,10 +93,6 @@ pub enum EventBinaryOutputStatusVariation {
 
 /// Enum representing all possible `Counter` static variations
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub enum StaticCounterVariation {
     /// Counter - 32-bit with flags
     Group20Var1,
@@ -134,10 +106,6 @@ pub enum StaticCounterVariation {
 
 /// Enum representing all possible `Counter` event variations
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub enum EventCounterVariation {
     /// Counter Event - 32-bit without time
     Group22Var1,
@@ -155,10 +123,6 @@ pub enum EventCounterVariation {
 
 /// Enum representing all possible `FrozenCounter` static variations
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub enum StaticFrozenCounterVariation {
     /// Frozen Counter - 32-bit with flags
     Group21Var1,
@@ -176,10 +140,6 @@ pub enum StaticFrozenCounterVariation {
 
 /// Enum representing all possible `FrozenCounter` event variations
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub enum EventFrozenCounterVariation {
     /// Frozen Counter Event - 32-bit without time
     Group23Var1,
@@ -197,10 +157,6 @@ pub enum EventFrozenCounterVariation {
 
 /// Enum representing all possible `AnalogInput` static variations
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub enum StaticAnalogInputVariation {
     /// Analog Input - 32-bit with flags
     Group30Var1,
@@ -218,10 +174,6 @@ pub enum StaticAnalogInputVariation {
 
 /// Enum representing all possible `AnalogInput` event variations
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub enum EventAnalogInputVariation {
     /// Analog Input Event - 32-bit without time
     Group32Var1,
@@ -251,10 +203,6 @@ pub enum EventAnalogInputVariation {
 
 /// Enum representing all possible `FrozenAnalogInput` static variations
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub enum StaticFrozenAnalogInputVariation {
     /// Frozen Analog Input - 32-bit with flags
     Group31Var1,
@@ -276,10 +224,6 @@ pub enum StaticFrozenAnalogInputVariation {
 
 /// Enum representing all possible `FrozenAnalogInput` event variations
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub enum EventFrozenAnalogInputVariation {
     /// Frozen Analog Input Event - 32-bit without time
     Group33Var1,
@@ -301,10 +245,6 @@ pub enum EventFrozenAnalogInputVariation {
 
 /// Enum representing all possible `AnalogOutputStatus` static variations
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub enum StaticAnalogOutputStatusVariation {
     /// Analog Output Status - 32-bit with flags
     Group40Var1,
@@ -318,10 +258,6 @@ pub enum StaticAnalogOutputStatusVariation {
 
 /// Enum representing all possible `AnalogOutputStatus` event variations
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub enum EventAnalogOutputStatusVariation {
     /// Analog Output Event - 32-bit without time
     Group42Var1,
@@ -351,10 +287,6 @@ pub enum EventAnalogOutputStatusVariation {
 
 /// Enum representing all possible `AnalogInputDeadBand` static variations
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub(crate) enum AnalogInputDeadBandVariation {
     /// Analog Input Reporting Deadband - 16-bit
     Group34Var1,

@@ -50,10 +50,6 @@ pub(crate) mod constant {
 /// Controls how errors in parsed link-layer frames are handled. This behavior
 /// is configurable for physical layers with built-in error correction like TCP
 /// as the connection might be through a terminal server.
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum LinkErrorMode {
     /// Framing errors are discarded. The link-layer parser is reset on any error, and the
@@ -69,10 +65,6 @@ pub enum LinkErrorMode {
 ///
 /// UDP is unique in that the specification requires that link layer frames be wholly contained
 /// within datagrams, but this can be relaxed by configuration.
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum LinkReadMode {
     /// Reading from a stream (TCP, serial, etc.) where link-layer frames MAY span separate calls to read
@@ -85,11 +77,6 @@ pub enum LinkReadMode {
 /// Certain special addresses are not allowed by the standard to be used
 /// as endpoint addresses.
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[cfg_attr(feature = "serialization", serde(try_from = "u16"))]
 pub struct EndpointAddress(u16);
 
 /// The specified address is special and may not be used as an EndpointAddress
@@ -232,22 +219,6 @@ mod tests {
                 "input: {invalid:?}"
             );
             assert_eq!(err.to_string(), expected_int_err.to_string());
-        }
-    }
-
-    #[cfg(feature = "serialization")]
-    #[test]
-    fn serde_round_trips_valid_addresses_and_rejects_special_addresses() {
-        for raw in [0u16, 1, 1024, 0xFFEF] {
-            let addr = EndpointAddress::try_new(raw).unwrap();
-            let json = serde_json::to_string(&addr).unwrap();
-            let decoded: EndpointAddress = serde_json::from_str(&json).unwrap();
-            assert_eq!(decoded, addr);
-        }
-
-        for raw in [0xFFF0u16, 0xFFF5, 0xFFFB, 0xFFFC, 0xFFFD, 0xFFFE, 0xFFFF] {
-            let res: Result<EndpointAddress, _> = serde_json::from_str(&raw.to_string());
-            assert!(res.is_err(), "expected special address {raw:#06X} to fail");
         }
     }
 }

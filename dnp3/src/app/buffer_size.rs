@@ -8,11 +8,6 @@ use crate::util::buffer::Buffer;
 
 /// Validated buffer size for use in configuration structs
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[cfg_attr(feature = "serialization", serde(try_from = "usize"))]
 pub struct BufferSize<const MIN_SIZE: usize = 249, const DEFAULT_SIZE: usize = 2048>(usize);
 
 impl<const MIN_SIZE: usize, const DEFAULT_SIZE: usize> TryFrom<usize>
@@ -85,15 +80,5 @@ mod test {
         assert_eq!(BufferSize::<500, 100>::default().value(), 500);
         assert_eq!(BufferSize::<100, 500>::default().value(), 500);
         assert_eq!(BufferSize::<249, 2048>::default().value(), 2048);
-    }
-
-    #[test]
-    #[cfg(feature = "serialization")]
-    fn deserialization_enforces_min_size() {
-        serde_json::from_str::<super::BufferSize>("248").unwrap_err();
-        assert_eq!(
-            249,
-            serde_json::from_str::<super::BufferSize>("249").unwrap().0
-        );
     }
 }

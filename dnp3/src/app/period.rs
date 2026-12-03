@@ -14,8 +14,6 @@ use crate::util::clock::MonotonicTime;
 /// maximum. Shorter values than [`Period::MIN`] are raised to it, since a zero period would repeat
 /// the action without pause.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "serialization", derive(serde::Serialize))]
-#[cfg_attr(feature = "serialization", serde(into = "Duration"))]
 pub struct Period(Duration);
 
 impl Period {
@@ -40,14 +38,6 @@ impl Period {
 impl From<Period> for Duration {
     fn from(value: Period) -> Self {
         value.0
-    }
-}
-
-/// Deserializes from a duration, raising it to [`Period::MIN`] as [`Period::saturating`] does
-#[cfg(feature = "serialization")]
-impl<'de> serde::Deserialize<'de> for Period {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Duration::deserialize(deserializer).map(Self::saturating)
     }
 }
 
@@ -76,14 +66,5 @@ mod test {
                 "{input:?}"
             );
         }
-    }
-
-    // catches deserialization that skips the minimum
-    #[cfg(feature = "serialization")]
-    #[test]
-    fn deserialization_raises_to_the_minimum() {
-        let json = serde_json::to_string(&Duration::ZERO).unwrap();
-        let period = serde_json::from_str::<Period>(&json).unwrap();
-        assert_eq!(Duration::from(period), Period::MIN);
     }
 }

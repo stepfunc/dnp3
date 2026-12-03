@@ -6,32 +6,19 @@
 
 /// Controls the decoding of transmitted and received data at the application, transport, and link layer
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub struct DecodeLevel {
     /// Controls application layer decoding
-    #[cfg_attr(feature = "serialization", serde(default))]
     pub application: AppDecodeLevel,
     /// Controls transport layer decoding
-    #[cfg_attr(feature = "serialization", serde(default))]
     pub transport: TransportDecodeLevel,
     /// Controls link layer decoding
-    #[cfg_attr(feature = "serialization", serde(default))]
     pub link: LinkDecodeLevel,
     /// Controls the logging of physical layer read/write
-    #[cfg_attr(feature = "serialization", serde(default))]
     pub physical: PhysDecodeLevel,
 }
 
 /// Controls how transmitted and received application-layer fragments are decoded at the INFO log level
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[derive(Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum AppDecodeLevel {
     /// Decode nothing
     #[default]
@@ -45,12 +32,7 @@ pub enum AppDecodeLevel {
 }
 
 /// Controls how transmitted and received transport segments are decoded at the INFO log level
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[derive(Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum TransportDecodeLevel {
     /// Decode nothing
     #[default]
@@ -62,12 +44,7 @@ pub enum TransportDecodeLevel {
 }
 
 /// Controls how transmitted and received link frames are decoded at the INFO log level
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[derive(Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum LinkDecodeLevel {
     /// Decode nothing
     #[default]
@@ -79,12 +56,7 @@ pub enum LinkDecodeLevel {
 }
 
 /// Controls how data transmitted at the physical layer (TCP, serial, etc) is logged
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[derive(Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum PhysDecodeLevel {
     /// Log nothing
     #[default]
