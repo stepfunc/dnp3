@@ -24,10 +24,11 @@ values={[
 <TabItem value="Rust">
 
 ```rust
-{{#include ../examples/master/src/main.rs:create_udp_channel}}
-
-{{#include ../examples/master/src/main.rs:association_create_udp}}
+{{#include ../examples/master/src/main.rs:create_udp_master}}
 ```
+
+In Rust, a `UdpMasterBuilder` creates the master, and its channel is a `UdpMasterChannel`. Both add associations with a
+remote endpoint.
 
 </TabItem>
 <TabItem value="C">

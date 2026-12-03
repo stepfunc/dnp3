@@ -7,7 +7,6 @@
 use tracing::Instrument;
 
 use super::core::{MasterCore, Output, Running, Transmit};
-use crate::app::parse::options::ParseOptions;
 use crate::decode::DecodeLevel;
 use crate::link::error::LinkError;
 use crate::link::reader::LinkModes;
@@ -58,11 +57,6 @@ impl MasterTask {
     pub(crate) fn seed_link(&mut self, seed_data: &[u8]) -> Result<(), LinkError> {
         self.driver.reader.seed_link(seed_data)
     }
-
-    /// Parse with `options` instead of those read when the task was created
-    pub(crate) fn set_parse_options(&mut self, options: ParseOptions) {
-        self.driver.reader.set_parse_options(options)
-    }
 }
 
 #[cfg(test)]
@@ -85,14 +79,15 @@ impl<T: Transport> MasterTask<T> {
         messages: RequestReceiver<Message>,
     ) -> Self {
         let clock = associations.clock();
-        let (reader, writer) = crate::transport::create_transport_layer(
+        let (mut reader, writer) = crate::transport::create_transport_layer(
             link_modes,
             crate::link::LinkRole::Master,
-            config.master_address,
-            config.rx_buffer_size.value(),
+            config.master.master_address,
+            config.master.rx_buffer_size.value(),
         );
+        reader.set_parse_options(config.master.parse_options());
         Self {
-            core: MasterCore::new(config.tx_buffer_size, associations),
+            core: MasterCore::new(config.master.tx_buffer_size, associations),
             driver: Driver {
                 clock,
                 reader,
@@ -109,8 +104,6 @@ impl<T: Transport> MasterTask<T> {
     pub(crate) fn enabled(&self) -> Enabled {
         self.driver.control.enabled
     }
-
-    #[cfg(feature = "unstable")]
     pub(crate) fn start(&mut self) {
         self.core.associations().start();
     }

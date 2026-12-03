@@ -7,35 +7,35 @@
 use std::fmt::Display;
 use std::time::Duration;
 
-use crate::app::{ExponentialBackOff, Listener, RetryStrategy};
+use tokio_serial::SerialStream;
+
+use crate::app::{ExponentialBackOff, Listener};
 use crate::link::error::LinkError;
 use crate::phys::PhysLayer;
-use crate::serial::{PortState, SerialSettings};
+use crate::serial::{PortState, SerialPort, SerialSettings};
 use crate::session::connection::{run_connection, Connection, OpenError};
 use crate::session::Session;
 
 pub(crate) struct SerialTask {
     path: String,
     serial_settings: SerialSettings,
+    /// a port opened before the task ran, used for the first session
+    held: Option<SerialStream>,
     back_off: ExponentialBackOff,
     session: Session,
     listener: Box<dyn Listener<PortState>>,
 }
 
 impl SerialTask {
-    pub(crate) fn new(
-        path: &str,
-        serial_settings: SerialSettings,
-        session: Session,
-        retry: RetryStrategy,
-        listener: Box<dyn Listener<PortState>>,
-    ) -> Self {
+    /// A task running `session` over `port`, starting with `held` if it was opened already
+    pub(crate) fn new(port: SerialPort, held: Option<SerialStream>, session: Session) -> Self {
         Self {
-            path: path.to_string(),
-            serial_settings,
-            back_off: ExponentialBackOff::new(retry),
+            path: port.path,
+            serial_settings: port.settings,
+            held,
+            back_off: ExponentialBackOff::new(port.retry),
             session,
-            listener,
+            listener: port.listener,
         }
     }
 
@@ -70,8 +70,12 @@ impl Connection for SerialTask {
     }
 
     async fn open(&mut self) -> Result<(PhysLayer, ()), OpenError> {
-        // opening is synchronous and can't be interrupted, so the flag is checked around it
-        match crate::serial::open(self.path.as_str(), self.serial_settings) {
+        let result = match self.held.take() {
+            Some(stream) => Ok(stream),
+            // opening is synchronous and can't be interrupted, so the flag is checked around it
+            None => crate::serial::open(self.path.as_str(), self.serial_settings),
+        };
+        match result {
             // a shutdown requested during the open isn't a failure to report and retry
             Err(_) if self.session.is_shutdown() => Err(OpenError::Shutdown),
             Err(err) => Err(OpenError::Retry(self.wait(err).await)),

@@ -291,25 +291,22 @@ pub(crate) unsafe fn outstation_create_tcp_client(
         .as_ref()
         .ok_or(ffi::ParamError::NullParameter)?
         .handle()?;
-    let endpoints = endpoints.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    let connect_options = connect_options
-        .as_ref()
-        .map(|x| x.inner)
-        .unwrap_or_else(Default::default);
-
+    let client = crate::tcp_client(
+        link_error_mode,
+        endpoints,
+        connect_strategy,
+        connect_options,
+        listener,
+    )?;
     let config = convert_outstation_config(config)?;
 
     let _enter = runtime.enter();
     let handle = dnp3::tcp::spawn_outstation_tcp_client(
-        link_error_mode.into(),
-        endpoints.clone(),
-        connect_strategy.into(),
-        connect_options,
+        client,
         config,
         Box::new(application),
         Box::new(information),
         Box::new(control_handler),
-        Box::new(listener),
     );
 
     let handle = Box::new(crate::Outstation {
@@ -346,15 +343,16 @@ pub unsafe fn outstation_create_tcp_client_with_handler(
     let connection_handler =
         ClientConnectionHandlerAdapter::new(connection_handler, span_name.to_string());
 
+    let client =
+        crate::tcp_client_with_handler(link_error_mode, Box::new(connection_handler), listener);
+
     let _enter = runtime.enter();
-    let handle = dnp3::tcp::spawn_outstation_tcp_client_2(
-        link_error_mode.into(),
+    let handle = dnp3::tcp::spawn_outstation_tcp_client(
+        client,
         config,
-        Box::new(connection_handler),
         Box::new(application),
         Box::new(information),
         Box::new(control_handler),
-        Box::new(listener),
     );
 
     let handle = Box::new(crate::Outstation {
@@ -402,27 +400,24 @@ pub(crate) unsafe fn outstation_create_tls_client(
         .as_ref()
         .ok_or(ffi::ParamError::NullParameter)?
         .handle()?;
-    let endpoints = endpoints.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    let connect_options = connect_options
-        .as_ref()
-        .map(|x| x.inner)
-        .unwrap_or_else(Default::default);
-
     let config = convert_outstation_config(config)?;
-    let tls_config = tls_config.try_into()?;
+    let tls_config: dnp3::tcp::tls::TlsClientConfig = tls_config.try_into()?;
+    let client = crate::tcp_client(
+        link_error_mode,
+        endpoints,
+        connect_strategy,
+        connect_options,
+        listener,
+    )?
+    .tls(tls_config);
 
     let _enter = runtime.enter();
-    let handle = dnp3::tcp::tls::spawn_outstation_tls_client(
-        link_error_mode.into(),
-        endpoints.clone(),
-        connect_strategy.into(),
-        connect_options,
+    let handle = dnp3::tcp::spawn_outstation_tcp_client(
+        client,
         config,
         Box::new(application),
         Box::new(information),
         Box::new(control_handler),
-        Box::new(listener),
-        tls_config,
     );
 
     let handle = Box::new(crate::Outstation {
@@ -473,22 +468,22 @@ pub unsafe fn outstation_create_tls_client_with_handler(
         .map_err(|_| ffi::ParamError::InvalidSocketAddress)?;
 
     let config = convert_outstation_config(config)?;
-    let tls_config = tls_config.try_into()?;
+    let tls_config: dnp3::tcp::tls::TlsClientConfig = tls_config.try_into()?;
 
     // Create a wrapper connection handler that implements the Rust trait
     let connection_handler =
         ClientConnectionHandlerAdapter::new(connection_handler, span_name.to_string());
+    let client =
+        crate::tcp_client_with_handler(link_error_mode, Box::new(connection_handler), listener)
+            .tls(tls_config);
 
     let _enter = runtime.enter();
-    let handle = dnp3::tcp::tls::spawn_outstation_tls_client_2(
-        link_error_mode.into(),
+    let handle = dnp3::tcp::spawn_outstation_tcp_client(
+        client,
         config,
-        Box::new(connection_handler),
         Box::new(application),
         Box::new(information),
         Box::new(control_handler),
-        Box::new(listener),
-        tls_config,
     );
 
     let handle = Box::new(crate::Outstation {

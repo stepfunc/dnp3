@@ -19,11 +19,11 @@ use crate::master::test_objects::{RELATIVE_TIME_EVENT, SYNCHRONIZED_CTO, TRUNCAT
 use crate::master::tests::harness::{AssocInfoEvent, ReadEvent, TestHarness};
 use crate::master::{Classes, ReadRequest, ReadType, TaskError, TaskType};
 
-use super::harness::create_association;
 use super::harness::requests::{
     analog_event, class_scan_request, response, solicited_confirm, startup_procedure,
     unsol_confirm, unsol_null_custom_iin,
 };
+use super::harness::{create_association, create_association_parsing_zero_length_strings};
 use crate::util::test_support::watchdog;
 
 /// A response fragment with one analog input event with this value, if any
@@ -591,6 +591,47 @@ async fn read_with_empty_relative_time_headers_without_cto_passes_them_to_the_ha
             ]
         );
         harness.assert_no_events();
+    })
+    .await;
+}
+
+/// A response with a zero-length octet string, as g110v0 with indexes 0 to 0
+fn zero_length_string_response(seq: Sequence) -> Vec<u8> {
+    let control = ControlField::response(seq, true, true, false);
+    response(control, Iin::default(), &[110, 0, 0x00, 0, 0])
+}
+
+// catches a master that parses as a process-wide setting or another master's says, not its own
+#[tokio::test]
+async fn a_master_parses_zero_length_strings_only_if_its_config_says_to() {
+    watchdog(async {
+        for (parse, expected) in [
+            (true, Ok(())),
+            (
+                false,
+                Err(TaskErrorKind::MalformedResponse(ObjectParseError::ZeroLengthOctetData).into()),
+            ),
+        ] {
+            let mut seq = Sequence::default();
+            let mut harness =
+                create_association_parsing_zero_length_strings(AssociationConfig::default(), parse)
+                    .await;
+            startup_procedure(&mut harness, &mut seq).await;
+
+            let association = harness.association.clone();
+            let read = tokio::spawn(async move {
+                association
+                    .read(ReadRequest::new().add_classes(Classes::class0()))
+                    .await
+            });
+            harness
+                .expect_write(class_scan_request(Classes::class0(), seq))
+                .await;
+            harness
+                .process_response(zero_length_string_response(seq.increment()))
+                .await;
+            assert_eq!(read.await.unwrap(), expected);
+        }
     })
     .await;
 }

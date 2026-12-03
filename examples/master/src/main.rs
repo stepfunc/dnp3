@@ -23,7 +23,7 @@ use dnp3::tcp::*;
 
 use clap::{Parser, Subcommand};
 use dnp3::outstation::FreezeInterval;
-use dnp3::udp::spawn_master_udp;
+use dnp3::udp::UdpEndpoint;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -54,26 +54,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
     // ANCHOR_END: logging
 
-    if args.parse_zero_length_strings {
-        tracing::info!("enabled zero-length octet string parsing");
-        options::parse_zero_length_strings(true);
-    }
-
-    // spawn the master channel based on the command line argument
-    let (channel, association) = create_channel_and_association(&args).await?;
-
-    // create an event poll
-    // ANCHOR: add_poll
-    let poll = association
-        .add_poll(
-            ReadRequest::new().add_classes(Classes::class123()),
-            Duration::from_secs(5),
-        )
-        .await?;
-    // ANCHOR_END: add_poll
-
-    // enable communications
-    channel.enable().await?;
+    // build the master with its association and event poll, then spawn it
+    let (channel, association, poll) = spawn_master(&args)?;
 
     let mut handler = CliHandler {
         poll,
@@ -228,29 +210,31 @@ enum TransportCommand {
     },
 }
 
-// create the specified channel based on the command line argument
-async fn create_channel_and_association(
+// build and spawn the master on the transport the command line names
+fn spawn_master(
     cli: &CliArgs,
-) -> Result<(MasterChannel, AssociationHandle), Box<dyn std::error::Error>> {
+) -> Result<(Channel, AssociationHandle, PollHandle), Box<dyn std::error::Error>> {
+    let config = get_master_channel_config(cli.master_address, cli.parse_zero_length_strings);
     match &cli.transport {
         TransportCommand::TcpClient {
             endpoint,
             outstation_address,
         } => {
-            let mut channel = create_tcp_channel(cli.master_address, *endpoint)?;
-            let assoc = add_association(&mut channel, *outstation_address).await?;
-            Ok((channel, assoc))
+            let client = create_tcp_client(*endpoint);
+            spawn_stream_master(config, *outstation_address, |builder| {
+                builder.tcp_client(client)
+            })
         }
         TransportCommand::Udp {
             local_endpoint,
             remote_endpoint,
             outstation_address,
-        } => {
-            let mut channel = create_udp_channel(cli.master_address, *local_endpoint)?;
-            let assoc =
-                add_udp_association(&mut channel, *remote_endpoint, *outstation_address).await?;
-            Ok((channel, assoc))
-        }
+        } => spawn_udp_master(
+            config,
+            *local_endpoint,
+            *remote_endpoint,
+            *outstation_address,
+        ),
         TransportCommand::Serial {
             port,
             baud_rate,
@@ -260,17 +244,15 @@ async fn create_channel_and_association(
             flow_control,
             outstation_address,
         } => {
-            let mut channel = create_serial_channel(
-                cli.master_address,
+            let port = create_serial_port(
                 port,
                 *baud_rate,
                 *data_bits,
                 *stop_bits,
                 *parity,
                 *flow_control,
-            )?;
-            let assoc = add_association(&mut channel, *outstation_address).await?;
-            Ok((channel, assoc))
+            );
+            spawn_stream_master(config, *outstation_address, |builder| builder.serial(port))
         }
         TransportCommand::TlsCa {
             endpoint,
@@ -280,13 +262,11 @@ async fn create_channel_and_association(
             entity_key,
             outstation_address,
         } => {
-            let mut channel = create_tls_channel(
-                cli.master_address,
-                *endpoint,
-                get_tls_authority_config(domain, ca_cert, entity_cert, entity_key)?,
-            )?;
-            let assoc = add_association(&mut channel, *outstation_address).await?;
-            Ok((channel, assoc))
+            let tls = get_tls_authority_config(domain, ca_cert, entity_cert, entity_key)?;
+            let client = create_tls_client(*endpoint, tls);
+            spawn_stream_master(config, *outstation_address, |builder| {
+                builder.tcp_client(client)
+            })
         }
         TransportCommand::TlsSelfSigned {
             endpoint,
@@ -295,58 +275,98 @@ async fn create_channel_and_association(
             entity_key,
             outstation_address,
         } => {
-            let mut channel = create_tls_channel(
-                cli.master_address,
-                *endpoint,
-                get_tls_self_signed_config(peer_cert, entity_cert, entity_key)?,
-            )?;
-            let assoc = add_association(&mut channel, *outstation_address).await?;
-            Ok((channel, assoc))
+            let tls = get_tls_self_signed_config(peer_cert, entity_cert, entity_key)?;
+            let client = create_tls_client(*endpoint, tls);
+            spawn_stream_master(config, *outstation_address, |builder| {
+                builder.tcp_client(client)
+            })
         }
     }
 }
 
-fn create_tcp_channel(
-    master_address: EndpointAddress,
-    endpoint: SocketAddr,
-) -> Result<MasterChannel, Box<dyn std::error::Error>> {
-    // ANCHOR: create_tcp_channel
-    let channel = spawn_master_tcp_client(
-        LinkErrorMode::Close,
-        get_master_channel_config(master_address)?,
-        EndpointList::new(endpoint.to_string(), &[]),
-        ConnectStrategy::default(),
-        LogListener::create("client"),
-    );
-    // ANCHOR_END: create_tcp_channel
-    Ok(channel)
+// a master on TCP, TLS or serial, which `transport` binds to its transport
+fn spawn_stream_master(
+    config: MasterChannelConfig,
+    outstation_address: EndpointAddress,
+    transport: impl FnOnce(MasterBuilder) -> MasterTask,
+) -> Result<(Channel, AssociationHandle, PollHandle), Box<dyn std::error::Error>> {
+    // ANCHOR: association_create
+    let (mut builder, channel) = MasterBuilder::new(config);
+    let mut association = builder.add_association(outstation_address, get_association_config())?;
+    // ANCHOR_END: association_create
+    let poll = add_event_poll(&mut association);
+    let association = association.into_handle();
+    // ANCHOR: spawn_master
+    // communicate as soon as the master runs
+    builder.enable();
+    tokio::spawn(transport(builder).run(association_handlers));
+    // ANCHOR_END: spawn_master
+    Ok((Channel::Stream(channel), association, poll))
 }
 
-fn create_udp_channel(
-    master_address: EndpointAddress,
+fn spawn_udp_master(
+    config: MasterChannelConfig,
     local_endpoint: SocketAddr,
-) -> Result<MasterChannel, Box<dyn std::error::Error>> {
-    // ANCHOR: create_udp_channel
-    let channel = spawn_master_udp(
-        local_endpoint,
-        LinkReadMode::Datagram,
-        Timeout::from_secs(5)?,
-        get_master_channel_config(master_address)?,
-    );
-    // ANCHOR_END: create_udp_channel
-    Ok(channel)
+    remote_endpoint: SocketAddr,
+    outstation_address: EndpointAddress,
+) -> Result<(Channel, AssociationHandle, PollHandle), Box<dyn std::error::Error>> {
+    // ANCHOR: create_udp_master
+    let (mut builder, channel) = UdpMasterBuilder::new(config);
+    let mut association = builder.add_association(
+        outstation_address,
+        remote_endpoint,
+        get_association_config(),
+    )?;
+    let poll = add_event_poll(&mut association);
+    let association = association.into_handle();
+    builder.enable();
+    let task = builder.udp(UdpEndpoint::new(local_endpoint));
+    tokio::spawn(task.run(association_handlers));
+    // ANCHOR_END: create_udp_master
+    Ok((Channel::Udp(channel), association, poll))
 }
 
-fn create_serial_channel(
-    master_address: EndpointAddress,
+fn add_event_poll(association: &mut AssociationBuilder<'_>) -> PollHandle {
+    // ANCHOR: add_poll
+    association.add_poll(
+        ReadRequest::new().add_classes(Classes::class123()),
+        Duration::from_secs(5),
+    )
+    // ANCHOR_END: add_poll
+}
+
+// ANCHOR: association_handlers
+// the handlers of each association added before the master runs
+fn association_handlers(
+    _address: EndpointAddress,
+) -> (
+    Box<dyn ReadHandler>,
+    Box<dyn AssociationHandler>,
+    Box<dyn AssociationInformation>,
+) {
+    (
+        Box::new(ExampleReadHandler),
+        Box::new(ExampleAssociationHandler),
+        Box::new(ExampleAssociationInformation),
+    )
+}
+// ANCHOR_END: association_handlers
+
+fn create_tcp_client(endpoint: SocketAddr) -> TcpClient {
+    // ANCHOR: create_tcp_client
+    TcpClient::new(EndpointList::new(endpoint.to_string())).listener(LogListener::create("client"))
+    // ANCHOR_END: create_tcp_client
+}
+
+fn create_serial_port(
     port: &str,
     baud_rate: u32,
     data_bits: DataBitsArg,
     stop_bits: StopBitsArg,
     parity: ParityArg,
     flow_control: FlowControlArg,
-) -> Result<MasterChannel, Box<dyn std::error::Error>> {
-    // ANCHOR: create_serial_channel
+) -> SerialPort {
+    // ANCHOR: create_serial_port
     let settings = SerialSettings::default()
         .baud_rate(baud_rate)
         .data_bits(data_bits.into())
@@ -354,76 +374,50 @@ fn create_serial_channel(
         .parity(parity.into())
         .flow_control(flow_control.into());
 
-    let channel = spawn_master_serial(
-        get_master_channel_config(master_address)?,
-        port,
-        settings,
-        Duration::from_secs(1),
-        LogListener::create("port"),
-    );
-    // ANCHOR_END: create_serial_channel
-    Ok(channel)
+    SerialPort::new(port, settings).listener(LogListener::create("port"))
+    // ANCHOR_END: create_serial_port
 }
 
-fn create_tls_channel(
-    master_address: EndpointAddress,
-    endpoint: SocketAddr,
-    config: TlsClientConfig,
-) -> Result<MasterChannel, Box<dyn std::error::Error>> {
-    // ANCHOR: create_tls_channel
-    let channel = spawn_master_tls_client(
-        LinkErrorMode::Close,
-        get_master_channel_config(master_address)?,
-        EndpointList::new(endpoint.to_string(), &[]),
-        ConnectStrategy::default(),
-        LogListener::create("client"),
-        config,
-    );
-    // ANCHOR_END: create_tls_channel
-    Ok(channel)
+fn create_tls_client(endpoint: SocketAddr, config: TlsClientConfig) -> TcpClient {
+    // ANCHOR: create_tls_client
+    TcpClient::new(EndpointList::new(endpoint.to_string()))
+        .listener(LogListener::create("client"))
+        .tls(config)
+    // ANCHOR_END: create_tls_client
 }
 
-async fn add_association(
-    channel: &mut MasterChannel,
-    outstation_address: EndpointAddress,
-) -> Result<AssociationHandle, Box<dyn std::error::Error>> {
-    // ANCHOR: association_create
-    let association = channel
-        .add_association(
-            outstation_address,
-            get_association_config(),
-            Box::new(ExampleReadHandler),
-            Box::new(ExampleAssociationHandler),
-            Box::new(ExampleAssociationInformation),
-        )
-        .await?;
-    // ANCHOR_END: association_create
-    Ok(association)
+// the master's channel, a different type on UDP
+enum Channel {
+    Stream(MasterChannel),
+    Udp(UdpMasterChannel),
 }
 
-async fn add_udp_association(
-    channel: &mut MasterChannel,
-    remote_endpoint: SocketAddr,
-    outstation_address: EndpointAddress,
-) -> Result<AssociationHandle, Box<dyn std::error::Error>> {
-    // ANCHOR: association_create_udp
-    let association = channel
-        .add_udp_association(
-            outstation_address,
-            remote_endpoint,
-            get_association_config(),
-            Box::new(ExampleReadHandler),
-            Box::new(ExampleAssociationHandler),
-            Box::new(ExampleAssociationInformation),
-        )
-        .await?;
-    // ANCHOR_END: association_create_udp
-    Ok(association)
+impl Channel {
+    async fn enable(&self) -> Result<(), Shutdown> {
+        match self {
+            Self::Stream(x) => x.enable().await,
+            Self::Udp(x) => x.enable().await,
+        }
+    }
+
+    async fn disable(&self) -> Result<(), Shutdown> {
+        match self {
+            Self::Stream(x) => x.disable().await,
+            Self::Udp(x) => x.disable().await,
+        }
+    }
+
+    async fn set_decode_level(&self, level: DecodeLevel) -> Result<(), Shutdown> {
+        match self {
+            Self::Stream(x) => x.set_decode_level(level).await,
+            Self::Udp(x) => x.set_decode_level(level).await,
+        }
+    }
 }
 
 struct CliHandler {
     poll: PollHandle,
-    channel: MasterChannel,
+    channel: Channel,
     association: AssociationHandle,
 }
 
@@ -682,10 +676,11 @@ fn print_help() {
 // ANCHOR: master_channel_config
 fn get_master_channel_config(
     master_address: EndpointAddress,
-) -> Result<MasterChannelConfig, Box<dyn std::error::Error>> {
-    let mut config = MasterChannelConfig::new(master_address);
-    config.decode_level = AppDecodeLevel::ObjectValues.into();
-    Ok(config)
+    parse_zero_length_strings: bool,
+) -> MasterChannelConfig {
+    let master =
+        MasterConfig::new(master_address).parse_zero_length_strings(parse_zero_length_strings);
+    MasterChannelConfig::new(master).decode_level(AppDecodeLevel::ObjectValues.into())
 }
 // ANCHOR_END: master_channel_config
 

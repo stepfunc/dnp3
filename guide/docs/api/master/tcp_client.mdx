@@ -23,12 +23,10 @@ values={[
 <TabItem value="Rust">
 
 ```rust
-{{#include ../examples/master/src/main.rs:create_tcp_channel}}
+{{#include ../examples/master/src/main.rs:create_tcp_client}}
 ```
 
-:::note
-The function is called within the context of the Tokio runtime, and is therefore implicit in Rust.
-:::
+In Rust, a `TcpClient` holds the endpoints and the listener. `MasterBuilder::tcp_client` binds the master to it.
 
 </TabItem>
 <TabItem value="C">

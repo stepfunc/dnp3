@@ -42,13 +42,10 @@ fn after(period: Period, now: MonotonicTime) -> Option<MonotonicTime> {
 
 /// Map of all the polls of an association
 pub(crate) struct PollMap {
-    #[cfg(feature = "unstable")]
     timer_state: TimerState,
     id: u64,
     polls: BTreeMap<u64, Poll>,
 }
-
-#[cfg(feature = "unstable")]
 #[derive(Copy, Clone, PartialEq)]
 enum TimerState {
     Deferred,
@@ -58,14 +55,11 @@ enum TimerState {
 impl PollMap {
     pub(crate) fn new() -> Self {
         Self {
-            #[cfg(feature = "unstable")]
             timer_state: TimerState::Running,
             id: 0,
             polls: BTreeMap::new(),
         }
     }
-
-    #[cfg(feature = "unstable")]
     pub(crate) fn new_deferred() -> Self {
         Self {
             timer_state: TimerState::Deferred,
@@ -82,13 +76,10 @@ impl PollMap {
     ) -> u64 {
         let id = self.id;
         self.id = self.id.wrapping_add(1);
-        #[cfg(feature = "unstable")]
         let poll = match self.timer_state {
             TimerState::Deferred => Poll::new_deferred(id, request, period),
             TimerState::Running => Poll::new(id, request, period, now),
         };
-        #[cfg(not(feature = "unstable"))]
-        let poll = Poll::new(id, request, period, now);
         self.polls.insert(id, poll);
         id
     }
@@ -96,7 +87,6 @@ impl PollMap {
     /// Start all timers that were deferred during configuration.
     ///
     /// Returns `true` only when this call transitions the map to running.
-    #[cfg(feature = "unstable")]
     pub(crate) fn start(&mut self, now: MonotonicTime) -> bool {
         if self.timer_state == TimerState::Running {
             return false;
@@ -163,8 +153,6 @@ impl Poll {
             demands: 0,
         }
     }
-
-    #[cfg(feature = "unstable")]
     fn new_deferred(id: u64, request: ReadRequest, period: Duration) -> Self {
         Self {
             id,
@@ -174,8 +162,6 @@ impl Poll {
             demands: 0,
         }
     }
-
-    #[cfg(feature = "unstable")]
     fn start(&mut self, now: MonotonicTime) {
         self.next = after(self.period, now);
     }
@@ -260,7 +246,6 @@ impl PollHandle {
 }
 
 #[cfg(test)]
-#[cfg(feature = "unstable")]
 mod tests {
     use super::*;
     use crate::master::Classes;

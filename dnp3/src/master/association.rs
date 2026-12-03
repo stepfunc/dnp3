@@ -6,8 +6,6 @@
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
-#[cfg(any(feature = "unstable", test))]
-use std::time::Duration;
 
 use xxhash_rust::xxh64::xxh64;
 
@@ -22,8 +20,6 @@ use crate::master::extract::{extract_measurements, Delivered, ProcessableRespons
 use crate::master::handler::AssociationHandler;
 use crate::master::messages::AssociationMsgType;
 use crate::master::poll::{Poll, PollMap, PollMsg};
-#[cfg(feature = "unstable")]
-use crate::master::request::ReadRequest;
 use crate::master::request::{Classes, EventClasses, TimeSyncProcedure};
 use crate::master::tasks::auto::AutoTask;
 use crate::master::tasks::time::PendingTimeSync;
@@ -530,15 +526,14 @@ impl<C: MasterClock> Association<C> {
             config.keep_alive.map(|period| period.deadline(now));
         association
     }
-
-    #[cfg(feature = "unstable")]
     fn new_deferred(
         address: FragmentAddr,
         config: AssociationConfig,
         callbacks: AssociationCallbacks,
+        polls: PollMap,
         clock: C,
     ) -> Self {
-        Self::create(address, config, callbacks, PollMap::new_deferred(), clock)
+        Self::create(address, config, callbacks, polls, clock)
     }
 
     /// An association without a keep-alive deadline yet
@@ -569,18 +564,11 @@ impl<C: MasterClock> Association<C> {
     pub(crate) fn now(&self) -> MonotonicTime {
         self.clock.now()
     }
-
-    #[cfg(feature = "unstable")]
     pub(crate) fn start(&mut self, now: MonotonicTime) {
         if self.polls.start(now) {
             self.next_link_status_deadline =
                 self.config.keep_alive.map(|period| period.deadline(now));
         }
-    }
-
-    #[cfg(feature = "unstable")]
-    pub(crate) fn add_poll(&mut self, request: ReadRequest, period: Duration) -> u64 {
-        self.polls.add(request, period, self.clock.now())
     }
 
     pub(crate) fn process_message(&mut self, msg: AssociationMsgType, is_connected: bool) {
@@ -980,7 +968,6 @@ impl<C: MasterClock> AssociationMap<C> {
     }
 
     /// Start every association's deferred timers from one instant
-    #[cfg(feature = "unstable")]
     pub(crate) fn start(&mut self) {
         let now = self.clock.now();
         for association in self.map.values_mut() {
@@ -1005,16 +992,16 @@ impl<C: MasterClock> AssociationMap<C> {
         self.insert(association).map(|_| ())
     }
 
-    /// Add an association whose timers start with the master, on the master's clock
-    #[cfg(feature = "unstable")]
+    /// Add an association whose timers, and those of its `polls`, start with the master
     pub(crate) fn register_deferred(
         &mut self,
         address: FragmentAddr,
         config: AssociationConfig,
         callbacks: AssociationCallbacks,
-    ) -> Result<&mut Association<C>, AssociationErrorKind> {
-        let association = Association::new_deferred(address, config, callbacks, self.clock);
-        self.insert(association)
+        polls: PollMap,
+    ) -> Result<(), AssociationErrorKind> {
+        let association = Association::new_deferred(address, config, callbacks, polls, self.clock);
+        self.insert(association).map(|_| ())
     }
 
     /// Insert an association built on this map's clock
@@ -1101,6 +1088,7 @@ mod scheduler_tests;
 #[cfg(test)]
 mod retry_tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn retry_delays_too_long_to_represent_saturate() {
@@ -1128,10 +1116,10 @@ mod retry_tests {
 }
 
 #[cfg(test)]
-#[cfg(feature = "unstable")]
 mod timer_tests {
     use super::*;
     use crate::master::test_fixtures::{callbacks, fragment_addr, null};
+    use std::time::Duration;
 
     fn deferred_association(keep_alive: Period) -> Association<TokioClock> {
         let mut config = AssociationConfig::quiet();
@@ -1140,6 +1128,7 @@ mod timer_tests {
             fragment_addr(EndpointAddress::try_new(1).unwrap()),
             config,
             callbacks(null()),
+            PollMap::new_deferred(),
             TokioClock::new(),
         )
     }

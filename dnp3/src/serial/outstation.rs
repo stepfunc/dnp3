@@ -149,7 +149,10 @@ pub fn spawn_outstation_serial_2(
 ) -> OutstationHandle {
     let (task, handle) = create_outstation(config, application, information, control_handler);
 
-    let serial = SerialTask::new(path, settings, Session::outstation(task), retry, listener);
+    let port = crate::serial::SerialPort::new(path, settings)
+        .retry(retry)
+        .listener(listener);
+    let serial = SerialTask::new(port, None, Session::outstation(task));
 
     let log_path = path.to_owned();
     let future = async move {

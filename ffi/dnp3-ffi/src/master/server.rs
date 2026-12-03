@@ -7,8 +7,9 @@
 use crate::ffi;
 use crate::ffi::ParamError;
 use dnp3::app::Timeout;
-use dnp3::master::MasterChannel;
-use dnp3::tcp::{AcceptAction, AcceptConfig, LinkIdConfig, Reject, ServerHandle};
+use dnp3::tcp::{
+    AcceptAction, AcceptConfig, AcceptedSession, LinkIdConfig, Reject, ServerHandle, TcpServer,
+};
 use std::ffi::{CStr, CString};
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
@@ -49,8 +50,10 @@ pub(crate) unsafe fn create_master_tcp_server(
         .handle()?;
     let local_addr: SocketAddr = local_addr.to_str()?.parse()?;
     let link_id_config: LinkIdConfig = link_id_config.into();
-    let future = dnp3::tcp::spawn_master_tcp_server(local_addr, link_id_config, connection_handler);
-    let handle = runtime.block_on(future)??;
+    let server = TcpServer::new(local_addr).no_delay(crate::tcp::server_no_delay());
+    let future = dnp3::tcp::MasterServer::new(server, link_id_config).bind();
+    let (handle, task) = runtime.block_on(future)??;
+    runtime.spawn(task.run(connection_handler))?;
     Ok(Box::into_raw(Box::new(MasterServer { handle })))
 }
 
@@ -66,10 +69,9 @@ pub unsafe fn accept_handler_accept(
     ) -> Result<(), ParamError> {
         let handler = instance.as_mut().ok_or(ParamError::NullParameter)?;
 
-        handler.action = Some(AcceptAction::Accept(AcceptConfig {
-            error_mode: error_mode.into(),
-            config: config.try_into()?,
-        }));
+        handler.action = Some(AcceptAction::Accept(
+            AcceptConfig::new(config.try_into()?).link_error_mode(error_mode.into()),
+        ));
 
         Ok(())
     }
@@ -92,10 +94,8 @@ pub unsafe fn identified_link_handler_accept(
     ) -> Result<(), ParamError> {
         let handler = instance.as_mut().ok_or(ParamError::NullParameter)?;
 
-        handler.action = Some(AcceptConfig {
-            error_mode: error_mode.into(),
-            config: config.try_into()?,
-        });
+        handler.action =
+            Some(AcceptConfig::new(config.try_into()?).link_error_mode(error_mode.into()));
 
         Ok(())
     }
@@ -137,24 +137,15 @@ impl dnp3::tcp::ConnectionHandler for ffi::ConnectionHandler {
         }
     }
 
-    async fn start(&mut self, channel: MasterChannel, addr: SocketAddr) {
-        // without a callback to take ownership, dropping the channel here releases it
+    async fn start(&mut self, session: AcceptedSession, addr: SocketAddr) {
+        // without a callback to take ownership, dropping the session here closes it
         if self.start.is_none() {
             return;
         }
-        let addr = match CString::new(addr.to_string()) {
-            Ok(x) => x,
-            Err(_) => return,
+        let Some((addr, channel)) = run_session(session, addr) else {
+            return;
         };
-
-        let runtime = tokio::runtime::Handle::current();
-
-        let channel = crate::MasterChannel {
-            runtime: crate::RuntimeHandle::new(runtime),
-            handle: channel,
-        };
-
-        Self::start(self, &addr, Box::into_raw(Box::new(channel)));
+        Self::start(self, &addr, channel);
     }
 
     async fn accept_link_id(
@@ -174,33 +165,32 @@ impl dnp3::tcp::ConnectionHandler for ffi::ConnectionHandler {
 
     async fn start_with_link_id(
         &mut self,
-        channel: MasterChannel,
+        session: AcceptedSession,
         addr: SocketAddr,
         source: u16,
         destination: u16,
     ) {
-        // without a callback to take ownership, dropping the channel here releases it
+        // without a callback to take ownership, dropping the session here closes it
         if self.start_with_link_id.is_none() {
             return;
         }
-        let addr = match CString::new(addr.to_string()) {
-            Ok(x) => x,
-            Err(_) => return,
+        let Some((addr, channel)) = run_session(session, addr) else {
+            return;
         };
-
-        let runtime = tokio::runtime::Handle::current();
-
-        let channel = crate::MasterChannel {
-            runtime: crate::RuntimeHandle::new(runtime),
-            handle: channel,
-        };
-
-        Self::start_with_link_id(
-            self,
-            &addr,
-            source,
-            destination,
-            Box::into_raw(Box::new(channel)),
-        );
+        Self::start_with_link_id(self, &addr, source, destination, channel);
     }
+}
+
+/// Spawn an accepted session, returning the address and channel to give the callback. Returns
+/// nothing, closing the session, if the address can't be a C string.
+fn run_session(
+    session: AcceptedSession,
+    addr: SocketAddr,
+) -> Option<(CString, *mut crate::MasterChannel)> {
+    let addr = CString::new(addr.to_string()).ok()?;
+    let runtime = tokio::runtime::Handle::current();
+    runtime.spawn(session.task.run());
+    let channel =
+        crate::MasterChannel::accepted(crate::RuntimeHandle::new(runtime), session.channel);
+    Some((addr, channel))
 }

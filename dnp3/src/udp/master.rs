@@ -4,49 +4,47 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::link::reader::LinkModes;
-use crate::link::{LinkErrorMode, LinkReadMode};
-use crate::master::session::task::MasterTask;
-use crate::master::{MasterChannel, MasterChannelConfig, MasterChannelType};
-use crate::session::Session;
-use crate::udp::factory::UdpFactory;
-use crate::udp::task::UdpTask;
-use crate::util::lifecycle::Enabled;
-
-use crate::app::Timeout;
 use std::net::SocketAddr;
-use tracing::Instrument;
 
-/// Spawn a UDP master task onto the `Tokio` runtime. The task runs until it is shut down with
-/// [`MasterChannel::shutdown`](crate::master::MasterChannel::shutdown), or until the returned
-/// handle and every `AssociationHandle` created from it are dropped.
+use crate::app::RetryStrategy;
+use crate::link::LinkReadMode;
+
+/// The local UDP socket of a master
 ///
-/// **Note**: This function may only be called from within the runtime itself, and panics otherwise.
-/// Use Runtime::enter() if required.
-pub fn spawn_master_udp(
-    local_endpoint: SocketAddr,
-    read_mode: LinkReadMode,
-    retry_delay: Timeout,
-    config: MasterChannelConfig,
-) -> MasterChannel {
-    let (channel, rx) = MasterChannel::create(MasterChannelType::Udp, config.request_queue_size);
-    let link_modes = LinkModes {
-        error_mode: LinkErrorMode::Discard,
-        read_mode,
-    };
+/// The socket is bound when the task runs. A failure to bind it, or to use it, is retried.
+#[derive(Copy, Clone, Debug)]
+pub struct UdpEndpoint {
+    pub(crate) local: SocketAddr,
+    pub(crate) read_mode: LinkReadMode,
+    pub(crate) retry: RetryStrategy,
+}
 
-    let session = Session::master(MasterTask::new(Enabled::No, link_modes, config, rx));
-    let task = UdpTask {
-        session,
-        factory: UdpFactory::bound(local_endpoint),
-        retry_delay,
-    };
-    let future = async move {
-        task.run()
-            .instrument(tracing::info_span!("dnp3-master-udp", "endpoint" = ?local_endpoint))
-            .await;
-    };
+impl UdpEndpoint {
+    /// A socket bound to `local`
+    pub fn new(local: SocketAddr) -> Self {
+        Self {
+            local,
+            read_mode: LinkReadMode::Datagram,
+            retry: RetryStrategy::default(),
+        }
+    }
 
-    tokio::spawn(future);
-    channel
+    /// How link frames are read from datagrams (default: [`LinkReadMode::Datagram`])
+    #[must_use]
+    pub fn read_mode(self, value: LinkReadMode) -> Self {
+        Self {
+            read_mode: value,
+            ..self
+        }
+    }
+
+    /// Delays before binding again after the socket fails to bind or fails while in use
+    /// (default: [`RetryStrategy::default`])
+    #[must_use]
+    pub fn retry(self, value: RetryStrategy) -> Self {
+        Self {
+            retry: value,
+            ..self
+        }
+    }
 }

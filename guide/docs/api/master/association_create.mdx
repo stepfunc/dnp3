@@ -35,6 +35,17 @@ values={[
 {{#include ../examples/master/src/main.rs:association_create}}
 ```
 
+In Rust, an association added to the `MasterBuilder` gets its handlers when the master runs: `MasterTask::run` takes a
+function that returns them for each association's address.
+
+```rust
+{{#include ../examples/master/src/main.rs:spawn_master}}
+
+{{#include ../examples/master/src/main.rs:association_handlers}}
+```
+
+An association added later, through the `MasterChannel`, takes its handlers directly.
+
 </TabItem>
 <TabItem value="C">
 
@@ -69,7 +80,8 @@ values={[
 
 Each outstation address can be used once per channel: the master rejects a second association with the same address.
 
-On a UDP channel, use `addUdpAssociation` (`add_udp_association` in Rust), which also takes the outstation's endpoint;
+On a UDP channel, use `addUdpAssociation` (in Rust, `add_association` on a `UdpMasterBuilder` or `UdpMasterChannel`),
+which also takes the outstation's endpoint;
 see [UDP](./udp.mdx).
 
 ## Removing

@@ -22,7 +22,7 @@ use crate::master::session::task::MasterTask;
 use crate::master::test_fixtures::null;
 use crate::master::{AssociationHandle, MasterChannel, ReadHandler, ReadType};
 use crate::master::{
-    AssociationHandler, AssociationInformation, HeaderInfo, MasterChannelConfig, MasterChannelType,
+    AssociationHandler, AssociationInformation, HeaderInfo, MasterChannelConfig, MasterConfig,
 };
 use crate::phys::{PhysAddr, PhysLayer};
 use crate::transport::mock::reader::RxFrameInfo;
@@ -39,13 +39,21 @@ pub(crate) async fn create_association_with_handler(
     config: AssociationConfig,
     assoc_handler: Box<dyn AssociationHandler>,
 ) -> TestHarness {
-    create(config, assoc_handler, false).await
+    create(config, assoc_handler, false, false).await
+}
+
+/// Like [`create_association`], with the master parsing zero-length strings as `parse` says
+pub(crate) async fn create_association_parsing_zero_length_strings(
+    config: AssociationConfig,
+    parse: bool,
+) -> TestHarness {
+    create(config, null(), false, parse).await
 }
 
 /// Like [`create_association`], but [`TestHarness::run_again`] can run the master again after a run
 /// ends
 pub(crate) async fn create_rerunnable_association(config: AssociationConfig) -> TestHarness {
-    create(config, null(), true).await
+    create(config, null(), true, false).await
 }
 
 /// Run the master on a new mock I/O, first waiting while it's disabled as the channel does. When
@@ -84,25 +92,23 @@ async fn create(
     mut config: AssociationConfig,
     assoc_handler: Box<dyn AssociationHandler>,
     rerunnable: bool,
+    parse_zero_length_strings: bool,
 ) -> TestHarness {
     // use a 1-second timeout for all tests
     config.response_timeout = Timeout::from_secs(1).unwrap();
 
     let outstation_address = EndpointAddress::try_new(1024).unwrap();
 
-    let task_config = MasterChannelConfig {
-        master_address: EndpointAddress::try_new(1).unwrap(),
-        decode_level: AppDecodeLevel::ObjectValues.into(),
-        tx_buffer_size: BufferSize::min(),
-        rx_buffer_size: BufferSize::min(),
-        request_queue_size: crate::util::channel::DEFAULT_QUEUE_SIZE,
-    };
+    let task_config = MasterChannelConfig::new(
+        MasterConfig::new(EndpointAddress::try_new(1).unwrap())
+            .tx_buffer_size(BufferSize::min())
+            .rx_buffer_size(BufferSize::min())
+            .parse_zero_length_strings(parse_zero_length_strings),
+    )
+    .decode_level(AppDecodeLevel::ObjectValues.into());
 
     // Create the master session
-    let (master, rx) = MasterChannel::create(
-        MasterChannelType::Stream,
-        crate::util::channel::DEFAULT_QUEUE_SIZE,
-    );
+    let (master, rx) = MasterChannel::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
     let mut task = MasterTask::<MockTransport>::with_transport(
         Enabled::Yes,
         AssociationMap::new(),

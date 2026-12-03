@@ -31,8 +31,10 @@ use crate::master::tasks::restart::RestartType;
 use crate::master::{
     AuthKey, BlockNumber, CommandHeaders, CommandMode, DeadBandHeader, DirReadConfig,
     FileCredentials, FileError, FileHandle, FileInfo, FileMode, FileReadConfig, FileReader,
-    MasterChannel, OpenFile, ReadHandler, ReadRequest, Request, TimeSyncProcedure,
+    OpenFile, ReadHandler, ReadRequest, Request, TimeSyncProcedure,
 };
+
+use super::Requests;
 
 /// Why a request was refused before it was queued
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -49,8 +51,9 @@ pub trait Completion<T>: FnOnce(T) + Send + Sync + 'static {}
 impl<T, F: FnOnce(T) + Send + Sync + 'static> Completion<T> for F {}
 
 /// Queue the message `build` makes if the queue has room, building it only then
-fn try_queue(channel: &MasterChannel, build: impl FnOnce() -> Message) -> Result<(), Refused> {
+fn try_queue(channel: &Requests, build: impl FnOnce() -> Message) -> Result<(), Refused> {
     channel
+        .0
         .sender
         .try_send_with(build)
         .map_err(|err| match err {
@@ -64,7 +67,7 @@ fn promise<T: Send + 'static, C: Completion<T>>(make: impl FnOnce() -> C) -> Pro
 }
 
 /// Set the master's decode level
-pub fn set_decode_level(channel: &MasterChannel, level: DecodeLevel) -> Result<(), Refused> {
+pub fn set_decode_level(channel: &Requests, level: DecodeLevel) -> Result<(), Refused> {
     try_queue(channel, || {
         Message::Master(MasterMsg::SetDecodeLevel(level))
     })
@@ -72,7 +75,7 @@ pub fn set_decode_level(channel: &MasterChannel, level: DecodeLevel) -> Result<(
 
 /// See [`AssociationHandle::read`](crate::master::AssociationHandle::read)
 pub fn read<C: Completion<Result<(), TaskError>>>(
-    channel: &MasterChannel,
+    channel: &Requests,
     address: EndpointAddress,
     request: ReadRequest,
     make: impl FnOnce() -> C,
@@ -84,7 +87,7 @@ pub fn read<C: Completion<Result<(), TaskError>>>(
 
 /// See [`AssociationHandle::read_with_handler`](crate::master::AssociationHandle::read_with_handler)
 pub fn read_with_handler<C: Completion<Result<(), TaskError>>>(
-    channel: &MasterChannel,
+    channel: &Requests,
     address: EndpointAddress,
     request: ReadRequest,
     handler: impl ReadHandler + 'static,
@@ -98,7 +101,7 @@ pub fn read_with_handler<C: Completion<Result<(), TaskError>>>(
 
 /// See [`AssociationHandle::send_and_expect_empty_response`](crate::master::AssociationHandle::send_and_expect_empty_response)
 pub fn send_and_expect_empty_response<C: Completion<Result<(), TaskError>>>(
-    channel: &MasterChannel,
+    channel: &Requests,
     address: EndpointAddress,
     function: FunctionCode,
     request: Request,
@@ -112,7 +115,7 @@ pub fn send_and_expect_empty_response<C: Completion<Result<(), TaskError>>>(
 
 /// See [`AssociationHandle::operate`](crate::master::AssociationHandle::operate)
 pub fn operate<C: Completion<Result<(), CommandError>>>(
-    channel: &MasterChannel,
+    channel: &Requests,
     address: EndpointAddress,
     mode: CommandMode,
     headers: CommandHeaders,
@@ -125,7 +128,7 @@ pub fn operate<C: Completion<Result<(), CommandError>>>(
 
 /// See [`AssociationHandle::operate_no_ack`](crate::master::AssociationHandle::operate_no_ack)
 pub fn operate_no_ack<C: Completion<Result<(), TaskError>>>(
-    channel: &MasterChannel,
+    channel: &Requests,
     address: EndpointAddress,
     headers: CommandHeaders,
     make: impl FnOnce() -> C,
@@ -137,7 +140,7 @@ pub fn operate_no_ack<C: Completion<Result<(), TaskError>>>(
 
 /// See [`AssociationHandle::cold_restart`](crate::master::AssociationHandle::cold_restart)
 pub fn cold_restart<C: Completion<Result<Duration, TaskError>>>(
-    channel: &MasterChannel,
+    channel: &Requests,
     address: EndpointAddress,
     make: impl FnOnce() -> C,
 ) -> Result<(), Refused> {
@@ -146,7 +149,7 @@ pub fn cold_restart<C: Completion<Result<Duration, TaskError>>>(
 
 /// See [`AssociationHandle::warm_restart`](crate::master::AssociationHandle::warm_restart)
 pub fn warm_restart<C: Completion<Result<Duration, TaskError>>>(
-    channel: &MasterChannel,
+    channel: &Requests,
     address: EndpointAddress,
     make: impl FnOnce() -> C,
 ) -> Result<(), Refused> {
@@ -154,7 +157,7 @@ pub fn warm_restart<C: Completion<Result<Duration, TaskError>>>(
 }
 
 fn restart<C: Completion<Result<Duration, TaskError>>>(
-    channel: &MasterChannel,
+    channel: &Requests,
     address: EndpointAddress,
     restart_type: RestartType,
     make: impl FnOnce() -> C,
@@ -166,7 +169,7 @@ fn restart<C: Completion<Result<Duration, TaskError>>>(
 
 /// See [`AssociationHandle::synchronize_time`](crate::master::AssociationHandle::synchronize_time)
 pub fn synchronize_time<C: Completion<Result<(), TimeSyncError>>>(
-    channel: &MasterChannel,
+    channel: &Requests,
     address: EndpointAddress,
     procedure: TimeSyncProcedure,
     make: impl FnOnce() -> C,
@@ -179,7 +182,7 @@ pub fn synchronize_time<C: Completion<Result<(), TimeSyncError>>>(
 
 /// See [`AssociationHandle::write_dead_bands`](crate::master::AssociationHandle::write_dead_bands)
 pub fn write_dead_bands<C: Completion<Result<(), TaskError>>>(
-    channel: &MasterChannel,
+    channel: &Requests,
     address: EndpointAddress,
     headers: impl FnOnce() -> Vec<DeadBandHeader>,
     make: impl FnOnce() -> C,
@@ -195,7 +198,7 @@ pub fn write_dead_bands<C: Completion<Result<(), TaskError>>>(
 
 /// See [`AssociationHandle::check_link_status`](crate::master::AssociationHandle::check_link_status)
 pub fn check_link_status<C: Completion<Result<(), TaskError>>>(
-    channel: &MasterChannel,
+    channel: &Requests,
     address: EndpointAddress,
     make: impl FnOnce() -> C,
 ) -> Result<(), Refused> {
@@ -206,7 +209,7 @@ pub fn check_link_status<C: Completion<Result<(), TaskError>>>(
 
 /// See [`AssociationHandle::get_file_auth_key`](crate::master::AssociationHandle::get_file_auth_key)
 pub fn get_file_auth_key<C: Completion<Result<AuthKey, FileError>>>(
-    channel: &MasterChannel,
+    channel: &Requests,
     address: EndpointAddress,
     credentials: FileCredentials,
     make: impl FnOnce() -> C,
@@ -236,7 +239,7 @@ pub struct OpenFileRequest {
 
 /// See [`AssociationHandle::open_file`](crate::master::AssociationHandle::open_file)
 pub fn open_file<C: Completion<Result<OpenFile, FileError>>>(
-    channel: &MasterChannel,
+    channel: &Requests,
     address: EndpointAddress,
     request: OpenFileRequest,
     make: impl FnOnce() -> C,
@@ -256,7 +259,7 @@ pub fn open_file<C: Completion<Result<OpenFile, FileError>>>(
 
 /// See [`AssociationHandle::write_file_block`](crate::master::AssociationHandle::write_file_block)
 pub fn write_file_block<C: Completion<Result<(), FileError>>>(
-    channel: &MasterChannel,
+    channel: &Requests,
     address: EndpointAddress,
     handle: FileHandle,
     block_number: BlockNumber,
@@ -272,7 +275,7 @@ pub fn write_file_block<C: Completion<Result<(), FileError>>>(
 
 /// See [`AssociationHandle::close_file`](crate::master::AssociationHandle::close_file)
 pub fn close_file<C: Completion<Result<(), FileError>>>(
-    channel: &MasterChannel,
+    channel: &Requests,
     address: EndpointAddress,
     handle: FileHandle,
     make: impl FnOnce() -> C,
@@ -284,7 +287,7 @@ pub fn close_file<C: Completion<Result<(), FileError>>>(
 
 /// See [`AssociationHandle::get_file_info`](crate::master::AssociationHandle::get_file_info)
 pub fn get_file_info<C: Completion<Result<FileInfo, FileError>>>(
-    channel: &MasterChannel,
+    channel: &Requests,
     address: EndpointAddress,
     file_path: String,
     make: impl FnOnce() -> C,
@@ -296,7 +299,7 @@ pub fn get_file_info<C: Completion<Result<FileInfo, FileError>>>(
 
 /// See [`AssociationHandle::read_directory`](crate::master::AssociationHandle::read_directory)
 pub fn read_directory<C: Completion<Result<Vec<FileInfo>, FileError>>>(
-    channel: &MasterChannel,
+    channel: &Requests,
     address: EndpointAddress,
     dir_path: String,
     config: DirReadConfig,
@@ -314,7 +317,7 @@ pub fn read_directory<C: Completion<Result<Vec<FileInfo>, FileError>>>(
 /// The task that reports `aborted` when it's dropped is built only once the request has a slot,
 /// so a refused request never reports it.
 pub fn read_file(
-    channel: &MasterChannel,
+    channel: &Requests,
     address: EndpointAddress,
     remote_file_path: String,
     config: FileReadConfig,

@@ -81,11 +81,12 @@ pub fn spawn_outstation_udp(
         control_handler,
     );
 
-    let task = UdpTask {
-        session: Session::outstation(task),
-        factory: udp_config.factory(),
-        retry_delay: udp_config.retry_delay,
-    };
+    let delay = udp_config.retry_delay.into();
+    let task = UdpTask::new(
+        Session::outstation(task),
+        udp_config.factory(),
+        crate::app::RetryStrategy::new(delay, delay),
+    );
 
     let future = async move {
         task.run()

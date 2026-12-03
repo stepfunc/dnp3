@@ -320,36 +320,31 @@ impl Pair {
         Measurements,
         tokio::sync::mpsc::Receiver<usize>,
     ) {
-        let master = dnp3::tcp::spawn_master_tcp_client(
-            LinkErrorMode::Close,
-            Self::get_master_config(config.master_level),
-            EndpointList::single(format!("127.0.0.1:{port}")),
-            ConnectStrategy::default(),
-            NullListener::create(),
-        );
-
         let measurements = Measurements::new(config.max_index, config.num_values);
         let (tx, rx) = tokio::sync::mpsc::channel(16);
 
-        let handler = TestHandler {
-            count: 0,
-            measurements: measurements.forever(),
-            tx,
-        };
+        let (mut builder, master) =
+            MasterBuilder::new(Self::get_master_config(config.master_level));
+        let assoc = builder
+            .add_association(Self::outstation_address(), Self::get_association_config())
+            .unwrap()
+            .into_handle();
+        builder.enable();
 
-        // don't care about the handle
-        let assoc = master
-            .add_association(
-                Self::outstation_address(),
-                Self::get_association_config(),
+        let client = TcpClient::new(EndpointList::new(format!("127.0.0.1:{port}")));
+        let cycle = measurements.clone();
+        tokio::spawn(builder.tcp_client(client).run(move |_| {
+            let handler = TestHandler {
+                count: 0,
+                measurements: cycle.forever(),
+                tx: tx.clone(),
+            };
+            (
                 Box::new(handler),
                 Box::new(TestAssociationHandler),
                 Box::new(TestAssociationInformation),
             )
-            .await
-            .unwrap();
-
-        master.enable().await.unwrap();
+        }));
 
         (master, assoc, measurements, rx)
     }
@@ -363,9 +358,7 @@ impl Pair {
     }
 
     fn get_master_config(level: DecodeLevel) -> MasterChannelConfig {
-        let mut config = MasterChannelConfig::new(EndpointAddress::try_new(1).unwrap());
-        config.decode_level = level;
-        config
+        MasterChannelConfig::new(MasterConfig::new(Self::master_address())).decode_level(level)
     }
 
     fn get_association_config() -> AssociationConfig {

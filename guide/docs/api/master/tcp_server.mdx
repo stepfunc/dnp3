@@ -151,7 +151,8 @@ values={[
 `start` and `startWithLinkId` hand you the new `MasterChannel`. Like any channel, it doesn't communicate until it's
 enabled: [add an association](./association_create.mdx) for the outstation, then call `enable`.
 
-In Rust, these callbacks are async, so you can do this directly in them. In the bindings, adding an association and
+In Rust, they hand you an `AcceptedSession` instead: spawn the future that its task's `run` returns, then use its channel.
+These callbacks are async, so you can do this directly in them. In the bindings, adding an association and
 enabling a channel [can't be called from a callback](../runtime.mdx#callbacks), so pass the channel to another thread.
 The Java example puts it on a queue that a starter thread reads.
 

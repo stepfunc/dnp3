@@ -30,7 +30,7 @@ use crate::master::tests::harness::{create_association, AssocInfoEvent, ReadEven
 use crate::master::Classes;
 use crate::master::{
     AssociationHandle, CommandBuilder, CommandHeaders, CommandMode, CommandSupport, MasterChannel,
-    MasterChannelConfig, MasterChannelType, ReadRequest, TaskError, TaskType,
+    MasterChannelConfig, MasterConfig, ReadRequest, TaskError, TaskType,
 };
 use crate::util::lifecycle::{Enabled, RunError};
 use crate::util::test_support::watchdog;
@@ -392,24 +392,20 @@ async fn operate_no_ack_fails_without_a_connection() {
             )
             .unwrap();
 
-        let (channel, rx) = MasterChannel::create(
-            MasterChannelType::Stream,
-            crate::util::channel::DEFAULT_QUEUE_SIZE,
-        );
+        let (channel, rx) = MasterChannel::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
         let mut task = MasterTask::with_associations(
             Enabled::Yes,
             associations,
             LinkModes::stream(LinkErrorMode::Discard),
-            MasterChannelConfig {
-                master_address: EndpointAddress::try_new(1).unwrap(),
-                decode_level: AppDecodeLevel::Nothing.into(),
-                tx_buffer_size: BufferSize::min(),
-                rx_buffer_size: BufferSize::min(),
-                request_queue_size: crate::util::channel::DEFAULT_QUEUE_SIZE,
-            },
+            MasterChannelConfig::new(
+                MasterConfig::new(EndpointAddress::try_new(1).unwrap())
+                    .tx_buffer_size(BufferSize::min())
+                    .rx_buffer_size(BufferSize::min()),
+            )
+            .decode_level(AppDecodeLevel::Nothing.into()),
             rx,
         );
-        let association = AssociationHandle::new(address, channel);
+        let association = AssociationHandle::new(address, channel.inner().clone());
 
         let operate = tokio::spawn(async move { association.operate_no_ack(crob()).await });
         task.process_next_message().await.unwrap();

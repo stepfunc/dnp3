@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use crate::app::RetryStrategy;
 use crate::link::EndpointAddress;
-use crate::master::{MasterChannel, MasterChannelConfig};
+use crate::master::{MasterBuilder, MasterChannel, MasterChannelConfig, MasterConfig};
 use crate::outstation::{DefaultControlHandler, OutstationHandle};
 use crate::serial::{PortState, SerialSettings};
 use crate::util::test_support::{
@@ -47,13 +47,13 @@ fn spawn_outstation(path: &str, retry: RetryStrategy) -> (OutstationHandle, Time
 
 fn spawn_master(path: &str, retry_delay: Duration) -> (MasterChannel, Timeline<PortState>) {
     let (listener, timeline) = Timeline::new();
-    let channel = crate::serial::spawn_master_serial(
-        MasterChannelConfig::new(EndpointAddress::try_new(1).unwrap()),
-        path,
-        SerialSettings::default(),
-        retry_delay,
-        listener,
-    );
+    let (builder, channel) = MasterBuilder::new(MasterChannelConfig::new(MasterConfig::new(
+        EndpointAddress::try_new(1).unwrap(),
+    )));
+    let port = crate::serial::SerialPort::new(path, SerialSettings::default())
+        .retry(RetryStrategy::new(retry_delay, retry_delay))
+        .listener(listener);
+    tokio::spawn(builder.serial(port).run(|_| panic!("no associations")));
     (channel, timeline)
 }
 
@@ -101,7 +101,9 @@ mod pty {
     use super::*;
     use crate::app::Timeout;
     use crate::outstation::OutstationConfig;
-    use crate::util::test_support::{MASTER_REQUEST, NULL_UNSOLICITED_HEADER, OUTSTATION_REPLY};
+    use crate::util::test_support::{
+        MASTER_REPLY, MASTER_REQUEST, NULL_UNSOLICITED_HEADER, OUTSTATION_REPLY, OUTSTATION_REQUEST,
+    };
     use std::path::PathBuf;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_serial::{SerialPort, SerialStream};
@@ -315,6 +317,95 @@ mod pty {
             timeline.expect(secs(0), PortState::Disabled).await;
             drop(channel);
             timeline.expect(secs(0), PortState::Shutdown).await;
+        })
+        .await;
+    }
+
+    /// Request link status as the outstation on the controlling side and expect the master's reply
+    async fn exchange_with_master(controller: &mut SerialStream) {
+        controller.write_all(&OUTSTATION_REQUEST).await.unwrap();
+        let mut reply = [0; MASTER_REPLY.len()];
+        controller.read_exact(&mut reply).await.unwrap();
+        assert_eq!(reply, MASTER_REPLY);
+    }
+
+    /// The task of a master with no associations, on the port at `path` opened now
+    fn opened_master(
+        path: &str,
+        enabled: bool,
+    ) -> (
+        crate::master::MasterTask,
+        MasterChannel,
+        Timeline<PortState>,
+    ) {
+        let (listener, timeline) = Timeline::new();
+        let port = crate::serial::SerialPort::new(path, SerialSettings::default())
+            .retry(RetryStrategy::new(secs(1), secs(1)))
+            .listener(listener)
+            .open()
+            .unwrap();
+        let (mut builder, channel) = MasterBuilder::new(MasterChannelConfig::new(
+            MasterConfig::new(EndpointAddress::try_new(1).unwrap()),
+        ));
+        if enabled {
+            builder.enable();
+        }
+        (builder.open_serial(port), channel, timeline)
+    }
+
+    // catches a master that reopens the port by path instead of using the one opened, and one that
+    // stops when that first session ends instead of reopening the port by path
+    #[tokio::test]
+    async fn master_on_an_opened_port_uses_it_then_reopens_the_path() {
+        watchdog(async {
+            let link = Link::new("opened-master");
+            let mut controller = link.connect();
+            let (task, _channel, mut timeline) = opened_master(link.path(), true);
+            // only the descriptor already open reaches this pseudo-terminal now
+            link.remove();
+            tokio::spawn(task.run(|_| panic!("no associations")));
+            timeline.expect_state(PortState::Open).await;
+            exchange_with_master(&mut controller).await;
+
+            drop(controller);
+            let mut controller = link.connect();
+            timeline.expect_state(PortState::Wait(secs(1))).await;
+            timeline.expect_state(PortState::Open).await;
+            exchange_with_master(&mut controller).await;
+        })
+        .await;
+    }
+
+    // catches a disabled master that closes the opened port, or opens the path once enabled
+    #[tokio::test(start_paused = true)]
+    async fn disabled_master_keeps_its_opened_port_until_enabled() {
+        watchdog(async {
+            let link = Link::new("opened-master-disabled");
+            let mut controller = link.connect();
+            let (task, channel, mut timeline) = opened_master(link.path(), false);
+            link.remove();
+            tokio::spawn(task.run(|_| panic!("no associations")));
+            timeline.expect(secs(0), PortState::Disabled).await;
+
+            tokio::time::sleep(secs(10)).await;
+            timeline.assert_quiet();
+            channel.enable().await.unwrap();
+            timeline.expect(secs(10), PortState::Open).await;
+            tokio::time::resume();
+            exchange_with_master(&mut controller).await;
+        })
+        .await;
+    }
+
+    // catches an opened port that outlives the task that never ran
+    #[tokio::test]
+    async fn dropping_a_master_task_that_never_ran_closes_its_opened_port() {
+        watchdog(async {
+            let link = Link::new("opened-master-dropped");
+            let mut controller = link.connect();
+            let (task, _channel, _timeline) = opened_master(link.path(), true);
+            drop(task);
+            assert_closed(&mut controller).await;
         })
         .await;
     }
