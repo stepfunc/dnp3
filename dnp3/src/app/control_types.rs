@@ -10,10 +10,6 @@ use crate::app::variations::{Group12Var1, Group41Var1, Group41Var2, Group41Var3,
 
 /// Control code field used within g12v1
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub struct ControlCode {
     /// This field is used in conjunction with the `op_type` field to specify a control operation
     pub tcc: TripCloseCode,

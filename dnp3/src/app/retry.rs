@@ -9,11 +9,6 @@ use std::time::Duration;
 /// Parameterizes the minimum and maximum delays between retries
 /// for a retry strategy based on exponential backoff
 #[derive(Copy, Clone, Debug)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[cfg_attr(feature = "serialization", serde(from = "RetryStrategyFields"))]
 pub struct RetryStrategy {
     pub(crate) min_delay: Duration,
     pub(crate) max_delay: Duration,
@@ -40,22 +35,6 @@ impl RetryStrategy {
             min_delay: min_delay.max(Self::MIN_DELAY),
             max_delay: max_delay.max(Self::MIN_DELAY),
         }
-    }
-}
-
-/// serialized form of [`RetryStrategy`], normalized by [`RetryStrategy::new`] when deserialized
-#[cfg(feature = "serialization")]
-#[derive(serde::Deserialize)]
-#[serde(rename = "RetryStrategy")]
-struct RetryStrategyFields {
-    min_delay: Duration,
-    max_delay: Duration,
-}
-
-#[cfg(feature = "serialization")]
-impl From<RetryStrategyFields> for RetryStrategy {
-    fn from(value: RetryStrategyFields) -> Self {
-        Self::new(value.min_delay, value.max_delay)
     }
 }
 
@@ -175,65 +154,5 @@ mod test {
             delays(strategy),
             [1, 2, 4, 8].map(Duration::from_secs).to_vec()
         );
-    }
-
-    #[test]
-    #[cfg(feature = "serialization")]
-    fn serialization_round_trips_in_the_same_format() {
-        let json = r#"{"min_delay":{"secs":1,"nanos":0},"max_delay":{"secs":10,"nanos":0}}"#;
-        let strategy = RetryStrategy::default();
-        assert_eq!(serde_json::to_string(&strategy).unwrap(), json);
-        let strategy: RetryStrategy = serde_json::from_str(json).unwrap();
-        assert_eq!(strategy.min_delay, Duration::from_secs(1));
-        assert_eq!(strategy.max_delay, Duration::from_secs(10));
-    }
-
-    #[test]
-    #[cfg(feature = "serialization")]
-    fn deserialization_normalizes_delays() {
-        let strategy: RetryStrategy = serde_json::from_str(
-            r#"{"min_delay":{"secs":10,"nanos":0},"max_delay":{"secs":0,"nanos":0}}"#,
-        )
-        .unwrap();
-        assert_eq!(strategy.min_delay, Duration::from_millis(1));
-        assert_eq!(strategy.max_delay, Duration::from_secs(10));
-    }
-
-    #[test]
-    #[cfg(feature = "serialization")]
-    fn deserializes_as_a_struct_named_retry_strategy() {
-        use serde::de::{Error, Visitor};
-        use serde::Deserialize;
-
-        #[derive(Default)]
-        struct StructName(Option<&'static str>);
-
-        impl<'de> serde::Deserializer<'de> for &mut StructName {
-            type Error = serde::de::value::Error;
-
-            fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Self::Error> {
-                Err(Error::custom("not a struct"))
-            }
-
-            fn deserialize_struct<V: Visitor<'de>>(
-                self,
-                name: &'static str,
-                _: &'static [&'static str],
-                _: V,
-            ) -> Result<V::Value, Self::Error> {
-                self.0 = Some(name);
-                Err(Error::custom("name recorded"))
-            }
-
-            serde::forward_to_deserialize_any! {
-                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes
-                byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct map enum
-                identifier ignored_any
-            }
-        }
-
-        let mut name = StructName::default();
-        RetryStrategy::deserialize(&mut name).unwrap_err();
-        assert_eq!(name.0, Some("RetryStrategy"));
     }
 }

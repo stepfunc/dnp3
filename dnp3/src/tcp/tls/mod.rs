@@ -56,10 +56,6 @@ async fn handshake<S>(
 /// This validation always occurs **after** the handshake signature has been
 /// verified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub enum CertificateMode {
     /// Validates the peer certificate against one or more configured trust anchors
     ///
@@ -103,10 +99,6 @@ impl TlsError {
 
 /// Minimum TLS version to allow
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub enum MinTlsVersion {
     /// Allow TLS 1.2 and TLS 1.3
     V12,

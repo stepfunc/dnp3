@@ -42,9 +42,9 @@ jobs:
       - name: Clippy
         run: cargo clippy -- -D warnings
       - name: Clippy the core crate with all features (ring)
-        run: cargo clippy -p dnp3 --features ffi,serialization,unstable -- -D warnings
+        run: cargo clippy -p dnp3 --features ffi,unstable -- -D warnings
       - name: Clippy the core crate with all features (AWS-LC)
-        run: cargo clippy -p dnp3 --no-default-features --features ffi,serial,tls-aws-lc,serialization,unstable -- -D warnings
+        run: cargo clippy -p dnp3 --no-default-features --features ffi,serial,tls-aws-lc,unstable -- -D warnings
   # Build the workspace with the feature permutations not built by default
   features:
     strategy:
@@ -52,7 +52,6 @@ jobs:
       matrix:
         feature-args:
           - "--no-default-features"
-          - "--no-default-features --features serialization"
           - "--no-default-features --features serial"
           - "--no-default-features --features tls"
           - "--no-default-features --features tls-aws-lc"
@@ -109,7 +108,7 @@ jobs:
       - name: Check the AWS-LC TLS backend
         env:
           MSRV: ${{ steps.msrv.outputs.version }}
-        run: cargo "+$MSRV" check --locked -p dnp3 --no-default-features --features tls-aws-lc,serial,serialization,unstable
+        run: cargo "+$MSRV" check --locked -p dnp3 --no-default-features --features tls-aws-lc,serial,unstable
   # Run the unit tests on Linux, and on Windows too in the merge queue, on tags and manual runs
   test:
     # a test that hangs fails the job instead of holding it for GitHub's six-hour default
@@ -132,10 +131,10 @@ jobs:
         if: github.event_name == 'pull_request' # zizmor: ignore[cache-poisoning]
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Run Rust unit tests
-        run: cargo test --workspace --features dnp3/unstable,dnp3/serialization
+        run: cargo test --workspace --features dnp3/unstable
       - name: Run the core crate's tests with the AWS-LC TLS backend
         if: matrix.os == 'ubuntu-latest'
-        run: cargo test -p dnp3 --no-default-features --features serial,tls-aws-lc,serialization,unstable
+        run: cargo test -p dnp3 --no-default-features --features serial,tls-aws-lc,unstable
   # Check that a change keeps the core crate's public API semver compatible with the revision it
   # merges into. Tag pushes, manual runs, and breaking 2.0 development PRs targeting the 2.0 branch
   # skip the comparison, so only the checkout runs there.
@@ -168,7 +167,7 @@ jobs:
           # the features with public API that semver covers: unstable is exempt, and ffi only
           # serves the FFI crates; tls and tls-aws-lc can't be enabled together
           feature-group: only-explicit-features
-          features: default,serialization
+          features: default
           # every change must be at most a minor release; derived from a pre-release version
           # (such as X.Y.Z-M3) the tool would skip every check
           release-type: minor

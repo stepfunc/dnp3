@@ -36,49 +36,32 @@ use crate::util::clock::{MonotonicClock, MonotonicTime, TokioClock};
 
 /// Configuration for a master association
 #[derive(Debug, Copy, Clone)]
-#[cfg_attr(
-    feature = "serialization",
-    derive(serde::Serialize, serde::Deserialize)
-)]
 pub struct AssociationConfig {
     /// timeout for responses on this association
-    #[cfg_attr(feature = "serialization", serde(default))]
     pub response_timeout: Timeout,
     /// The event classes to disable on startup
-    #[cfg_attr(feature = "serialization", serde(default = "EventClasses::all"))]
     pub disable_unsol_classes: EventClasses,
     /// The event classes to enable on startup
-    #[cfg_attr(feature = "serialization", serde(default = "EventClasses::all"))]
     pub enable_unsol_classes: EventClasses,
     /// Startup integrity classes to ask on master startup and when an outstation restart is detected.
     ///
     /// For conformance, this should be Class 1230.
-    #[cfg_attr(feature = "serialization", serde(default = "Classes::all"))]
     pub startup_integrity_classes: Classes,
     /// automatic time synchronization based on NEED_TIME IIN bit
-    #[cfg_attr(feature = "serialization", serde(default))]
     pub auto_time_sync: Option<TimeSyncProcedure>,
     /// automatic tasks retry strategy
-    #[cfg_attr(feature = "serialization", serde(default))]
     pub auto_tasks_retry_strategy: RetryStrategy,
     /// Keep-alive period
     ///
     /// When no bytes are received for this period, a `REQUEST_LINK_STATUS` request is sent.
     /// A value of `None` disables keep-alives
-    #[cfg_attr(feature = "serialization", serde(default))]
     pub keep_alive: Option<Period>,
     /// Automatic integrity scan when a `EVENT_BUFFER_OVERFLOW` is detected
-    #[cfg_attr(feature = "serialization", serde(default))]
     pub auto_integrity_scan_on_buffer_overflow: bool,
     /// Classes to perform an automatic class scan when their IIN bit is detected
-    #[cfg_attr(feature = "serialization", serde(default = "EventClasses::none"))]
     pub event_scan_on_events_available: EventClasses,
     /// The maximum number of user requests (e.g. commands, adhoc reads, etc) that will be queued
     /// before back-pressure is applied by failing additional requests with a [`crate::master::TaskError`].
-    #[cfg_attr(
-        feature = "serialization",
-        serde(default = "AssociationConfig::default_max_queued_user_requests")
-    )]
     pub max_queued_user_requests: usize,
 }
 
