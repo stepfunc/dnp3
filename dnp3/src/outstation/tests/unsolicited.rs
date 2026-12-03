@@ -4,6 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::outstation::database::DatabaseConfig;
+
 use crate::app::gen::prefixed::PrefixedVariation;
 use crate::app::measurement::*;
 use crate::app::parse::options::ParseOptions;
@@ -382,7 +384,7 @@ async fn deferred_read_with_more_headers_than_the_limit_sets_parameter_error() {
     harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
     // a read of class 0 in one more header than the default limit, which will be deferred
     let mut request = vec![0xC0, 0x01];
-    for _ in 0..=OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS {
+    for _ in 0..=DatabaseConfig::DEFAULT_MAX_READ_SELECTION {
         request.extend_from_slice(&[60, 1, 0x06]);
     }
     harness.send_and_process(&request).await;
@@ -493,8 +495,8 @@ async fn enable_unsolicited_of_one_class_enables_only_that_class() {
 async fn sends_unsolicited_from_one_update() {
     let mut config = get_default_unsolicited_config();
     config.unsolicited_buffer_size = BufferSize::min();
-    config.event_buffer_config.max_analog = 1001;
-    let mut harness = new_harness(config);
+    let events = EventBufferConfig::all_types(5).max_analog(1001);
+    let mut harness = new_harness_with(config, DatabaseConfig::new(events));
     confirm_null_unsolicited(&mut harness).await;
     enable_unsolicited(&mut harness).await;
 
@@ -560,9 +562,9 @@ async fn sends_unsolicited_from_one_update() {
 
 #[tokio::test]
 async fn buffer_overflow_issue() {
-    let mut config = get_default_unsolicited_config();
-    config.event_buffer_config = EventBufferConfig::all_types(1);
-    let mut harness = new_harness(config);
+    let config = get_default_unsolicited_config();
+    let database = DatabaseConfig::new(EventBufferConfig::all_types(1));
+    let mut harness = new_harness_with(config, database);
     confirm_null_unsolicited(&mut harness).await;
     enable_unsolicited(&mut harness).await;
 

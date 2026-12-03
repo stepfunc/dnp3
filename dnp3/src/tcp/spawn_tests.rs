@@ -14,12 +14,14 @@ use crate::app::ConnectStrategy;
 use crate::decode::PhysDecodeLevel;
 use crate::link::EndpointAddress;
 use crate::master::{MasterBuilder, MasterChannel, MasterChannelConfig, MasterConfig};
-use crate::outstation::{DefaultControlHandler, OutstationConfig};
+use crate::outstation::{OutstationConfig, OutstationHandle};
 use crate::phys::{PhysAddr, PhysLayer};
+#[cfg(feature = "enable-tls")]
+use crate::tcp::tls::MinTlsVersion;
 use crate::tcp::{ClientState, EndpointList, TcpClient};
 use crate::util::test_support::{
-    NullApplication, NullInformation, Timeline, MASTER_REPLY, MASTER_REQUEST,
-    NULL_UNSOLICITED_HEADER, OUTSTATION_REPLY, OUTSTATION_REQUEST,
+    self, outstation_builder, spawn_null_outstation, watchdog, Timeline, MASTER_REPLY,
+    MASTER_REQUEST, NULL_UNSOLICITED_HEADER, OUTSTATION_REPLY, OUTSTATION_REQUEST,
 };
 
 const MASTER: u16 = 1;
@@ -100,7 +102,14 @@ fn master_config() -> MasterChannelConfig {
 }
 
 fn outstation_config() -> OutstationConfig {
-    crate::util::test_support::outstation_config(OUTSTATION, MASTER)
+    test_support::outstation_config(OUTSTATION, MASTER)
+}
+
+/// Spawn a disabled outstation with handlers that do nothing on `client`
+fn spawn_outstation_on(client: TcpClient) -> OutstationHandle {
+    let (handle, task) = outstation_builder(outstation_config()).tcp_client(client);
+    spawn_null_outstation(task);
+    handle
 }
 
 /// Spawn a disabled master with no associations on `client`
@@ -129,9 +138,7 @@ fn spawn_tls_master(
     let (listener, timeline) = Timeline::new();
     let client = TcpClient::new(endpoints.connect_strategy(strategy))
         .listener(listener)
-        .tls(crate::util::test_support::tls::client_config(
-            crate::tcp::tls::MinTlsVersion::V12,
-        ));
+        .tls(test_support::tls::client_config(MinTlsVersion::V12));
     (spawn_master_on(client), timeline)
 }
 
@@ -153,12 +160,8 @@ async fn master_tcp_client_runs_a_master_session_over_tcp() {
 async fn outstation_tcp_client_runs_an_outstation_session_over_tcp() {
     let peer = Peer::new().await;
     let (listener, mut states) = Timeline::new();
-    let handle = crate::tcp::spawn_outstation_tcp_client(
+    let handle = spawn_outstation_on(
         TcpClient::new(peer.endpoints().connect_strategy(strategy())).listener(listener),
-        outstation_config(),
-        Box::new(NullApplication),
-        Box::new(NullInformation),
-        DefaultControlHandler::create(),
     );
     expect(&mut states, ClientState::Disabled).await;
     handle.enable().await.unwrap();
@@ -224,18 +227,14 @@ fn request(master: u16, fragment: &[u8]) -> Vec<u8> {
 
 #[tokio::test]
 async fn outstation_tcp_client_uses_the_master_address_its_connection_handler_sets() {
-    crate::util::test_support::watchdog(async {
+    watchdog(async {
         let peer = Peer::new().await;
         let (listener, mut states) = Timeline::new();
-        let handle = crate::tcp::spawn_outstation_tcp_client(
+        let handle = spawn_outstation_on(
             TcpClient::with_handler(Box::new(NewMasterHandler(
                 peer.listener.local_addr().unwrap(),
             )))
             .listener(listener),
-            outstation_config(),
-            Box::new(NullApplication),
-            Box::new(NullInformation),
-            DefaultControlHandler::create(),
         );
         expect(&mut states, ClientState::Disabled).await;
         handle.enable().await.unwrap();
@@ -268,7 +267,6 @@ async fn outstation_tcp_client_uses_the_master_address_its_connection_handler_se
 #[cfg(feature = "enable-tls")]
 mod tls {
     use super::*;
-    use crate::outstation::OutstationHandle;
     use crate::phys::PhysIo;
     use crate::tcp::tls::MinTlsVersion;
     use crate::util::test_support::tls::{client_config, server_config};
@@ -283,14 +281,10 @@ mod tls {
     /// Spawn an outstation TLS client that reports its states
     fn spawn_tls_outstation(endpoints: EndpointList) -> (OutstationHandle, Timeline<ClientState>) {
         let (listener, timeline) = Timeline::new();
-        let handle = crate::tcp::spawn_outstation_tcp_client(
+        let handle = spawn_outstation_on(
             TcpClient::new(endpoints.connect_strategy(strategy()))
                 .listener(listener)
                 .tls(client_config(MinTlsVersion::V12)),
-            outstation_config(),
-            Box::new(NullApplication),
-            Box::new(NullInformation),
-            DefaultControlHandler::create(),
         );
         (handle, timeline)
     }

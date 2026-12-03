@@ -22,8 +22,11 @@ use tokio::time::Instant;
 
 use crate::app::{Listener, MaybeAsync};
 use crate::link::EndpointAddress;
-use crate::outstation::database::EventBufferConfig;
-use crate::outstation::{OutstationApplication, OutstationConfig, OutstationInformation};
+use crate::outstation::database::{Database, DatabaseConfig, EventBufferConfig};
+use crate::outstation::{
+    DefaultControlHandler, OutstationApplication, OutstationBuilder, OutstationConfig,
+    OutstationInformation, OutstationTask,
+};
 
 /// request link status from outstation 1024 to master 1, and the master's reply
 pub(crate) const OUTSTATION_REQUEST: [u8; 10] =
@@ -58,8 +61,22 @@ pub(crate) fn outstation_config(outstation: u16, master: u16) -> OutstationConfi
     OutstationConfig::new(
         EndpointAddress::try_new(outstation).unwrap(),
         EndpointAddress::try_new(master).unwrap(),
-        EventBufferConfig::all_types(0),
     )
+}
+
+/// A builder of the outstation `config` describes, with an empty database that buffers no events
+pub(crate) fn outstation_builder(config: OutstationConfig) -> OutstationBuilder {
+    let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(0)));
+    OutstationBuilder::new(config, database)
+}
+
+/// Spawn `task` with handlers that do nothing
+pub(crate) fn spawn_null_outstation(task: OutstationTask) {
+    tokio::spawn(task.run(
+        Box::new(NullApplication),
+        Box::new(NullInformation),
+        DefaultControlHandler::create(),
+    ));
 }
 
 /// The self-signed certificates in `certs/self_signed`: the client (master, or outstation client)

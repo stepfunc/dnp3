@@ -21,18 +21,19 @@ use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::{
     BufferSize, FunctionCode, MaybeAsync, RequestHeader, Sequence, Timeout, Timestamp,
 };
-use crate::decode::AppDecodeLevel;
+use crate::decode::{AppDecodeLevel, DecodeLevel};
 use crate::link::header::BroadcastConfirmMode;
 use crate::link::reader::LinkModes;
 use crate::link::EndpointAddress;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{
-    Add, AnalogInputConfig, BinaryInputConfig, CounterConfig, DatabaseHandle,
-    EventBinaryInputVariation, EventBufferConfig, EventClass, Update, UpdateOptions,
+    Add, AnalogInputConfig, BinaryInputConfig, CounterConfig, Database, DatabaseConfig,
+    DatabaseHandle, EventBinaryInputVariation, EventBufferConfig, EventClass, Update,
+    UpdateOptions,
 };
 use crate::outstation::session::core::{Output, OutstationCore, Transmit};
 use crate::outstation::session::state::ConfirmWaitInfo;
-use crate::outstation::session::task::OutstationTask;
+use crate::outstation::session::task::{OutstationSetup, OutstationTask};
 use crate::outstation::traits::{
     ApplicationIin, BroadcastAction, BufferState, ControlHandler, ControlSupport,
     DefaultControlHandler, FreezeIndices, FreezeType, OperateType, OutstationApplication,
@@ -93,19 +94,19 @@ fn broadcast_fragment(data: &[u8], mode: BroadcastConfirmMode) -> TransportData<
 }
 
 fn base_config() -> OutstationConfig {
-    let mut config = OutstationConfig::new(OUTSTATION, MASTER, EventBufferConfig::all_types(10));
+    let mut config = OutstationConfig::new(OUTSTATION, MASTER);
     config.unsolicited = false;
     config.keep_alive = None;
     config.confirm_timeout = Timeout::from_secs(5).unwrap();
     config
 }
 
-fn new_db(config: &OutstationConfig) -> DatabaseHandle {
-    DatabaseHandle::new(
-        config.read_header_limit(),
-        config.class_zero,
-        config.event_buffer_config,
-    )
+fn new_db() -> DatabaseHandle {
+    new_db_with(EventBufferConfig::all_types(10))
+}
+
+fn new_db_with(events: EventBufferConfig) -> DatabaseHandle {
+    DatabaseHandle::from_database(Database::new(DatabaseConfig::new(events)))
 }
 
 fn add_class_1_binary_event(db: &mut DatabaseHandle) {
@@ -192,7 +193,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
     let clock = TestClock::new();
     let config = base_config();
     let info = RecordingInfo::default();
-    let mut db = new_db(&config);
+    let mut db = new_db();
     add_class_1_binary_event(&mut db);
 
     let mut core = OutstationCore::new(
@@ -252,10 +253,9 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
 fn multi_fragment_continuation_updates_confirm_wait_and_survives_noop_input() {
     let clock = TestClock::new();
     let mut config = base_config();
-    config.event_buffer_config = EventBufferConfig::all_types(40);
     config.solicited_buffer_size = BufferSize::min();
 
-    let db = new_db(&config);
+    let db = new_db_with(EventBufferConfig::all_types(40));
     db.with_database(|db| {
         db.add(
             0,
@@ -333,7 +333,7 @@ fn static_final_continuation_fragment_does_not_hold_confirm_wait() {
     let mut config = base_config();
     config.solicited_buffer_size = BufferSize::min();
 
-    let db = new_db(&config);
+    let db = new_db();
     db.with_database(|db| {
         for idx in 0..60u16 {
             db.add(idx, None, AnalogInputConfig::default());
@@ -385,7 +385,7 @@ fn dropped_in_flight_handle_input_resets_core_and_db_on_next_poll_and_input() {
         let clock = TestClock::new();
         let mut config = base_config();
         config.unsolicited = true;
-        let mut db = new_db(&config);
+        let mut db = new_db();
         add_class_1_binary_event(&mut db);
         db.with_database(|db| {
             db.define_attr(
@@ -685,7 +685,7 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
     config.broadcast = true;
     config.confirm_timeout = Timeout::from_secs(2).unwrap();
 
-    let db = new_db(&config);
+    let db = new_db();
     db.with_database(|db| {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
         db.add(0, Some(EventClass::Class1), CounterConfig::default());
@@ -843,15 +843,17 @@ fn new_stalled_write_task() -> (
     PhysLayer,
     tokio::io::DuplexStream,
 ) {
-    let mut config = OutstationConfig::new(OUTSTATION, MASTER, EventBufferConfig::all_types(5));
+    let mut config = OutstationConfig::new(OUTSTATION, MASTER);
     config.unsolicited = true;
     config.keep_alive = None;
+    let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(5)));
+    let (setup, handle) = OutstationSetup::new(config, database, DecodeLevel::nothing());
 
-    let (task, handle) = OutstationTask::create(
+    let task = OutstationTask::with_transport(
         Enabled::Yes,
         LinkModes::test(),
-        config,
         PhysAddr::None,
+        setup,
         Box::new(NullApplication),
         Box::new(NullInformation),
         DefaultControlHandler::create(),

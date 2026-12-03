@@ -27,6 +27,4 @@ pub(crate) fn server_no_delay() -> bool {
 
 pub(crate) fn disable_server_tcp_no_delay() {
     SERVER_NO_DELAY.store(false, Ordering::Relaxed);
-    // the outstation server still reads the library's own setting
-    dnp3::tcp::disable_server_tcp_no_delay();
 }

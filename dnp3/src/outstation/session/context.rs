@@ -43,7 +43,7 @@ impl<C: MonotonicClock> SessionContext<C> {
         clock: C,
     ) -> Self {
         let session_config = SessionConfig::from(config);
-        let state = SessionState::new(config.read_header_limit(), config.unsolicited);
+        let state = SessionState::new(db.max_read_selection(), config.unsolicited);
         let destination = FragmentAddr {
             link: config.master_address,
             phys: phys_addr,
@@ -51,7 +51,7 @@ impl<C: MonotonicClock> SessionContext<C> {
         let now = clock.now();
         Self {
             config: session_config,
-            parse_options: ParseOptions::get_static(),
+            parse_options: config.parse_options(),
             destination,
             state,
             keep_alive: KeepAlive::new(config.keep_alive, now),

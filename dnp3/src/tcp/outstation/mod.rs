@@ -5,11 +5,9 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 mod address_filter;
-mod client;
 mod server;
 
 pub use address_filter::*;
-pub use client::*;
 pub use server::*;
 
 /// wraps a session so that it can switch communication sessions

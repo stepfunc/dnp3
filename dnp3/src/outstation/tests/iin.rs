@@ -664,3 +664,21 @@ async fn requests_whose_objects_do_not_parse_set_parameter_error() {
     })
     .await;
 }
+
+// catches an outstation that parses zero-length strings as a process-wide setting, or another
+// session's config, says instead of as its own config does
+#[tokio::test(start_paused = true)]
+async fn an_outstation_parses_zero_length_strings_only_if_its_config_says_to() {
+    watchdog(async {
+        // WRITE g110v0 (an octet string of zero length) with a start/stop of 0 to 0
+        let write = [0xC0, 0x02, 110, 0, 0x00, 0, 0];
+        let config = get_default_config().parse_zero_length_strings(true);
+        new_harness(config)
+            .test_request_response(&write, &empty_response(0, iin2::OBJECT_UNKNOWN))
+            .await;
+        new_harness(get_default_config())
+            .test_request_response(&write, &empty_response(0, iin2::PARAMETER_ERROR))
+            .await;
+    })
+    .await;
+}

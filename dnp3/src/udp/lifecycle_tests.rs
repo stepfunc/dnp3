@@ -19,18 +19,18 @@ use std::time::Duration;
 
 use tokio::net::UdpSocket;
 
-use crate::app::{RetryStrategy, Timeout};
-use crate::link::{EndpointAddress, LinkReadMode};
+use crate::app::RetryStrategy;
+use crate::link::EndpointAddress;
 use crate::master::{
     AssociationConfig, AssociationHandle, AssociationHandler, AssociationInformation, Classes,
     MasterChannelConfig, MasterConfig, ReadHandler, ReadRequest, UdpMasterBuilder,
     UdpMasterChannel,
 };
-use crate::outstation::{DefaultControlHandler, OutstationConfig, OutstationHandle};
+use crate::outstation::{OutstationConfig, OutstationHandle};
 use crate::udp::{OutstationUdpConfig, UdpEndpoint, UdpSocketMode};
 use crate::util::test_support::{
-    outstation_config, watchdog, NullApplication, NullInformation, MASTER_REPLY, MASTER_REQUEST,
-    NULL_UNSOLICITED_HEADER, OUTSTATION_REPLY, OUTSTATION_REQUEST,
+    outstation_builder, outstation_config, spawn_null_outstation, watchdog, MASTER_REPLY,
+    MASTER_REQUEST, NULL_UNSOLICITED_HEADER, OUTSTATION_REPLY, OUTSTATION_REQUEST,
 };
 
 const fn secs(x: u64) -> Duration {
@@ -197,20 +197,12 @@ fn spawn_outstation_with(
     local: SocketAddr,
     remote: SocketAddr,
 ) -> OutstationHandle {
-    let udp_config = OutstationUdpConfig {
-        local_endpoint: local,
-        remote_endpoint: remote,
-        socket_mode,
-        link_read_mode: LinkReadMode::Datagram,
-        retry_delay: Timeout::from_secs(2).unwrap(),
-    };
-    crate::udp::spawn_outstation_udp(
-        udp_config,
-        config,
-        Box::new(NullApplication),
-        Box::new(NullInformation),
-        DefaultControlHandler::create(),
-    )
+    let udp_config = OutstationUdpConfig::new(local, remote)
+        .socket_mode(socket_mode)
+        .retry(RetryStrategy::new(secs(2), secs(2)));
+    let (handle, task) = outstation_builder(config).udp(udp_config);
+    spawn_null_outstation(task);
+    handle
 }
 
 #[tokio::test]
@@ -402,6 +394,27 @@ async fn master_backs_off_failed_binds_and_starts_over_after_one_succeeds() {
         assert!(!is_bound(address));
         tokio::time::sleep_until(enabled.checked_add(millis(1001)).unwrap()).await;
         assert!(is_bound(address));
+    })
+    .await;
+}
+
+// catches an outstation that ignores the retry strategy of its UDP config
+#[tokio::test(start_paused = true)]
+async fn outstation_retries_failed_binds_as_its_config_says() {
+    watchdog(async {
+        let (local, blocker) = reserve();
+        let (remote, _remote) = reserve();
+        let started = tokio::time::Instant::now();
+        let _handle = spawn_outstation(local, remote);
+        settle().await;
+
+        // binds fail at 0 and 2 seconds; the next try, at 4 seconds, finds the address free
+        tokio::time::sleep_until(started.checked_add(millis(2001)).unwrap()).await;
+        drop(blocker);
+        tokio::time::sleep_until(started.checked_add(millis(3999)).unwrap()).await;
+        assert!(!is_bound(local));
+        tokio::time::sleep_until(started.checked_add(millis(4001)).unwrap()).await;
+        assert!(is_bound(local));
     })
     .await;
 }

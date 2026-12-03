@@ -15,7 +15,8 @@ use crate::link::header::{AnyAddress, BroadcastConfirmMode, ControlField, Header
 use crate::link::reader::LinkModes;
 use crate::link::test_data;
 use crate::outstation::config::OutstationConfig;
-use crate::outstation::session::task::OutstationTask;
+use crate::outstation::database::Database;
+use crate::outstation::session::task::{OutstationSetup, OutstationTask};
 use crate::outstation::traits::{BroadcastAction, OperateType};
 use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer};
@@ -127,16 +128,17 @@ struct LinkHarness {
 }
 
 impl LinkHarness {
-    fn new(mut config: OutstationConfig, level: DecodeLevel) -> Self {
-        config.decode_level = level;
+    fn new(config: OutstationConfig, level: DecodeLevel) -> Self {
         let (sender, events) = event_handlers();
         let (_, application) = MockOutstationApplication::create(sender.clone());
         let (_, information) = MockOutstationInformation::create(sender.clone());
-        let (mut task, handle) = OutstationTask::<RealTransport>::with_transport(
+        let database = Database::new(default_database());
+        let (setup, handle) = OutstationSetup::new(config, database, level);
+        let mut task = OutstationTask::<RealTransport>::with_transport(
             Enabled::Yes,
             LinkModes::test(),
-            config,
             PhysAddr::None,
+            setup,
             application,
             information,
             MockControlHandler::create(sender, ControlStatuses::default()),

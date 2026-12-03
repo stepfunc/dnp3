@@ -8,7 +8,7 @@ slug: /api/outstation/serial_outstation
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-Use the `Outstation::CreateSerialSession2` method in the bindings, or `spawn_outstation_serial_2` in Rust, to create an outstation bound to a serial port. In addition to the common components, this method requires
+Use the `Outstation::CreateSerialSession2` method in the bindings, or `OutstationBuilder::serial` with a `SerialPort` in Rust, to create an outstation bound to a serial port. In addition to the common components, this method requires
 the following serial port parameters:
 
 * Path of the serial device (e.g., `COM3` on Windows or `/dev/ttyS3` on Linux)

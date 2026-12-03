@@ -698,12 +698,11 @@ impl ControlSupport<Group41Var4> for DefaultControlHandler {
 mod tests {
     use super::*;
     use crate::app::attr::{AttrSet, AttrValue};
-    use crate::outstation::config::OutstationConfig;
-    use crate::outstation::database::{ClassZeroConfig, EventBufferConfig};
+    use crate::outstation::database::{ClassZeroConfig, DatabaseConfig, EventBufferConfig};
 
     fn database() -> DatabaseHandle {
         DatabaseHandle::new(
-            OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS,
+            DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
             ClassZeroConfig::default(),
             EventBufferConfig::no_events(),
         )

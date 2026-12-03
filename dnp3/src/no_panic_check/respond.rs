@@ -681,7 +681,7 @@ fn parse_options(source: &mut Source) -> ParseOptions {
 }
 
 fn responses(source: &mut Source) {
-    let mut db = Database::new(
+    let mut db = Database::create(
         source.u16(),
         class_zero_config(source),
         event_buffer_config(source),

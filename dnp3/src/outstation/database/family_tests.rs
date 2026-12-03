@@ -18,10 +18,11 @@
 
 use scursor::WriteCursor;
 
+use crate::outstation::database::DatabaseConfig;
+
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, Iin2};
-use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::*;
 use crate::outstation::tests::harness::empty_buffer_state;
 use crate::outstation::{BufferState, ClassCount, OutstationApplication, TypeCount};
@@ -42,7 +43,7 @@ fn time() -> Time {
 
 fn handle_with(class_zero: ClassZeroConfig, events: EventBufferConfig) -> DatabaseHandle {
     DatabaseHandle::new(
-        OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS,
+        DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         class_zero,
         events,
     )

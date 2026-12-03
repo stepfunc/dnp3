@@ -20,11 +20,12 @@
 
 use scursor::{ReadCursor, WriteCursor};
 
+use crate::outstation::database::DatabaseConfig;
+
 use crate::app::attr::*;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, Iin2, ObjectParseError, QualifierCode, Variation};
-use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::*;
 
 use ObjectParseError as E;
@@ -125,7 +126,7 @@ fn read(objects: &[u8]) -> Outcome {
         Err(err) => return Outcome::Malformed(err),
     };
     let mut handle = DatabaseHandle::new(
-        OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS,
+        DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         ClassZeroConfig::default(),
         EventBufferConfig::all_types(10),
     );
@@ -142,7 +143,7 @@ fn read(objects: &[u8]) -> Outcome {
 #[test]
 fn new_read_discards_attributes_left_by_an_unfinished_response() {
     let mut handle = DatabaseHandle::new(
-        OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS,
+        DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         ClassZeroConfig::default(),
         EventBufferConfig::all_types(10),
     );

@@ -6,12 +6,13 @@
 
 use crate::app::control::CommandStatus;
 use crate::decode::AppDecodeLevel;
+use crate::decode::DecodeLevel;
 use crate::link::header::{BroadcastConfirmMode, FrameInfo, FrameType};
 use crate::link::reader::LinkModes;
 use crate::link::EndpointAddress;
 use crate::outstation::config::OutstationConfig;
-use crate::outstation::database::EventBufferConfig;
-use crate::outstation::session::task::OutstationTask;
+use crate::outstation::database::{Database, DatabaseConfig, EventBufferConfig};
+use crate::outstation::session::task::{OutstationSetup, OutstationTask};
 use crate::outstation::tests::harness::{
     event_handlers, ApplicationData, ControlStatuses, Event, EventReceiver, MockControlHandler,
     MockOutstationApplication, MockOutstationInformation,
@@ -32,15 +33,15 @@ pub(crate) fn get_default_config() -> OutstationConfig {
 }
 
 pub(crate) fn get_default_unsolicited_config() -> OutstationConfig {
-    let mut config = OutstationConfig::new(
+    OutstationConfig::new(
         EndpointAddress::try_new(10).unwrap(),
         EndpointAddress::try_new(1).unwrap(),
-        EventBufferConfig::all_types(5),
-    );
+    )
+}
 
-    config.decode_level = AppDecodeLevel::ObjectValues.into();
-
-    config
+/// The database of the harness unless a test gives its own
+pub(crate) fn default_database() -> DatabaseConfig {
+    DatabaseConfig::new(EventBufferConfig::all_types(5))
 }
 
 /// Type-state harness: `S` is the connection state and carries the per-state data, so
@@ -261,18 +262,27 @@ impl Harness<Disconnected> {
 }
 
 pub(crate) fn new_harness(config: OutstationConfig) -> OutstationHarness {
-    new_harness_impl(config, None)
+    new_harness_with(config, default_database())
+}
+
+/// A harness whose outstation has a database configured by `database`
+pub(crate) fn new_harness_with(
+    config: OutstationConfig,
+    database: DatabaseConfig,
+) -> OutstationHarness {
+    new_harness_impl(config, database, None)
 }
 
 pub(crate) fn new_harness_for_broadcast(
     config: OutstationConfig,
     broadcast: BroadcastConfirmMode,
 ) -> OutstationHarness {
-    new_harness_impl(config, Some(broadcast))
+    new_harness_impl(config, default_database(), Some(broadcast))
 }
 
 fn new_harness_impl(
     config: OutstationConfig,
+    database: DatabaseConfig,
     broadcast: Option<BroadcastConfirmMode>,
 ) -> OutstationHarness {
     let (sender, receiver) = event_handlers();
@@ -281,18 +291,21 @@ fn new_harness_impl(
     let control_statuses = ControlStatuses::default();
     let (requests_from_idle, information) = MockOutstationInformation::create(sender.clone());
 
-    let (mut task, handle) = MockOutstationTask::with_transport(
+    let master_address = config.master_address;
+    let decode_level: DecodeLevel = AppDecodeLevel::ObjectValues.into();
+    let (setup, handle) = OutstationSetup::new(config, Database::new(database), decode_level);
+    let mut task = MockOutstationTask::with_transport(
         Enabled::Yes,
         LinkModes::test(),
-        config,
         PhysAddr::None,
+        setup,
         application,
         information,
         MockControlHandler::create(sender.clone(), control_statuses.clone()),
     );
 
     task.set_rx_frame_info(FrameInfo::new(
-        config.master_address,
+        master_address,
         broadcast,
         FrameType::Data,
         PhysAddr::None,

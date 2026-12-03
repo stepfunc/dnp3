@@ -39,6 +39,8 @@ use std::fmt::Debug;
 use proptest::prelude::*;
 use scursor::WriteCursor;
 
+use crate::outstation::database::DatabaseConfig;
+
 use crate::app::measurement::*;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::HeaderCollection;
@@ -46,7 +48,6 @@ use crate::app::{FunctionCode, Iin2, QualifierCode, Timestamp, Variation as V};
 use crate::master::extract_recorder::{extract, Value};
 use crate::master::HeaderInfo;
 use crate::outstation::database::*;
-use crate::outstation::OutstationConfig;
 
 /// The most points of a family in a case
 const MAX_POINTS: usize = 16;
@@ -131,7 +132,7 @@ impl Points {
 /// READ every object of the variation, write the response in one fragment, then extract it
 fn write_and_extract(points: &Points, (variation, event): Read) -> Vec<(HeaderInfo, Value)> {
     let mut handle = DatabaseHandle::new(
-        OutstationConfig::DEFAULT_MAX_READ_REQUEST_HEADERS,
+        DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         ClassZeroConfig::default(),
         EventBufferConfig::all_types(MAX_POINTS.try_into().unwrap()),
     );

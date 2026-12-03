@@ -8,7 +8,6 @@ pub(crate) use connect::PostConnectionHandler;
 pub use connector::*;
 pub use endpoint_list::*;
 pub use master::*;
-pub use no_delay::*;
 pub use outstation::*;
 pub use server_handle::*;
 pub use transport::*;

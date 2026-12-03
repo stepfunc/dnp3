@@ -66,6 +66,9 @@ values={[
 {{#include ../examples/outstation/src/main.rs:database_init}}
 ```
 
+In Rust, you create the `Database`, add its points, and then give it to the `OutstationBuilder`. Afterwards, change it
+through the outstation handle's `transaction`.
+
 </TabItem>
 <TabItem value="C">
 
