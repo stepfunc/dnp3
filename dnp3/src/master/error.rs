@@ -11,7 +11,6 @@ use crate::app::{Iin, ObjectParseError, ParseErrorCause, Shutdown, Variation};
 use crate::link::error::LinkError;
 use crate::link::EndpointAddress;
 use crate::master::association::NoAssociation;
-use crate::master::MasterChannelType;
 use crate::transport::TransportResponseError;
 use crate::util::lifecycle::{RunError, StopReason};
 
@@ -28,14 +27,6 @@ pub(crate) enum AssociationErrorKind {
     /// Specified address is already in use
     #[error("master already contains association with outstation address: {0}")]
     DuplicateAddress(EndpointAddress),
-    /// Channel is not the correct type for that operation
-    #[error("operation requires master channel type to be {required:?} but it is {actual:?}")]
-    WrongChannelType {
-        /// Actual type of the channel
-        actual: MasterChannelType,
-        /// Channel type required for the requested operation
-        required: MasterChannelType,
-    },
 }
 
 /// Errors that can occur when encoding a master request

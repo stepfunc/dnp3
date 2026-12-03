@@ -24,14 +24,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     // ANCHOR: create_master_tcp_server
-    let _server = spawn_master_tcp_server(
-        "127.0.0.1:20000".parse()?,
+    let server = MasterServer::new(
+        TcpServer::new("127.0.0.1:20000".parse()?),
         LinkIdConfig::default().decode_level(PhysDecodeLevel::Data),
-        ConnectionHandler {
-            channels: Default::default(),
-        },
-    )
-    .await?;
+    );
+    let (_server, task) = server.bind().await?;
+    tokio::spawn(task.run(ConnectionHandler {
+        channels: Default::default(),
+    }));
     // ANCHOR_END: create_master_tcp_server
 
     let mut reader = FramedRead::new(tokio::io::stdin(), LinesCodec::new());
@@ -77,7 +77,7 @@ impl dnp3::tcp::ConnectionHandler for ConnectionHandler {
     }
 
     async fn start(&mut self, _: MasterChannel, _: SocketAddr) {
-        //
+        // only sessions with a link identity are accepted
     }
 
     async fn accept_link_id(
@@ -87,15 +87,10 @@ impl dnp3::tcp::ConnectionHandler for ConnectionHandler {
         _destination: u16,
     ) -> Result<AcceptConfig, Reject> {
         tracing::info!("accepted from {addr:?}:{source}");
-        let mut decode_level = DecodeLevel::nothing();
-        decode_level.application = AppDecodeLevel::ObjectValues;
-        let mut channel_config = MasterChannelConfig::new(EndpointAddress::try_new(1).unwrap());
-        channel_config.decode_level = decode_level;
-        let config = AcceptConfig {
-            error_mode: LinkErrorMode::Close,
-            config: channel_config,
-        };
-        Ok(config)
+        let master = MasterConfig::new(EndpointAddress::try_new(1).unwrap());
+        let config =
+            MasterChannelConfig::new(master).decode_level(AppDecodeLevel::ObjectValues.into());
+        Ok(AcceptConfig::new(config))
     }
 
     async fn start_with_link_id(

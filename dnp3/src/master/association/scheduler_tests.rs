@@ -69,6 +69,7 @@ use crate::master::tasks::read::SingleReadTask;
 use crate::master::tasks::{NonReadStep, NonReadTask, SolicitedTask};
 use crate::master::test_fixtures::{callbacks, fragment_addr};
 use crate::util::test_support::run_paused;
+use std::time::Duration;
 
 /// What the channel starts, as the model names it
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

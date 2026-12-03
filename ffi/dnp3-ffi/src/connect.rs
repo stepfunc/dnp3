@@ -10,7 +10,22 @@ use std::str::FromStr;
 
 #[derive(Default)]
 pub struct ConnectOptions {
-    pub(crate) inner: dnp3::tcp::ConnectOptions,
+    local_endpoint: Option<SocketAddr>,
+    timeout: Option<std::time::Duration>,
+}
+
+impl ConnectOptions {
+    /// `endpoints` with these options applied
+    pub(crate) fn apply(&self, endpoints: dnp3::tcp::EndpointList) -> dnp3::tcp::EndpointList {
+        let endpoints = match self.local_endpoint {
+            Some(addr) => endpoints.local_endpoint(addr),
+            None => endpoints,
+        };
+        match self.timeout {
+            Some(timeout) => endpoints.connect_timeout(timeout),
+            None => endpoints,
+        }
+    }
 }
 
 pub(crate) fn connect_options_create() -> *mut ConnectOptions {
@@ -32,7 +47,7 @@ pub(crate) unsafe fn connect_options_set_timeout(
         None => return,
     };
 
-    options.inner.set_connect_timeout(timeout);
+    options.timeout = Some(timeout);
 }
 
 pub(crate) unsafe fn connect_options_set_local_endpoint(
@@ -47,7 +62,7 @@ pub(crate) unsafe fn connect_options_set_local_endpoint(
     let addr: SocketAddr = SocketAddr::from_str(&endpoint.to_string_lossy())
         .map_err(|_| ParamError::InvalidSocketAddress)?;
 
-    options.inner.set_local_endpoint(addr);
+    options.local_endpoint = Some(addr);
 
     Ok(())
 }

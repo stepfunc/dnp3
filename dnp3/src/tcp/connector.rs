@@ -4,9 +4,9 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::{ConnectStrategy, ExponentialBackOff, RetryStrategy};
+use crate::app::{ExponentialBackOff, RetryStrategy};
 use crate::link::EndpointAddress;
-use crate::tcp::{ConnectOptions, EndpointList};
+use crate::tcp::EndpointList;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -184,26 +184,27 @@ pub trait ClientConnectionHandler: Send {
 pub(crate) struct SimpleConnectHandler {
     next: usize,
     endpoints: Vec<Endpoint>,
-    options: ConnectOptions,
+    local_endpoint: Option<SocketAddr>,
+    timeout: Option<Duration>,
     backoff: ExponentialBackOff,
     reconnect_delay: Duration,
 }
 
 impl SimpleConnectHandler {
-    pub(crate) fn create(
-        list: EndpointList,
-        options: ConnectOptions,
-        connect_strategy: ConnectStrategy,
-    ) -> Box<dyn ClientConnectionHandler> {
+    pub(crate) fn create(list: EndpointList) -> Box<dyn ClientConnectionHandler> {
+        let strategy = list.connect_strategy;
+        let local_endpoint = list.local_endpoint;
+        let timeout = list.connect_timeout;
         Box::new(Self {
             next: 0,
             endpoints: list.endpoints(),
-            options,
+            local_endpoint,
+            timeout,
             backoff: ExponentialBackOff::new(RetryStrategy::new(
-                connect_strategy.min_connect_delay,
-                connect_strategy.max_connect_delay,
+                strategy.min_connect_delay,
+                strategy.max_connect_delay,
             )),
-            reconnect_delay: connect_strategy.reconnect_delay,
+            reconnect_delay: strategy.reconnect_delay,
         })
     }
 }
@@ -230,8 +231,8 @@ impl ClientConnectionHandler for SimpleConnectHandler {
             Some(x) => {
                 self.next = self.next.saturating_add(1);
                 Ok(ConnectionInfo {
-                    timeout: self.options.timeout,
-                    local_endpoint: self.options.local_endpoint,
+                    timeout: self.timeout,
+                    local_endpoint: self.local_endpoint,
                     ..ConnectionInfo::new(x.clone())
                 })
             }
@@ -247,6 +248,7 @@ impl ClientConnectionHandler for SimpleConnectHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::ConnectStrategy;
 
     const fn secs(x: u64) -> Duration {
         Duration::from_secs(x)
@@ -407,23 +409,20 @@ mod tests {
                     .zip(&hostnames)
                     .map(|(position, hostname)| target(position, *hostname))
                     .collect();
-                let mut list = EndpointList::single(endpoint_string(&targets[0]));
+                let mut list = EndpointList::new(endpoint_string(&targets[0])).connect_strategy(
+                    ConnectStrategy::new(first_delay, second_delay, reconnect_delay),
+                );
                 for target in &targets[1..] {
-                    list.add(endpoint_string(target));
+                    list = list.add_endpoint(endpoint_string(target));
                 }
-                let mut options = ConnectOptions::default();
                 if let Some(timeout) = timeout {
-                    options.set_connect_timeout(secs(timeout));
+                    list = list.connect_timeout(secs(timeout));
                 }
                 let local_endpoint = local_endpoint.then(|| addr("192.0.2.100:0"));
                 if let Some(local_endpoint) = local_endpoint {
-                    options.set_local_endpoint(local_endpoint);
+                    list = list.local_endpoint(local_endpoint);
                 }
-                let mut handler = SimpleConnectHandler::create(
-                    list,
-                    options,
-                    ConnectStrategy::new(first_delay, second_delay, reconnect_delay),
-                );
+                let mut handler = SimpleConnectHandler::create(list);
 
                 let one_millisecond = Duration::from_millis(1);
                 let mut model = Model {

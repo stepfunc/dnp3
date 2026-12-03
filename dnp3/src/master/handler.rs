@@ -10,13 +10,12 @@ use std::time::{Duration, SystemTime};
 
 use crate::app::*;
 
+use crate::app::parse::options::ParseOptions;
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
 use crate::master::association::{AssociationCallbacks, AssociationConfig};
 use crate::master::build_task;
-use crate::master::error::{
-    AssociationError, AssociationErrorKind, CommandError, PollError, TaskError, TimeSyncError,
-};
+use crate::master::error::{AssociationError, CommandError, PollError, TaskError, TimeSyncError};
 use crate::master::messages::{AssociationMsg, AssociationMsgType, MasterMsg, Message};
 use crate::master::poll::{PollHandle, PollMsg};
 use crate::master::promise::Promise;
@@ -33,85 +32,217 @@ use crate::transport::FragmentAddr;
 use crate::util::channel::{RequestReceiver, RequestSender};
 use crate::util::lifecycle::Enabled;
 
-/// Master channels may be Udp or of a "stream" type such as TCP
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum MasterChannelType {
-    /// UDP aka datagram based
-    Udp,
-    /// Stream-oriented e.g. TCP
-    Stream,
-}
-
-/// Handle to a master communication channel. This handle controls
-/// a task running on the Tokio Runtime.
+/// Handle to a master task on a stream-based channel (TCP, TLS or serial)
 ///
-/// It provides a uniform API for all the various types of communication channels supported
-/// by the library.
+/// Clones control the same task. The task shuts down when every clone, and every
+/// [`AssociationHandle`] and [`PollHandle`] made from it, has been dropped.
 #[derive(Debug, Clone)]
 pub struct MasterChannel {
-    channel_type: MasterChannelType,
-    pub(crate) sender: RequestSender<Message>,
+    inner: Channel,
+}
+
+/// Handle to a master task on a UDP channel
+///
+/// Like [`MasterChannel`], except that each association also names the outstation's UDP address.
+#[derive(Debug, Clone)]
+pub struct UdpMasterChannel {
+    inner: Channel,
 }
 
 /// Handle used to make requests against a particular outstation associated with the master channel
 #[derive(Clone, Debug)]
 pub struct AssociationHandle {
     address: EndpointAddress,
-    master: MasterChannel,
+    channel: Channel,
 }
 
-/// Configuration for a MasterChannel that is independent of the physical layer
+/// Protocol settings of a master: its address, buffer sizes and parsing options
 #[derive(Copy, Clone, Debug)]
-pub struct MasterChannelConfig {
-    /// Local DNP3 master address
-    pub master_address: EndpointAddress,
-    /// Decode-level for DNP3 objects
-    pub decode_level: DecodeLevel,
-    /// TX buffer size
-    ///
-    /// Must be at least 249.
-    pub tx_buffer_size: BufferSize<249, 2048>,
-    /// RX buffer size
-    ///
-    /// Must be at least 2048.
-    pub rx_buffer_size: BufferSize<2048, 2048>,
-    /// How many requests the channel's queue holds, at most what Tokio supports
-    ///
-    /// A Rust caller waits for space in a full queue. The bindings can't wait, so they fail the
-    /// request with `TooManyRequests` instead.
-    pub request_queue_size: NonZeroUsize,
+pub struct MasterConfig {
+    pub(crate) master_address: EndpointAddress,
+    pub(crate) tx_buffer_size: BufferSize<249, 2048>,
+    pub(crate) rx_buffer_size: BufferSize<2048, 2048>,
+    pub(crate) parse_zero_length_strings: bool,
 }
 
-impl MasterChannelConfig {
-    /// Create a configuration with default buffer sizes and no decoding
+impl MasterConfig {
+    /// Create a configuration with default buffer sizes
     pub fn new(master_address: EndpointAddress) -> Self {
         Self {
             master_address,
-            decode_level: DecodeLevel::nothing(),
             tx_buffer_size: BufferSize::default(),
             rx_buffer_size: BufferSize::default(),
-            request_queue_size: Self::default_request_queue_size(),
+            parse_zero_length_strings: false,
         }
     }
 
-    fn default_request_queue_size() -> NonZeroUsize {
-        crate::util::channel::DEFAULT_QUEUE_SIZE
+    /// Size of the buffer requests are written to (default: 2048)
+    #[must_use]
+    pub fn tx_buffer_size(self, value: BufferSize<249, 2048>) -> Self {
+        Self {
+            tx_buffer_size: value,
+            ..self
+        }
+    }
+
+    /// Size of the buffer responses are assembled in (default: 2048)
+    #[must_use]
+    pub fn rx_buffer_size(self, value: BufferSize<2048, 2048>) -> Self {
+        Self {
+            rx_buffer_size: value,
+            ..self
+        }
+    }
+
+    /// Parse zero-length octet strings, such as g110v0, instead of rejecting them (default: false)
+    ///
+    /// Off by default because accepting them makes resource exhaustion easier.
+    #[must_use]
+    pub fn parse_zero_length_strings(self, value: bool) -> Self {
+        Self {
+            parse_zero_length_strings: value,
+            ..self
+        }
+    }
+
+    pub(crate) fn parse_options(&self) -> ParseOptions {
+        ParseOptions {
+            parse_zero_length_strings: self.parse_zero_length_strings,
+        }
+    }
+}
+
+/// Settings of a master channel: the master's protocol settings plus those of the task that runs it
+#[derive(Copy, Clone, Debug)]
+pub struct MasterChannelConfig {
+    pub(crate) master: MasterConfig,
+    pub(crate) decode_level: DecodeLevel,
+    pub(crate) request_queue_size: NonZeroUsize,
+}
+
+impl MasterChannelConfig {
+    /// Create a configuration with no decoding and the default request queue size
+    pub fn new(master: MasterConfig) -> Self {
+        Self {
+            master,
+            decode_level: DecodeLevel::nothing(),
+            request_queue_size: crate::util::channel::DEFAULT_QUEUE_SIZE,
+        }
+    }
+
+    /// What the master logs of the messages it sends and receives (default: nothing)
+    #[must_use]
+    pub fn decode_level(self, value: DecodeLevel) -> Self {
+        Self {
+            decode_level: value,
+            ..self
+        }
+    }
+
+    /// How many requests the channel's queue holds, at most what Tokio supports (default: 16)
+    ///
+    /// A Rust caller waits for space in a full queue. The bindings can't wait, so they fail the
+    /// request with `TooManyRequests` instead.
+    #[must_use]
+    pub fn request_queue_size(self, value: NonZeroUsize) -> Self {
+        Self {
+            request_queue_size: value,
+            ..self
+        }
+    }
+}
+
+/// The queue to a master task that both kinds of channel, and the handles made from them, share
+#[derive(Debug, Clone)]
+pub(crate) struct Channel {
+    pub(crate) sender: RequestSender<Message>,
+}
+
+impl Channel {
+    /// Create a channel and the queue its task receives from, holding `queue_size` requests
+    pub(crate) fn create(queue_size: NonZeroUsize) -> (Self, RequestReceiver<Message>) {
+        let (sender, receiver) = crate::util::channel::request_queue(queue_size);
+        (Self { sender }, receiver)
+    }
+
+    pub(crate) fn shutdown(&self) {
+        self.sender.shutdown();
+    }
+
+    pub(crate) async fn enable(&self) -> Result<(), Shutdown> {
+        self.send_master_message(MasterMsg::EnableCommunication(Enabled::Yes))
+            .await
+    }
+
+    pub(crate) async fn disable(&self) -> Result<(), Shutdown> {
+        self.send_master_message(MasterMsg::EnableCommunication(Enabled::No))
+            .await
+    }
+
+    async fn set_decode_level(&self, decode_level: DecodeLevel) -> Result<(), Shutdown> {
+        self.send_master_message(MasterMsg::SetDecodeLevel(decode_level))
+            .await
+    }
+
+    pub(crate) async fn get_decode_level(&self) -> Result<DecodeLevel, Shutdown> {
+        let (promise, rx) = Promise::one_shot();
+        self.send_master_message(MasterMsg::GetDecodeLevel(promise))
+            .await?;
+        self.sender.reply(rx).await
+    }
+
+    async fn add_association(
+        &self,
+        address: FragmentAddr,
+        config: AssociationConfig,
+        callbacks: AssociationCallbacks,
+    ) -> Result<AssociationHandle, AssociationError> {
+        let (promise, rx) = Promise::one_shot();
+        self.send_master_message(MasterMsg::AddAssociation(
+            address, config, callbacks, promise,
+        ))
+        .await?;
+        self.sender
+            .reply(rx)
+            .await
+            .map(|_| AssociationHandle::new(address.link, self.clone()))
+    }
+
+    pub(crate) async fn remove_association(
+        &self,
+        address: EndpointAddress,
+    ) -> Result<(), Shutdown> {
+        self.send_master_message(MasterMsg::RemoveAssociation(address))
+            .await
+    }
+
+    async fn send_master_message(&self, msg: MasterMsg) -> Result<(), Shutdown> {
+        self.sender.send(Message::Master(msg)).await
+    }
+
+    async fn send_association_message(
+        &self,
+        address: EndpointAddress,
+        msg: AssociationMsgType,
+    ) -> Result<(), Shutdown> {
+        self.sender
+            .send(Message::Association(AssociationMsg {
+                address,
+                details: msg,
+            }))
+            .await
     }
 }
 
 impl MasterChannel {
     /// Create a channel and the queue its task receives from, holding `queue_size` requests
-    pub(crate) fn create(
-        channel_type: MasterChannelType,
-        queue_size: NonZeroUsize,
-    ) -> (Self, RequestReceiver<Message>) {
-        let (sender, receiver) = crate::util::channel::request_queue(queue_size);
-        let channel = Self {
-            sender,
-            channel_type,
-        };
-        (channel, receiver)
+    pub(crate) fn create(queue_size: NonZeroUsize) -> (Self, RequestReceiver<Message>) {
+        let (inner, rx) = Channel::create(queue_size);
+        (Self { inner }, rx)
+    }
+
+    pub(crate) fn inner(&self) -> &Channel {
+        &self.inner
     }
 
     /// Shut down the master task
@@ -129,55 +260,34 @@ impl MasterChannel {
     /// This covers protocol shutdown only. When the Tokio runtime itself shuts down, it drops the
     /// task at its next yield, including inside a user callback that is awaiting.
     pub fn shutdown(&self) {
-        self.sender.shutdown();
+        self.inner.shutdown();
     }
 
-    /// enable communications
+    /// Enable communications
     pub async fn enable(&self) -> Result<(), Shutdown> {
-        self.send_master_message(MasterMsg::EnableCommunication(Enabled::Yes))
-            .await?;
-        Ok(())
+        self.inner.enable().await
     }
 
-    /// disable communications
+    /// Disable communications
     pub async fn disable(&self) -> Result<(), Shutdown> {
-        self.send_master_message(MasterMsg::EnableCommunication(Enabled::No))
-            .await?;
-        Ok(())
+        self.inner.disable().await
     }
 
     /// Set the decoding level used by this master
     pub async fn set_decode_level(&self, decode_level: DecodeLevel) -> Result<(), Shutdown> {
-        self.send_master_message(MasterMsg::SetDecodeLevel(decode_level))
-            .await?;
-        Ok(())
+        self.inner.set_decode_level(decode_level).await
     }
 
     /// Get the current decoding level used by this master
     pub async fn get_decode_level(&self) -> Result<DecodeLevel, Shutdown> {
-        let (promise, rx) = Promise::one_shot();
-        self.send_master_message(MasterMsg::GetDecodeLevel(promise))
-            .await?;
-        self.sender.reply(rx).await
+        self.inner.get_decode_level().await
     }
 
-    fn assert_channel_type(&self, required: MasterChannelType) -> Result<(), AssociationError> {
-        if self.channel_type == required {
-            Ok(())
-        } else {
-            Err(AssociationErrorKind::WrongChannelType {
-                actual: self.channel_type,
-                required,
-            }
-            .into())
-        }
-    }
-
-    /// Create a new association on any stream-based channel (TCP, TLS, serial)
+    /// Add an association
     ///
     /// * `address` is the DNP3 link-layer address of the outstation
     /// * `config` controls the behavior of the master for this outstation
-    /// * `handler` is a callback trait invoked when events occur for this outstation
+    /// * the handlers receive the association's measurements and events
     pub async fn add_association(
         &self,
         address: EndpointAddress,
@@ -186,33 +296,65 @@ impl MasterChannel {
         assoc_handler: Box<dyn AssociationHandler>,
         assoc_information: Box<dyn AssociationInformation>,
     ) -> Result<AssociationHandle, AssociationError> {
-        self.assert_channel_type(MasterChannelType::Stream)?;
-
-        let (promise, rx) = Promise::one_shot();
-        let addr = FragmentAddr {
+        let address = FragmentAddr {
             link: address,
             phys: PhysAddr::None,
         };
-        self.send_master_message(MasterMsg::AddAssociation(
-            addr,
-            config,
-            AssociationCallbacks::new(read_handler, assoc_handler, assoc_information),
-            promise,
-        ))
-        .await?;
-        self.sender
-            .reply(rx)
-            .await
-            .map(|_| AssociationHandle::new(address, self.clone()))
+        let callbacks = AssociationCallbacks::new(read_handler, assoc_handler, assoc_information);
+        self.inner.add_association(address, config, callbacks).await
     }
 
-    /// Create a new association on a UDP-based channel.
+    /// Remove an association
     ///
     /// * `address` is the DNP3 link-layer address of the outstation
-    /// * `destination` is IP address and port of the outstation
+    pub async fn remove_association(&self, address: EndpointAddress) -> Result<(), Shutdown> {
+        self.inner.remove_association(address).await
+    }
+}
+
+impl UdpMasterChannel {
+    /// Create a channel and the queue its task receives from, holding `queue_size` requests
+    pub(crate) fn create(queue_size: NonZeroUsize) -> (Self, RequestReceiver<Message>) {
+        let (inner, rx) = Channel::create(queue_size);
+        (Self { inner }, rx)
+    }
+
+    pub(crate) fn inner(&self) -> &Channel {
+        &self.inner
+    }
+
+    /// Shut down the master task, as [`MasterChannel::shutdown`] does
+    pub fn shutdown(&self) {
+        self.inner.shutdown();
+    }
+
+    /// Enable communications
+    pub async fn enable(&self) -> Result<(), Shutdown> {
+        self.inner.enable().await
+    }
+
+    /// Disable communications
+    pub async fn disable(&self) -> Result<(), Shutdown> {
+        self.inner.disable().await
+    }
+
+    /// Set the decoding level used by this master
+    pub async fn set_decode_level(&self, decode_level: DecodeLevel) -> Result<(), Shutdown> {
+        self.inner.set_decode_level(decode_level).await
+    }
+
+    /// Get the current decoding level used by this master
+    pub async fn get_decode_level(&self) -> Result<DecodeLevel, Shutdown> {
+        self.inner.get_decode_level().await
+    }
+
+    /// Add an association
+    ///
+    /// * `address` is the DNP3 link-layer address of the outstation
+    /// * `destination` is the IP address and port of the outstation
     /// * `config` controls the behavior of the master for this outstation
-    /// * `handler` is a callback trait invoked when events occur for this outstation
-    pub async fn add_udp_association(
+    /// * the handlers receive the association's measurements and events
+    pub async fn add_association(
         &self,
         address: EndpointAddress,
         destination: SocketAddr,
@@ -221,56 +363,25 @@ impl MasterChannel {
         assoc_handler: Box<dyn AssociationHandler>,
         assoc_information: Box<dyn AssociationInformation>,
     ) -> Result<AssociationHandle, AssociationError> {
-        self.assert_channel_type(MasterChannelType::Udp)?;
-
-        let (promise, rx) = Promise::one_shot();
-        let addr = FragmentAddr {
+        let address = FragmentAddr {
             link: address,
             phys: PhysAddr::Udp(destination),
         };
-        self.send_master_message(MasterMsg::AddAssociation(
-            addr,
-            config,
-            AssociationCallbacks::new(read_handler, assoc_handler, assoc_information),
-            promise,
-        ))
-        .await?;
-        self.sender
-            .reply(rx)
-            .await
-            .map(|_| AssociationHandle::new(address, self.clone()))
+        let callbacks = AssociationCallbacks::new(read_handler, assoc_handler, assoc_information);
+        self.inner.add_association(address, config, callbacks).await
     }
 
     /// Remove an association
+    ///
     /// * `address` is the DNP3 link-layer address of the outstation
     pub async fn remove_association(&self, address: EndpointAddress) -> Result<(), Shutdown> {
-        self.send_master_message(MasterMsg::RemoveAssociation(address))
-            .await?;
-        Ok(())
-    }
-
-    async fn send_master_message(&self, msg: MasterMsg) -> Result<(), Shutdown> {
-        self.sender.send(Message::Master(msg)).await?;
-        Ok(())
-    }
-
-    async fn send_association_message(
-        &self,
-        address: EndpointAddress,
-        msg: AssociationMsgType,
-    ) -> Result<(), Shutdown> {
-        self.sender
-            .send(Message::Association(AssociationMsg {
-                address,
-                details: msg,
-            }))
-            .await
+        self.inner.remove_association(address).await
     }
 }
 
 impl AssociationHandle {
-    pub(crate) fn new(address: EndpointAddress, master: MasterChannel) -> Self {
-        Self { address, master }
+    pub(crate) fn new(address: EndpointAddress, channel: Channel) -> Self {
+        Self { address, channel }
     }
 
     /// retrieve the outstation address of the association
@@ -292,16 +403,13 @@ impl AssociationHandle {
         // the task alive after every other handle is dropped
         self.send_poll_message(PollMsg::AddPoll(request, period, promise))
             .await?;
-        let id = self.master.sender.reply(rx).await?;
+        let id = self.channel.sender.reply(rx).await?;
         Ok(PollHandle::new(self.clone(), id))
     }
 
     /// Remove the association from the master
     pub async fn remove(self) -> Result<(), Shutdown> {
-        self.master
-            .send_master_message(MasterMsg::RemoveAssociation(self.address))
-            .await?;
-        Ok(())
+        self.channel.remove_association(self.address).await
     }
 
     /// Perform an asynchronous READ request
@@ -310,7 +418,7 @@ impl AssociationHandle {
     pub async fn read(&self, request: ReadRequest) -> Result<(), TaskError> {
         let (promise, rx) = Promise::one_shot();
         self.queue(build_task::read(request, promise)).await?;
-        self.master.sender.reply(rx).await
+        self.channel.sender.reply(rx).await
     }
 
     /// Perform an asynchronous request with the specified function code and object headers
@@ -329,7 +437,7 @@ impl AssociationHandle {
         let (promise, rx) = Promise::one_shot();
         self.queue(build_task::empty_response(function, request, promise))
             .await?;
-        self.master.sender.reply(rx).await
+        self.channel.sender.reply(rx).await
     }
 
     /// Perform an asynchronous READ request with a custom read handler
@@ -343,7 +451,7 @@ impl AssociationHandle {
         let (promise, rx) = Promise::one_shot();
         self.queue(build_task::read_with_handler(request, handler, promise))
             .await?;
-        self.master.sender.reply(rx).await
+        self.channel.sender.reply(rx).await
     }
 
     /// Perform an asynchronous operate request
@@ -357,7 +465,7 @@ impl AssociationHandle {
         let (promise, rx) = Promise::one_shot();
         self.queue(build_task::operate(mode, headers, promise))
             .await?;
-        self.master.sender.reply(rx).await
+        self.channel.sender.reply(rx).await
     }
 
     /// Perform an asynchronous `DIRECT_OPERATE_NO_ACK` (function code 0x06) request
@@ -370,7 +478,7 @@ impl AssociationHandle {
         let (promise, rx) = Promise::one_shot();
         self.queue(build_task::operate_no_ack(headers, promise))
             .await?;
-        self.master.sender.reply(rx).await
+        self.channel.sender.reply(rx).await
     }
 
     /// Perform a WARM_RESTART operation
@@ -391,7 +499,7 @@ impl AssociationHandle {
         let (promise, rx) = Promise::one_shot();
         self.queue(build_task::restart(restart_type, promise))
             .await?;
-        self.master.sender.reply(rx).await
+        self.channel.sender.reply(rx).await
     }
 
     /// Perform the specified time synchronization operation
@@ -402,7 +510,7 @@ impl AssociationHandle {
         let (promise, rx) = Promise::one_shot();
         self.queue(build_task::synchronize_time(procedure, promise))
             .await?;
-        self.master.sender.reply(rx).await
+        self.channel.sender.reply(rx).await
     }
 
     /// Perform write one or more headers of analog input dead-bands to the outstation
@@ -410,7 +518,7 @@ impl AssociationHandle {
         let (promise, rx) = Promise::one_shot();
         self.queue(build_task::write_dead_bands(headers, promise))
             .await?;
-        self.master.sender.reply(rx).await
+        self.channel.sender.reply(rx).await
     }
 
     /// Trigger the master to issue a REQUEST_LINK_STATUS function in advance of the link status timeout
@@ -423,7 +531,7 @@ impl AssociationHandle {
     pub async fn check_link_status(&self) -> Result<(), TaskError> {
         let (promise, rx) = Promise::one_shot();
         self.queue(build_task::check_link_status(promise)).await?;
-        self.master.sender.reply(rx).await
+        self.channel.sender.reply(rx).await
     }
 
     /// Obtain an [`AuthKey`] from the outstation which may then be used to open the file.
@@ -434,7 +542,7 @@ impl AssociationHandle {
         let (promise, rx) = Promise::one_shot();
         self.queue(build_task::get_file_auth_key(credentials, promise))
             .await?;
-        self.master.sender.reply(rx).await
+        self.channel.sender.reply(rx).await
     }
 
     /// Open a file on the outstation with the requested parameters
@@ -457,7 +565,7 @@ impl AssociationHandle {
             max_block_size,
         };
         self.queue(build_task::open_file(request, promise)).await?;
-        self.master.sender.reply(rx).await
+        self.channel.sender.reply(rx).await
     }
 
     /// Write a file block to the outstation
@@ -470,14 +578,14 @@ impl AssociationHandle {
         let (promise, rx) = Promise::one_shot();
         let task = build_task::write_file_block(handle, block_number, block_data, promise);
         self.queue(task).await?;
-        self.master.sender.reply(rx).await
+        self.channel.sender.reply(rx).await
     }
 
     /// Close a file on the outstation
     pub async fn close_file(&self, handle: FileHandle) -> Result<(), FileError> {
         let (promise, rx) = Promise::one_shot();
         self.queue(build_task::close_file(handle, promise)).await?;
-        self.master.sender.reply(rx).await
+        self.channel.sender.reply(rx).await
     }
 
     /// Start an operation to READ a file from the outstation using a [`FileReader`] to receive data
@@ -513,7 +621,7 @@ impl AssociationHandle {
             promise,
         ))
         .await?;
-        self.master.sender.reply(rx).await
+        self.channel.sender.reply(rx).await
     }
 
     /// Get information about a file
@@ -521,7 +629,7 @@ impl AssociationHandle {
         let (promise, rx) = Promise::one_shot();
         self.queue(build_task::get_file_info(file_path.to_string(), promise))
             .await?;
-        self.master.sender.reply(rx).await
+        self.channel.sender.reply(rx).await
     }
 
     /// Queue a task, as the tests do to reach tasks the public API doesn't expose directly
@@ -540,14 +648,14 @@ impl AssociationHandle {
     }
 
     async fn queue(&self, task: impl Into<QueuedTask>) -> Result<(), Shutdown> {
-        self.master
+        self.channel
             .sender
             .send(build_task::message(self.address, task))
             .await
     }
 
     pub(crate) async fn send_poll_message(&self, msg: PollMsg) -> Result<(), Shutdown> {
-        self.master
+        self.channel
             .send_association_message(self.address, AssociationMsgType::Poll(msg))
             .await
     }

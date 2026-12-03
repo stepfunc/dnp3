@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 pub use association::*;
-#[cfg(feature = "unstable")]
 pub use builder::*;
 pub use error::*;
 pub use file::*;
@@ -15,7 +14,6 @@ pub use read_handler::*;
 pub use request::*;
 
 mod association;
-#[cfg(feature = "unstable")]
 mod builder;
 pub(crate) mod error;
 pub(crate) mod file;

@@ -51,8 +51,8 @@ use crate::master::{
     AssociationHandle, AssociationHandler, AssociationInformation, AuthKey, BlockNumber, Classes,
     CommandBuilder, CommandError, CommandHeaders, CommandMode, CommandSupport, DeadBandHeader,
     DirReadConfig, FileCredentials, FileError, FileHandle, FileMode, FileReadConfig, HeaderInfo,
-    MasterChannel, MasterChannelType, OpenFile, ReadHandler, ReadRequest, ReadType, Request,
-    TaskError, TaskType, TimeSyncError, TimeSyncProcedure,
+    MasterChannel, OpenFile, ReadHandler, ReadRequest, ReadType, Request, TaskError, TaskType,
+    TimeSyncError, TimeSyncProcedure,
 };
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::watchdog;
@@ -1139,7 +1139,7 @@ async fn requests_to_a_removed_association_fail_with_no_such_association() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn adding_an_association_fails_for_a_used_address_or_the_wrong_channel_type() {
+async fn adding_an_association_fails_for_a_used_address() {
     watchdog(async {
         let mut started = start(Kind::Read).await;
         let log = Log::default();
@@ -1157,54 +1157,6 @@ async fn adding_an_association_fails_for_a_used_address_or_the_wrong_channel_typ
         assert_eq!(
             duplicate.err(),
             Some(AssociationErrorKind::DuplicateAddress(OUTSTATION).into())
-        );
-
-        let destination = "127.0.0.1:20000".parse().unwrap();
-        let udp = started
-            .harness
-            .master
-            .add_udp_association(
-                OTHER,
-                destination,
-                AssociationConfig::quiet(),
-                Box::new(log.clone()),
-                Box::new(log.clone()),
-                Box::new(log.clone()),
-            )
-            .await;
-        assert_eq!(
-            udp.err(),
-            Some(
-                AssociationErrorKind::WrongChannelType {
-                    actual: MasterChannelType::Stream,
-                    required: MasterChannelType::Udp,
-                }
-                .into()
-            )
-        );
-
-        let (udp_channel, _rx) = MasterChannel::create(
-            MasterChannelType::Udp,
-            crate::util::channel::DEFAULT_QUEUE_SIZE,
-        );
-        let stream = udp_channel
-            .add_association(
-                OTHER,
-                AssociationConfig::quiet(),
-                Box::new(log.clone()),
-                Box::new(log.clone()),
-                Box::new(log.clone()),
-            )
-            .await;
-        assert_eq!(
-            stream.err(),
-            Some(
-                AssociationErrorKind::WrongChannelType {
-                    actual: MasterChannelType::Udp,
-                    required: MasterChannelType::Stream,
-                }
-                .into()
-            )
         );
 
         // the existing association still handles its outstation
@@ -1809,14 +1761,13 @@ async fn shutdown_lets_a_pending_end_fragment_complete_before_the_session_ends()
 #[tokio::test(start_paused = true)]
 async fn shutdown_during_a_stalled_write_ends_the_session_without_a_link_error() {
     watchdog(async {
-        let (master, rx) = MasterChannel::create(
-            crate::master::MasterChannelType::Stream,
-            crate::util::channel::DEFAULT_QUEUE_SIZE,
-        );
+        let (master, rx) = MasterChannel::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
         let mut task = crate::master::session::task::MasterTask::new(
             crate::util::lifecycle::Enabled::Yes,
             crate::link::reader::LinkModes::test(),
-            crate::master::MasterChannelConfig::new(EndpointAddress::raw(1)),
+            crate::master::MasterChannelConfig::new(crate::master::MasterConfig::new(
+                EndpointAddress::raw(1),
+            )),
             rx,
         );
         // smaller than any request, so the first write stalls
@@ -1951,7 +1902,7 @@ async fn a_shutdown_requested_by_a_task_callback_starts_no_other_task() {
             .unwrap();
         // neither can be formatted, so the first fails without waiting
         for _ in 0..2 {
-            association
+            let _poll = association
                 .add_poll(
                     ReadRequest::new().add_all_objects(Variation::Group0(0)),
                     Duration::from_secs(1),
@@ -1999,7 +1950,7 @@ async fn a_shutdown_requested_as_the_link_fails_ends_the_session_with_shutdown()
             )
             .await
             .unwrap();
-        other
+        let _poll = other
             .add_poll(
                 ReadRequest::new().add_classes(Classes::class0()),
                 Duration::from_secs(1),

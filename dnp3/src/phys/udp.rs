@@ -626,14 +626,12 @@ mod tests {
     async fn master_session_ignores_a_request_from_port_0_and_answers_the_next() {
         let (layer, mut remote) = UdpLayer::scripted(None, &[]);
         let mut phys = PhysLayer::udp(layer);
-        let (_channel, rx) = crate::master::MasterChannel::create(
-            crate::master::MasterChannelType::Udp,
-            crate::util::channel::DEFAULT_QUEUE_SIZE,
-        );
+        let (_channel, rx) =
+            crate::master::UdpMasterChannel::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
         let mut session = Session::master(MasterTask::new(
             Enabled::Yes,
             LinkModes::datagram(LinkErrorMode::Discard),
-            MasterChannelConfig::new(EndpointAddress::raw(1)),
+            MasterChannelConfig::new(crate::master::MasterConfig::new(EndpointAddress::raw(1))),
             rx,
         ));
 

@@ -16,7 +16,8 @@ the following pages cover what's specific to each transport.
 A `MasterChannelConfig` holds the settings every channel has: the master's address (different channels can use
 different addresses), the initial decode level for logging, and the buffer sizes. Increase the receive buffer only if an
 outstation sends larger fragments than usual. The response timeout is set for each association, in its
-[`AssociationConfig`](./association_config.mdx).
+[`AssociationConfig`](./association_config.mdx). In Rust, the master's own settings, its address and buffer sizes, are a
+`MasterConfig` inside the `MasterChannelConfig`.
 
 <Tabs
 groupId="language"
@@ -67,6 +68,10 @@ values={[
 
 ## Enabling
 
+In Rust, a `MasterBuilder` (a `UdpMasterBuilder` on UDP) creates the master and its channel. Add associations and polls
+to the builder, give it a transport, then spawn the future that the resulting task's `run` returns. The builder's
+`enable` starts the master enabled.
+
 A channel doesn't communicate until you call `enable`, so you can add its associations and polls first. Call `disable`
 to stop communicating without losing them. A channel created by a master server is different: it ends for good when
 it's disabled or its connection drops.
@@ -79,7 +84,7 @@ never completes. Calling `shutdown` again does nothing. In Java and .NET, a chan
 so keep a reference to it. In C and C++, destroying it shuts it down and frees it. In C, a channel you've shut down is
 still yours to destroy, but not while another thread is using it. In Rust, the channel runs until you call
 `MasterChannel::shutdown`, or until the `MasterChannel` and every `AssociationHandle` and `PollHandle` created from it
-are dropped.
+are dropped. A `MasterTask` dropped without running shuts the master down.
 
 The master stops at its next wait, on a request, a timer or the connection. A callback that is running finishes first,
 so a request that overlaps the shutdown can still complete. Requests still queued then fail with a shutdown error. In

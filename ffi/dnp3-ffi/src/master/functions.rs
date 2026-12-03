@@ -27,7 +27,7 @@ use dnp3::tcp::ClientState;
 use dnp3::serial::*;
 #[cfg(feature = "enable-tls")]
 use dnp3::tcp::tls::*;
-use dnp3::udp::spawn_master_udp;
+use dnp3::udp::UdpEndpoint;
 
 use crate::ffi::ParamError;
 use crate::{ffi, ByteIterator};
@@ -74,7 +74,82 @@ pub(crate) unsafe fn file_info_iterator_next<'a>(
 
 pub struct MasterChannel {
     pub(crate) runtime: crate::runtime::RuntimeHandle,
-    pub(crate) handle: dnp3::master::MasterChannel,
+    /// Queues requests on the master, whichever kind of channel it is
+    pub(crate) handle: dnp3::ffi::Requests,
+    channel: Channel,
+}
+
+/// The master's own channel, whose type decides which kind of association it can add
+enum Channel {
+    Stream(dnp3::master::MasterChannel),
+    Udp(dnp3::master::UdpMasterChannel),
+}
+
+impl MasterChannel {
+    /// The channel of a master session that a master server accepted
+    pub(crate) fn accepted(
+        runtime: crate::runtime::RuntimeHandle,
+        channel: dnp3::master::MasterChannel,
+    ) -> *mut Self {
+        Self::create(runtime, Channel::Stream(channel))
+    }
+
+    fn create(runtime: crate::runtime::RuntimeHandle, channel: Channel) -> *mut Self {
+        let handle = match &channel {
+            Channel::Stream(x) => x.into(),
+            Channel::Udp(x) => x.into(),
+        };
+        Box::into_raw(Box::new(Self {
+            runtime,
+            handle,
+            channel,
+        }))
+    }
+}
+
+/// Builds the channel's master and spawns it with no associations, which the bindings add later
+fn spawn_stream_master(
+    runtime: &crate::runtime::RuntimeHandle,
+    config: MasterChannelConfig,
+    terminal: impl FnOnce(MasterBuilder) -> MasterTask,
+) -> Result<*mut MasterChannel, ffi::ParamError> {
+    let (builder, channel) = MasterBuilder::new(config);
+    runtime.spawn(terminal(builder).run())?;
+    Ok(MasterChannel::create(
+        runtime.clone(),
+        Channel::Stream(channel),
+    ))
+}
+
+/// The TCP client for `endpoints`, with the options and globals the bindings set
+pub(crate) unsafe fn tcp_client(
+    link_error_mode: ffi::LinkErrorMode,
+    endpoints: *const crate::EndpointList,
+    connect_strategy: ffi::ConnectStrategy,
+    options: *const crate::ConnectOptions,
+    listener: ffi::ClientStateListener,
+) -> Result<dnp3::tcp::TcpClient, ffi::ParamError> {
+    let endpoints = endpoints.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    let mut list = endpoints
+        .to_list()
+        .connect_strategy(connect_strategy.into());
+    if let Some(options) = options.as_ref() {
+        list = options.apply(list);
+    }
+    let handler = list.into_handler();
+    Ok(tcp_client_with_handler(link_error_mode, handler, listener))
+}
+
+/// The TCP client whose connections `handler` decides, with the globals the bindings set
+pub(crate) fn tcp_client_with_handler(
+    link_error_mode: ffi::LinkErrorMode,
+    handler: Box<dyn dnp3::tcp::ClientConnectionHandler>,
+    listener: ffi::ClientStateListener,
+) -> dnp3::tcp::TcpClient {
+    dnp3::tcp::TcpClient::with_handler(handler)
+        .link_error_mode(link_error_mode.into())
+        .no_delay(crate::tcp::client_no_delay())
+        .listener(Box::new(listener))
 }
 
 pub(crate) unsafe fn master_channel_create_tcp(
@@ -110,30 +185,14 @@ pub(crate) unsafe fn master_channel_create_tcp_2(
         .ok_or(ffi::ParamError::NullParameter)?
         .handle()?;
     let config: MasterChannelConfig = config.try_into()?;
-    let endpoints = endpoints.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    let connect_options = options
-        .as_ref()
-        .map(|x| x.inner)
-        .unwrap_or_else(Default::default);
-
-    // enter the runtime context so that we can spawn
-    let _enter = runtime.enter();
-
-    let channel = dnp3::tcp::spawn_master_tcp_client_2(
-        link_error_mode.into(),
-        config,
-        endpoints.clone(),
-        connect_strategy.into(),
-        connect_options,
-        Box::new(listener),
-    );
-
-    let channel = MasterChannel {
-        runtime: runtime.clone(),
-        handle: channel,
-    };
-
-    Ok(Box::into_raw(Box::new(channel)))
+    let client = tcp_client(
+        link_error_mode,
+        endpoints,
+        connect_strategy,
+        options,
+        listener,
+    )?;
+    spawn_stream_master(&runtime, config, |builder| builder.tcp_client(client))
 }
 
 pub(crate) unsafe fn master_channel_create_tls(
@@ -189,33 +248,16 @@ pub(crate) unsafe fn master_channel_create_tls_2(
         .ok_or(ffi::ParamError::NullParameter)?
         .handle()?;
     let config: MasterChannelConfig = config.try_into()?;
-    let endpoints = endpoints.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    let connect_options = connect_options
-        .as_ref()
-        .map(|x| x.inner)
-        .unwrap_or_else(Default::default);
-
-    let tls_config = tls_config.try_into()?;
-
-    // enter the runtime context so that we can spawn
-    let _enter = runtime.enter();
-
-    let channel = dnp3::tcp::tls::spawn_master_tls_client_2(
-        link_error_mode.into(),
-        config,
-        endpoints.clone(),
-        connect_strategy.into(),
+    let tls_config: TlsClientConfig = tls_config.try_into()?;
+    let client = tcp_client(
+        link_error_mode,
+        endpoints,
+        connect_strategy,
         connect_options,
-        Box::new(listener),
-        tls_config,
-    );
-
-    let channel = MasterChannel {
-        runtime: runtime.clone(),
-        handle: channel,
-    };
-
-    Ok(Box::into_raw(Box::new(channel)))
+        listener,
+    )?
+    .tls(tls_config);
+    spawn_stream_master(&runtime, config, |builder| builder.tcp_client(client))
 }
 
 #[cfg(feature = "enable-tls")]
@@ -297,25 +339,12 @@ pub(crate) unsafe fn master_channel_create_serial(
         .ok_or(ffi::ParamError::NullParameter)?
         .handle()?;
     let config: MasterChannelConfig = config.try_into()?;
-
-    // enter the runtime context so that we can spawn
-    let _enter = runtime.enter();
-
-    let channel = spawn_master_serial(
-        config,
-        &path.to_string_lossy(),
-        serial_params.into(),
-        retry_delay,
-        Box::new(listener),
-    );
-
-    let channel = MasterChannel {
-        runtime: runtime.clone(),
-        handle: channel,
-    };
-
-    Ok(Box::into_raw(Box::new(channel)))
+    let port = SerialPort::new(path.to_string_lossy(), serial_params.into())
+        .retry(RetryStrategy::new(retry_delay, retry_delay))
+        .listener(Box::new(listener));
+    spawn_stream_master(&runtime, config, |builder| builder.serial(port))
 }
+
 pub(crate) unsafe fn master_channel_create_udp(
     runtime: *mut crate::runtime::Runtime,
     config: ffi::MasterChannelConfig,
@@ -329,23 +358,17 @@ pub(crate) unsafe fn master_channel_create_udp(
         .handle()?;
     let config: MasterChannelConfig = config.try_into()?;
     let local_endpoint: SocketAddr = local_endpoint.to_str()?.parse()?;
+    let retry_delay = Timeout::from_duration(retry_delay)?.into();
+    let endpoint = UdpEndpoint::new(local_endpoint)
+        .read_mode(link_read_mode.into())
+        .retry(RetryStrategy::new(retry_delay, retry_delay));
 
-    // enter the runtime context so that we can spawn
-    let _enter = runtime.enter();
-
-    let channel = spawn_master_udp(
-        local_endpoint,
-        link_read_mode.into(),
-        Timeout::from_duration(retry_delay)?,
-        config,
-    );
-
-    let channel = MasterChannel {
-        runtime: runtime.clone(),
-        handle: channel,
-    };
-
-    Ok(Box::into_raw(Box::new(channel)))
+    let (builder, channel) = UdpMasterBuilder::new(config);
+    runtime.spawn(builder.udp(endpoint).run())?;
+    Ok(MasterChannel::create(
+        runtime.clone(),
+        Channel::Udp(channel),
+    ))
 }
 
 /// The completion of a request: `callback` in a promise that reports a failure if it's dropped
@@ -401,7 +424,10 @@ pub(crate) unsafe fn master_channel_add_association(
     let address = EndpointAddress::try_new(address)?;
     let config: AssociationConfig = config.try_into()?;
 
-    let future = channel.handle.add_association(
+    let Channel::Stream(stream) = &channel.channel else {
+        return Err(ffi::ParamError::WrongChannelType);
+    };
+    let future = stream.add_association(
         address,
         config,
         Box::new(read_handler),
@@ -429,7 +455,10 @@ pub(crate) unsafe fn master_channel_add_udp_association(
     let config: AssociationConfig = config.try_into()?;
     let destination: SocketAddr = destination.to_str()?.parse()?;
 
-    let future = channel.handle.add_udp_association(
+    let Channel::Udp(udp) = &channel.channel else {
+        return Err(ffi::ParamError::WrongChannelType);
+    };
+    let future = udp.add_association(
         address,
         destination,
         config,
@@ -499,7 +528,7 @@ pub(crate) unsafe fn master_channel_add_poll(
     let address = EndpointAddress::try_new(id.address)?;
     let request = request.as_ref().ok_or(ffi::ParamError::NullParameter)?;
 
-    let association = dnp3::ffi::association(address, channel.handle.clone());
+    let association = dnp3::ffi::association(address, &channel.handle);
     let handle = channel
         .runtime
         .block_on(association.add_poll(request.clone_inner(), period))??;
@@ -517,10 +546,7 @@ pub(crate) unsafe fn master_channel_remove_poll(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let endpoint = EndpointAddress::try_new(poll.association_id)?;
 
-    let poll = dnp3::ffi::poll(
-        dnp3::ffi::association(endpoint, channel.handle.clone()),
-        poll.id,
-    );
+    let poll = dnp3::ffi::poll(dnp3::ffi::association(endpoint, &channel.handle), poll.id);
 
     channel.runtime.block_on(poll.remove())??;
 
@@ -534,10 +560,7 @@ pub(crate) unsafe fn master_channel_demand_poll(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let endpoint = EndpointAddress::try_new(poll.association_id)?;
 
-    let poll = dnp3::ffi::poll(
-        dnp3::ffi::association(endpoint, channel.handle.clone()),
-        poll.id,
-    );
+    let poll = dnp3::ffi::poll(dnp3::ffi::association(endpoint, &channel.handle), poll.id);
 
     channel.runtime.block_on(poll.demand())??;
 
@@ -1064,12 +1087,25 @@ impl From<PortState> for ffi::PortState {
     }
 }
 
-pub type EndpointList = dnp3::tcp::EndpointList;
+pub struct EndpointList {
+    main: String,
+    others: Vec<String>,
+}
+
+impl EndpointList {
+    pub(crate) fn to_list(&self) -> dnp3::tcp::EndpointList {
+        self.others.iter().fold(
+            dnp3::tcp::EndpointList::new(self.main.clone()),
+            |list, x| list.add_endpoint(x.clone()),
+        )
+    }
+}
 
 pub(crate) unsafe fn endpoint_list_create(main_endpoint: &CStr) -> *mut EndpointList {
-    Box::into_raw(Box::new(EndpointList::single(
-        main_endpoint.to_string_lossy().to_string(),
-    )))
+    Box::into_raw(Box::new(EndpointList {
+        main: main_endpoint.to_string_lossy().to_string(),
+        others: Vec::new(),
+    }))
 }
 
 pub(crate) unsafe fn endpoint_list_destroy(list: *mut EndpointList) {
@@ -1078,7 +1114,7 @@ pub(crate) unsafe fn endpoint_list_destroy(list: *mut EndpointList) {
 
 pub(crate) unsafe fn endpoint_list_add(list: *mut EndpointList, endpoint: &CStr) {
     if let Some(list) = list.as_mut() {
-        list.add(endpoint.to_string_lossy().to_string());
+        list.others.push(endpoint.to_string_lossy().to_string());
     }
 }
 
@@ -1088,14 +1124,15 @@ impl TryFrom<ffi::MasterChannelConfig> for MasterChannelConfig {
     fn try_from(config: ffi::MasterChannelConfig) -> Result<Self, Self::Error> {
         let address = EndpointAddress::try_new(config.address())?;
 
-        Ok(MasterChannelConfig {
-            master_address: address,
-            decode_level: config.decode_level().clone().into(),
-            tx_buffer_size: BufferSize::new(config.tx_buffer_size() as usize)?,
-            rx_buffer_size: BufferSize::new(config.rx_buffer_size() as usize)?,
-            request_queue_size: NonZeroUsize::new(config.request_queue_size().into())
-                .unwrap_or(NonZeroUsize::MIN),
-        })
+        let master = MasterConfig::new(address)
+            .tx_buffer_size(BufferSize::new(config.tx_buffer_size() as usize)?)
+            .rx_buffer_size(BufferSize::new(config.rx_buffer_size() as usize)?)
+            .parse_zero_length_strings(crate::app_options::zero_length_strings_parsed());
+        Ok(MasterChannelConfig::new(master)
+            .decode_level(config.decode_level().clone().into())
+            .request_queue_size(
+                NonZeroUsize::new(config.request_queue_size().into()).unwrap_or(NonZeroUsize::MIN),
+            ))
     }
 }
 
@@ -1179,7 +1216,6 @@ impl From<AssociationError> for ffi::ParamError {
         match AssociationErrorClass::from(error) {
             AssociationErrorClass::Shutdown => Self::AlreadyShutdown,
             AssociationErrorClass::DuplicateAddress => Self::AssociationDuplicateAddress,
-            AssociationErrorClass::WrongChannelType => Self::WrongChannelType,
         }
     }
 }

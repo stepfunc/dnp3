@@ -4,13 +4,14 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-pub use connect::*;
+pub(crate) use connect::PostConnectionHandler;
 pub use connector::*;
 pub use endpoint_list::*;
 pub use master::*;
 pub use no_delay::*;
 pub use outstation::*;
 pub use server_handle::*;
+pub use transport::*;
 
 /// Entry points and types for TLS
 #[cfg(feature = "enable-tls")]
@@ -24,6 +25,7 @@ mod master;
 mod no_delay;
 mod outstation;
 mod server_handle;
+mod transport;
 
 pub(crate) mod client;
 

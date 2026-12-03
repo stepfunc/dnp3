@@ -12,11 +12,11 @@ use tokio::net::TcpListener;
 
 use crate::app::ConnectStrategy;
 use crate::decode::PhysDecodeLevel;
-use crate::link::{EndpointAddress, LinkErrorMode};
-use crate::master::{MasterChannel, MasterChannelConfig};
+use crate::link::EndpointAddress;
+use crate::master::{MasterBuilder, MasterChannel, MasterChannelConfig, MasterConfig};
 use crate::outstation::{DefaultControlHandler, OutstationConfig};
 use crate::phys::{PhysAddr, PhysLayer};
-use crate::tcp::{ClientState, ConnectOptions, EndpointList};
+use crate::tcp::{ClientState, EndpointList, TcpClient};
 use crate::util::test_support::{
     NullApplication, NullInformation, Timeline, MASTER_REPLY, MASTER_REQUEST,
     NULL_UNSOLICITED_HEADER, OUTSTATION_REPLY, OUTSTATION_REQUEST,
@@ -46,7 +46,7 @@ impl Peer {
     }
 
     fn endpoints(&self) -> EndpointList {
-        EndpointList::new(self.listener.local_addr().unwrap().to_string(), &[])
+        EndpointList::new(self.listener.local_addr().unwrap().to_string())
     }
 
     async fn accept(&self) -> tokio::net::TcpStream {
@@ -96,11 +96,18 @@ fn strategy() -> ConnectStrategy {
 }
 
 fn master_config() -> MasterChannelConfig {
-    MasterChannelConfig::new(EndpointAddress::try_new(MASTER).unwrap())
+    MasterChannelConfig::new(MasterConfig::new(EndpointAddress::try_new(MASTER).unwrap()))
 }
 
 fn outstation_config() -> OutstationConfig {
     crate::util::test_support::outstation_config(OUTSTATION, MASTER)
+}
+
+/// Spawn a disabled master with no associations on `client`
+fn spawn_master_on(client: TcpClient) -> MasterChannel {
+    let (builder, channel) = MasterBuilder::new(master_config());
+    tokio::spawn(builder.tcp_client(client).run());
+    channel
 }
 
 /// Spawn a master TCP client that reports its states
@@ -109,15 +116,8 @@ fn spawn_master(
     strategy: ConnectStrategy,
 ) -> (MasterChannel, Timeline<ClientState>) {
     let (listener, timeline) = Timeline::new();
-    let channel = crate::tcp::spawn_master_tcp_client_2(
-        LinkErrorMode::Close,
-        master_config(),
-        endpoints,
-        strategy,
-        ConnectOptions::default(),
-        listener,
-    );
-    (channel, timeline)
+    let client = TcpClient::new(endpoints.connect_strategy(strategy)).listener(listener);
+    (spawn_master_on(client), timeline)
 }
 
 /// Spawn a master TLS client that reports its states
@@ -127,16 +127,12 @@ fn spawn_tls_master(
     strategy: ConnectStrategy,
 ) -> (MasterChannel, Timeline<ClientState>) {
     let (listener, timeline) = Timeline::new();
-    let channel = crate::tcp::tls::spawn_master_tls_client_2(
-        LinkErrorMode::Close,
-        master_config(),
-        endpoints,
-        strategy,
-        ConnectOptions::default(),
-        listener,
-        crate::util::test_support::tls::client_config(crate::tcp::tls::MinTlsVersion::V12),
-    );
-    (channel, timeline)
+    let client = TcpClient::new(endpoints.connect_strategy(strategy))
+        .listener(listener)
+        .tls(crate::util::test_support::tls::client_config(
+            crate::tcp::tls::MinTlsVersion::V12,
+        ));
+    (spawn_master_on(client), timeline)
 }
 
 #[tokio::test]
@@ -158,15 +154,11 @@ async fn outstation_tcp_client_runs_an_outstation_session_over_tcp() {
     let peer = Peer::new().await;
     let (listener, mut states) = Timeline::new();
     let handle = crate::tcp::spawn_outstation_tcp_client(
-        LinkErrorMode::Close,
-        peer.endpoints(),
-        strategy(),
-        ConnectOptions::default(),
+        TcpClient::new(peer.endpoints().connect_strategy(strategy())).listener(listener),
         outstation_config(),
         Box::new(NullApplication),
         Box::new(NullInformation),
         DefaultControlHandler::create(),
-        listener,
     );
     expect(&mut states, ClientState::Disabled).await;
     handle.enable().await.unwrap();
@@ -235,14 +227,15 @@ async fn outstation_tcp_client_uses_the_master_address_its_connection_handler_se
     crate::util::test_support::watchdog(async {
         let peer = Peer::new().await;
         let (listener, mut states) = Timeline::new();
-        let handle = crate::tcp::spawn_outstation_tcp_client_2(
-            LinkErrorMode::Close,
+        let handle = crate::tcp::spawn_outstation_tcp_client(
+            TcpClient::with_handler(Box::new(NewMasterHandler(
+                peer.listener.local_addr().unwrap(),
+            )))
+            .listener(listener),
             outstation_config(),
-            Box::new(NewMasterHandler(peer.listener.local_addr().unwrap())),
             Box::new(NullApplication),
             Box::new(NullInformation),
             DefaultControlHandler::create(),
-            listener,
         );
         expect(&mut states, ClientState::Disabled).await;
         handle.enable().await.unwrap();
@@ -290,17 +283,14 @@ mod tls {
     /// Spawn an outstation TLS client that reports its states
     fn spawn_tls_outstation(endpoints: EndpointList) -> (OutstationHandle, Timeline<ClientState>) {
         let (listener, timeline) = Timeline::new();
-        let handle = crate::tcp::tls::spawn_outstation_tls_client(
-            LinkErrorMode::Close,
-            endpoints,
-            strategy(),
-            ConnectOptions::default(),
+        let handle = crate::tcp::spawn_outstation_tcp_client(
+            TcpClient::new(endpoints.connect_strategy(strategy()))
+                .listener(listener)
+                .tls(client_config(MinTlsVersion::V12)),
             outstation_config(),
             Box::new(NullApplication),
             Box::new(NullInformation),
             DefaultControlHandler::create(),
-            listener,
-            client_config(MinTlsVersion::V12),
         );
         (handle, timeline)
     }
@@ -395,7 +385,7 @@ mod lifecycle {
     fn refusing_port() -> (TcpSocket, EndpointList) {
         let socket = TcpSocket::new_v4().unwrap();
         socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let endpoints = EndpointList::new(socket.local_addr().unwrap().to_string(), &[]);
+        let endpoints = EndpointList::new(socket.local_addr().unwrap().to_string());
         (socket, endpoints)
     }
 
@@ -759,13 +749,8 @@ mod lifecycle {
             request: request.clone(),
             log: log.clone(),
         };
-        let channel = crate::tcp::spawn_master_tcp_client_2(
-            LinkErrorMode::Close,
-            master_config(),
-            endpoints,
-            strategy(),
-            ConnectOptions::default(),
-            Box::new(listener),
+        let channel = spawn_master_on(
+            TcpClient::new(endpoints.connect_strategy(strategy())).listener(Box::new(listener)),
         );
         Gated {
             channel,
@@ -789,7 +774,7 @@ mod lifecycle {
     }
 
     fn black_hole() -> EndpointList {
-        EndpointList::new(crate::tcp::client::BLACK_HOLE.to_string(), &[])
+        EndpointList::new(crate::tcp::client::BLACK_HOLE.to_string())
     }
 
     // catches an unraced connect, which never completes here, and one that reports a failed
@@ -853,7 +838,7 @@ mod lifecycle {
 
             let association = AssociationHandle::new(
                 EndpointAddress::try_new(OUTSTATION).unwrap(),
-                gated.channel.clone(),
+                gated.channel.inner().clone(),
             );
             let (promise, request) = Promise::one_shot();
             association
@@ -933,8 +918,11 @@ mod lifecycle {
             channel.enable().await.unwrap();
             timeline.expect(secs(0), ClientState::Connecting).await;
 
-            let association =
-                AssociationHandle::new(EndpointAddress::try_new(OUTSTATION).unwrap(), channel);
+            let association = AssociationHandle::new(
+                EndpointAddress::try_new(OUTSTATION).unwrap(),
+                channel.inner().clone(),
+            );
+            drop(channel);
             let add_poll =
                 association.add_poll(ReadRequest::new().add_classes(Classes::class0()), secs(10));
             // queued, then cancelled while the master is still connecting

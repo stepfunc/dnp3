@@ -134,18 +134,15 @@ mod tests {
     use super::*;
     use crate::link::reader::LinkModes;
     use crate::master::session::task::MasterTask;
-    use crate::master::{MasterChannel, MasterChannelConfig, MasterChannelType};
+    use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
 
     #[tokio::test]
     async fn retry_wait_accepts_a_delay_too_long_to_represent() {
-        let (channel, rx) = MasterChannel::create(
-            MasterChannelType::Stream,
-            crate::util::channel::DEFAULT_QUEUE_SIZE,
-        );
+        let (channel, rx) = MasterChannel::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
         let mut session = Session::master(MasterTask::new(
             Enabled::Yes,
             LinkModes::test(),
-            MasterChannelConfig::new(EndpointAddress::raw(1)),
+            MasterChannelConfig::new(MasterConfig::new(EndpointAddress::raw(1))),
             rx,
         ));
 

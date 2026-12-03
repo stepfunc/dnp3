@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use crate::app::Timeout;
+use crate::app::{ExponentialBackOff, RetryStrategy};
 use crate::link::error::LinkError;
 use crate::phys::PhysLayer;
 use crate::session::connection::{run_connection, Connection, OpenError};
@@ -14,12 +14,20 @@ use crate::session::Session;
 use crate::udp::factory::UdpFactory;
 
 pub(crate) struct UdpTask {
-    pub(crate) session: Session,
-    pub(crate) factory: UdpFactory,
-    pub(crate) retry_delay: Timeout,
+    session: Session,
+    factory: UdpFactory,
+    back_off: ExponentialBackOff,
 }
 
 impl UdpTask {
+    pub(crate) fn new(session: Session, factory: UdpFactory, retry: RetryStrategy) -> Self {
+        Self {
+            session,
+            factory,
+            back_off: ExponentialBackOff::new(retry),
+        }
+    }
+
     pub(crate) async fn run(mut self) {
         run_connection(&mut self).await;
         self.session.finish().await;
@@ -46,16 +54,19 @@ impl Connection for UdpTask {
             result = self.factory.open() => result,
         };
         match result {
-            Ok(phys) => Ok((phys, ())),
+            Ok(phys) => {
+                self.back_off.on_success();
+                Ok((phys, ()))
+            }
             Err(err) => {
                 tracing::error!("{err}");
-                Err(OpenError::Retry(self.retry_delay.into()))
+                Err(OpenError::Retry(self.back_off.on_failure()))
             }
         }
     }
 
     async fn failed(&mut self, _: (), err: LinkError) -> Duration {
         tracing::warn!("{err}");
-        self.retry_delay.into()
+        self.back_off.on_failure()
     }
 }

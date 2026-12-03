@@ -247,16 +247,14 @@ async fn run_tcp_client(
     endpoint: SocketAddr,
     cli: &CliArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let client = TcpClient::new(EndpointList::new(endpoint.to_string()))
+        .listener(LogListener::create("client"));
     let outstation = spawn_outstation_tcp_client(
-        LinkErrorMode::Close,
-        EndpointList::single(endpoint.to_string()),
-        ConnectStrategy::default(),
-        ConnectOptions::default(),
+        client,
         get_outstation_config_from_cli(cli),
         Box::new(ExampleOutstationApplication::new()),
         Box::new(ExampleOutstationInformation),
         Box::new(ExampleControlHandler),
-        LogListener::create("client"),
     );
 
     initialize_database(&outstation);

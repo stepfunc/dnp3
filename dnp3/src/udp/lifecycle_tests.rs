@@ -19,14 +19,15 @@ use std::time::Duration;
 
 use tokio::net::UdpSocket;
 
-use crate::app::Timeout;
+use crate::app::{RetryStrategy, Timeout};
 use crate::link::{EndpointAddress, LinkReadMode};
 use crate::master::{
     AssociationConfig, AssociationHandle, AssociationHandler, AssociationInformation, Classes,
-    MasterChannel, MasterChannelConfig, ReadHandler, ReadRequest,
+    MasterChannelConfig, MasterConfig, ReadHandler, ReadRequest, UdpMasterBuilder,
+    UdpMasterChannel,
 };
 use crate::outstation::{DefaultControlHandler, OutstationConfig, OutstationHandle};
-use crate::udp::{OutstationUdpConfig, UdpSocketMode};
+use crate::udp::{OutstationUdpConfig, UdpEndpoint, UdpSocketMode};
 use crate::util::test_support::{
     outstation_config, watchdog, NullApplication, NullInformation, MASTER_REPLY, MASTER_REQUEST,
     NULL_UNSOLICITED_HEADER, OUTSTATION_REPLY, OUTSTATION_REQUEST,
@@ -65,13 +66,21 @@ async fn settle() {
     tokio::time::sleep(millis(1)).await;
 }
 
-fn spawn_master(address: SocketAddr) -> MasterChannel {
-    crate::udp::spawn_master_udp(
-        address,
-        LinkReadMode::Datagram,
-        Timeout::from_secs(2).unwrap(),
-        MasterChannelConfig::new(EndpointAddress::try_new(1).unwrap()),
-    )
+/// A disabled master with no associations, bound to `address` and retrying a failed bind every
+/// 2 seconds
+fn spawn_master(address: SocketAddr) -> UdpMasterChannel {
+    spawn_master_with(address, RetryStrategy::new(secs(2), secs(2)))
+}
+
+fn spawn_master_with(address: SocketAddr, retry: RetryStrategy) -> UdpMasterChannel {
+    let (builder, channel) = UdpMasterBuilder::new(master_config());
+    let endpoint = UdpEndpoint::new(address).retry(retry);
+    tokio::spawn(builder.udp(endpoint).run());
+    channel
+}
+
+fn master_config() -> MasterChannelConfig {
+    MasterChannelConfig::new(MasterConfig::new(EndpointAddress::try_new(1).unwrap()))
 }
 
 /// Request link status from the master as outstation 1024 and check the reply
@@ -362,6 +371,85 @@ impl ReadHandler for NullReadHandler {}
 struct NullAssociationHandler;
 impl AssociationHandler for NullAssociationHandler {}
 
+// catches a fixed retry delay, and a back-off that a successful bind doesn't reset
+#[tokio::test(start_paused = true)]
+async fn master_backs_off_failed_binds_and_starts_over_after_one_succeeds() {
+    watchdog(async {
+        let (address, blocker) = reserve();
+        let channel = spawn_master_with(address, RetryStrategy::new(secs(1), secs(4)));
+        channel.enable().await.unwrap();
+        let enabled = tokio::time::Instant::now();
+        settle().await;
+
+        // binds fail at 0, 1 and 3 seconds; the next try, at 7 seconds, finds the address free
+        tokio::time::sleep_until(enabled.checked_add(millis(3001)).unwrap()).await;
+        drop(blocker);
+        tokio::time::sleep_until(enabled.checked_add(millis(6999)).unwrap()).await;
+        assert!(!is_bound(address));
+        tokio::time::sleep_until(enabled.checked_add(millis(7001)).unwrap()).await;
+        assert!(is_bound(address));
+
+        channel.disable().await.unwrap();
+        settle().await;
+        let blocker = std::net::UdpSocket::bind(address).unwrap();
+        channel.enable().await.unwrap();
+        let enabled = tokio::time::Instant::now();
+        settle().await;
+        drop(blocker);
+
+        // the bind that succeeded reset the delay to its minimum
+        tokio::time::sleep_until(enabled.checked_add(millis(999)).unwrap()).await;
+        assert!(!is_bound(address));
+        tokio::time::sleep_until(enabled.checked_add(millis(1001)).unwrap()).await;
+        assert!(is_bound(address));
+    })
+    .await;
+}
+
+// catches a builder whose `enable` the master ignores
+#[tokio::test(start_paused = true)]
+async fn master_enabled_by_its_builder_binds_without_being_enabled() {
+    watchdog(async {
+        let (address, reservation) = reserve();
+        let (mut builder, _channel) = UdpMasterBuilder::new(master_config());
+        builder.enable();
+        drop(reservation);
+        tokio::spawn(builder.udp(UdpEndpoint::new(address)).run());
+        settle().await;
+        assert!(is_bound(address));
+        exchange_with_master(address).await;
+    })
+    .await;
+}
+
+// catches an association added before the run that loses its destination
+#[tokio::test]
+async fn master_udp_association_added_before_the_run_reads_from_its_destination() {
+    watchdog(async {
+        let (master, master_reservation) = reserve();
+        let (outstation, outstation_reservation) = reserve();
+        drop((master_reservation, outstation_reservation));
+        let _outstation = spawn_quiet_outstation(outstation, master);
+
+        let (mut builder, _channel) = UdpMasterBuilder::new(master_config());
+        builder.enable();
+        let association = builder
+            .add_association(
+                EndpointAddress::try_new(1024).unwrap(),
+                outstation,
+                AssociationConfig::quiet(),
+                Box::new(NullReadHandler),
+                Box::new(NullAssociationHandler),
+                Box::new(NullAssociationInformation),
+            )
+            .unwrap()
+            .into_handle();
+        tokio::spawn(builder.udp(UdpEndpoint::new(master)).run());
+        assert_eq!(association.read(class0_read()).await, Ok(()));
+    })
+    .await;
+}
+
 struct NullAssociationInformation;
 impl AssociationInformation for NullAssociationInformation {}
 
@@ -376,11 +464,11 @@ fn spawn_quiet_outstation(local: SocketAddr, master: SocketAddr) -> OutstationHa
 async fn spawn_associated_master(
     local: SocketAddr,
     destination: SocketAddr,
-) -> (MasterChannel, AssociationHandle) {
+) -> (UdpMasterChannel, AssociationHandle) {
     let channel = spawn_master(local);
     channel.enable().await.unwrap();
     let association = channel
-        .add_udp_association(
+        .add_association(
             EndpointAddress::try_new(1024).unwrap(),
             destination,
             AssociationConfig::quiet(),

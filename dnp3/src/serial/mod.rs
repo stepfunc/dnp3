@@ -183,11 +183,11 @@ pub(crate) fn open(path: &str, settings: SerialSettings) -> tokio_serial::Result
     SerialStream::open(&builder)
 }
 
-pub use master::*;
 pub use outstation::*;
+pub use port::*;
 
-mod master;
 pub(crate) mod outstation;
+mod port;
 pub(crate) mod task;
 
 #[cfg(test)]

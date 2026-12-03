@@ -11,6 +11,7 @@ use crate::session::connection::{run_connection, Connection, OpenError};
 use crate::session::Session;
 use crate::tcp::{
     ClientConnectionHandler, ClientState, ConnectionInfo, EndpointInner, PostConnectionHandler,
+    TcpClient,
 };
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -36,21 +37,20 @@ pub(crate) struct ClientTask {
     session: Session,
     connect_handler: Box<dyn ClientConnectionHandler>,
     post_connection: PostConnectionHandler,
+    no_delay: bool,
     listener: Box<dyn Listener<ClientState>>,
 }
 
 impl ClientTask {
-    pub(crate) fn new(
-        session: Session,
-        connect_handler: Box<dyn ClientConnectionHandler>,
-        post_connection: PostConnectionHandler,
-        listener: Box<dyn Listener<ClientState>>,
-    ) -> Self {
+    /// A task running `session` over connections that `client` makes; the session already has the
+    /// client's link error mode
+    pub(crate) fn new(session: Session, client: TcpClient) -> Self {
         Self {
-            connect_handler,
-            post_connection,
+            connect_handler: client.handler,
+            post_connection: client.post_connection,
+            no_delay: client.no_delay,
             session,
-            listener,
+            listener: client.listener,
         }
     }
 
@@ -204,7 +204,7 @@ impl ClientTask {
             }
         };
 
-        crate::tcp::configure_client(&stream);
+        crate::tcp::configure_no_delay(self.no_delay, &stream);
 
         let phys = self.post_connection.post_connect(stream, &addr).await?;
 
@@ -268,8 +268,10 @@ mod tests {
     use crate::app::NullListener;
     use crate::link::reader::LinkModes;
     use crate::link::EndpointAddress;
-    use crate::master::{MasterChannel, MasterChannelConfig, MasterChannelType};
-    use crate::tcp::{wire_master_client, Endpoint};
+    use crate::master::session::task::MasterTask;
+    use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
+    use crate::tcp::Endpoint;
+    use crate::util::lifecycle::Enabled;
     use crate::util::test_support::{watchdog, Timeline};
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -385,15 +387,44 @@ mod tests {
             attempts: attempts.into(),
             events: tx,
         };
-        let (task, channel) = wire_master_client(
-            LinkModes::test(),
-            MasterChannelType::Stream,
-            Box::new(handler),
-            MasterChannelConfig::new(EndpointAddress::raw(1)),
+        let (session, channel) = master_session();
+        let client = TcpClient {
             post_connection,
-            listener,
-        );
-        (task, rx, channel)
+            ..TcpClient::with_handler(Box::new(handler)).listener(listener)
+        };
+        (ClientTask::new(session, client), rx, channel)
+    }
+
+    /// a disabled master session, with the channel that keeps it from shutting down
+    fn master_session() -> (Session, MasterChannel) {
+        let config = MasterChannelConfig::new(MasterConfig::new(EndpointAddress::raw(1)));
+        let (channel, messages) = MasterChannel::create(config.request_queue_size);
+        let task = MasterTask::new(Enabled::No, LinkModes::test(), config, messages);
+        (Session::master(task), channel)
+    }
+
+    // catches a connection whose TCP_NODELAY ignores the client's setting
+    #[tokio::test]
+    async fn the_connection_gets_the_no_delay_of_its_client() {
+        watchdog(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let endpoints = || crate::tcp::EndpointList::new(addr.to_string());
+            for (client, expected) in [
+                (TcpClient::new(endpoints()), true),
+                (TcpClient::new(endpoints()).no_delay(false), false),
+            ] {
+                let (session, _channel) = master_session();
+                let mut task = ClientTask::new(session, client);
+                let socket = TcpSocket::new_v4().unwrap();
+                let phys = task.connect_socket(socket, addr, None).await.unwrap();
+                let crate::phys::PhysIo::Tcp(stream) = phys.io() else {
+                    panic!("not a TCP stream");
+                };
+                assert_eq!(stream.nodelay().unwrap(), expected);
+            }
+        })
+        .await;
     }
 
     fn events(rx: &mut UnboundedReceiver<Event>) -> Vec<Event> {

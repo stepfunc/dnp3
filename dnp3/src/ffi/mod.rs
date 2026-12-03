@@ -23,7 +23,8 @@ use crate::master::error::{
 };
 use crate::master::file::BlockNumber;
 use crate::master::file::{FileError, FileErrorKind};
-use crate::master::{AssociationHandle, MasterChannel, PollHandle};
+use crate::master::Channel;
+use crate::master::{AssociationHandle, MasterChannel, PollHandle, UdpMasterChannel};
 use crate::outstation::database::{AttrDefError, AttrDefErrorKind};
 
 /// Construct a [`Shutdown`] value for FFI promise drop handlers.
@@ -31,9 +32,53 @@ pub fn shutdown() -> Shutdown {
     Shutdown
 }
 
-/// A handle to the association with `address` on `channel`, which the bindings identify by address
-pub fn association(address: EndpointAddress, channel: MasterChannel) -> AssociationHandle {
-    AssociationHandle::new(address, channel)
+/// The queue to a master task, which both kinds of channel share
+#[derive(Clone, Debug)]
+pub struct Requests(pub(crate) Channel);
+
+impl Requests {
+    /// Shut the master down
+    pub fn shutdown(&self) {
+        self.0.shutdown();
+    }
+
+    /// Enable the master's communication
+    pub async fn enable(&self) -> Result<(), Shutdown> {
+        self.0.enable().await
+    }
+
+    /// Disable the master's communication
+    pub async fn disable(&self) -> Result<(), Shutdown> {
+        self.0.disable().await
+    }
+
+    /// The master's decode level
+    pub async fn get_decode_level(&self) -> Result<crate::decode::DecodeLevel, Shutdown> {
+        self.0.get_decode_level().await
+    }
+
+    /// Remove the association with `address`
+    pub async fn remove_association(&self, address: EndpointAddress) -> Result<(), Shutdown> {
+        self.0.remove_association(address).await
+    }
+}
+
+impl From<&MasterChannel> for Requests {
+    fn from(channel: &MasterChannel) -> Self {
+        Self(channel.inner().clone())
+    }
+}
+
+impl From<&UdpMasterChannel> for Requests {
+    fn from(channel: &UdpMasterChannel) -> Self {
+        Self(channel.inner().clone())
+    }
+}
+
+/// A handle to the association with `address` on the master `requests` reach, which the bindings
+/// identify by address
+pub fn association(address: EndpointAddress, requests: &Requests) -> AssociationHandle {
+    AssociationHandle::new(address, requests.0.clone())
 }
 
 /// A handle to the poll with `id` on `association`, which the bindings identify by id
@@ -208,8 +253,6 @@ pub enum AssociationErrorClass {
     Shutdown,
     /// Duplicate association address.
     DuplicateAddress,
-    /// Wrong channel type for this operation.
-    WrongChannelType,
 }
 
 impl From<AssociationError> for AssociationErrorClass {
@@ -217,7 +260,6 @@ impl From<AssociationError> for AssociationErrorClass {
         match err.0 {
             AssociationErrorKind::Shutdown => Self::Shutdown,
             AssociationErrorKind::DuplicateAddress(_) => Self::DuplicateAddress,
-            AssociationErrorKind::WrongChannelType { .. } => Self::WrongChannelType,
         }
     }
 }

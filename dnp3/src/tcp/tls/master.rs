@@ -9,15 +9,8 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::app::{ConnectStrategy, Listener};
-use crate::link::LinkErrorMode;
-use crate::master::{MasterChannel, MasterChannelConfig};
 use crate::phys::{PhysLayer, Socket};
 use crate::tcp::tls::{HandshakeError, MinTlsVersion, TlsError};
-use crate::tcp::{
-    spawn_master_client, ClientConnectionHandler, ClientState, ConnectOptions, SimpleConnectHandler,
-};
-use crate::tcp::{EndpointList, PostConnectionHandler};
 
 use tokio_rustls::rustls;
 use tokio_rustls::rustls::pki_types::{IpAddr, ServerName};
@@ -36,66 +29,6 @@ impl std::fmt::Debug for TlsClientConfig {
             .field("server_name", &self.server_name)
             .finish_non_exhaustive()
     }
-}
-
-/// Spawn a task onto the `Tokio` runtime. The task runs until it is shut down with
-/// [`MasterChannel::shutdown`](crate::master::MasterChannel::shutdown), or until the returned
-/// handle and every `AssociationHandle` created from it are dropped.
-///
-/// **Note**: This function may only be called from within the runtime itself, and panics otherwise.
-/// Use Runtime::enter() if required.
-pub fn spawn_master_tls_client(
-    link_error_mode: LinkErrorMode,
-    config: MasterChannelConfig,
-    endpoints: EndpointList,
-    connect_strategy: ConnectStrategy,
-    listener: Box<dyn Listener<ClientState>>,
-    tls_config: TlsClientConfig,
-) -> MasterChannel {
-    spawn_master_tls_client_2(
-        link_error_mode,
-        config,
-        endpoints,
-        connect_strategy,
-        ConnectOptions::default(),
-        listener,
-        tls_config,
-    )
-}
-
-/// Just like [spawn_master_tls_client], but this variant was added later to also accept and
-/// apply [ConnectOptions]
-pub fn spawn_master_tls_client_2(
-    link_error_mode: LinkErrorMode,
-    config: MasterChannelConfig,
-    endpoints: EndpointList,
-    connect_strategy: ConnectStrategy,
-    connect_options: ConnectOptions,
-    listener: Box<dyn Listener<ClientState>>,
-    tls_config: TlsClientConfig,
-) -> MasterChannel {
-    let handler = SimpleConnectHandler::create(endpoints, connect_options, connect_strategy);
-    spawn_master_tls_client_3(link_error_mode, config, handler, listener, tls_config)
-}
-
-/// Just like [spawn_master_tls_client_2], but this variant provides fine-grained
-/// control over the connection management using a user-defined implementation
-/// of [`ClientConnectionHandler`]
-pub fn spawn_master_tls_client_3(
-    link_error_mode: LinkErrorMode,
-    config: MasterChannelConfig,
-    connection_handler: Box<dyn ClientConnectionHandler>,
-    listener: Box<dyn Listener<ClientState>>,
-    tls_config: TlsClientConfig,
-) -> MasterChannel {
-    spawn_master_client(
-        link_error_mode,
-        config,
-        connection_handler,
-        PostConnectionHandler::Tls(tls_config),
-        listener,
-        |name| tracing::info_span!("dnp3-master-tls-client", "endpoint" = ?name),
-    )
 }
 
 impl TlsClientConfig {

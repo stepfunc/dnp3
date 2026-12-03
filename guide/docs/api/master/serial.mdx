@@ -25,8 +25,12 @@ values={[
 <TabItem value="Rust">
 
 ```rust
-{{#include ../examples/master/src/main.rs:create_serial_channel}}
+{{#include ../examples/master/src/main.rs:create_serial_port}}
 ```
+
+In Rust, `MasterBuilder::serial` binds the master to a `SerialPort`, whose `RetryStrategy` sets the retry delay. To find a
+missing or busy port before the master runs, open it first with `SerialPort::open` and pass the result to
+`MasterBuilder::open_serial`.
 
 </TabItem>
 <TabItem value="C">

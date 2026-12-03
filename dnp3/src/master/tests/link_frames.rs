@@ -29,7 +29,7 @@ use crate::master::tests::harness::{
 };
 use crate::master::{
     AssociationHandle, AssociationInformation, Classes, MasterChannel, MasterChannelConfig,
-    MasterChannelType, ReadRequest, ReadType, TaskError, TaskType,
+    MasterConfig, ReadRequest, ReadType, TaskError, TaskType,
 };
 use crate::phys::PhysLayer;
 use crate::util::lifecycle::{Enabled, RunError};
@@ -98,20 +98,16 @@ impl Harness {
     async fn create(info: Box<dyn AssociationInformation>) -> Self {
         let (io, handle) = sfio_tokio_mock_io::mock();
         let mut io = PhysLayer::mock(io);
-        let (master, rx) = MasterChannel::create(
-            MasterChannelType::Stream,
-            crate::util::channel::DEFAULT_QUEUE_SIZE,
-        );
+        let (master, rx) = MasterChannel::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
         let mut task = MasterTask::new(
             Enabled::Yes,
             LinkModes::stream(LinkErrorMode::Discard),
-            MasterChannelConfig {
-                master_address: MASTER,
-                decode_level: DecodeLevel::nothing(),
-                tx_buffer_size: BufferSize::min(),
-                rx_buffer_size: BufferSize::min(),
-                request_queue_size: crate::util::channel::DEFAULT_QUEUE_SIZE,
-            },
+            MasterChannelConfig::new(
+                MasterConfig::new(MASTER)
+                    .tx_buffer_size(BufferSize::min())
+                    .rx_buffer_size(BufferSize::min()),
+            )
+            .decode_level(DecodeLevel::nothing()),
             rx,
         );
         let task = tokio::spawn(async move { task.run(&mut io).await });
