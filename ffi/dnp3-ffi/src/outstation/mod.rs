@@ -194,8 +194,8 @@ pub unsafe fn outstation_server_create_tls_server(
         err
     })?;
 
-    let server =
-        dnp3::tcp::Server::new(tcp_server(address), link_error_mode.into()).tls(tls_config);
+    let mut server = dnp3::tcp::Server::new(tcp_server(address), link_error_mode.into());
+    server.tls(tls_config);
 
     Ok(Box::into_raw(Box::new(OutstationServer::new(
         runtime.clone(),
@@ -719,7 +719,7 @@ fn convert_outstation_config(
     let database = DatabaseConfig::new(config.event_buffer_config().into())
         .class_zero(config.class_zero.into())
         .max_read_selection(config.max_read_request_headers);
-    Ok(OutstationBuilder::new(outstation, Database::new(database)).decode_level(decode_level))
+    Ok(OutstationBuilder::new(outstation, database).decode_level(decode_level))
 }
 
 impl Listener<ConnectionState> for ffi::ConnectionStateListener {

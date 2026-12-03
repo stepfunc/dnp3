@@ -672,11 +672,13 @@ async fn an_outstation_parses_zero_length_strings_only_if_its_config_says_to() {
     watchdog(async {
         // WRITE g110v0 (an octet string of zero length) with a start/stop of 0 to 0
         let write = [0xC0, 0x02, 110, 0, 0x00, 0, 0];
-        let config = get_default_config().parse_zero_length_strings(true);
-        new_harness(config)
+        // both exist before either is asked, so neither can see a setting the other overwrote
+        let mut parsing = new_harness(get_default_config().parse_zero_length_strings(true));
+        let mut rejecting = new_harness(get_default_config());
+        parsing
             .test_request_response(&write, &empty_response(0, iin2::OBJECT_UNKNOWN))
             .await;
-        new_harness(get_default_config())
+        rejecting
             .test_request_response(&write, &empty_response(0, iin2::PARAMETER_ERROR))
             .await;
     })

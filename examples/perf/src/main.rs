@@ -269,32 +269,33 @@ impl Pair {
             LinkErrorMode::Close,
         );
 
-        // set up the database
-        let mut db = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(100)));
-        for i in 0..=config.max_index {
-            db.add(
-                i,
-                Some(EventClass::Class1),
-                BinaryInputConfig::default()
-                    .s_var(StaticBinaryInputVariation::Group1Var2)
-                    .e_var(EventBinaryInputVariation::Group2Var2),
-            );
-            db.add(
-                i,
-                Some(EventClass::Class1),
-                CounterConfig::default()
-                    .s_var(StaticCounterVariation::Group20Var2)
-                    .e_var(EventCounterVariation::Group22Var5),
-            );
-            db.add(
-                i,
-                Some(EventClass::Class1),
-                AnalogInputConfig::default()
-                    .s_var(StaticAnalogInputVariation::Group30Var1)
-                    .e_var(EventAnalogInputVariation::Group32Var3),
-            );
-        }
-        let builder = OutstationBuilder::new(Self::get_outstation_config(), db)
+        let database = DatabaseConfig::new(EventBufferConfig::all_types(100));
+        let builder = OutstationBuilder::new(Self::get_outstation_config(), database)
+            .database(|db| {
+                for i in 0..=config.max_index {
+                    db.add(
+                        i,
+                        Some(EventClass::Class1),
+                        BinaryInputConfig::default()
+                            .s_var(StaticBinaryInputVariation::Group1Var2)
+                            .e_var(EventBinaryInputVariation::Group2Var2),
+                    );
+                    db.add(
+                        i,
+                        Some(EventClass::Class1),
+                        CounterConfig::default()
+                            .s_var(StaticCounterVariation::Group20Var2)
+                            .e_var(EventCounterVariation::Group22Var5),
+                    );
+                    db.add(
+                        i,
+                        Some(EventClass::Class1),
+                        AnalogInputConfig::default()
+                            .s_var(StaticAnalogInputVariation::Group30Var1)
+                            .e_var(EventAnalogInputVariation::Group32Var3),
+                    );
+                }
+            })
             .decode_level(config.outstation_level);
         let (outstation, task) = server
             .add_outstation(builder, AddressFilter::Any, NullListener::create())

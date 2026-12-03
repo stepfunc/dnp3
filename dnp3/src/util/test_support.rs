@@ -22,7 +22,7 @@ use tokio::time::Instant;
 
 use crate::app::{Listener, MaybeAsync};
 use crate::link::EndpointAddress;
-use crate::outstation::database::{Database, DatabaseConfig, EventBufferConfig};
+use crate::outstation::database::{DatabaseConfig, EventBufferConfig};
 use crate::outstation::{
     DefaultControlHandler, OutstationApplication, OutstationBuilder, OutstationConfig,
     OutstationInformation, OutstationTask,
@@ -66,8 +66,7 @@ pub(crate) fn outstation_config(outstation: u16, master: u16) -> OutstationConfi
 
 /// A builder of the outstation `config` describes, with an empty database that buffers no events
 pub(crate) fn outstation_builder(config: OutstationConfig) -> OutstationBuilder {
-    let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(0)));
-    OutstationBuilder::new(config, database)
+    OutstationBuilder::new(config, DatabaseConfig::new(EventBufferConfig::all_types(0)))
 }
 
 /// Spawn `task` with handlers that do nothing

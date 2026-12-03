@@ -552,9 +552,11 @@ impl From<AttrDefErrorKind> for AttrDefError {
 
 /// The points, events and attributes of an outstation
 ///
-/// Create it with [`Database::new`], add its points, then give it to an
-/// [`OutstationBuilder`](crate::outstation::OutstationBuilder). The outstation's
-/// [`DatabaseHandle`] then changes it in transactions.
+/// An [`OutstationBuilder`](crate::outstation::OutstationBuilder) creates it from a
+/// [`DatabaseConfig`]; add its points with
+/// [`OutstationBuilder::database`](crate::outstation::OutstationBuilder::database), then change it
+/// through the outstation's [`DatabaseHandle`] in transactions. It has no public constructor, so a
+/// transaction can't replace the outstation's database with another.
 pub struct Database {
     pub(crate) inner: details::database::Database,
     max_read_selection: u16,
@@ -568,7 +570,7 @@ impl std::fmt::Debug for Database {
 
 impl Database {
     /// An empty database, configured by `config`
-    pub fn new(config: DatabaseConfig) -> Self {
+    pub(crate) fn new(config: DatabaseConfig) -> Self {
         Self::create(
             config.max_read_selection,
             config.class_zero,
@@ -651,6 +653,7 @@ fn warn_output_status_events_outside_class_zero(
 pub struct DatabaseHandle {
     inner: Arc<Mutex<Database>>,
     notify: Arc<tokio::sync::Notify>,
+    max_read_selection: u16,
 }
 
 impl std::fmt::Debug for DatabaseHandle {
@@ -705,6 +708,7 @@ impl DatabaseHandle {
 
     pub(crate) fn from_database(database: Database) -> Self {
         Self {
+            max_read_selection: database.max_read_selection,
             inner: Arc::new(Mutex::new(database)),
             notify: Arc::new(tokio::sync::Notify::new()),
         }
@@ -712,7 +716,7 @@ impl DatabaseHandle {
 
     /// The number of object headers a READ may select, which a deferred READ also holds
     pub(crate) fn max_read_selection(&self) -> u16 {
-        self.with_database(|db| db.max_read_selection)
+        self.max_read_selection
     }
 
     pub(crate) fn get_events_info(&self) -> EventsInfo {

@@ -11,7 +11,7 @@ use tracing::Instrument;
 
 use crate::decode::DecodeLevel;
 use crate::link::reader::LinkModes;
-use crate::outstation::database::Database;
+use crate::outstation::database::{Database, DatabaseConfig};
 use crate::outstation::session::task::{OutstationSetup, OutstationTask as Session};
 use crate::outstation::{
     ControlHandler, OutstationApplication, OutstationConfig, OutstationHandle,
@@ -28,9 +28,9 @@ use crate::util::lifecycle::Enabled;
 
 /// Builds an outstation from its configuration and database
 ///
-/// Give the builder a transport to get the outstation's [`OutstationHandle`] and the
-/// [`OutstationTask`] that runs it, or add it to a [`Server`](crate::tcp::Server). The database can
-/// be changed through the handle before the task runs.
+/// Add the database's points with [`database`](Self::database), then give the builder a transport
+/// to get the outstation's [`OutstationHandle`] and the [`OutstationTask`] that runs it, or add it
+/// to a [`Server`](crate::tcp::Server).
 pub struct OutstationBuilder {
     config: OutstationConfig,
     database: Database,
@@ -84,13 +84,20 @@ struct Handlers {
 }
 
 impl OutstationBuilder {
-    /// An outstation configured by `config`, with the points of `database`
-    pub fn new(config: OutstationConfig, database: Database) -> Self {
+    /// An outstation configured by `config`, with an empty database configured by `database`
+    pub fn new(config: OutstationConfig, database: DatabaseConfig) -> Self {
         Self {
             config,
-            database,
+            database: Database::new(database),
             decode_level: DecodeLevel::nothing(),
         }
+    }
+
+    /// Change the outstation's database, such as to add its points, before it exists
+    #[must_use]
+    pub fn database(mut self, setup: impl FnOnce(&mut Database)) -> Self {
+        setup(&mut self.database);
+        self
     }
 
     /// Initial decode level (default: [`DecodeLevel::nothing`])
@@ -140,7 +147,9 @@ impl OutstationTask {
     /// The future that runs the outstation with its handlers
     ///
     /// It completes when the outstation is shut down with [`OutstationHandle::shutdown`], or when
-    /// every clone of its handle has been dropped.
+    /// every clone of its handle has been dropped. An outstation added to a
+    /// [`Server`](crate::tcp::Server) also completes when the server stops or is dropped, and the
+    /// server holds a clone of its handle until then.
     pub fn run(
         self,
         application: Box<dyn OutstationApplication>,
@@ -238,21 +247,24 @@ mod tests {
     use super::*;
     use crate::app::measurement::{BinaryInput, Flags, Time};
     use crate::outstation::database::{
-        Add, BinaryInputConfig, DatabaseConfig, EventBufferConfig, Update, UpdateOptions,
+        Add, BinaryInputConfig, EventBufferConfig, Update, UpdateOptions,
     };
     use crate::util::test_support::outstation_config;
 
-    // catches a builder that gives its outstation a new, empty database instead of the one it was
-    // built with; it also needs no runtime
+    // catches a builder that gives its outstation a new, empty database instead of the one filled
+    // through it; it also needs no runtime
     #[test]
-    fn the_handle_reaches_the_points_of_the_database_the_outstation_was_built_with() {
-        let mut database = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(0)));
-        database.add(0, None, BinaryInputConfig::default());
+    fn the_handle_reaches_the_points_added_through_the_builder() {
+        let database = DatabaseConfig::new(EventBufferConfig::all_types(0));
         let udp = OutstationUdpConfig::new(
             "127.0.0.1:20000".parse().unwrap(),
             "127.0.0.1:20001".parse().unwrap(),
         );
-        let (handle, _task) = OutstationBuilder::new(outstation_config(1024, 1), database).udp(udp);
+        let (handle, _task) = OutstationBuilder::new(outstation_config(1024, 1), database)
+            .database(|db| {
+                db.add(0, None, BinaryInputConfig::default());
+            })
+            .udp(udp);
 
         let value = BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0));
         assert!(handle.transaction(|db| db.update(0, &value, UpdateOptions::no_event())));

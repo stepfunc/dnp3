@@ -18,7 +18,7 @@ use std::time::Duration;
 use crate::app::RetryStrategy;
 use crate::link::EndpointAddress;
 use crate::master::{MasterBuilder, MasterChannel, MasterChannelConfig, MasterConfig};
-use crate::outstation::{OutstationConfig, OutstationHandle};
+use crate::outstation::OutstationHandle;
 use crate::serial::{PortState, SerialPort, SerialSettings};
 use crate::util::test_support::{
     outstation_builder, outstation_config, spawn_null_outstation, watchdog, Timeline,
@@ -31,19 +31,11 @@ const fn secs(x: u64) -> Duration {
 }
 
 fn spawn_outstation(path: &str, retry: RetryStrategy) -> (OutstationHandle, Timeline<PortState>) {
-    spawn_outstation_with(path, retry, outstation_config(1024, 1))
-}
-
-fn spawn_outstation_with(
-    path: &str,
-    retry: RetryStrategy,
-    config: OutstationConfig,
-) -> (OutstationHandle, Timeline<PortState>) {
     let (listener, timeline) = Timeline::new();
     let port = SerialPort::new(path, SerialSettings::default())
         .retry(retry)
         .listener(listener);
-    let (handle, task) = outstation_builder(config).serial(port);
+    let (handle, task) = outstation_builder(outstation_config(1024, 1)).serial(port);
     spawn_null_outstation(task);
     (handle, timeline)
 }
@@ -104,6 +96,7 @@ mod pty {
     use super::*;
     use crate::app::{Listener, MaybeAsync, Timeout};
     use crate::master::MasterTask;
+    use crate::outstation::OutstationConfig;
     use crate::util::test_support::{
         MASTER_REPLY, MASTER_REQUEST, NULL_UNSOLICITED_HEADER, OUTSTATION_REPLY, OUTSTATION_REQUEST,
     };

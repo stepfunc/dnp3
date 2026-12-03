@@ -293,9 +293,9 @@ async fn run_serial(
         ))
         .listener(LogListener::create("port"));
     let (outstation, task) = create_outstation(cli).serial(port);
+    spawn_outstation(task);
     // ANCHOR_END: create_serial_server
 
-    spawn_outstation(task);
     run_outstation(outstation).await
 }
 
@@ -305,7 +305,8 @@ async fn run_tls_server(
     cli: &CliArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // ANCHOR: create_tls_server
-    let server = Server::new(TcpServer::new(endpoint), LinkErrorMode::Close).tls(config);
+    let mut server = Server::new(TcpServer::new(endpoint), LinkErrorMode::Close);
+    server.tls(config);
     // ANCHOR_END: create_tls_server
 
     run_server(server, cli).await
@@ -333,9 +334,10 @@ async fn run_server(mut server: Server, cli: &CliArgs) -> Result<(), Box<dyn std
 /// The builder of the example's outstation, with a database holding its points
 fn create_outstation(cli: &CliArgs) -> OutstationBuilder {
     // ANCHOR: outstation_builder
-    let mut database = Database::new(DatabaseConfig::new(get_event_buffer_config()));
-    initialize_database(&mut database);
+    let database = DatabaseConfig::new(get_event_buffer_config());
     OutstationBuilder::new(get_outstation_config_from_cli(cli), database)
+        // add the points before the outstation exists
+        .database(initialize_database)
         // override the default decoding
         .decode_level(AppDecodeLevel::ObjectValues.into())
     // ANCHOR_END: outstation_builder
