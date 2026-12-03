@@ -289,8 +289,8 @@ fn spawn_stream_master(
     config: MasterChannelConfig,
     outstation_address: EndpointAddress,
     transport: impl FnOnce(MasterBuilder) -> MasterTask,
-    // ANCHOR: association_create
 ) -> Result<(Channel, AssociationHandle, PollHandle), Box<dyn std::error::Error>> {
+    // ANCHOR: association_create
     let (mut builder, channel) = MasterBuilder::new(config);
     let mut association = builder.add_association(
         outstation_address,

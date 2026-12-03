@@ -225,6 +225,9 @@ pub trait ConnectionHandler: Send + 'static {
     ///
     /// The session is already running, disabled: add associations through its channel and enable
     /// it. The session ends once the channel and every handle made from it have been dropped.
+    ///
+    /// The server accepts no other connection until this returns, so spawn anything that waits on
+    /// the outstation.
     fn start(
         &mut self,
         channel: MasterChannel,
@@ -243,6 +246,9 @@ pub trait ConnectionHandler: Send + 'static {
     ///
     /// The session is already running, disabled: add associations through its channel and enable
     /// it. The session ends once the channel and every handle made from it have been dropped.
+    ///
+    /// The server accepts no other connection until this returns, so spawn anything that waits on
+    /// the outstation.
     fn start_with_link_id(
         &mut self,
         channel: MasterChannel,

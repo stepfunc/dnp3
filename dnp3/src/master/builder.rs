@@ -4,8 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::collections::btree_map::Entry;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -79,7 +78,7 @@ impl std::fmt::Debug for UdpMasterBuilder {
 ///
 /// Returned by [`MasterBuilder::add_association`] and [`UdpMasterBuilder::add_association`]. It
 /// borrows the builder; [`into_handle`](Self::into_handle) releases it. Dropping it keeps the
-/// association.
+/// association; the master still shuts down once its channel and every handle are dropped.
 #[must_use = "the association is added either way; call .into_handle() to keep a handle to it"]
 pub struct AssociationBuilder<'a> {
     handle: AssociationHandle,
@@ -117,7 +116,9 @@ struct Setup {
     rx: RequestReceiver<Message>,
     config: MasterChannelConfig,
     enabled: Enabled,
-    associations: BTreeMap<EndpointAddress, PendingAssociation>,
+    /// in the order they were added, which the master keeps
+    associations: Vec<PendingAssociation>,
+    addresses: BTreeSet<EndpointAddress>,
 }
 
 /// An association added before the master runs, which the master creates when it starts
@@ -290,7 +291,8 @@ impl Setup {
             rx,
             config,
             enabled: Enabled::No,
-            associations: BTreeMap::new(),
+            associations: Vec::new(),
+            addresses: BTreeSet::new(),
         }
     }
 
@@ -301,19 +303,19 @@ impl Setup {
         config: AssociationConfig,
         callbacks: AssociationCallbacks,
     ) -> Result<AssociationBuilder<'_>, AssociationError> {
-        match self.associations.entry(address.link) {
-            Entry::Occupied(_) => Err(AssociationErrorKind::DuplicateAddress(address.link).into()),
-            Entry::Vacant(entry) => Ok(AssociationBuilder {
-                handle: AssociationHandle::new(address.link, channel.clone()),
-                association: entry.insert(PendingAssociation {
-                    address,
-                    config,
-                    callbacks,
-                    polls: Vec::new(),
-                    next_poll_id: 0,
-                }),
-            }),
+        if !self.addresses.insert(address.link) {
+            return Err(AssociationErrorKind::DuplicateAddress(address.link).into());
         }
+        Ok(AssociationBuilder {
+            handle: AssociationHandle::new(address.link, channel.clone()),
+            association: self.associations.push_mut(PendingAssociation {
+                address,
+                config,
+                callbacks,
+                polls: Vec::new(),
+                next_poll_id: 0,
+            }),
+        })
     }
 
     fn into_task(self, transport: Transport) -> MasterTask {
@@ -326,7 +328,7 @@ impl Setup {
     /// The master task, with the pending associations and their polls created now
     fn into_inner(self, link_modes: LinkModes) -> InnerMasterTask {
         let mut associations = AssociationMap::new();
-        for pending in self.associations.into_values() {
+        for pending in self.associations {
             let polls = pending.polls.into_iter().map(|x| (x.request, x.period));
             // the builder refused duplicate addresses, so this can't fail
             if let Err(err) = associations.register_with_polls(
@@ -653,6 +655,37 @@ mod tests {
             assert_eq!(
                 next_start(&mut starts).await,
                 (endpoint(4096), TaskType::UserRead)
+            );
+            first_poll.demand().await.unwrap();
+            assert_eq!(
+                next_start(&mut starts).await,
+                (endpoint(2048), TaskType::PeriodicPoll)
+            );
+        })
+        .await;
+    }
+
+    // catches associations that start in another order than they were added, such as by address
+    #[tokio::test(start_paused = true)]
+    async fn associations_added_before_the_run_start_in_the_order_added() {
+        watchdog(async {
+            let (listener, client) = silent_peer().await;
+            let (mut builder, _channel) = MasterBuilder::new(config());
+            builder.enable();
+            let (tx, mut starts) = unbounded_channel();
+            for address in [endpoint(2048), endpoint(1024)] {
+                let config =
+                    AssociationConfig::quiet().startup_integrity_classes(Classes::class0());
+                let _association = builder
+                    .add_association(address, config, null(), null(), reporting(address, &tx))
+                    .unwrap();
+            }
+            tokio::spawn(builder.tcp_client(client).run());
+            let _stream = listener.accept().await.unwrap();
+
+            assert_eq!(
+                next_start(&mut starts).await,
+                (endpoint(2048), TaskType::StartupIntegrity)
             );
         })
         .await;
