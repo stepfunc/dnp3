@@ -357,7 +357,7 @@ pub trait Add<T> {
     /// Add a measurement to the database
     ///
     /// Returns false, leaving the database unchanged, if a point of this type already exists
-    /// at the index or the configuration is invalid (e.g. a NaN or negative analog deadband)
+    /// at the index
     ///
     /// A point added after a READ selected its range isn't part of that response, even if the
     /// response has fragments still to send. A later READ that selects the point reports it.

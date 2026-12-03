@@ -1171,16 +1171,15 @@ fn confirm(handle: &mut DatabaseHandle) -> (Vec<u64>, BufferState) {
 fn each_type_has_its_own_event_limit() {
     let mut handle = handle_with(
         ClassZeroConfig::default(),
-        EventBufferConfig {
-            max_binary: 1,
-            max_double_binary: 2,
-            max_binary_output_status: 3,
-            max_counter: 4,
-            max_frozen_counter: 5,
-            max_analog: 6,
-            max_analog_output_status: 7,
-            max_octet_string: 8,
-        },
+        EventBufferConfig::no_events()
+            .max_binary(1)
+            .max_double_binary(2)
+            .max_binary_output_status(3)
+            .max_counter(4)
+            .max_frozen_counter(5)
+            .max_analog(6)
+            .max_analog_output_status(7)
+            .max_octet_string(8),
     );
     handle.transaction(|db| {
         let mut id = 0;
@@ -1281,16 +1280,15 @@ const CLASS_0_HEADERS: [&[u8]; 8] = [
 fn class_zero_reports_each_enabled_type_in_order() {
     let only = |n: usize| {
         let [a, b, c, d, e, f, g, h]: [bool; 8] = std::array::from_fn(|i| i == n);
-        ClassZeroConfig {
-            binary: a,
-            double_bit_binary: b,
-            binary_output_status: c,
-            counter: d,
-            frozen_counter: e,
-            analog: f,
-            analog_output_status: g,
-            octet_string: h,
-        }
+        ClassZeroConfig::default()
+            .binary(a)
+            .double_bit_binary(b)
+            .binary_output_status(c)
+            .counter(d)
+            .frozen_counter(e)
+            .analog(f)
+            .analog_output_status(g)
+            .octet_string(h)
     };
     for (n, expected) in CLASS_0_HEADERS.iter().enumerate() {
         let mut handle = handle_with(only(n), EventBufferConfig::all_types(10));
@@ -1298,16 +1296,15 @@ fn class_zero_reports_each_enabled_type_in_order() {
         assert_eq!(read(&mut handle, &CLASS_0), ok(expected));
     }
 
-    let all = ClassZeroConfig {
-        binary: true,
-        double_bit_binary: true,
-        binary_output_status: true,
-        counter: true,
-        frozen_counter: true,
-        analog: true,
-        analog_output_status: true,
-        octet_string: true,
-    };
+    let all = ClassZeroConfig::default()
+        .binary(true)
+        .double_bit_binary(true)
+        .binary_output_status(true)
+        .counter(true)
+        .frozen_counter(true)
+        .analog(true)
+        .analog_output_status(true)
+        .octet_string(true);
     let mut handle = handle_with(all, EventBufferConfig::all_types(10));
     handle.transaction(all_types);
     assert_eq!(read(&mut handle, &CLASS_0), ok(&CLASS_0_HEADERS.concat()));
@@ -2119,16 +2116,7 @@ fn the_most_events_of_a_type_fit_in_one_header() {
     let max = u16::MAX;
     let mut handle = handle_with(
         ClassZeroConfig::default(),
-        EventBufferConfig {
-            max_binary: max,
-            max_double_binary: 0,
-            max_binary_output_status: 0,
-            max_counter: 0,
-            max_frozen_counter: 0,
-            max_analog: 0,
-            max_analog_output_status: 0,
-            max_octet_string: 0,
-        },
+        EventBufferConfig::no_events().max_binary(max),
     );
     handle.transaction(|db| {
         db.add(
