@@ -172,6 +172,16 @@ namespace dnp3_tests
             public void UnsolicitedResponse(bool isDuplicate, byte seq) { }
         }
 
+        // no startup integrity poll or unsolicited setup, so only the test's own requests are made
+        internal static AssociationConfig QuietAssociation()
+        {
+            var config = new AssociationConfig();
+            config.SetDisableUnsolClasses(EventClasses.None());
+            config.SetEnableUnsolClasses(EventClasses.None());
+            config.SetStartupIntegrityClasses(Classes.None());
+            return config;
+        }
+
         [TestMethod]
         [Timeout(60000)]
         public async Task MasterReadsAndOperatesOutstation()
@@ -179,16 +189,13 @@ namespace dnp3_tests
             var runtime = new Runtime(new RuntimeConfig { NumCoreThreads = 2 });
             try
             {
-                var server = OutstationServer.CreateTcpServer(runtime, LinkErrorMode.Close, Endpoint);
+                var server = OutstationServer.Create(runtime, new TcpServer(Endpoint), LinkErrorMode.Close);
                 var controlHandler = new ControlHandler();
-                server.AddOutstation(
-                    new OutstationConfig(OutstationAddress, MasterAddress, EventBufferConfig.NoEvents()),
-                    new OutstationApplication(),
-                    new OutstationInformation(),
-                    controlHandler,
-                    dnp3.functional.ConnectionStateListener.create(state => { }),
-                    AddressFilter.Any()
-                ).Transaction(db =>
+                var builder = new OutstationBuilder(
+                    new OutstationConfig(OutstationAddress, MasterAddress),
+                    new DatabaseConfig(EventBufferConfig.NoEvents())
+                );
+                builder.Database(db =>
                 {
                     var online = new Flags(Flag.Online);
                     db.AddBinaryInput(0, EventClass.None, new BinaryInputConfig());
@@ -196,25 +203,34 @@ namespace dnp3_tests
                     db.UpdateBinaryInput(new BinaryInput(0, true, online, Timestamp.InvalidTimestamp()), UpdateOptions.DetectEvent());
                     db.UpdateAnalogInput(new AnalogInput(0, 42.0, online, Timestamp.InvalidTimestamp()), UpdateOptions.DetectEvent());
                 });
+                server.StartOutstation(
+                    builder,
+                    AddressFilter.Any(),
+                    dnp3.functional.ConnectionStateListener.create(state => { }),
+                    new OutstationApplication(),
+                    new OutstationInformation(),
+                    controlHandler
+                );
+                // the started outstation took the builder: what's left only reports that it was consumed
+                var consumed = Assert.ThrowsException<ParamException>(() => builder.Database(db => { }));
+                Assert.AreEqual(ParamError.Consumed, consumed.error);
                 server.Bind();
 
                 var connected = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                var channel = MasterChannel.CreateTcpChannel(
-                    runtime,
-                    LinkErrorMode.Close,
-                    new MasterChannelConfig(MasterAddress),
-                    new EndpointList(Endpoint),
-                    new ConnectStrategy(),
-                    dnp3.functional.ClientStateListener.create(state =>
-                    {
-                        if (state == ClientState.Connected) connected.TrySetResult(true);
-                    })
-                );
+                var client = new TcpClient(new EndpointList(Endpoint));
+                client.SetListener(dnp3.functional.ClientStateListener.create(state =>
+                {
+                    if (state == ClientState.Connected) connected.TrySetResult(true);
+                }));
+                var channel = MasterChannel.StartTcpClient(runtime, new MasterChannelConfig(MasterAddress), client);
+                // the channel took the client: what's left only reports that it was consumed
+                var clientConsumed = Assert.ThrowsException<ParamException>(() => client.SetNoDelay(false));
+                Assert.AreEqual(ParamError.Consumed, clientConsumed.error);
                 // no startup integrity poll or unsolicited setup, so only the test's own requests are made
                 var readHandler = new ReadHandler();
                 var association = channel.AddAssociation(
                     OutstationAddress,
-                    new AssociationConfig(EventClasses.None(), EventClasses.None(), Classes.None(), EventClasses.None()),
+                    QuietAssociation(),
                     readHandler,
                     dnp3.functional.AssociationHandler.create(() => UtcTimestamp.Invalid()),
                     new AssociationInformation()

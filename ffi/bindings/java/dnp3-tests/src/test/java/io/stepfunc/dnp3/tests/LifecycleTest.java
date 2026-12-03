@@ -46,18 +46,18 @@ class LifecycleTest {
     return "127.0.0.1:" + port;
   }
 
-  static OutstationConfig outstationConfig(UShort address) {
-    return new OutstationConfig(address, MASTER_ADDRESS, EventBufferConfig.noEvents());
+  static OutstationBuilder builder(OutstationConfig config) {
+    return new OutstationBuilder(config, new DatabaseConfig(EventBufferConfig.noEvents()));
   }
 
   static Outstation addOutstation(OutstationServer server, UShort address, AddressFilter filter) {
-    return server.addOutstation(
-        outstationConfig(address),
+    return server.startOutstation(
+        builder(new OutstationConfig(address, MASTER_ADDRESS)),
+        filter,
+        state -> {},
         new SmokeTest.TestOutstationApplication(),
         new SmokeTest.TestOutstationInformation(),
-        new SmokeTest.TestControlHandler(),
-        state -> {},
-        filter);
+        new SmokeTest.TestControlHandler());
   }
 
   static void addBinaryInput(Outstation outstation) {
@@ -73,8 +73,7 @@ class LifecycleTest {
 
   static AssociationConfig associationConfig() {
     // no startup integrity poll or unsolicited setup, so only the test's own requests are made
-    return new AssociationConfig(
-        EventClasses.none(), EventClasses.none(), Classes.none(), EventClasses.none());
+    return SmokeTest.quietAssociation();
   }
 
   static class Connected implements ClientStateListener {
@@ -93,13 +92,14 @@ class LifecycleTest {
   }
 
   static MasterChannel channel(Runtime runtime, String endpoint, ClientStateListener listener) {
-    return MasterChannel.createTcpChannel(
-        runtime,
-        LinkErrorMode.CLOSE,
-        new MasterChannelConfig(MASTER_ADDRESS),
-        new EndpointList(endpoint),
-        new ConnectStrategy(),
-        listener);
+    return channel(runtime, endpoint, listener, new MasterChannelConfig(MASTER_ADDRESS));
+  }
+
+  static MasterChannel channel(
+      Runtime runtime, String endpoint, ClientStateListener listener, MasterChannelConfig config) {
+    TcpClient client = new TcpClient(new EndpointList(endpoint));
+    client.setListener(listener);
+    return MasterChannel.startTcpClient(runtime, config, client);
   }
 
   static AssociationId addAssociation(MasterChannel channel, UShort address, ReadHandler handler) {
@@ -218,16 +218,12 @@ class LifecycleTest {
     AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, new ReadHandler() {});
     PollId poll = channel.addPoll(association, class0(), Duration.ofSeconds(60));
     MasterChannel udpChannel =
-        MasterChannel.createUdpChannel(
-            runtime,
-            new MasterChannelConfig(MASTER_ADDRESS),
-            "127.0.0.1:0",
-            LinkReadMode.DATAGRAM,
-            Duration.ofSeconds(1));
+        MasterChannel.startUdp(
+            runtime, new MasterChannelConfig(MASTER_ADDRESS), new UdpEndpoint("127.0.0.1:0"));
     OutstationServer configuring =
-        OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint(20111));
+        OutstationServer.create(runtime, new TcpServer(endpoint(20111)), LinkErrorMode.CLOSE);
     OutstationServer running =
-        OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint(20112));
+        OutstationServer.create(runtime, new TcpServer(endpoint(20112)), LinkErrorMode.CLOSE);
     Outstation outstation = addOutstation(running, OUTSTATION_ADDRESS, AddressFilter.any());
     running.bind();
 
@@ -286,6 +282,22 @@ class LifecycleTest {
     assertParamError(
         ParamError.RUNTIME_DESTROYED, () -> channel(runtime, UNUSED_ENDPOINT, state -> {}));
 
+    // a start that fails takes nothing: catches a start that consumes its builder or transport
+    // before it finds the runtime gone
+    OutstationBuilder builder = builder(new OutstationConfig(OUTSTATION_ADDRESS, MASTER_ADDRESS));
+    TcpClient client = new TcpClient(new EndpointList(UNUSED_ENDPOINT));
+    assertParamError(
+        ParamError.RUNTIME_DESTROYED,
+        () ->
+            builder.startTcpClient(
+                runtime,
+                client,
+                new SmokeTest.TestOutstationApplication(),
+                new SmokeTest.TestOutstationInformation(),
+                new SmokeTest.TestControlHandler()));
+    builder.setDecodeLevel(DecodeLevel.nothing());
+    client.setNoDelay(false);
+
     channel.shutdown();
     outstation.shutdown();
     running.shutdown();
@@ -301,7 +313,7 @@ class LifecycleTest {
     Runtime runtime = runtime(2);
     try {
       OutstationServer server =
-          OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint(20114));
+          OutstationServer.create(runtime, new TcpServer(endpoint(20114)), LinkErrorMode.CLOSE);
       Outstation outstation = addOutstation(server, OUTSTATION_ADDRESS, AddressFilter.any());
       addBinaryInput(outstation);
       server.bind();
@@ -373,7 +385,7 @@ class LifecycleTest {
     Runtime runtime = runtime(2);
     try {
       OutstationServer server =
-          OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint(20115));
+          OutstationServer.create(runtime, new TcpServer(endpoint(20115)), LinkErrorMode.CLOSE);
       Outstation outstation = addOutstation(server, OUTSTATION_ADDRESS, AddressFilter.any());
       outstation.shutdown();
 
@@ -394,7 +406,7 @@ class LifecycleTest {
     Runtime runtime = runtime(2);
     try {
       OutstationServer server =
-          OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint(20116));
+          OutstationServer.create(runtime, new TcpServer(endpoint(20116)), LinkErrorMode.CLOSE);
       Outstation stopped = addOutstation(server, ushort(1024), new AddressFilter("127.0.0.2"));
       Outstation running = addOutstation(server, ushort(1025), new AddressFilter("127.0.0.1"));
       addBinaryInput(running);
@@ -426,7 +438,7 @@ class LifecycleTest {
     Runtime runtime = runtime(2);
     try {
       OutstationServer server =
-          OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint(20117));
+          OutstationServer.create(runtime, new TcpServer(endpoint(20117)), LinkErrorMode.CLOSE);
       addOutstation(server, OUTSTATION_ADDRESS, AddressFilter.any());
       server.bind();
 
@@ -449,7 +461,7 @@ class LifecycleTest {
     Runtime runtime = runtime(2);
     try {
       OutstationServer server =
-          OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint(20118));
+          OutstationServer.create(runtime, new TcpServer(endpoint(20118)), LinkErrorMode.CLOSE);
       Outstation first = addOutstation(server, OUTSTATION_ADDRESS, AddressFilter.any());
       addBinaryInput(first);
       assertParamError(
@@ -479,7 +491,7 @@ class LifecycleTest {
     Runtime runtime = runtime(2);
     try {
       OutstationServer server =
-          OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint(20120));
+          OutstationServer.create(runtime, new TcpServer(endpoint(20120)), LinkErrorMode.CLOSE);
       addOutstation(server, OUTSTATION_ADDRESS, AddressFilter.any());
 
       CompletableFuture<ParamError> fromCallback = new CompletableFuture<>();
@@ -519,7 +531,7 @@ class LifecycleTest {
     Runtime runtime = runtime(2);
     try {
       OutstationServer server =
-          OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint(20121));
+          OutstationServer.create(runtime, new TcpServer(endpoint(20121)), LinkErrorMode.CLOSE);
       Outstation outstation = addOutstation(server, OUTSTATION_ADDRESS, AddressFilter.any());
 
       server.shutdown();
@@ -537,9 +549,9 @@ class LifecycleTest {
     Runtime runtime = runtime(2);
     try {
       MasterServer server =
-          MasterServer.createTcpServer(
+          MasterServer.start(
               runtime,
-              endpoint(20122),
+              new TcpServer(endpoint(20122)),
               new LinkIdConfig(),
               new ConnectionHandler() {
                 @Override
@@ -610,16 +622,19 @@ class LifecycleTest {
     Runtime runtime = runtime(1);
     try {
       OutstationServer server =
-          OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint(20123));
+          OutstationServer.create(runtime, new TcpServer(endpoint(20123)), LinkErrorMode.CLOSE);
       // the outstation's task takes the database lock right after this callback, with nothing
       // awaited in between, so once it runs the only worker is waiting for the lock
       CountDownLatch requestStarted = new CountDownLatch(1);
+      // no startup unsolicited response, which could take the lock first, or defer the read
+      // without this callback
+      OutstationConfig config = new OutstationConfig(OUTSTATION_ADDRESS, MASTER_ADDRESS);
+      config.setUnsolicited(false);
       Outstation outstation =
-          server.addOutstation(
-              // no startup unsolicited response, which could take the lock first, or defer the
-              // read without this callback
-              outstationConfig(OUTSTATION_ADDRESS)
-                  .withFeatures(new OutstationFeatures().withUnsolicited(false)),
+          server.startOutstation(
+              builder(config),
+              AddressFilter.any(),
+              state -> {},
               new SmokeTest.TestOutstationApplication(),
               new SmokeTest.TestOutstationInformation() {
                 @Override
@@ -627,9 +642,7 @@ class LifecycleTest {
                   requestStarted.countDown();
                 }
               },
-              new SmokeTest.TestControlHandler(),
-              state -> {},
-              AddressFilter.any());
+              new SmokeTest.TestControlHandler());
       addBinaryInput(outstation);
       server.bind();
 
@@ -674,7 +687,7 @@ class LifecycleTest {
     Runtime runtime = runtime(2);
     try {
       OutstationServer server =
-          OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint(20124));
+          OutstationServer.create(runtime, new TcpServer(endpoint(20124)), LinkErrorMode.CLOSE);
       addBinaryInput(addOutstation(server, OUTSTATION_ADDRESS, AddressFilter.any()));
       server.bind();
 
@@ -693,14 +706,9 @@ class LifecycleTest {
             }
           };
       Connected listener = new Connected();
-      MasterChannel channel =
-          MasterChannel.createTcpChannel(
-              runtime,
-              LinkErrorMode.CLOSE,
-              new MasterChannelConfig(MASTER_ADDRESS).withRequestQueueSize(ushort(2)),
-              new EndpointList(endpoint(20124)),
-              new ConnectStrategy(),
-              listener);
+      MasterChannelConfig config = new MasterChannelConfig(MASTER_ADDRESS);
+      config.setRequestQueueSize(ushort(2));
+      MasterChannel channel = channel(runtime, endpoint(20124), listener, config);
       AssociationId association = addAssociation(channel, OUTSTATION_ADDRESS, blocking);
       channel.enable();
       listener.await();

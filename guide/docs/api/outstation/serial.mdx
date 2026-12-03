@@ -8,8 +8,7 @@ slug: /api/outstation/serial_outstation
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-Use the `Outstation::CreateSerialSession2` method in the bindings, or `OutstationBuilder::serial` with a `SerialPort` in Rust, to create an outstation bound to a serial port. In addition to the common components, this method requires
-the following serial port parameters:
+Create a `SerialPort` and start the outstation on it with `OutstationBuilder::startSerial` in the bindings, or `OutstationBuilder::serial` in Rust. The port takes:
 
 * Path of the serial device (e.g., `COM3` on Windows or `/dev/ttyS3` on Linux)
 * `SerialSettings` struct:
@@ -18,9 +17,9 @@ the following serial port parameters:
   * Stop bits
   * Parity
   * Flow control
-* How long to wait before retrying the serial port if it cannot be opened or fails because it is removed from the OS: a fixed delay in the bindings, a `RetryStrategy` in Rust.
+* Optionally, a `RetryStrategy`: how long to wait before retrying the serial port if it cannot be opened or fails because it is removed from the OS (default: 1 second, backing off to 10).
 
-The method returns immediately and opens the port in the background, retrying as needed. The returned `Outstation` class behaves identically to other transport types.
+The outstation starts at once and opens the port in the background, retrying as needed. It behaves identically to outstations on other transports.
 
 The `LinkErrorMode` is internally set to `Discard` for serial communication channels since serial ports do not provide data integrity.
 
@@ -72,10 +71,6 @@ values={[
 </TabItem>
 </Tabs>
 
-:::warning
-There is also an `Outstation::CreateSerialSession` method which opens the port on the calling thread and fails if it is not immediately available. After
-that, it reopens the port if it fails, like `CreateSerialSession2`.
-
-`CreateSerialSession2` is the preferred way of creating a serial outstation. `CreateSerialSession` will be removed in the
-next MAJOR release.
+:::note
+In Rust, `SerialPort::open` opens the port right away, so a missing port is an error then, and `OutstationBuilder::open_serial` starts the outstation on the open port. It still reopens the port by path if it fails later.
 :::

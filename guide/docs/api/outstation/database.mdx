@@ -31,7 +31,7 @@ Structure any common update code to operate on the `Database` type and not depen
 
 ## Adding points
 
-Initialize points before the outstation exposes measurement data. This is typically done at creation, but you can add points to a running outstation. Each measurement type has unique configuration:
+Initialize points before the outstation exposes measurement data: add them through the `OutstationBuilder`'s `database` method, before the outstation starts. You can also add points to a running outstation in a `transaction`. Each measurement type has unique configuration:
 
 * An optional event class assignment for the point, which a master can change at runtime (see [saving what the master changes](./outstation_application.mdx#saving-what-the-master-changes))
 * Default static and event variations for the type
@@ -66,9 +66,6 @@ values={[
 {{#include ../examples/outstation/src/main.rs:database_init}}
 ```
 
-In Rust, add the points through the `OutstationBuilder`'s `database` method, before the outstation exists. Afterwards,
-change the database through the outstation handle's `transaction`.
-
 </TabItem>
 <TabItem value="C">
 
@@ -76,7 +73,7 @@ change the database through the outstation handle's `transaction`.
 // initialize 10 of every point type
 {{#include ../ffi/bindings/c/outstation_example.c:database_init_transaction}}
 
-// during program initialization - "outstation" already created
+// in the function that configures the outstation's builder
 {{#include ../ffi/bindings/c/outstation_example.c:database_init}}
 ```
 
@@ -95,7 +92,7 @@ change the database through the outstation handle's `transaction`.
 // you can use a separate method or just initialize directly in the lambda expression
 {{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/dnp3/examples/OutstationExample.java:database_init_transaction}}
 
-// during program initialization - "outstation" already created
+// in the method that configures the outstation's builder
 {{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/dnp3/examples/OutstationExample.java:database_init}}
 ```
 
@@ -103,6 +100,10 @@ change the database through the outstation handle's `transaction`.
 <TabItem value="C#">
 
 ```csharp
+// initialize 10 of every point type
+{{#include ../ffi/bindings/dotnet/examples/outstation/Program.cs:database_init_transaction}}
+
+// in the method that configures the outstation's builder
 {{#include ../ffi/bindings/dotnet/examples/outstation/Program.cs:database_init}}
 ```
 

@@ -18,9 +18,7 @@ pub(crate) struct SharedDefinitions {
     pub client_state_listener: AsynchronousInterface,
     pub variation_enum: EnumHandle,
     pub runtime_class: ClassDeclarationHandle,
-    pub connect_options: ClassHandle,
     pub endpoint_list: ClassHandle,
-    pub connect_strategy: FunctionArgStructHandle,
     pub event_classes: FunctionArgStructHandle,
     pub event_class: EnumHandle,
     pub class_count: UniversalStructHandle,
@@ -314,9 +312,8 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
 
     let (octet_string, octet_string_it, byte_it) = build_octet_string(lib)?;
 
-    let connect_options = define_connect_options(lib, error_type.clone())?;
-    let endpoint_list = define_endpoint_list(lib)?;
     let connect_strategy = define_connect_strategy(lib)?;
+    let endpoint_list = define_endpoint_list(lib, error_type.clone(), connect_strategy.clone())?;
     let tls = define_tls_types(lib)?;
 
     let attr = crate::attributes::define(lib)?;
@@ -332,9 +329,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
         client_state_listener: define_tcp_client_state_listener(lib)?,
         variation_enum: crate::variation::define(lib)?,
         runtime_class,
-        connect_options,
         endpoint_list,
-        connect_strategy,
         event_classes: define_event_classes(lib)?,
         event_class: lib
             .define_enum("event_class")?
@@ -513,7 +508,11 @@ fn define_tls_types(lib: &mut LibraryBuilder) -> BackTraced<TlsTypes> {
     })
 }
 
-fn define_endpoint_list(lib: &mut LibraryBuilder) -> BackTraced<ClassHandle> {
+fn define_endpoint_list(
+    lib: &mut LibraryBuilder,
+    error_type: ErrorType<Unvalidated>,
+    connect_strategy: FunctionArgStructHandle,
+) -> BackTraced<ClassHandle> {
     let endpoint_list = lib.declare_class("endpoint_list")?;
 
     let constructor = lib.define_constructor(endpoint_list.clone())?
@@ -532,10 +531,36 @@ fn define_endpoint_list(lib: &mut LibraryBuilder) -> BackTraced<ClassHandle> {
         .doc(doc("Add an IP endpoint to the list.").details("You can write IP addresses or DNS names and the port to connect to. e.g. \"127.0.0.1:20000\" or \"dnp3.myorg.com:20000\"."))?
         .build()?;
 
+    let set_connect_strategy = lib
+        .define_method("set_connect_strategy", endpoint_list.clone())?
+        .param(
+            "value",
+            connect_strategy,
+            "Delays between connection attempts",
+        )?
+        .doc("Set the delays between connection attempts")?
+        .build()?;
+
+    let set_local_endpoint = lib
+        .define_method("set_local_endpoint", endpoint_list.clone())?
+        .param("endpoint", StringType, "String in 'address:port' format, where address can be IPv4 or IPv6. Using 0 for the port results in an OS assigned port")?
+        .fails_with(error_type)?
+        .doc(doc("Set the local address to which the socket is bound").details("If not specified, then any available adapter may be used with an OS assigned port."))?
+        .build()?;
+
+    let set_connect_timeout = lib
+        .define_method("set_connect_timeout", endpoint_list.clone())?
+        .param("timeout", DurationType::Milliseconds, "Timeout of each connection attempt")?
+        .doc("Set a timeout for each TCP connection attempt that might be less than the default for the OS")?
+        .build()?;
+
     let endpoint_list = lib.define_class(&endpoint_list)?
         .constructor(constructor)?
         .destructor(destructor)?
         .method(add_method)?
+        .method(set_connect_strategy)?
+        .method(set_local_endpoint)?
+        .method(set_connect_timeout)?
         .doc(doc("List of IP endpoints.").details("You can write IP addresses or DNS names and the port to connect to. e.g. \"127.0.0.1:20000\" or \"dnp3.myorg.com:20000\".").details("Not safe to use from more than one thread at a time."))?
         .build()?;
 
@@ -579,50 +604,6 @@ fn define_connect_strategy(lib: &mut LibraryBuilder) -> BackTraced<FunctionArgSt
         .build()?;
 
     Ok(strategy)
-}
-
-fn define_connect_options(
-    lib: &mut LibraryBuilder,
-    error_type: ErrorType<Unvalidated>,
-) -> BackTraced<ClassHandle> {
-    let options = lib.declare_class("connect_options")?;
-
-    let constructor = lib
-        .define_constructor(options.clone())?
-        .doc("Initialize to the defaults")?
-        .build()?;
-
-    let destructor = lib.define_destructor(options.clone(), "Destroy an instance")?;
-
-    let set_timeout = lib
-        .define_method("set_timeout", options.clone())?
-        .doc("Set a timeout for the TCP connection that might be less than the default for the OS")?
-        .param("timeout", DurationType::Seconds, "Timeout value")?
-        .build()?;
-
-    let set_local_endpoint = lib
-        .define_method("set_local_endpoint", options.clone())?
-        .doc(
-            doc("Set the local address to which the socket is bound")
-                .details("If not specified, then any available adapter may be used with an OS assigned port.")
-        )?
-        .param("endpoint", StringType, "String in 'address:port' format, where address can be IPv4 or IPv6. Using 0 for the port results in an OS assigned port")?
-        .fails_with(error_type)?
-        .build()?;
-
-    let options = lib
-        .define_class(&options)?
-        .doc(
-            doc("Options that control how TCP connections are established")
-                .details("Not safe to use from more than one thread at a time."),
-        )?
-        .constructor(constructor)?
-        .destructor(destructor)?
-        .method(set_timeout)?
-        .method(set_local_endpoint)?
-        .build()?;
-
-    Ok(options)
 }
 
 fn define_retry_strategy(lib: &mut LibraryBuilder) -> BackTraced<FunctionArgStructHandle> {

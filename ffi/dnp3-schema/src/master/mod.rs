@@ -10,10 +10,14 @@ pub(crate) mod server;
 pub(crate) mod write_dead_band_request;
 
 use crate::shared::SharedDefinitions;
+use crate::transport::TransportDefinitions;
 use oo_bindgen::model::*;
-use std::time::Duration;
 
-pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> BackTraced<()> {
+pub(crate) fn define(
+    lib: &mut LibraryBuilder,
+    shared: &SharedDefinitions,
+    transport: &TransportDefinitions,
+) -> BackTraced<()> {
     let read_handler = read_handler::define(lib, shared)?;
 
     let master_channel_config = define_master_channel_config(lib, shared)?;
@@ -23,146 +27,79 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
     let write_dead_band_request = crate::master::write_dead_band_request::define(lib)?;
     let empty_response_callback = define_empty_response_callback(lib, shared.nothing.clone())?;
 
-    let master_channel_create_tcp_fn = lib
-        .define_function("master_channel_create_tcp")?
+    let start_doc = |transport: &str| {
+        doc(format!("Start a master that communicates over {transport}"))
+            .details("The master starts disabled: add its associations, then call {class:master_channel.enable()}.")
+            .details("The config is copied, so it may be destroyed afterwards. The transport is consumed.")
+    };
+
+    let start_tcp_client_fn = lib
+        .define_function("master_channel_start_tcp_client")?
         .param(
             "runtime",
             shared.runtime_class.clone(),
-            "Runtime to use to drive asynchronous operations of the master",
-        )?
-        .param(
-            "link_error_mode",
-            shared.link_error_mode.clone(),
-            "Controls how link errors are handled with respect to the TCP session",
+            "Runtime on which to run the master",
         )?
         .param(
             "config",
-            master_channel_config.clone(),
-            "Generic configuration for the channel",
+            master_channel_config.declaration(),
+            "Configuration of the master",
         )?
         .param(
-            "endpoints",
-            shared.endpoint_list.declaration(),
-            "List of IP endpoints.",
+            "client",
+            transport.tcp_client.declaration(),
+            "TCP or TLS client to connect with",
         )?
-        .param(
-            "connect_strategy",
-            shared.connect_strategy.clone(),
-            "Controls the timing of (re)connection attempts",
-        )?
-        .param(
-            "listener",
-            shared.client_state_listener.clone(),
-            "TCP connection listener used to receive updates on the status of the connection",
-        )?
-        .returns(master_channel_class.clone(), "Handle to the master created")?
+        .returns(master_channel_class.clone(), "The master's channel")?
         .fails_with(shared.error_type.clone())?
-        .doc("Create a master channel that connects to the specified TCP endpoint(s)")?
-        .build_static("create_tcp_channel")?;
+        .doc(start_doc("TCP, or TLS if the client is configured for it"))?
+        .build_static("start_tcp_client")?;
 
-    let master_channel_create_tcp_2_fn = lib
-        .define_function("master_channel_create_tcp_2")?
+    let start_serial_fn = lib
+        .define_function("master_channel_start_serial")?
         .param(
             "runtime",
             shared.runtime_class.clone(),
-            "Runtime to use to drive asynchronous operations of the master",
-        )?
-        .param(
-            "link_error_mode",
-            shared.link_error_mode.clone(),
-            "Controls how link errors are handled with respect to the TCP session",
+            "Runtime on which to run the master",
         )?
         .param(
             "config",
-            master_channel_config.clone(),
-            "Generic configuration for the channel",
+            master_channel_config.declaration(),
+            "Configuration of the master",
         )?
         .param(
-            "endpoints",
-            shared.endpoint_list.declaration(),
-            "List of IP endpoints.",
+            "port",
+            transport.serial_port.declaration(),
+            "Serial port to open",
         )?
-        .param(
-            "connect_strategy",
-            shared.connect_strategy.clone(),
-            "Controls the timing of (re)connection attempts",
-        )?
-        .param(
-            "connect_options",
-            shared.connect_options.declaration(),
-            "Options that control the TCP connection process",
-        )?
-        .param(
-            "listener",
-            shared.client_state_listener.clone(),
-            "TCP connection listener used to receive updates on the status of the connection",
-        )?
-        .returns(
-            master_channel_class.clone(),
-            "Handle to the master created",
-        )?
+        .returns(master_channel_class.clone(), "The master's channel")?
         .fails_with(shared.error_type.clone())?
-        .doc(
-            doc("Create a master channel that connects to the specified TCP endpoint(s)")
-                .details("This is just like {class:master_channel.create_tcp_channel()} but adds the {class:connect_options} parameter")
-        )?
-        .build_static("create_tcp_channel_2")?;
+        .doc(start_doc("a serial port"))?
+        .build_static("start_serial")?;
 
-    let master_channel_create_serial_fn = lib
-        .define_function("master_channel_create_serial")?
-        .param(
-            "runtime",
-            shared.runtime_class.clone(),
-            "Runtime to use to drive asynchronous operations of the master",
-        )?
-        .param(
-            "config",
-            master_channel_config.clone(),
-            "Generic configuration for the channel",
-        )?
-        .param(
-            "path",
-            StringType,
-            "Path to the serial device. Generally /dev/tty0 on Linux and COM1 on Windows.",
-        )?
-        .param(
-            "serial_params",
-            shared.serial_port_settings.clone(),
-            "Serial port settings",
-        )?
-        .param(
-            "open_retry_delay",
-            DurationType::Milliseconds,
-            "Delay between attempts to open the serial port",
-        )?
-        .param(
-            "listener",
-            shared.port_state_listener.clone(),
-            "Listener to receive updates on the status of the serial port",
-        )?
-        .returns(master_channel_class.clone(), "Handle to the master created")?
-        .fails_with(shared.error_type.clone())?
-        .doc(
-            doc("Create a master channel on the specified serial port").details(
-                "Stop the returned master with {class:master_channel.shutdown()} when done.",
-            ),
-        )?
-        .build_static("create_serial_channel")?;
-
-    let master_channel_create_udp_fn = lib
-        .define_function("master_channel_create_udp")?
-        .param("runtime",shared.runtime_class.clone(), "Runtime to use to drive asynchronous operations of the master")?
-        .param("config",master_channel_config.clone(), "Generic configuration for the channel")?
-        .param("local_endpoint", StringType, "Local endpoint on which to bind the UDP socket")?
-        .param("link_read_mode", shared.link_read_mode.clone(), "Determines how the link-layer parser treats frame that span datagrams. Typically set to {enum:link_read_mode.datagram}")?
-        .param("retry_delay", DurationType::Milliseconds, "Amount of time to wait after a failed attempt to bind the UDP socket")?
-        .returns(master_channel_class.clone(), "Handle to the master created")?
-        .fails_with(shared.error_type.clone())?
-        .doc(
-            doc("Create a UDP master channel on the local endpoint")
-                .details("Stop the returned master with {class:master_channel.shutdown()} when done.")
-        )?
-        .build_static("create_udp_channel")?;
+    let start_udp_fn =
+        lib.define_function("master_channel_start_udp")?
+            .param(
+                "runtime",
+                shared.runtime_class.clone(),
+                "Runtime on which to run the master",
+            )?
+            .param(
+                "config",
+                master_channel_config.declaration(),
+                "Configuration of the master",
+            )?
+            .param(
+                "endpoint",
+                transport.udp_endpoint.declaration(),
+                "UDP socket to bind",
+            )?
+            .returns(master_channel_class.clone(), "The master's channel")?
+            .fails_with(shared.error_type.clone())?
+            .doc(start_doc("UDP").details(
+                "Add its associations with {class:master_channel.add_udp_association()}.",
+            ))?
+            .build_static("start_udp")?;
 
     let channel_destructor = lib.define_destructor(
         master_channel_class.clone(),
@@ -177,104 +114,6 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
                 .details("Shutting down doesn't free the object."),
         )?
         .build()?;
-
-    let master_channel_create_tls_fn = lib
-        .define_function("master_channel_create_tls")?
-        .param(
-            "runtime",
-            shared.runtime_class.clone(),
-            "Runtime to use to drive asynchronous operations of the master",
-        )?
-        .param(
-            "link_error_mode",
-            shared.link_error_mode.clone(),
-            "Controls how link errors are handled with respect to the TCP session",
-        )?
-        .param(
-            "config",
-            master_channel_config.clone(),
-            "Generic configuration for the channel",
-        )?
-        .param(
-            "endpoints",
-            shared.endpoint_list.declaration(),
-            "List of IP endpoints.",
-        )?
-        .param(
-            "connect_strategy",
-            shared.connect_strategy.clone(),
-            "Controls the timing of (re)connection attempts",
-        )?
-        .param(
-            "listener",
-            shared.client_state_listener.clone(),
-            "TCP connection listener used to receive updates on the status of the connection",
-        )?
-        .param(
-            "tls_config",
-            shared.tls_client_config.clone(),
-            "TLS client configuration",
-        )?
-        .returns(
-            master_channel_class.clone(),
-            "Handle to the master created",
-        )?
-        .fails_with(shared.error_type.clone())?
-        .doc("Create a master channel that connects to the specified TCP endpoint(s) and establish a TLS session with the remote.")?
-        .build_static("create_tls_channel")?;
-
-    let master_channel_create_tls_2_fn = lib
-        .define_function("master_channel_create_tls_2")?
-        .param(
-            "runtime",
-            shared.runtime_class.clone(),
-            "Runtime to use to drive asynchronous operations of the master",
-        )?
-        .param(
-            "link_error_mode",
-            shared.link_error_mode.clone(),
-            "Controls how link errors are handled with respect to the TCP session",
-        )?
-        .param(
-            "config",
-            master_channel_config.clone(),
-            "Generic configuration for the channel",
-        )?
-        .param(
-            "endpoints",
-            shared.endpoint_list.declaration(),
-            "List of IP endpoints.",
-        )?
-        .param(
-            "connect_strategy",
-            shared.connect_strategy.clone(),
-            "Controls the timing of (re)connection attempts",
-        )?
-        .param(
-            "connect_options",
-            shared.connect_options.declaration(),
-            "Options that control the TCP connection process",
-        )?
-        .param(
-            "listener",
-            shared.client_state_listener.clone(),
-            "TCP connection listener used to receive updates on the status of the connection",
-        )?
-        .param(
-            "tls_config",
-            shared.tls_client_config.clone(),
-            "TLS client configuration",
-        )?
-        .returns(
-            master_channel_class.clone(),
-            "Handle to the master created",
-        )?
-        .fails_with(shared.error_type.clone())?
-        .doc(
-            doc("Create a master channel that connects to the specified TCP endpoint(s) and establish a TLS session with the remote.")
-                .details("This is just like {class:master_channel.create_tls_channel()} but adds the {class:connect_options} parameter")
-        )?
-        .build_static("create_tls_channel_2")?;
 
     let enable_method = lib
         .define_method("enable", master_channel_class.clone())?
@@ -308,7 +147,7 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
         )?
         .param(
             "config",
-            association_config.clone(),
+            association_config.declaration(),
             "Association configuration",
         )?
         .param(
@@ -343,7 +182,11 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
             StringType,
             "IP address and port of the outstation",
         )?
-        .param("config", association_config, "Association configuration")?
+        .param(
+            "config",
+            association_config.declaration(),
+            "Association configuration",
+        )?
         .param(
             "read_handler",
             read_handler.clone(),
@@ -788,12 +631,9 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
 
     let master_channel_class = lib.define_class(&master_channel_class)?
         .destructor(channel_destructor)?
-        .static_method(master_channel_create_tcp_fn)?
-        .static_method(master_channel_create_tcp_2_fn)?
-        .static_method(master_channel_create_tls_fn)?
-        .static_method(master_channel_create_tls_2_fn)?
-        .static_method(master_channel_create_serial_fn)?
-        .static_method(master_channel_create_udp_fn)?
+        .static_method(start_tcp_client_fn)?
+        .static_method(start_serial_fn)?
+        .static_method(start_udp_fn)?
         .method(shutdown_method)?
         .method(enable_method)?
         .method(disable_method)?
@@ -834,7 +674,8 @@ pub(crate) fn define(lib: &mut LibraryBuilder, shared: &SharedDefinitions) -> Ba
     server::define_server_components(
         lib,
         shared,
-        master_channel_config.clone(),
+        transport,
+        master_channel_config.declaration(),
         master_channel_class.declaration(),
     )?;
 
@@ -906,7 +747,7 @@ fn define_read_callback(
 fn define_association_config(
     lib: &mut LibraryBuilder,
     shared: &SharedDefinitions,
-) -> BackTraced<FunctionArgStructHandle> {
+) -> BackTraced<ClassHandle> {
     let event_classes = shared.event_classes.clone();
     let classes = define_classes(lib)?;
 
@@ -928,73 +769,103 @@ fn define_association_config(
         .doc("Automatic time synchronization configuration")?
         .build()?;
 
-    let auto_time_sync = Name::create("auto_time_sync")?;
-    let auto_tasks_retry_strategy = Name::create("auto_tasks_retry_strategy")?;
-    let keep_alive = Name::create("keep_alive")?;
-    let auto_integrity_scan_on_buffer_overflow =
-        Name::create("auto_integrity_scan_on_buffer_overflow")?;
-    let max_queued_user_requests = Name::create("max_queued_user_requests")?;
-    let response_timeout = Name::create("response_timeout")?;
-    let association_config = lib.declare_function_argument_struct("association_config")?;
+    let association_config = lib.declare_class("association_config")?;
+
+    let constructor = lib
+        .define_constructor(association_config.clone())?
+        .doc(doc("Create a configuration with defaults").details("The defaults disable unsolicited responses for classes 1, 2 and 3 at startup, read classes 1, 2, 3 and 0, then enable unsolicited responses for classes 1, 2 and 3."))?
+        .build()?;
+
+    let destructor =
+        lib.define_destructor(association_config.clone(), "Destroy the configuration")?;
+
+    let setter = |lib: &mut LibraryBuilder,
+                  name: &str,
+                  ty: FunctionArgument,
+                  desc: &str,
+                  docs: Doc<Unvalidated>| {
+        lib.define_method(name, association_config.clone())?
+            .param("value", ty, desc)?
+            .fails_with(shared.error_type.clone())?
+            .doc(docs)?
+            .build()
+    };
+
+    let set_response_timeout = setter(
+        lib,
+        "set_response_timeout",
+        DurationType::Milliseconds.into(),
+        "Timeout",
+        doc("Set the timeout for receiving a response (default: 5 seconds)"),
+    )?;
+    let set_disable_unsol_classes = setter(
+        lib,
+        "set_disable_unsol_classes",
+        event_classes.clone().into(),
+        "Classes",
+        doc("Set the classes to disable unsolicited responses for at startup"),
+    )?;
+    let set_enable_unsol_classes = setter(
+        lib,
+        "set_enable_unsol_classes",
+        event_classes.clone().into(),
+        "Classes",
+        doc("Set the classes to enable unsolicited responses for at startup"),
+    )?;
+    let set_startup_integrity_classes = setter(
+        lib,
+        "set_startup_integrity_classes",
+        classes.into(),
+        "Classes",
+        doc("Set the classes read at startup and when an outstation restart is detected")
+            .details("For conformance, this should be Class 1230."),
+    )?;
+    let set_auto_time_sync = setter(
+        lib,
+        "set_auto_time_sync",
+        auto_time_sync_enum.into(),
+        "Procedure",
+        doc("Set the automatic time synchronization (default: none)"),
+    )?;
+    let set_auto_tasks_retry_strategy = setter(
+        lib,
+        "set_auto_tasks_retry_strategy",
+        shared.retry_strategy.clone().into(),
+        "Delays",
+        doc("Set the delays between retries of failed automatic tasks"),
+    )?;
+    let set_keep_alive = setter(lib, "set_keep_alive", DurationType::Milliseconds.into(), "Period, zero turns keep-alives off", doc("Set the period of inactivity before a REQUEST_LINK_STATUS is sent to the outstation (default: off)").details("There is no maximum."))?;
+    let set_auto_integrity_scan_on_buffer_overflow = setter(
+        lib,
+        "set_auto_integrity_scan_on_buffer_overflow",
+        Primitive::Bool.into(),
+        "Whether to scan",
+        doc("Set whether an integrity scan follows an EVENT_BUFFER_OVERFLOW (default: true)"),
+    )?;
+    let set_event_scan_on_events_available = setter(
+        lib,
+        "set_event_scan_on_events_available",
+        event_classes.into(),
+        "Classes",
+        doc("Set the classes read automatically when the outstation reports events in them"),
+    )?;
+    let set_max_queued_user_requests = setter(lib, "set_max_queued_user_requests", Primitive::U16.into(), "Number of requests", doc("Set how many user requests, such as commands and reads, are queued before more are refused (default: 16)"))?;
 
     let association_config = lib
-        .define_function_argument_struct(association_config)?
-        .doc("Association configuration")?
-        .add(
-            response_timeout.clone(),
-            DurationType::Milliseconds,
-            "Timeout for receiving a response on this association"
-        )?
-        .add(
-            "disable_unsol_classes",
-            event_classes.clone(),
-            "Classes to disable unsolicited responses at startup",
-        )?
-        .add(
-            "enable_unsol_classes",
-            event_classes.clone(),
-            "Classes to enable unsolicited responses at startup",
-        )?
-        .add(
-            "startup_integrity_classes",
-            classes,
-            doc("Startup integrity classes to ask on master startup and when an outstation restart is detected.").details("For conformance, this should be Class 1230.")
-        )?
-        .add(
-            &auto_time_sync,
-            auto_time_sync_enum,
-            "Automatic time synchronization configuration",
-        )?
-        .add(
-            &auto_tasks_retry_strategy,
-            shared.retry_strategy.clone(),
-            "Automatic tasks retry strategy",
-        )?
-        .add(&keep_alive,
-             DurationType::Milliseconds,
-             doc("Period of inactivity before sending a REQUEST_LINK_STATUS to the outstation").details("A value of zero turns keep-alives off. There is no maximum.")
-        )?
-        .add(&auto_integrity_scan_on_buffer_overflow,
-             Primitive::Bool,
-             doc("Automatic integrity scan when an EVENT_BUFFER_OVERFLOW is detected")
-        )?
-        .add("event_scan_on_events_available",
-             event_classes,
-             doc("Classes to automatically send reads when the IIN bit is asserted")
-        )?
-        .add(&max_queued_user_requests,
-             Primitive::U16,
-             doc("maximum number of user requests (e.g. commands, adhoc reads, etc) that will be queued before back-pressure is applied by failing requests")
-        )?
-        .end_fields()?
-        .begin_initializer("init", InitializerType::Normal, "Initialize the configuration with the specified values")?
-        .default(&response_timeout, Duration::from_secs(5))?
-        .default_variant(&auto_time_sync, "none")?
-        .default_struct(&auto_tasks_retry_strategy)?
-        .default(&keep_alive, Duration::from_secs(60))?
-        .default(&auto_integrity_scan_on_buffer_overflow, true)?
-        .default(&max_queued_user_requests, NumberValue::U16(16))?
-        .end_initializer()?
+        .define_class(&association_config)?
+        .constructor(constructor)?
+        .destructor(destructor)?
+        .method(set_response_timeout)?
+        .method(set_disable_unsol_classes)?
+        .method(set_enable_unsol_classes)?
+        .method(set_startup_integrity_classes)?
+        .method(set_auto_time_sync)?
+        .method(set_auto_tasks_retry_strategy)?
+        .method(set_keep_alive)?
+        .method(set_auto_integrity_scan_on_buffer_overflow)?
+        .method(set_event_scan_on_events_available)?
+        .method(set_max_queued_user_requests)?
+        .doc(doc("Configuration of an association").details("Adding an association copies it, so it can be reused or destroyed afterwards. Not safe to use from more than one thread at a time."))?
         .build()?;
 
     Ok(association_config)
@@ -1003,29 +874,63 @@ fn define_association_config(
 fn define_master_channel_config(
     lib: &mut LibraryBuilder,
     shared: &SharedDefinitions,
-) -> BackTraced<UniversalStructHandle> {
-    let config = lib.declare_universal_struct("master_channel_config")?;
+) -> BackTraced<ClassHandle> {
+    let config = lib.declare_class("master_channel_config")?;
 
-    let decode_level = Name::create("decode_level")?;
+    let constructor = lib
+        .define_constructor(config.clone())?
+        .param("address", Primitive::U16, "Local DNP3 data-link address")?
+        .fails_with(shared.error_type.clone())?
+        .doc("Create a master configuration with defaults for everything but its address")?
+        .build()?;
 
-    let tx_buffer_size = Name::create("tx_buffer_size")?;
-    let rx_buffer_size = Name::create("rx_buffer_size")?;
-    let request_queue_size = Name::create("request_queue_size")?;
+    let destructor = lib.define_destructor(config.clone(), "Destroy the configuration")?;
 
-    let config = lib.define_universal_struct(config)?
-        .doc("Configuration for a MasterChannel that is independent of the physical layer")?
-        .add("address", Primitive::U16, "Local DNP3 data-link address")?
-        .add(decode_level.clone(), shared.decode_level.clone(), "Decoding level for this master. You can modify this later on with {class:master_channel.set_decode_level()}.")?
-        .add(tx_buffer_size.clone(), Primitive::U16, doc("TX buffer size").details("Must be at least 249"))?
-        .add(rx_buffer_size.clone(), Primitive::U16, doc("RX buffer size").details("Must be at least 2048"))?
-        .add(request_queue_size.clone(), Primitive::U16, doc("How many requests the channel's queue holds (0 is treated as 1)").details("While the queue is full, a request that completes through a callback or a future, {class:master_channel.set_decode_level()} and {class:master_channel.read_file()} fail with {enum:param_error.too_many_requests} without being made. Methods that wait for the master's answer wait for space instead."))?
-        .end_fields()?
-        .begin_initializer("init", InitializerType::Normal, "Initialize {struct:master_channel_config} to default values")?
-        .default_struct(&decode_level)?
-        .default(&tx_buffer_size, NumberValue::U16(2048))?
-        .default(&rx_buffer_size, NumberValue::U16(2048))?
-        .default(&request_queue_size, NumberValue::U16(128))?
-        .end_initializer()?
+    let set_decode_level = lib
+        .define_method("set_decode_level", config.clone())?
+        .param("value", shared.decode_level.clone(), "Decode level")?
+        .fails_with(shared.error_type.clone())?
+        .doc("Set the initial decode level, which {class:master_channel.set_decode_level()} changes later (default: nothing)")?
+        .build()?;
+
+    let set_tx_buffer_size = lib
+        .define_method("set_tx_buffer_size", config.clone())?
+        .param("value", Primitive::U16, "Size in bytes, at least 249")?
+        .fails_with(shared.error_type.clone())?
+        .doc("Set the size of the buffer of transmitted requests (default: 2048)")?
+        .build()?;
+
+    let set_rx_buffer_size = lib
+        .define_method("set_rx_buffer_size", config.clone())?
+        .param("value", Primitive::U16, "Size in bytes, at least 2048")?
+        .fails_with(shared.error_type.clone())?
+        .doc("Set the size of the buffer of received responses (default: 2048)")?
+        .build()?;
+
+    let set_request_queue_size = lib
+        .define_method("set_request_queue_size", config.clone())?
+        .param("value", Primitive::U16, "Number of requests (0 is treated as 1)")?
+        .fails_with(shared.error_type.clone())?
+        .doc(doc("Set how many requests the channel's queue holds (default: 16)").details("While the queue is full, a request that completes through a callback or a future, {class:master_channel.set_decode_level()} and {class:master_channel.read_file()} fail with {enum:param_error.too_many_requests} without being made. Methods that wait for the master's answer wait for space instead."))?
+        .build()?;
+
+    let set_parse_zero_length_strings = lib
+        .define_method("set_parse_zero_length_strings", config.clone())?
+        .param("value", Primitive::Bool, "Whether zero-length strings are parsed")?
+        .fails_with(shared.error_type.clone())?
+        .doc(doc("Parse zero-length octet strings, such as g110v0, instead of rejecting them (default: false)").details("Off by default because accepting them makes resource exhaustion easier."))?
+        .build()?;
+
+    let config = lib
+        .define_class(&config)?
+        .constructor(constructor)?
+        .destructor(destructor)?
+        .method(set_decode_level)?
+        .method(set_tx_buffer_size)?
+        .method(set_rx_buffer_size)?
+        .method(set_request_queue_size)?
+        .method(set_parse_zero_length_strings)?
+        .doc(doc("Configuration of a master, independent of its transport").details("Starting a master copies it, so it can be reused or destroyed afterwards. Not safe to use from more than one thread at a time."))?
         .build()?;
 
     Ok(config)

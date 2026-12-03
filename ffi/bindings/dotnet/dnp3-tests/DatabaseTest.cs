@@ -25,14 +25,14 @@ namespace dnp3_tests
             var runtime = new Runtime(new RuntimeConfig { NumCoreThreads = 1 });
             try
             {
-                var server = OutstationServer.CreateTcpServer(runtime, LinkErrorMode.Close, Endpoint);
-                var outstation = server.AddOutstation(
-                    new OutstationConfig(1024, 1, EventBufferConfig.NoEvents()),
+                var server = OutstationServer.Create(runtime, new TcpServer(Endpoint), LinkErrorMode.Close);
+                var outstation = server.StartOutstation(
+                    new OutstationBuilder(new OutstationConfig(1024, 1), new DatabaseConfig(EventBufferConfig.NoEvents())),
+                    AddressFilter.Any(),
+                    dnp3.functional.ConnectionStateListener.create(state => { }),
                     new SmokeTest.OutstationApplication(),
                     new SmokeTest.OutstationInformation(),
-                    new SmokeTest.ControlHandler(),
-                    dnp3.functional.ConnectionStateListener.create(state => { }),
-                    AddressFilter.Any());
+                    new SmokeTest.ControlHandler());
 
                 bool[] added = null;
                 outstation.Transaction(db =>

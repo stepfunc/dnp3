@@ -8,6 +8,7 @@ package io.stepfunc.dnp3.tests;
 
 import static org.joou.Unsigned.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import io.stepfunc.dnp3.*;
 import io.stepfunc.dnp3.Runtime;
@@ -218,24 +219,28 @@ class SmokeTest {
     public void unsolicitedResponse(boolean isDuplicate, UByte seq) {}
   }
 
+  // no startup integrity poll or unsolicited setup, so only the test's own requests are made
+  static AssociationConfig quietAssociation() {
+    AssociationConfig config = new AssociationConfig();
+    config.setDisableUnsolClasses(EventClasses.none());
+    config.setEnableUnsolClasses(EventClasses.none());
+    config.setStartupIntegrityClasses(Classes.none());
+    return config;
+  }
+
   @Test
   @Timeout(60)
   void masterReadsAndOperatesOutstation() throws Exception {
     Runtime runtime = new Runtime(new RuntimeConfig().withNumCoreThreads(ushort(2)));
     try {
       OutstationServer server =
-          OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, ENDPOINT);
+          OutstationServer.create(runtime, new TcpServer(ENDPOINT), LinkErrorMode.CLOSE);
       TestControlHandler controlHandler = new TestControlHandler();
-      Outstation outstation =
-          server.addOutstation(
-              new OutstationConfig(
-                  OUTSTATION_ADDRESS, MASTER_ADDRESS, EventBufferConfig.noEvents()),
-              new TestOutstationApplication(),
-              new TestOutstationInformation(),
-              controlHandler,
-              state -> {},
-              AddressFilter.any());
-      outstation.transaction(
+      OutstationBuilder builder =
+          new OutstationBuilder(
+              new OutstationConfig(OUTSTATION_ADDRESS, MASTER_ADDRESS),
+              new DatabaseConfig(EventBufferConfig.noEvents()));
+      builder.database(
           db -> {
             Flags online = new Flags(Flag.ONLINE);
             db.addBinaryInput(ushort(0), EventClass.NONE, new BinaryInputConfig());
@@ -247,28 +252,40 @@ class SmokeTest {
                 new AnalogInput(ushort(0), 42.0, online, Timestamp.invalidTimestamp()),
                 UpdateOptions.detectEvent());
           });
+      Outstation outstation =
+          server.startOutstation(
+              builder,
+              AddressFilter.any(),
+              state -> {},
+              new TestOutstationApplication(),
+              new TestOutstationInformation(),
+              controlHandler);
+      // the started outstation took the builder: what's left only reports that it was consumed
+      ParamException consumed =
+          assertThrows(ParamException.class, () -> builder.database(db -> {}));
+      assertEquals(ParamError.CONSUMED, consumed.error);
       server.bind();
 
       CompletableFuture<Void> connected = new CompletableFuture<>();
+      TcpClient client = new TcpClient(new EndpointList(ENDPOINT));
+      client.setListener(
+          state -> {
+            if (state == ClientState.CONNECTED) {
+              connected.complete(null);
+            }
+          });
       MasterChannel channel =
-          MasterChannel.createTcpChannel(
-              runtime,
-              LinkErrorMode.CLOSE,
-              new MasterChannelConfig(MASTER_ADDRESS),
-              new EndpointList(ENDPOINT),
-              new ConnectStrategy(),
-              state -> {
-                if (state == ClientState.CONNECTED) {
-                  connected.complete(null);
-                }
-              });
+          MasterChannel.startTcpClient(runtime, new MasterChannelConfig(MASTER_ADDRESS), client);
+      // the channel took the client: what's left only reports that it was consumed
+      ParamException clientConsumed =
+          assertThrows(ParamException.class, () -> client.setNoDelay(false));
+      assertEquals(ParamError.CONSUMED, clientConsumed.error);
       // no startup integrity poll or unsolicited setup, so only the test's own requests are made
       TestReadHandler readHandler = new TestReadHandler();
       AssociationId association =
           channel.addAssociation(
               OUTSTATION_ADDRESS,
-              new AssociationConfig(
-                  EventClasses.none(), EventClasses.none(), Classes.none(), EventClasses.none()),
+              quietAssociation(),
               readHandler,
               UtcTimestamp::invalid,
               new TestAssociationInformation());

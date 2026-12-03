@@ -24,7 +24,7 @@ class ExampleMaster
     const string TlsEndpoint = "127.0.0.1:20001";
     const string UdpLocalEndpoint = "127.0.0.1:20001";
     const string UdpRemoteEndpoint = "127.0.0.1:20000";
-    const string SerialPort = "/dev/ttyS0";
+    const string SerialPortPath = "/dev/ttyS0";
     const string TlsDomain = "test.com";
     const string CaCert = "./certs/ca_chain/ca_cert.pem";
     const string CaEntityCert = "./certs/ca_chain/entity1_cert.pem";
@@ -43,7 +43,7 @@ class ExampleMaster
         {
             "tcp-client" => runtime => AddAssociation(CreateTcpChannel(runtime, argument ?? TcpEndpoint)),
             "udp" => runtime => AddUdpAssociation(CreateUdpChannel(runtime), argument ?? UdpRemoteEndpoint),
-            "serial" => runtime => AddAssociation(CreateSerialChannel(runtime, argument ?? SerialPort)),
+            "serial" => runtime => AddAssociation(CreateSerialChannel(runtime, argument ?? SerialPortPath)),
             "tls-ca" => runtime => AddAssociation(CreateTlsChannel(runtime, argument ?? TlsEndpoint, GetCaTlsConfig())),
             "tls-self-signed" => runtime => AddAssociation(CreateTlsChannel(runtime, argument ?? TlsEndpoint, GetSelfSignedTlsConfig())),
             _ => null,
@@ -126,14 +126,9 @@ class ExampleMaster
     private static MasterChannel CreateTcpChannel(Runtime runtime, string endpoint)
     {
         // ANCHOR: create_tcp_channel
-        var channel = MasterChannel.CreateTcpChannel(
-            runtime,
-            LinkErrorMode.Close,
-            GetMasterChannelConfig(),
-            new EndpointList(endpoint),
-            new ConnectStrategy(),
-            new LogListener("client")
-        );
+        var client = new TcpClient(new EndpointList(endpoint));
+        client.SetListener(new LogListener("client"));
+        var channel = MasterChannel.StartTcpClient(runtime, GetMasterChannelConfig(), client);
         // ANCHOR_END: create_tcp_channel
         return channel;
     }
@@ -141,28 +136,18 @@ class ExampleMaster
     private static MasterChannel CreateUdpChannel(Runtime runtime)
     {
         // ANCHOR: create_udp_channel
-        var channel = MasterChannel.CreateUdpChannel(
-            runtime,
-            GetMasterChannelConfig(),
-            UdpLocalEndpoint,
-            LinkReadMode.Datagram,
-            TimeSpan.FromSeconds(5)
-        );
+        var endpoint = new UdpEndpoint(UdpLocalEndpoint);
+        var channel = MasterChannel.StartUdp(runtime, GetMasterChannelConfig(), endpoint);
         // ANCHOR_END: create_udp_channel
         return channel;
     }
 
-    private static MasterChannel CreateSerialChannel(Runtime runtime, string port)
+    private static MasterChannel CreateSerialChannel(Runtime runtime, string path)
     {
         // ANCHOR: create_serial_channel
-        var channel = MasterChannel.CreateSerialChannel(
-            runtime,
-            GetMasterChannelConfig(),
-            port,
-            new SerialSettings(), // 9600 8N1, no flow control
-            TimeSpan.FromSeconds(1), // try to open the port every second
-            new LogListener("port")
-        );
+        var port = new SerialPort(path, new SerialSettings()); // 9600 8N1, no flow control
+        port.SetListener(new LogListener("port"));
+        var channel = MasterChannel.StartSerial(runtime, GetMasterChannelConfig(), port);
         // ANCHOR_END: create_serial_channel
         return channel;
     }
@@ -170,15 +155,10 @@ class ExampleMaster
     private static MasterChannel CreateTlsChannel(Runtime runtime, string endpoint, TlsClientConfig config)
     {
         // ANCHOR: create_tls_channel
-        var channel = MasterChannel.CreateTlsChannel(
-            runtime,
-            LinkErrorMode.Close,
-            GetMasterChannelConfig(),
-            new EndpointList(endpoint),
-            new ConnectStrategy(),
-            new LogListener("client"),
-            config
-        );
+        var client = new TcpClient(new EndpointList(endpoint));
+        client.SetListener(new LogListener("client"));
+        client.SetTls(config);
+        var channel = MasterChannel.StartTcpClient(runtime, GetMasterChannelConfig(), client);
         // ANCHOR_END: create_tls_channel
         return channel;
     }
@@ -461,26 +441,23 @@ class ExampleMaster
     // ANCHOR: master_channel_config
     private static MasterChannelConfig GetMasterChannelConfig()
     {
-        return new MasterChannelConfig(MasterAddress)
-            .WithDecodeLevel(DecodeLevel.Nothing().WithApplication(AppDecodeLevel.ObjectValues));
+        var config = new MasterChannelConfig(MasterAddress);
+        config.SetDecodeLevel(DecodeLevel.Nothing().WithApplication(AppDecodeLevel.ObjectValues));
+        return config;
     }
     // ANCHOR_END: master_channel_config
 
     // ANCHOR: association_config
     private static AssociationConfig GetAssociationConfig()
     {
-        return new AssociationConfig(
-            // disable unsolicited first (Class 1/2/3)
-            EventClasses.All(),
-            // after the integrity poll, enable unsolicited (Class 1/2/3)
-            EventClasses.All(),
-            // perform startup integrity poll with Class 1/2/3/0
-            Classes.All(),
-            // don't automatically scan Class 1/2/3 when the corresponding IIN bit is asserted
-            EventClasses.None()
-        )
-        .WithAutoTimeSync(AutoTimeSync.Lan)
-        .WithKeepAlive(TimeSpan.FromSeconds(60));
+        // disables, then enables, unsolicited responses for Class 1/2/3 at startup, and performs a
+        // startup integrity poll with Class 1/2/3/0
+        var config = new AssociationConfig();
+        // don't automatically scan Class 1/2/3 when the corresponding IIN bit is asserted
+        config.SetEventScanOnEventsAvailable(EventClasses.None());
+        config.SetAutoTimeSync(AutoTimeSync.Lan);
+        config.SetKeepAlive(TimeSpan.FromSeconds(60));
+        return config;
     }
     // ANCHOR_END: association_config
 

@@ -5,13 +5,14 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::shared::SharedDefinitions;
+use crate::transport::TransportDefinitions;
 use oo_bindgen::model::*;
-use std::time::Duration;
 
 pub(crate) fn define_server_components(
     lib: &mut LibraryBuilder,
     shared: &SharedDefinitions,
-    master_channel_config: UniversalStructHandle,
+    transport: &TransportDefinitions,
+    master_channel_config: ClassDeclarationHandle,
     master_channel: ClassDeclarationHandle,
 ) -> BackTraced<()> {
     let conn_handler =
@@ -32,26 +33,27 @@ pub(crate) fn define_server_components(
         )?
         .build()?;
 
-    let create_tcp_server = lib
-        .define_function("create_master_tcp_server")?
+    let start = lib
+        .define_function("master_server_start")?
         .doc(
-            doc("Spawn a TCP server that accepts connections from outstations")
+            doc("Start a TCP server that accepts connections from outstations")
                 .details("The behavior of each connection is controlled by callbacks to a user-defined implementation of a {interface:connection_handler}.")
+                .details("The server is consumed, even when binding fails: create a new {class:tcp_server} to retry. The link identification config is copied.")
         )?
-        .param("runtime", shared.runtime_class.clone(), "Runtime on which to spawn the server")?
-        .param("local_addr", StringType, "Local address on which the server will accept connections")?
-        .param("link_id_config", link_id_config, "Configuration used when identifying outstations based on received link-frames")?
+        .param("runtime", shared.runtime_class.clone(), "Runtime on which to run the server")?
+        .param("server", transport.tcp_server.declaration(), "Where the server accepts connections")?
+        .param("link_id_config", link_id_config.declaration(), "Configuration used when identifying outstations based on received link-frames")?
         .param("connection_handler", conn_handler, " Callbacks used to accept and start communication sessions")?
         .returns(master_server.clone(), "Handle to the running server that allows it to be shut down")?
         .fails_with(shared.error_type.clone())?
-        .build_static("create_tcp_server")?;
+        .build_static("start")?;
 
     let _master_server = lib
         .define_class(&master_server)?
         .destructor(destructor)?
         .method(shutdown)?
-        .doc("Class with methods used to spawn servers")?
-        .static_method(create_tcp_server)?
+        .doc("A TCP server that accepts connections from outstations, each the channel of one master")?
+        .static_method(start)?
         .build()?;
 
     Ok(())
@@ -60,41 +62,53 @@ pub(crate) fn define_server_components(
 fn define_link_id_config(
     lib: &mut LibraryBuilder,
     shared: &SharedDefinitions,
-) -> BackTraced<UniversalStructHandle> {
-    let config = lib.declare_universal_struct("link_id_config")?;
+) -> BackTraced<ClassHandle> {
+    let config = lib.declare_class("link_id_config")?;
 
-    let max_tasks = Name::create("max_tasks")?;
-    let timeout = Name::create("timeout")?;
-    let decode_level = Name::create("decode_level")?;
+    let constructor = lib
+        .define_constructor(config.clone())?
+        .doc("Create a configuration with defaults")?
+        .build()?;
+
+    let destructor = lib.define_destructor(config.clone(), "Destroy the configuration")?;
+
+    let set_max_tasks = lib
+        .define_method("set_max_tasks", config.clone())?
+        .param(
+            "value",
+            Primitive::U16,
+            "Number of tasks (0 is treated as 1)",
+        )?
+        .fails_with(shared.error_type.clone())?
+        .doc("Set the maximum number of connections identified at once (default: 16)")?
+        .build()?;
+
+    let set_timeout = lib
+        .define_method("set_timeout", config.clone())?
+        .param(
+            "value",
+            DurationType::Milliseconds,
+            "Timeout, clamped to 1 millisecond to 1 hour",
+        )?
+        .fails_with(shared.error_type.clone())?
+        .doc("Set how long to wait for the outstation's first link frame (default: 5 seconds)")?
+        .build()?;
+
+    let set_decode_level = lib
+        .define_method("set_decode_level", config.clone())?
+        .param("value", shared.levels.phys.clone(), "Decode level")?
+        .fails_with(shared.error_type.clone())?
+        .doc("Set the decode level of the link header read to identify the outstation (default: nothing)")?
+        .build()?;
 
     let config = lib
-        .define_universal_struct(config)?
-        .doc("Configuration that controls how the server performs remote link identification")?
-        .add(
-            max_tasks.clone(),
-            Primitive::U16,
-            "Set the maximum number of simultaneous tasks used to perform link identification",
-        )?
-        .add(
-            timeout.clone(),
-            DurationType::Milliseconds,
-            "Maximum time period to wait before receiving a link frame from the outstation",
-        )?
-        .add(
-            decode_level.clone(),
-            shared.levels.phys.clone(),
-            "Set the decode level to use when reading the link header used for identification",
-        )?
-        .end_fields()?
-        .begin_initializer(
-            "init",
-            InitializerType::Normal,
-            "Initialize to default values",
-        )?
-        .default(&max_tasks, NumberValue::U16(16))?
-        .default(&timeout, Duration::from_secs(5))?
-        .default_variant(&decode_level, "nothing")?
-        .end_initializer()?
+        .define_class(&config)?
+        .constructor(constructor)?
+        .destructor(destructor)?
+        .method(set_max_tasks)?
+        .method(set_timeout)?
+        .method(set_decode_level)?
+        .doc("How a master server identifies outstations from their first link frame. Not safe to use from more than one thread at a time.")?
         .build()?;
 
     Ok(config)
@@ -103,7 +117,7 @@ fn define_link_id_config(
 fn define_connection_handler(
     lib: &mut LibraryBuilder,
     shared: &SharedDefinitions,
-    master_channel_config: UniversalStructHandle,
+    master_channel_config: ClassDeclarationHandle,
     master_channel: ClassDeclarationHandle,
 ) -> BackTraced<AsynchronousInterface> {
     let accept_handler = define_accept_handler(lib, shared, master_channel_config.clone())?;
@@ -154,7 +168,7 @@ fn define_accept_method(
     lib: &mut LibraryBuilder,
     class: ClassDeclarationHandle,
     shared: &SharedDefinitions,
-    master_channel_config: UniversalStructHandle,
+    master_channel_config: ClassDeclarationHandle,
 ) -> BackTraced<Method<Unvalidated>> {
     let accept = lib
         .define_method("accept", class.clone())?
@@ -170,7 +184,7 @@ fn define_accept_method(
 fn define_accept_handler(
     lib: &mut LibraryBuilder,
     shared: &SharedDefinitions,
-    master_channel_config: UniversalStructHandle,
+    master_channel_config: ClassDeclarationHandle,
 ) -> BackTraced<ClassHandle> {
     let handler = lib.declare_class("accept_handler")?;
 
@@ -198,7 +212,7 @@ fn define_accept_handler(
 fn define_identified_link_handler(
     lib: &mut LibraryBuilder,
     shared: &SharedDefinitions,
-    master_channel_config: UniversalStructHandle,
+    master_channel_config: ClassDeclarationHandle,
 ) -> BackTraced<ClassHandle> {
     let handler = lib.declare_class("identified_link_handler")?;
 

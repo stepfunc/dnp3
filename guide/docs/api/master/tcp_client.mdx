@@ -8,7 +8,7 @@ slug: /api/master/tcp_client
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-Create a TCP client channel with the runtime, the [channel configuration](./channel_config.mdx), the endpoints to connect to, and a `ClientStateListener`.
+Create a `TcpClient` from the endpoints to connect to, set its `ClientStateListener`, and start the channel on it with the runtime and the [channel configuration](./channel_config.mdx). Starting the channel consumes the client.
 
 <Tabs
 groupId="language"
@@ -26,7 +26,7 @@ values={[
 {{#include ../examples/master/src/main.rs:create_tcp_client}}
 ```
 
-In Rust, a `TcpClient` holds the endpoints and the listener. `MasterBuilder::tcp_client` binds the master to it.
+In Rust, `MasterBuilder::tcp_client` binds the master to the `TcpClient`.
 
 </TabItem>
 <TabItem value="C">

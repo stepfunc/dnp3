@@ -18,7 +18,7 @@ The following static configuration is required to create an outstation.
 
 ### OutstationConfig
 
-`OutstationConfig` contains parameters that modify outstation behavior. See the generated API documentation for field definitions. All fields have defaults except the master and outstation link addresses and the `EventBufferConfig`. Defaults aren't optimized for every use case, so you may need to adjust timeouts for higher latency links.
+`OutstationConfig` contains parameters that modify outstation behavior. See the generated API documentation for its settings. All have defaults except the master and outstation link addresses. Defaults aren't optimized for every use case, so you may need to adjust timeouts for higher latency links.
 
 <Tabs
 groupId="language"
@@ -36,20 +36,6 @@ values={[
 {{#include ../examples/outstation/src/main.rs:outstation_config}}
 ```
 
-In Rust, the event buffers, the class 0 contents and the READ selection limit are part of a `DatabaseConfig`. The
-`OutstationBuilder` takes the configuration and the `DatabaseConfig`, creates the database, and lets you add its points;
-the decode level is set on it too:
-
-```rust
-{{#include ../examples/outstation/src/main.rs:outstation_builder}}
-```
-
-The builder's transport method returns the outstation's handle and an `OutstationTask`. Spawn the future its `run`
-returns, which takes the outstation's handlers:
-
-```rust
-{{#include ../examples/outstation/src/main.rs:run_outstation_task}}
-```
 
 </TabItem>
 <TabItem value="C">
@@ -77,6 +63,67 @@ returns, which takes the outstation's handlers:
 
 ```csharp
 {{#include ../ffi/bindings/dotnet/examples/outstation/Program.cs:outstation_config}}
+```
+
+</TabItem>
+</Tabs>
+
+### OutstationBuilder
+
+The event buffers, the class 0 contents and the READ selection limit are part of a `DatabaseConfig`. An
+`OutstationBuilder` takes the `OutstationConfig` and the `DatabaseConfig`, creates the outstation's database, and lets
+you add its points before the outstation starts. The initial decode level is set on the builder. Starting the
+outstation on a transport, or on an `OutstationServer`, consumes the builder.
+
+<Tabs
+groupId="language"
+defaultValue="Rust"
+values={[
+{label: 'Rust', value: 'Rust'},
+{label: 'C', value: 'C'},
+{label: 'C++', value: 'C++'},
+{label: 'Java', value: 'Java'},
+{label: 'C#', value: 'C#'},
+]}>
+<TabItem value="Rust">
+
+```rust
+{{#include ../examples/outstation/src/main.rs:outstation_builder}}
+```
+
+The builder's transport method returns the outstation's handle and an `OutstationTask`. Spawn the future its `run`
+returns, which takes the outstation's handlers:
+
+```rust
+{{#include ../examples/outstation/src/main.rs:run_outstation_task}}
+```
+
+</TabItem>
+<TabItem value="C">
+
+```c
+{{#include ../ffi/bindings/c/outstation_example.c:outstation_builder}}
+```
+
+</TabItem>
+<TabItem value="C++">
+
+```cpp
+{{#include ../ffi/bindings/c/outstation_example.cpp:outstation_builder}}
+```
+
+</TabItem>
+<TabItem value="Java">
+
+```java
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/dnp3/examples/OutstationExample.java:outstation_builder}}
+```
+
+</TabItem>
+<TabItem value="C#">
+
+```csharp
+{{#include ../ffi/bindings/dotnet/examples/outstation/Program.cs:outstation_builder}}
 ```
 
 </TabItem>

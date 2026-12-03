@@ -6,17 +6,17 @@
 
 use crate::database::DatabaseTypes;
 use crate::shared::SharedDefinitions;
+use crate::transport::TransportDefinitions;
 use oo_bindgen::model::*;
-use std::time::Duration;
 
 struct OutstationTypes {
     database_transaction: SynchronousInterface,
-    outstation_config: FunctionArgStructHandle,
+    outstation_config: ClassHandle,
+    database_config: ClassHandle,
     outstation_application: AsynchronousInterface,
     outstation_information: AsynchronousInterface,
     control_handler: AsynchronousInterface,
     connection_state_listener: AsynchronousInterface,
-    client_connection_handler: AsynchronousInterface,
 }
 
 impl OutstationTypes {
@@ -29,11 +29,11 @@ impl OutstationTypes {
         Ok(Self {
             database_transaction,
             outstation_config: define_outstation_config(lib, shared)?,
+            database_config: define_database_config(lib, shared)?,
             outstation_application: define_outstation_application(lib, shared, &database_handle)?,
             outstation_information: define_outstation_information(lib, shared)?,
             control_handler: define_control_handler(lib, &database_handle, shared)?,
             connection_state_listener: define_connection_state_listener(lib)?,
-            client_connection_handler: crate::client_connection_handler::define(lib, shared)?,
         })
     }
 }
@@ -111,113 +111,91 @@ pub(crate) fn define_buffer_state(
     Ok(buffer_state)
 }
 
-pub(crate) fn define(lib: &mut LibraryBuilder, shared_def: &SharedDefinitions) -> BackTraced<()> {
-    // Everything required to create an outstation
-
+pub(crate) fn define(
+    lib: &mut LibraryBuilder,
+    shared_def: &SharedDefinitions,
+    transport: &TransportDefinitions,
+) -> BackTraced<()> {
     let types = OutstationTypes::define(lib, shared_def)?;
     let outstation = define_outstation(lib, shared_def, &types)?;
+    let udp_config = define_outstation_udp_config(lib, shared_def)?;
+    let builder =
+        define_outstation_builder(lib, shared_def, transport, &types, &outstation, udp_config)?;
     let address_filter = define_address_filter(lib, shared_def)?;
     let tls_server_config = define_tls_server_config(lib, shared_def)?;
 
-    // Define the TCP server
     let outstation_server = lib.declare_class("outstation_server")?;
 
-    let outstation_server_tcp_create = lib
-        .define_function("outstation_server_create_tcp_server")?
-        .param(
-            "runtime",
-            shared_def.runtime_class.clone(),
-            "Runtime to execute the server on",
-        )?
+    let create = lib
+        .define_function("outstation_server_create")?
+        .param("runtime", shared_def.runtime_class.clone(), "Runtime to run the server and its outstations on")?
+        .param("server", transport.tcp_server.declaration(), "Where the server accepts connections; consumed")?
         .param(
             "link_error_mode",
             shared_def.link_error_mode.clone(),
-            "Controls how link errors are handled with respect to the TCP session",
+            "What a malformed link frame does to a connection, for every outstation on the server",
         )?
-        .param(
-            "address",
-            StringType,
-            "Address to bind the server to e.g. 127.0.0.1:20000",
-        )?
-        .returns(outstation_server.clone(), "New TCP server instance")?
+        .returns(outstation_server.clone(), "The server")?
         .fails_with(shared_def.error_type.clone())?
         .doc(
-            doc("Create a new TCP server.")
-                .details("To start it, use {class:outstation_server.bind()}."),
+            doc("Create a TCP server for one or more outstations")
+                .details("Start its outstations with {class:outstation_server.start_outstation()}, then start accepting connections with {class:outstation_server.bind()}."),
         )?
-        .build_static("create_tcp_server")?;
+        .build_static("create")?;
 
-    let outstation_server_tls_create = lib
-        .define_function("outstation_server_create_tls_server")?
-        .param(
-            "runtime",
-            shared_def.runtime_class.clone(),
-            "Runtime to execute the server on",
-        )?
-        .param(
-            "link_error_mode",
-            shared_def.link_error_mode.clone(),
-            "Controls how link errors are handled with respect to the session",
-        )?
-        .param(
-            "address",
-            StringType,
-            "Address to bind the server to e.g. 127.0.0.1:20000",
-        )?
-        .param("tls_config", tls_server_config, "TLS server configuration")?
-        .returns(outstation_server.clone(), "New TLS server instance")?
+    let set_tls = lib
+        .define_method("set_tls", outstation_server.clone())?
+        .param("config", tls_server_config, "TLS configuration")?
         .fails_with(shared_def.error_type.clone())?
-        .doc(
-            doc("Create a new TLS server.")
-                .details("To start it, use {class:outstation_server.bind()}."),
-        )?
-        .build_static("create_tls_server")?;
+        .doc(doc("Accept TLS connections instead of plain TCP").details(
+            "Fails with {enum:param_error.no_support} if the library was built without TLS.",
+        ))?
+        .build()?;
 
-    let add_outstation = lib.define_method("add_outstation", outstation_server.clone())?
-        .param("config",types.outstation_config, "Outstation configuration")?
-        .param("application", types.outstation_application, "Outstation application callbacks")?
-        .param("information", types.outstation_information, "Outstation information callbacks")?
-        .param("control_handler", types.control_handler, "Outstation control handler")?
-        .param("listener", types.connection_state_listener, "Listener for the connection state")?
-        .param("filter",address_filter.declaration(), "Address filter")?
-        .returns(outstation.declaration(), "Outstation handle")?
+    let start_outstation = lib.define_method("start_outstation", outstation_server.clone())?
+        .param("builder", builder.declaration(), "The outstation; consumed")?
+        .param("filter", address_filter.declaration(), "The connections the outstation serves")?
+        .param("listener", types.connection_state_listener.clone(), "Listener for the connection state")?
+        .param("application", types.outstation_application.clone(), "Outstation application callbacks")?
+        .param("information", types.outstation_information.clone(), "Outstation information callbacks")?
+        .param("control_handler", types.control_handler.clone(), "Outstation control handler")?
+        .returns(outstation.declaration(), "The running outstation")?
         .fails_with(shared_def.error_type.clone())?
-        .doc(doc("Add an outstation to the server.")
-            .details("The returned {class:outstation} can be used to modify points of the outstation.")
-            .details("In order for the outstation to run, the TCP server must be running. Use {class:outstation_server.bind()} to run it.")
-            .warning("Code that runs during this call, such as a logging callback or the destructor of an object passed to {class:outstation_server.add_outstation()}, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
+        .doc(doc("Start an outstation on the server")
+            .details("The outstation runs at once and serves the connections its filter matches once the server is bound with {class:outstation_server.bind()}.")
+            .details("Fails with {enum:param_error.address_filter_conflict} if the filter overlaps the filter of an outstation already on the server. The builder is consumed even then.")
+            .warning("Code that runs during this call, such as a logging callback, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
         .build()?;
 
     let bind = lib.define_method("bind", outstation_server.clone())?
         .fails_with(shared_def.error_type.clone())?
-        .doc(doc("Bind the server to the port and start listening for its outstations.")
-            .details("If binding fails, the server can't be used again: further calls to this method or {class:outstation_server.add_outstation()} fail with {enum:param_error.server_bind_error}. Create a new server to retry.")
-            .warning("Code that runs during this call, such as a logging callback or the destructor of an object passed to {class:outstation_server.add_outstation()}, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
+        .doc(doc("Bind the server and start accepting connections for its outstations")
+            .details("If binding fails, the server can't be used again: further calls to this method or {class:outstation_server.start_outstation()} fail with {enum:param_error.server_bind_error}. Create a new server to retry.")
+            .warning("Code that runs during this call, such as a logging callback, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
         .build()?;
 
     let shutdown = lib.define_method("shutdown", outstation_server.clone())?
-        .doc(doc("Shut down the server and the outstations added to it")
+        .doc(doc("Shut down the server and its outstations")
             .details("The server stops accepting connections, and each of its outstations stops once it observes the request. This method returns without waiting for them: a request in progress completes its callbacks first.")
-            .details("Afterwards, {class:outstation_server.add_outstation()} and {class:outstation_server.bind()} fail with {enum:param_error.consumed}. Calling it again does nothing.")
+            .details("Afterwards, {class:outstation_server.start_outstation()} and {class:outstation_server.bind()} fail with {enum:param_error.consumed}. Calling it again does nothing.")
             .details("Shutting down doesn't free the object.")
-            .warning("Code that runs during this call, such as a logging callback or the destructor of an object passed to {class:outstation_server.add_outstation()}, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
+            .warning("Code that runs during this call, such as a logging callback, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
         .build()?;
 
     let destructor = lib.define_destructor(
         outstation_server.clone(),
-        "Shut down the server and the outstations added to it, then free it.",
+        "Shut down the server and its outstations, then free it.",
     )?;
 
     lib.define_class(&outstation_server)?
-        .static_method(outstation_server_tcp_create)?
-        .static_method(outstation_server_tls_create)?
+        .static_method(create)?
         .destructor(destructor)?
-        .method(add_outstation)?
+        .method(set_tls)?
+        .method(start_outstation)?
         .method(bind)?
         .method(shutdown)?
-        .doc(doc("TCP server that listens for connections and routes the messages to outstations.")
-        .details("To add outstations to it, use {class:outstation_server.add_outstation()}. Once all the outstations are added, the server can be started with {class:outstation_server.bind()}.")
-        .details("{class:outstation_server.shutdown()} stops the server and all of its outstations."))?
+        .doc(doc("TCP server that accepts connections and routes each to an outstation by the peer's address")
+            .details("{class:outstation_server.shutdown()} stops the server and all of its outstations."))?
         .build()?;
 
     Ok(())
@@ -230,416 +208,9 @@ fn define_outstation(
 ) -> BackTraced<ClassHandle> {
     let outstation = lib.declare_class("outstation")?;
 
-    let outstation_create_tcp_client_fn = lib
-        .define_function("outstation_create_tcp_client")?
-        .param(
-            "runtime",
-            shared.runtime_class.clone(),
-            "runtime on which to spawn the outstation",
-        )?
-        .param(
-            "link_error_mode",
-            shared.link_error_mode.clone(),
-            "Controls how link errors are handled with respect to the TCP session",
-        )?
-        .param(
-            "endpoints",
-            shared.endpoint_list.declaration(),
-            "List of IP endpoints.",
-        )?
-        .param(
-            "connect_strategy",
-            shared.connect_strategy.clone(),
-            "Controls the timing of (re)connection attempts",
-        )?
-        .param(
-            "connect_options",
-            shared.connect_options.declaration(),
-            "Options that control the TCP connection process",
-        )?
-        .param(
-            "config",
-            types.outstation_config.clone(),
-            "outstation configuration",
-        )?
-        .param(
-            "application",
-            types.outstation_application.clone(),
-            "application interface",
-        )?
-        .param(
-            "information",
-            types.outstation_information.clone(),
-            "informational events interface",
-        )?
-        .param(
-            "control_handler",
-            types.control_handler.clone(),
-            "control handler interface",
-        )?
-        .param(
-            "listener",
-            shared.client_state_listener.clone(),
-            "Connection listener used to receive updates on the status of the connection",
-        )?
-        .returns(outstation.clone(), "Outstation instance")?
-        .fails_with(shared.error_type.clone())?
-        .doc(doc("Create an outstation instance running as a TCP client"))?
-        .build_static("create_tcp_client")?;
-
-    let outstation_create_tcp_client_with_handler_fn = lib
-        .define_function("outstation_create_tcp_client_with_handler")?
-        .param(
-            "runtime",
-            shared.runtime_class.clone(),
-            "runtime on which to spawn the outstation",
-        )?
-        .param(
-            "link_error_mode",
-            shared.link_error_mode.clone(),
-            "Controls how link errors are handled with respect to the TCP session",
-        )?
-        .param(
-            "span_name",
-            StringType,
-            "Name used for tracing spans (typically the main endpoint address)",
-        )?
-        .param(
-            "config",
-            types.outstation_config.clone(),
-            "outstation configuration",
-        )?
-        .param(
-            "application",
-            types.outstation_application.clone(),
-            "application interface",
-        )?
-        .param(
-            "information",
-            types.outstation_information.clone(),
-            "informational events interface",
-        )?
-        .param(
-            "control_handler",
-            types.control_handler.clone(),
-            "control handler interface",
-        )?
-        .param(
-            "listener",
-            shared.client_state_listener.clone(),
-            "Connection listener used to receive updates on the status of the connection",
-        )?
-        .param(
-            "connection_handler",
-            types.client_connection_handler.clone(),
-            "Connection handler providing fine-grained control over connection management",
-        )?
-        .returns(outstation.clone(), "Outstation instance")?
-        .fails_with(shared.error_type.clone())?
-        .doc(doc("Create an outstation instance running as a TCP client with fine-grained connection management")
-            .details("This function provides fine-grained control over connection management via a user implementation of the ClientConnectionHandler interface."))?
-        .build_static("create_tcp_client_with_handler")?;
-
-    let outstation_create_tls_client_fn = lib
-        .define_function("outstation_create_tls_client")?
-        .param(
-            "runtime",
-            shared.runtime_class.clone(),
-            "runtime on which to spawn the outstation",
-        )?
-        .param(
-            "link_error_mode",
-            shared.link_error_mode.clone(),
-            "Controls how link errors are handled with respect to the TCP session",
-        )?
-        .param(
-            "endpoints",
-            shared.endpoint_list.declaration(),
-            "List of IP endpoints.",
-        )?
-        .param(
-            "connect_strategy",
-            shared.connect_strategy.clone(),
-            "Controls the timing of (re)connection attempts",
-        )?
-        .param(
-            "connect_options",
-            shared.connect_options.declaration(),
-            "Options that control the TCP connection process",
-        )?
-        .param(
-            "config",
-            types.outstation_config.clone(),
-            "outstation configuration",
-        )?
-        .param(
-            "application",
-            types.outstation_application.clone(),
-            "application interface",
-        )?
-        .param(
-            "information",
-            types.outstation_information.clone(),
-            "informational events interface",
-        )?
-        .param(
-            "control_handler",
-            types.control_handler.clone(),
-            "control handler interface",
-        )?
-        .param(
-            "listener",
-            shared.client_state_listener.clone(),
-            "Connection listener used to receive updates on the status of the connection",
-        )?
-        .param(
-            "tls_config",
-            shared.tls_client_config.clone(),
-            "TLS client configuration",
-        )?
-        .returns(outstation.clone(), "Outstation instance")?
-        .fails_with(shared.error_type.clone())?
-        .doc(doc("Create an outstation instance running as a TLS client"))?
-        .build_static("create_tls_client")?;
-    let outstation_create_tls_client_with_handler_fn = lib
-        .define_function("outstation_create_tls_client_with_handler")?
-        .param(
-            "runtime",
-            shared.runtime_class.clone(),
-            "runtime on which to spawn the outstation",
-        )?
-        .param(
-            "link_error_mode",
-            shared.link_error_mode.clone(),
-            "Controls how link errors are handled with respect to the TCP session",
-        )?
-        .param(
-            "span_name",
-            StringType,
-            "Span name used for tracing the connection",
-        )?
-        .param(
-            "config",
-            types.outstation_config.clone(),
-            "outstation configuration",
-        )?
-        .param(
-            "application",
-            types.outstation_application.clone(),
-            "application interface",
-        )?
-        .param(
-            "information",
-            types.outstation_information.clone(),
-            "informational events interface",
-        )?
-        .param(
-            "control_handler",
-            types.control_handler.clone(),
-            "control handler interface",
-        )?
-        .param(
-            "listener",
-            shared.client_state_listener.clone(),
-            "Connection listener used to receive updates on the status of the connection",
-        )?
-        .param(
-            "connection_handler",
-            types.client_connection_handler.clone(),
-            "Connection handler providing fine-grained control over connection management",
-        )?
-        .param(
-            "tls_config",
-            shared.tls_client_config.clone(),
-            "TLS client configuration",
-        )?
-        .returns(outstation.clone(), "Outstation instance")?
-        .fails_with(shared.error_type.clone())?
-        .doc(doc("Create an outstation instance running as a TLS client with fine-grained connection management")
-            .details("This function provides fine-grained control over connection management via a user implementation of the ClientConnectionHandler interface."))?
-        .build_static("create_tls_client_with_handler")?;
-
-    let outstation_create_serial_session_fn = lib
-        .define_function("outstation_create_serial_session")?
-        .param(
-            "runtime",
-            shared.runtime_class.clone(),
-            "runtime on which to spawn the outstation",
-        )?
-        .param("serial_path", StringType, "Path of the serial device")?
-        .param(
-            "settings",
-            shared.serial_port_settings.clone(),
-            "settings for the serial port",
-        )?
-        .param(
-            "config",
-            types.outstation_config.clone(),
-            "outstation configuration",
-        )?
-        .param(
-            "application",
-            types.outstation_application.clone(),
-            "application interface",
-        )?
-        .param(
-            "information",
-            types.outstation_information.clone(),
-            "informational events interface",
-        )?
-        .param(
-            "control_handler",
-            types.control_handler.clone(),
-            "control handler interface",
-        )?
-        .returns(
-            outstation.clone(),
-            "Outstation instance",
-        )?
-        .fails_with(shared.error_type.clone())?
-        .doc(
-            doc("Create an outstation instance running on a serial port")
-                .details("The port is opened immediately on the calling thread and fails if not successful")
-                .warning("Most users should prefer the fault tolerant version of the this method {class:outstation.create_serial_session_fault_tolerant()}")
-        )?
-        .build_static("create_serial_session")?;
-
-    let outstation_create_serial_session_fault_tolerant_fn = lib
-        .define_function("outstation_create_serial_session_fault_tolerant")?
-        .param(
-            "runtime",
-            shared.runtime_class.clone(),
-            "runtime on which to spawn the outstation",
-        )?
-        .param("serial_path", StringType, "Path of the serial device")?
-        .param(
-            "settings",
-            shared.serial_port_settings.clone(),
-            "settings for the serial port",
-        )?
-        .param("open_retry_delay", DurationType::Milliseconds, "delay between attempts to open the serial port")?
-        .param(
-            "config",
-            types.outstation_config.clone(),
-            "outstation configuration",
-        )?
-        .param(
-            "application",
-            types.outstation_application.clone(),
-            "application interface",
-        )?
-        .param(
-            "information",
-            types.outstation_information.clone(),
-            "informational events interface",
-        )?
-        .param(
-            "control_handler",
-            types.control_handler.clone(),
-            "control handler interface",
-        )?
-        .returns(
-            outstation.clone(),
-            "Outstation instance",
-        )?
-        .fails_with(shared.error_type.clone())?
-        .doc(
-            doc("This method is implemented in terms of {class:outstation.create_serial_session_2()} but without a port listener")
-        )?
-        .build_static("create_serial_session_fault_tolerant")?;
-
-    let outstation_create_serial_session_2_fn = lib
-        .define_function("outstation_create_serial_session_2")?
-        .param(
-            "runtime",
-            shared.runtime_class.clone(),
-            "runtime on which to spawn the outstation",
-        )?
-        .param("serial_path", StringType, "Path of the serial device")?
-        .param(
-            "settings",
-            shared.serial_port_settings.clone(),
-            "settings for the serial port",
-        )?
-        .param("open_retry_delay", DurationType::Milliseconds, "delay between attempts to open the serial port")?
-        .param(
-            "config",
-            types.outstation_config.clone(),
-            "outstation configuration",
-        )?
-        .param(
-            "application",
-            types.outstation_application.clone(),
-            "application interface",
-        )?
-        .param(
-            "information",
-            types.outstation_information.clone(),
-            "informational events interface",
-        )?
-        .param(
-            "control_handler",
-            types.control_handler.clone(),
-            "control handler interface",
-        )?
-        .param("port_listener",
-               shared.port_state_listener.clone(),
-            "port state listener"
-        )?
-        .returns(
-            outstation.clone(),
-            "Outstation instance",
-        )?
-        .fails_with(shared.error_type.clone())?
-        .doc(
-            doc("Create an outstation instance running on a serial port which is tolerant to the serial port being added and removed")
-        )?
-        .build_static("create_serial_session_2")?;
-
-    let udp_config = define_outstation_udp_config(lib, shared)?;
-
-    let outstation_create_udp = lib
-        .define_function("outstation_create_udp")?
-        .param(
-            "runtime",
-            shared.runtime_class.clone(),
-            "runtime on which to spawn the outstation",
-        )?
-        .param("udp_config", udp_config, "UDP configuration")?
-        .param(
-            "config",
-            types.outstation_config.clone(),
-            "outstation configuration",
-        )?
-        .param(
-            "application",
-            types.outstation_application.clone(),
-            "application interface",
-        )?
-        .param(
-            "information",
-            types.outstation_information.clone(),
-            "informational events interface",
-        )?
-        .param(
-            "control_handler",
-            types.control_handler.clone(),
-            "control handler interface",
-        )?
-        .returns(
-            outstation.clone(),
-            "Outstation instance",
-        )?
-        .fails_with(shared.error_type.clone())?
-        .doc(
-            doc("Create an outstation instance that communicates over UDP")
-                .details("The socket is bound in the background, and binding is retried after a failure, so this method does not fail if the socket cannot be bound.")
-        )?
-        .build_static("create_udp")?;
-
     let destructor = lib.define_destructor(
         outstation.clone(),
-        doc("Free the outstation.").warning("An outstation created with a TCP client, TLS client, serial, or UDP method stops when it is destroyed. An outstation added to an {class:outstation_server} keeps running until it is shut down with {class:outstation.shutdown()} or the server is shut down with {class:outstation_server.shutdown()}.")
+        doc("Free the outstation.").warning("An outstation started on a TCP client, serial port or UDP socket stops when it is destroyed. An outstation started on an {class:outstation_server} keeps running until it is shut down with {class:outstation.shutdown()} or the server is shut down with {class:outstation_server.shutdown()}.")
     )?;
 
     let shutdown = lib
@@ -647,7 +218,7 @@ fn define_outstation(
         .doc(
             doc("Shut down the outstation")
                 .details("A request in progress completes its callbacks, then the session ends. Later calls that need the outstation fail with a shutdown error. Calling it again does nothing.")
-                .details("An outstation added to an {class:outstation_server} stops while the server and its other outstations keep running.")
+                .details("An outstation on an {class:outstation_server} stops while the server and its other outstations keep running.")
                 .details("Shutting down doesn't free the object."),
         )?
         .build()?;
@@ -687,76 +258,206 @@ fn define_outstation(
     let outstation = lib
         .define_class(&outstation)?
         .destructor(destructor)?
-        .static_method(outstation_create_serial_session_fn)?
-        .static_method(outstation_create_serial_session_fault_tolerant_fn)?
-        .static_method(outstation_create_serial_session_2_fn)?
-        .static_method(outstation_create_tcp_client_fn)?
-        .static_method(outstation_create_tcp_client_with_handler_fn)?
-        .static_method(outstation_create_tls_client_fn)?
-        .static_method(outstation_create_tls_client_with_handler_fn)?
-        .static_method(outstation_create_udp)?
         .method(shutdown)?
         .method(enable)?
         .method(disable)?
         .method(execute_transaction)?
         .method(set_decode_level)?
-        .doc(doc("Outstation handle").details("Use this handle to modify the internal database."))?
+        .doc(doc("A running outstation").details("Start one with {class:outstation_builder} or {class:outstation_server.start_outstation()}. Use it to change the outstation's database and control it."))?
         .build()?;
 
     Ok(outstation)
 }
 
+fn define_outstation_builder(
+    lib: &mut LibraryBuilder,
+    shared: &SharedDefinitions,
+    transport: &TransportDefinitions,
+    types: &OutstationTypes,
+    outstation: &ClassHandle,
+    udp_config: ClassHandle,
+) -> BackTraced<ClassHandle> {
+    let builder = lib.declare_class("outstation_builder")?;
+
+    let constructor = lib
+        .define_constructor(builder.clone())?
+        .param(
+            "config",
+            types.outstation_config.declaration(),
+            "Configuration of the outstation; copied",
+        )?
+        .param(
+            "database",
+            types.database_config.declaration(),
+            "Configuration of its database; copied",
+        )?
+        .fails_with(shared.error_type.clone())?
+        .doc("Create an outstation with an empty database, not yet started")?
+        .build()?;
+
+    let destructor = lib.define_destructor(builder.clone(), "Destroy the builder")?;
+
+    let set_decode_level = lib
+        .define_method("set_decode_level", builder.clone())?
+        .param("value", shared.decode_level.clone(), "Decode level")?
+        .fails_with(shared.error_type.clone())?
+        .doc("Set the initial decode level, which {class:outstation.set_decode_level()} changes later (default: nothing)")?
+        .build()?;
+
+    let database = lib
+        .define_method("database", builder.clone())?
+        .param(
+            "callback",
+            types.database_transaction.clone(),
+            "Changes the database, such as to add its points",
+        )?
+        .fails_with(shared.error_type.clone())?
+        .doc(
+            doc("Change the outstation's database before it starts")
+                .details("Add the points here, so they exist before any master can read them.")
+                .warning("The callback must not call or destroy this builder: a call fails with {enum:param_error.consumed} while the callback runs."),
+        )?
+        .build()?;
+
+    let start = |lib: &mut LibraryBuilder,
+                 name: &str,
+                 param: &str,
+                 ty: ClassDeclarationHandle,
+                 param_doc: &str,
+                 docs: Doc<Unvalidated>| {
+        lib.define_method(name, builder.clone())?
+            .param(
+                "runtime",
+                shared.runtime_class.clone(),
+                "Runtime on which to run the outstation",
+            )?
+            .param(param, ty, param_doc)?
+            .param(
+                "application",
+                types.outstation_application.clone(),
+                "Outstation application callbacks",
+            )?
+            .param(
+                "information",
+                types.outstation_information.clone(),
+                "Outstation information callbacks",
+            )?
+            .param(
+                "control_handler",
+                types.control_handler.clone(),
+                "Outstation control handler",
+            )?
+            .returns(outstation.declaration(), "The running outstation")?
+            .fails_with(shared.error_type.clone())?
+            .doc(docs.details("The builder and the transport are consumed."))?
+            .build()
+    };
+
+    let start_tcp_client = start(lib, "start_tcp_client", "client", transport.tcp_client.declaration(), "TCP or TLS client to connect with",
+        doc("Start an outstation that connects to a master over TCP, or TLS if the client is configured for it").details("It starts disabled: call {class:outstation.enable()} to start connecting."))?;
+    let start_serial = start(
+        lib,
+        "start_serial",
+        "port",
+        transport.serial_port.declaration(),
+        "Serial port to open",
+        doc("Start an outstation on a serial port")
+            .details("The port is opened in the background, and reopened after it fails."),
+    )?;
+    let start_udp = start(
+        lib,
+        "start_udp",
+        "config",
+        udp_config.declaration(),
+        "UDP socket to bind",
+        doc("Start an outstation that communicates over UDP").details(
+            "The socket is bound in the background, and binding is retried after a failure.",
+        ),
+    )?;
+
+    let builder = lib
+        .define_class(&builder)?
+        .constructor(constructor)?
+        .destructor(destructor)?
+        .method(set_decode_level)?
+        .method(database)?
+        .method(start_tcp_client)?
+        .method(start_serial)?
+        .method(start_udp)?
+        .doc(
+            doc("An outstation and its database, not yet started")
+                .details("Starting it, with a start method or {class:outstation_server.start_outstation()}, consumes it: afterwards its methods fail with {enum:param_error.consumed}, and it must still be destroyed.")
+                .details("Not safe to use from more than one thread at a time."),
+        )?
+        .build()?;
+
+    Ok(builder)
+}
+
 fn define_outstation_udp_config(
     lib: &mut LibraryBuilder,
     shared: &SharedDefinitions,
-) -> BackTraced<FunctionArgStructHandle> {
-    let value = lib.declare_function_argument_struct("outstation_udp_config")?;
+) -> BackTraced<ClassHandle> {
+    let config = lib.declare_class("outstation_udp_config")?;
 
-    let retry_delay = Name::create("retry_delay")?;
-    let link_read_mode = Name::create("link_read_mode")?;
-    let socket_mode = Name::create("socket_mode")?;
-
-    let value = lib
-        .define_function_argument_struct(value)?
-        .add(
-            "local_endpoint",
+    let constructor = lib
+        .define_constructor(config.clone())?
+        .param(
+            "local",
             StringType,
-            "Local endpoint to which the UDP socket is bound. Must be a socket address (ip:port)",
+            "Address the socket binds, in 'address:port' format",
         )?
-        .add(
-            "remote_endpoint",
+        .param(
+            "remote",
             StringType,
-            "Remote endpoint where outbound requests are sent. Must be a socket address (ip:port)",
+            "Address of the master, where unsolicited responses are sent, in 'address:port' format",
         )?
-        .add(
-            "socket_mode",
-            shared.udp_socket_mode.clone(),
-            "UDP socket mode to use",
-        )?
-        .add(
-            link_read_mode.clone(),
-            shared.link_read_mode.clone(),
-            "Read mode to use, this should typically be set to {enum:link_read_mode.datagram}",
-        )?
-        .add(
-            retry_delay.clone(),
-            DurationType::Milliseconds,
-            "Period to wait before retrying after a failure to bind or connect the UDP socket",
-        )?
-        .doc("UDP outstation configuration")?
-        .end_fields()?
-        .begin_initializer(
-            "init",
-            InitializerType::Normal,
-            "Initialize the configuration with default settings for unspecified parameter",
-        )?
-        .default(&retry_delay, Duration::from_secs(5))?
-        .default_variant(&link_read_mode, "datagram")?
-        .default_variant(&socket_mode, "one_to_one")?
-        .end_initializer()?
+        .fails_with(shared.error_type.clone())?
+        .doc("Create the UDP socket of an outstation")?
         .build()?;
 
-    Ok(value)
+    let destructor = lib.define_destructor(config.clone(), "Destroy the configuration")?;
+
+    let set_socket_mode = lib
+        .define_method("set_socket_mode", config.clone())?
+        .param("value", shared.udp_socket_mode.clone(), "Socket mode")?
+        .fails_with(shared.error_type.clone())?
+        .doc(doc("Set whether the socket talks only to the remote address (default: {enum:udp_socket_mode.one_to_many})").details("With {enum:udp_socket_mode.one_to_one}, the outstation only reads and writes datagrams from and to the remote address. With {enum:udp_socket_mode.one_to_many}, it accepts datagrams from any source and responds to the sender, using the remote address only for unsolicited responses."))?
+        .build()?;
+
+    let set_read_mode = lib
+        .define_method("set_read_mode", config.clone())?
+        .param(
+            "value",
+            shared.link_read_mode.clone(),
+            "How link frames are read from datagrams",
+        )?
+        .fails_with(shared.error_type.clone())?
+        .doc("Set the read mode (default: {enum:link_read_mode.datagram})")?
+        .build()?;
+
+    let set_retry = lib
+        .define_method("set_retry", config.clone())?
+        .param("value", shared.retry_strategy.clone(), "Delays between attempts to bind the socket")?
+        .fails_with(shared.error_type.clone())?
+        .doc("Set how long to wait before binding again after it fails (default: 1 second, backing off to 10)")?
+        .build()?;
+
+    let config = lib
+        .define_class(&config)?
+        .constructor(constructor)?
+        .destructor(destructor)?
+        .method(set_socket_mode)?
+        .method(set_read_mode)?
+        .method(set_retry)?
+        .doc(
+            doc("The UDP socket of an outstation")
+                .details("Starting an outstation on it consumes it: afterwards its methods fail with {enum:param_error.consumed}, and it must still be destroyed.")
+                .details("Not safe to use from more than one thread at a time."),
+        )?
+        .build()?;
+
+    Ok(config)
 }
 
 fn define_class_zero_config(lib: &mut LibraryBuilder) -> BackTraced<FunctionArgStructHandle> {
@@ -834,155 +535,167 @@ fn define_class_zero_config(lib: &mut LibraryBuilder) -> BackTraced<FunctionArgS
     Ok(class_zero_config)
 }
 
-fn define_outstation_features(lib: &mut LibraryBuilder) -> BackTraced<FunctionArgStructHandle> {
-    let self_address = Name::create("self_address")?;
-    let broadcast = Name::create("broadcast")?;
-    let unsolicited = Name::create("unsolicited")?;
-    let respond_to_any_master = Name::create("respond_to_any_master")?;
-
-    let features = lib.declare_function_argument_struct("outstation_features")?;
-    let features = lib
-        .define_function_argument_struct(features)?
-        .add(
-            &self_address,
-            Primitive::Bool,
-            "Respond to the self address",
-        )?
-        .add(
-            &broadcast,
-            Primitive::Bool,
-            "Process valid broadcast messages",
-        )?
-        .add(
-            &unsolicited,
-            Primitive::Bool,
-            "Respond to enable/disable unsolicited response and produce unsolicited responses",
-        )?
-        .add(
-            &respond_to_any_master,
-            Primitive::Bool,
-            doc("Outstation will process every request as if it came from the configured master address")
-                .details("This feature is a hack that can make configuration of some systems easier/more flexible, but should not be used when unsolicited reporting is also required.")
-        )?
-        .doc("Optional outstation features that can be enabled or disabled")?
-        .end_fields()?
-        .begin_initializer(
-            "init",
-            InitializerType::Normal,
-            "Initialize to default values",
-        )?
-        .default(&self_address, false)?
-        .default(&broadcast, true)?
-        .default(&unsolicited, true)?
-        .default(&respond_to_any_master, false)?
-        .end_initializer()?
-        .build()?;
-
-    Ok(features)
-}
-
 fn define_outstation_config(
     lib: &mut LibraryBuilder,
     shared: &SharedDefinitions,
-) -> BackTraced<FunctionArgStructHandle> {
-    let event_buffer_config = define_event_buffer_config(lib)?;
-    let class_zero_config = define_class_zero_config(lib)?;
-    let outstation_features = define_outstation_features(lib)?;
+) -> BackTraced<ClassHandle> {
+    let config = lib.declare_class("outstation_config")?;
 
-    let solicited_buffer_size = Name::create("solicited_buffer_size")?;
-    let unsolicited_buffer_size = Name::create("unsolicited_buffer_size")?;
-    let rx_buffer_size = Name::create("rx_buffer_size")?;
-    let decode_level = Name::create("decode_level")?;
-    let confirm_timeout = Name::create("confirm_timeout")?;
-    let select_timeout = Name::create("select_timeout")?;
-    let features = Name::create("features")?;
-    let max_unsolicited_retries = Name::create("max_unsolicited_retries")?;
-    let unsolicited_retry_delay = Name::create("unsolicited_retry_delay")?;
-    let keep_alive = Name::create("keep_alive")?;
-    let max_read_request_headers = Name::create("max_read_request_headers")?;
-    let max_controls_per_request = Name::create("max_controls_per_request")?;
-    let class_zero = Name::create("class_zero")?;
-
-    let outstation_config = lib.declare_function_argument_struct("outstation_config")?;
-    let outstation_config = lib
-        .define_function_argument_struct(outstation_config)?
-        .doc("Outstation configuration")?
-        .add(
+    let constructor = lib
+        .define_constructor(config.clone())?
+        .param(
             "outstation_address",
             Primitive::U16,
-            "Link-layer outstation address",
+            "Link-layer address of the outstation",
         )?
-        .add("master_address", Primitive::U16, "Link-layer master address")?
-        .add("event_buffer_config", event_buffer_config, "Event buffer sizes configuration")?
-        .add(
-            &solicited_buffer_size,
+        .param(
+            "master_address",
             Primitive::U16,
-            doc("Solicited response buffer size").details("Must be at least 249 bytes"),
+            "Link-layer address of the master",
         )?
-        .add(
-            &unsolicited_buffer_size,
-            Primitive::U16,
-            doc("Unsolicited response buffer size").details("Must be at least 249 bytes"),
-        )?
-        .add(
-            &rx_buffer_size,
-            Primitive::U16,
-            doc("Receive buffer size").details("Must be at least 249 bytes"),
-        )?
-        .add(
-            &decode_level,
-            shared.decode_level.clone(),
-            "Decoding level",
-        )?
-        .add(
-            &confirm_timeout,
-            DurationType::Milliseconds,
-            "Confirmation timeout",
-        )?
-        .add(
-            &select_timeout,
-            DurationType::Milliseconds,
-            "Select timeout",
-        )?
-        .add(&features, outstation_features, "Optional features")?
-        .add(
-            &max_unsolicited_retries,
-            Primitive::U32,
-            "Maximum number of unsolicited retries",
-        )?
-        .add(
-            &unsolicited_retry_delay,
-            DurationType::Milliseconds,
-            "Delay to wait before retrying an unsolicited response",
-        )?
-        .add(
-            &keep_alive,
-            DurationType::Milliseconds,
-            doc("Period of inactivity before sending a REQUEST_LINK_STATUS to the master")
-                .details("A value of zero turns keep-alives off. There is no maximum."),
-        )?
-        .add(&max_read_request_headers, Primitive::U16, doc("Limits the selections or headers processed in a READ request.").details("Internally, this controls the size of pre-allocated buffers used to process requests. A minimum value of 64 is always enforced.").details("A READ processed right away counts only the static selections it makes: one per static header that selects points, and one per class 0 type that has points. Event headers, and headers that select nothing, don't count. A READ that arrives while the outstation waits for an unsolicited confirm is held as pending, and holding it counts each header that parses, event headers included.").details("Past the limit, further selections or headers are ignored, the rest are answered, and the response sets the PARAMETER_ERROR IIN bit. Device attributes (group 0) have a separate, fixed limit of 32 selections per READ.").details("Independent of this limit, a READ whose selection visits more points, events or attribute sets than a fixed multiple of the database is answered with PARAMETER_ERROR and no objects."))?
-        .add(&max_controls_per_request, Primitive::U16, doc("Maximum number of controls in a single request."))?
-        .add(&class_zero, class_zero_config, "Controls responses to Class 0 reads")?
-        .end_fields()?
-        .begin_initializer("init", InitializerType::Normal, "Initialize to defaults")?
-        .default(&solicited_buffer_size, NumberValue::U16(2048))?
-        .default(&unsolicited_buffer_size, NumberValue::U16(2048))?
-        .default(&rx_buffer_size, NumberValue::U16(2048))?
-        .default_struct(&decode_level)?
-        .default(&confirm_timeout, Duration::from_secs(5))?
-        .default(&select_timeout, Duration::from_secs(5))?
-        .default(&features, InitializerDefault::DefaultStruct)?
-        .default(&max_unsolicited_retries, NumberValue::U32(u32::MAX))?
-        .default(&unsolicited_retry_delay, Duration::from_secs(5))?
-        .default(&keep_alive, Duration::from_secs(60))?
-        .default(&max_read_request_headers, NumberValue::U16(64))?
-        .default(&max_controls_per_request, NumberValue::U16(u16::MAX))?
-        .default_struct(&class_zero)?
-        .end_initializer()?
+        .fails_with(shared.error_type.clone())?
+        .doc("Create an outstation configuration with defaults for everything but its addresses")?
         .build()?;
 
-    Ok(outstation_config)
+    let destructor = lib.define_destructor(config.clone(), "Destroy the configuration")?;
+
+    let setter = |lib: &mut LibraryBuilder,
+                  name: &str,
+                  ty: FunctionArgument,
+                  desc: &str,
+                  docs: Doc<Unvalidated>| {
+        lib.define_method(name, config.clone())?
+            .param("value", ty, desc)?
+            .fails_with(shared.error_type.clone())?
+            .doc(docs)?
+            .build()
+    };
+
+    let set_solicited_buffer_size = setter(
+        lib,
+        "set_solicited_buffer_size",
+        Primitive::U16.into(),
+        "Size in bytes, at least 249",
+        doc("Set the size of the buffer of solicited responses (default: 2048)"),
+    )?;
+    let set_unsolicited_buffer_size = setter(
+        lib,
+        "set_unsolicited_buffer_size",
+        Primitive::U16.into(),
+        "Size in bytes, at least 249",
+        doc("Set the size of the buffer of unsolicited responses (default: 2048)"),
+    )?;
+    let set_rx_buffer_size = setter(
+        lib,
+        "set_rx_buffer_size",
+        Primitive::U16.into(),
+        "Size in bytes, at least 249",
+        doc("Set the size of the buffer of received requests (default: 2048)"),
+    )?;
+    let set_confirm_timeout = setter(lib, "set_confirm_timeout", DurationType::Milliseconds.into(), "Timeout", doc("Set the timeout for confirmations of solicited and unsolicited responses (default: 5 seconds)"))?;
+    let set_select_timeout = setter(lib, "set_select_timeout", DurationType::Milliseconds.into(), "Timeout", doc("Set the time after which an OPERATE that matches a SELECT fails with a timeout (default: 5 seconds)"))?;
+    let set_self_address = setter(lib, "set_self_address", Primitive::Bool.into(), "Whether to respond", doc("Set whether the outstation responds to requests sent to the self address (default: false)"))?;
+    let set_broadcast = setter(
+        lib,
+        "set_broadcast",
+        Primitive::Bool.into(),
+        "Whether to process them",
+        doc("Set whether the outstation processes valid broadcast requests (default: true)"),
+    )?;
+    let set_unsolicited = setter(lib, "set_unsolicited", Primitive::Bool.into(), "Whether to support them", doc("Set whether the outstation processes ENABLE and DISABLE UNSOLICITED requests and produces unsolicited responses (default: true)").details("When false, it answers ENABLE and DISABLE UNSOLICITED requests with IIN2.0 (NO_FUNC_CODE_SUPPORT)."))?;
+    let set_respond_to_any_master = setter(lib, "set_respond_to_any_master", Primitive::Bool.into(), "Whether to do so", doc("Set whether the outstation processes every request as if it came from the configured master address (default: false)").details("This can make the configuration of some systems easier, but shouldn't be used when unsolicited reporting is also required."))?;
+    let set_max_unsolicited_retries = setter(
+        lib,
+        "set_max_unsolicited_retries",
+        Primitive::U32.into(),
+        "Number of retries, or the maximum value for no limit",
+        doc("Set the number of non-regenerated unsolicited retries (default: no limit)"),
+    )?;
+    let set_unsolicited_retry_delay = setter(lib, "set_unsolicited_retry_delay", DurationType::Milliseconds.into(), "Delay", doc("Set how long to wait after a failed series of unsolicited responses before starting another (default: 5 seconds)"))?;
+    let set_keep_alive = setter(lib, "set_keep_alive", DurationType::Milliseconds.into(), "Period, zero turns keep-alives off", doc("Set the period of inactivity before a REQUEST_LINK_STATUS is sent to the master (default: 60 seconds)").details("There is no maximum."))?;
+    let set_max_controls_per_request = setter(
+        lib,
+        "set_max_controls_per_request",
+        Primitive::U16.into(),
+        "Number of controls",
+        doc("Set the maximum number of controls in a single request (default: no limit)")
+            .details("The maximum value means no limit."),
+    )?;
+    let set_parse_zero_length_strings = setter(lib, "set_parse_zero_length_strings", Primitive::Bool.into(), "Whether zero-length strings are parsed", doc("Parse zero-length octet strings, such as g110v0, instead of rejecting them (default: false)").details("Off by default because accepting them makes resource exhaustion easier."))?;
+
+    let config = lib
+        .define_class(&config)?
+        .constructor(constructor)?
+        .destructor(destructor)?
+        .method(set_solicited_buffer_size)?
+        .method(set_unsolicited_buffer_size)?
+        .method(set_rx_buffer_size)?
+        .method(set_confirm_timeout)?
+        .method(set_select_timeout)?
+        .method(set_self_address)?
+        .method(set_broadcast)?
+        .method(set_unsolicited)?
+        .method(set_respond_to_any_master)?
+        .method(set_max_unsolicited_retries)?
+        .method(set_unsolicited_retry_delay)?
+        .method(set_keep_alive)?
+        .method(set_max_controls_per_request)?
+        .method(set_parse_zero_length_strings)?
+        .doc(doc("Configuration of an outstation, independent of its database and transport").details("Creating an {class:outstation_builder} copies it, so it can be reused or destroyed afterwards. Not safe to use from more than one thread at a time."))?
+        .build()?;
+
+    Ok(config)
+}
+
+fn define_database_config(
+    lib: &mut LibraryBuilder,
+    shared: &SharedDefinitions,
+) -> BackTraced<ClassHandle> {
+    let event_buffer_config = define_event_buffer_config(lib)?;
+    let class_zero_config = define_class_zero_config(lib)?;
+
+    let config = lib.declare_class("database_config")?;
+
+    let constructor = lib
+        .define_constructor(config.clone())?
+        .param(
+            "event_buffer_config",
+            event_buffer_config,
+            "Number of events buffered for each type",
+        )?
+        .doc("Create a database configuration")?
+        .build()?;
+
+    let destructor = lib.define_destructor(config.clone(), "Destroy the configuration")?;
+
+    let set_class_zero = lib
+        .define_method("set_class_zero", config.clone())?
+        .param(
+            "value",
+            class_zero_config,
+            "Point types reported in class 0",
+        )?
+        .fails_with(shared.error_type.clone())?
+        .doc("Set the point types reported in class 0")?
+        .build()?;
+
+    let set_max_read_selection = lib
+        .define_method("set_max_read_selection", config.clone())?
+        .param("value", Primitive::U16, "Number of selections; a value below 64 is raised to 64")?
+        .fails_with(shared.error_type.clone())?
+        .doc(doc("Limit the selections or headers processed in a READ request (default and minimum: 64)").details("Internally, this controls the size of pre-allocated buffers used to process requests.").details("A READ processed right away counts only the static selections it makes: one per static header that selects points, and one per class 0 type that has points. Event headers, and headers that select nothing, don't count. A READ that arrives while the outstation waits for an unsolicited confirm is held as pending, and holding it counts each header that parses, event headers included.").details("Past the limit, further selections or headers are ignored, the rest are answered, and the response sets the PARAMETER_ERROR IIN bit. Device attributes (group 0) have a separate, fixed limit of 32 selections per READ.").details("Independent of this limit, a READ whose selection visits more points, events or attribute sets than a fixed multiple of the database is answered with PARAMETER_ERROR and no objects."))?
+        .build()?;
+
+    let config = lib
+        .define_class(&config)?
+        .constructor(constructor)?
+        .destructor(destructor)?
+        .method(set_class_zero)?
+        .method(set_max_read_selection)?
+        .doc(doc("How an outstation's database buffers events, which points it reports in class 0, and how many headers a READ may select").details("Creating an {class:outstation_builder} copies it, so it can be reused or destroyed afterwards. Not safe to use from more than one thread at a time."))?
+        .build()?;
+
+    Ok(config)
 }
 
 fn define_event_buffer_config(lib: &mut LibraryBuilder) -> BackTraced<FunctionArgStructHandle> {
@@ -1773,7 +1486,7 @@ fn define_address_filter(
         .method(add)?
         .doc(
             doc("Filters connecting client by their IP address to associate a connecting master with an outstation on the server")
-                .details("Address filters must be DISJOINT, i.e. two filters cannot accept the same IP address. The {class:outstation_server.add_outstation()} method will fail if the filter conflicts with a previously added filter.")
+                .details("Address filters must be DISJOINT, i.e. two filters cannot accept the same IP address. The {class:outstation_server.start_outstation()} method will fail if the filter conflicts with the filter of an outstation already on the server.")
                 .details("Not safe to use from more than one thread at a time.")
         )?
         .build()?;

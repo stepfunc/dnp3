@@ -119,58 +119,37 @@ public class MasterExample {
 
   private static MasterChannel createTcpChannel(Runtime runtime, String endpoint) {
     // ANCHOR: create_tcp_channel
-    MasterChannel channel =
-            MasterChannel.createTcpChannel(
-                    runtime,
-                    LinkErrorMode.CLOSE,
-                    getMasterChannelConfig(),
-                    new EndpointList(endpoint),
-                    new ConnectStrategy(),
-                    state -> System.out.println("client state: " + state));
+    TcpClient client = new TcpClient(new EndpointList(endpoint));
+    client.setListener(state -> System.out.println("client state: " + state));
+    MasterChannel channel = MasterChannel.startTcpClient(runtime, getMasterChannelConfig(), client);
     // ANCHOR_END: create_tcp_channel
     return channel;
   }
 
   private static MasterChannel createUdpChannel(Runtime runtime) {
     // ANCHOR: create_udp_channel
-    MasterChannel channel =
-            MasterChannel.createUdpChannel(
-                    runtime,
-                    getMasterChannelConfig(),
-                    UDP_LOCAL_ENDPOINT,
-                    LinkReadMode.DATAGRAM,
-                    Duration.ofSeconds(5)
-            );
+    UdpEndpoint endpoint = new UdpEndpoint(UDP_LOCAL_ENDPOINT);
+    MasterChannel channel = MasterChannel.startUdp(runtime, getMasterChannelConfig(), endpoint);
     // ANCHOR_END: create_udp_channel
     return channel;
   }
 
-  private static MasterChannel createSerialChannel(Runtime runtime, String port) {
+  private static MasterChannel createSerialChannel(Runtime runtime, String path) {
     // ANCHOR: create_serial_channel
-    MasterChannel channel =
-            MasterChannel.createSerialChannel(
-                    runtime,
-                    getMasterChannelConfig(),
-                    port,
-                    new SerialSettings(), // 9600 baud, 8 data bits, 1 stop bit, no parity, no flow control
-                    Duration.ofSeconds(1), // try to open the port every second
-                    state -> System.out.println("port state: " + state)
-            );
+    // 9600 baud, 8 data bits, 1 stop bit, no parity, no flow control
+    SerialPort port = new SerialPort(path, new SerialSettings());
+    port.setListener(state -> System.out.println("port state: " + state));
+    MasterChannel channel = MasterChannel.startSerial(runtime, getMasterChannelConfig(), port);
     // ANCHOR_END: create_serial_channel
     return channel;
   }
 
   private static MasterChannel createTlsChannel(Runtime runtime, String endpoint, TlsClientConfig config) {
     // ANCHOR: create_tls_channel
-    MasterChannel channel =
-            MasterChannel.createTlsChannel(
-                    runtime,
-                    LinkErrorMode.CLOSE,
-                    getMasterChannelConfig(),
-                    new EndpointList(endpoint),
-                    new ConnectStrategy(),
-                    state -> System.out.println("client state: " + state),
-                    config);
+    TcpClient client = new TcpClient(new EndpointList(endpoint));
+    client.setListener(state -> System.out.println("client state: " + state));
+    client.setTls(config);
+    MasterChannel channel = MasterChannel.startTcpClient(runtime, getMasterChannelConfig(), client);
     // ANCHOR_END: create_tls_channel
     return channel;
   }
@@ -178,7 +157,7 @@ public class MasterExample {
   // ANCHOR: master_channel_config
   private static MasterChannelConfig getMasterChannelConfig() {
     MasterChannelConfig config = new MasterChannelConfig(ushort(MASTER_ADDRESS));
-    config.decodeLevel.application = AppDecodeLevel.OBJECT_VALUES;
+    config.setDecodeLevel(new DecodeLevel().withApplication(AppDecodeLevel.OBJECT_VALUES));
     return config;
   }
   // ANCHOR_END: master_channel_config
@@ -240,17 +219,14 @@ public class MasterExample {
 
   // ANCHOR: association_config
   private static AssociationConfig getAssociationConfig() {
-    return new AssociationConfig(
-            // disable unsolicited first (Class 1/2/3)
-            EventClasses.all(),
-            // after the integrity poll, enable unsolicited (Class 1/2/3)
-            EventClasses.all(),
-            // perform startup integrity poll with Class 1/2/3/0
-            Classes.all(),
-            // don't automatically scan Class 1/2/3 when the corresponding IIN bit is asserted
-            EventClasses.none())
-      .withAutoTimeSync(AutoTimeSync.LAN)
-      .withKeepAlive(Duration.ofSeconds(60));
+    // disables, then enables, unsolicited responses for Class 1/2/3 at startup, and performs a
+    // startup integrity poll with Class 1/2/3/0
+    AssociationConfig config = new AssociationConfig();
+    // don't automatically scan Class 1/2/3 when the corresponding IIN bit is asserted
+    config.setEventScanOnEventsAvailable(EventClasses.none());
+    config.setAutoTimeSync(AutoTimeSync.LAN);
+    config.setKeepAlive(Duration.ofSeconds(60));
+    return config;
   }
   // ANCHOR_END: association_config
 

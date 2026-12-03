@@ -54,9 +54,10 @@ impl AssociationConfig {
         16
     }
 
-    /// Construct an `AssociationConfig` which will not perform any of the default handshaking
-    /// at the beginning of the communications session.
-    pub fn quiet() -> Self {
+    /// A configuration with no startup integrity poll, no unsolicited setup and no automatic
+    /// scans, so tests see only the requests they make
+    #[cfg(test)]
+    pub(crate) fn quiet() -> Self {
         Self {
             response_timeout: Timeout::default(),
             disable_unsol_classes: EventClasses::none(),

@@ -85,12 +85,16 @@ public class OutstationExample {
     }
   }
 
+  private static OutstationServer createServer(Runtime runtime, String endpoint) {
+    // ANCHOR: create_tcp_server
+    OutstationServer server = OutstationServer.create(runtime, new TcpServer(endpoint), LinkErrorMode.CLOSE);
+    // ANCHOR_END: create_tcp_server
+    return server;
+  }
+
   private static void runTcpServer(Runtime runtime, String endpoint) throws IOException {
     System.out.println("Starting TCP server on " + endpoint);
-    // ANCHOR: create_tcp_server
-    OutstationServer server = OutstationServer.createTcpServer(runtime, LinkErrorMode.CLOSE, endpoint);
-    // ANCHOR_END: create_tcp_server
-
+    OutstationServer server = createServer(runtime, endpoint);
     try {
       runServer(server);
     } finally {
@@ -100,20 +104,16 @@ public class OutstationExample {
 
   private static void runTcpClient(Runtime runtime, String endpoint) throws IOException {
     System.out.println("Starting TCP client to " + endpoint);
-    Outstation outstation = Outstation.createTcpClient(
+    TcpClient client = new TcpClient(new EndpointList(endpoint));
+    client.setListener(state -> System.out.println("client state: " + state));
+    Outstation outstation = createOutstationBuilder().startTcpClient(
             runtime,
-            LinkErrorMode.CLOSE,
-            new EndpointList(endpoint),
-            new ConnectStrategy(),
-            new ConnectOptions(),
-            getOutstationConfig(),
+            client,
             new ExampleOutstationApplication(),
             new ExampleOutstationInformation(),
-            new ExampleControlHandler(),
-            state -> System.out.println("client state: " + state)
+            new ExampleControlHandler()
     );
 
-    outstation.transaction(db -> initializeDatabase(db));
     // a TCP client outstation starts disabled: enable it to start connecting
     outstation.enable();
     runOutstation(outstation);
@@ -124,43 +124,40 @@ public class OutstationExample {
     // ANCHOR: create_udp
     OutstationUdpConfig udpConfig = new OutstationUdpConfig(UDP_LOCAL_ENDPOINT, remoteEndpoint);
 
-    Outstation outstation = Outstation.createUdp(
+    Outstation outstation = createOutstationBuilder().startUdp(
             runtime,
             udpConfig,
-            getOutstationConfig(),
             new ExampleOutstationApplication(),
             new ExampleOutstationInformation(),
             new ExampleControlHandler()
     );
     // ANCHOR_END: create_udp
 
-    outstation.transaction(db -> initializeDatabase(db));
     runOutstation(outstation);
   }
 
-  private static void runSerial(Runtime runtime, String port) throws IOException {
-    System.out.println("Starting serial transport on " + port);
+  private static void runSerial(Runtime runtime, String path) throws IOException {
+    System.out.println("Starting serial transport on " + path);
     // ANCHOR: create_serial_server
-    Outstation outstation = Outstation.createSerialSession2(
+    // 9600 baud, 8 data bits, 1 stop bit, no parity, no flow control
+    SerialPort port = new SerialPort(path, new SerialSettings());
+    port.setListener(state -> System.out.println("port state: " + state));
+    Outstation outstation = createOutstationBuilder().startSerial(
             runtime,
             port,
-            new SerialSettings(), // 9600 baud, 8 data bits, 1 stop bit, no parity, no flow control
-            Duration.ofSeconds(1), // try to open the port every second
-            getOutstationConfig(),
             new ExampleOutstationApplication(),
             new ExampleOutstationInformation(),
-            new ExampleControlHandler(),
-            state -> System.out.println("port state: " + state)
+            new ExampleControlHandler()
     );
     // ANCHOR_END: create_serial_server
 
-    outstation.transaction(db -> initializeDatabase(db));
     runOutstation(outstation);
   }
 
   private static void runTlsServer(Runtime runtime, String endpoint, TlsServerConfig config) throws IOException {
+    OutstationServer server = createServer(runtime, endpoint);
     // ANCHOR: create_tls_server
-    OutstationServer server = OutstationServer.createTlsServer(runtime, LinkErrorMode.CLOSE, endpoint, config);
+    server.setTls(config);
     // ANCHOR_END: create_tls_server
 
     try {
@@ -201,19 +198,14 @@ public class OutstationExample {
   private static void runServer(OutstationServer server) throws IOException {
     // ANCHOR: tcp_server_add_outstation
     final Outstation outstation =
-            server.addOutstation(
-                    getOutstationConfig(),
+            server.startOutstation(
+                    createOutstationBuilder(),
+                    AddressFilter.any(),
+                    state -> System.out.println("connection state: " + state),
                     new ExampleOutstationApplication(),
                     new ExampleOutstationInformation(),
-                    new ExampleControlHandler(),
-                    state -> System.out.println("connection state: " + state),
-                    AddressFilter.any());
+                    new ExampleControlHandler());
     // ANCHOR_END: tcp_server_add_outstation
-
-    // Setup initial points before the server starts accepting connections
-    // ANCHOR: database_init
-    outstation.transaction(db -> initializeDatabase(db));
-    // ANCHOR_END: database_init
 
     // ANCHOR: tcp_server_bind
     server.bind();
@@ -230,12 +222,24 @@ public class OutstationExample {
             // outstation address
             ushort(OUTSTATION_ADDRESS),
             // master address
-            ushort(MASTER_ADDRESS),
-            // event buffer sizes
-            getEventBufferConfig())
-    .withDecodeLevel(new DecodeLevel().withApplication(AppDecodeLevel.OBJECT_VALUES));
+            ushort(MASTER_ADDRESS));
     // ANCHOR_END: outstation_config
     return config;
+  }
+
+  // the example's outstation and its database, not yet started
+  private static OutstationBuilder createOutstationBuilder() {
+    // ANCHOR: outstation_builder
+    OutstationBuilder builder = new OutstationBuilder(getOutstationConfig(), new DatabaseConfig(getEventBufferConfig()));
+    // override the default application decoding level
+    builder.setDecodeLevel(new DecodeLevel().withApplication(AppDecodeLevel.OBJECT_VALUES));
+    // ANCHOR_END: outstation_builder
+
+    // ANCHOR: database_init
+    // add the points before the outstation starts
+    builder.database(db -> initializeDatabase(db));
+    // ANCHOR_END: database_init
+    return builder;
   }
 
   // ANCHOR: event_buffer_config
