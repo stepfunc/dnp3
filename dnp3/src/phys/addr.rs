@@ -4,13 +4,36 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::net::SocketAddr;
+use core::fmt;
+use core::net::SocketAddr;
 
-/// Source or destination at the physical layer from which a link frame was read/written
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum PhysAddr {
-    /// The default type used for everything other than UDP
-    None,
-    /// Frames carried over UDP come to/from a SocketAddr
-    Udp(SocketAddr),
+/// Source or destination at the physical layer from which a link frame was read/written: a
+/// socket address for UDP, and none for everything else
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub(crate) struct PhysAddr(Option<SocketAddr>);
+
+impl PhysAddr {
+    /// No physical address, as for everything other than UDP
+    pub(crate) const NONE: Self = Self(None);
+
+    /// The socket address, if there is one
+    pub(crate) const fn socket_addr(self) -> Option<SocketAddr> {
+        self.0
+    }
+}
+
+impl From<SocketAddr> for PhysAddr {
+    fn from(value: SocketAddr) -> Self {
+        Self(Some(value))
+    }
+}
+
+// the UDP layer logs a destination with Debug, as `None` or `Udp(address)`
+impl fmt::Debug for PhysAddr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            None => f.write_str("None"),
+            Some(addr) => f.debug_tuple("Udp").field(&addr).finish(),
+        }
+    }
 }

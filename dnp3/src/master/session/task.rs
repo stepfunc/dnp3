@@ -9,15 +9,15 @@ use tracing::Instrument;
 use super::core::{MasterCore, Output, Running, Transmit};
 use crate::decode::DecodeLevel;
 use crate::link::error::LinkError;
-use crate::link::reader::LinkModes;
-use crate::master::association::{AssociationMap, MasterClock};
+use crate::link::LinkConfig;
+use crate::master::association::AssociationMap;
 use crate::master::error::TaskErrorKind;
 use crate::master::messages::{MasterMsg, Message};
 use crate::master::{MasterApplication, MasterChannelConfig};
 use crate::phys::PhysLayer;
 use crate::transport::{RealTransport, Transport, TransportReader, TransportWriter};
 use crate::util::channel::RequestReceiver;
-use crate::util::clock::{MonotonicTime, TokioClock};
+use crate::util::clock::{MonotonicClock, MonotonicTime, TokioClock};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::shutdown::ShutdownListener;
 
@@ -31,14 +31,14 @@ pub(crate) struct MasterTask<A: MasterApplication, T: Transport = RealTransport>
 impl<A: MasterApplication> MasterTask<A> {
     pub(crate) fn new(
         initial_state: Enabled,
-        link_modes: LinkModes,
+        link_config: LinkConfig,
         config: MasterChannelConfig,
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
         Self::with_associations(
             initial_state,
             AssociationMap::new(),
-            link_modes,
+            link_config,
             config,
             messages,
         )
@@ -47,11 +47,11 @@ impl<A: MasterApplication> MasterTask<A> {
     pub(crate) fn with_associations(
         enabled: Enabled,
         associations: AssociationMap<A, TokioClock>,
-        link_modes: LinkModes,
+        link_config: LinkConfig,
         config: MasterChannelConfig,
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
-        Self::with_transport(enabled, associations, link_modes, config, messages)
+        Self::with_transport(enabled, associations, link_config, config, messages)
     }
 
     pub(crate) fn seed_link(&mut self, seed_data: &[u8]) -> Result<(), LinkError> {
@@ -74,13 +74,13 @@ impl<A: MasterApplication, T: Transport> MasterTask<A, T> {
     pub(crate) fn with_transport(
         enabled: Enabled,
         associations: AssociationMap<A, TokioClock>,
-        link_modes: LinkModes,
+        link_config: LinkConfig,
         config: MasterChannelConfig,
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
-        let clock = associations.clock();
+        let clock = *associations.clock();
         let (mut reader, writer) = crate::transport::create_transport_layer(
-            link_modes,
+            link_config,
             crate::link::LinkRole::Master,
             config.master.master_address,
             config.master.rx_buffer_size.value(),
@@ -283,7 +283,7 @@ struct TaskControl<A: MasterApplication> {
 impl<A: MasterApplication> TaskControl<A> {
     /// Receive and process the next handle message. While connected, a master message that leaves
     /// communication disabled stops the session
-    async fn next_message<C: MasterClock>(
+    async fn next_message<C: MonotonicClock>(
         &mut self,
         associations: &mut AssociationMap<A, C>,
         is_connected: bool,
@@ -296,8 +296,8 @@ impl<A: MasterApplication> TaskControl<A> {
                 }
             }
             Message::Association(msg) => {
-                if let Ok(association) = associations.get_mut(msg.address) {
-                    association.process_message(msg.details, is_connected);
+                if let Ok((association, clock)) = associations.get_mut_with_clock(msg.address) {
+                    association.process_message(clock, msg.details, is_connected);
                 } else {
                     msg.on_association_failure();
                 }
@@ -306,7 +306,7 @@ impl<A: MasterApplication> TaskControl<A> {
         Ok(())
     }
 
-    fn process_master_message<C: MasterClock>(
+    fn process_master_message<C: MonotonicClock>(
         &mut self,
         msg: MasterMsg<A>,
         associations: &mut AssociationMap<A, C>,

@@ -10,8 +10,7 @@ use std::time::Duration;
 
 use crate::decode::DecodeLevel;
 use crate::link::header::{AnyAddress, ControlField, Header};
-use crate::link::reader::LinkModes;
-use crate::link::test_data;
+use crate::link::{test_data, LinkConfig};
 use crate::link::{EndpointAddress, LinkRole};
 use crate::phys::{PhysAddr, PhysLayer};
 use crate::transport::real::reader::Reader;
@@ -35,12 +34,12 @@ pub(super) const ACK: u8 = 0x00;
 pub(super) const LINK_STATUS: u8 = 0x0B;
 
 pub(super) fn master() -> (Reader, Writer) {
-    RealTransport::new(LinkModes::test(), LinkRole::Master, MASTER, 2048)
+    RealTransport::new(LinkConfig::test(), LinkRole::Master, MASTER, 2048)
 }
 
 pub(super) fn outstation(self_address: bool) -> (Reader, Writer) {
     RealTransport::new(
-        LinkModes::test(),
+        LinkConfig::test(),
         LinkRole::Outstation { self_address },
         OUTSTATION,
         2048,
@@ -171,7 +170,7 @@ impl Harness {
     pub(super) async fn write(&mut self, destination: EndpointAddress, fragment: &[u8]) {
         let destination = FragmentAddr {
             link: destination,
-            phys: PhysAddr::None,
+            phys: PhysAddr::NONE,
         };
         self.writer
             .write(&mut self.io, DecodeLevel::nothing(), destination, fragment)
@@ -182,7 +181,7 @@ impl Harness {
     pub(super) async fn write_link_status_request(&mut self, destination: EndpointAddress) {
         let destination = FragmentAddr {
             link: destination,
-            phys: PhysAddr::None,
+            phys: PhysAddr::NONE,
         };
         self.writer
             .write_link_status_request(&mut self.io, destination, DecodeLevel::nothing())

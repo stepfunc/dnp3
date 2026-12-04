@@ -290,33 +290,33 @@ impl PhysLayer {
         let (length, addr) = match &mut self.io {
             PhysIo::Tcp(x) => {
                 let count = x.read(buffer).await?;
-                (count, PhysAddr::None)
+                (count, PhysAddr::NONE)
             }
             PhysIo::Udp(x) => x.read(buffer).await?,
             #[cfg(feature = "enable-tls")]
             PhysIo::Tls(x) => {
                 let count = x.read(buffer).await?;
-                (count, PhysAddr::None)
+                (count, PhysAddr::NONE)
             }
             #[cfg(feature = "serial")]
             PhysIo::Serial(x) => {
                 let count = x.read(buffer).await?;
-                (count, PhysAddr::None)
+                (count, PhysAddr::NONE)
             }
             #[cfg(test)]
             PhysIo::Mock(x) => {
                 let count = x.read(buffer).await?;
-                (count, PhysAddr::None)
+                (count, PhysAddr::NONE)
             }
             #[cfg(test)]
             PhysIo::Duplex(x) => {
                 let count = x.read(buffer).await?;
-                (count, PhysAddr::None)
+                (count, PhysAddr::NONE)
             }
             #[cfg(all(test, feature = "enable-tls"))]
             PhysIo::TlsDuplex(x) => {
                 let count = x.read(buffer).await?;
-                (count, PhysAddr::None)
+                (count, PhysAddr::NONE)
             }
         };
 
@@ -414,7 +414,7 @@ mod reply_tests {
     fn written(count: usize) -> PendingReply {
         PendingReply::Write {
             frame: OUTSTATION_REPLY,
-            addr: PhysAddr::None,
+            addr: PhysAddr::NONE,
             written: count,
         }
     }
@@ -425,7 +425,7 @@ mod reply_tests {
             // the stream holds 4 bytes, so the 10-byte reply goes out in parts
             let (local, mut peer) = tokio::io::duplex(4);
             let mut phys = PhysLayer::duplex(local);
-            phys.queue_reply(OUTSTATION_REPLY, PhysAddr::None, PhysDecodeLevel::Nothing)
+            phys.queue_reply(OUTSTATION_REPLY, PhysAddr::NONE, PhysDecodeLevel::Nothing)
                 .unwrap();
 
             // each attempt writes what fits, and is then cancelled
@@ -440,7 +440,7 @@ mod reply_tests {
             let data = [0xAA, 0xBB, 0xCC];
             let mut rest = [0; 9];
             let (write, read) = tokio::join!(
-                phys.write(&data, PhysAddr::None, PhysDecodeLevel::Nothing),
+                phys.write(&data, PhysAddr::NONE, PhysDecodeLevel::Nothing),
                 peer.read_exact(&mut rest)
             );
             write.unwrap();
@@ -624,7 +624,7 @@ mod reply_tests {
             };
             let mut reply = PendingReply::Write {
                 frame,
-                addr: PhysAddr::None,
+                addr: PhysAddr::NONE,
                 written: 0,
             };
             for polls in attempts {
@@ -720,7 +720,7 @@ mod reply_tests {
             let (local, mut peer) = tokio::io::duplex(capacity);
             let mut phys = PhysLayer::duplex(local);
             prop_assert!(phys
-                .queue_reply(frame, PhysAddr::None, PhysDecodeLevel::Nothing)
+                .queue_reply(frame, PhysAddr::NONE, PhysDecodeLevel::Nothing)
                 .is_ok());
 
             let mut received = Vec::new();
@@ -742,7 +742,7 @@ mod reply_tests {
 
             {
                 // each stalled poll is followed by a read that frees room
-                let mut write = pin!(phys.write(&data, PhysAddr::None, PhysDecodeLevel::Nothing));
+                let mut write = pin!(phys.write(&data, PhysAddr::NONE, PhysDecodeLevel::Nothing));
                 let mut finished = false;
                 for _ in 0..64 {
                     if let Poll::Ready(result) = poll_once(write.as_mut()) {
@@ -791,7 +791,7 @@ mod reply_tests {
             };
             let written = |written| PendingReply::Write {
                 frame,
-                addr: PhysAddr::None,
+                addr: PhysAddr::NONE,
                 written,
             };
 
@@ -940,7 +940,7 @@ mod tls_tests {
 
         let mut reply = PendingReply::Write {
             frame: ACK_FROM_OUTSTATION,
-            addr: PhysAddr::None,
+            addr: PhysAddr::NONE,
             written: 0,
         };
         assert!(poll_once(pin!(reply.write_to(&mut client, true))).is_pending());
@@ -977,7 +977,7 @@ mod tls_tests {
         assert!(matches!(phys.io(), PhysIo::TlsDuplex(_)));
 
         // the reply is accepted, but can't be flushed until the server reads
-        phys.queue_reply(OUTSTATION_REPLY, PhysAddr::None, PhysDecodeLevel::Nothing)
+        phys.queue_reply(OUTSTATION_REPLY, PhysAddr::NONE, PhysDecodeLevel::Nothing)
             .unwrap();
         assert!(poll_once(pin!(phys.finish_reply())).is_pending());
         assert_eq!(phys.reply, PendingReply::Flush);
@@ -999,7 +999,7 @@ mod tls_tests {
         let mut received = [0; FRAME.len()];
         let (write_result, read_result) = with_timeout(async {
             tokio::join!(
-                phys.write(&FRAME, PhysAddr::None, PhysDecodeLevel::Nothing),
+                phys.write(&FRAME, PhysAddr::NONE, PhysDecodeLevel::Nothing),
                 server.read_exact(&mut received)
             )
         })
@@ -1017,7 +1017,7 @@ mod tls_tests {
             .unwrap();
         assert_eq!(
             (count, addr, buffer),
-            (MASTER_REPLY.len(), PhysAddr::None, MASTER_REPLY)
+            (MASTER_REPLY.len(), PhysAddr::NONE, MASTER_REPLY)
         );
     }
 }

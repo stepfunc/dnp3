@@ -73,6 +73,45 @@ pub enum LinkReadMode {
     Datagram,
 }
 
+/// How the link layer reads frames: its error mode and its read mode
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct LinkConfig {
+    pub(crate) error_mode: LinkErrorMode,
+    pub(crate) read_mode: LinkReadMode,
+}
+
+impl LinkConfig {
+    pub(crate) const fn stream(error_mode: LinkErrorMode) -> Self {
+        Self {
+            error_mode,
+            read_mode: LinkReadMode::Stream,
+        }
+    }
+
+    pub(crate) const fn datagram(error_mode: LinkErrorMode) -> Self {
+        Self {
+            error_mode,
+            read_mode: LinkReadMode::Datagram,
+        }
+    }
+
+    #[cfg(feature = "serial")]
+    pub(crate) const fn serial() -> Self {
+        Self {
+            error_mode: LinkErrorMode::Discard,
+            read_mode: LinkReadMode::Stream,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn test() -> Self {
+        Self {
+            error_mode: LinkErrorMode::Close,
+            read_mode: LinkReadMode::Stream,
+        }
+    }
+}
+
 /// Represents a validated 16-bit endpoint address for a master or an outstation
 /// Certain special addresses are not allowed by the standard to be used
 /// as endpoint addresses.

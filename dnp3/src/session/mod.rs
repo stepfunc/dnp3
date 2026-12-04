@@ -178,7 +178,7 @@ impl<S: RoleSession> Session<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::link::reader::LinkModes;
+    use crate::link::LinkConfig;
     use crate::master::test_fixtures::NullHandler;
     use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
     use crate::util::channel::DEFAULT_QUEUE_SIZE;
@@ -188,7 +188,7 @@ mod tests {
         let (channel, rx) = MasterChannel::<NullHandler>::create(DEFAULT_QUEUE_SIZE);
         let mut session = Session::new(MasterTask::new(
             Enabled::Yes,
-            LinkModes::test(),
+            LinkConfig::test(),
             MasterChannelConfig::new(MasterConfig::new(EndpointAddress::raw(1))),
             rx,
         ));

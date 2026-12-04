@@ -4,8 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::link::reader::LinkModes;
-use crate::link::{EndpointAddress, LinkRole};
+use crate::link::{EndpointAddress, LinkConfig, LinkRole};
 use crate::transport::Transport;
 
 pub(crate) mod assembler;
@@ -30,13 +29,13 @@ impl Transport for RealTransport {
     type Writer = writer::Writer;
 
     fn new(
-        link_modes: LinkModes,
+        link_config: LinkConfig,
         role: LinkRole,
         address: EndpointAddress,
         rx_buffer_size: usize,
     ) -> (Self::Reader, Self::Writer) {
         (
-            reader::Reader::new(link_modes, role, address, rx_buffer_size),
+            reader::Reader::new(link_config, role, address, rx_buffer_size),
             writer::Writer::new(role, address),
         )
     }
@@ -255,7 +254,7 @@ mod tests {
             fn fragment(source: EndpointAddress, data: &[u8]) -> Self {
                 Self::Fragment {
                     source,
-                    phys: PhysAddr::None,
+                    phys: PhysAddr::NONE,
                     broadcast: None,
                     data: data.to_vec(),
                 }
@@ -422,7 +421,7 @@ mod tests {
             let mut writer = writer::Writer::new(role, local);
             let destination = FragmentAddr {
                 link: remote,
-                phys: PhysAddr::None,
+                phys: PhysAddr::NONE,
             };
             let mut frames = Vec::new();
             for fragment in fragments {
@@ -491,7 +490,7 @@ mod tests {
             let (io, mut handle) = sfio_tokio_mock_io::mock();
             let mut io = PhysLayer::mock(io);
             let mut reader = reader::Reader::new(
-                LinkModes::test(),
+                LinkConfig::test(),
                 writer_role(!case.master_writes),
                 case.remote,
                 RX_BUFFER_SIZE,

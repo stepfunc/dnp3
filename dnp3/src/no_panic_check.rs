@@ -31,8 +31,8 @@ use crate::link::header::{
 };
 use crate::link::layer::Layer;
 use crate::link::parser::{FramePayload, Parser};
-use crate::link::reader::{LinkModes, Reader, Step};
-use crate::link::{EndpointAddress, LinkErrorMode, LinkRole};
+use crate::link::reader::{Reader, Step};
+use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode, LinkRole};
 use crate::master::extract::{extract_header, Extracted, ProcessableResponse};
 use crate::master::{HeaderInfo, ReadHandler};
 use crate::phys::PhysAddr;
@@ -280,9 +280,9 @@ fn assemble(assembler: &mut Assembler, info: FrameInfo, segment: &[u8]) -> usize
 /// no physical address, or a UDP address, chosen by bits 2 to 7
 fn phys_addr(flags: u8) -> PhysAddr {
     if flags & 0x04 == 0 {
-        PhysAddr::None
+        PhysAddr::NONE
     } else {
-        PhysAddr::Udp(std::net::SocketAddr::from((
+        PhysAddr::from(std::net::SocketAddr::from((
             [127, 0, 0, 1],
             u16::from(flags >> 3),
         )))
@@ -319,7 +319,7 @@ fn link_headers(data: &[u8]) {
         LinkRole::Outstation { self_address: true }
     };
     let mut layer = Layer::new(
-        LinkModes::stream(LinkErrorMode::Discard),
+        LinkConfig::stream(LinkErrorMode::Discard),
         2048,
         role,
         EndpointAddress::raw(u16::from_le_bytes([*local_0, *local_1])),
@@ -380,9 +380,9 @@ fn link_reader(data: &[u8]) {
         LinkErrorMode::Close
     };
     let modes = if config & 0x02 == 0 {
-        LinkModes::stream(error_mode)
+        LinkConfig::stream(error_mode)
     } else {
-        LinkModes::datagram(error_mode)
+        LinkConfig::datagram(error_mode)
     };
     let datagram_socket = config & 0x04 != 0;
     let mut reader = Reader::new(modes, usize::from(*size).saturating_mul(16));

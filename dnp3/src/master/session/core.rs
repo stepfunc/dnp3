@@ -6,21 +6,21 @@
 
 use super::phase::{Phase, PollOutcome};
 use crate::app::BufferSize;
-use crate::master::association::{AssociationMap, MasterClock, Next};
+use crate::master::association::{AssociationMap, Next};
 use crate::master::error::TaskErrorKind;
 use crate::master::MasterApplication;
 use crate::transport::{Outbound, TransportResponse};
 use crate::util::buffer::Buffer;
-use crate::util::clock::MonotonicTime;
+use crate::util::clock::{MonotonicClock, MonotonicTime};
 
 /// Sans-I/O DNP3 master application layer: the associations, their scheduler, and the transmit
 /// buffer. Each task, or idle wait, runs as a [`Running`] that owns its solicited response phase.
-pub(super) struct MasterCore<A: MasterApplication, C: MasterClock> {
+pub(super) struct MasterCore<A: MasterApplication, C: MonotonicClock> {
     tx: Buffer,
     associations: AssociationMap<A, C>,
 }
 
-impl<A: MasterApplication, C: MasterClock> MasterCore<A, C> {
+impl<A: MasterApplication, C: MonotonicClock> MasterCore<A, C> {
     pub(super) fn new(
         tx_buffer_size: BufferSize<249, 2048>,
         associations: AssociationMap<A, C>,
@@ -37,7 +37,7 @@ impl<A: MasterApplication, C: MasterClock> MasterCore<A, C> {
 
     /// Take one step of the scheduler: start the next task, staging its first request, or idle
     /// until one is due. Returns it with the tracing span everything done for it runs in, the
-    /// task's or none when idle. Preparing a time sync reads the system time
+    /// task's or none when idle. Preparing a time sync reads the clock's wall time
     pub(super) fn schedule(&mut self) -> (Running<'_, A, C>, tracing::Span) {
         let (phase, span) = match self.associations.next_task() {
             Next::Now(task) => {
@@ -70,13 +70,13 @@ impl<A: MasterApplication, C: MasterClock> MasterCore<A, C> {
 
 /// A task, or an idle wait, from its start until the scheduler runs again. It owns the task, so
 /// dropping it drops the task without reporting it.
-pub(super) struct Running<'a, A: MasterApplication, C: MasterClock> {
+pub(super) struct Running<'a, A: MasterApplication, C: MonotonicClock> {
     phase: Phase<A>,
     tx: &'a mut Buffer,
     associations: &'a mut AssociationMap<A, C>,
 }
 
-impl<A: MasterApplication, C: MasterClock> Running<'_, A, C> {
+impl<A: MasterApplication, C: MonotonicClock> Running<'_, A, C> {
     pub(super) fn associations(&mut self) -> &mut AssociationMap<A, C> {
         self.associations
     }
@@ -112,7 +112,7 @@ impl<A: MasterApplication, C: MasterClock> Running<'_, A, C> {
 
 /// Output of [`Running::poll`].
 #[must_use]
-pub(super) enum Output<'a, A: MasterApplication, C: MasterClock> {
+pub(super) enum Output<'a, A: MasterApplication, C: MonotonicClock> {
     /// Transmit this payload, then call [`Transmit::sent`] once the write completes.
     Transmit(Transmit<'a, A, C>),
     /// Wait for input or a handle message, until this deadline if there is one: a response's,
@@ -129,13 +129,13 @@ pub(super) enum Output<'a, A: MasterApplication, C: MasterClock> {
 /// the task with [`Running::fail`] if the write fails. Dropping `Transmit` without calling
 /// [`Self::sent`] leaves the transmission staged, so the next `poll` offers it again.
 #[must_use]
-pub(super) struct Transmit<'a, A: MasterApplication, C: MasterClock> {
+pub(super) struct Transmit<'a, A: MasterApplication, C: MonotonicClock> {
     outbound: Outbound<'a>,
     phase: &'a mut Phase<A>,
     associations: &'a mut AssociationMap<A, C>,
 }
 
-impl<'a, A: MasterApplication, C: MasterClock> Transmit<'a, A, C> {
+impl<'a, A: MasterApplication, C: MonotonicClock> Transmit<'a, A, C> {
     /// The payload to write to the transport.
     pub(super) fn outbound(&self) -> Outbound<'a> {
         self.outbound

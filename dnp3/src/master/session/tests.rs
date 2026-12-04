@@ -20,12 +20,12 @@ use crate::app::format::free_format::FreeFormat;
 use crate::app::format::write::HeaderWriter;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
-use crate::app::{BufferSize, FileStatus, Group70Var4, Group70Var5, ResponseHeader};
+use crate::app::{BufferSize, FileStatus, Group70Var4, Group70Var5, ResponseHeader, Timestamp};
 use crate::link::EndpointAddress;
-use crate::master::association::{AssociationConfig, AssociationMap, MasterClock};
+use crate::master::association::{AssociationConfig, AssociationMap};
 use crate::master::build_task;
 use crate::master::messages::AssociationMsgType;
-use crate::master::test_fixtures::fragment_addr;
+use crate::master::test_fixtures::{fragment_addr, SYSTEM_TIME};
 use crate::master::{
     FileAction, FileError, FileReadConfig, FileReader, MasterApplication, ReadHandler, ReadType,
 };
@@ -48,10 +48,14 @@ impl MonotonicClock for TestClock {
     fn now(&self) -> MonotonicTime {
         self.0.get()
     }
+
+    fn wall_time(&self) -> Option<Timestamp> {
+        Some(SYSTEM_TIME)
+    }
 }
 
 /// A core with one quiet association, whose application is `app`
-fn core<A: MasterApplication, C: MasterClock>(app: A, clock: C) -> MasterCore<A, C> {
+fn core<A: MasterApplication, C: MonotonicClock>(app: A, clock: C) -> MasterCore<A, C> {
     let mut associations = AssociationMap::with_clock(clock);
     associations
         .register(fragment_addr(OUTSTATION), AssociationConfig::quiet(), app)
@@ -98,7 +102,7 @@ fn last_block_response(seq: u8) -> Vec<u8> {
 }
 
 /// Write the request the running task staged
-fn send<A: MasterApplication, C: MasterClock>(running: &mut Running<'_, A, C>) {
+fn send<A: MasterApplication, C: MonotonicClock>(running: &mut Running<'_, A, C>) {
     match running.poll() {
         Output::Transmit(tx) => tx.sent(),
         Output::Wait(_) | Output::Schedule => panic!("nothing to transmit"),
@@ -106,7 +110,10 @@ fn send<A: MasterApplication, C: MasterClock>(running: &mut Running<'_, A, C>) {
 }
 
 /// Pass the outstation's fragment to the running task, which handles it in one poll
-fn receive<A: MasterApplication, C: MasterClock>(running: &mut Running<'_, A, C>, fragment: &[u8]) {
+fn receive<A: MasterApplication, C: MonotonicClock>(
+    running: &mut Running<'_, A, C>,
+    fragment: &[u8],
+) {
     let response = ParsedFragment::parse(ParseOptions::default(), fragment)
         .unwrap()
         .to_response()
@@ -195,10 +202,10 @@ fn core_runs_a_borrowed_application_and_reader_that_are_not_send() {
         let mut core = core(app, &clock);
         let task =
             build_task::read_file("f.txt".to_string(), FileReadConfig::default(), reader, None);
-        let Ok(association) = core.associations().get_mut(OUTSTATION) else {
+        let Ok((association, clock)) = core.associations().get_mut_with_clock(OUTSTATION) else {
             panic!("no association");
         };
-        association.process_message(AssociationMsgType::QueueTask(task.into()), true);
+        association.process_message(clock, AssociationMsgType::QueueTask(task.into()), true);
 
         let (mut running, _span) = core.schedule();
         send(&mut running);

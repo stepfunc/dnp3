@@ -12,8 +12,7 @@ use crate::decode::{
     AppDecodeLevel, DecodeLevel, LinkDecodeLevel, PhysDecodeLevel, TransportDecodeLevel,
 };
 use crate::link::header::{AnyAddress, BroadcastConfirmMode, ControlField, Header};
-use crate::link::reader::LinkModes;
-use crate::link::test_data;
+use crate::link::{test_data, LinkConfig};
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::Database;
 use crate::outstation::session::task::{OutstationSetup, OutstationTask};
@@ -135,8 +134,8 @@ impl LinkHarness {
         let (setup, handle) = OutstationSetup::new(config, database, level);
         let mut task = OutstationTask::<_, RealTransport>::with_transport(
             Enabled::Yes,
-            LinkModes::test(),
-            PhysAddr::None,
+            LinkConfig::test(),
+            PhysAddr::NONE,
             setup,
             application,
         );

@@ -8,8 +8,7 @@ use crate::decode::DecodeLevel;
 use crate::link::error::LinkError;
 use crate::link::header::FrameType;
 use crate::link::parser::FramePayload;
-use crate::link::reader::LinkModes;
-use crate::link::{EndpointAddress, LinkRole};
+use crate::link::{EndpointAddress, LinkConfig, LinkRole};
 use crate::phys::PhysLayer;
 use crate::transport::real::assembler::{Assembler, Discard};
 use crate::transport::real::display::SegmentDisplay;
@@ -24,13 +23,13 @@ pub(crate) struct Reader {
 
 impl Reader {
     pub(crate) fn new(
-        link_modes: LinkModes,
+        link_config: LinkConfig,
         role: LinkRole,
         source: EndpointAddress,
         max_rx_buffer: usize,
     ) -> Self {
         Self {
-            link: crate::link::layer::Layer::new(link_modes, max_rx_buffer, role, source),
+            link: crate::link::layer::Layer::new(link_config, max_rx_buffer, role, source),
             assembler: Assembler::new(max_rx_buffer),
             pending_link_layer_message: None,
         }
@@ -260,7 +259,7 @@ mod tests {
                 let (io, peer) = tokio::io::duplex(capacity);
                 Self {
                     reader: Reader::new(
-                        LinkModes::test(),
+                        LinkConfig::test(),
                         LinkRole::Outstation {
                             self_address: false,
                         },
@@ -392,7 +391,7 @@ mod tests {
             );
             let destination = FragmentAddr {
                 link: MASTER,
-                phys: PhysAddr::None,
+                phys: PhysAddr::NONE,
             };
             let response = data_frame(
                 crate::link::header::Header::unconfirmed_user_data(

@@ -302,8 +302,7 @@ impl ClientLink {
 mod tests {
     use super::*;
     use crate::app::NullListener;
-    use crate::link::reader::LinkModes;
-    use crate::link::EndpointAddress;
+    use crate::link::{EndpointAddress, LinkConfig};
     use crate::master::session::task::MasterTask;
     use crate::master::test_fixtures::NullHandler;
     use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
@@ -457,7 +456,7 @@ mod tests {
     fn master_session() -> (Session<MasterTask<NullHandler>>, MasterChannel<NullHandler>) {
         let config = MasterChannelConfig::new(MasterConfig::new(EndpointAddress::raw(1)));
         let (channel, messages) = MasterChannel::create(config.request_queue_size);
-        let task = MasterTask::new(Enabled::No, LinkModes::test(), config, messages);
+        let task = MasterTask::new(Enabled::No, LinkConfig::test(), config, messages);
         (Session::new(task), channel)
     }
 

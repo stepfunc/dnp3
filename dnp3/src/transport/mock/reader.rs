@@ -64,7 +64,7 @@ impl MockReader {
             .expect("call set_rx_frame_info(..) before running test");
         let addr = FragmentAddr {
             link: info.source,
-            phys: PhysAddr::None,
+            phys: PhysAddr::NONE,
         };
         let fragment = Fragment {
             info: FragmentInfo::new(addr, info.broadcast),

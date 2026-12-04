@@ -8,8 +8,7 @@ use crate::app::control::CommandStatus;
 use crate::decode::AppDecodeLevel;
 use crate::decode::DecodeLevel;
 use crate::link::header::{BroadcastConfirmMode, FrameInfo, FrameType};
-use crate::link::reader::LinkModes;
-use crate::link::EndpointAddress;
+use crate::link::{EndpointAddress, LinkConfig};
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{Database, DatabaseConfig, EventBufferConfig};
 use crate::outstation::session::task::{OutstationSetup, OutstationTask};
@@ -312,8 +311,8 @@ fn new_harness_impl(
     let (setup, handle) = OutstationSetup::new(config, Database::new(database), decode_level);
     let mut task = MockOutstationTask::with_transport(
         Enabled::Yes,
-        LinkModes::test(),
-        PhysAddr::None,
+        LinkConfig::test(),
+        PhysAddr::NONE,
         setup,
         application,
     );
@@ -322,7 +321,7 @@ fn new_harness_impl(
         master_address,
         broadcast,
         FrameType::Data,
-        PhysAddr::None,
+        PhysAddr::NONE,
     ));
 
     let frame_info = task.rx_frame_info();

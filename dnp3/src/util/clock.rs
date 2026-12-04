@@ -5,6 +5,9 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use core::time::Duration;
+use std::time::SystemTime;
+
+use crate::app::Timestamp;
 
 /// Monotonic, runtime-independent point in time measured from a clock's epoch.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -14,6 +17,11 @@ impl MonotonicTime {
     /// Construct a monotonic time at `elapsed` since the clock's epoch.
     pub(crate) const fn from_elapsed(elapsed: Duration) -> Self {
         Self(elapsed)
+    }
+
+    /// The time elapsed since the clock's epoch, so a driver can sleep against the same epoch
+    pub(crate) const fn to_elapsed(self) -> Duration {
+        self.0
     }
 
     /// Add `duration`, or `None` if the result can't be represented.
@@ -51,11 +59,30 @@ pub(crate) trait MonotonicClock {
     fn has_reached(&self, target: MonotonicTime) -> bool {
         self.now() >= target
     }
+
+    /// The wall-clock time a master synchronizes outstations to, or `None` if this clock has none
+    fn wall_time(&self) -> Option<Timestamp> {
+        None
+    }
 }
 
+// a method left to its default would ignore the borrowed clock's own, such as its wall time
+#[deny(clippy::missing_trait_methods)]
 impl<C: MonotonicClock + ?Sized> MonotonicClock for &C {
     fn now(&self) -> MonotonicTime {
         (**self).now()
+    }
+
+    fn deadline(&self, delay: Duration) -> MonotonicTime {
+        (**self).deadline(delay)
+    }
+
+    fn has_reached(&self, target: MonotonicTime) -> bool {
+        (**self).has_reached(target)
+    }
+
+    fn wall_time(&self) -> Option<Timestamp> {
+        (**self).wall_time()
     }
 }
 
@@ -87,7 +114,7 @@ impl TokioClock {
         let now = tokio::time::Instant::now();
         let remaining = target.saturating_duration_since(self.elapsed(now));
         if remaining.is_zero() {
-            return self.epoch.checked_add(target.0).unwrap_or(now);
+            return self.epoch.checked_add(target.to_elapsed()).unwrap_or(now);
         }
         crate::util::deadline::deadline(now, remaining)
     }
@@ -104,6 +131,11 @@ impl TokioClock {
 impl MonotonicClock for TokioClock {
     fn now(&self) -> MonotonicTime {
         self.elapsed(tokio::time::Instant::now())
+    }
+
+    /// The system time, or `None` if it can't be represented as a timestamp
+    fn wall_time(&self) -> Option<Timestamp> {
+        Timestamp::try_from_system_time(SystemTime::now())
     }
 }
 

@@ -12,8 +12,7 @@ use std::future::Future;
 
 use crate::decode::DecodeLevel;
 use crate::link::error::LinkError;
-use crate::link::reader::LinkModes;
-use crate::link::{EndpointAddress, LinkRole};
+use crate::link::{EndpointAddress, LinkConfig, LinkRole};
 use crate::phys::PhysLayer;
 
 #[cfg(test)]
@@ -32,7 +31,7 @@ pub(crate) trait Transport: Send + 'static {
     type Writer: TransportWrite;
 
     fn new(
-        link_modes: LinkModes,
+        link_config: LinkConfig,
         role: LinkRole,
         address: EndpointAddress,
         rx_buffer_size: usize,
@@ -77,11 +76,11 @@ pub(crate) trait TransportWrite: Send {
 }
 
 pub(crate) fn create_transport_layer<T: Transport>(
-    link_modes: LinkModes,
+    link_config: LinkConfig,
     role: LinkRole,
     address: EndpointAddress,
     rx_buffer_size: usize,
 ) -> (TransportReader<T>, TransportWriter<T>) {
-    let (reader, writer) = T::new(link_modes, role, address, rx_buffer_size);
+    let (reader, writer) = T::new(link_config, role, address, rx_buffer_size);
     (TransportReader::new(reader), TransportWriter::new(writer))
 }

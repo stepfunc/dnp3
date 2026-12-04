@@ -4,8 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::link::reader::LinkModes;
-use crate::link::{EndpointAddress, LinkRole};
+use crate::link::{EndpointAddress, LinkConfig, LinkRole};
 use crate::transport::Transport;
 
 pub(crate) mod reader;
@@ -19,7 +18,7 @@ impl Transport for MockTransport {
     type Writer = writer::MockWriter;
 
     fn new(
-        _: LinkModes,
+        _: LinkConfig,
         _: LinkRole,
         _: EndpointAddress,
         rx_buffer_size: usize,

@@ -643,7 +643,7 @@ fn event_class(source: &mut Source) -> EventClass {
 fn fragment_info(source: &mut Source) -> FragmentInfo {
     let addr = FragmentAddr {
         link: EndpointAddress::raw(source.u16()),
-        phys: PhysAddr::None,
+        phys: PhysAddr::NONE,
     };
     FragmentInfo::new(addr, None)
 }

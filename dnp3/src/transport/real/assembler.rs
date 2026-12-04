@@ -302,7 +302,7 @@ mod tests {
             EndpointAddress::raw(source),
             None,
             FrameType::Data,
-            PhysAddr::None,
+            PhysAddr::NONE,
         )
     }
 
@@ -315,7 +315,7 @@ mod tests {
             EndpointAddress::raw(1),
             Some(BroadcastConfirmMode::Mandatory),
             FrameType::Data,
-            PhysAddr::None,
+            PhysAddr::NONE,
         )
     }
 
@@ -681,6 +681,8 @@ mod tests {
         reason = "the model adds small lengths, positions and sequence numbers"
     )]
     mod properties {
+        use std::net::SocketAddr;
+
         use proptest::prelude::*;
         use proptest::sample::Index;
 
@@ -1331,7 +1333,7 @@ mod tests {
 
         fn udp() -> FrameInfo {
             let mut udp = info();
-            udp.phys_addr = PhysAddr::Udp("127.0.0.1:20000".parse().unwrap());
+            udp.phys_addr = PhysAddr::from("127.0.0.1:20000".parse::<SocketAddr>().unwrap());
             udp
         }
 

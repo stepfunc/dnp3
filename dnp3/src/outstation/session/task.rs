@@ -13,8 +13,7 @@ use tracing::Instrument;
 use super::core::{Output, OutstationCore};
 use super::state::ConfirmWaitInfo;
 use crate::decode::DecodeLevel;
-use crate::link::reader::LinkModes;
-use crate::link::{EndpointAddress, LinkRole};
+use crate::link::{EndpointAddress, LinkConfig, LinkRole};
 use crate::outstation::config::*;
 use crate::outstation::database::{Database, DatabaseHandle};
 use crate::outstation::traits::OutstationApplication;
@@ -64,10 +63,10 @@ impl OutstationSetup {
 }
 
 impl<A: OutstationApplication, T: Transport> OutstationTask<A, T> {
-    /// The session of `setup`, over a transport with `link_modes`
+    /// The session of `setup`, over a transport with `link_config`
     pub(crate) fn with_transport(
         initial_state: Enabled,
-        link_modes: LinkModes,
+        link_config: LinkConfig,
         phys_addr: PhysAddr,
         setup: OutstationSetup,
         application: A,
@@ -79,7 +78,7 @@ impl<A: OutstationApplication, T: Transport> OutstationTask<A, T> {
             decode_level,
         } = setup;
         let (reader, writer) = T::new(
-            link_modes,
+            link_config,
             LinkRole::Outstation {
                 self_address: config.self_address,
             },

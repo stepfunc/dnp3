@@ -16,8 +16,7 @@ use crate::app::format::write::{start_request, start_response};
 use crate::app::{BufferSize, ControlField, FunctionCode, Iin, ResponseFunction, Sequence};
 use crate::decode::AppDecodeLevel;
 use crate::link::error::LinkError;
-use crate::link::reader::LinkModes;
-use crate::link::{EndpointAddress, LinkErrorMode};
+use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode};
 use crate::master::association::{AssociationConfig, AssociationMap};
 use crate::master::error::{BadEncoding, TaskErrorKind};
 use crate::master::promise::Promise;
@@ -392,7 +391,7 @@ async fn operate_no_ack_fails_without_a_connection() {
         let mut task = MasterTask::with_associations(
             Enabled::Yes,
             associations,
-            LinkModes::stream(LinkErrorMode::Discard),
+            LinkConfig::stream(LinkErrorMode::Discard),
             MasterChannelConfig::new(
                 MasterConfig::new(EndpointAddress::try_new(1).unwrap())
                     .tx_buffer_size(BufferSize::min())

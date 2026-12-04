@@ -1651,7 +1651,7 @@ async fn shutdown_during_a_stalled_write_ends_the_session_without_a_link_error()
         let (master, rx) = MasterChannel::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
         let mut task = crate::master::session::task::MasterTask::new(
             crate::util::lifecycle::Enabled::Yes,
-            crate::link::reader::LinkModes::test(),
+            crate::link::LinkConfig::test(),
             crate::master::MasterChannelConfig::new(crate::master::MasterConfig::new(
                 EndpointAddress::raw(1),
             )),
