@@ -5,7 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! Test support shared across the crate: the configuration every property runs with
-//! ([`proptest_config`]), the wall-clock watchdog and the paused runtime, polling a future once,
+//! ([`proptest_config`]), the wall-clock watchdog and the paused runtime, the wall-clock bound of a
+//! synchronous test ([`bounded`]), polling a future once,
 //! link frames, outstation and TLS configurations, and timelines of the states a listener reports
 
 use std::fmt::Debug;
@@ -223,6 +224,32 @@ pub(crate) async fn watchdog<T>(test: impl Future<Output = T>) -> T {
         output = test => output,
         _ = expired_rx => panic!("the test didn't finish within {WATCHDOG:?} of wall-clock time"),
     }
+}
+
+/// Run a synchronous test body on the test thread, aborting the process if it takes longer than
+/// [`WATCHDOG`] of wall-clock time
+///
+/// A synchronous body can't be interrupted to fail, so a body stuck in a call that never returns
+/// is ended by aborting. The body's own panics fail the test as usual.
+pub(crate) fn bounded<T, F: FnOnce() -> T>(body: F) -> T {
+    let name = std::thread::current()
+        .name()
+        .unwrap_or("<unnamed>")
+        .to_owned();
+    // dropped when the body returns or unwinds, which ends the wait
+    let (_done, done_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        use std::sync::mpsc::RecvTimeoutError;
+        if let Err(RecvTimeoutError::Timeout) = done_rx.recv_timeout(WATCHDOG) {
+            // the test harness captures eprintln!, and the capture is lost when aborting
+            drop(writeln!(
+                std::io::stderr(),
+                "test {name} didn't finish within {WATCHDOG:?} of wall-clock time; aborting"
+            ));
+            std::process::abort();
+        }
+    });
+    body()
 }
 
 /// Run a test on a current-thread runtime with the clock paused, under a [`watchdog`]

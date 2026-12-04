@@ -4,7 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use tokio::task::JoinHandle;
 use tokio::time::{Duration, Instant};
 
 use crate::app::{FunctionCode, Period};
@@ -12,21 +11,14 @@ use crate::decode::{
     AppDecodeLevel, DecodeLevel, LinkDecodeLevel, PhysDecodeLevel, TransportDecodeLevel,
 };
 use crate::link::header::{AnyAddress, BroadcastConfirmMode, ControlField, Header};
-use crate::link::{test_data, LinkConfig};
+use crate::link::test_data;
 use crate::outstation::config::OutstationConfig;
-use crate::outstation::database::DatabaseOwner;
-use crate::outstation::session::task::{OutstationSetup, OutstationTask};
 use crate::outstation::traits::{BroadcastAction, OperateType};
-use crate::outstation::OutstationHandle;
-use crate::phys::PhysLayer;
-use crate::transport::RealTransport;
-use crate::util::lifecycle::{Enabled, RunError};
 
+use super::harness::link::*;
 use super::harness::*;
 
-/// the addresses in `get_default_config`
-const OUTSTATION: u16 = 10;
-const MASTER: u16 = 1;
+/// the other addresses the tests send from and to
 const OTHER_MASTER: u16 = 2;
 const OTHER_OUTSTATION: u16 = 11;
 const SELF_ADDRESS: u16 = 0xFFFC;
@@ -88,110 +80,6 @@ fn decode_levels() -> [DecodeLevel; 2] {
             PhysDecodeLevel::Data,
         ),
     ]
-}
-
-/// a single-segment fragment in an unconfirmed user data frame
-fn frame(
-    from_master: bool,
-    destination: u16,
-    source: u16,
-    transport_seq: u8,
-    app: &[u8],
-) -> Vec<u8> {
-    let header = Header::unconfirmed_user_data(
-        from_master,
-        AnyAddress::from(destination),
-        AnyAddress::from(source),
-    );
-    test_data::data_frame(header, test_data::segment(true, true, transport_seq), app)
-}
-
-/// a request frame from `source` to `destination`
-fn request(destination: u16, source: u16, app: &[u8]) -> Vec<u8> {
-    frame(true, destination, source, 0, app)
-}
-
-/// a request frame from the configured master to the outstation
-fn from_master(app: &[u8]) -> Vec<u8> {
-    request(OUTSTATION, MASTER, app)
-}
-
-/// An outstation running over the real link and transport layers
-struct LinkHarness {
-    io: sfio_tokio_mock_io::Handle,
-    events: EventReceiver,
-    handle: OutstationHandle,
-    /// the transport sequence of the next frame the outstation writes
-    tx_seq: u8,
-    _session: JoinHandle<RunError>,
-}
-
-impl LinkHarness {
-    fn new(config: OutstationConfig, level: DecodeLevel) -> Self {
-        let (sender, events) = event_handlers();
-        let (_, application) = MockOutstationApplication::create(sender);
-        let database = DatabaseOwner::new(default_database());
-        let (setup, handle) = OutstationSetup::new(config, database, level);
-        let mut task = OutstationTask::<_, RealTransport>::with_transport(
-            Enabled::Yes,
-            LinkConfig::test(),
-            setup,
-            application,
-        );
-        let (io, io_handle) = sfio_tokio_mock_io::mock();
-        let session = tokio::spawn(async move {
-            let mut io = PhysLayer::mock(io);
-            task.run(&mut io).await
-        });
-        Self {
-            io: io_handle,
-            events,
-            handle,
-            tx_seq: 0,
-            _session: session,
-        }
-    }
-
-    async fn send(&mut self, frame: &[u8]) {
-        self.io.read(frame);
-        assert_eq!(self.io.next_event().await, sfio_tokio_mock_io::Event::Read);
-    }
-
-    /// expect the outstation to write `app` to `destination` as its next frame
-    async fn expect_response(&mut self, destination: u16, app: &[u8]) {
-        let expected = frame(false, destination, OUTSTATION, self.tx_seq, app);
-        self.tx_seq = self.tx_seq.wrapping_add(1) & 0x3F;
-        assert_eq!(
-            self.io.next_event().await,
-            sfio_tokio_mock_io::Event::Write(expected)
-        );
-    }
-
-    fn expect_nothing(&mut self) {
-        assert_eq!(self.io.pop_event(), None);
-        if let Some(x) = self.events.poll() {
-            panic!("expected no events, but next event is: {x:?}")
-        }
-    }
-
-    fn check_events(&mut self, expected: &[Event]) {
-        for event in expected {
-            assert_eq!(self.events.poll(), Some(*event));
-        }
-    }
-
-    async fn send_dropped(&mut self, frame: &[u8]) {
-        self.send(frame).await;
-        self.expect_nothing();
-    }
-
-    /// a READ from the master is still answered normally, without anything left behind by the
-    /// frames before it
-    async fn probe(&mut self) {
-        self.send(&from_master(&read_class_0(0))).await;
-        self.expect_response(MASTER, &empty_response(0, 0)).await;
-        self.expect_nothing();
-    }
 }
 
 #[tokio::test]
