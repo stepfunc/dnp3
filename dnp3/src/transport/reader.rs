@@ -8,9 +8,10 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
 use crate::app::HeaderParseError;
 use crate::decode::{AppDecodeLevel, DecodeLevel};
-use crate::link::error::LinkError;
+use crate::link::error::LinkFault;
 use crate::phys::PhysLayer;
 use crate::transport::{RealTransport, Transport, TransportData, TransportRead, TransportResponse};
+use crate::util::end::EndReason;
 
 pub(crate) struct TransportReader<T: Transport> {
     parse_options: ParseOptions,
@@ -18,7 +19,7 @@ pub(crate) struct TransportReader<T: Transport> {
 }
 
 impl TransportReader<RealTransport> {
-    pub(crate) fn seed_link(&mut self, seed_data: &[u8]) -> Result<(), LinkError> {
+    pub(crate) fn seed_link(&mut self, seed_data: &[u8]) -> Result<(), LinkFault> {
         self.inner.seed_link(seed_data)
     }
 }
@@ -51,7 +52,7 @@ impl<T: Transport> TransportReader<T> {
         &mut self,
         io: &mut PhysLayer,
         decode_level: DecodeLevel,
-    ) -> Result<(), LinkError> {
+    ) -> Result<(), EndReason> {
         self.inner.read(io, decode_level).await
     }
 

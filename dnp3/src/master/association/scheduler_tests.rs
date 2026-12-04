@@ -61,7 +61,6 @@ use crate::app::format::write::start_response;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
 use crate::app::{ControlField, Iin1, Iin2, Period, ResponseFunction};
-use crate::link::error::LinkError;
 use crate::master::error::{TaskError, TaskErrorKind};
 use crate::master::request::ReadRequest;
 use crate::master::session::read::ReadOutcome;
@@ -69,6 +68,7 @@ use crate::master::tasks::read::SingleReadTask;
 use crate::master::tasks::{NonReadDone, NonReadStep, NonReadTask, SolicitedTask};
 use crate::master::test_fixtures::fragment_addr;
 use crate::master::{NoReader, ReadHandler};
+use crate::util::end::IoFault;
 use crate::util::test_support::run_paused;
 use std::time::Duration;
 
@@ -1107,7 +1107,7 @@ async fn run(case: Case) -> Result<(), TestCaseError> {
             }
             Op::Reconnect => {
                 model.reconnect();
-                system.map.reset(TaskErrorKind::Link(LinkError::Stdio(
+                system.map.reset(TaskErrorKind::Io(IoFault::from(
                     std::io::ErrorKind::ConnectionReset,
                 )));
             }

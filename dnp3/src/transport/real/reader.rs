@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::decode::DecodeLevel;
-use crate::link::error::LinkError;
+use crate::link::error::LinkFault;
 use crate::link::header::FrameType;
 use crate::link::parser::FramePayload;
 use crate::link::{EndpointAddress, LinkConfig, LinkRole};
@@ -14,6 +14,7 @@ use crate::transport::real::assembler::{Assembler, Discard};
 use crate::transport::real::display::SegmentDisplay;
 use crate::transport::real::header::Header;
 use crate::transport::{LinkLayerMessage, LinkLayerMessageType, TransportData, TransportRead};
+use crate::util::end::EndReason;
 
 pub(crate) struct Reader {
     link: crate::link::layer::Layer,
@@ -35,7 +36,7 @@ impl Reader {
         }
     }
 
-    pub(crate) fn seed_link(&mut self, seed_data: &[u8]) -> Result<(), LinkError> {
+    pub(crate) fn seed_link(&mut self, seed_data: &[u8]) -> Result<(), LinkFault> {
         self.link.seed(seed_data)
     }
 
@@ -63,7 +64,7 @@ impl TransportRead for Reader {
         self.assembler.pop().map(TransportData::Fragment)
     }
 
-    async fn read(&mut self, io: &mut PhysLayer, level: DecodeLevel) -> Result<(), LinkError> {
+    async fn read(&mut self, io: &mut PhysLayer, level: DecodeLevel) -> Result<(), EndReason> {
         let mut payload = FramePayload::new();
 
         loop {

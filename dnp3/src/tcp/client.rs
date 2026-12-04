@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::Listener;
-use crate::link::error::LinkError;
 use crate::link::EndpointAddress;
 use crate::phys::PhysLayer;
 use crate::session::connection::{run_connection, Connection, OpenError};
@@ -15,6 +14,7 @@ use crate::tcp::{
     ClientConnectionHandler, ClientState, ConnectionInfo, EndpointInner, PostConnectionHandler,
     TcpClient,
 };
+use crate::util::end::EndReason;
 use crate::util::shutdown::ShutdownListener;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -251,7 +251,7 @@ impl<S: RoleSession> Connection for ClientTask<S> {
         Ok((connected.phys, (connected.addr, connected.hostname)))
     }
 
-    async fn failed(&mut self, peer: Self::Peer, err: LinkError) -> Duration {
+    async fn failed(&mut self, peer: Self::Peer, err: EndReason) -> Duration {
         self.link.failed(peer, err).await
     }
 }
@@ -280,7 +280,7 @@ impl ClientLink {
     async fn failed(
         &mut self,
         (addr, hostname): (SocketAddr, Option<Arc<String>>),
-        err: LinkError,
+        err: EndReason,
     ) -> Duration {
         tracing::warn!("connection to {addr} failed: {err}");
         let hostname = hostname.as_ref().map(|x| x.as_str());

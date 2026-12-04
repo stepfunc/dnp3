@@ -8,11 +8,11 @@ use crate::app::attr::{AttrWriteError, BadAttribute};
 use crate::app::control::{CommandStatus, ControlCode};
 use crate::app::parse::parser::SingleHeaderError;
 use crate::app::{Iin, ObjectParseError, ParseErrorCause, Shutdown, Variation};
-use crate::link::error::LinkError;
+use crate::link::error::LinkFault;
 use crate::link::EndpointAddress;
 use crate::master::association::NoAssociation;
 use crate::transport::TransportResponseError;
-use crate::util::lifecycle::{RunError, StopReason};
+use crate::util::end::{EndReason, IoFault};
 
 /// Errors that can occur when adding an association
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -53,9 +53,12 @@ pub(crate) enum TaskErrorKind {
     /// There are too many user requests queued
     #[error("the number of queued user requests has reached the configured limit")]
     TooManyRequests,
-    /// An error occurred at the link level
+    /// The link layer failed
     #[error("link-layer or I/O error: {0}")]
-    Link(LinkError),
+    Link(LinkFault),
+    /// The underlying channel failed or closed
+    #[error("link-layer or I/O error: {0}")]
+    Io(IoFault),
     /// An error occurred at the transport/app level
     #[error("malformed response")]
     Transport,
@@ -283,9 +286,14 @@ impl From<scursor::WriteError> for TaskErrorKind {
     }
 }
 
-impl From<LinkError> for TaskErrorKind {
-    fn from(err: LinkError) -> Self {
-        TaskErrorKind::Link(err)
+impl From<EndReason> for TaskErrorKind {
+    fn from(reason: EndReason) -> Self {
+        match reason {
+            EndReason::Disabled => TaskErrorKind::Disabled,
+            EndReason::Shutdown => TaskErrorKind::Shutdown,
+            EndReason::Link(fault) => TaskErrorKind::Link(fault),
+            EndReason::Io(fault) => TaskErrorKind::Io(fault),
+        }
     }
 }
 
@@ -308,16 +316,6 @@ impl From<SingleHeaderError> for TaskErrorKind {
             SingleHeaderError::NoHeaders | SingleHeaderError::MoreThanOneHeader => {
                 TaskErrorKind::UnexpectedResponseHeaders
             }
-        }
-    }
-}
-
-impl From<RunError> for TaskErrorKind {
-    fn from(x: RunError) -> Self {
-        match x {
-            RunError::Stop(StopReason::Shutdown) => TaskErrorKind::Shutdown,
-            RunError::Stop(StopReason::Disable) => TaskErrorKind::Disabled,
-            RunError::Link(x) => TaskErrorKind::Link(x),
         }
     }
 }
@@ -361,15 +359,6 @@ impl From<TaskErrorKind> for TimeSyncErrorKind {
 impl From<TaskError> for TimeSyncError {
     fn from(err: TaskError) -> Self {
         TimeSyncError(TimeSyncErrorKind::Task(err.0))
-    }
-}
-
-impl From<StopReason> for TaskErrorKind {
-    fn from(x: StopReason) -> Self {
-        match x {
-            StopReason::Disable => TaskErrorKind::Disabled,
-            StopReason::Shutdown => TaskErrorKind::Shutdown,
-        }
     }
 }
 

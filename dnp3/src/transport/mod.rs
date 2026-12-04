@@ -11,9 +11,9 @@ pub(crate) use writer::*;
 use std::future::Future;
 
 use crate::decode::DecodeLevel;
-use crate::link::error::LinkError;
 use crate::link::{EndpointAddress, LinkConfig, LinkRole};
 use crate::phys::PhysLayer;
+use crate::util::end::EndReason;
 
 #[cfg(test)]
 pub(crate) mod mock;
@@ -46,7 +46,7 @@ pub(crate) trait TransportRead: Send {
         &mut self,
         io: &mut PhysLayer,
         level: DecodeLevel,
-    ) -> impl Future<Output = Result<(), LinkError>> + Send;
+    ) -> impl Future<Output = Result<(), EndReason>> + Send;
 
     /// Consume the available fragment or link-layer message
     fn pop(&mut self) -> Option<TransportData<'_>>;
@@ -63,14 +63,14 @@ pub(crate) trait TransportWrite: Send {
         level: DecodeLevel,
         destination: FragmentAddr,
         fragment: &[u8],
-    ) -> impl Future<Output = Result<(), LinkError>> + Send;
+    ) -> impl Future<Output = Result<(), EndReason>> + Send;
 
     fn write_link_status_request(
         &mut self,
         io: &mut PhysLayer,
         destination: FragmentAddr,
         level: DecodeLevel,
-    ) -> impl Future<Output = Result<(), LinkError>> + Send;
+    ) -> impl Future<Output = Result<(), EndReason>> + Send;
 
     fn reset(&mut self);
 }

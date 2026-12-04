@@ -10,11 +10,11 @@ use std::time::Duration;
 use tokio_serial::SerialStream;
 
 use crate::app::{ExponentialBackOff, Listener};
-use crate::link::error::LinkError;
 use crate::phys::PhysLayer;
 use crate::serial::{PortState, SerialPort, SerialSettings};
 use crate::session::connection::{run_connection, Connection, OpenError};
 use crate::session::{RoleSession, Session};
+use crate::util::end::EndReason;
 use crate::util::shutdown::ShutdownListener;
 
 pub(crate) struct SerialTask<S: RoleSession> {
@@ -107,7 +107,7 @@ impl<S: RoleSession> Connection for SerialTask<S> {
         Ok((self.port.open(&shutdown).await?, ()))
     }
 
-    async fn failed(&mut self, _: (), err: LinkError) -> Duration {
+    async fn failed(&mut self, _: (), err: EndReason) -> Duration {
         // we wait here to prevent any kind of rapid retry scenario if the port opens and then immediately fails
         self.port.wait(err).await
     }

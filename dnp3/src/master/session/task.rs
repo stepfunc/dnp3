@@ -8,16 +8,16 @@ use tracing::Instrument;
 
 use super::core::{MasterCore, Output, Running, Transmit};
 use crate::decode::DecodeLevel;
-use crate::link::error::LinkError;
+use crate::link::error::LinkFault;
 use crate::link::LinkConfig;
 use crate::master::association::AssociationMap;
-use crate::master::error::TaskErrorKind;
 use crate::master::messages::{MasterMsg, Message};
 use crate::master::{MasterApplication, MasterChannelConfig};
 use crate::phys::PhysLayer;
 use crate::transport::{RealTransport, Transport, TransportReader, TransportWriter};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::{MonotonicClock, MonotonicTime, Now, TokioClock};
+use crate::util::end::EndReason;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::shutdown::ShutdownListener;
 
@@ -54,7 +54,7 @@ impl<A: MasterApplication> MasterTask<A> {
         Self::with_transport(enabled, associations, link_config, config, messages)
     }
 
-    pub(crate) fn seed_link(&mut self, seed_data: &[u8]) -> Result<(), LinkError> {
+    pub(crate) fn seed_link(&mut self, seed_data: &[u8]) -> Result<(), LinkFault> {
         self.driver.reader.seed_link(seed_data)
     }
 }
@@ -146,7 +146,7 @@ impl<A: MasterApplication, T: Transport> MasterTask<A, T> {
     pub(crate) async fn finish(self) {
         let Self { mut core, driver } = self;
         driver.control.messages.close_and_drain().await;
-        core.reset(TaskErrorKind::Shutdown);
+        core.reset(EndReason::Shutdown);
     }
 }
 

@@ -14,6 +14,7 @@ use tokio::time::Instant;
 
 use crate::app::{BufferSize, FunctionCode, Sequence, Timeout};
 use crate::decode::DecodeLevel;
+use crate::link::error::{FrameError, LinkFault, ParseError};
 use crate::link::header::{ControlField, Header};
 use crate::link::{test_data, LinkConfig};
 use crate::link::{EndpointAddress, LinkErrorMode};
@@ -29,6 +30,7 @@ use crate::master::{
     ReadType, TaskError, TaskType,
 };
 use crate::phys::PhysLayer;
+use crate::util::end::EndReason;
 use crate::util::lifecycle::{Enabled, RunError};
 use crate::util::test_support::watchdog;
 
@@ -83,23 +85,23 @@ struct Harness {
 
 impl Harness {
     async fn new() -> Self {
-        Self::create(TestApp::new()).await
+        Self::create(TestApp::new(), LinkErrorMode::Discard).await
     }
 
     /// A harness whose association reports its tasks to the returned queue
     async fn reporting() -> (Self, AssocInfoEventQueue) {
         let app = TestApp::new();
         let events = app.assoc_events();
-        (Self::create(app).await, events)
+        (Self::create(app, LinkErrorMode::Discard).await, events)
     }
 
-    async fn create(app: TestApp) -> Self {
+    async fn create(app: TestApp, error_mode: LinkErrorMode) -> Self {
         let (io, handle) = sfio_tokio_mock_io::mock();
         let mut io = PhysLayer::mock(io);
         let (master, rx) = MasterChannel::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
         let mut task = MasterTask::new(
             Enabled::Yes,
-            LinkConfig::stream(LinkErrorMode::Discard),
+            LinkConfig::stream(error_mode),
             MasterChannelConfig::new(
                 MasterConfig::new(MASTER)
                     .tx_buffer_size(BufferSize::min())
@@ -416,6 +418,29 @@ async fn link_status_request_fails_on_a_fragment() {
         assert_eq!(
             task.await.unwrap().0,
             Err(TaskErrorKind::UnexpectedResponseHeaders.into())
+        );
+    })
+    .await;
+}
+
+/// A malformed frame with `LinkErrorMode::Close` ends the session and fails the task with the
+/// link-layer fault
+#[tokio::test(start_paused = true)]
+async fn a_task_fails_with_the_link_fault_that_ends_the_session() {
+    watchdog(async {
+        let mut harness = Harness::create(TestApp::new(), LinkErrorMode::Close).await;
+        let task = Kind::Read.spawn(harness.association.clone());
+        harness.pop_write().await;
+
+        harness.io.read(&[0x05, 0x65]);
+        let fault = LinkFault::from(ParseError::BadFrame(FrameError::UnexpectedStart2(0x65)));
+        assert_eq!(
+            task.await.unwrap().0,
+            Err(TaskErrorKind::Link(fault).into())
+        );
+        assert_eq!(
+            harness.task.await.unwrap(),
+            RunError::End(EndReason::Link(fault))
         );
     })
     .await;

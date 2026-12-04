@@ -7,11 +7,11 @@
 use super::phase::{Phase, PollOutcome};
 use crate::app::BufferSize;
 use crate::master::association::{AssociationMap, Next};
-use crate::master::error::TaskErrorKind;
 use crate::master::MasterApplication;
 use crate::transport::{Outbound, TransportResponse};
 use crate::util::buffer::Buffer;
 use crate::util::clock::{MonotonicClock, MonotonicTime};
+use crate::util::end::EndReason;
 
 /// Sans-I/O DNP3 master application layer: the associations, their scheduler, and the transmit
 /// buffer. Each task, or idle wait, runs as a [`Running`] that owns its solicited response phase.
@@ -54,9 +54,9 @@ impl<A: MasterApplication, C: MonotonicClock> MasterCore<A, C> {
         (self.run(phase), span)
     }
 
-    /// Reset every association, between communication sessions
-    pub(super) fn reset(&mut self, err: TaskErrorKind) {
-        self.associations.reset(err);
+    /// Reset every association, between communication sessions that ended for `reason`
+    pub(super) fn reset(&mut self, reason: EndReason) {
+        self.associations.reset(reason.into());
     }
 
     fn run(&mut self, phase: Phase<A>) -> Running<'_, A, C> {
@@ -104,9 +104,9 @@ impl<A: MasterApplication, C: MonotonicClock> Running<'_, A, C> {
         self.phase.input(self.associations, input).await;
     }
 
-    /// Fail the task with `err`, when the session ends with it
-    pub(super) fn fail(self, err: TaskErrorKind) {
-        self.phase.fail(self.associations, err);
+    /// Fail the task when the session ends with it, for `reason`
+    pub(super) fn fail(self, reason: EndReason) {
+        self.phase.fail(self.associations, reason.into());
     }
 }
 

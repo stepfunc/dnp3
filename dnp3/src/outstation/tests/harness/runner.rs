@@ -230,7 +230,7 @@ impl Harness<Connected> {
     }
 
     /// Drop the link via an injected read error and recover the task, asserting the
-    /// session terminated with a `RunError::Link`. The task (and its `DatabaseHandle`)
+    /// session terminated with a `RunError::End`. The task (and its `DatabaseHandle`)
     /// survive into the returned disconnected harness.
     pub(crate) async fn drop_link(self) -> Harness<Disconnected> {
         let Harness {
@@ -246,8 +246,8 @@ impl Harness<Connected> {
         io.read_error(std::io::ErrorKind::ConnectionReset);
         let (task, err) = session.await.expect("outstation task panicked");
         assert!(
-            matches!(err, RunError::Link(_)),
-            "expected RunError::Link but got {err:?}"
+            matches!(err, RunError::End(_)),
+            "expected RunError::End but got {err:?}"
         );
 
         Harness {

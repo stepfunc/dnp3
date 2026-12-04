@@ -12,7 +12,6 @@
 use std::io::ErrorKind;
 
 use crate::app::{FunctionCode, Sequence};
-use crate::link::error::LinkError;
 use crate::master::association::AssociationConfig;
 use crate::master::tests::harness::requests::{
     disable_unsol_request, empty_response, enable_unsol_request, integrity_poll_request,
@@ -22,6 +21,7 @@ use crate::master::tests::harness::{
     create_rerunnable_association, AssocInfoEvent, ReadEvent, TestHarness,
 };
 use crate::master::{ReadType, TaskType};
+use crate::util::end::EndReason;
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::watchdog;
 
@@ -50,7 +50,7 @@ impl End {
 
     fn error(self) -> RunError {
         match self {
-            End::ConnectionDrop => RunError::Link(LinkError::Stdio(ErrorKind::ConnectionReset)),
+            End::ConnectionDrop => RunError::End(EndReason::Io(ErrorKind::ConnectionReset.into())),
             End::Disable => RunError::Stop(StopReason::Disable),
         }
     }

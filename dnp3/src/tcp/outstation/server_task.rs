@@ -133,7 +133,7 @@ impl<A: OutstationApplication> SessionAdapter<A> {
                 // go to next iteration with a new session
                 Ok(Some(new_session))
             }
-            Err(RunError::Link(err)) => {
+            Err(RunError::End(err)) => {
                 // go to next iteration to get a new session
                 tracing::warn!("session error: {}", err);
                 Ok(None)

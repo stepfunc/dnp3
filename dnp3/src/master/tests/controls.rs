@@ -15,7 +15,6 @@ use crate::app::control::{ControlCode, Group12Var1, Group41Var1, OpType, TripClo
 use crate::app::format::write::{start_request, start_response};
 use crate::app::{BufferSize, ControlField, FunctionCode, Iin, ResponseFunction, Sequence};
 use crate::decode::AppDecodeLevel;
-use crate::link::error::LinkError;
 use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode};
 use crate::master::association::{AssociationConfig, AssociationMap};
 use crate::master::error::{BadEncoding, TaskErrorKind};
@@ -31,6 +30,7 @@ use crate::master::{
     AssociationHandle, CommandBuilder, CommandHeaders, CommandMode, CommandSupport, MasterChannel,
     MasterChannelConfig, MasterConfig, ReadRequest, TaskError, TaskType,
 };
+use crate::util::end::{EndReason, IoFault};
 use crate::util::lifecycle::{Enabled, RunError};
 use crate::util::test_support::watchdog;
 
@@ -320,16 +320,19 @@ async fn operate_no_ack_fails_if_the_write_fails() {
 
         harness.io.write_error(ErrorKind::BrokenPipe);
         let result = harness.association.operate_no_ack(crob()).await;
-        let err = LinkError::Stdio(ErrorKind::BrokenPipe);
-        assert_eq!(result, Err(TaskErrorKind::Link(err).into()));
+        let err = IoFault::from(ErrorKind::BrokenPipe);
+        assert_eq!(result, Err(TaskErrorKind::Io(err).into()));
 
-        // the link error ends the session
-        assert_eq!((&mut harness.task).await.unwrap(), RunError::Link(err));
+        // the I/O error ends the session
+        assert_eq!(
+            (&mut harness.task).await.unwrap(),
+            RunError::End(EndReason::Io(err))
+        );
         assert_eq!(
             harness.assoc_events.pop(),
             [
                 AssocInfoEvent::TaskStart(TaskType::Command, NO_ACK, Sequence::new(0)),
-                AssocInfoEvent::TaskFailure(TaskType::Command, TaskErrorKind::Link(err).into()),
+                AssocInfoEvent::TaskFailure(TaskType::Command, TaskErrorKind::Io(err).into()),
             ]
         );
     })
