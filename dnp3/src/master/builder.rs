@@ -99,7 +99,7 @@ impl<A: MasterApplication> std::fmt::Debug for AssociationBuilder<'_, A> {
 #[must_use = "a MasterTask does nothing unless you call .run()"]
 pub struct MasterTask<A: MasterApplication> {
     setup: Setup<A>,
-    medium: Medium,
+    phys: PhysLayerKind,
 }
 
 impl<A: MasterApplication> std::fmt::Debug for MasterTask<A> {
@@ -136,7 +136,7 @@ struct PendingPoll {
     period: Duration,
 }
 
-enum Medium {
+enum PhysLayerKind {
     Tcp(TcpClient),
     #[cfg(feature = "serial")]
     Serial(
@@ -184,20 +184,20 @@ impl<A: MasterApplication> MasterBuilder<A> {
 
     /// A master that connects over TCP, or TLS if the client has a TLS configuration
     pub fn tcp_client(self, client: TcpClient) -> MasterTask<A> {
-        self.setup.into_task(Medium::Tcp(client))
+        self.setup.into_task(PhysLayerKind::Tcp(client))
     }
 
     /// A master on a serial port, opened when the task runs
     #[cfg(feature = "serial")]
     pub fn serial(self, port: crate::serial::SerialPort) -> MasterTask<A> {
-        self.setup.into_task(Medium::Serial(port, None))
+        self.setup.into_task(PhysLayerKind::Serial(port, None))
     }
 
     /// A master on a serial port that is already open
     #[cfg(feature = "serial")]
     pub fn open_serial(self, port: crate::serial::OpenSerialPort) -> MasterTask<A> {
         self.setup
-            .into_task(Medium::Serial(port.port, Some(port.stream)))
+            .into_task(PhysLayerKind::Serial(port.port, Some(port.stream)))
     }
 }
 
@@ -240,7 +240,7 @@ impl<A: MasterApplication> UdpMasterBuilder<A> {
 
     /// A master on a UDP socket
     pub fn udp(self, endpoint: UdpEndpoint) -> MasterTask<A> {
-        self.setup.into_task(Medium::Udp(endpoint))
+        self.setup.into_task(PhysLayerKind::Udp(endpoint))
     }
 }
 
@@ -275,7 +275,7 @@ impl<A: MasterApplication> MasterTask<A> {
     /// are, so `tokio::spawn(task.run())` works for an ordinary application; one holding `!Send`
     /// state runs on a local executor instead.
     pub fn run(self) -> impl Future<Output = ()> {
-        self.medium.run(self.setup)
+        self.phys.run(self.setup)
     }
 }
 
@@ -312,11 +312,8 @@ impl<A: MasterApplication> Setup<A> {
         })
     }
 
-    fn into_task(self, medium: Medium) -> MasterTask<A> {
-        MasterTask {
-            setup: self,
-            medium,
-        }
+    fn into_task(self, phys: PhysLayerKind) -> MasterTask<A> {
+        MasterTask { setup: self, phys }
     }
 
     /// The master task, with the pending associations and their polls, each association created
@@ -359,7 +356,7 @@ impl<A: MasterApplication> PendingAssociation<A> {
     }
 }
 
-impl Medium {
+impl PhysLayerKind {
     fn link_config(&self) -> LinkConfig {
         match self {
             Self::Tcp(client) => LinkConfig::stream(client.link_error_mode),
