@@ -340,7 +340,7 @@ mod tests {
     use crate::app::*;
     use crate::link::EndpointAddress;
     use crate::master::tasks::RequestWriter;
-    use crate::master::test_fixtures::{association, null};
+    use crate::master::test_fixtures::{association, null, NullHandler};
     use crate::master::{AssociationConfig, NoReader, ReadHandler};
     use crate::util::clock::TokioClock;
 
@@ -429,6 +429,30 @@ mod tests {
     }
 
     type TestTask = NonReadTask<TimeApp>;
+
+    /// Wall times for a scripted clock, unlike the system time
+    const FIRST_WALL_TIME: Timestamp = Timestamp::new(1_000_000);
+    const SECOND_WALL_TIME: Timestamp = Timestamp::new(2_000_000);
+
+    /// The time the task's WRITE request carries, in g50v1 or g50v3
+    fn written_time<A: MasterApplication>(task: &NonReadTask<A>) -> Timestamp {
+        let mut buffer = [0; 20];
+        let mut cursor = WriteCursor::new(&mut buffer);
+        let mut writer = start_request(
+            ControlField::request(Sequence::default()),
+            task.function(),
+            &mut cursor,
+        )
+        .unwrap();
+        task.write(&mut writer).unwrap();
+        let request = writer.to_parsed().to_request().unwrap();
+        let header = request.objects.unwrap().get_only_header().unwrap();
+        match header.count().unwrap() {
+            CountVariation::Group50Var1(seq) => seq.single().unwrap().time,
+            CountVariation::Group50Var3(seq) => seq.single().unwrap().time,
+            _ => panic!("not a time WRITE"),
+        }
+    }
 
     /// Answer `task` with a response that has this IIN and these object headers
     async fn respond<A: MasterApplication>(
@@ -725,9 +749,6 @@ mod tests {
             );
         }
 
-        const FIRST_WALL_TIME: Timestamp = Timestamp::new(1_000_000);
-        const SECOND_WALL_TIME: Timestamp = Timestamp::new(2_000_000);
-
         // catches a time sync that reads the clock's wall time once and reuses it, or that gives
         // the application a time that isn't the clock's
         #[tokio::test(start_paused = true)]
@@ -899,6 +920,20 @@ mod tests {
             );
         }
 
+        // catches a LAN time sync that records the system time instead of the clock's wall time
+        #[tokio::test]
+        async fn records_the_wall_time_of_the_clock() {
+            let mut association = TestAssociation::new(null(), &[FIRST_WALL_TIME]);
+            let task = PendingTimeSync::user(TimeSyncProcedure::Lan, Promise::null());
+
+            let task = association.start_time_sync(task).unwrap().wrap();
+            let task = send_record_current_time_response(task, &mut association)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(written_time(&task), FIRST_WALL_TIME);
+        }
+
         #[test]
         fn no_system_time_available() {
             let (task, _system_time, mut association, mut rx) = lan_time_sync_setup();
@@ -942,10 +977,10 @@ mod tests {
             task
         }
 
-        async fn send_record_current_time_response(
-            task: TestTask,
-            association: &mut TestAssociation,
-        ) -> Result<Option<TestTask>, TaskErrorKind> {
+        async fn send_record_current_time_response<A: MasterApplication>(
+            task: NonReadTask<A>,
+            association: &mut TestAssociation<A>,
+        ) -> Result<Option<NonReadTask<A>>, TaskErrorKind> {
             respond(task, association, Iin::default(), &[]).await
         }
 
@@ -1004,6 +1039,17 @@ mod tests {
                 }
                 _ => panic!("expected g50v1, not g50v3"),
             }
+        }
+
+        // catches a direct write that sends the system time instead of the clock's wall time
+        #[test]
+        fn writes_the_wall_time_of_the_clock() {
+            let mut association = TestAssociation::new(null(), &[FIRST_WALL_TIME]);
+            let task =
+                PendingTimeSync::user(TimeSyncProcedure::DirectWriteAbsTime, Promise::null());
+
+            let task = association.start_time_sync(task).unwrap();
+            assert_eq!(written_time(&task.wrap::<NullHandler>()), FIRST_WALL_TIME);
         }
 
         #[test]
