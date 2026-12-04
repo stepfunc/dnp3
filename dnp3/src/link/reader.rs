@@ -25,7 +25,7 @@ const fn max_read_size(fragment_size: usize) -> usize {
         crate::util::div_ceil::<{ link::constant::MAX_APP_BYTES_PER_FRAME }>(fragment_size);
     let num_frames = if num_frames == 0 { 1 } else { num_frames };
 
-    // we add 1 to this number for transports like UDP to detect under-sized reads
+    // we add 1 to this number so a UDP connection can detect under-sized reads
     num_frames
         .saturating_mul(link::constant::MAX_LINK_FRAME_LENGTH)
         .saturating_add(1)

@@ -46,7 +46,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_target(false)
         .init();
 
-    // Process the transport command
+    // Start the outstation on the connection the command line names
     match &args.transport {
         TransportCommand::TcpServer { endpoint } => {
             tracing::info!("Starting TCP server on {}", endpoint);
@@ -139,19 +139,19 @@ struct CliArgs {
 
 #[derive(Debug, Subcommand)]
 enum TransportCommand {
-    /// Use TCP server transport
+    /// Use a TCP server connection
     TcpServer {
         /// IP address and port to bind to
         #[arg(short, long, default_value = "127.0.0.1:20000")]
         endpoint: SocketAddr,
     },
-    /// Use TCP client transport
+    /// Use a TCP client connection
     TcpClient {
         /// IP address and port to connect to
         #[arg(short, long, default_value = "127.0.0.1:20000")]
         endpoint: SocketAddr,
     },
-    /// Use UDP transport
+    /// Use a UDP connection
     Udp {
         /// Local IP address and port to bind to
         #[arg(short, long, default_value = "127.0.0.1:20000")]
@@ -162,7 +162,7 @@ enum TransportCommand {
         remote_endpoint: SocketAddr,
     },
 
-    /// Use serial transport
+    /// Use a serial connection
     Serial {
         /// Serial port name
         #[arg(short, long, default_value = "/dev/ttyS0")]
@@ -189,7 +189,7 @@ enum TransportCommand {
         flow_control: FlowControlArg,
     },
 
-    /// Use TLS with CA chain transport
+    /// Use a TLS connection with a CA chain
     TlsCa {
         /// IP address and port to bind to
         #[arg(short, long, default_value = "127.0.0.1:20001")]
@@ -405,7 +405,7 @@ fn initialize_database(db: &mut Database) {
     // ANCHOR_END: database_init
 }
 
-// run the same logic regardless of the transport type
+// run the same logic regardless of the connection type
 async fn run_outstation(outstation: OutstationHandle) -> Result<(), Box<dyn std::error::Error>> {
     let mut binary_input_value = false;
     let mut double_bit_binary_input_value = DoubleBit::DeterminedOff;

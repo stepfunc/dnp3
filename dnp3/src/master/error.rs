@@ -96,7 +96,7 @@ pub(crate) enum TaskErrorKind {
     /// The requested association does not exist (not configured)
     #[error("no association with address: {0}")]
     NoSuchAssociation(EndpointAddress),
-    /// There is not connection at the transport level
+    /// There is no connection
     #[error("no connection")]
     NoConnection,
     /// The master was disabled or shutdown

@@ -281,7 +281,7 @@ public class OutstationExample {
   }
   // ANCHOR_END: database_init_transaction
 
-  // run the same logic regardless of the transport type
+  // run the same logic regardless of the connection type
   private static void runOutstation(Outstation outstation) throws IOException {
     boolean binaryValue = false;
     DoubleBit doubleBitBinaryValue = DoubleBit.DETERMINED_OFF;
@@ -383,7 +383,7 @@ public class OutstationExample {
     return uint((value.longValue() + 1) & 0xFFFFFFFFL);
   }
 
-  // the optional argument after the transport, or the default
+  // the optional argument after the connection type, or the default
   private static String argumentOr(String[] args, String defaultValue) {
     return args.length > 1 ? args[1] : defaultValue;
   }

@@ -42,7 +42,7 @@ values={[
 ```
 
 In Rust, associations are added to the `MasterBuilder` before the master runs, or later through its `MasterChannel`.
-Then the master is given its transport, and the future that `MasterTask::run` returns is spawned:
+Then the master is given its connection, and the future that `MasterTask::run` returns is spawned:
 
 ```rust
 {{#include ../examples/master/src/main.rs:spawn_master}}

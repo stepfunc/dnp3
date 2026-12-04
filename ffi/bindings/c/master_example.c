@@ -125,7 +125,7 @@ int main(int argc, char *argv[])
     return ret;
 }
 
-// create the channel and association for the transport, then run the console: the caller destroys the channel
+// create the channel and association for the connection type, then run the console: the caller destroys the channel
 int run_transport(dnp3_runtime_t *runtime, const char *transport, const char *argument, dnp3_master_channel_t **channel)
 {
     dnp3_association_id_t association_id;

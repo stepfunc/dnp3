@@ -103,7 +103,7 @@ struct CliArgs {
 
 #[derive(Debug, Subcommand)]
 enum TransportCommand {
-    /// Use TCP client transport
+    /// Use a TCP client connection
     TcpClient {
         /// IP address and port to connect to
         #[arg(short, long, default_value = "127.0.0.1:20000")]
@@ -113,7 +113,7 @@ enum TransportCommand {
         #[arg(short, long, default_value = "1024")]
         outstation_address: EndpointAddress,
     },
-    /// Use UDP transport
+    /// Use a UDP connection
     Udp {
         /// Local IP address and port to bind to
         #[arg(short, long, default_value = "127.0.0.1:20001")]
@@ -128,7 +128,7 @@ enum TransportCommand {
         outstation_address: EndpointAddress,
     },
 
-    /// Use serial transport
+    /// Use a serial connection
     Serial {
         /// Serial port name
         #[arg(short, long, default_value = "/dev/ttyS0")]
@@ -159,7 +159,7 @@ enum TransportCommand {
         outstation_address: EndpointAddress,
     },
 
-    /// Use TLS with CA chain transport
+    /// Use a TLS connection with a CA chain
     TlsCa {
         /// IP address and port to connect to
         #[arg(short, long, default_value = "127.0.0.1:20001")]
@@ -217,7 +217,7 @@ type Master = (
     PollHandle<ExampleApplication>,
 );
 
-// build and spawn the master on the transport the command line names
+// build and spawn the master on the connection the command line names
 fn spawn_master(cli: &CliArgs) -> Result<Master, Box<dyn std::error::Error>> {
     let config = get_master_channel_config(cli.master_address, cli.parse_zero_length_strings);
     match &cli.transport {
@@ -289,7 +289,7 @@ fn spawn_master(cli: &CliArgs) -> Result<Master, Box<dyn std::error::Error>> {
     }
 }
 
-// a master on TCP, TLS or serial, which `transport` binds to its transport
+// a master on TCP, TLS or serial, which `transport` binds to its connection
 fn spawn_stream_master(
     config: MasterChannelConfig,
     outstation_address: EndpointAddress,

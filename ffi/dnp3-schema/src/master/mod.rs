@@ -30,7 +30,7 @@ pub(crate) fn define(
     let start_doc = |transport: &str| {
         doc(format!("Start a master that communicates over {transport}"))
             .details("The master starts disabled: add its associations, then call {class:master_channel.enable()}.")
-            .details("The config is copied, so it may be destroyed afterwards. The transport is consumed.")
+            .details("The config is copied, so it may be destroyed afterwards. The connection is consumed.")
     };
 
     let start_tcp_client_fn = lib
@@ -930,7 +930,7 @@ fn define_master_channel_config(
         .method(set_rx_buffer_size)?
         .method(set_request_queue_size)?
         .method(set_parse_zero_length_strings)?
-        .doc(doc("Configuration of a master, independent of its transport").details("Starting a master copies it, so it can be reused or destroyed afterwards. Not safe to use from more than one thread at a time."))?
+        .doc(doc("Configuration of a master, independent of its connection").details("Starting a master copies it, so it can be reused or destroyed afterwards. Not safe to use from more than one thread at a time."))?
         .build()?;
 
     Ok(config)

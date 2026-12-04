@@ -11,7 +11,7 @@ use tracing::Instrument;
 
 use crate::app::{Listener, Shutdown};
 use crate::link::{LinkConfig, LinkErrorMode};
-use crate::outstation::builder::Transport;
+use crate::outstation::builder::Medium;
 use crate::outstation::{ConnectionState, OutstationBuilder, OutstationHandle, OutstationTask};
 use crate::phys::{PhysLayer, Socket};
 use crate::tcp::accept::{Acceptor, Listen};
@@ -153,7 +153,7 @@ impl Server {
             return Err(FilterError);
         }
         let (route, sender) = ServerRoute::create(listener, self.link_config, self.tcp.address());
-        let (handle, task) = builder.into_task(Transport::Server(route));
+        let (handle, task) = builder.into_task(Medium::Server(route));
         self.router.outstations.push(OutstationInfo {
             filter,
             handle: handle.clone(),
