@@ -6,7 +6,7 @@
 
 use tokio::time::{Duration, Instant};
 
-use crate::app::{FunctionCode, Period};
+use crate::app::FunctionCode;
 use crate::decode::{
     AppDecodeLevel, DecodeLevel, LinkDecodeLevel, PhysDecodeLevel, TransportDecodeLevel,
 };
@@ -302,12 +302,7 @@ async fn enter_sol_confirm_wait(harness: &mut LinkHarness) {
     harness.handle.database.transaction(add_binary_event);
     harness.send(&from_master(&read_class_1(0))).await;
     harness
-        .expect_response(
-            MASTER,
-            &[
-                0xE0, 0x81, 0x80, 0x00, 0x02, 0x01, 0x28, 0x01, 0x00, 0x00, 0x00, 0x81,
-            ],
-        )
+        .expect_response(MASTER, &g2v1_response(0, iin1::RESTART, 0, 0..1))
         .await;
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
     harness.expect_nothing();
@@ -455,14 +450,13 @@ const ACTIVITY_AT: Duration = Duration::from_secs(4);
 
 /// send `frame` at 4 seconds, expecting `response`, and return when the link status request goes out
 async fn link_status_request_after(
-    mut config: OutstationConfig,
+    config: OutstationConfig,
     level: DecodeLevel,
     frame: &[u8],
     response: Option<(u16, &[u8])>,
 ) -> Duration {
-    config.keep_alive = Some(Period::saturating(KEEP_ALIVE_PERIOD));
     let start = Instant::now();
-    let mut harness = LinkHarness::new(config, level);
+    let mut harness = LinkHarness::new(with_keep_alive(config, KEEP_ALIVE_PERIOD), level);
     tokio::time::advance(ACTIVITY_AT).await;
     harness.send(frame).await;
     if let Some((destination, app)) = response {
@@ -625,16 +619,11 @@ impl LinkHarness {
     }
 }
 
-fn with_keep_alive(mut config: OutstationConfig) -> OutstationConfig {
-    config.keep_alive = Some(Period::saturating(KEEP_ALIVE_PERIOD));
-    config
-}
-
 #[tokio::test(start_paused = true)]
 async fn link_status_request_from_the_master_postpones_the_link_status_request() {
     let start = Instant::now();
     let mut harness = LinkHarness::new(
-        with_keep_alive(get_default_config()),
+        with_keep_alive(get_default_config(), KEEP_ALIVE_PERIOD),
         DecodeLevel::nothing(),
     );
     tokio::time::advance(ACTIVITY_AT).await;
@@ -649,7 +638,7 @@ async fn link_status_request_from_the_master_in_the_solicited_confirm_wait_postp
 ) {
     let start = Instant::now();
     let mut harness = LinkHarness::new(
-        with_keep_alive(get_default_config()),
+        with_keep_alive(get_default_config(), KEEP_ALIVE_PERIOD),
         DecodeLevel::nothing(),
     );
     enter_sol_confirm_wait(&mut harness).await;
@@ -669,7 +658,7 @@ async fn link_status_request_from_the_master_in_the_solicited_confirm_wait_postp
 async fn link_status_request_from_the_master_in_the_unsolicited_confirm_wait_postpones_the_link_status_request(
 ) {
     let mut harness = LinkHarness::new(
-        with_keep_alive(get_default_unsolicited_config()),
+        with_keep_alive(get_default_unsolicited_config(), KEEP_ALIVE_PERIOD),
         DecodeLevel::nothing(),
     );
     harness.expect_response(MASTER, &null_unsolicited(0)).await;

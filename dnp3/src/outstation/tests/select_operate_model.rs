@@ -41,15 +41,16 @@
 //!
 //! Not modelled: broadcast controls, select-before-operate during the solicited and unsolicited
 //! confirm waits, control responses that don't fit, and the control limit; the examples in
-//! `controls.rs`, `request_intake.rs` and `unsolicited.rs` pin those.
+//! `controls.rs` and `request_intake.rs` pin those.
 
 #![expect(
     clippy::arithmetic_side_effects,
     reason = "the model adds small sequence numbers and millisecond counts"
 )]
 
+use std::time::Duration;
+
 use proptest::prelude::*;
-use tokio::time::{Duration, Instant};
 
 use crate::app::control::{
     CommandStatus, ControlCode, Group12Var1, Group41Var2, OpType, TripCloseCode,
@@ -58,7 +59,6 @@ use crate::app::{FunctionCode, Timeout};
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::OperateType;
-use crate::util::test_support::run_paused;
 
 /// the index whose control handler status the tests change
 const STATUS_INDEX: u16 = 3;
@@ -837,8 +837,7 @@ fn config(select_timeout_ms: u64) -> OutstationConfig {
 
 /// the outstation under test and the model it is checked against
 struct Run {
-    harness: OutstationHarness,
-    start: Instant,
+    harness: CoreHarness,
     model: Model,
     /// the last request sent
     last: Option<Request>,
@@ -850,18 +849,17 @@ impl Run {
     fn new(select_timeout_ms: u64) -> Self {
         Self {
             harness: new_harness(config(select_timeout_ms)),
-            start: Instant::now(),
             model: Model::new(select_timeout_ms),
             last: None,
             operations: 0,
         }
     }
 
-    async fn apply(&mut self, op: Op) {
+    fn apply(&mut self, op: Op) {
         match op {
-            Op::Request(op) => self.send(self.model.resolve(op)).await,
-            Op::Repeat => self.repeat().await,
-            Op::Advance(advance) => self.advance(advance).await,
+            Op::Request(op) => self.send(self.model.resolve(op)),
+            Op::Repeat => self.repeat(),
+            Op::Advance(advance) => self.advance(advance),
             Op::SetHandlerStatus(status) => {
                 self.harness.set_control_status(STATUS_INDEX, status);
                 self.model.handler_status = status;
@@ -869,40 +867,40 @@ impl Run {
             Op::SelectThenOperate(set, between) => {
                 let set = self.model.resolve_set(set);
                 let seq = self.model.resolve_seq(SeqChoice::Next);
-                self.send(Request::Select(set, seq)).await;
+                self.send(Request::Select(set, seq));
                 match between {
-                    Between::Request(op) => self.send(self.model.resolve(op)).await,
-                    Between::Repeat => self.repeat().await,
-                    Between::Advance(advance) => self.advance(advance).await,
+                    Between::Request(op) => self.send(self.model.resolve(op)),
+                    Between::Repeat => self.repeat(),
+                    Between::Advance(advance) => self.advance(advance),
                 }
-                self.send(Request::Operate(set, next_seq(seq))).await;
+                self.send(Request::Operate(set, next_seq(seq)));
             }
         }
     }
 
-    async fn repeat(&mut self) {
+    fn repeat(&mut self) {
         if let Some(request) = self.last {
-            self.send(request).await;
+            self.send(request);
         }
     }
 
-    async fn advance(&mut self, advance: Advance) {
+    fn advance(&mut self, advance: Advance) {
         let ms = self.model.advance(advance);
-        tokio::time::advance(Duration::from_millis(ms)).await;
+        self.harness.advance(Duration::from_millis(ms));
         // no timer is running: nothing is sent and the clock moved by exactly `ms`
         self.harness.expect_no_response();
         self.harness.check_no_events();
         assert_eq!(
-            self.start.elapsed(),
+            self.harness.elapsed(),
             Duration::from_millis(self.model.now_ms)
         );
     }
 
-    async fn send(&mut self, request: Request) {
+    fn send(&mut self, request: Request) {
         self.last = Some(request);
 
-        // the outstation has answered once this returns (see `pop_response`)
-        self.harness.send_and_process(&request.bytes()).await;
+        // the outstation has answered once this returns
+        self.harness.send_and_process(&request.bytes());
         let events = self.harness.drain_events();
         let mut responses = self.harness.drain_responses();
         assert!(
@@ -936,21 +934,14 @@ impl Run {
             }
         }
     }
-
-    /// nothing follows the last request
-    async fn finish(mut self) {
-        tokio::task::yield_now().await;
-        self.harness.expect_no_response();
-        self.harness.check_no_events();
-    }
 }
 
-async fn check_model(select_timeout_ms: u64, ops: Vec<Op>) {
+/// Run `ops`; the harness checks that nothing follows the last request when it drops
+fn check_model(select_timeout_ms: u64, ops: Vec<Op>) {
     let mut run = Run::new(select_timeout_ms);
     for op in ops {
-        run.apply(op).await;
+        run.apply(op);
     }
-    run.finish().await;
 }
 
 proptest! {
@@ -961,7 +952,7 @@ proptest! {
         select_timeout_ms in select_timeout_ms(),
         ops in prop::collection::vec(op(), 1..32),
     ) {
-        run_paused(check_model(select_timeout_ms, ops));
+        check_model(select_timeout_ms, ops);
     }
 }
 
@@ -979,7 +970,7 @@ fn failed_select_ends_the_previous_selection() {
             )),
         ),
     ];
-    run_paused(check_model(1000, ops));
+    check_model(1000, ops);
 }
 
 /// the select timeout of the op lists below, which don't advance the clock
@@ -994,14 +985,11 @@ const OPERATE: Op = Op::Request(RequestOp::Operate(SetChoice::Fixed(0), SeqChoic
 /// Runs `ops` against the model, and checks that the handler operates `operations` controls
 /// select-before-operate, the count each op list expects whatever the model predicts
 fn check_operations(ops: &[Op], operations: usize) {
-    run_paused(async {
-        let mut run = Run::new(SELECT_TIMEOUT_MS);
-        for op in ops {
-            run.apply(*op).await;
-        }
-        assert_eq!(run.operations, operations, "{ops:?}");
-        run.finish().await;
-    });
+    let mut run = Run::new(SELECT_TIMEOUT_MS);
+    for op in ops {
+        run.apply(*op);
+    }
+    assert_eq!(run.operations, operations, "{ops:?}");
 }
 
 /// [`SELECT`], `between`, then [`OPERATE`]

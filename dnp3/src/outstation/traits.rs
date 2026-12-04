@@ -846,4 +846,28 @@ mod tests {
         ];
         assert_eq!(statuses, [CommandStatus::NotSupported; 10]);
     }
+
+    #[test]
+    fn freeze_interval_maps_each_shape_of_time_and_interval() {
+        let time = Timestamp::new(0xFF);
+        let cases = [
+            (Timestamp::zero(), 0, FreezeInterval::FreezeOnceImmediately),
+            (time, 0, FreezeInterval::FreezeOnceAtTime(time)),
+            (
+                Timestamp::zero(),
+                1000,
+                FreezeInterval::PeriodicallyFreezeRelative(1000),
+            ),
+            (time, 1000, FreezeInterval::PeriodicallyFreeze(time, 1000)),
+        ];
+
+        for (time, interval, expected) in cases {
+            assert_eq!(FreezeInterval::new(time, interval), expected);
+            assert_eq!(expected.get_time_and_interval(), (time, interval));
+
+            let g50v2 = Group50Var2 { time, interval };
+            assert_eq!(FreezeInterval::from(g50v2), expected);
+            assert_eq!(Group50Var2::from(expected), g50v2);
+        }
+    }
 }

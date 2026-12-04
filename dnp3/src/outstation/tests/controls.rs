@@ -12,7 +12,6 @@ use crate::app::{BufferSize, FunctionCode};
 use crate::decode::DecodeLevel;
 use crate::link::header::BroadcastConfirmMode;
 use crate::outstation::config::OutstationConfig;
-use crate::outstation::tests::harness::core_harness::{new_harness, new_harness_for_broadcast};
 use crate::outstation::tests::harness::link::{from_master, LinkHarness, MASTER};
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::{BroadcastAction, OperateType};
@@ -41,10 +40,12 @@ fn performs_direct_operate_no_ack() {
 
 #[test]
 fn performs_direct_operate_no_ack_via_broadcast() {
-    let mut harness =
-        new_harness_for_broadcast(get_default_config(), BroadcastConfirmMode::Mandatory);
+    let mut harness = new_harness(get_default_config());
 
-    harness.send_and_process(&g41v2_control(FunctionCode::DirectOperateNoResponse, 0, 7));
+    harness.send_broadcast(
+        BroadcastConfirmMode::Mandatory,
+        &g41v2_control(FunctionCode::DirectOperateNoResponse, 0, 7),
+    );
 
     harness.check_events(&operated(OperateType::DirectOperateNoAck));
     harness.check_events(&[Event::BroadcastReceived(
@@ -55,12 +56,12 @@ fn performs_direct_operate_no_ack_via_broadcast() {
 
 #[test]
 fn broadcast_is_ignored_by_default() {
-    let mut harness = new_harness_for_broadcast(
-        get_library_default_config(),
-        BroadcastConfirmMode::Mandatory,
-    );
+    let mut harness = new_harness(get_library_default_config());
 
-    harness.send_and_process(&g41v2_control(FunctionCode::DirectOperateNoResponse, 0, 7));
+    harness.send_broadcast(
+        BroadcastConfirmMode::Mandatory,
+        &g41v2_control(FunctionCode::DirectOperateNoResponse, 0, 7),
+    );
 
     harness.check_events(&[Event::BroadcastReceived(
         FunctionCode::DirectOperateNoResponse,
@@ -366,13 +367,10 @@ fn broadcast_direct_operate_no_ack_ends_the_selection() {
         &g41v2_response(0, status::SUCCESS),
     );
     harness.check_events(&selected());
-    harness.set_broadcast(Some(BroadcastConfirmMode::Optional));
-    harness.send_and_process(&counted_g41v2_request(
-        5,
-        FunctionCode::DirectOperateNoResponse,
-        1,
-    ));
-    harness.set_broadcast(None);
+    harness.send_broadcast(
+        BroadcastConfirmMode::Optional,
+        &counted_g41v2_request(5, FunctionCode::DirectOperateNoResponse, 1),
+    );
     harness.expect_no_response();
     harness.check_events(&g41v2_operate_events(1, OperateType::DirectOperateNoAck));
     harness.check_events(&[Event::BroadcastReceived(

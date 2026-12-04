@@ -23,6 +23,7 @@
 //! time, for a call that never returns.
 
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -35,15 +36,17 @@ use crate::link::header::BroadcastConfirmMode;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{Database, DatabaseAccess, DatabaseConfig, DatabaseOwner};
 use crate::outstation::tests::harness::{
-    default_database, event_handlers, ApplicationData, ControlStatuses, Event, EventReceiver,
-    MockOutstationApplication,
+    add_binary_event, confirm, default_database, empty_response, event_handlers, g2v1_events, iin1,
+    null_unsolicited, unsolicited, unsolicited_confirm, ApplicationData, ControlStatuses, Event,
+    EventReceiver, MockOutstationApplication, ENABLE_UNSOLICITED_SEQ_0,
 };
+use crate::outstation::BufferState;
 use crate::phys::PhysAddr;
 use crate::transport::{Fragment, FragmentAddr, FragmentInfo, Outbound, TransportData};
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::test_support::{poll_once, WallClockBound};
 
-/// the application decode level of the Tokio runner, whose suites this harness takes over
+/// the application decode level the core logs requests and responses at, the most detailed
 const DECODE_LEVEL: AppDecodeLevel = AppDecodeLevel::ObjectValues;
 
 /// How many times a step may poll the core, or its input future, at one instant of the test clock
@@ -75,7 +78,7 @@ pub(crate) struct CoreHarness {
     control_statuses: ControlStatuses,
     requests_from_idle: Arc<AtomicBool>,
     /// where the requests come from
-    info: FragmentInfo,
+    source: FragmentAddr,
     /// what the core transmitted that the test hasn't looked at yet, oldest first
     sent: VecDeque<Sent>,
     /// the deadline the core returned when it last waited
@@ -91,27 +94,28 @@ pub(crate) fn new_harness(config: OutstationConfig) -> CoreHarness {
 
 /// A harness whose outstation has a database configured by `database`
 pub(crate) fn new_harness_with(config: OutstationConfig, database: DatabaseConfig) -> CoreHarness {
-    CoreHarness::new(config, database, None, |_| {})
+    CoreHarness::new(config, database, |_| {})
 }
 
-pub(crate) fn new_harness_for_broadcast(
+/// A harness whose outstation, configured for unsolicited responses, had its null unsolicited
+/// response confirmed and unsolicited responses enabled for classes 1, 2 and 3
+pub(crate) fn new_unsolicited_harness(
     config: OutstationConfig,
-    broadcast: BroadcastConfirmMode,
+    database: DatabaseConfig,
 ) -> CoreHarness {
-    CoreHarness::new(config, default_database(), Some(broadcast), |_| {})
+    let mut harness = new_harness_with(config, database);
+    harness.confirm_null_unsolicited();
+    harness.enable_unsolicited();
+    harness
 }
 
 /// A harness whose mock application `setup` configures before the outstation starts, so that what
 /// the outstation sends at startup already reflects it
-#[expect(
-    dead_code,
-    reason = "the IIN suite, still on the Tokio runner, sets the application IIN this way"
-)]
 pub(crate) fn new_harness_with_application<F: FnOnce(&mut ApplicationData)>(
     config: OutstationConfig,
     setup: F,
 ) -> CoreHarness {
-    CoreHarness::new(config, default_database(), None, setup)
+    CoreHarness::new(config, default_database(), setup)
 }
 
 /// The polls of one step at the latest instant it polled at
@@ -168,7 +172,6 @@ impl CoreHarness {
     fn new<F: FnOnce(&mut ApplicationData)>(
         config: OutstationConfig,
         database: DatabaseConfig,
-        broadcast: Option<BroadcastConfirmMode>,
         setup: F,
     ) -> Self {
         let bound = WallClockBound::new();
@@ -194,7 +197,7 @@ impl CoreHarness {
             application_data: settings.data,
             control_statuses: settings.statuses,
             requests_from_idle: settings.requests_from_idle,
-            info: FragmentInfo::new(source, broadcast),
+            source,
             sent: VecDeque::new(),
             deadline: None,
             events,
@@ -208,6 +211,22 @@ impl CoreHarness {
 
     /// Hand the core `request` as one fragment from the master, then run it until it waits
     pub(crate) fn send_and_process(&mut self, request: &[u8]) {
+        self.process(None, request);
+    }
+
+    pub(crate) fn test_request_response(&mut self, request: &[u8], response: &[u8]) {
+        self.send_and_process(request);
+        self.expect_response(response);
+    }
+
+    /// Hand the core `request` sent to the broadcast address of `mode`, then run it until it waits
+    pub(crate) fn send_broadcast(&mut self, mode: BroadcastConfirmMode, request: &[u8]) {
+        self.process(Some(mode), request);
+    }
+
+    /// Hand the core `request` as one fragment from the master, sent to the broadcast address of
+    /// `broadcast` if any, then run it until it waits
+    fn process(&mut self, broadcast: Option<BroadcastConfirmMode>, request: &[u8]) {
         // otherwise a response sent before the request it should wait for would look like one sent
         // after it
         assert_eq!(
@@ -217,7 +236,7 @@ impl CoreHarness {
         );
         let mut progress = Progress::new("handle_input");
         let input = TransportData::Fragment(Fragment {
-            info: self.info,
+            info: FragmentInfo::new(self.source, broadcast),
             data: request,
         });
         {
@@ -229,11 +248,6 @@ impl CoreHarness {
             }
         }
         self.run_until_idle(&mut progress);
-    }
-
-    pub(crate) fn test_request_response(&mut self, request: &[u8], response: &[u8]) {
-        self.send_and_process(request);
-        self.expect_response(response);
     }
 
     /// Change the database without notifying the core, as its own accesses don't, then run the core
@@ -261,6 +275,23 @@ impl CoreHarness {
             }
         }
         self.set_time(target);
+    }
+
+    /// Move the test clock to the core's next deadline and run the core there, as a driver
+    /// sleeping until it would, checking the deadline it returns as [`Self::advance`] does
+    pub(crate) fn advance_to_next_deadline(&mut self) {
+        let due = self
+            .deadline
+            .expect("the outstation waits without a deadline");
+        let now = read_clock(&self.application_data);
+        self.advance(due.saturating_duration_since(now));
+    }
+
+    /// Reset the core as a dropped connection does, then run it until it waits, so whatever it
+    /// sends at the start of the new connection is there to expect
+    pub(crate) fn reconnect(&mut self) {
+        self.core.reset();
+        self.run_until_idle(&mut Progress::new("reconnect"));
     }
 
     /// Poll the core, recording each transmission and reporting it sent at the time on the clock
@@ -292,10 +323,80 @@ impl CoreHarness {
         *clock = time.max(*clock);
     }
 
+    /// How far the test clock has moved since the harness started
+    pub(crate) fn elapsed(&self) -> Duration {
+        read_clock(&self.application_data).to_elapsed()
+    }
+
+    // ---------- exchanges that tests in several files share ----------
+
+    /// Expect the null unsolicited response sent at startup, and confirm it
+    pub(crate) fn confirm_null_unsolicited(&mut self) {
+        self.expect_response(&null_unsolicited(0));
+        self.check_events(&[Event::EnterUnsolicitedConfirmWait(0)]);
+        self.send_and_process(&unsolicited_confirm(0));
+        self.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
+    }
+
+    /// Enable unsolicited responses for classes 1, 2 and 3, answered with the restart IIN
+    pub(crate) fn enable_unsolicited(&mut self) {
+        self.test_request_response(ENABLE_UNSOLICITED_SEQ_0, &empty_response(0, 0));
+    }
+
+    /// Run the core for `duration` and check that it sends nothing and makes no callbacks
+    pub(crate) fn expect_silence(&mut self, duration: Duration) {
+        self.advance(duration);
+        self.expect_no_response();
+        self.check_no_events();
+    }
+
+    /// With unsolicited responses enabled after the null response, add binary input 0's class 1
+    /// event and expect the unsolicited response with sequence 1 that carries it, which waits for
+    /// its confirm; returns that response
+    pub(crate) fn send_unsolicited_event(&mut self) -> Vec<u8> {
+        self.transaction(add_binary_event);
+        let response = unsolicited(1, iin1::RESTART, &g2v1_events(0..1));
+        self.expect_response(&response);
+        self.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
+        response
+    }
+
+    /// Confirm the solicited response with `seq`, expecting the confirm to clear the events with
+    /// the `cleared` ids, in order, and leave `remaining`
+    pub(crate) fn confirm_solicited(
+        &mut self,
+        seq: u8,
+        cleared: Range<u64>,
+        remaining: BufferState,
+    ) {
+        self.send_and_process(&confirm(seq));
+        self.check_cleared(Event::SolicitedConfirmReceived(seq), cleared, remaining);
+    }
+
+    /// Confirm the unsolicited response with `seq`, which carried events, expecting the confirm to
+    /// clear the events with the `cleared` ids, in order, and leave `remaining`
+    pub(crate) fn confirm_unsolicited(
+        &mut self,
+        seq: u8,
+        cleared: Range<u64>,
+        remaining: BufferState,
+    ) {
+        self.send_and_process(&unsolicited_confirm(seq));
+        self.check_cleared(Event::UnsolicitedConfirmReceived(seq), cleared, remaining);
+    }
+
+    fn check_cleared(&mut self, received: Event, cleared: Range<u64>, remaining: BufferState) {
+        self.check_events(&[received, Event::BeginConfirm]);
+        for id in cleared {
+            self.check_events(&[Event::Cleared(id)]);
+        }
+        self.check_events(&[Event::EndConfirm(remaining)]);
+    }
+
     // ---------- what the outstation sent ----------
 
     /// The next response the outstation sent that the test hasn't looked at, if any
-    pub(crate) fn pop_response(&mut self) -> Option<Vec<u8>> {
+    fn pop_response(&mut self) -> Option<Vec<u8>> {
         match self.sent.pop_front()? {
             Sent::Fragment(bytes) => Some(bytes),
             x => panic!("expected a response, but the outstation sent {x:?}"),
@@ -318,6 +419,11 @@ impl CoreHarness {
         assert_eq!(self.sent.front(), None);
     }
 
+    /// Every response the outstation sent that the test hasn't looked at
+    pub(crate) fn drain_responses(&mut self) -> Vec<Vec<u8>> {
+        std::iter::from_fn(|| self.pop_response()).collect()
+    }
+
     // ---------- callbacks ----------
 
     pub(crate) fn next_event(&mut self) -> Event {
@@ -332,49 +438,12 @@ impl CoreHarness {
         self.events.check_no_events();
     }
 
-    // ---------- settings ----------
-
-    /// Change the broadcast address of the requests sent from now on
-    pub(crate) fn set_broadcast(&mut self, broadcast: Option<BroadcastConfirmMode>) {
-        self.info.broadcast = broadcast;
-    }
-}
-
-/// The rest of the older runner's interface, kept with the same names and meaning
-#[expect(
-    dead_code,
-    reason = "the suites that still use the Tokio runner use these"
-)]
-impl CoreHarness {
-    /// Reset the core as a dropped connection does, then run it until it waits, so whatever it
-    /// sends at the start of the new connection is there to expect
-    pub(crate) fn reconnect(&mut self) {
-        self.core.reset();
-        self.run_until_idle(&mut Progress::new("reconnect"));
-    }
-
-    /// Move the test clock to the core's next deadline and run the core there
-    pub(crate) fn advance_to_next_deadline(&mut self) {
-        let due = self
-            .deadline
-            .expect("the outstation waits without a deadline");
-        self.set_time(due);
-        self.run_until_idle(&mut Progress::new("advance_to_next_deadline"));
-    }
-
-    /// Every response the outstation sent that the test hasn't looked at
-    pub(crate) fn drain_responses(&mut self) -> Vec<Vec<u8>> {
-        std::iter::from_fn(|| self.pop_response()).collect()
-    }
-
-    pub(crate) fn poll_event(&mut self) -> Option<Event> {
-        self.events.poll()
-    }
-
-    /// Every event already reported
+    /// Every callback already made that the test hasn't looked at
     pub(crate) fn drain_events(&mut self) -> Vec<Event> {
         self.events.drain_events()
     }
+
+    // ---------- settings ----------
 
     /// Make the control handler return `status` for every control at `index`
     pub(crate) fn set_control_status(&self, index: u16, status: CommandStatus) {

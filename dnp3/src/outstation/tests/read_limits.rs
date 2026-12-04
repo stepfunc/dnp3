@@ -4,35 +4,36 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+//! The limits on what one READ selects, on a READ answered at once and on one the unsolicited
+//! confirm wait defers: the header limit, the static selections of a class 0 header, the attribute
+//! selections and the visit budget. Past a limit the outstation answers what it selected with
+//! PARAMETER_ERROR. A deferred READ that selects nothing is still answered, with its error
+
 #![expect(
     clippy::arithmetic_side_effects,
     reason = "tests compute expected counts and fragment sizes"
 )]
 
-use crate::outstation::database::DatabaseConfig;
-
 use crate::app::attr::*;
 use crate::app::measurement::*;
-use crate::app::BufferSize;
-use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::*;
 use crate::outstation::tests::harness::*;
-use crate::util::test_support::watchdog;
-
-const UNSOL_G2V1_SEQ1: &[u8] = &[
-    0xF1, 0x82, 0x80, 0x00, 0x02, 0x01, 0x28, 0x01, 0x00, 0x00, 0x00, 0x81,
-];
+use crate::util::test_support::named_case;
 
 /// g1v0, 8-bit start/stop, 0 to 0
 const READ_BINARY_0: &[u8] = &[0x01, 0x00, 0x00, 0x00, 0x00];
 /// g1v1, 16-bit start/stop, 0 to 0, value true
 const BINARY_0_VALUE: &[u8] = &[0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01];
-/// g60v1 (class 0)
-const READ_CLASS_0: &[u8] = &[0x3C, 0x01, 0x06];
-/// g60v2 (class 1)
-const READ_CLASS_1: &[u8] = &[0x3C, 0x02, 0x06];
 /// g0v254 (all attributes), 8-bit start/stop, set 0
 const READ_ALL_ATTRIBUTES_SET_0: &[u8] = &[0x00, 0xFE, 0x00, 0x00, 0x00];
+
+/// the default header limit
+fn default_max() -> usize {
+    usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION)
+}
+
+/// what a test adds to the database
+type Points = fn(&mut Database);
 
 /// the harness's database, selecting up to `max` headers per READ if given
 fn database_with_max_read_selection(max: Option<u16>) -> DatabaseConfig {
@@ -42,12 +43,9 @@ fn database_with_max_read_selection(max: Option<u16>) -> DatabaseConfig {
     }
 }
 
+/// a READ with sequence number 0 of `count` copies of `header`
 fn read_request(header: &[u8], count: usize) -> Vec<u8> {
-    let mut request = vec![0xC0, 0x01];
-    for _ in 0..count {
-        request.extend_from_slice(header);
-    }
-    request
+    read(&vec![header; count])
 }
 
 fn add_binary_0(database: &mut Database) {
@@ -60,402 +58,263 @@ fn add_binary_0(database: &mut Database) {
 }
 
 /// the response to a READ of binary input 0 that reports it `reported` times
-fn binary_0_response(reported: usize, iin2: u8) -> Vec<u8> {
-    let mut response = empty_response(0, iin2).to_vec();
-    for _ in 0..reported {
-        response.extend_from_slice(BINARY_0_VALUE);
+fn binary_0_response(iin1: u8, iin2: u8, reported: usize) -> Vec<u8> {
+    with_objects(
+        solicited(0, false, iin1, iin2),
+        &BINARY_0_VALUE.repeat(reported),
+    )
+}
+
+/// The outstation selects up to the configured number of headers, but no fewer than the default,
+/// and answers the headers past the limit with PARAMETER_ERROR instead of their data
+#[test]
+fn read_header_limit_is_the_configured_value_but_not_below_the_default() {
+    let max = default_max();
+    // (case, the configured limit, the READ's headers, the headers reported, IIN2)
+    let cases = [
+        ("at the default", None, max, max, 0),
+        (
+            "past the default",
+            None,
+            max + 1,
+            max,
+            iin2::PARAMETER_ERROR,
+        ),
+        ("at a configured 100", Some(100), 100, 100, 0),
+        (
+            "past a configured 100",
+            Some(100),
+            101,
+            100,
+            iin2::PARAMETER_ERROR,
+        ),
+        ("at the default, configured below it", Some(10), max, max, 0),
+        (
+            "past the default, configured below it",
+            Some(10),
+            max + 1,
+            max,
+            iin2::PARAMETER_ERROR,
+        ),
+    ];
+
+    for (case, limit, count, reported, iin2) in cases {
+        named_case(case, || {
+            let mut harness = new_harness_with(
+                get_default_config(),
+                database_with_max_read_selection(limit),
+            );
+            harness.transaction(add_binary_0);
+
+            harness.test_request_response(
+                &read_request(READ_BINARY_0, count),
+                &binary_0_response(iin1::RESTART, iin2, reported),
+            );
+        });
     }
-    response
 }
 
-async fn test_binary_0_reads(database: DatabaseConfig, count: usize, reported: usize, iin2: u8) {
-    let mut harness = new_harness_with(get_default_config(), database);
-    harness.handle.database.transaction(add_binary_0);
-    harness
-        .test_request_response(
-            &read_request(READ_BINARY_0, count),
-            &binary_0_response(reported, iin2),
-        )
-        .await;
-}
-
-#[tokio::test]
-async fn read_with_the_default_header_limit_has_no_error() {
-    let max = usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION);
-    test_binary_0_reads(database_with_max_read_selection(None), max, max, 0).await;
-}
-
-#[tokio::test]
-async fn read_past_the_default_header_limit_sets_parameter_error() {
-    let max = usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION);
-    test_binary_0_reads(
-        database_with_max_read_selection(None),
-        max + 1,
-        max,
-        iin2::PARAMETER_ERROR,
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn read_header_limit_follows_the_configured_value() {
-    test_binary_0_reads(database_with_max_read_selection(Some(100)), 100, 100, 0).await;
-    test_binary_0_reads(
-        database_with_max_read_selection(Some(100)),
-        101,
-        100,
-        iin2::PARAMETER_ERROR,
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn read_header_limit_below_the_default_uses_the_default() {
-    let max = usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION);
-    test_binary_0_reads(database_with_max_read_selection(Some(10)), max, max, 0).await;
-    test_binary_0_reads(
-        database_with_max_read_selection(Some(10)),
-        max + 1,
-        max,
-        iin2::PARAMETER_ERROR,
-    )
-    .await;
-}
-
-async fn class_0_read_iin2(count: usize) -> u8 {
-    let mut harness = new_harness(get_default_config());
-    harness.handle.database.transaction(|db| {
-        add_binary_0(db);
-        db.add(0, Some(EventClass::Class1), CounterConfig::default());
-    });
-    harness
-        .send_and_process(&read_request(READ_CLASS_0, count))
-        .await;
-    let response = harness.expect_write().await;
-    assert_eq!(response.get(..3), Some([0xC0, 0x81, 0x80].as_slice()));
-    response[3]
-}
-
-#[tokio::test]
-async fn class_0_read_uses_a_static_selection_per_installed_type() {
+#[test]
+fn class_0_read_uses_a_static_selection_per_installed_type() {
     // two installed types, so 32 class 0 headers use all 64 static selections
-    assert_eq!(class_0_read_iin2(32).await, 0);
-    assert_eq!(class_0_read_iin2(33).await, iin2::PARAMETER_ERROR);
+    for (count, iin2) in [(32, 0), (33, iin2::PARAMETER_ERROR)] {
+        named_case(count, || {
+            let mut harness = new_harness(get_default_config());
+            harness.transaction(|db| {
+                add_binary_0(db);
+                db.add(0, Some(EventClass::Class1), CounterConfig::default());
+            });
+
+            harness.send_and_process(&read_request(header::CLASS_0, count));
+            let response = harness.expect_write();
+            assert_eq!(response[..4], empty_response(0, iin2));
+        });
+    }
 }
 
-#[tokio::test]
-async fn read_of_event_classes_past_the_header_limit_has_no_error() {
+#[test]
+fn read_of_event_classes_past_the_header_limit_has_no_error() {
+    let max = default_max();
     let mut harness = new_harness(get_default_config());
-    let count = usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION) + 1;
-    harness
-        .test_request_response(&read_request(READ_CLASS_1, count), &empty_response(0, 0))
-        .await;
-}
 
-/// IIN2 of a READ of `count` copies of `header` that was deferred by an unsolicited confirm wait
-async fn deferred_read_iin2(max_read_headers: Option<u16>, header: &[u8], count: usize) -> u8 {
-    let response = deferred_read(max_read_headers, |_| {}, header, count).await;
-    response[3]
-}
-
-/// The response to a READ of `count` copies of `header` that was deferred by an unsolicited
-/// confirm wait, after `setup` changes the database
-async fn deferred_read(
-    max_read_headers: Option<u16>,
-    setup: impl FnMut(&mut Database),
-    header: &[u8],
-    count: usize,
-) -> Vec<u8> {
-    let mut harness = new_harness_with(
-        get_default_unsolicited_config(),
-        database_with_max_read_selection(max_read_headers),
+    harness.test_request_response(
+        &read_request(header::CLASS_1, max + 1),
+        &empty_response(0, 0),
     );
-
-    harness.expect_response(&null_unsolicited(0)).await;
-    harness.send_and_process(&unsolicited_confirm(0)).await;
-    harness
-        .test_request_response(ENABLE_UNSOLICITED_SEQ_0, &empty_response(0, 0))
-        .await;
-    harness.handle.database.transaction(add_binary_event);
-    harness.expect_response(UNSOL_G2V1_SEQ1).await;
-    harness.handle.database.transaction(setup);
-
-    // deferred until the unsolicited confirm wait ends
-    harness.send_and_process(&read_request(header, count)).await;
-    harness.expect_no_response();
-
-    tokio::time::pause();
-    harness
-        .wait_for_events(&[
-            Event::EnterUnsolicitedConfirmWait(0),
-            Event::UnsolicitedConfirmReceived(0),
-            Event::EnterUnsolicitedConfirmWait(1),
-            Event::UnsolicitedConfirmTimeout(1, false),
-        ])
-        .await;
-    let response = harness.expect_write().await;
-    assert_eq!(response.get(1), Some(&0x81));
-    response
-}
-
-#[tokio::test]
-async fn deferred_read_with_the_default_header_limit_has_no_error() {
-    let max = usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION);
-    assert_eq!(deferred_read_iin2(None, READ_BINARY_0, max).await, 0);
-}
-
-#[tokio::test]
-async fn deferred_read_with_the_configured_header_limit_has_no_error() {
-    assert_eq!(deferred_read_iin2(Some(100), READ_BINARY_0, 100).await, 0);
-}
-
-#[tokio::test]
-async fn deferred_read_past_the_configured_header_limit_sets_parameter_error() {
-    assert_eq!(
-        deferred_read_iin2(Some(100), READ_BINARY_0, 101).await,
-        iin2::PARAMETER_ERROR
-    );
-}
-
-#[tokio::test]
-async fn deferred_read_header_limit_below_the_default_uses_the_default() {
-    let max = usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION);
-    assert_eq!(deferred_read_iin2(Some(10), READ_BINARY_0, max).await, 0);
-}
-
-#[tokio::test]
-async fn deferred_read_past_the_default_when_configured_below_it_sets_parameter_error() {
-    let max = usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION);
-    assert_eq!(
-        deferred_read_iin2(Some(10), READ_BINARY_0, max + 1).await,
-        iin2::PARAMETER_ERROR
-    );
-}
-
-#[tokio::test]
-async fn deferred_read_of_event_classes_at_the_header_limit_has_no_error() {
-    let max = usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION);
-    assert_eq!(deferred_read_iin2(None, READ_CLASS_1, max).await, 0);
-}
-
-#[tokio::test]
-async fn deferred_read_header_limit_counts_event_class_headers() {
-    let max = usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION);
-    assert_eq!(
-        deferred_read_iin2(None, READ_CLASS_1, max + 1).await,
-        iin2::PARAMETER_ERROR
-    );
-}
-
-#[tokio::test]
-async fn deferred_read_past_the_budget_is_rejected_when_selected() {
-    watchdog(async {
-        // 1001 binary inputs allow 8008 visits: 9 headers that each visit every point exceed it
-        let response = deferred_read(None, add_binary_inputs_from(1, 1000), &[1, 0, 6], 9).await;
-        assert_eq!(&response[3..], &[iin2::PARAMETER_ERROR]);
-    })
-    .await;
 }
 
 /// `count` binary inputs from index `start`, with no events
-fn add_binary_inputs_from(start: u16, count: u16) -> impl FnMut(&mut Database) {
-    move |db| {
-        for index in start..start + count {
-            db.add(index, None, BinaryInputConfig::default());
-        }
+fn add_binary_inputs_from(db: &mut Database, start: u16, count: u16) {
+    for index in start..start + count {
+        db.add(index, None, BinaryInputConfig::default());
     }
 }
 
-fn define_serial_number(database: &mut Database) {
-    database
-        .define_attr(
-            AttrProp::default(),
-            StringAttr::DeviceSerialNumber.with_value("S"),
-        )
-        .unwrap();
+/// Confirm the null unsolicited response, enable unsolicited responses, and leave a binary input
+/// event unconfirmed in an unsolicited response; then add `points`, send `request`, which the
+/// unsolicited confirm wait defers, and expect `response` once the wait times out
+fn check_deferred_read(limit: Option<u16>, points: Points, request: &[u8], response: &[u8]) {
+    let mut harness = new_unsolicited_harness(
+        get_default_unsolicited_config(),
+        database_with_max_read_selection(limit),
+    );
+    harness.send_unsolicited_event();
+    harness.transaction(points);
+
+    harness.send_and_process(request);
+    harness.expect_no_response();
+
+    harness.advance_to_next_deadline();
+    harness.check_events(&[Event::UnsolicitedConfirmTimeout(1, false)]);
+    harness.expect_response(response);
+    if response[0] & 0x20 != 0 {
+        harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
+    }
+}
+
+/// the class 1 event that the unsolicited response carried, and which its timeout returned
+const PENDING: u8 = iin1::RESTART | iin1::CLASS_1;
+
+/// A READ deferred by the unsolicited confirm wait is held to the same header limit when it's
+/// answered: a wrong implementation answers it without the limit, or with the default one
+#[test]
+fn deferred_read_is_held_to_the_header_limit() {
+    let max = default_max();
+    // (case, the configured header limit, the header the READ repeats, how many times, and the
+    // response)
+    let cases = [
+        (
+            "at the default",
+            None,
+            READ_BINARY_0,
+            max,
+            binary_0_response(PENDING, 0, max),
+        ),
+        (
+            "at a configured 100",
+            Some(100),
+            READ_BINARY_0,
+            100,
+            binary_0_response(PENDING, 0, 100),
+        ),
+        (
+            "past a configured 100",
+            Some(100),
+            READ_BINARY_0,
+            101,
+            binary_0_response(PENDING, iin2::PARAMETER_ERROR, 100),
+        ),
+        (
+            "at the default, configured below it",
+            Some(10),
+            READ_BINARY_0,
+            max,
+            binary_0_response(PENDING, 0, max),
+        ),
+        (
+            "past the default, configured below it",
+            Some(10),
+            READ_BINARY_0,
+            max + 1,
+            binary_0_response(PENDING, iin2::PARAMETER_ERROR, max),
+        ),
+        (
+            "class 1 at the default",
+            None,
+            header::CLASS_1,
+            max,
+            g2v1_response(0, iin1::RESTART, 0, 0..1),
+        ),
+        (
+            "class 1 past the default, since the limit counts event class headers",
+            None,
+            header::CLASS_1,
+            max + 1,
+            g2v1_response(0, iin1::RESTART, iin2::PARAMETER_ERROR, 0..1),
+        ),
+    ];
+
+    for (case, limit, header, count, response) in cases {
+        named_case(case, || {
+            check_deferred_read(limit, |_| {}, &read_request(header, count), &response);
+        });
+    }
+}
+
+/// A deferred READ that selects nothing is still answered, with the error its selection found:
+/// catches a deferred READ dropped when it queued no header, and a selection error reported as
+/// another
+#[test]
+fn deferred_read_that_selects_nothing_is_answered_with_its_error() {
+    // (case, the points added, the request and the IIN2 of the response)
+    let cases: [(&str, Points, Vec<u8>, u8); 3] = [
+        (
+            // 1001 binary inputs allow 8008 visits: 9 g1v0 headers that each visit every point
+            // exceed it
+            "past the visit budget",
+            |db| add_binary_inputs_from(db, 1, 1000),
+            read_request(&[0x01, 0x00, 0x06], 9),
+            iin2::PARAMETER_ERROR,
+        ),
+        (
+            "g13v1 only, which isn't supported",
+            |_| {},
+            read_request(&[0x0D, 0x01, 0x06], 1),
+            iin2::OBJECT_UNKNOWN,
+        ),
+        (
+            "g3v0 with no double-bit inputs",
+            |_| {},
+            read_request(&[0x03, 0x00, 0x06], 1),
+            iin2::OBJECT_UNKNOWN,
+        ),
+    ];
+
+    for (case, points, request, iin2) in cases {
+        named_case(case, || {
+            check_deferred_read(None, points, &request, &solicited(0, false, PENDING, iin2));
+        });
+    }
 }
 
 /// g0v248 (device serial number), set 0, visible string "S"
 const SERIAL_NUMBER: &[u8] = &[0x00, 0xF8, 0x00, 0x00, 0x00, 0x01, 0x01, b'S'];
 
-async fn test_attribute_reads(database: DatabaseConfig, count: usize, reported: usize, iin2: u8) {
-    let mut harness = new_harness_with(get_default_config(), database);
-    harness.handle.database.transaction(define_serial_number);
-    let mut response = empty_response(0, iin2).to_vec();
-    for _ in 0..reported {
-        response.extend_from_slice(SERIAL_NUMBER);
-    }
-    harness
-        .test_request_response(&read_request(READ_ALL_ATTRIBUTES_SET_0, count), &response)
-        .await;
-}
+/// The outstation selects up to 32 attributes, whatever the header limit, and answers the rest
+/// with PARAMETER_ERROR
+#[test]
+fn attribute_selection_limit_is_32_and_does_not_follow_the_header_limit() {
+    // (case, the configured header limit, the READ's headers, the headers reported, IIN2)
+    let cases = [
+        ("32 selections", None, 32, 32, 0),
+        ("33 selections", None, 33, 32, iin2::PARAMETER_ERROR),
+        (
+            "33 selections with a header limit of 100",
+            Some(100),
+            33,
+            32,
+            iin2::PARAMETER_ERROR,
+        ),
+    ];
 
-#[tokio::test]
-async fn read_of_32_attribute_selections_has_no_error() {
-    test_attribute_reads(default_database(), 32, 32, 0).await;
-}
-
-#[tokio::test]
-async fn read_of_33_attribute_selections_sets_parameter_error() {
-    test_attribute_reads(default_database(), 33, 32, iin2::PARAMETER_ERROR).await;
-}
-
-#[tokio::test]
-async fn attribute_selection_limit_does_not_follow_the_header_limit() {
-    test_attribute_reads(
-        database_with_max_read_selection(Some(100)),
-        33,
-        32,
-        iin2::PARAMETER_ERROR,
-    )
-    .await;
-}
-
-fn config_with_min_buffer() -> OutstationConfig {
-    let mut config = get_default_config();
-    config.solicited_buffer_size = BufferSize::min();
-    config
-}
-
-/// g1v2 values 0 to `count - 1`, 16-bit start/stop, with just RESTART set
-fn g1v2_restart_values(start: u16, count: u16) -> Vec<u8> {
-    let stop = start + count - 1;
-    let mut objects = vec![0x01, 0x02, 0x01];
-    objects.extend(start.to_le_bytes());
-    objects.extend(stop.to_le_bytes());
-    objects.extend(std::iter::repeat_n(0x02, count.into()));
-    objects
-}
-
-fn add_binary_inputs(count: u16) -> impl FnMut(&mut Database) {
-    move |db| {
-        for index in 0..count {
-            db.add(
-                index,
-                Some(EventClass::Class1),
-                BinaryInputConfig::default(),
+    for (case, limit, count, reported, iin2) in cases {
+        named_case(case, || {
+            let mut harness = new_harness_with(
+                get_default_config(),
+                database_with_max_read_selection(limit),
             );
-        }
+            harness.transaction(|db| {
+                db.define_attr(
+                    AttrProp::default(),
+                    StringAttr::DeviceSerialNumber.with_value("S"),
+                )
+                .unwrap();
+            });
+
+            harness.test_request_response(
+                &read_request(READ_ALL_ATTRIBUTES_SET_0, count),
+                &with_objects(empty_response(0, iin2), &SERIAL_NUMBER.repeat(reported)),
+            );
+        });
     }
-}
-
-/// g1v2, 16-bit start/stop
-fn read_g1v2(start: u16, stop: u16) -> Vec<u8> {
-    let mut request = vec![0xC0, 0x01, 0x01, 0x02, 0x01];
-    request.extend(start.to_le_bytes());
-    request.extend(stop.to_le_bytes());
-    request
-}
-
-// a response header and a g1v2 header leave 238 bytes for values in a minimum-sized fragment
-fn g1v2_values_in_min_fragment() -> u16 {
-    u16::try_from(<BufferSize>::MIN - 4 - 7).unwrap()
-}
-
-#[tokio::test]
-async fn static_values_that_exactly_fill_a_fragment_are_sent_in_one() {
-    let count = g1v2_values_in_min_fragment();
-    let mut harness = new_harness(config_with_min_buffer());
-    harness
-        .handle
-        .database
-        .transaction(add_binary_inputs(count));
-
-    let mut response = empty_response(0, 0).to_vec();
-    response.extend(g1v2_restart_values(0, count));
-    assert_eq!(response.len(), <BufferSize>::MIN);
-    harness
-        .test_request_response(&read_g1v2(0, count - 1), &response)
-        .await;
-}
-
-#[tokio::test]
-async fn static_value_one_byte_past_a_fragment_is_sent_in_the_next() {
-    let count = g1v2_values_in_min_fragment() + 1;
-    let mut harness = new_harness(config_with_min_buffer());
-    harness
-        .handle
-        .database
-        .transaction(add_binary_inputs(count));
-
-    harness.send_and_process(&read_g1v2(0, count - 1)).await;
-    // FIR, CON, seq 0
-    let mut first = vec![0xA0, 0x81, 0x80, 0x00];
-    first.extend(g1v2_restart_values(0, count - 1));
-    harness.expect_response(&first).await;
-    harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
-
-    harness.send_and_process(&confirm(0)).await;
-    harness.check_events(&[Event::SolicitedConfirmReceived(0)]);
-    // FIN, seq 1
-    let mut last = vec![0x41, 0x81, 0x80, 0x00];
-    last.extend(g1v2_restart_values(count - 1, 1));
-    harness.expect_response(&last).await;
-}
-
-fn define_two_strings(serial: &str, product: &str) -> impl FnMut(&mut Database) {
-    let serial = serial.to_owned();
-    let product = product.to_owned();
-    move |db| {
-        db.define_attr(
-            AttrProp::default(),
-            StringAttr::DeviceSerialNumber.with_value(serial.as_str()),
-        )
-        .unwrap();
-        db.define_attr(
-            AttrProp::default(),
-            StringAttr::ProductNameAndModel.with_value(product.as_str()),
-        )
-        .unwrap();
-    }
-}
-
-// a response header and two 7-byte attribute headers leave 231 bytes for the two values
-const SERIAL_LEN: usize = 115;
-const PRODUCT_LEN_TO_FILL: usize = <BufferSize>::MIN - 4 - 7 - 7 - SERIAL_LEN;
-
-#[tokio::test]
-async fn attributes_that_exactly_fill_a_fragment_are_sent_in_one() {
-    let serial = "S".repeat(SERIAL_LEN);
-    let product = "P".repeat(PRODUCT_LEN_TO_FILL);
-    let mut harness = new_harness(config_with_min_buffer());
-    harness
-        .handle
-        .database
-        .transaction(define_two_strings(&serial, &product));
-
-    let mut response = empty_response(0, 0).to_vec();
-    response.extend(encode_string(var::DEVICE_SERIAL_NUMBER, &serial));
-    response.extend(encode_string(var::PRODUCT_NAME_AND_MODEL, &product));
-    assert_eq!(response.len(), <BufferSize>::MIN);
-    harness
-        .test_request_response(&[0xC0, 0x01, 0x00, 0xFE, 0x06], &response)
-        .await;
-}
-
-#[tokio::test]
-async fn attribute_one_byte_past_a_fragment_is_sent_in_the_next() {
-    let serial = "S".repeat(SERIAL_LEN);
-    let product = "P".repeat(PRODUCT_LEN_TO_FILL + 1);
-    let mut harness = new_harness(config_with_min_buffer());
-    harness
-        .handle
-        .database
-        .transaction(define_two_strings(&serial, &product));
-
-    harness
-        .send_and_process(&[0xC0, 0x01, 0x00, 0xFE, 0x06])
-        .await;
-    // FIR, CON, seq 0
-    let mut first = vec![0xA0, 0x81, 0x80, 0x00];
-    first.extend(encode_string(var::DEVICE_SERIAL_NUMBER, &serial));
-    harness.expect_response(&first).await;
-    harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
-
-    harness.send_and_process(&confirm(0)).await;
-    harness.check_events(&[Event::SolicitedConfirmReceived(0)]);
-    // FIN, seq 1
-    let mut last = vec![0x41, 0x81, 0x80, 0x00];
-    last.extend(encode_string(var::PRODUCT_NAME_AND_MODEL, &product));
-    harness.expect_response(&last).await;
 }

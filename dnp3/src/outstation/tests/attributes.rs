@@ -7,12 +7,8 @@
 use crate::app::attr::*;
 use crate::app::{BufferSize, Timestamp};
 use crate::outstation::database::Database;
-use crate::outstation::tests::harness::core_harness::{new_harness, CoreHarness};
 use crate::outstation::tests::harness::*;
 use crate::util::test_support::named_case;
-
-// read g0v254 (all attributes) with qualifier 0x06
-const READ_ALL_ATTRIBUTES: &[u8] = &[0xC0, 0x01, 0x00, 0xFE, 0x06];
 
 #[test]
 fn attribute_values_of_255_bytes_are_defined_and_read_back() {
@@ -55,7 +51,7 @@ fn attribute_values_of_255_bytes_are_defined_and_read_back() {
     response.extend([0x00, 0x02, 0x00, 0x01, 0x01, 0x06, 0xFF]);
     response.extend([0xBB; 255]);
 
-    harness.test_request_response(READ_ALL_ATTRIBUTES, &response);
+    harness.test_request_response(&read(&[header::ALL_ATTRIBUTES]), &response);
 }
 
 // read g0v255 (list of attribute variations) for all sets with qualifier 0x06
@@ -161,22 +157,15 @@ fn attribute_list_that_does_not_fit_is_moved_whole_to_the_next_fragment() {
     });
 
     harness.send_and_process(READ_ALL_ATTRIBUTE_LISTS);
-    // FIR, CON, seq 0
     harness.expect_response(&with_objects(
-        response_header(0xA0, iin1::RESTART, 0),
+        response_header(FIR_CON, iin1::RESTART, 0),
         &encode_uint_attr_list(1, 60),
     ));
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
 
-    harness.send_and_process(&confirm(0));
-    harness.check_events(&[
-        Event::SolicitedConfirmReceived(0),
-        Event::BeginConfirm,
-        Event::EndConfirm(empty_buffer_state()),
-    ]);
-    // FIN, seq 1
+    harness.confirm_solicited(0, 0..0, empty_buffer_state());
     harness.expect_response(&with_objects(
-        response_header(0x41, iin1::RESTART, 0),
+        response_header(FIN | 1, iin1::RESTART, 0),
         &encode_uint_attr_list(2, 60),
     ));
 }

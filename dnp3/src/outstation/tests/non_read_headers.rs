@@ -17,9 +17,8 @@ use crate::app::parse::header_identity_tests::accepted_headers;
 use crate::app::parse::options::ParseOptions;
 use crate::app::{FunctionCode, Iin2, QualifierCode, Timestamp, Variation};
 use crate::outstation::database::{Add, AnalogInputConfig};
+use crate::outstation::tests::harness::*;
 use crate::outstation::{FreezeIndices, FreezeInterval, FreezeType};
-
-use super::harness::*;
 
 use QualifierCode as Q;
 use Variation as V;
@@ -99,22 +98,22 @@ fn normalize(event: Event) -> Event {
 
 /// Sends requests with increasing sequence numbers so none is taken for a repeat
 struct Requester {
-    harness: OutstationHarness,
+    harness: CoreHarness,
     seq: u8,
 }
 
 impl Requester {
-    fn new(harness: OutstationHarness) -> Self {
+    fn new(harness: CoreHarness) -> Self {
         Self { harness, seq: 0 }
     }
 
-    async fn send(&mut self, function: u8, objects: &[u8]) -> Answer {
+    fn send(&mut self, function: u8, objects: &[u8]) -> Answer {
         let control = 0xC0 | self.seq;
         self.seq = self.seq.wrapping_add(1) & 0x0F;
         let request = [&[control, function], objects].concat();
-        self.harness.send_and_process(&request).await;
+        self.harness.send_and_process(&request);
         let iin2 = if responds(function) {
-            let response = self.harness.expect_write().await;
+            let response = self.harness.expect_write();
             assert_eq!(response[0], control);
             assert_eq!(response[1], 0x81);
             Some(Iin2::new(response[3]))
@@ -122,10 +121,12 @@ impl Requester {
             self.harness.expect_no_response();
             None
         };
-        let mut events = Vec::new();
-        while let Some(event) = self.harness.poll_event() {
-            events.push(normalize(event));
-        }
+        let events = self
+            .harness
+            .drain_events()
+            .into_iter()
+            .map(normalize)
+            .collect();
         Answer { iin2, events }
     }
 }
@@ -134,18 +135,18 @@ impl Requester {
 /// `before`, and return the variation and qualifier of the headers it handles
 ///
 /// Before each request, `prelude` is sent and must be answered without IIN2 bits or calls.
-async fn check(
+fn check<F: Fn(Variation, QualifierCode) -> Expected>(
     requester: &mut Requester,
     prelude: Option<u8>,
     function: u8,
     before: &[u8],
-    expected: impl Fn(Variation, QualifierCode) -> Expected,
+    expected: F,
 ) -> Vec<(Variation, QualifierCode)> {
     let mut handled = Vec::new();
     for (variation, qualifier, bytes) in accepted_headers(OPTIONS, FunctionCode::Write) {
         if let Some(prelude) = prelude {
             assert_eq!(
-                requester.send(prelude, &[]).await,
+                requester.send(prelude, &[]),
                 Answer {
                     iin2: Some(Iin2::default()),
                     events: Vec::new()
@@ -163,7 +164,7 @@ async fn check(
             iin2: responds(function).then_some(iin2),
             events,
         };
-        let actual = requester.send(function, &[before, &bytes].concat()).await;
+        let actual = requester.send(function, &[before, &bytes].concat());
         assert_eq!(
             actual, expected,
             "function {function:#04X} {variation:?} {qualifier:?}"
@@ -227,10 +228,10 @@ fn write(variation: Variation, qualifier: QualifierCode) -> Expected {
     }
 }
 
-#[tokio::test]
-async fn write_answers_each_variation_and_qualifier() {
-    let harness = new_harness(get_default_config());
-    harness.handle.database.transaction(|db| {
+#[test]
+fn write_answers_each_variation_and_qualifier() {
+    let mut harness = new_harness(get_default_config());
+    harness.transaction(|db| {
         db.define_attr(
             AttrProp::writable(),
             StringAttr::UserAssignedLocation.with_value("Bend"),
@@ -241,7 +242,7 @@ async fn write_answers_each_variation_and_qualifier() {
     let mut requester = Requester::new(harness);
 
     // record the current time before each request so that g50v3 can be written
-    let mut handled = check(&mut requester, Some(RECORD_CURRENT_TIME), WRITE, &[], write).await;
+    let mut handled = check(&mut requester, Some(RECORD_CURRENT_TIME), WRITE, &[], write);
 
     let range = |v| [(v, Q::Range8), (v, Q::Range16)];
     let count = |v| [(v, Q::Count8), (v, Q::Count16)];
@@ -270,16 +271,10 @@ fn enable_or_disable_unsolicited(variation: Variation, qualifier: QualifierCode)
     Expected::unsupported(unsolicited_class(variation))
 }
 
-#[tokio::test]
-async fn enable_and_disable_unsolicited_answer_each_variation_and_qualifier() {
+#[test]
+fn enable_and_disable_unsolicited_answer_each_variation_and_qualifier() {
     let mut harness = new_harness(get_default_unsolicited_config());
-    // confirm the null unsolicited response
-    harness.expect_response(&[0xF0, 0x82, 0x80, 0x00]).await;
-    harness.send_and_process(&[0xD0, 0x00]).await;
-    harness.check_events(&[
-        Event::EnterUnsolicitedConfirmWait(0),
-        Event::UnsolicitedConfirmReceived(0),
-    ]);
+    harness.confirm_null_unsolicited();
     let mut requester = Requester::new(harness);
 
     for function in [ENABLE_UNSOLICITED, DISABLE_UNSOLICITED] {
@@ -289,8 +284,7 @@ async fn enable_and_disable_unsolicited_answer_each_variation_and_qualifier() {
             function,
             &[],
             enable_or_disable_unsolicited,
-        )
-        .await;
+        );
         assert_eq!(
             handled,
             [
@@ -302,15 +296,14 @@ async fn enable_and_disable_unsolicited_answer_each_variation_and_qualifier() {
     }
 }
 
-#[tokio::test]
-async fn enable_and_disable_unsolicited_without_unsolicited_support_answer_no_func_code_support() {
+#[test]
+fn enable_and_disable_unsolicited_without_unsolicited_support_answer_no_func_code_support() {
     let mut requester = Requester::new(new_harness(get_default_config()));
 
     for function in [ENABLE_UNSOLICITED, DISABLE_UNSOLICITED] {
         check(&mut requester, None, function, &[], |_, _| {
             Expected::Rejected(Iin2::NO_FUNC_CODE_SUPPORT)
-        })
-        .await;
+        });
     }
 }
 
@@ -332,8 +325,8 @@ const FREEZE_COUNTERS: [(Variation, QualifierCode); 3] = [
 const FREEZE_TIMES: [(Variation, QualifierCode); 2] =
     [(V::Group50Var2, Q::Count8), (V::Group50Var2, Q::Count16)];
 
-#[tokio::test]
-async fn freeze_functions_answer_each_variation_and_qualifier() {
+#[test]
+fn freeze_functions_answer_each_variation_and_qualifier() {
     let mut requester = Requester::new(new_harness(get_default_config()));
 
     for (function, freeze_type) in [
@@ -344,8 +337,7 @@ async fn freeze_functions_answer_each_variation_and_qualifier() {
     ] {
         let handled = check(&mut requester, None, function, &[], |v, q| {
             freeze(v, q, freeze_type)
-        })
-        .await;
+        });
         assert_eq!(handled, FREEZE_COUNTERS);
     }
 }
@@ -375,8 +367,8 @@ fn freeze_at_time(variation: Variation, qualifier: QualifierCode) -> Expected {
     )
 }
 
-#[tokio::test]
-async fn freeze_at_time_answers_each_variation_and_qualifier() {
+#[test]
+fn freeze_at_time_answers_each_variation_and_qualifier() {
     let mut requester = Requester::new(new_harness(get_default_config()));
 
     for function in [FREEZE_AT_TIME, FREEZE_AT_TIME_NO_ACK] {
@@ -386,11 +378,10 @@ async fn freeze_at_time_answers_each_variation_and_qualifier() {
             function,
             &[],
             freeze_at_time_without_time,
-        )
-        .await;
+        );
         assert_eq!(handled, FREEZE_TIMES);
 
-        let handled = check(&mut requester, None, function, FREEZE_TIME, freeze_at_time).await;
+        let handled = check(&mut requester, None, function, FREEZE_TIME, freeze_at_time);
         assert_eq!(
             handled,
             [FREEZE_COUNTERS.as_slice(), &FREEZE_TIMES].concat()
@@ -408,14 +399,14 @@ const CONTROLS: [Variation; 5] = [
 
 /// A control function rejects any object other than a control with OBJECT_UNKNOWN; the parser
 /// accepts the controls only with a count and prefix qualifier
-#[tokio::test]
-async fn control_functions_answer_each_variation_and_qualifier() {
+#[test]
+fn control_functions_answer_each_variation_and_qualifier() {
     let mut requester = Requester::new(new_harness(get_default_config()));
 
     for function in [SELECT, OPERATE, DIRECT_OPERATE, DIRECT_OPERATE_NO_ACK] {
         let mut handled = Vec::new();
         for (variation, qualifier, bytes) in accepted_headers(OPTIONS, FunctionCode::Write) {
-            let Answer { iin2, events } = requester.send(function, &bytes).await;
+            let Answer { iin2, events } = requester.send(function, &bytes);
             let expected = if CONTROLS.contains(&variation) && is_prefixed(qualifier) {
                 handled.push((variation, qualifier));
                 // OPERATE without a SELECT doesn't reach the handler

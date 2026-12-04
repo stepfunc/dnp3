@@ -8,15 +8,15 @@ pub(crate) use application::*;
 pub(crate) use bytes::*;
 pub(crate) use event::*;
 pub(crate) use flows::*;
-pub(crate) use runner::*;
 
-/// the synchronous harness over the outstation core, which the converted suites import by name
-/// while the older runner's `new_harness` is still glob-imported
-pub(crate) use crate::outstation::session::core_harness;
+/// the synchronous harness over the outstation core
+pub(crate) use crate::outstation::session::core_harness::{
+    new_harness, new_harness_with, new_harness_with_application, new_unsolicited_harness,
+    CoreHarness,
+};
 
 mod application;
 mod bytes;
 mod event;
 mod flows;
 pub(crate) mod link;
-mod runner;
