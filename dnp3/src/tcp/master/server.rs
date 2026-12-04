@@ -553,7 +553,7 @@ impl<A: MasterApplication> SessionTask<A> {
         );
         let seed_data: &[u8] = link_id.map_or(&[], |id| &id.header_bytes);
         if let Err(err) = task.seed_link(seed_data) {
-            tracing::error!("unable to seed link layer: {err:?}");
+            tracing::error!("unable to seed link layer: {err}");
             return None;
         }
 

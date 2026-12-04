@@ -7,9 +7,9 @@
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{FragmentDisplay, ParsedFragment};
 use crate::decode::DecodeLevel;
-use crate::link::error::LinkError;
 use crate::phys::PhysLayer;
 use crate::transport::{FragmentAddr, Outbound, Transport, TransportWrite};
+use crate::util::end::EndReason;
 
 pub(crate) struct TransportWriter<T: Transport> {
     inner: T::Writer,
@@ -30,7 +30,7 @@ impl<T: Transport> TransportWriter<T> {
         level: DecodeLevel,
         destination: FragmentAddr,
         fragment: &[u8],
-    ) -> Result<(), LinkError> {
+    ) -> Result<(), EndReason> {
         if level.application.enabled() {
             match ParsedFragment::parse(ParseOptions::parse_everything(), fragment) {
                 Ok(parsed) => {
@@ -50,7 +50,7 @@ impl<T: Transport> TransportWriter<T> {
         io: &mut PhysLayer,
         level: DecodeLevel,
         dest: FragmentAddr,
-    ) -> Result<(), LinkError> {
+    ) -> Result<(), EndReason> {
         self.inner.write_link_status_request(io, dest, level).await
     }
 
@@ -60,7 +60,7 @@ impl<T: Transport> TransportWriter<T> {
         io: &mut PhysLayer,
         level: DecodeLevel,
         outbound: Outbound<'_>,
-    ) -> Result<(), LinkError> {
+    ) -> Result<(), EndReason> {
         match outbound {
             Outbound::Fragment { destination, bytes } => {
                 self.write(io, level, destination, bytes).await

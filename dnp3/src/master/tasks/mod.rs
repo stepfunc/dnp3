@@ -542,6 +542,7 @@ impl<A: MasterApplication> ReadTask<A> {
                 TaskErrorKind::Shutdown | TaskErrorKind::Disabled => ReadFailureLog::Nothing,
                 TaskErrorKind::TooManyRequests
                 | TaskErrorKind::Link(_)
+                | TaskErrorKind::Io(_)
                 | TaskErrorKind::Transport
                 | TaskErrorKind::RejectedByIin2(_)
                 | TaskErrorKind::MalformedResponse(_)

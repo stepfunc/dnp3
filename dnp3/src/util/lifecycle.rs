@@ -7,7 +7,8 @@
 //! Shared enablement and termination types for sessions and connection runners.
 
 use crate::app::Shutdown;
-use crate::link::error::LinkError;
+use crate::link::error::LinkFault;
+use crate::util::end::{EndReason, IoFault};
 
 /// Just used to avoid bool in methods
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -36,20 +37,23 @@ impl std::fmt::Display for StopReason {
     }
 }
 
-/// Communication sessions might terminate due to being explicitly stopped or because their was some I/O error
+/// Why a session run ended: stopped by the user, or failed at the link layer or in I/O
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) enum RunError {
     /// Stopped by the user
     Stop(StopReason),
-    /// Error occurred due to underlying I/O or bad link data
-    Link(LinkError),
+    /// The link layer failed
+    Link(LinkFault),
+    /// The underlying channel failed or closed
+    Io(IoFault),
 }
 
 impl std::fmt::Display for RunError {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             RunError::Stop(err) => write!(f, "{err}"),
-            RunError::Link(err) => write!(f, "{err}"),
+            RunError::Link(fault) => write!(f, "{fault}"),
+            RunError::Io(fault) => write!(f, "{fault}"),
         }
     }
 }
@@ -66,14 +70,38 @@ impl From<StopReason> for RunError {
     }
 }
 
-impl From<LinkError> for RunError {
-    fn from(err: LinkError) -> Self {
-        RunError::Link(err)
+impl From<EndReason> for RunError {
+    fn from(reason: EndReason) -> Self {
+        match reason {
+            EndReason::Disabled => RunError::Stop(StopReason::Disable),
+            EndReason::Shutdown => RunError::Stop(StopReason::Shutdown),
+            EndReason::Link(fault) => RunError::Link(fault),
+            EndReason::Io(fault) => RunError::Io(fault),
+        }
     }
 }
 
 impl From<Shutdown> for RunError {
     fn from(_: Shutdown) -> Self {
         RunError::Stop(StopReason::Shutdown)
+    }
+}
+
+impl From<StopReason> for EndReason {
+    fn from(reason: StopReason) -> Self {
+        match reason {
+            StopReason::Disable => EndReason::Disabled,
+            StopReason::Shutdown => EndReason::Shutdown,
+        }
+    }
+}
+
+impl From<RunError> for EndReason {
+    fn from(err: RunError) -> Self {
+        match err {
+            RunError::Stop(reason) => reason.into(),
+            RunError::Link(fault) => EndReason::Link(fault),
+            RunError::Io(fault) => EndReason::Io(fault),
+        }
     }
 }

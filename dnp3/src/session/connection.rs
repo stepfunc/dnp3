@@ -11,8 +11,8 @@ use std::future::Future;
 use std::time::Duration;
 
 use super::{RoleSession, Session};
-use crate::link::error::LinkError;
 use crate::phys::PhysLayer;
+use crate::util::end::EndReason;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 
 /// The transport-specific parts of a channel that opens a physical layer, runs a [`Session`] on
@@ -38,7 +38,7 @@ pub(crate) trait Connection {
     fn open(&mut self) -> impl Future<Output = Result<(PhysLayer, Self::Peer), OpenError>>;
 
     /// The session failed, returning the delay before opening again, which can be zero
-    fn failed(&mut self, peer: Self::Peer, err: LinkError) -> impl Future<Output = Duration>;
+    fn failed(&mut self, peer: Self::Peer, err: EndReason) -> impl Future<Output = Duration>;
 }
 
 /// Why [`Connection::open`] didn't open the physical layer
@@ -82,7 +82,8 @@ async fn run_enabled<C: Connection>(connection: &mut C) -> Result<Infallible, St
         };
         let err = match connection.session().run(&mut phys).await {
             RunError::Stop(reason) => return Err(reason),
-            RunError::Link(err) => err,
+            RunError::Link(fault) => EndReason::Link(fault),
+            RunError::Io(fault) => EndReason::Io(fault),
         };
         let delay = connection.failed(peer, err).await;
         // dropped here, or after the wait

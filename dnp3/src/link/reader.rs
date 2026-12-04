@@ -8,11 +8,12 @@ use std::cell::Cell;
 
 use crate::decode::DecodeLevel;
 use crate::link::display::LinkDisplay;
-use crate::link::error::{LinkError, LogicError};
+use crate::link::error::{LinkFault, LogicError};
 use crate::link::header::Header;
 use crate::link::parser::{FramePayload, Parser};
 use crate::link::{LinkConfig, LinkReadMode};
 use crate::phys::{PhysAddr, PhysLayer};
+use crate::util::end::EndReason;
 
 use crate::link;
 use scursor::{ReadCursor, WriteCursor};
@@ -138,7 +139,7 @@ impl Reader {
         }
     }
 
-    pub(crate) fn seed(&mut self, seed_data: &[u8]) -> Result<(), LinkError> {
+    pub(crate) fn seed(&mut self, seed_data: &[u8]) -> Result<(), LinkFault> {
         let mut cursor = WriteCursor::new(self.buffer.writable()?);
         cursor.write_bytes(seed_data)?;
         self.buffer.advance_write(seed_data.len())?;
@@ -159,7 +160,7 @@ impl Reader {
         io: &mut PhysLayer,
         payload: &mut FramePayload,
         level: DecodeLevel,
-    ) -> Result<(Header, PhysAddr), LinkError> {
+    ) -> Result<(Header, PhysAddr), EndReason> {
         loop {
             match self.step(payload)? {
                 Step::Frame(header) => {
@@ -177,19 +178,20 @@ impl Reader {
                 }
             }
             let space = if io.is_datagram_socket() {
-                self.datagram_space()?
+                self.datagram_space()
             } else {
-                self.write_space()?
-            };
+                self.write_space()
+            }
+            .map_err(LinkFault::from)?;
             let (count, addr) = io.read(space, level.physical).await?;
-            self.wrote(count)?;
+            self.wrote(count).map_err(LinkFault::from)?;
             self.addr = addr;
         }
     }
 
     /// Parse the data in the buffer, and report what happened
     #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
-    pub(crate) fn step(&mut self, payload: &mut FramePayload) -> Result<Step, LinkError> {
+    pub(crate) fn step(&mut self, payload: &mut FramePayload) -> Result<Step, LinkFault> {
         // how much data is currently in the buffer?
         let length = self.buffer.num_bytes_unread();
 
@@ -260,7 +262,7 @@ pub(crate) enum Step {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::link::error::FrameError;
+    use crate::link::error::{FrameError, ParseError};
     use crate::link::header::AnyAddress;
     use crate::link::test_data::{
         TestFrame, ACK, CONFIRM_USER_DATA, MULTI_BLOCK_USER_DATA, RESET_LINK, UNCONFIRMED_USER_DATA,
@@ -418,7 +420,7 @@ mod tests {
         payload: &mut FramePayload,
         chunk: &[u8],
         frames: &mut Vec<Frame>,
-    ) -> Result<(), LinkError> {
+    ) -> Result<(), LinkFault> {
         load(reader, chunk)?;
         loop {
             match reader.step(payload)? {
@@ -429,7 +431,7 @@ mod tests {
     }
 
     /// the frames read from `chunks`, and the error that stopped the reader, if any
-    fn receive(modes: LinkConfig, chunks: &[&[u8]]) -> (Vec<Frame>, Option<LinkError>) {
+    fn receive(modes: LinkConfig, chunks: &[&[u8]]) -> (Vec<Frame>, Option<LinkFault>) {
         let mut reader = Reader::new(modes, 2048);
         let mut payload = FramePayload::new();
         let mut frames = Vec::new();
@@ -555,7 +557,10 @@ mod tests {
             for chunks in chunkings(&input) {
                 assert_eq!(
                     receive(LinkConfig::stream(LinkErrorMode::Close), &chunks),
-                    (vec![frame(&RESET_LINK)], Some(LinkError::BadFrame(error))),
+                    (
+                        vec![frame(&RESET_LINK)],
+                        Some(LinkFault::from(ParseError::BadFrame(error)))
+                    ),
                     "corrupt input {corrupt:02X?} read as {chunks:02X?}"
                 );
             }
@@ -966,7 +971,7 @@ mod tests {
 
         /// The frames a parser reads from all of `input` at once, and the error that stopped it,
         /// if any
-        fn scan(mode: LinkErrorMode, input: &[u8]) -> (Vec<RawFrame>, Option<LinkError>) {
+        fn scan(mode: LinkErrorMode, input: &[u8]) -> (Vec<RawFrame>, Option<LinkFault>) {
             let mut parser = Parser::new(mode);
             let mut cursor = ReadCursor::new(input);
             let mut payload = FramePayload::new();
@@ -987,7 +992,7 @@ mod tests {
             fragment_size: usize,
             input: &[u8],
             reads: &[usize],
-        ) -> (Vec<RawFrame>, Option<LinkError>) {
+        ) -> (Vec<RawFrame>, Option<LinkFault>) {
             let mut reader = Reader::new(modes, fragment_size);
             let mut payload = FramePayload::new();
             let mut frames = Vec::new();
@@ -1067,7 +1072,8 @@ mod tests {
                         }
                         (Some((position, err)), LinkErrorMode::Close) => {
                             let expected = clean[..position].to_vec();
-                            prop_assert_eq!(received, (expected, Some(LinkError::BadFrame(err))));
+                            let fault = LinkFault::from(ParseError::BadFrame(err));
+                            prop_assert_eq!(received, (expected, Some(fault)));
                         }
                         (Some((position, _)), LinkErrorMode::Discard) => {
                             prop_assert!(received.0.starts_with(&clean[..position]));

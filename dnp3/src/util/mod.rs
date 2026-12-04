@@ -11,6 +11,7 @@ pub(crate) mod channel;
 pub(crate) mod clock;
 pub(crate) mod deadline;
 pub(crate) mod decode;
+pub(crate) mod end;
 pub(crate) mod float;
 pub(crate) mod lifecycle;
 pub(crate) mod rfc3339;

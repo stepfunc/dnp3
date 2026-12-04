@@ -5,9 +5,9 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::decode::DecodeLevel;
-use crate::link::error::LinkError;
 use crate::phys::PhysLayer;
 use crate::transport::{FragmentAddr, TransportWrite};
+use crate::util::end::EndReason;
 
 /// Written in place of a link status request, which the mock transport has no link layer to frame
 pub(crate) const LINK_STATUS_REQUEST: &[u8] = b"link status request";
@@ -22,7 +22,7 @@ impl TransportWrite for MockWriter {
         level: DecodeLevel,
         destination: FragmentAddr,
         fragment: &[u8],
-    ) -> Result<(), LinkError> {
+    ) -> Result<(), EndReason> {
         io.write(fragment, destination.phys, level.physical).await?;
         Ok(())
     }
@@ -32,7 +32,7 @@ impl TransportWrite for MockWriter {
         io: &mut PhysLayer,
         destination: FragmentAddr,
         level: DecodeLevel,
-    ) -> Result<(), LinkError> {
+    ) -> Result<(), EndReason> {
         io.write(LINK_STATUS_REQUEST, destination.phys, level.physical)
             .await?;
         Ok(())

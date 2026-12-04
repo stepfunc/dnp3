@@ -5,13 +5,14 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::decode::DecodeLevel;
-use crate::link::error::LinkError;
+use crate::link::error::LinkFault;
 use crate::link::format::{format_data_frame, format_header_only, FrameData, Payload};
 use crate::link::{EndpointAddress, LinkRole};
 use crate::phys::PhysLayer;
 use crate::transport::real::display::SegmentDisplay;
 use crate::transport::real::header::Header;
 use crate::transport::real::sequence::Sequence;
+use crate::util::end::EndReason;
 
 use crate::transport::{FragmentAddr, TransportWrite};
 use scursor::WriteCursor;
@@ -51,7 +52,7 @@ pub(crate) fn format_segment<'a>(
     position: Position,
     chunk: &[u8],
     cursor: &'a mut WriteCursor,
-) -> Result<(Header, FrameData<'a>), LinkError> {
+) -> Result<(Header, FrameData<'a>), LinkFault> {
     let header = Header::new(position.last, position.first, seq.increment());
     let link_header = crate::link::header::Header::unconfirmed_user_data(
         role.dir_bit(),
@@ -73,7 +74,7 @@ impl TransportWrite for Writer {
         level: DecodeLevel,
         destination: FragmentAddr,
         fragment: &[u8],
-    ) -> Result<(), LinkError> {
+    ) -> Result<(), EndReason> {
         let mut chunks =
             crate::util::chunks::<_, { crate::link::constant::MAX_APP_BYTES_PER_FRAME }>(fragment)
                 .peekable();
@@ -113,7 +114,7 @@ impl TransportWrite for Writer {
         io: &mut PhysLayer,
         destination: FragmentAddr,
         level: DecodeLevel,
-    ) -> Result<(), LinkError> {
+    ) -> Result<(), EndReason> {
         let mut cursor = WriteCursor::new(&mut self.buffer);
         let header = crate::link::header::Header::request_link_status(
             self.role.dir_bit(),
@@ -121,7 +122,7 @@ impl TransportWrite for Writer {
             self.local_address,
         );
 
-        let data = format_header_only(header, &mut cursor)?;
+        let data = format_header_only(header, &mut cursor).map_err(LinkFault::from)?;
         if level.link.enabled() {
             tracing::info!("LINK TX - {}", data.to_link_display(level.link));
         }

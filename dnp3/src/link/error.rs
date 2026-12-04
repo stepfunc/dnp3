@@ -42,30 +42,45 @@ pub(crate) enum ParseError {
     BadLogic(LogicError),
 }
 
-/// Errors that end a communication session at the link layer
+/// A link-layer failure that ends a session: a malformed frame with
+/// [`LinkErrorMode::Close`](crate::link::LinkErrorMode::Close), or a bug in the library
+///
+/// Opaque, so that new causes are additive.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub(crate) enum LinkError {
-    /// An I/O error on the underlying channel, including the channel closing
-    Stdio(std::io::ErrorKind),
-    /// A malformed link-layer frame with [`LinkErrorMode::Close`](crate::link::LinkErrorMode::Close)
-    BadFrame(FrameError),
-    /// A bug in the library
-    BadLogic(LogicError),
+pub(crate) struct LinkFault {
+    kind: ParseError,
 }
 
-impl From<BadWrite> for LinkError {
-    fn from(_: BadWrite) -> Self {
-        LinkError::BadLogic(LogicError::Write)
+impl std::fmt::Display for LinkFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self.kind {
+            ParseError::BadFrame(err) => write!(f, "{err}"),
+            ParseError::BadLogic(err) => write!(f, "{err}"),
+        }
     }
 }
 
-impl std::fmt::Display for LinkError {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        match self {
-            LinkError::Stdio(kind) => write!(f, "{}", std::io::Error::from(*kind)),
-            LinkError::BadFrame(err) => write!(f, "{err}"),
-            LinkError::BadLogic(err) => write!(f, "{err}"),
-        }
+impl From<ParseError> for LinkFault {
+    fn from(kind: ParseError) -> Self {
+        Self { kind }
+    }
+}
+
+impl From<LogicError> for LinkFault {
+    fn from(err: LogicError) -> Self {
+        ParseError::BadLogic(err).into()
+    }
+}
+
+impl From<BadWrite> for LinkFault {
+    fn from(_: BadWrite) -> Self {
+        LogicError::Write.into()
+    }
+}
+
+impl From<scursor::WriteError> for LinkFault {
+    fn from(_: scursor::WriteError) -> Self {
+        LogicError::Write.into()
     }
 }
 
@@ -88,32 +103,5 @@ impl std::fmt::Display for LogicError {
             LogicError::Size => f.write_str("size was out-of-bounds"),
             LogicError::Write => f.write_str("writer operation was out-of-bounds"),
         }
-    }
-}
-
-impl From<ParseError> for LinkError {
-    fn from(err: ParseError) -> Self {
-        match err {
-            ParseError::BadFrame(inner) => LinkError::BadFrame(inner),
-            ParseError::BadLogic(inner) => LinkError::BadLogic(inner),
-        }
-    }
-}
-
-impl From<LogicError> for LinkError {
-    fn from(err: LogicError) -> Self {
-        LinkError::BadLogic(err)
-    }
-}
-
-impl From<scursor::WriteError> for LinkError {
-    fn from(_: scursor::WriteError) -> Self {
-        LinkError::BadLogic(LogicError::Write)
-    }
-}
-
-impl From<std::io::Error> for LinkError {
-    fn from(err: std::io::Error) -> Self {
-        LinkError::Stdio(err.kind())
     }
 }

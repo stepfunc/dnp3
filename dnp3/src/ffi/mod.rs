@@ -146,6 +146,7 @@ impl From<TaskErrorKind> for TaskErrorClass {
         match err {
             TaskErrorKind::TooManyRequests => Self::TooManyRequests,
             TaskErrorKind::Link(_)
+            | TaskErrorKind::Io(_)
             | TaskErrorKind::Transport
             | TaskErrorKind::NoConnection
             | TaskErrorKind::Disabled => Self::NoConnection,
@@ -342,5 +343,27 @@ impl From<crate::tcp::tls::TlsError> for TlsErrorClass {
             crate::tcp::tls::TlsErrorKind::InvalidDnsName => Self::InvalidDnsName,
             crate::tcp::tls::TlsErrorKind::Config(_) => Self::Other,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::ErrorKind;
+
+    use super::*;
+    use crate::link::error::{FrameError, LinkFault, ParseError};
+    use crate::util::end::IoFault;
+
+    #[test]
+    fn a_task_failed_by_an_io_error_is_no_connection() {
+        let err = TaskError(TaskErrorKind::Io(IoFault::from(ErrorKind::ConnectionReset)));
+        assert_eq!(TaskErrorClass::from(err), TaskErrorClass::NoConnection);
+    }
+
+    #[test]
+    fn a_task_failed_by_a_link_fault_is_no_connection() {
+        let fault = LinkFault::from(ParseError::BadFrame(FrameError::BadHeaderCrc));
+        let err = TaskError(TaskErrorKind::Link(fault));
+        assert_eq!(TaskErrorClass::from(err), TaskErrorClass::NoConnection);
     }
 }

@@ -22,7 +22,6 @@ use crate::app::{
     ControlField, FileStatus, FileType, FunctionCode, Group70Var2, Group70Var6, Group70Var7, Iin,
     Iin1, Iin2, ObjectParseError, Permissions, Sequence, Timestamp, Variation,
 };
-use crate::link::error::LinkError;
 use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
 use crate::master::error::{
@@ -51,6 +50,7 @@ use crate::master::{
     FileHandle, FileMode, FileReadConfig, MasterChannel, OpenFile, ReadRequest, ReadType, Request,
     TaskError, TaskType, TimeSyncError, TimeSyncProcedure,
 };
+use crate::util::end::IoFault;
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::watchdog;
 
@@ -622,9 +622,9 @@ async fn every_task_confirms_a_response_with_con_rejected_by_iin2() {
 
 /// The response was handled, but a task isn't complete until its confirm is written
 #[tokio::test(start_paused = true)]
-async fn every_task_fails_with_a_link_error_when_its_confirm_write_fails() {
+async fn every_task_fails_with_an_io_error_when_its_confirm_write_fails() {
     watchdog(async {
-        let err = LinkError::Stdio(ErrorKind::BrokenPipe);
+        let err = IoFault::from(ErrorKind::BrokenPipe);
         for kind in KINDS {
             let mut started = start(kind).await;
             let response = with_con(kind.first_response(&started.request));
@@ -633,17 +633,17 @@ async fn every_task_fails_with_a_link_error_when_its_confirm_write_fails() {
 
             assert_eq!(
                 started.reply().await,
-                kind.failed(TaskErrorKind::Link(err)),
+                kind.failed(TaskErrorKind::Io(err)),
                 "{kind:?}"
             );
             assert_eq!(
                 (&mut started.harness.task).await.unwrap(),
-                RunError::Link(err),
+                RunError::Io(err),
                 "{kind:?}"
             );
             assert_eq!(
                 started.harness.assoc_events.pop(),
-                [kind.failure_event(TaskErrorKind::Link(err))],
+                [kind.failure_event(TaskErrorKind::Io(err))],
                 "{kind:?}"
             );
         }
@@ -815,9 +815,9 @@ async fn every_task_fails_with_shutdown_when_the_master_shuts_down() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn every_task_fails_with_a_link_error_when_the_connection_drops() {
+async fn every_task_fails_with_an_io_error_when_the_connection_drops() {
     watchdog(async {
-        let err = LinkError::Stdio(ErrorKind::ConnectionReset);
+        let err = IoFault::from(ErrorKind::ConnectionReset);
         for kind in KINDS {
             let mut started = start(kind).await;
             // queued directly, so that the receiver tells a completed promise from a dropped one
@@ -836,22 +836,22 @@ async fn every_task_fails_with_a_link_error_when_the_connection_drops() {
             started.harness.io.read_error(ErrorKind::ConnectionReset);
             assert_eq!(
                 started.reply().await,
-                kind.failed(TaskErrorKind::Link(err)),
+                kind.failed(TaskErrorKind::Io(err)),
                 "{kind:?}"
             );
             assert_eq!(
                 queued.await,
-                Ok(Err(TaskErrorKind::Link(err).into())),
+                Ok(Err(TaskErrorKind::Io(err).into())),
                 "{kind:?}"
             );
             assert_eq!(
                 (&mut started.harness.task).await.unwrap(),
-                RunError::Link(err),
+                RunError::Io(err),
                 "{kind:?}"
             );
             assert_eq!(
                 started.harness.assoc_events.pop(),
-                [kind.failure_event(TaskErrorKind::Link(err))],
+                [kind.failure_event(TaskErrorKind::Io(err))],
                 "{kind:?}"
             );
         }

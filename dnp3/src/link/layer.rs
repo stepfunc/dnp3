@@ -6,7 +6,7 @@
 
 use crate::decode::DecodeLevel;
 use crate::link::display::LinkDisplay;
-use crate::link::error::LinkError;
+use crate::link::error::LinkFault;
 use crate::link::format::header_bytes;
 use crate::link::function::Function;
 use crate::link::header::{
@@ -15,6 +15,7 @@ use crate::link::header::{
 use crate::link::parser::FramePayload;
 use crate::link::{EndpointAddress, LinkConfig, LinkRole};
 use crate::phys::{PhysAddr, PhysLayer};
+use crate::util::end::EndReason;
 
 /// The secondary station state, owned by the peer that last reset the link
 enum SecondaryState {
@@ -122,7 +123,7 @@ impl Layer {
         }
     }
 
-    pub(crate) fn seed(&mut self, seed_data: &[u8]) -> Result<(), LinkError> {
+    pub(crate) fn seed(&mut self, seed_data: &[u8]) -> Result<(), LinkFault> {
         self.reader.seed(seed_data)
     }
 
@@ -142,7 +143,7 @@ impl Layer {
         io: &mut PhysLayer,
         level: DecodeLevel,
         payload: &mut FramePayload,
-    ) -> Result<FrameInfo, LinkError> {
+    ) -> Result<FrameInfo, EndReason> {
         loop {
             io.finish_reply().await?;
             let (header, addr) = self.reader.read_frame(io, payload, level).await?;
@@ -152,7 +153,8 @@ impl Layer {
                 if level.link.enabled() {
                     tracing::info!("LINK TX - {}", LinkDisplay::new(header, &[], level.link));
                 }
-                io.queue_reply(Self::format_reply(header), addr, level.physical)?;
+                io.queue_reply(Self::format_reply(header), addr, level.physical)
+                    .map_err(LinkFault::from)?;
             }
             if let Some(info) = info {
                 return Ok(info);

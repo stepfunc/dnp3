@@ -7,11 +7,11 @@
 use std::time::Duration;
 
 use crate::app::{ExponentialBackOff, RetryStrategy};
-use crate::link::error::LinkError;
 use crate::phys::PhysLayer;
 use crate::session::connection::{run_connection, Connection, OpenError};
 use crate::session::{RoleSession, Session};
 use crate::udp::factory::UdpFactory;
+use crate::util::end::EndReason;
 use crate::util::shutdown::ShutdownListener;
 
 pub(crate) struct UdpTask<S: RoleSession> {
@@ -81,7 +81,7 @@ impl<S: RoleSession> Connection for UdpTask<S> {
         Ok((self.socket.open(shutdown).await?, ()))
     }
 
-    async fn failed(&mut self, _: (), err: LinkError) -> Duration {
+    async fn failed(&mut self, _: (), err: EndReason) -> Duration {
         tracing::warn!("{err}");
         self.socket.back_off.on_failure()
     }
