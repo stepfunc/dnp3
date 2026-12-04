@@ -258,7 +258,7 @@ fn check(spec: &Spec) -> Result<(), TestCaseError> {
         analog_output_status: false,
         octet_string: false,
     };
-    let handle = DatabaseHandle::new(
+    let mut handle = DatabaseHandle::new(
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         handle_config,
         EventBufferConfig::all_types(0),
@@ -274,7 +274,7 @@ fn check(spec: &Spec) -> Result<(), TestCaseError> {
     let headers = HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &request)
         .map_err(|err| TestCaseError::fail(format!("the READ doesn't parse: {err:?}")))?;
     handle.with_database_silent(|db| db.reset());
-    select_read(&handle, &headers);
+    select_read(&mut handle, &headers);
     let mut pending = model.select(&spec.reads);
 
     // every fragment but the last writes at least one object, since any one fits in an empty

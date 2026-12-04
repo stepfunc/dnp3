@@ -13,7 +13,7 @@ use crate::app::{Iin, Iin2, ResponseHeader, Sequence};
 use crate::outstation::control::collection::{
     ControlCollection, ControlLimit, ControlMode, ControlTransaction,
 };
-use crate::outstation::control::select::PendingSelect;
+use crate::outstation::control::select::{PendingSelect, Selection};
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::{OperateType, OutstationApplication};
 
@@ -47,16 +47,19 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 if let Ok(CommandStatus::Success) = result {
                     // Started by the next call into the core, so the select timeout starts when
                     // the async select callbacks completed, not when the request arrived.
-                    self.state.pending_select =
-                        Some(PendingSelect::new(seq, request_hash, controls.hash()));
+                    self.state.selection =
+                        Selection::Pending(PendingSelect::new(seq, request_hash, controls.hash()));
                 }
                 (result, staged)
             }
             ControlRequest::Operate { selection } => {
                 // The OPERATE has already ended the selection, so it is used at most once.
-                let matched = selection.ok_or(CommandStatus::NoSelect).and_then(|s| {
-                    s.match_operate(self.now, self.config.select_timeout, seq, controls.hash())
-                });
+                let matched = match selection {
+                    Selection::Active(s) => {
+                        s.match_operate(self.now, self.config.select_timeout, seq, controls.hash())
+                    }
+                    Selection::None | Selection::Pending(_) => Err(CommandStatus::NoSelect),
+                };
                 match matched {
                     Err(status) => sol.build(|cursor| {
                         controls.respond_with_status(cursor, status).map(|_| status)

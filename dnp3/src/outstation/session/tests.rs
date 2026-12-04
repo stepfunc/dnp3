@@ -339,14 +339,16 @@ fn multi_fragment_continuation_updates_confirm_wait_and_survives_noop_input() {
     );
 }
 
+// also catches a session that reads another or an empty database instead of the one its owner
+// lends: neither spans two fragments
 #[test]
 fn static_final_continuation_fragment_does_not_hold_confirm_wait() {
     let clock = TestClock::new();
     let mut config = base_config();
     config.solicited_buffer_size = BufferSize::min();
 
-    let db = new_db();
-    db.with_database_silent(|db| {
+    let mut owner = DatabaseOwner::new(DatabaseConfig::new(EventBufferConfig::all_types(10)));
+    owner.with_database(|db| {
         for idx in 0..60u16 {
             db.add(idx, None, AnalogInputConfig::default());
         }
@@ -354,7 +356,7 @@ fn static_final_continuation_fragment_does_not_hold_confirm_wait() {
 
     let mut core = OutstationCore::new(
         &config,
-        db,
+        owner,
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         NullApplication,
         clock.monotonic(),
@@ -986,39 +988,6 @@ fn control_request(seq: u8, function: FunctionCode) -> Vec<u8> {
     let mut request = vec![0xC0 | seq, function.as_u8()];
     request.extend_from_slice(&CROB);
     request
-}
-
-// catches a session that reads another or an empty database instead of the one its owner lends
-#[test]
-fn a_session_over_a_database_owner_reads_the_points_added_to_it() {
-    let clock = TestClock::new();
-    let mut owner = DatabaseOwner::new(DatabaseConfig::new(EventBufferConfig::no_events()));
-    owner.with_database(|db| {
-        db.add(0, None, BinaryInputConfig::default());
-        db.update(
-            0,
-            &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
-            UpdateOptions::no_event(),
-        );
-    });
-    let mut core = OutstationCore::new(
-        &base_config(),
-        owner,
-        DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
-        NullApplication,
-        clock.monotonic(),
-    );
-
-    // READ class 0, seq 0
-    run_sync_input(
-        &mut core,
-        &clock,
-        input_fragment(&[0xC0, 0x01, 60, 1, 0x06]),
-    );
-    assert_eq!(
-        send_expect_fragment(&mut core, &clock),
-        [0xC0, 0x81, 0x80, 0x00, 1, 1, 0x01, 0, 0, 0, 0, 0x01]
-    );
 }
 
 // catches a core that keeps the repeat history when an operate is abandoned: the repeated SELECT

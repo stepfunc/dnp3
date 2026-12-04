@@ -8,24 +8,34 @@ use crate::app::control::CommandStatus;
 use crate::app::{Sequence, Timeout};
 use crate::util::clock::MonotonicTime;
 
-/// records when a select occurs
+/// The control selection, which only a SELECT makes
+#[derive(Copy, Clone, Default)]
+pub(crate) enum Selection {
+    #[default]
+    None,
+    /// A successful SELECT made it, and its timeout hasn't started yet
+    Pending(PendingSelect),
+    /// Its timeout has started
+    Active(SelectState),
+}
+
+impl Selection {
+    /// Start the timeout of a pending selection at `time`
+    pub(crate) fn start(&mut self, time: MonotonicTime) {
+        if let Self::Pending(select) = *self {
+            *self = Self::Active(SelectState { select, time });
+        }
+    }
+}
+
+/// What a successful SELECT selected
 #[derive(Copy, Clone)]
-pub(crate) struct SelectState {
+pub(crate) struct PendingSelect {
     /// sequence number of the SELECT
     seq: Sequence,
     /// hash of the SELECT request, which recognizes its retry
     request_hash: u64,
-    /// when the selection's timeout started: the first call after the SELECT's callbacks completed
-    time: MonotonicTime,
     /// the hash of the object headers
-    object_hash: u64,
-}
-
-/// A selection that a successful SELECT made, whose timeout hasn't started yet
-#[derive(Copy, Clone)]
-pub(crate) struct PendingSelect {
-    seq: Sequence,
-    request_hash: u64,
     object_hash: u64,
 }
 
@@ -37,29 +47,23 @@ impl PendingSelect {
             object_hash,
         }
     }
+}
 
-    /// The selection, with its timeout starting at `time`
-    pub(crate) fn start(self, time: MonotonicTime) -> SelectState {
-        SelectState::new(self.seq, self.request_hash, time, self.object_hash)
-    }
+/// A selection whose timeout has started
+#[derive(Copy, Clone)]
+pub(crate) struct SelectState {
+    select: PendingSelect,
+    /// when the selection's timeout started: the first call after the SELECT's callbacks completed
+    time: MonotonicTime,
 }
 
 impl SelectState {
-    fn new(seq: Sequence, request_hash: u64, time: MonotonicTime, object_hash: u64) -> Self {
-        Self {
-            seq,
-            request_hash,
-            time,
-            object_hash,
-        }
-    }
-
     pub(crate) fn seq(&self) -> Sequence {
-        self.seq
+        self.select.seq
     }
 
     pub(crate) fn request_hash(&self) -> u64 {
-        self.request_hash
+        self.select.request_hash
     }
 
     pub(crate) fn match_operate(
@@ -72,13 +76,13 @@ impl SelectState {
         let elapsed = now.checked_duration_since(self.time);
 
         // check the sequence number
-        if self.seq.next() != seq.value() {
+        if self.select.seq.next() != seq.value() {
             tracing::warn!("received OPERATE with non-consecutive sequence number");
             return Err(CommandStatus::NoSelect);
         }
 
         // check the object hash
-        if self.object_hash != object_hash {
+        if self.select.object_hash != object_hash {
             tracing::warn!("received OPERATE with different header than SELECT");
             return Err(CommandStatus::NoSelect);
         }

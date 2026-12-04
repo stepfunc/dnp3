@@ -13,7 +13,7 @@ use crate::app::parse::parser::{HeaderCollection, ObjectHeader};
 use crate::app::parse::traits::FixedSizeVariation;
 use crate::app::variations::{Group52Var1, Group52Var2};
 use crate::app::{FunctionCode, Iin, Iin2, ResponseHeader, Sequence};
-use crate::outstation::control::select::SelectState;
+use crate::outstation::control::select::Selection;
 use crate::outstation::database::assign::Assignments;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::database::EventClass;
@@ -28,7 +28,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         sol: &'a mut ResponseSlot,
         function: FunctionCode,
         request: LastValidRequest,
-        selection: Option<SelectState>,
+        selection: Selection,
         object_headers: HeaderCollection<'_>,
     ) -> Option<Prepared<'a>> {
         let LastValidRequest { seq, request_hash } = request;

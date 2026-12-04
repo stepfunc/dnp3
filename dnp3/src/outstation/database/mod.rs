@@ -6,13 +6,14 @@
 
 use std::sync::{Arc, Mutex};
 
+use tokio::sync::Notify;
+
 pub use config::*;
 use details::event::buffer::EventType;
 use details::range::static_db::{Deadband, FlagsDetector, OctetStringDetector, PointConfig};
 pub use variations::*;
 
 use crate::app::measurement::*;
-#[cfg(test)]
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::Iin2;
 use crate::master::EventClasses;
@@ -713,8 +714,8 @@ impl DatabaseAccess for DatabaseOwner {
 /// Handle type that can be used to perform transactions on an underlying database
 #[derive(Clone)]
 pub struct DatabaseHandle {
-    inner: Arc<Mutex<DatabaseOwner>>,
-    notify: Arc<tokio::sync::Notify>,
+    database: SilentDatabase,
+    notify: Arc<Notify>,
 }
 
 impl std::fmt::Debug for DatabaseHandle {
@@ -740,24 +741,11 @@ impl DatabaseHandle {
     }
 
     /// Run `func` with the database locked, without notifying the outstation task of a change
-    ///
-    /// This is the only place the lock is taken
-    #[expect(
-        clippy::expect_used,
-        reason = "the mutex is only poisoned by an earlier panic while it was held"
-    )]
     pub(crate) fn with_database_silent<F, R>(&self, func: F) -> R
     where
         F: FnOnce(&mut Database) -> R,
     {
-        self.inner
-            .lock()
-            .expect("database mutex poisoned")
-            .with_database(func)
-    }
-
-    pub(crate) async fn wait_for_change(&self) {
-        self.notify.notified().await
+        self.database.lock(func)
     }
 
     #[cfg(test)]
@@ -774,18 +762,26 @@ impl DatabaseHandle {
     /// Share the database of `owner`
     pub(crate) fn from_owner(owner: DatabaseOwner) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(owner)),
-            notify: Arc::new(tokio::sync::Notify::new()),
+            database: SilentDatabase(Arc::new(Mutex::new(owner))),
+            notify: Arc::new(Notify::new()),
         }
+    }
+
+    /// The handle's parts: the session's access to the database, which doesn't notify, and the
+    /// notification of the changes made through a handle, which the session's driver waits on
+    pub(crate) fn split(self) -> (SilentDatabase, Arc<Notify>) {
+        (self.database, self.notify)
     }
 }
 
-/// Select a READ's headers in the database of `handle` as the session does, returning the IIN2
-/// bits of the headers it can't select and of those READ doesn't support
-#[cfg(test)]
-pub(crate) fn select_read(handle: &DatabaseHandle, headers: &HeaderCollection) -> Iin2 {
+/// Select a READ's headers in `db`, returning the IIN2 bits of the headers it can't select and of
+/// those READ doesn't support
+///
+/// Only the selection holds the database lock: the rest of the headers are drained, and the
+/// unsupported ones logged, after it's released.
+pub(crate) fn select_read<D: DatabaseAccess>(db: &mut D, headers: &HeaderCollection) -> Iin2 {
     let mut headers = ReadHeaders::new(headers);
-    let selected = handle.with_database_silent(|db| db.select(&mut headers));
+    let selected = db.with_database(|db| db.select(&mut headers));
     selected | headers.finish::<Tracing>()
 }
 
@@ -818,20 +814,34 @@ impl DatabaseAccess for DatabaseHandle {
     }
 }
 
-/// The database access of the session and of the callbacks it calls: it doesn't notify, so the
-/// session's own accesses never wake it, and the session looks for changes after every callback
-/// anyway
-pub(crate) struct SilentDatabase(DatabaseHandle);
+/// The shared database, without the notification of its changes: the session's access and that
+/// of the callbacks it calls, so the session's own accesses never wake it, and the session looks
+/// for changes after every callback anyway
+#[derive(Clone)]
+pub(crate) struct SilentDatabase(Arc<Mutex<DatabaseOwner>>);
 
 impl SilentDatabase {
-    pub(crate) fn new(handle: DatabaseHandle) -> Self {
-        Self(handle)
+    /// Run `func` with the database locked
+    ///
+    /// This is the only place the lock is taken
+    #[expect(
+        clippy::expect_used,
+        reason = "the mutex is only poisoned by an earlier panic while it was held"
+    )]
+    fn lock<F, R>(&self, func: F) -> R
+    where
+        F: FnOnce(&mut Database) -> R,
+    {
+        self.0
+            .lock()
+            .expect("database mutex poisoned")
+            .with_database(func)
     }
 }
 
 impl DatabaseAccess for SilentDatabase {
     fn with_database<R>(&mut self, func: impl FnOnce(&mut Database) -> R) -> R {
-        self.0.with_database_silent(func)
+        self.lock(func)
     }
 }
 
@@ -1370,15 +1380,15 @@ mod test {
             ClassZeroConfig::default(),
             EventBufferConfig::all_types(5),
         );
-        let waiter_handle = handle.clone();
-        let mut wait = pin!(waiter_handle.wait_for_change());
+        let (_, changes) = handle.clone().split();
+        let mut wait = pin!(changes.notified());
         assert!(matches!(poll_once(wait.as_mut()), Poll::Pending));
 
-        // Non-notifying `with_database` must NOT wake `wait_for_change`.
+        // Non-notifying `with_database` must NOT wake the waiter.
         handle.with_database_silent(|_| {});
         assert!(matches!(poll_once(wait.as_mut()), Poll::Pending));
 
-        // Public `DatabaseHandle::transaction` DOES wake `wait_for_change`.
+        // Public `DatabaseHandle::transaction` DOES wake the waiter.
         handle.transaction(|_| {});
         assert!(matches!(poll_once(wait.as_mut()), Poll::Ready(())));
     }
@@ -1398,11 +1408,11 @@ mod test {
             ClassZeroConfig::default(),
             EventBufferConfig::all_types(5),
         );
-        let waiter_handle = handle.clone();
-        let mut wait = pin!(waiter_handle.wait_for_change());
+        let (mut database, changes) = handle.clone().split();
+        let mut wait = pin!(changes.notified());
         assert!(matches!(poll_once(wait.as_mut()), Poll::Pending));
 
-        SilentDatabase::new(waiter_handle.clone()).with_database(|_| {});
+        database.with_database(|_| {});
         assert!(matches!(poll_once(wait.as_mut()), Poll::Pending));
 
         DatabaseAccess::with_database(&mut handle, |_| {});

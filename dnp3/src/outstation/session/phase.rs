@@ -7,8 +7,8 @@
 use super::context::SessionContext;
 use super::response::Slots;
 use super::state::{
-    ConfirmWaitInfo, ExpectedConfirm, FragmentType, Intake, ResponseKind, ResponseSeries,
-    SolConfirmWait, UnsolConfirmWait, UnsolicitedState, UnsolicitedWaitKind,
+    ConfirmWaitInfo, ExpectedConfirm, FragmentType, Intake, KeepAlive, ResponseKind,
+    ResponseSeries, SolConfirmWait, UnsolConfirmWait, UnsolicitedState, UnsolicitedWaitKind,
 };
 use crate::app::{FunctionCode, ResponseHeader, Sequence};
 use crate::decode::AppDecodeLevel;
@@ -68,7 +68,7 @@ impl Phase {
                 }
             },
         };
-        let outcome = PollOutcome::Wait(waiting.deadline(ctx));
+        let outcome = PollOutcome::Wait(waiting.deadline(ctx.state.unsolicited, ctx.keep_alive));
         self.state = State::Waiting(waiting);
         outcome
     }
@@ -609,19 +609,20 @@ impl Waiting {
     }
 
     /// Next timer deadline relevant while waiting.
-    fn deadline<A: OutstationApplication, D: DatabaseAccess>(
+    fn deadline(
         &self,
-        ctx: &SessionContext<A, D>,
+        unsolicited: UnsolicitedState,
+        keep_alive: KeepAlive,
     ) -> Option<MonotonicTime> {
         match *self {
             Self::SolConfirmWait(wait) => Some(wait.deadline),
             Self::UnsolConfirmWait(wait) => Some(wait.deadline),
             Self::Idle => {
-                let unsol = match ctx.state.unsolicited {
+                let unsol = match unsolicited {
                     UnsolicitedState::Ready { retry_at } => retry_at,
                     UnsolicitedState::Disabled | UnsolicitedState::NullRequired => None,
                 };
-                match (unsol, ctx.keep_alive.next_deadline()) {
+                match (unsol, keep_alive.next_deadline()) {
                     (Some(a), Some(b)) => Some(a.min(b)),
                     (a, b) => a.or(b),
                 }

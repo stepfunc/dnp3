@@ -61,7 +61,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     /// call starts its timeout now, after the select callbacks completed.
     pub(super) fn enter(&mut self, now: MonotonicTime) {
         self.now = now;
-        self.state.start_selection(now);
+        self.state.selection.start(now);
     }
 
     /// The time `delay` from now

@@ -125,14 +125,14 @@ fn read(objects: &[u8]) -> Outcome {
         Ok(headers) => headers,
         Err(err) => return Outcome::Malformed(err),
     };
-    let handle = DatabaseHandle::new(
+    let mut handle = DatabaseHandle::new(
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         ClassZeroConfig::default(),
         EventBufferConfig::all_types(10),
     );
     handle.transaction(setup);
     handle.with_database_silent(|db| db.reset());
-    let iin2 = select_read(&handle, &headers);
+    let iin2 = select_read(&mut handle, &headers);
     let mut buffer = [0u8; 4096];
     let mut cursor = WriteCursor::new(&mut buffer);
     let info = handle.with_database_silent(|db| db.write_response_headers(&mut cursor));
@@ -142,7 +142,7 @@ fn read(objects: &[u8]) -> Outcome {
 
 #[test]
 fn new_read_discards_attributes_left_by_an_unfinished_response() {
-    let handle = DatabaseHandle::new(
+    let mut handle = DatabaseHandle::new(
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         ClassZeroConfig::default(),
         EventBufferConfig::all_types(10),
@@ -150,7 +150,7 @@ fn new_read_discards_attributes_left_by_an_unfinished_response() {
     handle.transaction(setup);
     let headers =
         HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &[0, 254, 6]).unwrap();
-    assert_eq!(select_read(&handle, &headers), NONE);
+    assert_eq!(select_read(&mut handle, &headers), NONE);
 
     // Only the serial-number attribute fits; the private-set attribute remains selected.
     let mut buffer = [0; 8];
@@ -162,7 +162,7 @@ fn new_read_discards_attributes_left_by_an_unfinished_response() {
 
     let headers =
         HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &[]).unwrap();
-    assert_eq!(select_read(&handle, &headers), NONE);
+    assert_eq!(select_read(&mut handle, &headers), NONE);
     let mut cursor = WriteCursor::new(&mut buffer);
     let info = handle.with_database_silent(|db| db.write_response_headers(&mut cursor));
     assert!(info.complete);

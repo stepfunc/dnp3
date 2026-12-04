@@ -7,7 +7,9 @@
 use std::future::Future;
 use std::ops::ControlFlow;
 use std::pin::pin;
+use std::sync::Arc;
 
+use tokio::sync::Notify;
 use tracing::Instrument;
 
 use super::core::{Output, OutstationCore};
@@ -38,7 +40,9 @@ pub(crate) struct OutstationTask<A: OutstationApplication, T: Transport = RealTr
 /// configuration and database, the queue its handle sends to, and its decode level
 pub(crate) struct OutstationSetup {
     pub(crate) config: OutstationConfig,
-    pub(crate) database: DatabaseHandle,
+    pub(crate) database: SilentDatabase,
+    /// Notified of the changes made through the outstation's database handles
+    pub(crate) database_changes: Arc<Notify>,
     /// The database's limit on the headers a READ selects, read while the setup owned the
     /// database, so starting the session doesn't lock it
     pub(crate) max_read_selection: u16,
@@ -54,11 +58,13 @@ impl OutstationSetup {
         decode_level: DecodeLevel,
     ) -> (Self, OutstationHandle) {
         let max_read_selection = database.with_database(|db| db.max_read_selection());
-        let database = DatabaseHandle::from_owner(database);
-        let (handle, messages) = OutstationHandle::create(database.clone());
+        let handle = DatabaseHandle::from_owner(database);
+        let (database, database_changes) = handle.clone().split();
+        let (handle, messages) = OutstationHandle::create(handle);
         let setup = Self {
             config,
             database,
+            database_changes,
             max_read_selection,
             messages,
             decode_level,
@@ -78,6 +84,7 @@ impl<A: OutstationApplication, T: Transport> OutstationTask<A, T> {
         let OutstationSetup {
             config,
             database,
+            database_changes,
             max_read_selection,
             messages,
             decode_level,
@@ -93,7 +100,7 @@ impl<A: OutstationApplication, T: Transport> OutstationTask<A, T> {
         let clock = TokioClock::new();
         let core = OutstationCore::new(
             &config,
-            SilentDatabase::new(database.clone()),
+            database,
             max_read_selection,
             application,
             clock.now(),
@@ -104,7 +111,7 @@ impl<A: OutstationApplication, T: Transport> OutstationTask<A, T> {
                 clock,
                 reader,
                 writer: TransportWriter::new(writer),
-                database,
+                database_changes,
                 control: TaskControl {
                     messages,
                     enabled: initial_state,
@@ -223,7 +230,7 @@ struct Driver<T: Transport> {
     clock: TokioClock,
     reader: T::Reader,
     writer: TransportWriter<T>,
-    database: DatabaseHandle,
+    database_changes: Arc<Notify>,
     control: TaskControl,
 }
 
@@ -306,7 +313,7 @@ impl<T: Transport> Driver<T> {
                 res?;
                 Ok(self.reader.pop())
             }
-            _ = self.database.wait_for_change() => Ok(None),
+            _ = self.database_changes.notified() => Ok(None),
         }
     }
 

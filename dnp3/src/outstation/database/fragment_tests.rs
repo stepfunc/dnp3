@@ -443,11 +443,11 @@ impl Spec {
 /// Write fragments of `size` bytes until the response is complete, returning what master
 /// extraction reports across all of them
 fn write_fragments(spec: &Spec, size: usize, max_fragments: usize) -> Vec<(HeaderInfo, Value)> {
-    let handle = spec.database();
+    let mut handle = spec.database();
     let request = spec.request();
     let headers =
         HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &request).unwrap();
-    select_read(&handle, &headers);
+    select_read(&mut handle, &headers);
 
     let mut buffer = vec![0; size.checked_sub(ResponseHeader::LENGTH).unwrap()];
     let mut values = Vec::new();
