@@ -20,11 +20,12 @@ use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer};
 use crate::transport::mock::reader::RxFrameInfo;
 use crate::transport::mock::MockTransport;
-use crate::util::end::IoFault;
 use crate::util::lifecycle::{Enabled, RunError};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::task::JoinHandle;
+
+type MockOutstationTask = OutstationTask<MockOutstationApplication, MockTransport>;
 
 /// The library's default configuration of the harness outstation
 pub(crate) fn get_library_default_config() -> OutstationConfig {
@@ -49,19 +50,12 @@ pub(crate) fn default_database() -> DatabaseConfig {
     DatabaseConfig::new(EventBufferConfig::all_types(5))
 }
 
-/// Type-state harness: `S` is the connection state and carries the per-state data, so
-/// the connected/disconnected shapes are distinct types. IO methods exist only on
-/// `Harness<Connected>`, so using them on a disconnected harness is a compile error
-/// rather than a runtime panic.
-pub(crate) type OutstationHarness = Harness<Connected>;
-
-type MockOutstationTask = OutstationTask<MockOutstationApplication, MockTransport>;
-
-type Session = JoinHandle<(MockOutstationTask, RunError)>;
-
-pub(crate) struct Harness<S> {
+/// The Tokio runner of the suites not yet on the core harness: the outstation task over the mock
+/// transport, which hands it whole fragments
+pub(crate) struct OutstationHarness {
     pub(crate) handle: OutstationHandle,
-    state: S,
+    io: sfio_tokio_mock_io::Handle,
+    _session: JoinHandle<RunError>,
     events: EventReceiver,
     pub(crate) application_data: Arc<Mutex<ApplicationData>>,
     control_statuses: ControlStatuses,
@@ -69,36 +63,7 @@ pub(crate) struct Harness<S> {
     requests_from_idle: Arc<AtomicBool>,
 }
 
-/// connected state: a live mock IO handle and the running session
-pub(crate) struct Connected {
-    io: sfio_tokio_mock_io::Handle,
-    session: Session,
-}
-
-/// disconnected state: the task (and its `DatabaseHandle`) parked between connections
-pub(crate) struct Disconnected {
-    task: MockOutstationTask,
-}
-
-async fn run_session(
-    mut task: MockOutstationTask,
-    mut io: PhysLayer,
-) -> (MockOutstationTask, RunError) {
-    let err = task.run(&mut io).await;
-    (task, err)
-}
-
-fn spawn_session(task: MockOutstationTask) -> Connected {
-    let (io, io_handle) = sfio_tokio_mock_io::mock();
-    let phys = PhysLayer::mock(io);
-    Connected {
-        io: io_handle,
-        session: tokio::spawn(run_session(task, phys)),
-    }
-}
-
-// methods available in any connection state
-impl<S> Harness<S> {
+impl OutstationHarness {
     pub(crate) async fn next_event(&mut self) -> Event {
         self.events.next().await
     }
@@ -145,17 +110,14 @@ impl<S> Harness<S> {
         info.broadcast = broadcast;
         self.frame_info.set(info);
     }
-}
 
-// methods that require a live connection
-impl Harness<Connected> {
     pub(crate) async fn test_request_response(&mut self, request: &[u8], response: &[u8]) {
         self.send_and_process(request).await;
         self.expect_response(response).await;
     }
 
     pub(crate) async fn expect_write(&mut self) -> Vec<u8> {
-        match self.state.io.next_event().await {
+        match self.io.next_event().await {
             sfio_tokio_mock_io::Event::Write(bytes) => bytes,
             x => panic!("Expected write but got: {x:?}"),
         }
@@ -163,18 +125,17 @@ impl Harness<Connected> {
 
     pub(crate) async fn expect_response(&mut self, response: &[u8]) {
         assert_eq!(
-            self.state.io.next_event().await,
+            self.io.next_event().await,
             sfio_tokio_mock_io::Event::Write(response.to_vec())
         );
     }
 
-    /// The next response the outstation already sent, if any, without waiting for one
+    /// Check that the outstation sent nothing the test hasn't looked at
     ///
     /// After [`Self::send_and_process`] returns, the outstation has sent everything it sends in
-    /// answer to the request, so popping until this returns `None` sees every response to it. The
-    /// `Event::Read` that `send_and_process` waits for only says that the outstation consumed the
-    /// request's bytes, but the outstation can't have stopped short of answering when the test
-    /// sees it:
+    /// answer to the request. The `Event::Read` that `send_and_process` waits for only says that
+    /// the outstation consumed the request's bytes, but the outstation can't have stopped short of
+    /// answering when the test sees it:
     /// - the test runs on a current-thread runtime, so the test task only runs again once the
     ///   outstation task's poll returns;
     /// - the mock's read and write callbacks run inside that poll, and its writes are ready at
@@ -182,87 +143,13 @@ impl Harness<Connected> {
     ///
     /// That holds while nothing the outstation awaits in between returns pending, which the mock
     /// application's deferred attribute writes (`defer_attr_writes`) do.
-    pub(crate) fn pop_response(&mut self) -> Option<Vec<u8>> {
-        match self.state.io.pop_event()? {
-            sfio_tokio_mock_io::Event::Write(bytes) => Some(bytes),
-            x => panic!("Expected write but got: {x:?}"),
-        }
-    }
-
-    /// Every response the outstation already sent, as [`Self::pop_response`] describes
-    pub(crate) fn drain_responses(&mut self) -> Vec<Vec<u8>> {
-        std::iter::from_fn(|| self.pop_response()).collect()
-    }
-
     pub(crate) fn expect_no_response(&mut self) {
-        assert_eq!(self.state.io.pop_event(), None);
-    }
-
-    /// Make `request` available to read without waiting for the outstation to read it
-    pub(crate) fn queue_request(&mut self, request: &[u8]) {
-        self.state.io.read(request);
-    }
-
-    /// Wait for the outstation to read what was queued
-    pub(crate) async fn expect_read(&mut self) {
-        assert_eq!(
-            self.state.io.next_event().await,
-            sfio_tokio_mock_io::Event::Read
-        );
+        assert_eq!(self.io.pop_event(), None);
     }
 
     pub(crate) async fn send_and_process(&mut self, request: &[u8]) {
-        self.state.io.read(request);
-        assert_eq!(
-            self.state.io.next_event().await,
-            sfio_tokio_mock_io::Event::Read
-        );
-    }
-
-    /// Drop the link via an injected read error and recover the task, asserting the
-    /// session ended with that I/O error. The task (and its `DatabaseHandle`)
-    /// survive into the returned disconnected harness.
-    pub(crate) async fn drop_link(self) -> Harness<Disconnected> {
-        let Harness {
-            handle,
-            state: Connected { mut io, session },
-            events,
-            application_data,
-            control_statuses,
-            frame_info,
-            requests_from_idle,
-        } = self;
-
-        io.read_error(std::io::ErrorKind::ConnectionReset);
-        let (task, err) = session.await.expect("outstation task panicked");
-        let reset = IoFault::from(std::io::ErrorKind::ConnectionReset);
-        assert_eq!(err, RunError::Io(reset));
-
-        Harness {
-            handle,
-            state: Disconnected { task },
-            events,
-            application_data,
-            control_statuses,
-            frame_info,
-            requests_from_idle,
-        }
-    }
-}
-
-impl Harness<Disconnected> {
-    /// Start a new connection reusing the same task + database (as the real
-    /// TCP/serial transports do across reconnects)
-    pub(crate) fn reconnect(self) -> OutstationHarness {
-        Harness {
-            handle: self.handle,
-            state: spawn_session(self.state.task),
-            events: self.events,
-            application_data: self.application_data,
-            control_statuses: self.control_statuses,
-            frame_info: self.frame_info,
-            requests_from_idle: self.requests_from_idle,
-        }
+        self.io.read(request);
+        assert_eq!(self.io.next_event().await, sfio_tokio_mock_io::Event::Read);
     }
 }
 
@@ -274,21 +161,6 @@ pub(crate) fn new_harness(config: OutstationConfig) -> OutstationHarness {
 pub(crate) fn new_harness_with(
     config: OutstationConfig,
     database: DatabaseConfig,
-) -> OutstationHarness {
-    new_harness_impl(config, database, None)
-}
-
-pub(crate) fn new_harness_for_broadcast(
-    config: OutstationConfig,
-    broadcast: BroadcastConfirmMode,
-) -> OutstationHarness {
-    new_harness_impl(config, default_database(), Some(broadcast))
-}
-
-fn new_harness_impl(
-    config: OutstationConfig,
-    database: DatabaseConfig,
-    broadcast: Option<BroadcastConfirmMode>,
 ) -> OutstationHarness {
     let (sender, receiver) = event_handlers();
 
@@ -302,16 +174,22 @@ fn new_harness_impl(
 
     task.set_rx_frame_info(FrameInfo::new(
         master_address,
-        broadcast,
+        None,
         FrameType::Data,
         PhysAddr::NONE,
     ));
 
     let frame_info = task.rx_frame_info();
+    let (io, io_handle) = sfio_tokio_mock_io::mock();
+    let session = tokio::spawn(async move {
+        let mut io = PhysLayer::mock(io);
+        task.run(&mut io).await
+    });
 
-    Harness {
+    OutstationHarness {
         handle,
-        state: spawn_session(task),
+        io: io_handle,
+        _session: session,
         events: receiver,
         application_data: settings.data,
         control_statuses: settings.statuses,

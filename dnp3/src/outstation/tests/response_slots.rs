@@ -14,6 +14,7 @@ use crate::app::measurement::*;
 use crate::app::{BufferSize, FunctionCode};
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::*;
+use crate::outstation::tests::harness::core_harness::{new_harness, new_harness_with, CoreHarness};
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::OperateType;
 use crate::outstation::BufferState;
@@ -33,9 +34,10 @@ fn g52v2(delay: u16) -> Vec<u8> {
     bytes
 }
 
-/// the echo of a g41v2 control at index 7 with `status`
-fn control_echo(status: CommandStatus) -> Vec<u8> {
-    vec![41, 2, 0x17, 0x01, 0x07, 0x01, 0x02, status.as_u8()]
+/// the response, with the restart IIN and `iin2`, that echoes a g41v2 control at index 7 with
+/// `status`
+fn control_echo(seq: u8, iin2: u8, status: CommandStatus) -> Vec<u8> {
+    with_objects(empty_response(seq, iin2), &g41v2_object(7, status.as_u8()))
 }
 
 /// a SELECT of 70 g41v2 controls, whose echo doesn't fit in a minimum fragment
@@ -49,31 +51,29 @@ fn select_that_does_not_fit(seq: u8) -> Vec<u8> {
 }
 
 /// class 1 binary inputs 0 to `count - 1`, each updated to true with an event
-fn add_binary_events(database: &mut DatabaseHandle, count: u16) {
-    database.transaction(|db| {
-        for index in 0..count {
-            db.add(
-                index,
-                Some(EventClass::Class1),
-                BinaryInputConfig::default(),
-            );
-        }
-        for index in 0..count {
-            db.update(
-                index,
-                &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
-                UpdateOptions::default(),
-            );
-        }
-    });
+fn add_binary_events(db: &mut Database, count: u16) {
+    for index in 0..count {
+        db.add(
+            index,
+            Some(EventClass::Class1),
+            BinaryInputConfig::default(),
+        );
+    }
+    for index in 0..count {
+        db.update(
+            index,
+            &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
+            UpdateOptions::default(),
+        );
+    }
 }
 
-fn set_processing_delay(harness: &OutstationHarness, delay: u16) {
+fn set_processing_delay(harness: &CoreHarness, delay: u16) {
     harness.application_data.lock().unwrap().processing_delay = delay;
 }
 
 /// expect the master's confirm to delete the events with `cleared` ids and leave `remaining`
-fn check_confirmed(harness: &mut OutstationHarness, cleared: Range<u64>, remaining: BufferState) {
+fn check_confirmed(harness: &mut CoreHarness, cleared: Range<u64>, remaining: BufferState) {
     harness.check_events(&[Event::BeginConfirm]);
     for id in cleared {
         harness.check_events(&[Event::Cleared(id)]);
@@ -94,10 +94,10 @@ fn events_database() -> DatabaseConfig {
 }
 
 /// one more event than fits in the first of a series of minimum fragments
-async fn two_fragment_harness() -> (OutstationHarness, Vec<u8>, Vec<u8>) {
+fn two_fragment_harness() -> (CoreHarness, Vec<u8>, Vec<u8>) {
     let mut harness = new_harness_with(min_fragment_config(), events_database());
     let count = EVENTS_IN_MIN_FRAGMENT + 1;
-    add_binary_events(&mut harness.handle.database, count);
+    harness.transaction(|db| add_binary_events(db, count));
 
     let first = with_objects(
         response_header(FIR_CON, iin1::RESTART | iin1::CLASS_1, 0),
@@ -113,192 +113,164 @@ async fn two_fragment_harness() -> (OutstationHarness, Vec<u8>, Vec<u8>) {
 
 /// an outstation whose null unsolicited response was confirmed and that sends unsolicited
 /// responses for every class
-async fn enabled_unsolicited_harness(
-    config: OutstationConfig,
-    database: DatabaseConfig,
-) -> OutstationHarness {
+fn enabled_unsolicited_harness(config: OutstationConfig, database: DatabaseConfig) -> CoreHarness {
     let mut harness = new_harness_with(config, database);
-    confirm_null_unsolicited(&mut harness).await;
-    enable_unsolicited(&mut harness).await;
+    harness.confirm_null_unsolicited();
+    harness.enable_unsolicited();
     harness.check_no_events();
     harness
 }
 
 /// the unsolicited response with one binary event, sent with `seq` and waiting for its confirm
-async fn unsolicited_event(harness: &mut OutstationHarness, seq: u8) -> Vec<u8> {
-    add_binary_events(&mut harness.handle.database, 1);
+fn unsolicited_event(harness: &mut CoreHarness, seq: u8) -> Vec<u8> {
+    harness.transaction(|db| add_binary_events(db, 1));
     let expected = unsolicited(seq, iin1::RESTART, &g2v1_events(0..1));
-    harness.expect_response(&expected).await;
+    harness.expect_response(&expected);
     harness.check_events(&[Event::EnterUnsolicitedConfirmWait(seq)]);
     expected
 }
 
 /// let the unsolicited confirm wait time out and expect the response sent again
-async fn expect_unsolicited_retry(harness: &mut OutstationHarness, seq: u8, expected: &[u8]) {
-    harness.expect_response(expected).await;
+fn expect_unsolicited_retry(harness: &mut CoreHarness, seq: u8, expected: &[u8]) {
+    harness.advance_to_next_deadline();
+    harness.expect_response(expected);
     harness.check_events(&[Event::UnsolicitedConfirmTimeout(seq, true)]);
 }
-
-// ---------- retransmission bytes ----------
 
 // ---------- failed and partial builds ----------
 
 /// a partial unsolicited response, with the events that fit, is sent again unchanged, and the
 /// rest follow in the next series
-#[tokio::test(start_paused = true)]
-async fn partial_unsolicited_response_is_resent_byte_for_byte() {
+#[test]
+fn partial_unsolicited_response_is_resent_byte_for_byte() {
     let mut config = get_default_unsolicited_config();
     config.unsolicited_buffer_size = BufferSize::min();
-    let mut harness = enabled_unsolicited_harness(config, events_database()).await;
+    let mut harness = enabled_unsolicited_harness(config, events_database());
 
     let count = EVENTS_IN_MIN_FRAGMENT + 1;
-    add_binary_events(&mut harness.handle.database, count);
+    harness.transaction(|db| add_binary_events(db, count));
     let first = unsolicited(1, iin1::RESTART | iin1::CLASS_1, &g2v1_events(0..count - 1));
     assert_eq!(first.len(), <BufferSize>::MIN);
-    harness.expect_response(&first).await;
+    harness.expect_response(&first);
     harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
 
-    expect_unsolicited_retry(&mut harness, 1, &first).await;
-    expect_unsolicited_retry(&mut harness, 1, &first).await;
+    expect_unsolicited_retry(&mut harness, 1, &first);
+    expect_unsolicited_retry(&mut harness, 1, &first);
 
-    harness.send_and_process(&unsolicited_confirm(1)).await;
+    harness.send_and_process(&unsolicited_confirm(1));
     harness.check_events(&[Event::UnsolicitedConfirmReceived(1)]);
     check_confirmed(&mut harness, 0..u64::from(count - 1), class_1_binaries(1));
 
     let second = unsolicited(2, iin1::RESTART, &g2v1_events(count - 1..count));
-    harness.expect_response(&second).await;
+    harness.expect_response(&second);
     harness.check_events(&[Event::EnterUnsolicitedConfirmWait(2)]);
-    expect_unsolicited_retry(&mut harness, 2, &second).await;
+    expect_unsolicited_retry(&mut harness, 2, &second);
 }
 
 /// a control response that doesn't fit is an error without objects, even after a response with
 /// objects, and its repeat is the same error
-#[tokio::test]
-async fn control_response_that_does_not_fit_is_resent_without_objects() {
+#[test]
+fn control_response_that_does_not_fit_is_resent_without_objects() {
     let mut harness = new_harness_with(min_fragment_config(), events_database());
     set_processing_delay(&harness, 0x1234);
 
-    harness
-        .test_request_response(
-            &delay_measure(0),
-            &with_objects(empty_response(0, 0), &g52v2(0x1234)),
-        )
-        .await;
+    harness.test_request_response(
+        &delay_measure(0),
+        &with_objects(empty_response(0, 0), &g52v2(0x1234)),
+    );
 
     let select = select_that_does_not_fit(1);
     let error = empty_response(1, iin2::PARAMETER_ERROR);
-    harness.test_request_response(&select, &error).await;
-    harness.test_request_response(&select, &error).await;
-    harness.check_no_events();
+    harness.test_request_response(&select, &error);
+    harness.test_request_response(&select, &error);
 }
 
 // ---------- the control-response fit probe ----------
 
 /// the fit probe echoes every control with SUCCESS; the response is the echo of the statuses the
 /// controls returned
-#[tokio::test]
-async fn control_response_is_the_executed_echo_not_the_fit_probe() {
+#[test]
+fn control_response_is_the_executed_echo_not_the_fit_probe() {
     let mut harness = new_harness(get_default_config());
     harness.set_control_status(7, CommandStatus::NotSupported);
 
     let direct_operate = g41v2_control(FunctionCode::DirectOperate, 0, 7);
-    let expected = with_objects(
-        empty_response(0, iin2::PARAMETER_ERROR),
-        &control_echo(CommandStatus::NotSupported),
-    );
-    harness
-        .test_request_response(&direct_operate, &expected)
-        .await;
+    let expected = control_echo(0, iin2::PARAMETER_ERROR, CommandStatus::NotSupported);
+    harness.test_request_response(&direct_operate, &expected);
     harness.check_events(&operated(OperateType::DirectOperate));
 
     harness.set_control_status(7, CommandStatus::Success);
-    harness
-        .test_request_response(&direct_operate, &expected)
-        .await;
-    harness.check_no_events();
+    harness.test_request_response(&direct_operate, &expected);
 }
 
 /// the fit probe writes into the solicited slot, so the unsolicited response it interrupts is
 /// sent again unchanged
-#[tokio::test(start_paused = true)]
-async fn fit_probe_in_the_unsolicited_confirm_wait_leaves_the_unsolicited_response() {
+#[test]
+fn fit_probe_in_the_unsolicited_confirm_wait_leaves_the_unsolicited_response() {
     let mut config = get_default_unsolicited_config();
     config.solicited_buffer_size = BufferSize::min();
-    let mut harness = enabled_unsolicited_harness(config, default_database()).await;
-    let unsolicited = unsolicited_event(&mut harness, 1).await;
+    let mut harness = enabled_unsolicited_harness(config, default_database());
+    let unsolicited = unsolicited_event(&mut harness, 1);
 
     let select = select_that_does_not_fit(1);
     let error = empty_response(1, iin2::PARAMETER_ERROR);
-    harness.test_request_response(&select, &error).await;
-    harness.test_request_response(&select, &error).await;
+    harness.test_request_response(&select, &error);
+    harness.test_request_response(&select, &error);
     harness.check_no_events();
 
-    expect_unsolicited_retry(&mut harness, 1, &unsolicited).await;
+    expect_unsolicited_retry(&mut harness, 1, &unsolicited);
 
-    harness.send_and_process(&unsolicited_confirm(1)).await;
+    harness.send_and_process(&unsolicited_confirm(1));
     harness.check_events(&[Event::UnsolicitedConfirmReceived(1)]);
     check_confirmed(&mut harness, 0..1, class_1_binaries(0));
 
     // and the error is still the response to the SELECT from idle
-    harness.test_request_response(&select, &error).await;
-    harness.check_no_events();
-    harness.expect_no_response();
+    harness.test_request_response(&select, &error);
 }
 
 /// a control whose fit probe succeeds but that the handler fails, during the unsolicited confirm
 /// wait: its response and repeats are the executed echo, and the unsolicited retry is unchanged
-#[tokio::test(start_paused = true)]
-async fn failed_control_in_the_unsolicited_confirm_wait_repeats_the_executed_echo() {
+#[test]
+fn failed_control_in_the_unsolicited_confirm_wait_repeats_the_executed_echo() {
     let mut harness =
-        enabled_unsolicited_harness(get_default_unsolicited_config(), default_database()).await;
-    let unsolicited = unsolicited_event(&mut harness, 1).await;
+        enabled_unsolicited_harness(get_default_unsolicited_config(), default_database());
+    let unsolicited = unsolicited_event(&mut harness, 1);
     harness.set_control_status(7, CommandStatus::HardwareError);
 
     let direct_operate = g41v2_control(FunctionCode::DirectOperate, 1, 7);
-    let echo = with_objects(
-        empty_response(1, 0),
-        &control_echo(CommandStatus::HardwareError),
-    );
-    harness.test_request_response(&direct_operate, &echo).await;
+    let echo = control_echo(1, 0, CommandStatus::HardwareError);
+    harness.test_request_response(&direct_operate, &echo);
     harness.check_events(&operated(OperateType::DirectOperate));
 
     harness.set_control_status(7, CommandStatus::Success);
-    harness.test_request_response(&direct_operate, &echo).await;
+    harness.test_request_response(&direct_operate, &echo);
     harness.check_no_events();
 
-    expect_unsolicited_retry(&mut harness, 1, &unsolicited).await;
+    expect_unsolicited_retry(&mut harness, 1, &unsolicited);
 
-    harness.send_and_process(&unsolicited_confirm(1)).await;
+    harness.send_and_process(&unsolicited_confirm(1));
     harness.check_events(&[Event::UnsolicitedConfirmReceived(1)]);
     check_confirmed(&mut harness, 0..1, class_1_binaries(0));
 
     // from idle, the repeat is still the executed echo
-    harness.test_request_response(&direct_operate, &echo).await;
-    harness.check_no_events();
-    harness.expect_no_response();
+    harness.test_request_response(&direct_operate, &echo);
 }
 
 // ---------- an empty response after a populated one ----------
 
 /// a request that ends a series with an empty response leaves none of the fragment's objects
-#[tokio::test]
-async fn empty_response_after_a_fragment_has_no_objects() {
-    let (mut harness, first, _) = two_fragment_harness().await;
+#[test]
+fn empty_response_after_a_fragment_has_no_objects() {
+    let (mut harness, first, _) = two_fragment_harness();
 
-    harness
-        .test_request_response(&read_class_1(0), &first)
-        .await;
+    harness.test_request_response(&read_class_1(0), &first);
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
 
     // the unconfirmed events are reported again
     let empty = solicited(1, false, iin1::RESTART | iin1::CLASS_1, 0);
-    harness
-        .test_request_response(&record_current_time(1), &empty)
-        .await;
+    harness.test_request_response(&record_current_time(1), &empty);
     harness.check_events(&[Event::SolicitedConfirmWaitNewRequest]);
-    harness
-        .test_request_response(&record_current_time(1), &empty)
-        .await;
+    harness.test_request_response(&record_current_time(1), &empty);
     harness.check_no_events();
 
     // and the series starts again
@@ -306,149 +278,119 @@ async fn empty_response_after_a_fragment_has_no_objects() {
         response_header(FIR_CON | 2, iin1::RESTART | iin1::CLASS_1, 0),
         &g2v1_events(0..EVENTS_IN_MIN_FRAGMENT),
     );
-    harness
-        .test_request_response(&read_class_1(2), &again)
-        .await;
+    harness.test_request_response(&read_class_1(2), &again);
     harness.check_events(&[Event::EnterSolicitedConfirmWait(2)]);
 }
 
 // ---------- clear and rebuild ----------
 
 /// a request without a response leaves nothing to repeat, and the next request builds its own
-#[tokio::test]
-async fn no_ack_request_clears_the_response_and_the_next_request_rebuilds_it() {
+#[test]
+fn no_ack_request_clears_the_response_and_the_next_request_rebuilds_it() {
     let mut harness = new_harness(get_default_config());
     set_processing_delay(&harness, 0x1234);
 
-    harness
-        .test_request_response(
-            &delay_measure(0),
-            &with_objects(empty_response(0, 0), &g52v2(0x1234)),
-        )
-        .await;
+    harness.test_request_response(
+        &delay_measure(0),
+        &with_objects(empty_response(0, 0), &g52v2(0x1234)),
+    );
 
     let no_ack = g41v2_control(FunctionCode::DirectOperateNoResponse, 1, 7);
-    harness.send_and_process(&no_ack).await;
+    harness.send_and_process(&no_ack);
     harness.check_events(&operated(OperateType::DirectOperateNoAck));
     harness.expect_no_response();
-    harness.send_and_process(&no_ack).await;
+    harness.send_and_process(&no_ack);
     harness.check_no_events();
     harness.expect_no_response();
 
     // the DELAY_MEASURE isn't the last request any more, so it's answered again
     set_processing_delay(&harness, 0x5678);
     let rebuilt = with_objects(empty_response(0, 0), &g52v2(0x5678));
-    harness
-        .test_request_response(&delay_measure(0), &rebuilt)
-        .await;
+    harness.test_request_response(&delay_measure(0), &rebuilt);
 
     set_processing_delay(&harness, 0x9ABC);
-    harness
-        .test_request_response(&delay_measure(0), &rebuilt)
-        .await;
-    harness.check_no_events();
+    harness.test_request_response(&delay_measure(0), &rebuilt);
 }
 
 /// a new connection keeps neither response: the unsolicited events go in a new series, and the
 /// solicited request is answered again
-#[tokio::test]
-async fn reconnect_rebuilds_both_responses() {
+#[test]
+fn reconnect_rebuilds_both_responses() {
     let mut harness =
-        enabled_unsolicited_harness(get_default_unsolicited_config(), default_database()).await;
+        enabled_unsolicited_harness(get_default_unsolicited_config(), default_database());
     set_processing_delay(&harness, 0x1234);
-    harness
-        .test_request_response(
-            &delay_measure(1),
-            &with_objects(empty_response(1, 0), &g52v2(0x1234)),
-        )
-        .await;
-    unsolicited_event(&mut harness, 1).await;
+    harness.test_request_response(
+        &delay_measure(1),
+        &with_objects(empty_response(1, 0), &g52v2(0x1234)),
+    );
+    unsolicited_event(&mut harness, 1);
 
-    let mut harness = harness.drop_link().await.reconnect();
+    harness.reconnect();
     set_processing_delay(&harness, 0x5678);
 
-    harness
-        .expect_response(&unsolicited(2, iin1::RESTART, &g2v1_events(0..1)))
-        .await;
+    harness.expect_response(&unsolicited(2, iin1::RESTART, &g2v1_events(0..1)));
     harness.check_events(&[Event::EnterUnsolicitedConfirmWait(2)]);
 
-    harness
-        .test_request_response(
-            &delay_measure(1),
-            &with_objects(empty_response(1, 0), &g52v2(0x5678)),
-        )
-        .await;
-    harness.check_no_events();
+    harness.test_request_response(
+        &delay_measure(1),
+        &with_objects(empty_response(1, 0), &g52v2(0x5678)),
+    );
 }
 
 // ---------- interleaved solicited and unsolicited slots ----------
 
 /// solicited responses with objects, built during the unsolicited confirm wait, are repeated
 /// from their own slot, and the unsolicited retry from its own
-#[tokio::test(start_paused = true)]
-async fn solicited_responses_in_the_unsolicited_confirm_wait_leave_the_unsolicited_response() {
+#[test]
+fn solicited_responses_in_the_unsolicited_confirm_wait_leave_the_unsolicited_response() {
     let mut harness =
-        enabled_unsolicited_harness(get_default_unsolicited_config(), default_database()).await;
+        enabled_unsolicited_harness(get_default_unsolicited_config(), default_database());
     set_processing_delay(&harness, 0x1234);
-    let unsolicited = unsolicited_event(&mut harness, 1).await;
+    let unsolicited = unsolicited_event(&mut harness, 1);
 
     let delay = with_objects(empty_response(1, 0), &g52v2(0x1234));
-    harness
-        .test_request_response(&delay_measure(1), &delay)
-        .await;
+    harness.test_request_response(&delay_measure(1), &delay);
     set_processing_delay(&harness, 0x5678);
-    harness
-        .test_request_response(&delay_measure(1), &delay)
-        .await;
+    harness.test_request_response(&delay_measure(1), &delay);
 
     let direct_operate = g41v2_control(FunctionCode::DirectOperate, 2, 7);
-    let echo = with_objects(empty_response(2, 0), &control_echo(CommandStatus::Success));
-    harness.test_request_response(&direct_operate, &echo).await;
+    let echo = control_echo(2, 0, CommandStatus::Success);
+    harness.test_request_response(&direct_operate, &echo);
     harness.check_events(&operated(OperateType::DirectOperate));
-    harness.test_request_response(&direct_operate, &echo).await;
+    harness.test_request_response(&direct_operate, &echo);
     harness.check_no_events();
 
-    expect_unsolicited_retry(&mut harness, 1, &unsolicited).await;
+    expect_unsolicited_retry(&mut harness, 1, &unsolicited);
 
-    harness.send_and_process(&unsolicited_confirm(1)).await;
+    harness.send_and_process(&unsolicited_confirm(1));
     harness.check_events(&[Event::UnsolicitedConfirmReceived(1)]);
     check_confirmed(&mut harness, 0..1, class_1_binaries(0));
 
     // from idle, the repeat is the stored echo
-    harness.test_request_response(&direct_operate, &echo).await;
-    harness.check_no_events();
-    harness.expect_no_response();
+    harness.test_request_response(&direct_operate, &echo);
 }
 
 /// an unsolicited response built after a solicited one leaves the solicited response to repeat
-#[tokio::test(start_paused = true)]
-async fn unsolicited_response_in_idle_leaves_the_solicited_response() {
+#[test]
+fn unsolicited_response_in_idle_leaves_the_solicited_response() {
     let mut harness =
-        enabled_unsolicited_harness(get_default_unsolicited_config(), default_database()).await;
+        enabled_unsolicited_harness(get_default_unsolicited_config(), default_database());
     set_processing_delay(&harness, 0x1234);
 
     let delay = with_objects(empty_response(1, 0), &g52v2(0x1234));
-    harness
-        .test_request_response(&delay_measure(1), &delay)
-        .await;
+    harness.test_request_response(&delay_measure(1), &delay);
     set_processing_delay(&harness, 0x5678);
 
-    let unsolicited = unsolicited_event(&mut harness, 1).await;
+    let unsolicited = unsolicited_event(&mut harness, 1);
 
     // during the unsolicited confirm wait
-    harness
-        .test_request_response(&delay_measure(1), &delay)
-        .await;
-    expect_unsolicited_retry(&mut harness, 1, &unsolicited).await;
+    harness.test_request_response(&delay_measure(1), &delay);
+    expect_unsolicited_retry(&mut harness, 1, &unsolicited);
 
-    harness.send_and_process(&unsolicited_confirm(1)).await;
+    harness.send_and_process(&unsolicited_confirm(1));
     harness.check_events(&[Event::UnsolicitedConfirmReceived(1)]);
     check_confirmed(&mut harness, 0..1, class_1_binaries(0));
 
     // and from idle
-    harness
-        .test_request_response(&delay_measure(1), &delay)
-        .await;
-    harness.check_no_events();
-    harness.expect_no_response();
+    harness.test_request_response(&delay_measure(1), &delay);
 }

@@ -50,13 +50,13 @@
 //!   time is processed, without a callback (Table 6-1 rows 20-30). A repeat that
 //!   sends the response again awaits the confirm again.
 //!
-//! The outstation has handled each input when the test looks at what it did, on the guarantee
-//! that `pop_response` describes: the outstation has answered a request once the test sees it read,
-//! and an input that only wakes the outstation (its start, an update, a timer, a new connection)
-//! is handled in the outstation's next poll, which a yield lets run first. Time only moves when the
-//! test sleeps, which lets the paused clock fire the outstation's timers on the way, in order.
-//! After each input the test takes every response and callback, so the model accepts no more than
-//! it expects, and checks that the clock agrees with the model's.
+//! The outstation core runs on the synchronous core harness, which runs it until it waits after
+//! each input, so the outstation has handled the input when the test looks at what it did. A new
+//! connection is the core's reset, as the driver does it when a connection drops. Time only moves
+//! when the test advances the harness's clock, which polls the core at each deadline the core
+//! returned on the way, in order, as a driver sleeping until each one would. After each input the
+//! test takes every response and callback, so the model accepts no more than it expects, and
+//! checks that the clock agrees with the model's.
 //!
 //! The oracle is independent of the outstation: the model decodes the events in each response
 //! itself, and builds every header, IIN bit and callback it expects from its own state. It numbers
@@ -108,9 +108,9 @@
 
 use std::collections::VecDeque;
 use std::ops::Range;
+use std::time::Duration;
 
 use proptest::prelude::*;
-use tokio::time::{Duration, Instant};
 
 use crate::app::measurement::{AnalogInput, Counter, Flags, Time};
 use crate::app::{BufferSize, FunctionCode, Timeout};
@@ -120,10 +120,11 @@ use crate::outstation::database::{
     Add, AnalogInputConfig, CounterConfig, Database, DatabaseConfig, EventBufferConfig, EventClass,
     Update, UpdateInfo, UpdateOptions,
 };
+use crate::outstation::tests::harness::core_harness::{new_harness_with, CoreHarness};
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::BroadcastAction;
 use crate::outstation::{BufferState, ClassCount, TypeCount};
-use crate::util::test_support::{remove_at, run_paused};
+use crate::util::test_support::remove_at;
 
 /// points of each kind, at indices 0 to 3
 const POINTS: u16 = 4;
@@ -1750,47 +1751,24 @@ fn update(db: &mut Database, kind: Kind, index: u16, id: u64) -> UpdateInfo {
 }
 
 /// Give the input to the outstation, and check what it did against the model
-async fn step(
-    mut harness: OutstationHarness,
-    model: &mut Model,
-    start: Instant,
-    input: Input,
-) -> OutstationHarness {
+fn step(harness: &mut CoreHarness, model: &mut Model, input: Input) {
     let mut updates = Vec::new();
     match &input {
+        // the harness started the outstation
         Input::Start => {}
         Input::Update { kind, index, ids } => {
-            updates = harness.handle.database.transaction(|db| {
+            updates = harness.transaction(|db| {
                 ids.clone()
                     .map(|id| update(db, *kind, *index, id))
                     .collect::<Vec<_>>()
             });
         }
-        Input::Request(request) => harness.send_and_process(&request.bytes()).await,
-        Input::Broadcast(mode, request) => {
-            harness.set_broadcast(Some(*mode));
-            harness.send_and_process(&request.bytes()).await;
-            harness.set_broadcast(None);
-        }
-        Input::Confirm { uns: false, seq } => harness.send_and_process(&confirm(*seq)).await,
-        Input::Confirm { uns: true, seq } => {
-            harness.send_and_process(&unsolicited_confirm(*seq)).await
-        }
-        // the paused clock moves to each timer due on the way, so the outstation handles each one
-        // at its deadline
-        Input::Advance(ms) => tokio::time::sleep(Duration::from_millis(*ms)).await,
-        Input::Reconnect => harness = harness.drop_link().await.reconnect(),
-    }
-    match input {
-        // the outstation has answered once `send_and_process` returns (see `pop_response`)
-        Input::Request(_) | Input::Broadcast(..) | Input::Confirm { .. } => {}
-        // the outstation was woken, by its start, the database or a timer due when the sleep ended,
-        // but hasn't run. A yield lets every task already woken run before this one (see
-        // `tokio::task::yield_now`), and the outstation handles the wake-up in that one poll, as
-        // `pop_response` describes
-        Input::Start | Input::Update { .. } | Input::Advance(_) | Input::Reconnect => {
-            tokio::task::yield_now().await
-        }
+        Input::Request(request) => harness.send_and_process(&request.bytes()),
+        Input::Broadcast(mode, request) => harness.send_broadcast(*mode, &request.bytes()),
+        Input::Confirm { uns: false, seq } => harness.send_and_process(&confirm(*seq)),
+        Input::Confirm { uns: true, seq } => harness.send_and_process(&unsolicited_confirm(*seq)),
+        Input::Advance(ms) => harness.advance(Duration::from_millis(*ms)),
+        Input::Reconnect => harness.reconnect(),
     }
 
     // every response and callback since the last input: the model accepts no more than it expects
@@ -1801,24 +1779,22 @@ async fn step(
     assert_eq!(callbacks, outcome.callbacks, "{}: callbacks", model.context);
     assert_eq!(updates, outcome.updates, "{}: updates", model.context);
     assert_eq!(
-        start.elapsed(),
+        harness.elapsed(),
         Duration::from_millis(model.now),
         "{}: clock",
         model.context
     );
-    harness
 }
 
-async fn check_model(setup: Setup, ops: Vec<Op>) {
+fn check_model(setup: Setup, ops: Vec<Op>) {
     let mut harness = new_harness_with(config(setup), database(setup));
-    harness.handle.database.transaction(add_points);
-    let start = Instant::now();
+    harness.transaction(add_points);
     let mut model = Model::new(setup);
 
-    harness = step(harness, &mut model, start, Input::Start).await;
+    step(&mut harness, &mut model, Input::Start);
     for op in &ops {
         if let Some(input) = model.resolve(op) {
-            harness = step(harness, &mut model, start, input).await;
+            step(&mut harness, &mut model, input);
         }
     }
 
@@ -1836,18 +1812,14 @@ async fn check_model(setup: Setup, ops: Vec<Op>) {
             break;
         };
         let input = model.resolve(&op).expect("the drain's inputs always apply");
-        harness = step(harness, &mut model, start, input).await;
+        step(&mut harness, &mut model, input);
     }
     assert!(
         model.drain_op().is_none(),
         "the buffer still holds {} events after {limit} inputs of the drain",
         model.events.len()
     );
-
-    // and the outstation has nothing more to say
-    tokio::task::yield_now().await;
-    harness.expect_no_response();
-    harness.check_no_events();
+    // and the harness checks that the outstation has nothing more to say when it drops
 }
 
 proptest! {
@@ -1858,7 +1830,7 @@ proptest! {
         setup in setup(),
         ops in ops(),
     ) {
-        run_paused(check_model(setup, ops));
+        check_model(setup, ops);
     }
 }
 
@@ -1906,7 +1878,7 @@ fn new_read_in_the_solicited_wait_comes_before_a_due_unsolicited_response() {
         due_in_the_solicited_wait_case(Op::Request(Function::Read(vec![ReadHeader::Class(
             0, None,
         )])));
-    run_paused(check_model(setup, ops));
+    check_model(setup, ops);
 }
 
 /// Like a READ, a new request of another function in the solicited confirm wait is answered
@@ -1914,7 +1886,7 @@ fn new_read_in_the_solicited_wait_comes_before_a_due_unsolicited_response() {
 #[test]
 fn new_non_read_in_the_solicited_wait_comes_before_a_due_unsolicited_response() {
     let (setup, ops) = due_in_the_solicited_wait_case(Op::Request(Function::DelayMeasure));
-    run_paused(check_model(setup, ops));
+    check_model(setup, ops);
 }
 
 /// a case without unsolicited responses, with room for 100 counter events
@@ -1961,7 +1933,7 @@ fn request_with_the_reads_sequence_number_and_other_headers_is_new() {
         Op::Request(Function::Read(vec![ReadHeader::Class(0, None)])),
         Op::SameSeq(Function::DelayMeasure),
     ];
-    run_paused(check_model(solicited_only(), ops));
+    check_model(solicited_only(), ops);
 }
 
 /// A repeated READ while the first, a middle or the last fragment of its series waits for its
@@ -1981,7 +1953,7 @@ fn repeated_read_gets_the_fragment_waiting() {
         Op::Repeat,
         Op::SolicitedConfirm(ConfirmChoice::Expected),
     ];
-    run_paused(check_model(solicited_only(), ops));
+    check_model(solicited_only(), ops);
 }
 
 /// A repeated READ in the solicited confirm wait restarts the confirm timeout: the wait doesn't end
@@ -1998,7 +1970,7 @@ fn repeated_read_restarts_the_solicited_confirm_timeout() {
         Op::Advance(AdvanceChoice::BeforeDeadline),
         Op::Advance(AdvanceChoice::AtDeadline),
     ];
-    run_paused(check_model(solicited_only(), ops));
+    check_model(solicited_only(), ops);
 }
 
 /// A case with unsolicited responses and room for 100 counter events. The confirm timeout, the
@@ -2048,7 +2020,7 @@ fn disable_unsolicited(classes: [bool; 3]) -> Op {
 fn null_unsolicited_response_is_sent_again_with_the_next_sequence_number() {
     for max_retries in [None, Some(2)] {
         let ops = [to_the_deadline(), to_the_deadline()].concat();
-        run_paused(check_model(unsolicited_with_retries(max_retries), ops));
+        check_model(unsolicited_with_retries(max_retries), ops);
     }
 }
 
@@ -2064,7 +2036,7 @@ fn unsolicited_response_is_sent_again_until_it_is_confirmed() {
         vec![Op::UnsolicitedConfirm(ConfirmChoice::Expected)],
     ]
     .concat();
-    run_paused(check_model(unsolicited_with_retries(None), ops));
+    check_model(unsolicited_with_retries(None), ops);
 }
 
 /// After its last retry, an unsolicited series ends at the confirm timeout, and the next series
@@ -2078,7 +2050,7 @@ fn next_unsolicited_series_starts_after_the_last_retry_and_the_retry_delay() {
             ops.extend(to_the_deadline());
         }
         ops.push(Op::UnsolicitedConfirm(ConfirmChoice::Expected));
-        run_paused(check_model(unsolicited_with_retries(Some(retries)), ops));
+        check_model(unsolicited_with_retries(Some(retries)), ops);
     }
 }
 
@@ -2099,7 +2071,7 @@ fn read_in_the_retry_delay_reports_the_events_of_the_unconfirmed_unsolicited_res
         ],
     ]
     .concat();
-    run_paused(check_model(unsolicited_with_retries(Some(0)), ops));
+    check_model(unsolicited_with_retries(Some(0)), ops);
 }
 
 /// A DISABLE_UNSOLICITED in the confirm wait of the null unsolicited response, or of one with an
@@ -2118,7 +2090,7 @@ fn confirm_after_disable_unsolicited_ends_the_unsolicited_confirm_wait() {
             ],
         ]
         .concat();
-        run_paused(check_model(unsolicited_with_retries(None), ops));
+        check_model(unsolicited_with_retries(None), ops);
     }
 }
 
@@ -2136,7 +2108,7 @@ fn timeout_after_disable_unsolicited_ends_the_unsolicited_confirm_wait_without_a
     ]
     .concat();
     for ops in [null, data] {
-        run_paused(check_model(unsolicited_with_retries(None), ops));
+        check_model(unsolicited_with_retries(None), ops);
     }
 }
 
@@ -2158,14 +2130,14 @@ fn disable_unsolicited_of_another_class_ends_the_unsolicited_retries() {
         vec![Op::UnsolicitedConfirm(ConfirmChoice::Expected)],
     ]
     .concat();
-    run_paused(check_model(unsolicited_with_retries(Some(2)), ops));
+    check_model(unsolicited_with_retries(Some(2)), ops);
 }
 
 /// The solicited confirm wait ends at the confirm timeout, not before
 #[test]
 fn solicited_confirm_wait_ends_at_the_confirm_timeout() {
     let ops = [vec![class_1_events(1), class_1_read()], to_the_deadline()].concat();
-    run_paused(check_model(solicited_only(), ops));
+    check_model(solicited_only(), ops);
 }
 
 /// In the solicited confirm wait, a confirm with another sequence number and one with the UNS bit
@@ -2181,7 +2153,7 @@ fn wrong_confirms_in_the_solicited_confirm_wait_are_ignored() {
         // whose IIN no longer reports it
         Op::Request(Function::DelayMeasure),
     ];
-    run_paused(check_model(solicited_only(), ops));
+    check_model(solicited_only(), ops);
 }
 
 /// In the confirm wait of the null unsolicited response, and of one with an event, a confirm with
@@ -2202,7 +2174,7 @@ fn wrong_confirms_in_the_unsolicited_confirm_wait_are_ignored() {
         vec![Op::UnsolicitedConfirm(ConfirmChoice::Expected)],
     ]
     .concat();
-    run_paused(check_model(unsolicited_with_retries(None), ops));
+    check_model(unsolicited_with_retries(None), ops);
 }
 
 /// The unsolicited response that becomes due in the solicited confirm wait is sent once the wait
@@ -2227,7 +2199,7 @@ fn end_of_the_solicited_confirm_wait_releases_a_due_unsolicited_response() {
         to_the_deadline(),
     ] {
         let ops = [due.clone(), end].concat();
-        run_paused(check_model(unsolicited_with_retries(None), ops));
+        check_model(unsolicited_with_retries(None), ops);
     }
 }
 
@@ -2257,7 +2229,7 @@ fn broadcast_in_the_solicited_confirm_wait_is_reported_by_the_next_response() {
             Op::SolicitedConfirm(ConfirmChoice::Expected),
             probe(),
         ];
-        run_paused(check_model(solicited_only(), ops));
+        check_model(solicited_only(), ops);
     }
 }
 
@@ -2283,7 +2255,7 @@ fn unsolicited_response_reports_a_broadcast() {
                 Op::SolicitedConfirm(ConfirmChoice::Expected),
                 probe(),
             ];
-            run_paused(check_model(unsolicited_with_retries(max_retries), ops));
+            check_model(unsolicited_with_retries(max_retries), ops);
         }
     }
 }
@@ -2310,7 +2282,7 @@ fn broadcast_in_the_null_unsolicited_confirm_wait_is_reported_after_its_confirm(
                     Op::SolicitedConfirm(ConfirmChoice::Expected),
                     probe(),
                 ]);
-                run_paused(check_model(unsolicited_with_retries(None), ops));
+                check_model(unsolicited_with_retries(None), ops);
             }
         }
     }
@@ -2348,7 +2320,7 @@ fn solicited_confirm_in_the_unsolicited_confirm_wait_after_its_timeout() {
     ];
     for next in [late, repeat] {
         let ops = [start.clone(), next].concat();
-        run_paused(check_model(unsolicited_with_retries(None), ops));
+        check_model(unsolicited_with_retries(None), ops);
     }
 }
 
@@ -2431,7 +2403,7 @@ fn only_the_awaited_solicited_confirm_in_the_unsolicited_confirm_wait_ends_a_bro
         before_any_report,
         after_the_wait,
     ] {
-        run_paused(check_model(unsolicited_with_retries(None), ops));
+        check_model(unsolicited_with_retries(None), ops);
     }
 }
 
@@ -2476,7 +2448,7 @@ fn broadcast_disable_unsolicited_stops_unsolicited_responses() {
     ]
     .concat();
     for ops in [idle, data, null] {
-        run_paused(check_model(unsolicited_with_retries(None), ops));
+        check_model(unsolicited_with_retries(None), ops);
     }
 }
 
@@ -2499,5 +2471,5 @@ fn ignored_broadcast_disable_unsolicited_leaves_the_retries() {
         vec![Op::UnsolicitedConfirm(ConfirmChoice::Expected)],
     ]
     .concat();
-    run_paused(check_model(setup, ops));
+    check_model(setup, ops);
 }

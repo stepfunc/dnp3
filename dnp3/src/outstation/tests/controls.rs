@@ -366,13 +366,10 @@ fn broadcast_direct_operate_no_ack_ends_the_selection() {
         &g41v2_response(0, status::SUCCESS),
     );
     harness.check_events(&selected());
-    harness.set_broadcast(Some(BroadcastConfirmMode::Optional));
-    harness.send_and_process(&counted_g41v2_request(
-        5,
-        FunctionCode::DirectOperateNoResponse,
-        1,
-    ));
-    harness.set_broadcast(None);
+    harness.send_broadcast(
+        BroadcastConfirmMode::Optional,
+        &counted_g41v2_request(5, FunctionCode::DirectOperateNoResponse, 1),
+    );
     harness.expect_no_response();
     harness.check_events(&g41v2_operate_events(1, OperateType::DirectOperateNoAck));
     harness.check_events(&[Event::BroadcastReceived(

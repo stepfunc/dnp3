@@ -5,8 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! An outstation task over the real link and transport layers and mock physical I/O, for the
-//! tests of what the Tokio driver adds to the core: frames, wakeups and the order of its reads and
-//! writes
+//! tests of what the Tokio driver adds to the core: frames, wakeups, the order of its reads and
+//! writes, and what a dropped connection leaves for the next one
 
 use std::sync::{Arc, Mutex};
 
@@ -25,6 +25,7 @@ use crate::outstation::tests::harness::{
 use crate::outstation::OutstationHandle;
 use crate::phys::PhysLayer;
 use crate::transport::RealTransport;
+use crate::util::end::IoFault;
 use crate::util::lifecycle::{Enabled, RunError};
 
 /// the addresses in `get_default_config`
@@ -57,15 +58,33 @@ pub(crate) fn from_master(app: &[u8]) -> Vec<u8> {
     request(OUTSTATION, MASTER, app)
 }
 
+/// The outstation task, which keeps its database and application from one connection to the next
+pub(crate) type LinkTask = OutstationTask<MockOutstationApplication, RealTransport>;
+
+/// A running session, which ends with the task and why the session ended
+type Session = JoinHandle<(LinkTask, RunError)>;
+
+/// Run `task` over a new connection
+fn spawn_session(mut task: LinkTask) -> (sfio_tokio_mock_io::Handle, Session) {
+    let (io, io_handle) = sfio_tokio_mock_io::mock();
+    let session = tokio::spawn(async move {
+        let mut io = PhysLayer::mock(io);
+        let err = task.run(&mut io).await;
+        (task, err)
+    });
+    (io_handle, session)
+}
+
 /// An outstation running over the real link and transport layers
 pub(crate) struct LinkHarness {
+    /// the connection the session runs over
     pub(crate) io: sfio_tokio_mock_io::Handle,
     events: EventReceiver,
     pub(crate) handle: OutstationHandle,
     pub(crate) application_data: Arc<Mutex<ApplicationData>>,
     /// the transport sequence of the next frame the outstation writes
     tx_seq: u8,
-    _session: JoinHandle<RunError>,
+    session: Session,
 }
 
 impl LinkHarness {
@@ -74,25 +93,33 @@ impl LinkHarness {
         let (settings, application) = MockOutstationApplication::create(sender);
         let database = DatabaseOwner::new(default_database());
         let (setup, handle) = OutstationSetup::new(config, database, level);
-        let mut task = OutstationTask::<_, RealTransport>::with_transport(
-            Enabled::Yes,
-            LinkConfig::test(),
-            setup,
-            application,
-        );
-        let (io, io_handle) = sfio_tokio_mock_io::mock();
-        let session = tokio::spawn(async move {
-            let mut io = PhysLayer::mock(io);
-            task.run(&mut io).await
-        });
+        let task = LinkTask::with_transport(Enabled::Yes, LinkConfig::test(), setup, application);
+        let (io, session) = spawn_session(task);
         Self {
-            io: io_handle,
+            io,
             events,
             handle,
             application_data: settings.data,
             tx_seq: 0,
-            _session: session,
+            session,
         }
+    }
+
+    /// Drop the connection with a reset, and expect the session to end with that error. The task
+    /// it returns, with its database, can run over a new connection with [`Self::reconnect`]
+    pub(crate) async fn drop_link(&mut self) -> LinkTask {
+        let reset = std::io::ErrorKind::ConnectionReset;
+        self.io.read_error(reset);
+        let (task, err) = (&mut self.session).await.expect("the session panicked");
+        assert_eq!(err, RunError::Io(IoFault::from(reset)));
+        task
+    }
+
+    /// Run `task` over a new connection, as a server does for the master's next connection. The
+    /// transport numbers the outstation's frames from 0 again
+    pub(crate) fn reconnect(&mut self, task: LinkTask) {
+        (self.io, self.session) = spawn_session(task);
+        self.tx_seq = 0;
     }
 
     pub(crate) async fn send(&mut self, frame: &[u8]) {
