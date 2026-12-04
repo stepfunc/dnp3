@@ -37,7 +37,7 @@ class ExampleMaster
 
     public static async Task<int> Main(string[] args)
     {
-        // the transport plus an optional endpoint (TCP/TLS), remote endpoint (UDP) or serial port
+        // the connection type plus an optional endpoint (TCP/TLS), remote endpoint (UDP) or serial port
         var argument = args.Length == 2 ? args[1] : null;
         Func<Runtime, (MasterChannel, AssociationId)> createChannelAndAssociation = args.Length < 1 || args.Length > 2 ? null : args[0] switch
         {

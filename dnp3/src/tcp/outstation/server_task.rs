@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::convert::Infallible;
+use std::future::Future;
 use std::net::SocketAddr;
 
 use tracing::Instrument;
@@ -144,9 +145,15 @@ impl<A: OutstationApplication> SessionAdapter<A> {
     }
 
     /// Run until shut down, then drain the outstation's request queue
-    pub(crate) async fn run(mut self) {
-        let Err(Shutdown) = self.run_sessions().await;
-        self.task.finish().await;
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an async fn's future holds `self` twice, as its argument and as a local"
+    )]
+    pub(crate) fn run(mut self) -> impl Future<Output = ()> {
+        async move {
+            let Err(Shutdown) = self.run_sessions().await;
+            self.task.finish().await;
+        }
     }
 
     /// Serve connections from the server, one at a time, until shut down

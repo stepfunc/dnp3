@@ -15,7 +15,8 @@
 //!
 //! The model's rules:
 //! - user requests of every association go before anything else, oldest first per association;
-//! - associations take turns in the order added, and the one that starts a task goes to the back;
+//! - associations take turns in the order added, and the one that starts a task goes to the back,
+//!   as does one whose time sync fails to start, after which the scan starts over;
 //! - within an association: clear restart, disable unsolicited, time sync, integrity scan, enable
 //!   unsolicited, event scan, then the first due poll in the order added, then the keep-alive;
 //! - a failed automatic task retries after a delay that starts at the minimum and doubles with
@@ -28,7 +29,8 @@
 //! - when nothing is ready, the channel sleeps until the earliest time something becomes ready.
 //!
 //! A fairness bound is checked as well: an association with ready work waits at most one pick per
-//! association ahead of it in line with ready work of the same kind (user or automatic).
+//! association ahead of it in line with ready work of the same kind (user or automatic). A time
+//! sync that fails to start takes its association's turn.
 //!
 //! The model is written from these rules, not from `association.rs`, and shares no code with the
 //! scheduler; examples at the end of this file check the model's own rules. The harness completes
@@ -68,6 +70,7 @@ use crate::master::tasks::read::SingleReadTask;
 use crate::master::tasks::{NonReadDone, NonReadStep, NonReadTask, SolicitedTask};
 use crate::master::test_fixtures::fragment_addr;
 use crate::master::{NoReader, ReadHandler};
+use crate::util::clock::{MonotonicClock, TokioClock};
 use crate::util::end::IoFault;
 use crate::util::test_support::run_paused;
 use std::time::Duration;
@@ -616,43 +619,63 @@ impl Model {
             .collect()
     }
 
-    fn pick(&mut self, now: MonotonicTime) -> Prediction {
+    /// The prediction, and the associations whose time syncs failed to start on the way to it
+    fn pick(&mut self, now: MonotonicTime) -> (Prediction, Vec<usize>) {
         for position in 0..self.line.len() {
             let index = self.line[position];
             let user = self.association(index).and_then(|x| x.requests.pop_front());
             if let Some(id) = user {
                 self.take_turn(position);
-                return Prediction::Run {
+                let prediction = Prediction::Run {
                     assoc: index,
                     work: Work::User,
                     user: Some(id),
                 };
+                return (prediction, Vec::new());
             }
         }
 
+        let mut failed_starts = Vec::new();
+        loop {
+            match self.scan(now) {
+                Ok(prediction) => return (prediction, failed_starts),
+                Err(index) => failed_starts.push(index),
+            }
+        }
+    }
+
+    /// The first association in line with work ready, or the first whose time sync fails to start
+    /// for lack of a clock, which fails it and goes to the back of the line
+    fn scan(&mut self, now: MonotonicTime) -> Result<Prediction, usize> {
         let mut wake = None;
         for position in 0..self.line.len() {
             let index = self.line[position];
             let Some(association) = self.association(index) else {
                 continue;
             };
-            match association.next(now) {
+            match association.select(now) {
+                AssocNext::Run(Work::TimeSync) if !association.config.has_clock => {
+                    let config = association.config;
+                    association.time_sync.fail(now, &config);
+                    self.take_turn(position);
+                    return Err(index);
+                }
                 AssocNext::Run(work) => {
                     self.take_turn(position);
-                    return Prediction::Run {
+                    return Ok(Prediction::Run {
                         assoc: index,
                         work,
                         user: None,
-                    };
+                    });
                 }
                 AssocNext::Sleep(at) => wake = earliest(wake, at),
             }
         }
 
-        match wake {
+        Ok(match wake {
             Some(wake) => Prediction::Sleep(wake),
             None => Prediction::Nothing,
-        }
+        })
     }
 }
 
@@ -673,7 +696,13 @@ struct Fairness {
 impl Fairness {
     /// An association with ready work is served before every association behind it in line
     /// with ready work of the same class, so it waits at most one pick per association ahead
-    fn check(&mut self, ready: &[Ready], observed: Observed) -> Result<(), TestCaseError> {
+    /// `failed_starts` are the associations whose time syncs failed to start, taking their turns
+    fn check(
+        &mut self,
+        ready: &[Ready],
+        observed: Observed,
+        failed_starts: &[usize],
+    ) -> Result<(), TestCaseError> {
         let (picked, served) = match observed {
             Observed::Run { assoc, work } => (Some(assoc), Some(usize::from(work != Work::User))),
             Observed::NotBefore(_) | Observed::Nothing => (None, None),
@@ -685,7 +714,8 @@ impl Fairness {
             }
             for (class, is_ready) in [ready.user, ready.auto].into_iter().enumerate() {
                 let wait = &mut self.waits[ready.assoc][class];
-                if !is_ready || picked == Some(ready.assoc) {
+                if !is_ready || picked == Some(ready.assoc) || failed_starts.contains(&ready.assoc)
+                {
                     *wait = None;
                     continue;
                 }
@@ -732,7 +762,9 @@ enum Op {
 
 /// The associations under test
 struct System {
-    map: AssociationMap<Clock, TokioClock>,
+    map: AssociationMap<Clock>,
+    /// the master's clock, paused
+    clock: TokioClock,
     /// by the order added
     addresses: Vec<EndpointAddress>,
     /// poll ids by association and the order added
@@ -759,6 +791,7 @@ impl System {
     fn new() -> Self {
         Self {
             map: AssociationMap::new(),
+            clock: TokioClock::new(),
             addresses: Vec::new(),
             polls: Vec::new(),
             requests: Vec::new(),
@@ -772,10 +805,26 @@ impl System {
                 fragment_addr(link),
                 config.association_config(),
                 Clock(config.has_clock),
+                self.now(),
             )
             .unwrap();
         self.addresses.push(link);
         self.polls.push(Vec::new());
+    }
+
+    fn now(&self) -> Now {
+        Now::read(&self.clock)
+    }
+
+    /// Scan the schedule as the session does, entering the master again after each time sync
+    /// that fails to start
+    fn next_task(&mut self) -> Next<AssociationTask<Clock>> {
+        loop {
+            self.map.enter(self.now());
+            if let Ok(next) = self.map.next_task() {
+                return next;
+            }
+        }
     }
 
     fn association(&mut self, index: usize) -> &mut Association<Clock> {
@@ -785,7 +834,7 @@ impl System {
     fn queue_request(&mut self, index: usize) {
         let (promise, reply) = Promise::one_shot();
         let task = SingleReadTask::new(ReadRequest::new().add_classes(Classes::all()), promise);
-        let now = Now::read(self.map.clock());
+        let now = self.now();
         self.association(index).process_message(
             now,
             AssociationMsgType::QueueTask(Task::from(task).into()),
@@ -834,7 +883,7 @@ impl System {
         task: AssociationTask<Clock>,
         outcome: &Outcome,
     ) -> Result<(), TestCaseError> {
-        let now = Now::read(self.map.clock());
+        let now = self.now();
         let Ok(association) = self.map.get_mut(task.dest.link) else {
             task.details
                 .on_task_error(TaskErrorKind::NoSuchAssociation(task.dest.link));
@@ -868,13 +917,15 @@ impl System {
                         events: answer.events,
                     },
                 );
-                match outcome.result(&read) {
-                    Ok(()) => association.complete_read(
-                        now,
-                        read,
-                        outcome.events_without_request_errors(),
-                    ),
+                let run = match outcome.result(&read) {
+                    Ok(()) => {
+                        let events = outcome.events_without_request_errors();
+                        association.complete_read(read, events)
+                    }
                     Err(err) => association.fail_read(now, read, err),
+                };
+                if let Some(run) = run {
+                    association.complete_poll(now, run);
                 }
             }
             Task::Solicited(SolicitedTask::NonRead(task)) => {
@@ -927,7 +978,11 @@ fn fail_running(
     err: TaskErrorKind,
 ) {
     match task {
-        Task::Solicited(SolicitedTask::Read(task)) => association.fail_read(now, task, err),
+        Task::Solicited(SolicitedTask::Read(task)) => {
+            if let Some(run) = association.fail_read(now, task, err) {
+                association.complete_poll(now, run);
+            }
+        }
         Task::Solicited(SolicitedTask::NonRead(task)) => association.fail_non_read(now, task, err),
         task => task.on_task_error(err),
     }
@@ -940,7 +995,7 @@ async fn apply(
     mut running: Option<&mut Running>,
     event: Event,
 ) {
-    let now = Now::read(system.map.clock());
+    let now = system.now();
     match event {
         Event::Advance(delay) => tokio::time::advance(delay).await,
         Event::Request(n) => {
@@ -1044,16 +1099,16 @@ async fn run(case: Case) -> Result<(), TestCaseError> {
 
     for config in &case.associations {
         system.add(config, case.addresses[model.associations.len()]);
-        model.add(*config, system.map.clock().now());
+        model.add(*config, system.clock.now());
     }
 
     for op in &case.ops {
         match op {
             Op::Step(events, outcome) => {
-                let now = system.map.clock().now();
+                let now = system.clock.now();
                 let ready = model.ready(now);
-                let prediction = model.pick(now);
-                let next = system.map.next_task();
+                let (prediction, failed_starts) = model.pick(now);
+                let next = system.next_task();
                 let observed = system.observe(&next);
                 prop_assert!(
                     prediction.accepts(now, observed),
@@ -1061,7 +1116,7 @@ async fn run(case: Case) -> Result<(), TestCaseError> {
                     prediction,
                     observed
                 );
-                fairness.check(&ready, observed)?;
+                fairness.check(&ready, observed, &failed_starts)?;
 
                 match (next, prediction) {
                     (Next::Now(task), Prediction::Run { assoc, work, user }) => {
@@ -1075,7 +1130,7 @@ async fn run(case: Case) -> Result<(), TestCaseError> {
                         for event in events {
                             apply(&mut model, &mut system, Some(&mut running), *event).await;
                         }
-                        let now = system.map.clock().now();
+                        let now = system.clock.now();
                         if let Some(association) = model.association(running.assoc) {
                             association.complete(&running, outcome, now);
                         }
@@ -1099,7 +1154,7 @@ async fn run(case: Case) -> Result<(), TestCaseError> {
             Op::Event(event) => apply(&mut model, &mut system, None, *event).await,
             Op::Sleep => {
                 if let Some(at) = wake.take() {
-                    let now = system.map.clock().now();
+                    let now = system.clock.now();
                     if at > now {
                         tokio::time::advance(at.saturating_duration_since(now)).await;
                     }
@@ -1114,7 +1169,7 @@ async fn run(case: Case) -> Result<(), TestCaseError> {
             Op::AddAssociation(config) => {
                 if let Some(address) = case.addresses.get(model.associations.len()) {
                     system.add(config, *address);
-                    model.add(*config, system.map.clock().now());
+                    model.add(*config, system.clock.now());
                 }
             }
             Op::RemoveAssociation(n) => {
@@ -1328,7 +1383,7 @@ fn model_rejects_a_failed_time_sync_ahead_of_the_integrity_scan() {
         at: now,
     };
 
-    let prediction = model.pick(now);
+    let (prediction, _) = model.pick(now);
     assert_eq!(
         prediction,
         Prediction::Run {
@@ -1373,7 +1428,7 @@ fn model_rejects_a_poll_held_up_by_a_failed_integrity_scan_but_not_by_a_failed_t
         failures: 1,
         at: retry,
     };
-    let prediction = model.pick(now);
+    let (prediction, _) = model.pick(now);
     assert_eq!(prediction, Prediction::Sleep(retry));
     assert!(!prediction.accepts(now, poll));
 
@@ -1383,7 +1438,7 @@ fn model_rejects_a_poll_held_up_by_a_failed_integrity_scan_but_not_by_a_failed_t
         failures: 1,
         at: retry,
     };
-    let prediction = model.pick(now);
+    let (prediction, _) = model.pick(now);
     assert!(prediction.accepts(now, poll));
     assert!(!prediction.accepts(now, Observed::NotBefore(retry)));
 }
@@ -1412,7 +1467,7 @@ fn model_rejects_waking_for_a_failed_time_sync_held_up_by_a_failed_integrity_sca
         at: integrity_retry,
     };
 
-    let prediction = model.pick(now);
+    let (prediction, _) = model.pick(now);
     assert_eq!(prediction, Prediction::Sleep(integrity_retry));
     assert!(!prediction.accepts(now, Observed::NotBefore(time_sync_retry)));
 }

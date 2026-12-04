@@ -7,12 +7,21 @@
 //! The master's next run after the connection drops or the channel is disabled starts the
 //! association over: it redoes the startup sequence, ignores unsolicited data until the integrity
 //! poll completes, and doesn't take the first unsolicited response for a repeat of the last one
-//! before the run ended
+//! before the run ended. A run that is dropped leaves no task for the next.
 
 use std::io::ErrorKind;
+use std::pin::pin;
+
+use tokio::io::AsyncReadExt;
+use tokio::sync::oneshot::error::TryRecvError;
 
 use crate::app::{FunctionCode, Sequence};
+use crate::link::{EndpointAddress, LinkConfig};
 use crate::master::association::AssociationConfig;
+use crate::master::promise::Promise;
+use crate::master::session::task::MasterTask;
+use crate::master::tasks::read::SingleReadTask;
+use crate::master::test_fixtures::null;
 use crate::master::tests::harness::requests::{
     disable_unsol_request, empty_response, enable_unsol_request, integrity_poll_request,
     startup_procedure, unsol_confirm, unsol_with_data,
@@ -20,8 +29,12 @@ use crate::master::tests::harness::requests::{
 use crate::master::tests::harness::{
     create_rerunnable_association, AssocInfoEvent, ReadEvent, TestHarness,
 };
-use crate::master::{ReadType, TaskType};
-use crate::util::lifecycle::{RunError, StopReason};
+use crate::master::{
+    Classes, MasterChannel, MasterChannelConfig, MasterConfig, ReadRequest, ReadType, TaskType,
+};
+use crate::phys::PhysLayer;
+use crate::util::channel::DEFAULT_QUEUE_SIZE;
+use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::test_support::watchdog;
 
 /// How the first run ends
@@ -159,4 +172,48 @@ async fn reconnect_starts_the_association_over() {
 #[tokio::test]
 async fn reenable_starts_the_association_over() {
     watchdog(next_run_starts_the_association_over(End::Disable)).await;
+}
+
+// catches a dropped run that leaves its task in the master: the next connection would go on
+// waiting for the response to the request written on this one
+#[tokio::test(start_paused = true)]
+async fn a_dropped_run_leaves_no_task_for_the_next_connection() {
+    watchdog(async {
+        let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
+        let mut task = MasterTask::new(
+            Enabled::Yes,
+            LinkConfig::test(),
+            MasterChannelConfig::new(MasterConfig::new(EndpointAddress::raw(1))),
+            rx,
+        );
+        let (stream, mut peer) = tokio::io::duplex(1024);
+        let mut phys = PhysLayer::duplex(stream);
+        // queued directly, so that the receiver tells a completed promise from a dropped one
+        let (promise, mut read) = Promise::one_shot();
+        {
+            let mut run = pin!(task.run(&mut phys));
+            let association = tokio::select! {
+                err = &mut run => panic!("the run ended: {err:?}"),
+                res = master.add_association(
+                    EndpointAddress::raw(1024),
+                    AssociationConfig::quiet(),
+                    null(),
+                ) => res.unwrap(),
+            };
+            association
+                .send_task(SingleReadTask::new(
+                    ReadRequest::new().add_classes(Classes::class0()),
+                    promise,
+                ))
+                .await
+                .unwrap();
+            let mut request = [0; 64];
+            tokio::select! {
+                err = &mut run => panic!("the run ended: {err:?}"),
+                res = peer.read(&mut request) => assert_ne!(res.unwrap(), 0),
+            }
+        }
+        assert_eq!(read.try_recv(), Err(TryRecvError::Closed));
+    })
+    .await;
 }

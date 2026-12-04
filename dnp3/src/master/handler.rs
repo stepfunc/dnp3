@@ -454,6 +454,9 @@ impl<A: MasterApplication> AssociationHandle<A> {
     /// * `request` defines what data is being requested
     /// * `period` defines how often the READ operation is performed; a period under 1 ms is
     ///   treated as 1 ms
+    ///
+    /// A poll whose request doesn't fit in the master's transmit buffer fails the first time it runs
+    /// and is never run again.
     pub async fn add_poll(
         &self,
         request: ReadRequest,
@@ -803,6 +806,9 @@ pub enum TaskType {
 /// ```
 ///
 /// [`NoReader`]: crate::master::NoReader
+///
+/// Its synchronous methods, like those of [`ReadHandler`], must return promptly: the master's fair
+/// turns between associations, and the times it sends to outstations, assume they don't block.
 ///
 /// # Diagnostics
 ///

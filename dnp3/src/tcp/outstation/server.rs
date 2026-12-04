@@ -11,7 +11,7 @@ use tracing::Instrument;
 
 use crate::app::{Listener, Shutdown};
 use crate::link::{LinkConfig, LinkErrorMode};
-use crate::outstation::builder::Transport;
+use crate::outstation::builder::PhysLayerKind;
 use crate::outstation::{ConnectionState, OutstationBuilder, OutstationHandle, OutstationTask};
 use crate::phys::{PhysLayer, Socket};
 use crate::tcp::accept::{Acceptor, Listen};
@@ -153,7 +153,7 @@ impl Server {
             return Err(FilterError);
         }
         let (route, sender) = ServerRoute::create(listener, self.link_config, self.tcp.address());
-        let (handle, task) = builder.into_task(Transport::Server(route));
+        let (handle, task) = builder.into_task(PhysLayerKind::Server(route));
         self.router.outstations.push(OutstationInfo {
             filter,
             handle: handle.clone(),
@@ -305,8 +305,12 @@ impl Router {
 }
 
 impl<L: Listen> AcceptTask<L> {
-    async fn run(mut self) -> Shutdown {
-        self.router.run(self.listener, self.shutdown_rx).await
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an async fn's future holds `self` twice, as its argument and as a local"
+    )]
+    fn run(mut self) -> impl Future<Output = Shutdown> {
+        async move { self.router.run(self.listener, self.shutdown_rx).await }
     }
 }
 

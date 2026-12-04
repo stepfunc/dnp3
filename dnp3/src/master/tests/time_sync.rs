@@ -4,24 +4,37 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use scursor::WriteCursor;
 use tokio::time::Instant;
 
-use crate::app::format::write::start_request;
-use crate::app::variations::{Group50Var1, Group50Var3};
-use crate::app::{ControlField, FunctionCode, Iin, Iin1, Iin2, ObjectParseError, Sequence};
-use crate::master::association::AssociationConfig;
-use crate::master::error::{TaskErrorKind, TimeSyncErrorKind};
-use crate::master::test_fixtures::SYSTEM_TIME;
-use crate::master::tests::harness::AssocInfoEvent;
-use crate::master::{Classes, EventClasses, PollHandle, ReadRequest, TaskType, TimeSyncProcedure};
-
 use super::harness::requests::*;
 use super::harness::{create_association_with_time, TestApp, TestHarness, TestTime};
+use super::link_frames::{MASTER, OTHER, OUTSTATION};
+use crate::app::format::write::start_request;
+use crate::app::variations::{Group50Var1, Group50Var3};
+use crate::app::{
+    ControlField, FunctionCode, Iin, Iin1, Iin2, ObjectParseError, RetryStrategy, Sequence,
+    Timestamp,
+};
+use crate::decode::DecodeLevel;
+use crate::link::{LinkConfig, LinkErrorMode};
+use crate::master::association::{AssociationConfig, AssociationMap};
+use crate::master::error::{TaskErrorKind, TimeSyncErrorKind};
+use crate::master::session::task::MasterTask;
+use crate::master::test_fixtures::{fragment_addr, SYSTEM_TIME};
+use crate::master::tests::harness::AssocInfoEvent;
+use crate::master::{
+    Classes, EventClasses, MasterApplication, MasterChannel, MasterChannelConfig, MasterConfig,
+    NoReader, PollHandle, ReadHandler, ReadRequest, TaskError, TaskType, TimeSyncProcedure,
+};
+use crate::phys::PhysLayer;
+use crate::util::channel::DEFAULT_QUEUE_SIZE;
+use crate::util::clock::{Now, TokioClock};
+use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::test_support::watchdog;
 
 pub(super) const NEED_TIME: Iin = Iin::new(Iin1::new(0x10), Iin2::new(0x00));
@@ -771,6 +784,82 @@ async fn auto_time_sync_that_times_out_does_not_hold_up_the_association() {
         TestHarness::assert_elapsed(start, Duration::from_secs(4));
         complete_lan_procedure(&mut harness, &mut seq).await;
         TestHarness::assert_elapsed(start, Duration::from_secs(5));
+    })
+    .await;
+}
+
+/// How long a [`SlowFailures`] application takes to handle a failure, longer than the retry of
+/// the tests that use it
+const SLOW_FAILURE: Duration = Duration::from_millis(2);
+
+/// An application without the time, which blocks for [`SLOW_FAILURE`] of real time to handle a
+/// task's failure while `slow` is set
+struct SlowFailures {
+    slow: Arc<AtomicBool>,
+}
+
+impl ReadHandler for SlowFailures {}
+
+impl MasterApplication for SlowFailures {
+    type RequestReader = NoReader;
+    type FileReader = NoReader;
+
+    fn current_time(&self, _clock_time: Option<Timestamp>) -> Option<Timestamp> {
+        None
+    }
+
+    fn on_task_fail(&mut self, _task_type: TaskType, _error: TaskError) {
+        if self.slow.load(Ordering::SeqCst) {
+            std::thread::sleep(SLOW_FAILURE);
+        }
+    }
+}
+
+// catches a session that takes handle requests only while it waits: two associations whose time
+// syncs keep failing to start, each due again by the time the other's failure is handled, never
+// let it wait. The clock is real, since the callbacks block, and the session never yields its
+// thread while they do
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn time_syncs_that_keep_failing_to_start_do_not_hold_up_handle_requests() {
+    watchdog(async {
+        let slow = Arc::new(AtomicBool::new(true));
+        let retry = Duration::from_millis(1);
+        let config = AssociationConfig::quiet()
+            .auto_time_sync(Some(TimeSyncProcedure::Lan))
+            .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
+        let clock = TokioClock::new();
+        let mut associations = AssociationMap::new();
+        for address in [OUTSTATION, OTHER] {
+            let app = SlowFailures { slow: slow.clone() };
+            associations
+                .register(fragment_addr(address), config, app, Now::read(&clock))
+                .unwrap();
+            associations
+                .get_mut(address)
+                .ok()
+                .unwrap()
+                .on_need_time_observed();
+        }
+        let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
+        let mut task = MasterTask::with_associations(
+            Enabled::Yes,
+            clock,
+            associations,
+            LinkConfig::stream(LinkErrorMode::Discard),
+            MasterChannelConfig::new(MasterConfig::new(MASTER))
+                .decode_level(DecodeLevel::nothing()),
+            rx,
+        );
+        let (io, _io_handle) = sfio_tokio_mock_io::mock();
+        let mut io = PhysLayer::mock(io);
+        let run = tokio::spawn(async move { task.run(&mut io).await });
+
+        let reply = tokio::time::timeout(Duration::from_secs(5), master.get_decode_level()).await;
+        // a session that never took the request can wait again, and see the shutdown
+        slow.store(false, Ordering::SeqCst);
+        master.shutdown();
+        assert_eq!(reply.ok(), Some(Ok(DecodeLevel::nothing())));
+        assert_eq!(run.await.unwrap(), RunError::Stop(StopReason::Shutdown));
     })
     .await;
 }

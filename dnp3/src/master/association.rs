@@ -19,16 +19,16 @@ use crate::link::EndpointAddress;
 use crate::master::error::{AssociationErrorKind, TaskErrorKind, TimeSyncErrorKind};
 use crate::master::extract::{extract_measurements, Delivered, ProcessableResponse};
 use crate::master::messages::AssociationMsgType;
-use crate::master::poll::{Poll, PollMap, PollMsg};
+use crate::master::poll::{Poll, PollMap, PollMsg, PollRun};
 use crate::master::request::{Classes, EventClasses, ReadRequest, TimeSyncProcedure};
 use crate::master::tasks::auto::AutoTask;
-use crate::master::tasks::time::PendingTimeSync;
+use crate::master::tasks::time::{FailedStart, PendingTimeSync};
 use crate::master::tasks::{AssociationTask, QueuedTask, ReadTask, Task};
 use crate::master::{MasterApplication, ReadType, TaskType};
 
 use crate::master::promise::Promise;
 use crate::transport::FragmentAddr;
-use crate::util::clock::{MonotonicClock, MonotonicTime, Now, TokioClock};
+use crate::util::clock::{MonotonicTime, Now};
 
 /// Configuration for a master association
 ///
@@ -589,8 +589,18 @@ impl<A: MasterApplication> Association<A> {
         self.app.current_time(clock_time)
     }
 
-    pub(crate) fn complete_poll(&mut self, now: Now, run: &Poll) {
+    pub(crate) fn complete_poll(&mut self, now: Now, run: PollRun) {
         self.polls.complete(run, now.monotonic)
+    }
+
+    /// Disable the periodic poll of `run`, whose request can't be formatted, so it can't be run
+    pub(crate) fn disable_poll(&mut self, run: PollRun) {
+        tracing::error!(
+            "disabling poll {} of association {}: its request can't be formatted",
+            run.id,
+            self.address.link
+        );
+        self.polls.disable(run);
     }
 
     /// How long to wait for a response to a request
@@ -747,8 +757,6 @@ impl<A: MasterApplication> Association<A> {
                 }
             };
 
-            self.last_unsol_frag = Some(new_frag);
-
             extract_measurements(
                 ReadType::Unsolicited,
                 response.header,
@@ -756,6 +764,10 @@ impl<A: MasterApplication> Association<A> {
                 &mut self.app,
             )
             .await;
+
+            // remembered only once delivered, so if delivery stops part way, the outstation's retry
+            // is delivered again rather than taken for a duplicate
+            self.last_unsol_frag = Some(new_frag);
 
             self.app
                 .on_unsolicited_response(false, new_frag.header.control.seq);
@@ -902,37 +914,89 @@ impl<T> Next<T> {
     }
 }
 
-pub(crate) struct AssociationMap<A: MasterApplication, C: MonotonicClock> {
+pub(crate) struct AssociationMap<A: MasterApplication> {
     map: BTreeMap<EndpointAddress, Association<A>>,
     priority: VecDeque<EndpointAddress>,
-    /// the master's one clock: the map and the session read it, and pass its times to the
-    /// associations
-    clock: C,
+    /// the time the master was last entered at, which the associations are passed
+    now: Now,
+    /// what the last task left to do at the next entry's time
+    deferred: Option<Deferred>,
 }
+
+/// What a task leaves for the master's next entry to do at that entry's time, because the
+/// application's callbacks ran since the time the master has: the next run of a periodic poll
+/// counts from after its read's callbacks, and the retry of an automatic time sync from after
+/// the callbacks that reported its failure
+enum Deferred {
+    PollRun(EndpointAddress, PollRun),
+    /// a time sync that failed to start: its requester is told at the next entry
+    TimeSyncStart(EndpointAddress, FailedStart),
+    /// an automatic time sync that failed on a response
+    TimeSyncFailure(EndpointAddress, TimeSyncErrorKind),
+}
+
+/// A time sync failed to start, and the application's callbacks were told: scan the schedule
+/// again
+pub(crate) struct StartFailed;
 
 #[derive(Copy, Clone)]
 pub(crate) struct NoAssociation {
     pub(crate) address: EndpointAddress,
 }
 
-impl<A: MasterApplication> AssociationMap<A, TokioClock> {
+impl<A: MasterApplication> AssociationMap<A> {
     pub(crate) fn new() -> Self {
-        Self::with_clock(TokioClock::new())
-    }
-}
-
-impl<A: MasterApplication, C: MonotonicClock> AssociationMap<A, C> {
-    pub(crate) fn with_clock(clock: C) -> Self {
         Self {
             map: BTreeMap::new(),
             priority: VecDeque::new(),
-            clock,
+            now: Now {
+                monotonic: MonotonicTime::from_elapsed(Duration::ZERO),
+                wall: None,
+            },
+            deferred: None,
         }
     }
 
-    /// The clock the master and its associations share
-    pub(crate) fn clock(&self) -> &C {
-        &self.clock
+    /// Enter the master at `now`, doing first what the last task left for this time
+    pub(crate) fn enter(&mut self, now: Now) {
+        self.now = now;
+        match self.deferred.take() {
+            Some(Deferred::PollRun(address, run)) => {
+                if let Ok(association) = self.get_mut(address) {
+                    association.complete_poll(now, run);
+                }
+            }
+            Some(Deferred::TimeSyncStart(address, failed)) => {
+                if let Ok(association) = self.get_mut(address) {
+                    association.fail_time_sync_start(now, failed);
+                }
+            }
+            Some(Deferred::TimeSyncFailure(address, err)) => {
+                if let Ok(association) = self.get_mut(address) {
+                    association.on_time_sync_failure(now, err);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// The time the master was last entered at
+    pub(crate) fn now(&self) -> Now {
+        self.now
+    }
+
+    /// Schedule the next run of a periodic poll whose run completed, at the next entry
+    pub(crate) fn complete_poll_later(&mut self, address: EndpointAddress, run: PollRun) {
+        self.deferred = Some(Deferred::PollRun(address, run));
+    }
+
+    /// Retry an automatic time sync that failed on a response, after a delay from the next entry
+    pub(crate) fn fail_time_sync_later(
+        &mut self,
+        address: EndpointAddress,
+        err: TimeSyncErrorKind,
+    ) {
+        self.deferred = Some(Deferred::TimeSyncFailure(address, err));
     }
 
     pub(crate) fn reset(&mut self, err: TaskErrorKind) {
@@ -941,26 +1005,27 @@ impl<A: MasterApplication, C: MonotonicClock> AssociationMap<A, C> {
         }
     }
 
-    /// Add an association, on the master's clock
+    /// Add an association created `now`
     pub(crate) fn register(
         &mut self,
         address: FragmentAddr,
         config: AssociationConfig,
         app: A,
+        now: Now,
     ) -> Result<(), AssociationErrorKind> {
-        let association = Association::new(address, config, app, Now::read(&self.clock));
+        let association = Association::new(address, config, app, now);
         self.insert(association).map(|_| ())
     }
 
-    /// Add an association with `polls`, which it numbers from 0 in order
-    pub(crate) fn register_with_polls(
+    /// Add an association created `now` with `polls`, which it numbers from 0 in order
+    pub(crate) fn register_with_polls<P: IntoIterator<Item = (ReadRequest, Duration)>>(
         &mut self,
         address: FragmentAddr,
         config: AssociationConfig,
         app: A,
-        polls: impl IntoIterator<Item = (ReadRequest, Duration)>,
+        polls: P,
+        now: Now,
     ) -> Result<(), AssociationErrorKind> {
-        let now = Now::read(&self.clock);
         let association = self.insert(Association::new(address, config, app, now))?;
         for (request, period) in polls {
             association.add_poll(now, request, period);
@@ -968,7 +1033,7 @@ impl<A: MasterApplication, C: MonotonicClock> AssociationMap<A, C> {
         Ok(())
     }
 
-    /// Insert an association built on this map's clock
+    /// Insert an association, unless one has its address
     fn insert(
         &mut self,
         session: Association<A>,
@@ -984,6 +1049,14 @@ impl<A: MasterApplication, C: MonotonicClock> AssociationMap<A, C> {
     }
 
     pub(crate) fn remove(&mut self, address: EndpointAddress) {
+        // the next entry, which tells the requester of a time sync that failed to start, won't
+        // find the association
+        match self.deferred.take() {
+            Some(Deferred::TimeSyncStart(deferred, failed)) if deferred == address => {
+                failed.fail_removed();
+            }
+            other => self.deferred = other,
+        }
         if let Some(mut association) = self.map.remove(&address) {
             association.fail_queued_requests(TaskErrorKind::NoSuchAssociation(address));
         }
@@ -1000,39 +1073,44 @@ impl<A: MasterApplication, C: MonotonicClock> AssociationMap<A, C> {
         }
     }
 
-    pub(crate) fn next_task(&mut self) -> Next<AssociationTask<A>> {
-        let mut now = Now::read(&self.clock);
+    /// Select the next task at the time the master was entered, and start it. A time sync that
+    /// fails to start ends the scan, so the application's callbacks that reported it are a task
+    /// boundary; the next scan, at the next entry, goes on from there.
+    pub(crate) fn next_task(&mut self) -> Result<Next<AssociationTask<A>>, StartFailed> {
+        let now = self.now;
 
-        // Check for priority task
+        // user requests first
         for (index, address) in self.priority.iter().enumerate() {
             if let Some(association) = self.map.get_mut(address) {
-                // Check for priority task
-                if let Some(task) = priority_task(association, &self.clock, &mut now) {
+                if let Some(task) = association.next_request() {
+                    let task = start_task(association, now, task, &mut self.deferred)?;
                     // just before returning, move this session to last priority
                     if let Some(x) = self.priority.remove(index) {
                         self.priority.push_back(x);
                     }
-
-                    let task = AssociationTask::new(association.address, task);
-                    return Next::Now(task);
+                    return Ok(Next::Now(AssociationTask::new(association.address, task)));
                 }
             }
         }
 
-        // Check for non-priority tasks
+        // then each association's schedule
         let mut earliest: Option<MonotonicTime> = None;
 
         for (index, address) in self.priority.iter().enumerate() {
             if let Some(association) = self.map.get_mut(address) {
-                match scheduled_task(association, &self.clock, &mut now) {
+                match association.next_scheduled(now) {
                     Next::Now(task) => {
-                        // just before returning, move this session to last priority
+                        let started = start_task(association, now, task, &mut self.deferred);
+                        // move this session to last priority, even if its time sync failed to
+                        // start: the next scan then starts after it, so associations whose time
+                        // syncs keep failing can't hold up the others
                         if let Some(x) = self.priority.remove(index) {
                             self.priority.push_back(x);
                         }
-
-                        let task = AssociationTask::new(association.address, task);
-                        return Next::Now(task);
+                        return Ok(Next::Now(AssociationTask::new(
+                            association.address,
+                            started?,
+                        )));
                     }
                     Next::NotBefore(x) => earliest = Some(earliest.map_or(x, |e| e.min(x))),
                     Next::None => {}
@@ -1040,62 +1118,25 @@ impl<A: MasterApplication, C: MonotonicClock> AssociationMap<A, C> {
             }
         }
 
-        match earliest {
+        Ok(match earliest {
             Some(x) => Next::NotBefore(x),
             None => Next::None,
-        }
+        })
     }
 }
 
-/// The first request the association's user queued that starts
-fn priority_task<A: MasterApplication, C: MonotonicClock>(
+/// Start a task, or report that it failed to start. Its requester is told at the next entry, so
+/// an automatic time sync's retry counts from after the application's callbacks the failure ran
+fn start_task<A: MasterApplication>(
     association: &mut Association<A>,
-    clock: &C,
-    now: &mut Now,
-) -> Option<Task<A>> {
-    while let Some(task) = association.next_request() {
-        if let Some(task) = start_task(association, clock, now, task) {
-            return Some(task);
-        }
-    }
-    None
-}
-
-/// The first task due on the association's schedule that starts, or when the next one is due
-fn scheduled_task<A: MasterApplication, C: MonotonicClock>(
-    association: &mut Association<A>,
-    clock: &C,
-    now: &mut Now,
-) -> Next<Task<A>> {
-    loop {
-        match association.next_scheduled(*now) {
-            Next::Now(task) => {
-                if let Some(task) = start_task(association, clock, now, task) {
-                    return Next::Now(task);
-                }
-            }
-            Next::NotBefore(time) => return Next::NotBefore(time),
-            Next::None => return Next::None,
-        }
-    }
-}
-
-/// Start a task, or report that it failed to start. The failure ran the application's callbacks,
-/// so the clock is read again: its retry, and the rest of the scan, go from after them
-fn start_task<A: MasterApplication, C: MonotonicClock>(
-    association: &mut Association<A>,
-    clock: &C,
-    now: &mut Now,
+    now: Now,
     task: QueuedTask<A>,
-) -> Option<Task<A>> {
-    match association.start_task(*now, task) {
-        Ok(task) => Some(task),
-        Err(failed) => {
-            *now = Now::read(clock);
-            association.fail_time_sync_start(*now, failed);
-            None
-        }
-    }
+    deferred: &mut Option<Deferred>,
+) -> Result<Task<A>, StartFailed> {
+    association.start_task(now, task).map_err(|failed| {
+        *deferred = Some(Deferred::TimeSyncStart(association.address.link, failed));
+        StartFailed
+    })
 }
 
 #[cfg(test)]

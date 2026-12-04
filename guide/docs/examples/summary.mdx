@@ -26,13 +26,13 @@ master.
 The C, C++, Java and .NET examples build with each language's usual tools (CMake, Maven, and the .NET SDK) against
 the published library for the tag's version, so you don't need to build the library from source.
 
-## Transports and arguments
+## Connections and arguments
 
 Each language's master and outstation behave the same way and accept the same commands. Run them from the root of the
-repository, so that they find the TLS certificates in `./certs`. Both take the transport as their first argument:
+repository, so that they find the TLS certificates in `./certs`. Both take the connection as their first argument:
 
-| Example | Transports |
-|---------|------------|
+| Example | Connections |
+|---------|-------------|
 | Outstation | `tcp-server`, `tcp-client`, `udp`, `serial`, `tls-ca`, `tls-self-signed` |
 | Master | `tcp-client`, `udp`, `serial`, `tls-ca`, `tls-self-signed` |
 
@@ -40,7 +40,7 @@ The C, C++, Java and .NET examples take one more optional argument: the endpoint
 port. Everything else, such as the DNP3 addresses, is a constant at the top of each program. The Rust examples take
 options instead; run them with `--help` to list them, for example `cargo run -p example-outstation -- --help`.
 
-The UDP transport only works on the local machine unless you change the endpoints in the program.
+UDP only works on the local machine unless you change the endpoints in the program.
 
 ## Source
 

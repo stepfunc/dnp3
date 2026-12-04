@@ -30,12 +30,13 @@ use crate::udp::factory::UdpFactory;
 use crate::udp::task::UdpTask;
 use crate::udp::UdpEndpoint;
 use crate::util::channel::RequestReceiver;
+use crate::util::clock::{Now, TokioClock};
 use crate::util::lifecycle::Enabled;
 
 /// Builds a master on a stream-based channel (TCP, TLS or serial)
 ///
 /// [`MasterBuilder::new`] returns the builder and the [`MasterChannel`] that controls the master.
-/// Add associations and their polls, then give the builder a transport to get a [`MasterTask`].
+/// Add associations and their polls, then give the builder a connection to get a [`MasterTask`].
 /// Requests made through the channel before the task runs wait for it.
 ///
 /// Every association of the master has an application of type `A`.
@@ -91,14 +92,14 @@ impl<A: MasterApplication> std::fmt::Debug for AssociationBuilder<'_, A> {
     }
 }
 
-/// A master bound to its transport, not yet running
+/// A master bound to its connection, not yet running
 ///
 /// [`run`](Self::run) returns the future to spawn. Dropping the task without running it shuts the
 /// master down: requests waiting for it fail with [`Shutdown`](crate::app::Shutdown).
 #[must_use = "a MasterTask does nothing unless you call .run()"]
 pub struct MasterTask<A: MasterApplication> {
     setup: Setup<A>,
-    transport: Transport,
+    phys: PhysLayerKind,
 }
 
 impl<A: MasterApplication> std::fmt::Debug for MasterTask<A> {
@@ -109,7 +110,7 @@ impl<A: MasterApplication> std::fmt::Debug for MasterTask<A> {
     }
 }
 
-/// What a master builder gathers before it has a transport
+/// What a master builder gathers before it has a connection
 struct Setup<A: MasterApplication> {
     rx: RequestReceiver<Message<A>>,
     config: MasterChannelConfig,
@@ -135,7 +136,7 @@ struct PendingPoll {
     period: Duration,
 }
 
-enum Transport {
+enum PhysLayerKind {
     Tcp(TcpClient),
     #[cfg(feature = "serial")]
     Serial(
@@ -183,20 +184,20 @@ impl<A: MasterApplication> MasterBuilder<A> {
 
     /// A master that connects over TCP, or TLS if the client has a TLS configuration
     pub fn tcp_client(self, client: TcpClient) -> MasterTask<A> {
-        self.setup.into_task(Transport::Tcp(client))
+        self.setup.into_task(PhysLayerKind::Tcp(client))
     }
 
     /// A master on a serial port, opened when the task runs
     #[cfg(feature = "serial")]
     pub fn serial(self, port: crate::serial::SerialPort) -> MasterTask<A> {
-        self.setup.into_task(Transport::Serial(port, None))
+        self.setup.into_task(PhysLayerKind::Serial(port, None))
     }
 
     /// A master on a serial port that is already open
     #[cfg(feature = "serial")]
     pub fn open_serial(self, port: crate::serial::OpenSerialPort) -> MasterTask<A> {
         self.setup
-            .into_task(Transport::Serial(port.port, Some(port.stream)))
+            .into_task(PhysLayerKind::Serial(port.port, Some(port.stream)))
     }
 }
 
@@ -239,13 +240,16 @@ impl<A: MasterApplication> UdpMasterBuilder<A> {
 
     /// A master on a UDP socket
     pub fn udp(self, endpoint: UdpEndpoint) -> MasterTask<A> {
-        self.setup.into_task(Transport::Udp(endpoint))
+        self.setup.into_task(PhysLayerKind::Udp(endpoint))
     }
 }
 
 impl<A: MasterApplication> AssociationBuilder<'_, A> {
     /// Add a periodic poll, whose timer starts when the master runs. A `period` under 1 ms is
     /// treated as 1 ms.
+    ///
+    /// A poll whose request doesn't fit in the master's transmit buffer fails the first time it runs
+    /// and is never run again.
     ///
     /// Requests made through the returned handle wait for the master to run.
     pub fn add_poll(&mut self, request: ReadRequest, period: Duration) -> PollHandle<A> {
@@ -271,7 +275,7 @@ impl<A: MasterApplication> MasterTask<A> {
     /// are, so `tokio::spawn(task.run())` works for an ordinary application; one holding `!Send`
     /// state runs on a local executor instead.
     pub fn run(self) -> impl Future<Output = ()> {
-        self.transport.run(self.setup)
+        self.phys.run(self.setup)
     }
 }
 
@@ -308,17 +312,17 @@ impl<A: MasterApplication> Setup<A> {
         })
     }
 
-    fn into_task(self, transport: Transport) -> MasterTask<A> {
-        MasterTask {
-            setup: self,
-            transport,
-        }
+    fn into_task(self, phys: PhysLayerKind) -> MasterTask<A> {
+        MasterTask { setup: self, phys }
     }
 
-    /// The master task, with the pending associations and their polls created now
+    /// The master task, with the pending associations and their polls, each association created
+    /// at the time it's added, on the clock the task goes on reading
     fn into_inner(self, link_config: LinkConfig) -> InnerMasterTask<A> {
+        let clock = TokioClock::new();
         let mut associations = AssociationMap::new();
         for pending in self.associations {
+            let now = Now::read(&clock);
             let polls = pending.polls.into_iter().map(|x| (x.request, x.period));
             // the builder refused duplicate addresses, so this can't fail
             if let Err(err) = associations.register_with_polls(
@@ -326,12 +330,14 @@ impl<A: MasterApplication> Setup<A> {
                 pending.config,
                 pending.app,
                 polls,
+                now,
             ) {
                 tracing::error!("association not added: {err}");
             }
         }
         InnerMasterTask::with_associations(
             self.enabled,
+            clock,
             associations,
             link_config,
             self.config,
@@ -350,7 +356,7 @@ impl<A: MasterApplication> PendingAssociation<A> {
     }
 }
 
-impl Transport {
+impl PhysLayerKind {
     fn link_config(&self) -> LinkConfig {
         match self {
             Self::Tcp(client) => LinkConfig::stream(client.link_error_mode),
@@ -363,35 +369,41 @@ impl Transport {
         }
     }
 
-    async fn run<A: MasterApplication>(self, setup: Setup<A>) {
-        let session = Session::new(setup.into_inner(self.link_config()));
-        match self {
-            Self::Tcp(client) => {
-                let name = client.handler.endpoint_span_name();
-                let span = if client.is_tls() {
-                    tracing::info_span!("dnp3-master-tls-client", "endpoint" = ?name)
-                } else {
-                    tracing::info_span!("dnp3-master-tcp-client", "endpoint" = ?name)
-                };
-                ClientTask::new(session, client)
-                    .run()
-                    .instrument(span)
-                    .await
-            }
-            #[cfg(feature = "serial")]
-            Self::Serial(port, held) => {
-                let span = tracing::info_span!("dnp3-master-serial", "port" = ?port.path);
-                crate::serial::task::SerialTask::new(port, held, session)
-                    .run()
-                    .instrument(span)
-                    .await
-            }
-            Self::Udp(endpoint) => {
-                let span = tracing::info_span!("dnp3-master-udp", "endpoint" = ?endpoint.local);
-                UdpTask::new(session, UdpFactory::bound(endpoint.local), endpoint.retry)
-                    .run()
-                    .instrument(span)
-                    .await
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an async fn's future holds `self` twice, as its argument and as a local"
+    )]
+    fn run<A: MasterApplication>(self, setup: Setup<A>) -> impl Future<Output = ()> {
+        async move {
+            let session = Session::new(setup.into_inner(self.link_config()));
+            match self {
+                Self::Tcp(client) => {
+                    let name = client.handler.endpoint_span_name();
+                    let span = if client.is_tls() {
+                        tracing::info_span!("dnp3-master-tls-client", "endpoint" = ?name)
+                    } else {
+                        tracing::info_span!("dnp3-master-tcp-client", "endpoint" = ?name)
+                    };
+                    ClientTask::new(session, client)
+                        .run()
+                        .instrument(span)
+                        .await
+                }
+                #[cfg(feature = "serial")]
+                Self::Serial(port, held) => {
+                    let span = tracing::info_span!("dnp3-master-serial", "port" = ?port.path);
+                    crate::serial::task::SerialTask::new(port, held, session)
+                        .run()
+                        .instrument(span)
+                        .await
+                }
+                Self::Udp(endpoint) => {
+                    let span = tracing::info_span!("dnp3-master-udp", "endpoint" = ?endpoint.local);
+                    UdpTask::new(session, UdpFactory::bound(endpoint.local), endpoint.retry)
+                        .run()
+                        .instrument(span)
+                        .await
+                }
             }
         }
     }

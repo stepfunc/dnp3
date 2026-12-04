@@ -401,11 +401,17 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
         }
     }
 
-    async fn run(mut self) -> Shutdown {
-        loop {
-            match self.next_event().await {
-                Ok(event) => self.process_event(event).await,
-                Err(Shutdown) => return Shutdown,
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an async fn's future holds `self` twice, as its argument and as a local"
+    )]
+    fn run(mut self) -> impl Future<Output = Shutdown> {
+        async move {
+            loop {
+                match self.next_event().await {
+                    Ok(event) => self.process_event(event).await,
+                    Err(Shutdown) => return Shutdown,
+                }
             }
         }
     }
@@ -565,12 +571,18 @@ impl<A: MasterApplication> SessionTask<A> {
     }
 
     /// Run until shut down, disabled or the link fails, then end the session for good
-    async fn run(mut self) {
-        let result = self.serve().await;
-        // the queue drains before anything that can reach user code, including the log below
-        self.session.finish().await;
-        if let Some(err) = result {
-            tracing::info!("closing: {err}");
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an async fn's future holds `self` twice, as its argument and as a local"
+    )]
+    fn run(mut self) -> impl Future<Output = ()> {
+        async move {
+            let result = self.serve().await;
+            // the queue drains before anything that can reach user code, including the log below
+            self.session.finish().await;
+            if let Some(err) = result {
+                tracing::info!("closing: {err}");
+            }
         }
     }
 

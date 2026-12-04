@@ -201,7 +201,7 @@ namespace dnp3_tests
             AssertParamError(ParamError.RuntimeDestroyed, () => CreateChannel(runtime, UnusedEndpoint, state => { }));
 
             // a start that fails takes nothing: catches a start that consumes its builder or
-            // transport before it finds the runtime gone
+            // connection before it finds the runtime gone
             var builder = new OutstationBuilder(new OutstationConfig(OutstationAddress, MasterAddress), new DatabaseConfig(EventBufferConfig.NoEvents()));
             var client = new dnp3.TcpClient(new EndpointList(UnusedEndpoint));
             AssertParamError(ParamError.RuntimeDestroyed, () => builder.StartTcpClient(runtime, client, new SmokeTest.OutstationApplication(), new SmokeTest.OutstationInformation(), new SmokeTest.ControlHandler()));
