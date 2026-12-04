@@ -38,6 +38,39 @@ pub(crate) const fn read_class_1(seq: u8) -> [u8; 5] {
     [0xC0 | seq, 0x01, 60, 2, 0x06]
 }
 
+/// READ class 3
+pub(crate) const fn read_class_3(seq: u8) -> [u8; 5] {
+    [0xC0 | seq, 0x01, 60, 4, 0x06]
+}
+
+/// an application request of `function` with sequence number `seq` and the object headers
+pub(crate) fn app_request(function: FunctionCode, seq: u8, headers: &[&[u8]]) -> Vec<u8> {
+    let mut bytes = vec![0xC0 | seq, function.as_u8()];
+    for header in headers {
+        bytes.extend_from_slice(header);
+    }
+    bytes
+}
+
+/// a READ with sequence number 0 of the object headers
+pub(crate) fn read(headers: &[&[u8]]) -> Vec<u8> {
+    app_request(FunctionCode::Read, 0, headers)
+}
+
+/// object headers that READs in several files name
+pub(crate) mod header {
+    /// g60v1, class 0
+    pub(crate) const CLASS_0: &[u8] = &[60, 1, 0x06];
+    /// g60v2, class 1
+    pub(crate) const CLASS_1: &[u8] = &[60, 2, 0x06];
+    /// g60v3, class 2
+    pub(crate) const CLASS_2: &[u8] = &[60, 3, 0x06];
+    /// g60v4, class 3
+    pub(crate) const CLASS_3: &[u8] = &[60, 4, 0x06];
+    /// g0v254, every attribute of every set
+    pub(crate) const ALL_ATTRIBUTES: &[u8] = &[0, 254, 0x06];
+}
+
 /// ENABLE_UNSOLICITED for classes 1, 2 and 3
 pub(crate) const ENABLE_UNSOLICITED_SEQ_0: &[u8] = &[
     0xC0, 0x14, 0x3C, 0x02, 0x06, 0x3C, 0x03, 0x06, 0x3C, 0x04, 0x06,
@@ -54,6 +87,14 @@ pub(crate) mod iin1 {
     pub(crate) const CLASS_1: u8 = 0x02;
     /// IIN1.2, class 2 events
     pub(crate) const CLASS_2: u8 = 0x04;
+    /// IIN1.3, class 3 events
+    pub(crate) const CLASS_3: u8 = 0x08;
+    /// IIN1.4, the outstation needs the time
+    pub(crate) const NEED_TIME: u8 = 0x10;
+    /// IIN1.5, some points are under local control
+    pub(crate) const LOCAL_CONTROL: u8 = 0x20;
+    /// IIN1.6, device trouble
+    pub(crate) const DEVICE_TROUBLE: u8 = 0x40;
     /// IIN1.7, device restart
     pub(crate) const RESTART: u8 = 0x80;
 }
@@ -68,7 +109,17 @@ pub(crate) mod iin2 {
     pub(crate) const PARAMETER_ERROR: u8 = 0x04;
     /// IIN2.3, event buffer overflow
     pub(crate) const EVENT_BUFFER_OVERFLOW: u8 = 0x08;
+    /// IIN2.5, the configuration is corrupt
+    pub(crate) const CONFIG_CORRUPT: u8 = 0x20;
 }
+
+// application control fields of the responses in a series, to which the sequence number is added
+pub(crate) const FIR_FIN: u8 = 0xC0;
+pub(crate) const FIR_FIN_CON: u8 = 0xE0;
+pub(crate) const FIR_CON: u8 = 0xA0;
+pub(crate) const CON: u8 = 0x20;
+pub(crate) const FIN: u8 = 0x40;
+pub(crate) const FIN_CON: u8 = 0x60;
 
 /// the header of a solicited response with the application control field `control` (FIR, FIN,
 /// CON and the sequence number)
@@ -80,6 +131,11 @@ pub(crate) const fn response_header(control: u8, iin1: u8, iin2: u8) -> [u8; 4] 
 pub(crate) const fn solicited(seq: u8, con: bool, iin1: u8, iin2: u8) -> [u8; 4] {
     let con = if con { 0x20 } else { 0x00 };
     response_header(0xC0 | con | seq, iin1, iin2)
+}
+
+/// the response with CON to a READ, with the true events of the binary inputs at `indices`
+pub(crate) fn g2v1_response(seq: u8, iin1: u8, iin2: u8, indices: Range<u16>) -> Vec<u8> {
+    with_objects(solicited(seq, true, iin1, iin2), &g2v1_events(indices))
 }
 
 /// a solicited response without objects or CON, whose IIN1 has only the restart bit
@@ -144,6 +200,10 @@ pub(crate) fn g41v2_response(seq: u8, status: u8) -> Vec<u8> {
     with_objects(empty_response(seq, 0), &g41v2_object(7, status))
 }
 
+/// a response header and a g2v1 header leave room for this many 3-byte events in a minimum
+/// fragment
+pub(crate) const EVENTS_IN_MIN_FRAGMENT: u16 = 80;
+
 /// g2v1 events for the indices, each with flags ONLINE and state true
 #[expect(
     clippy::arithmetic_side_effects,
@@ -158,6 +218,35 @@ pub(crate) fn g2v1_events(indices: Range<u16>) -> Vec<u8> {
         bytes.push(0x81);
     }
     bytes
+}
+
+/// the flags of a point that has never been updated: RESTART
+pub(crate) const RESTART_FLAG: u8 = 0x02;
+
+/// a g1v2 header with a 2-byte start and stop
+pub(crate) fn g1v2(start: u16, stop: u16) -> Vec<u8> {
+    let mut header = vec![0x01, 0x02, 0x01];
+    header.extend(start.to_le_bytes());
+    header.extend(stop.to_le_bytes());
+    header
+}
+
+/// g1v2 values from `start` with a 2-byte start and stop, one flags byte per value
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "tests pass at least one value, and indices that fit"
+)]
+pub(crate) fn g1v2_values(start: u16, flags: &[u8]) -> Vec<u8> {
+    let stop = start + u16::try_from(flags.len()).unwrap() - 1;
+    let mut bytes = g1v2(start, stop);
+    bytes.extend_from_slice(flags);
+    bytes
+}
+
+/// g52v2, the processing delay in a DELAY_MEASURE response, in milliseconds
+pub(crate) const fn g52v2(delay: u16) -> [u8; 6] {
+    let [low, high] = delay.to_le_bytes();
+    [0x34, 0x02, 0x07, 0x01, low, high]
 }
 
 /// a visible string attribute in the default set

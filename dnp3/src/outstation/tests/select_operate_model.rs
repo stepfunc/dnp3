@@ -41,7 +41,7 @@
 //!
 //! Not modelled: broadcast controls, select-before-operate during the solicited and unsolicited
 //! confirm waits, control responses that don't fit, and the control limit; the examples in
-//! `controls.rs`, `request_intake.rs` and `unsolicited.rs` pin those.
+//! `controls.rs` and `request_intake.rs` pin those.
 
 #![expect(
     clippy::arithmetic_side_effects,

@@ -21,13 +21,8 @@ use crate::util::test_support::{named_case, watchdog};
 const EMPTY_READ: &[u8] = &[0xC0, 0x01];
 const READ_CLASS_123: &[u8] = &[0xC0, 0x01, 60, 2, 0x06, 60, 3, 0x06, 60, 4, 0x06];
 
-/// the response with CON to a READ that carries binary input 0's event, with `iin1`
-fn binary_event_response(iin1: u8) -> Vec<u8> {
-    with_objects(solicited(0, true, iin1, 0), &g2v1_events(0..1))
-}
-
 #[test]
-fn empty_read_yields_empty_response() {
+fn read_without_objects_gets_an_empty_response() {
     let mut harness = new_harness(get_default_config());
     harness.test_request_response(EMPTY_READ, &empty_response(0, 0));
 }
@@ -120,8 +115,9 @@ fn create_binary_and_two_events(database: &mut Database) {
     }
 }
 
+/// a count of 1 reports the first of two events, and IIN1.1 for the other
 #[test]
-fn can_read_count_of_events_at_both_widths() {
+fn read_of_a_count_of_events_reports_that_many_at_both_widths() {
     // g2v0 with a count of 1, as a 1-byte and a 2-byte count
     let cases: [(&str, &[u8]); 2] = [
         ("1-byte count", &[0xC0, 0x01, 0x02, 0x00, 0x07, 0x01]),
@@ -135,7 +131,7 @@ fn can_read_count_of_events_at_both_widths() {
             // only the first event, with class 1 events still pending
             harness.test_request_response(
                 request,
-                &binary_event_response(iin1::RESTART | iin1::CLASS_1),
+                &g2v1_response(0, iin1::RESTART | iin1::CLASS_1, 0, 0..1),
             );
             harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
         });
@@ -149,7 +145,7 @@ async fn unconfirmed_event_harness() -> LinkHarness {
     harness.handle.database.transaction(add_binary_event);
     harness.send(&from_master(READ_CLASS_123)).await;
     harness
-        .expect_response(MASTER, &binary_event_response(iin1::RESTART))
+        .expect_response(MASTER, &g2v1_response(0, iin1::RESTART, 0, 0..1))
         .await;
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
     harness
@@ -189,7 +185,7 @@ async fn re_arms_unconfirmed_events_after_link_drop() {
         // and reported again when its class is read
         harness.send(&from_master(READ_CLASS_123)).await;
         harness
-            .expect_response(MASTER, &binary_event_response(iin1::RESTART))
+            .expect_response(MASTER, &g2v1_response(0, iin1::RESTART, 0, 0..1))
             .await;
         harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
         harness.expect_nothing();

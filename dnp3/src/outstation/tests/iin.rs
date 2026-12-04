@@ -4,28 +4,15 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! The IIN bits: the error bits of requests the outstation can't or won't process, the class and
-//! overflow bits of the event buffer, and the bits the application sets; and the fragments that
-//! aren't requests, which get no response
+//! The IIN bits of requests the outstation can't or won't process, and the bits the application
+//! sets
 
-use std::ops::Range;
-
-use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::parse::header_identity_tests::DATALESS_COUNT_VARIATIONS;
 use crate::app::Timestamp;
-use crate::outstation::database::{
-    Add, BinaryInputConfig, Database, EventClass, Update, UpdateOptions,
-};
 use crate::outstation::tests::harness::core_harness::{new_harness, new_harness_with_application};
 use crate::outstation::tests::harness::*;
-use crate::outstation::{ApplicationIin, BufferState, RequestError};
+use crate::outstation::{ApplicationIin, RequestError};
 use crate::util::test_support::named_case;
-
-/// IIN1.3, class 3 events
-const CLASS_3: u8 = 0x08;
-
-/// READ classes 1, 2 and 3
-const READ_CLASS_123: &[u8] = &[0xC0, 0x01, 60, 2, 0x06, 60, 3, 0x06, 60, 4, 0x06];
 
 /// WRITE of g50v1, the absolute time
 const WRITE_ABSOLUTE_TIME: &[u8] = &[
@@ -282,201 +269,6 @@ fn an_outstation_parses_zero_length_strings_only_if_its_config_says_to() {
     rejecting.test_request_response(&write, &empty_response(0, iin2::PARAMETER_ERROR));
 }
 
-#[test]
-fn fragments_that_are_not_valid_requests_get_no_response() {
-    let mut harness = new_harness(get_default_config());
-
-    for request in [
-        &[0xC0][..],                    // no function code
-        &[0x40, 0x01, 60, 1, 0x06][..], // FIR = 0
-        &[0x80, 0x01, 60, 1, 0x06][..], // FIN = 0
-        &[0xD0, 0x01, 60, 1, 0x06][..], // UNS = 1 on a READ
-        &[0xC0, 0x81, 0x00, 0x00][..],  // a response function code
-    ] {
-        harness.send_and_process(request);
-        harness.expect_no_response();
-    }
-
-    // a valid request is still answered
-    harness.test_request_response(&read_class_0(0), &empty_response(0, 0));
-}
-
-#[test]
-fn fragment_that_is_not_a_valid_request_does_not_end_a_confirm_wait() {
-    let mut harness = new_harness(get_default_config());
-    harness.transaction(add_binary_event);
-
-    harness.test_request_response(
-        &read_class_1(0),
-        &with_objects(solicited(0, true, iin1::RESTART, 0), &g2v1_events(0..1)),
-    );
-    harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
-
-    // FIR = 0
-    harness.send_and_process(&[0x40, 0x01, 60, 2, 0x06]);
-    harness.expect_no_response();
-    harness.check_no_events();
-
-    harness.send_and_process(&confirm(0));
-    harness.check_events(&[
-        Event::SolicitedConfirmReceived(0),
-        Event::BeginConfirm,
-        Event::Cleared(0),
-        Event::EndConfirm(empty_buffer_state()),
-    ]);
-}
-
-/// binary input 0's events of alternating state, 0x81 (ONLINE, true) and 0x01 (ONLINE, false)
-const ALTERNATING_EVENTS: &[u8] = &[
-    0x02, 0x01, 0x28, 0x05, 0x00, 0x00, 0x00, 0x81, 0x00, 0x00, 0x01, 0x00, 0x00, 0x81, 0x00, 0x00,
-    0x01, 0x00, 0x00, 0x81,
-];
-
-/// IIN2.3 stays set until the master confirms a response that carries the events left after the
-/// overflow
-#[test]
-fn buffer_overflow_is_reported_until_the_events_are_confirmed() {
-    let mut harness = new_harness(get_default_config());
-    let overflowed = with_objects(
-        solicited(0, true, iin1::RESTART, iin2::EVENT_BUFFER_OVERFLOW),
-        ALTERNATING_EVENTS,
-    );
-
-    // six events of binary input 0 in a buffer of five
-    harness.transaction(|database| {
-        database.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
-        for i in 0..6 {
-            update_binary(database, 0, i % 2 != 0);
-        }
-    });
-    harness.test_request_response(READ_CLASS_123, &overflowed);
-    harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
-
-    // without a confirm, the next READ still reports the overflow
-    harness.test_request_response(&read_class_1(0), &overflowed);
-    harness.check_events(&[
-        Event::SolicitedConfirmWaitNewRequest,
-        Event::EnterSolicitedConfirmWait(0),
-    ]);
-
-    harness.send_and_process(&confirm(0));
-    harness.check_events(&[
-        Event::SolicitedConfirmReceived(0),
-        Event::BeginConfirm,
-        Event::Cleared(1),
-        Event::Cleared(2),
-        Event::Cleared(3),
-        Event::Cleared(4),
-        Event::Cleared(5),
-        Event::EndConfirm(empty_buffer_state()),
-    ]);
-    harness.test_request_response(READ_CLASS_123, &empty_response(0, 0));
-}
-
-fn update_binary(database: &mut Database, index: u16, value: bool) {
-    database.update(
-        index,
-        &BinaryInput::new(value, Flags::ONLINE, Time::Synchronized(Timestamp::new(0))),
-        UpdateOptions::default(),
-    );
-}
-
-fn binary_states(binary: usize, classes: [usize; 3]) -> BufferState {
-    let mut state = empty_buffer_state();
-    [
-        state.classes.num_class_1,
-        state.classes.num_class_2,
-        state.classes.num_class_3,
-    ] = classes;
-    state.types.num_binary_input = binary;
-    state
-}
-
-/// the response with CON and `iin1` to a READ, with the true events of the binary inputs
-fn binary_event_response(seq: u8, iin1: u8, indices: Range<u16>) -> Vec<u8> {
-    with_objects(solicited(seq, true, iin1, 0), &g2v1_events(indices))
-}
-
-#[test]
-fn class_bits_and_buffer_state_follow_the_events_across_reads_and_confirms() {
-    let mut harness = new_harness(get_default_config());
-
-    // one event in each class, from binary inputs 0, 1 and 2
-    harness.transaction(|database| {
-        database.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
-        database.add(1, Some(EventClass::Class2), BinaryInputConfig::default());
-        database.add(2, Some(EventClass::Class3), BinaryInputConfig::default());
-        for index in 0..3 {
-            update_binary(database, index, true);
-        }
-    });
-
-    // IIN1.1 is clear once the class 1 event is written, while IIN1.2 and IIN1.3 remain
-    harness.test_request_response(
-        &read_class_1(0),
-        &binary_event_response(0, iin1::RESTART | iin1::CLASS_2 | CLASS_3, 0..1),
-    );
-    harness.send_and_process(&confirm(0));
-    harness.check_events(&[
-        Event::EnterSolicitedConfirmWait(0),
-        Event::SolicitedConfirmReceived(0),
-        Event::BeginConfirm,
-        Event::Cleared(0),
-        Event::EndConfirm(binary_states(2, [0, 1, 1])),
-    ]);
-
-    harness.test_request_response(
-        &[0xC1, 0x01, 60, 3, 0x06],
-        &binary_event_response(1, iin1::RESTART | CLASS_3, 1..2),
-    );
-    harness.send_and_process(&confirm(1));
-    harness.check_events(&[
-        Event::EnterSolicitedConfirmWait(1),
-        Event::SolicitedConfirmReceived(1),
-        Event::BeginConfirm,
-        Event::Cleared(1),
-        Event::EndConfirm(binary_states(1, [0, 0, 1])),
-    ]);
-
-    // a new class 1 event, then a class 3 read that is never confirmed
-    harness.transaction(|database| update_binary(database, 0, false));
-    harness.test_request_response(
-        &[0xC2, 0x01, 60, 4, 0x06],
-        &binary_event_response(2, iin1::RESTART | iin1::CLASS_1, 2..3),
-    );
-    harness.check_events(&[Event::EnterSolicitedConfirmWait(2)]);
-
-    // the next request ends the confirm wait, and the class 3 event is pending again
-    harness.test_request_response(
-        &[0xC3, 0x01],
-        &solicited(3, false, iin1::RESTART | iin1::CLASS_1 | CLASS_3, 0),
-    );
-    harness.check_events(&[Event::SolicitedConfirmWaitNewRequest]);
-
-    // both events are reported in the order they were created: binary input 2 true, then binary
-    // input 0 false
-    harness.test_request_response(
-        &[0xC4, 0x01, 60, 2, 0x06, 60, 3, 0x06, 60, 4, 0x06],
-        &with_objects(
-            solicited(4, true, iin1::RESTART, 0),
-            &[
-                0x02, 0x01, 0x28, 0x02, 0x00, 0x02, 0x00, 0x81, 0x00, 0x00, 0x01,
-            ],
-        ),
-    );
-    harness.send_and_process(&confirm(4));
-    harness.check_events(&[
-        Event::EnterSolicitedConfirmWait(4),
-        Event::SolicitedConfirmReceived(4),
-        Event::BeginConfirm,
-        Event::Cleared(2),
-        Event::Cleared(3),
-        Event::EndConfirm(binary_states(0, [0, 0, 0])),
-    ]);
-
-    harness.test_request_response(&[0xC5, 0x01], &empty_response(5, 0));
-}
-
 /// each application IIN flag set alone, with the bits it sets in IIN1 and IIN2
 fn application_iin_flags() -> [(&'static str, ApplicationIin, u8, u8); 4] {
     let none = ApplicationIin::default();
@@ -487,8 +279,8 @@ fn application_iin_flags() -> [(&'static str, ApplicationIin, u8, u8); 4] {
                 need_time: true,
                 ..none
             },
-            0x10,
-            0x00,
+            iin1::NEED_TIME,
+            0,
         ),
         (
             "local control",
@@ -496,8 +288,8 @@ fn application_iin_flags() -> [(&'static str, ApplicationIin, u8, u8); 4] {
                 local_control: true,
                 ..none
             },
-            0x20,
-            0x00,
+            iin1::LOCAL_CONTROL,
+            0,
         ),
         (
             "device trouble",
@@ -505,8 +297,8 @@ fn application_iin_flags() -> [(&'static str, ApplicationIin, u8, u8); 4] {
                 device_trouble: true,
                 ..none
             },
-            0x40,
-            0x00,
+            iin1::DEVICE_TROUBLE,
+            0,
         ),
         (
             "config corrupt",
@@ -514,8 +306,8 @@ fn application_iin_flags() -> [(&'static str, ApplicationIin, u8, u8); 4] {
                 config_corrupt: true,
                 ..none
             },
-            0x00,
-            0x20,
+            0,
+            iin2::CONFIG_CORRUPT,
         ),
     ]
 }

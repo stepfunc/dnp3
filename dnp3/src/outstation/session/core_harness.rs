@@ -23,6 +23,7 @@
 //! time, for a call that never returns.
 
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -35,10 +36,11 @@ use crate::link::header::BroadcastConfirmMode;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{Database, DatabaseAccess, DatabaseConfig, DatabaseOwner};
 use crate::outstation::tests::harness::{
-    default_database, empty_response, event_handlers, null_unsolicited, unsolicited_confirm,
-    ApplicationData, ControlStatuses, Event, EventReceiver, MockOutstationApplication,
-    ENABLE_UNSOLICITED_SEQ_0,
+    add_binary_event, confirm, default_database, empty_response, event_handlers, g2v1_events, iin1,
+    null_unsolicited, unsolicited, unsolicited_confirm, ApplicationData, ControlStatuses, Event,
+    EventReceiver, MockOutstationApplication, ENABLE_UNSOLICITED_SEQ_0,
 };
+use crate::outstation::BufferState;
 use crate::phys::PhysAddr;
 use crate::transport::{Fragment, FragmentAddr, FragmentInfo, Outbound, TransportData};
 use crate::util::clock::{MonotonicTime, Now};
@@ -339,6 +341,49 @@ impl CoreHarness {
         self.advance(duration);
         self.expect_no_response();
         self.check_no_events();
+    }
+
+    /// With unsolicited responses enabled after the null response, add binary input 0's class 1
+    /// event and expect the unsolicited response with sequence 1 that carries it, which waits for
+    /// its confirm; returns that response
+    pub(crate) fn send_unsolicited_event(&mut self) -> Vec<u8> {
+        self.transaction(add_binary_event);
+        let response = unsolicited(1, iin1::RESTART, &g2v1_events(0..1));
+        self.expect_response(&response);
+        self.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
+        response
+    }
+
+    /// Confirm the solicited response with `seq`, expecting the confirm to clear the events with
+    /// the `cleared` ids, in order, and leave `remaining`
+    pub(crate) fn confirm_solicited(
+        &mut self,
+        seq: u8,
+        cleared: Range<u64>,
+        remaining: BufferState,
+    ) {
+        self.send_and_process(&confirm(seq));
+        self.check_cleared(Event::SolicitedConfirmReceived(seq), cleared, remaining);
+    }
+
+    /// Confirm the unsolicited response with `seq`, which carried events, expecting the confirm to
+    /// clear the events with the `cleared` ids, in order, and leave `remaining`
+    pub(crate) fn confirm_unsolicited(
+        &mut self,
+        seq: u8,
+        cleared: Range<u64>,
+        remaining: BufferState,
+    ) {
+        self.send_and_process(&unsolicited_confirm(seq));
+        self.check_cleared(Event::UnsolicitedConfirmReceived(seq), cleared, remaining);
+    }
+
+    fn check_cleared(&mut self, received: Event, cleared: Range<u64>, remaining: BufferState) {
+        self.check_events(&[received, Event::BeginConfirm]);
+        for id in cleared {
+            self.check_events(&[Event::Cleared(id)]);
+        }
+        self.check_events(&[Event::EndConfirm(remaining)]);
     }
 
     // ---------- what the outstation sent ----------

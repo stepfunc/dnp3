@@ -9,6 +9,7 @@
 use std::time::Duration;
 
 use crate::app::measurement::{BinaryInput, Flags, Time};
+use crate::app::Period;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{
     Add, BinaryInputConfig, Database, EventClass, Update, UpdateOptions,
@@ -17,7 +18,7 @@ use crate::outstation::tests::harness::{
     empty_response, null_unsolicited, unsolicited_confirm, Event, OutstationHarness,
     ENABLE_UNSOLICITED_SEQ_0,
 };
-use crate::outstation::{BufferState, ClassCount, TypeCount};
+use crate::outstation::{BufferState, ClassCount, PointType, TypeCount};
 
 /// expect the null unsolicited response sent at startup and confirm it
 pub(crate) async fn confirm_null_unsolicited(harness: &mut OutstationHarness) {
@@ -45,6 +46,12 @@ pub(crate) async fn expect_silence(harness: &mut OutstationHarness, duration: Du
 /// `config` without link status requests, which would break silences and the model's timeline
 pub(crate) fn without_keep_alive(mut config: OutstationConfig) -> OutstationConfig {
     config.keep_alive = None;
+    config
+}
+
+/// `config` with a link status request after `period` without link activity
+pub(crate) fn with_keep_alive(mut config: OutstationConfig, period: Duration) -> OutstationConfig {
+    config.keep_alive = Some(Period::saturating(period));
     config
 }
 
@@ -79,10 +86,30 @@ pub(crate) fn empty_buffer_state() -> BufferState {
     }
 }
 
+/// a buffer with `count` events, each of `class` and of a point of type `point`
+pub(crate) fn buffer_state(count: usize, class: EventClass, point: PointType) -> BufferState {
+    let mut state = empty_buffer_state();
+    let classes = &mut state.classes;
+    *match class {
+        EventClass::Class1 => &mut classes.num_class_1,
+        EventClass::Class2 => &mut classes.num_class_2,
+        EventClass::Class3 => &mut classes.num_class_3,
+    } = count;
+    let types = &mut state.types;
+    *match point {
+        PointType::BinaryInput => &mut types.num_binary_input,
+        PointType::DoubleBitBinaryInput => &mut types.num_double_bit_binary_input,
+        PointType::BinaryOutputStatus => &mut types.num_binary_output_status,
+        PointType::Counter => &mut types.num_counter,
+        PointType::FrozenCounter => &mut types.num_frozen_counter,
+        PointType::AnalogInput => &mut types.num_analog,
+        PointType::AnalogOutputStatus => &mut types.num_analog_output_status,
+        PointType::OctetString => &mut types.num_octet_string,
+    } = count;
+    state
+}
+
 /// a buffer with `count` class 1 binary input events
 pub(crate) fn class_1_binaries(count: usize) -> BufferState {
-    let mut state = empty_buffer_state();
-    state.classes.num_class_1 = count;
-    state.types.num_binary_input = count;
-    state
+    buffer_state(count, EventClass::Class1, PointType::BinaryInput)
 }

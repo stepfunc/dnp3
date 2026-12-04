@@ -292,17 +292,24 @@ mod tests {
         assert_eq!(slot.ready(), Some(expected.as_slice()));
     }
 
+    /// after a build with objects, so a failed build that kept the previous length would send
+    /// the previous objects
     #[test]
     fn failed_build_leaves_no_objects() {
         let mut slot = ResponseSlot::new(BufferSize::min());
+        let (result, staged) = slot.build(|cursor| cursor.write_bytes(&[0xAA, 0xBB]));
+        result.unwrap();
+        staged.with_header(header(1)).publish();
+
         let (result, staged) = slot.build(|cursor| {
-            cursor.write_u8(0xAA)?;
+            cursor.write_u8(0xCC)?;
             cursor.write_bytes(&[0; 300])
         });
         result.unwrap_err();
+        assert!(!staged.has_objects());
 
-        let expected = [0xC1, 0x81, 0x00, 0x00];
-        assert_eq!(staged.with_header(header(1)).publish(), expected);
+        let expected = [0xC2, 0x81, 0x00, 0x00];
+        assert_eq!(staged.with_header(header(2)).publish(), expected);
         assert_eq!(slot.ready(), Some(expected.as_slice()));
     }
 

@@ -7,8 +7,6 @@
 //! The solicited and unsolicited responses the outstation keeps to send again: each resend is the
 //! bytes of the response it repeats, whatever was built in either slot since
 
-use std::ops::Range;
-
 use crate::app::control::CommandStatus;
 use crate::app::measurement::*;
 use crate::app::{BufferSize, FunctionCode};
@@ -17,22 +15,6 @@ use crate::outstation::database::*;
 use crate::outstation::tests::harness::core_harness::{new_harness, new_harness_with, CoreHarness};
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::OperateType;
-use crate::outstation::BufferState;
-
-// control fields of solicited responses in a series
-const FIR_CON: u8 = 0xA0;
-const FIN_CON: u8 = 0x60;
-
-/// a response header and a g2v1 header leave room for this many 3-byte events in a minimum
-/// fragment
-const EVENTS_IN_MIN_FRAGMENT: u16 = 80;
-
-/// g52v2, the processing delay in a DELAY_MEASURE response
-fn g52v2(delay: u16) -> Vec<u8> {
-    let mut bytes = vec![0x34, 0x02, 0x07, 0x01];
-    bytes.extend(delay.to_le_bytes());
-    bytes
-}
 
 /// the response, with the restart IIN and `iin2`, that echoes a g41v2 control at index 7 with
 /// `status`
@@ -72,15 +54,6 @@ fn set_processing_delay(harness: &CoreHarness, delay: u16) {
     harness.application_data.lock().unwrap().processing_delay = delay;
 }
 
-/// expect the master's confirm to delete the events with `cleared` ids and leave `remaining`
-fn check_confirmed(harness: &mut CoreHarness, cleared: Range<u64>, remaining: BufferState) {
-    harness.check_events(&[Event::BeginConfirm]);
-    for id in cleared {
-        harness.check_events(&[Event::Cleared(id)]);
-    }
-    harness.check_events(&[Event::EndConfirm(remaining)]);
-}
-
 /// minimum solicited fragments and room for the events of a two-fragment READ
 fn min_fragment_config() -> OutstationConfig {
     let mut config = get_default_config();
@@ -117,17 +90,7 @@ fn enabled_unsolicited_harness(config: OutstationConfig, database: DatabaseConfi
     let mut harness = new_harness_with(config, database);
     harness.confirm_null_unsolicited();
     harness.enable_unsolicited();
-    harness.check_no_events();
     harness
-}
-
-/// the unsolicited response with one binary event, sent with `seq` and waiting for its confirm
-fn unsolicited_event(harness: &mut CoreHarness, seq: u8) -> Vec<u8> {
-    harness.transaction(|db| add_binary_events(db, 1));
-    let expected = unsolicited(seq, iin1::RESTART, &g2v1_events(0..1));
-    harness.expect_response(&expected);
-    harness.check_events(&[Event::EnterUnsolicitedConfirmWait(seq)]);
-    expected
 }
 
 /// let the unsolicited confirm wait time out and expect the response sent again
@@ -157,9 +120,7 @@ fn partial_unsolicited_response_is_resent_byte_for_byte() {
     expect_unsolicited_retry(&mut harness, 1, &first);
     expect_unsolicited_retry(&mut harness, 1, &first);
 
-    harness.send_and_process(&unsolicited_confirm(1));
-    harness.check_events(&[Event::UnsolicitedConfirmReceived(1)]);
-    check_confirmed(&mut harness, 0..u64::from(count - 1), class_1_binaries(1));
+    harness.confirm_unsolicited(1, 0..u64::from(count - 1), class_1_binaries(1));
 
     let second = unsolicited(2, iin1::RESTART, &g2v1_events(count - 1..count));
     harness.expect_response(&second);
@@ -210,7 +171,7 @@ fn fit_probe_in_the_unsolicited_confirm_wait_leaves_the_unsolicited_response() {
     let mut config = get_default_unsolicited_config();
     config.solicited_buffer_size = BufferSize::min();
     let mut harness = enabled_unsolicited_harness(config, default_database());
-    let unsolicited = unsolicited_event(&mut harness, 1);
+    let unsolicited = harness.send_unsolicited_event();
 
     let select = select_that_does_not_fit(1);
     let error = empty_response(1, iin2::PARAMETER_ERROR);
@@ -220,9 +181,7 @@ fn fit_probe_in_the_unsolicited_confirm_wait_leaves_the_unsolicited_response() {
 
     expect_unsolicited_retry(&mut harness, 1, &unsolicited);
 
-    harness.send_and_process(&unsolicited_confirm(1));
-    harness.check_events(&[Event::UnsolicitedConfirmReceived(1)]);
-    check_confirmed(&mut harness, 0..1, class_1_binaries(0));
+    harness.confirm_unsolicited(1, 0..1, class_1_binaries(0));
 
     // and the error is still the response to the SELECT from idle
     harness.test_request_response(&select, &error);
@@ -234,7 +193,7 @@ fn fit_probe_in_the_unsolicited_confirm_wait_leaves_the_unsolicited_response() {
 fn failed_control_in_the_unsolicited_confirm_wait_repeats_the_executed_echo() {
     let mut harness =
         enabled_unsolicited_harness(get_default_unsolicited_config(), default_database());
-    let unsolicited = unsolicited_event(&mut harness, 1);
+    let unsolicited = harness.send_unsolicited_event();
     harness.set_control_status(7, CommandStatus::HardwareError);
 
     let direct_operate = g41v2_control(FunctionCode::DirectOperate, 1, 7);
@@ -248,9 +207,7 @@ fn failed_control_in_the_unsolicited_confirm_wait_repeats_the_executed_echo() {
 
     expect_unsolicited_retry(&mut harness, 1, &unsolicited);
 
-    harness.send_and_process(&unsolicited_confirm(1));
-    harness.check_events(&[Event::UnsolicitedConfirmReceived(1)]);
-    check_confirmed(&mut harness, 0..1, class_1_binaries(0));
+    harness.confirm_unsolicited(1, 0..1, class_1_binaries(0));
 
     // from idle, the repeat is still the executed echo
     harness.test_request_response(&direct_operate, &echo);
@@ -323,7 +280,7 @@ fn reconnect_rebuilds_both_responses() {
         &delay_measure(1),
         &with_objects(empty_response(1, 0), &g52v2(0x1234)),
     );
-    unsolicited_event(&mut harness, 1);
+    harness.send_unsolicited_event();
 
     harness.reconnect();
     set_processing_delay(&harness, 0x5678);
@@ -346,7 +303,7 @@ fn solicited_responses_in_the_unsolicited_confirm_wait_leave_the_unsolicited_res
     let mut harness =
         enabled_unsolicited_harness(get_default_unsolicited_config(), default_database());
     set_processing_delay(&harness, 0x1234);
-    let unsolicited = unsolicited_event(&mut harness, 1);
+    let unsolicited = harness.send_unsolicited_event();
 
     let delay = with_objects(empty_response(1, 0), &g52v2(0x1234));
     harness.test_request_response(&delay_measure(1), &delay);
@@ -362,9 +319,7 @@ fn solicited_responses_in_the_unsolicited_confirm_wait_leave_the_unsolicited_res
 
     expect_unsolicited_retry(&mut harness, 1, &unsolicited);
 
-    harness.send_and_process(&unsolicited_confirm(1));
-    harness.check_events(&[Event::UnsolicitedConfirmReceived(1)]);
-    check_confirmed(&mut harness, 0..1, class_1_binaries(0));
+    harness.confirm_unsolicited(1, 0..1, class_1_binaries(0));
 
     // from idle, the repeat is the stored echo
     harness.test_request_response(&direct_operate, &echo);
@@ -381,15 +336,13 @@ fn unsolicited_response_in_idle_leaves_the_solicited_response() {
     harness.test_request_response(&delay_measure(1), &delay);
     set_processing_delay(&harness, 0x5678);
 
-    let unsolicited = unsolicited_event(&mut harness, 1);
+    let unsolicited = harness.send_unsolicited_event();
 
     // during the unsolicited confirm wait
     harness.test_request_response(&delay_measure(1), &delay);
     expect_unsolicited_retry(&mut harness, 1, &unsolicited);
 
-    harness.send_and_process(&unsolicited_confirm(1));
-    harness.check_events(&[Event::UnsolicitedConfirmReceived(1)]);
-    check_confirmed(&mut harness, 0..1, class_1_binaries(0));
+    harness.confirm_unsolicited(1, 0..1, class_1_binaries(0));
 
     // and from idle
     harness.test_request_response(&delay_measure(1), &delay);

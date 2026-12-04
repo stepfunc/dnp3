@@ -7,7 +7,6 @@
 //! The freeze functions: the indices, type and interval of each freeze callback, which functions
 //! are answered, and the IIN of a freeze that the request or the application rejects
 
-use crate::app::variations::Group50Var2;
 use crate::app::{FunctionCode, Timestamp};
 use crate::outstation::tests::harness::core_harness::new_harness;
 use crate::outstation::tests::harness::*;
@@ -49,12 +48,9 @@ fn g50v2(count: &[u8], objects: usize) -> Vec<u8> {
     bytes
 }
 
+/// a request of `function` with sequence number 0 and the object headers
 fn request(function: FunctionCode, headers: &[&[u8]]) -> Vec<u8> {
-    let mut bytes = vec![0xC0, function.as_u8()];
-    for header in headers {
-        bytes.extend_from_slice(header);
-    }
-    bytes
+    app_request(function, 0, headers)
 }
 
 /// Each freeze function calls the application with the indices and freeze type of its request,
@@ -220,28 +216,4 @@ fn freeze_of_two_headers_reports_the_error_of_the_first() {
         Event::Freeze(FreezeIndices::Range(0, 1), FreezeType::ImmediateFreeze),
         Event::Freeze(FreezeIndices::Range(2, 3), FreezeType::ImmediateFreeze),
     ]);
-}
-
-#[test]
-fn freeze_interval_maps_each_shape_of_time_and_interval() {
-    let time = Timestamp::new(0xFF);
-    let cases = [
-        (Timestamp::zero(), 0, FreezeInterval::FreezeOnceImmediately),
-        (time, 0, FreezeInterval::FreezeOnceAtTime(time)),
-        (
-            Timestamp::zero(),
-            1000,
-            FreezeInterval::PeriodicallyFreezeRelative(1000),
-        ),
-        (time, 1000, FreezeInterval::PeriodicallyFreeze(time, 1000)),
-    ];
-
-    for (time, interval, expected) in cases {
-        assert_eq!(FreezeInterval::new(time, interval), expected);
-        assert_eq!(expected.get_time_and_interval(), (time, interval));
-
-        let g50v2 = Group50Var2 { time, interval };
-        assert_eq!(FreezeInterval::from(g50v2), expected);
-        assert_eq!(Group50Var2::from(expected), g50v2);
-    }
 }

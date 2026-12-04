@@ -20,12 +20,12 @@ const fn write_restart_iin(seq: u8, value: u8) -> [u8; 8] {
 const COLD_RESTART: &[u8] = &[0xC0, 13];
 const WARM_RESTART: &[u8] = &[0xC0, 14];
 
-/// g52v1 (coarse, seconds) and g52v2 (fine, milliseconds) with a count of 1 and the delay 0xCAFE
+/// g52v1 (coarse, seconds) with a count of 1 and the delay 0xCAFE
 const DELAY_COARSE: &[u8] = &[0x34, 0x01, 0x07, 0x01, 0xFE, 0xCA];
-const DELAY_FINE: &[u8] = &[0x34, 0x02, 0x07, 0x01, 0xFE, 0xCA];
 
+/// the response to the WRITE already has IIN1.7 clear
 #[test]
-fn can_clear_the_restart_iin_bit() {
+fn write_of_the_restart_iin_to_zero_clears_it() {
     let mut harness = new_harness(get_default_config());
     harness.test_request_response(&write_restart_iin(0, 0), &solicited(0, false, 0, 0));
     harness.check_events(&[Event::ClearRestartIIN]);
@@ -44,7 +44,7 @@ fn restarts_are_answered_with_the_delay_the_application_returns() {
     // (the application's delay, the response's objects and IIN2)
     let delays: [(Option<RestartDelay>, &[u8], u8); 3] = [
         (None, &[], iin2::NO_FUNC_CODE_SUPPORT),
-        (Some(RestartDelay::Milliseconds(0xCAFE)), DELAY_FINE, 0),
+        (Some(RestartDelay::Milliseconds(0xCAFE)), &g52v2(0xCAFE), 0),
         (Some(RestartDelay::Seconds(0xCAFE)), DELAY_COARSE, 0),
     ];
 

@@ -10,16 +10,15 @@
 use std::time::Duration;
 
 use crate::app::measurement::{BinaryInput, Flags, Time};
-use crate::app::{FunctionCode, Period};
+use crate::app::FunctionCode;
 use crate::link::header::BroadcastConfirmMode;
-use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{
     Add, BinaryInputConfig, Database, EventClass, Update, UpdateOptions,
 };
 use crate::outstation::tests::harness::core_harness::{new_harness, CoreHarness};
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::{BroadcastAction, OperateType};
-use crate::outstation::BufferState;
+use crate::outstation::PointType;
 use crate::util::test_support::named_case;
 
 const fn unknown_function(seq: u8) -> [u8; 2] {
@@ -39,7 +38,7 @@ fn control_response(con: bool, seq: u8, iin1: u8, status: u8) -> Vec<u8> {
 /// READ class 1 with sequence 0 and one binary event, whose response waits for a confirm
 fn enter_solicited_confirm_wait(harness: &mut CoreHarness) {
     harness.transaction(add_binary_event);
-    let expected = class_1_event_response(0, iin1::RESTART);
+    let expected = g2v1_response(0, iin1::RESTART, 0, 0..1);
     harness.test_request_response(&read_class_1(0), &expected);
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
 }
@@ -57,16 +56,6 @@ fn broadcast(harness: &mut CoreHarness, mode: BroadcastConfirmMode, seq: u8) {
 
 const BROADCAST_PROCESSED: Event =
     Event::BroadcastReceived(FunctionCode::RecordCurrentTime, BroadcastAction::Processed);
-
-/// the confirm of a solicited response without events
-fn confirm_solicited(harness: &mut CoreHarness, seq: u8) {
-    harness.send_and_process(&confirm(seq));
-    harness.check_events(&[
-        Event::SolicitedConfirmReceived(seq),
-        Event::BeginConfirm,
-        Event::EndConfirm(empty_buffer_state()),
-    ]);
-}
 
 /// a request that changes nothing, answered with the IIN the outstation has now
 fn probe(harness: &mut CoreHarness, seq: u8, iin1: u8) {
@@ -131,7 +120,7 @@ fn malformed_request_in_the_solicited_confirm_wait_ends_it_and_replaces_the_repe
     harness.check_events(&operated(OperateType::DirectOperate));
     harness.check_events(&[Event::EnterSolicitedConfirmWait(3)]);
 
-    confirm_solicited(&mut harness, 3);
+    harness.confirm_solicited(3, 0..0, empty_buffer_state());
     probe(&mut harness, 5, iin1::RESTART);
 }
 
@@ -205,7 +194,7 @@ fn unknown_function_in_the_solicited_confirm_wait_ends_it_and_keeps_the_repeat_h
     harness.test_request_response(&direct_operate, &direct_operate_response);
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
 
-    confirm_solicited(&mut harness, 0);
+    harness.confirm_solicited(0, 0..0, empty_buffer_state());
     probe(&mut harness, 2, iin1::RESTART);
 }
 
@@ -227,8 +216,90 @@ fn repeated_non_read_in_the_solicited_confirm_wait_ends_it_and_waits_again() {
         Event::EnterSolicitedConfirmWait(0),
     ]);
 
-    confirm_solicited(&mut harness, 0);
+    harness.confirm_solicited(0, 0..0, empty_buffer_state());
     probe(&mut harness, 1, iin1::RESTART);
+}
+
+/// the unknown function code isn't a valid request, so the DIRECT_OPERATE is still the last
+/// request and its repeat isn't operated again
+#[test]
+fn unknown_function_in_idle_keeps_the_repeat_history() {
+    let mut harness = new_harness(get_default_config());
+
+    let direct_operate = g41v2_control(FunctionCode::DirectOperate, 0, 7);
+    let direct_operate_response = control_response(false, 0, iin1::RESTART, 0);
+    harness.test_request_response(&direct_operate, &direct_operate_response);
+    harness.check_events(&operated(OperateType::DirectOperate));
+
+    harness.test_request_response(
+        &unknown_function(1),
+        &empty_response(1, iin2::NO_FUNC_CODE_SUPPORT),
+    );
+
+    // a repeat, so not operated again
+    harness.test_request_response(&direct_operate, &direct_operate_response);
+}
+
+#[test]
+fn malformed_request_in_the_unsolicited_confirm_wait_replaces_the_repeat_history() {
+    let mut harness = new_harness(get_default_unsolicited_config());
+    enter_unsolicited_confirm_wait(&mut harness);
+
+    let direct_operate = g41v2_control(FunctionCode::DirectOperate, 3, 7);
+    let direct_operate_response = control_response(false, 3, iin1::RESTART, 0);
+    harness.test_request_response(&direct_operate, &direct_operate_response);
+    harness.check_events(&operated(OperateType::DirectOperate));
+
+    // the malformed request becomes the last request, and its repeat is answered as before
+    let malformed_response = empty_response(4, iin2::PARAMETER_ERROR);
+    harness.test_request_response(&malformed(4), &malformed_response);
+    harness.test_request_response(&malformed(4), &malformed_response);
+
+    // so the DIRECT_OPERATE isn't a repeat
+    harness.test_request_response(&direct_operate, &direct_operate_response);
+    harness.check_events(&operated(OperateType::DirectOperate));
+}
+
+/// the stored octets, not the IIN the outstation has now
+#[test]
+fn repeated_non_read_in_idle_gets_the_stored_octets() {
+    let mut harness = new_harness(get_default_config());
+
+    let direct_operate = g41v2_control(FunctionCode::DirectOperate, 0, 7);
+    let direct_operate_response = control_response(false, 0, iin1::RESTART, 0);
+    harness.test_request_response(&direct_operate, &direct_operate_response);
+    harness.check_events(&operated(OperateType::DirectOperate));
+
+    // a class 1 event sets IIN1.1 in the responses that follow
+    harness.transaction(add_binary_event);
+
+    harness.test_request_response(&direct_operate, &direct_operate_response);
+
+    probe(&mut harness, 1, iin1::RESTART | iin1::CLASS_1);
+}
+
+/// the repeat gets the status of the original, without a selection, and isn't operated
+#[test]
+fn repeated_operate_without_a_selection_in_idle_gets_the_same_status() {
+    let mut harness = new_harness(get_default_config());
+    let operate = g41v2_control(FunctionCode::Operate, 0, 7);
+    let response = control_response(false, 0, iin1::RESTART, status::NO_SELECT);
+
+    harness.test_request_response(&operate, &response);
+    harness.test_request_response(&operate, &response);
+}
+
+#[test]
+fn fragment_that_is_not_a_request_in_the_solicited_confirm_wait_continues_the_wait() {
+    let mut harness = new_harness(get_default_config());
+    enter_solicited_confirm_wait(&mut harness);
+
+    // FIR = 0
+    harness.send_and_process(&[0x40, 0x01, 60, 2, 0x06]);
+    harness.expect_no_response();
+    harness.check_no_events();
+
+    harness.confirm_solicited(0, 0..1, empty_buffer_state());
 }
 
 // ---------- broadcasts ----------
@@ -260,7 +331,7 @@ fn unknown_function_reply_in_idle_reports_a_mandatory_broadcast_without_waiting_
         &solicited(2, true, iin1::RESTART | iin1::BROADCAST, 0),
     );
     harness.check_events(&[Event::EnterSolicitedConfirmWait(2)]);
-    confirm_solicited(&mut harness, 2);
+    harness.confirm_solicited(2, 0..0, empty_buffer_state());
     probe(&mut harness, 3, iin1::RESTART);
 }
 
@@ -280,7 +351,7 @@ fn malformed_request_in_idle_reports_a_mandatory_broadcast_and_waits_for_its_con
         ),
     );
     harness.check_events(&[Event::EnterSolicitedConfirmWait(1)]);
-    confirm_solicited(&mut harness, 1);
+    harness.confirm_solicited(1, 0..0, empty_buffer_state());
     probe(&mut harness, 2, iin1::RESTART);
 }
 
@@ -307,6 +378,66 @@ fn malformed_request_in_the_unsolicited_confirm_wait_reports_a_mandatory_broadca
     harness.check_no_events();
 
     probe(&mut harness, 2, iin1::RESTART);
+}
+
+/// A broadcast between a request and its repeat doesn't change what the repeat matches, and its
+/// IIN1.0 is left for the next new request's response, which asks for a confirm only if the
+/// broadcast required one
+#[test]
+fn repeated_non_read_in_idle_after_a_broadcast_leaves_the_broadcast_iin_for_the_next_response() {
+    let cases = [
+        (BroadcastConfirmMode::Optional, false),
+        (BroadcastConfirmMode::NotRequired, false),
+        (BroadcastConfirmMode::Mandatory, true),
+    ];
+
+    for (mode, con) in cases {
+        named_case(format!("{mode:?}"), || {
+            let mut harness = new_harness(get_default_config());
+
+            let direct_operate = g41v2_control(FunctionCode::DirectOperate, 0, 7);
+            let direct_operate_response = control_response(false, 0, iin1::RESTART, 0);
+            harness.test_request_response(&direct_operate, &direct_operate_response);
+            harness.check_events(&operated(OperateType::DirectOperate));
+
+            broadcast(&mut harness, mode, 2);
+            harness.check_events(&[BROADCAST_PROCESSED]);
+
+            // a repeat, so not operated again, and answered with the stored octets
+            harness.test_request_response(&direct_operate, &direct_operate_response);
+
+            harness.test_request_response(
+                &record_current_time(1),
+                &solicited(1, con, iin1::RESTART | iin1::BROADCAST, 0),
+            );
+            if con {
+                harness.check_events(&[Event::EnterSolicitedConfirmWait(1)]);
+            }
+        });
+    }
+}
+
+/// the repeat after the confirm timeout sends the response again and waits for its confirm, whose
+/// arrival ends the broadcast's IIN1.0 and its confirm requirement
+#[test]
+fn repeated_non_read_in_idle_whose_response_asked_for_a_confirm_waits_for_it_again() {
+    let mut harness = new_harness(get_default_config());
+    broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 1);
+    harness.check_events(&[BROADCAST_PROCESSED]);
+
+    let direct_operate = g41v2_control(FunctionCode::DirectOperate, 0, 7);
+    let direct_operate_response = control_response(true, 0, iin1::RESTART | iin1::BROADCAST, 0);
+    harness.test_request_response(&direct_operate, &direct_operate_response);
+    harness.check_events(&operated(OperateType::DirectOperate));
+    harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
+    harness.advance_to_next_deadline();
+    harness.check_events(&[Event::SolicitedConfirmTimeout(0)]);
+
+    harness.test_request_response(&direct_operate, &direct_operate_response);
+    harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
+
+    harness.confirm_solicited(0, 0..0, empty_buffer_state());
+    probe(&mut harness, 1, iin1::RESTART);
 }
 
 // ---------- confirms ----------
@@ -392,7 +523,7 @@ fn operate_in_the_solicited_confirm_wait_uses_the_selection() {
     harness.check_events(&[Event::SolicitedConfirmWaitNewRequest]);
     harness.check_events(&operated(OperateType::SelectBeforeOperate));
     harness.check_events(&[Event::EnterSolicitedConfirmWait(1)]);
-    confirm_solicited(&mut harness, 1);
+    harness.confirm_solicited(1, 0..0, empty_buffer_state());
 }
 
 #[test]
@@ -429,7 +560,7 @@ fn discarded_select_in_the_solicited_confirm_wait_continues_the_wait_and_keeps_t
     harness.expect_no_response();
     harness.check_no_events();
 
-    confirm_solicited(&mut harness, 0);
+    harness.confirm_solicited(0, 0..0, empty_buffer_state());
 
     harness.test_request_response(
         &g41v2_control(FunctionCode::Operate, 1, 7),
@@ -466,6 +597,83 @@ fn discarded_select_and_confirms_in_the_unsolicited_confirm_wait_keep_the_select
     harness.check_events(&operated(OperateType::SelectBeforeOperate));
 }
 
+/// a SELECT of g41v2 at index 7 with `seq` whose response asks for no confirm
+fn select(harness: &mut CoreHarness, seq: u8) {
+    harness.test_request_response(
+        &g41v2_control(FunctionCode::Select, seq, 7),
+        &control_response(false, seq, iin1::RESTART, 0),
+    );
+    harness.check_events(&selected());
+}
+
+/// the OPERATE that matches [`select`] with `seq`, answered with `status`
+fn operate(harness: &mut CoreHarness, seq: u8, status: u8) {
+    harness.test_request_response(
+        &g41v2_control(FunctionCode::Operate, seq, 7),
+        &control_response(false, seq, iin1::RESTART, status),
+    );
+}
+
+/// Table 4-9: the master's CONFIRM of an unsolicited response isn't a request, so it doesn't end
+/// the selection (#501)
+#[test]
+fn unsolicited_confirm_between_select_and_operate_keeps_the_selection() {
+    let mut harness = new_harness(get_default_unsolicited_config());
+    harness.confirm_null_unsolicited();
+    harness.enable_unsolicited();
+
+    select(&mut harness, 1);
+    harness.send_unsolicited_event();
+    harness.confirm_unsolicited(1, 0..1, empty_buffer_state());
+
+    operate(&mut harness, 2, status::SUCCESS);
+    harness.check_events(&operated(OperateType::SelectBeforeOperate));
+}
+
+#[test]
+fn select_retry_in_the_unsolicited_confirm_wait_keeps_the_selection() {
+    let mut harness = new_harness(get_default_unsolicited_config());
+    harness.confirm_null_unsolicited();
+    harness.enable_unsolicited();
+    harness.send_unsolicited_event();
+
+    select(&mut harness, 1);
+
+    // the retry of the SELECT repeats its response and keeps the selection
+    harness.test_request_response(
+        &g41v2_control(FunctionCode::Select, 1, 7),
+        &control_response(false, 1, iin1::RESTART, 0),
+    );
+
+    operate(&mut harness, 2, status::SUCCESS);
+    harness.check_events(&operated(OperateType::SelectBeforeOperate));
+}
+
+/// a deferred READ ends the selection, and a retry of the SELECT after it repeats the SELECT's
+/// response without selecting again
+#[test]
+fn select_retry_after_a_deferred_read_in_the_unsolicited_confirm_wait_does_not_restore_the_selection(
+) {
+    let mut harness = new_harness(get_default_unsolicited_config());
+    harness.confirm_null_unsolicited();
+    harness.enable_unsolicited();
+
+    select(&mut harness, 1);
+    harness.send_unsolicited_event();
+
+    // a READ that is deferred
+    harness.send_and_process(&read_class_0(5));
+    harness.expect_no_response();
+
+    // the retry of the SELECT repeats its response
+    harness.test_request_response(
+        &g41v2_control(FunctionCode::Select, 1, 7),
+        &control_response(false, 1, iin1::RESTART, 0),
+    );
+
+    operate(&mut harness, 2, status::NO_SELECT);
+}
+
 // ---------- READs during the confirm waits ----------
 
 /// Table 6-1 row 25: only the last READ is answered
@@ -494,7 +702,7 @@ fn requests_in_the_unsolicited_confirm_wait_discard_the_deferred_read() {
         (
             "DELAY_MEASURE",
             &delay_measure(2),
-            with_objects(empty_response(2, 0), &[0x34, 0x02, 0x07, 0x01, 0x00, 0x00]),
+            with_objects(empty_response(2, 0), &g52v2(0)),
         ),
         (
             "malformed",
@@ -639,7 +847,7 @@ fn request_retained_from_the_solicited_confirm_wait_is_reported_to_the_informati
     harness.record_requests_from_idle();
 
     harness.transaction(add_binary_event);
-    let expected = class_1_event_response(0, iin1::RESTART);
+    let expected = g2v1_response(0, iin1::RESTART, 0, 0..1);
     harness.test_request_response(&read_class_1(0), &expected);
     harness.check_events(&[
         from_idle(FunctionCode::Read, false, 0),
@@ -683,11 +891,6 @@ fn requests_in_the_unsolicited_confirm_wait_are_not_reported_to_the_information_
 const KEEP_ALIVE_PERIOD: Duration = Duration::from_secs(7);
 const ACTIVITY_AT: Duration = Duration::from_secs(4);
 
-fn keep_alive(mut config: OutstationConfig) -> OutstationConfig {
-    config.keep_alive = Some(Period::saturating(KEEP_ALIVE_PERIOD));
-    config
-}
-
 /// catches a link status request due a keep-alive period after the start, not after the request
 #[test]
 fn requests_in_idle_postpone_the_link_status_request() {
@@ -702,7 +905,7 @@ fn requests_in_idle_postpone_the_link_status_request() {
     ];
     for (case, request, response) in cases {
         named_case(case, || {
-            let mut harness = new_harness(keep_alive(get_default_config()));
+            let mut harness = new_harness(with_keep_alive(get_default_config(), KEEP_ALIVE_PERIOD));
             harness.advance(ACTIVITY_AT);
             harness.send_and_process(request);
             if !response.is_empty() {
@@ -734,7 +937,7 @@ fn fragments_in_the_solicited_confirm_wait_postpone_the_link_status_request() {
     ];
     for (case, fragment, event) in cases {
         named_case(case, || {
-            let mut harness = new_harness(keep_alive(get_default_config()));
+            let mut harness = new_harness(with_keep_alive(get_default_config(), KEEP_ALIVE_PERIOD));
             enter_solicited_confirm_wait(&mut harness);
             harness.advance(ACTIVITY_AT);
             harness.send_and_process(fragment);
@@ -769,7 +972,10 @@ fn requests_in_the_unsolicited_confirm_wait_postpone_the_link_status_request() {
     ];
     for (case, fragment) in cases {
         named_case(case, || {
-            let mut harness = new_harness(keep_alive(get_default_unsolicited_config()));
+            let mut harness = new_harness(with_keep_alive(
+                get_default_unsolicited_config(),
+                KEEP_ALIVE_PERIOD,
+            ));
             enter_unsolicited_confirm_wait(&mut harness);
 
             harness.advance(ACTIVITY_AT);
@@ -794,11 +1000,6 @@ fn requests_in_the_unsolicited_confirm_wait_postpone_the_link_status_request() {
 
 // ---------- requests that end the solicited confirm wait while an unsolicited response is due ----------
 
-/// READ class 3, which has no events in these tests
-const fn read_class_3(seq: u8) -> [u8; 5] {
-    [0xC0 | seq, 0x01, 60, 4, 0x06]
-}
-
 /// a class 2 event at binary input `index`
 fn add_class_2_event(db: &mut Database, index: u16) {
     db.add(
@@ -811,19 +1012,6 @@ fn add_class_2_event(db: &mut Database, index: u16) {
         &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
         UpdateOptions::default(),
     );
-}
-
-/// a buffer with one class 2 binary input event
-fn class_2_binary() -> BufferState {
-    let mut state = empty_buffer_state();
-    state.classes.num_class_2 = 1;
-    state.types.num_binary_input = 1;
-    state
-}
-
-/// the response to READ class 1 with the binary event at index 0, which asks for a confirm
-fn class_1_event_response(seq: u8, iin1: u8) -> Vec<u8> {
-    with_objects(solicited(seq, true, iin1, 0), &g2v1_events(0..1))
 }
 
 /// the unsolicited response with sequence 1 and the class 2 event at index 1
@@ -839,24 +1027,12 @@ fn solicited_confirm_wait_with_unsolicited_due() -> CoreHarness {
     harness.confirm_null_unsolicited();
     harness.test_request_response(ENABLE_UNSOLICITED_CLASS_2_SEQ_0, &empty_response(0, 0));
     harness.transaction(add_binary_event);
-    harness.test_request_response(&read_class_1(1), &class_1_event_response(1, iin1::RESTART));
+    harness.test_request_response(&read_class_1(1), &g2v1_response(1, iin1::RESTART, 0, 0..1));
     harness.check_events(&[Event::EnterSolicitedConfirmWait(1)]);
 
     harness.transaction(|db| add_class_2_event(db, 1));
     harness.record_requests_from_idle();
     harness
-}
-
-/// the master confirms the unsolicited response with the class 2 event, while the class 1 event
-/// is still pending
-fn confirm_class_2_unsolicited(harness: &mut CoreHarness) {
-    harness.send_and_process(&unsolicited_confirm(1));
-    harness.check_events(&[
-        Event::UnsolicitedConfirmReceived(1),
-        Event::BeginConfirm,
-        Event::Cleared(1),
-        Event::EndConfirm(class_1_binaries(1)),
-    ]);
 }
 
 /// longer than the confirm timeout and the unsolicited retry delay
@@ -948,7 +1124,8 @@ fn new_request_in_the_solicited_confirm_wait_is_answered_before_a_due_unsolicite
             }
             harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
 
-            confirm_class_2_unsolicited(&mut harness);
+            // which clears the class 2 event and leaves the class 1 event
+            harness.confirm_unsolicited(1, 1..2, class_1_binaries(1));
             harness.expect_silence(SILENCE);
         });
     }
@@ -986,7 +1163,7 @@ fn reads_in_the_solicited_confirm_wait_are_answered_before_a_due_unsolicited_res
     for seq in [2, 3] {
         harness.test_request_response(
             &read_class_1(seq),
-            &class_1_event_response(seq, iin1::RESTART | iin1::CLASS_2),
+            &g2v1_response(seq, iin1::RESTART | iin1::CLASS_2, 0, 0..1),
         );
         harness.check_events(&[
             Event::SolicitedConfirmWaitNewRequest,
@@ -995,23 +1172,15 @@ fn reads_in_the_solicited_confirm_wait_are_answered_before_a_due_unsolicited_res
         ]);
     }
 
-    harness.send_and_process(&confirm(3));
+    harness.confirm_solicited(
+        3,
+        0..1,
+        buffer_state(1, EventClass::Class2, PointType::BinaryInput),
+    );
     harness.expect_response(&class_2_unsolicited(iin1::RESTART));
-    harness.check_events(&[
-        Event::SolicitedConfirmReceived(3),
-        Event::BeginConfirm,
-        Event::Cleared(0),
-        Event::EndConfirm(class_2_binary()),
-        Event::EnterUnsolicitedConfirmWait(1),
-    ]);
+    harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
 
-    harness.send_and_process(&unsolicited_confirm(1));
-    harness.check_events(&[
-        Event::UnsolicitedConfirmReceived(1),
-        Event::BeginConfirm,
-        Event::Cleared(1),
-        Event::EndConfirm(empty_buffer_state()),
-    ]);
+    harness.confirm_unsolicited(1, 1..2, empty_buffer_state());
     harness.expect_silence(SILENCE);
 }
 
@@ -1061,8 +1230,8 @@ fn request_in_the_solicited_confirm_wait_of_a_deferred_read_is_answered_before_a
 
     harness.send_and_process(&read_class_1(1));
     harness.expect_no_response();
-    confirm_class_2_unsolicited(&mut harness);
-    harness.expect_response(&class_1_event_response(1, iin1::RESTART));
+    harness.confirm_unsolicited(1, 1..2, class_1_binaries(1));
+    harness.expect_response(&g2v1_response(1, iin1::RESTART, 0, 0..1));
     harness.check_events(&[Event::EnterSolicitedConfirmWait(1)]);
 
     harness.transaction(|db| add_class_2_event(db, 2));

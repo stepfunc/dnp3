@@ -929,12 +929,7 @@ impl Model {
                 self.expect_write(&response, "repeated response");
                 self.repeated_wait(seq)
             }
-            Function::DelayMeasure => self.respond(
-                seq,
-                0,
-                &[0x34, 0x02, 0x07, 0x01, 0x00, 0x00],
-                "DELAY_MEASURE response",
-            ),
+            Function::DelayMeasure => self.respond(seq, 0, &g52v2(0), "DELAY_MEASURE response"),
             Function::ClearRestart => {
                 self.restart = false;
                 self.callbacks.push(Event::ClearRestartIIN);

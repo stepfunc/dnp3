@@ -21,35 +21,14 @@ use crate::app::BufferSize;
 use crate::outstation::database::*;
 use crate::outstation::tests::harness::core_harness::{new_harness_with, CoreHarness};
 use crate::outstation::tests::harness::*;
-use crate::outstation::BufferState;
+use crate::outstation::{BufferState, PointType};
 use crate::util::test_support::named_case;
 
-/// g60v2 (class 1)
-const CLASS_1: &[u8] = &[0x3C, 0x02, 0x06];
-/// g60v1 (class 0)
-const CLASS_0: &[u8] = &[0x3C, 0x01, 0x06];
-/// g0v254 (all attributes) of every set
-const ALL_ATTRIBUTES: &[u8] = &[0x00, 0xFE, 0x06];
 /// g110v0 (all static octet strings)
 const ALL_STATIC_OCTET_STRINGS: &[u8] = &[110, 0, 0x06];
 
 /// binary flags: ONLINE and state true
 const BINARY_TRUE: u8 = 0x81;
-/// flags of a point that has never been updated: RESTART
-const RESTART: u8 = 0x02;
-
-// control fields of each response in a series
-const FIR_FIN: u8 = 0xC0;
-const FIR_FIN_CON: u8 = 0xE0;
-const FIR_CON: u8 = 0xA0;
-const FIN_CON_SEQ_1: u8 = 0x61;
-const FIN_SEQ_1: u8 = 0x41;
-const CON_SEQ_1: u8 = 0x21;
-const FIN_SEQ_2: u8 = 0x42;
-
-/// a response header and a g2v1 header leave room for this many 3-byte events in a minimum
-/// fragment
-const EVENTS_IN_MIN_FRAGMENT: u16 = 80;
 
 /// a harness whose solicited fragments are `size` bytes, buffering 100 events of each type
 fn harness_with_buffer(size: usize) -> CoreHarness {
@@ -66,22 +45,6 @@ fn exact_fragment_for_events(count: u16) -> usize {
     4 + 5 + 3 * usize::from(count)
 }
 
-fn read(headers: &[&[u8]]) -> Vec<u8> {
-    let mut request = vec![0xC0, 0x01];
-    for header in headers {
-        request.extend_from_slice(header);
-    }
-    request
-}
-
-/// g1v2, 16-bit start/stop
-fn g1v2(start: u16, stop: u16) -> Vec<u8> {
-    let mut header = vec![0x01, 0x02, 0x01];
-    header.extend(start.to_le_bytes());
-    header.extend(stop.to_le_bytes());
-    header
-}
-
 /// a response with no IIN2 bits and the objects of each header
 fn response(control: u8, iin1: u8, objects: &[&[u8]]) -> Vec<u8> {
     let mut response = response_header(control, iin1, 0).to_vec();
@@ -91,14 +54,6 @@ fn response(control: u8, iin1: u8, objects: &[&[u8]]) -> Vec<u8> {
     response
 }
 
-/// g1v2 values with 16-bit start/stop, one flags byte per value
-fn g1v2_values(start: u16, flags: &[u8]) -> Vec<u8> {
-    let stop = start + u16::try_from(flags.len()).unwrap() - 1;
-    let mut bytes = g1v2(start, stop);
-    bytes.extend_from_slice(flags);
-    bytes
-}
-
 /// g20v1 values of 0 with RESTART, 16-bit start/stop
 fn g20v1_restart_values(start: u16, count: u16) -> Vec<u8> {
     let stop = start + count - 1;
@@ -106,7 +61,7 @@ fn g20v1_restart_values(start: u16, count: u16) -> Vec<u8> {
     bytes.extend(start.to_le_bytes());
     bytes.extend(stop.to_le_bytes());
     for _ in 0..count {
-        bytes.extend([RESTART, 0x00, 0x00, 0x00, 0x00]);
+        bytes.extend([RESTART_FLAG, 0x00, 0x00, 0x00, 0x00]);
     }
     bytes
 }
@@ -146,29 +101,6 @@ fn add_oversize_octet_string(db: &mut Database) {
     );
 }
 
-fn class_1_counter() -> BufferState {
-    let mut state = empty_buffer_state();
-    state.classes.num_class_1 = 1;
-    state.types.num_counter = 1;
-    state
-}
-
-/// confirm the response with `seq`, expecting it to clear the events with `cleared` ids and leave
-/// the `remaining` events
-fn confirm_fragment(
-    harness: &mut CoreHarness,
-    seq: u8,
-    cleared: Range<u64>,
-    remaining: BufferState,
-) {
-    harness.send_and_process(&confirm(seq));
-    harness.check_events(&[Event::SolicitedConfirmReceived(seq), Event::BeginConfirm]);
-    for id in cleared {
-        harness.check_events(&[Event::Cleared(id)]);
-    }
-    harness.check_events(&[Event::EndConfirm(remaining)]);
-}
-
 /// expect the first fragment of a series, then confirm it
 fn expect_first_and_confirm(
     harness: &mut CoreHarness,
@@ -178,7 +110,7 @@ fn expect_first_and_confirm(
 ) {
     harness.expect_response(first);
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
-    confirm_fragment(harness, 0, cleared, remaining);
+    harness.confirm_solicited(0, cleared, remaining);
 }
 
 // ---------- an octet string too large for any fragment ----------
@@ -207,20 +139,20 @@ fn unreadable_octet_string_ends_later_fragment_without_confirm() {
     harness.expect_response(&response(
         FIR_CON,
         iin1::RESTART,
-        &[&g1v2_values(0, &[RESTART])],
+        &[&g1v2_values(0, &[RESTART_FLAG])],
     ));
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
 
-    confirm_fragment(&mut harness, 0, 0..0, empty_buffer_state());
+    harness.confirm_solicited(0, 0..0, empty_buffer_state());
     harness.expect_response(&response_header(
-        FIN_SEQ_1,
+        FIN | 1,
         iin1::RESTART,
         iin2::PARAMETER_ERROR,
     ));
 
     harness.test_request_response(
         &read(&[&binary]),
-        &response(FIR_FIN, iin1::RESTART, &[&g1v2_values(0, &[RESTART])]),
+        &response(FIR_FIN, iin1::RESTART, &[&g1v2_values(0, &[RESTART_FLAG])]),
     );
 }
 
@@ -238,7 +170,7 @@ fn what_follows_events() -> [(&'static str, Vec<u8>, bool, Vec<u8>); 2] {
         ),
         (
             "attributes",
-            ALL_ATTRIBUTES.to_vec(),
+            header::ALL_ATTRIBUTES.to_vec(),
             true,
             encode_string(var::DEVICE_SERIAL_NUMBER, "S"),
         ),
@@ -252,7 +184,7 @@ fn events_that_exactly_fill_a_fragment_leave_what_follows_for_the_next() {
     let count = EVENTS_IN_MIN_FRAGMENT;
     assert_eq!(exact_fragment_for_events(count), <BufferSize>::MIN);
 
-    for (case, header, serial_number, objects) in what_follows_events() {
+    for (case, following, serial_number, objects) in what_follows_events() {
         named_case(case, || {
             let mut harness = harness_with_buffer(<BufferSize>::MIN);
             harness.transaction(|db| {
@@ -262,12 +194,12 @@ fn events_that_exactly_fill_a_fragment_leave_what_follows_for_the_next() {
                 }
             });
 
-            harness.send_and_process(&read(&[CLASS_1, &header]));
+            harness.send_and_process(&read(&[header::CLASS_1, &following]));
             let first = response(FIR_CON, iin1::RESTART, &[&g2v1_events(0..count)]);
             assert_eq!(first.len(), <BufferSize>::MIN);
             expect_first_and_confirm(&mut harness, &first, 0..count.into(), class_1_binaries(0));
 
-            harness.expect_response(&response(FIN_SEQ_1, iin1::RESTART, &[&objects]));
+            harness.expect_response(&response(FIN | 1, iin1::RESTART, &[&objects]));
         });
     }
 }
@@ -300,7 +232,7 @@ fn event_one_byte_past_a_fragment_moves_to_the_next_ahead_of_what_follows() {
     let binaries = BINARIES_BEFORE_COUNTER;
     let counter_id = u64::from(binaries);
 
-    for (case, header, serial_number, objects) in what_follows_events() {
+    for (case, following, serial_number, objects) in what_follows_events() {
         named_case(case, || {
             let mut harness = harness_with_buffer(COUNTER_ONE_BYTE_SHORT);
             harness.transaction(|db| {
@@ -310,32 +242,32 @@ fn event_one_byte_past_a_fragment_moves_to_the_next_ahead_of_what_follows() {
                 }
             });
 
-            harness.send_and_process(&read(&[CLASS_1, &header]));
+            harness.send_and_process(&read(&[header::CLASS_1, &following]));
             let first = response(
                 FIR_CON,
                 iin1::RESTART | iin1::CLASS_1,
                 &[&g2v1_events(0..binaries)],
             );
-            expect_first_and_confirm(&mut harness, &first, 0..binaries.into(), class_1_counter());
+            expect_first_and_confirm(
+                &mut harness,
+                &first,
+                0..binaries.into(),
+                buffer_state(1, EventClass::Class1, PointType::Counter),
+            );
 
             harness.expect_response(&response(
-                FIN_CON_SEQ_1,
+                FIN_CON | 1,
                 iin1::RESTART,
                 &[COUNTER_0_EVENT, &objects],
             ));
-            confirm_fragment(
-                &mut harness,
-                1,
-                counter_id..counter_id + 1,
-                class_1_binaries(0),
-            );
+            harness.confirm_solicited(1, counter_id..counter_id + 1, class_1_binaries(0));
         });
     }
 }
 
 /// flags of binaries 0 to `count - 1` where only binary 0 was updated
 fn first_binary_true(count: u16) -> Vec<u8> {
-    let mut flags = vec![RESTART; count.into()];
+    let mut flags = vec![RESTART_FLAG; count.into()];
     flags[0] = BINARY_TRUE;
     flags
 }
@@ -359,9 +291,9 @@ fn an_event_and_static_data_that_exactly_fill_a_fragment_are_sent_in_one() {
         ],
     );
     assert_eq!(expected.len(), <BufferSize>::MIN);
-    harness.test_request_response(&read(&[CLASS_1, &g1v2(0, count - 1)]), &expected);
+    harness.test_request_response(&read(&[header::CLASS_1, &g1v2(0, count - 1)]), &expected);
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
-    confirm_fragment(&mut harness, 0, 0..1, class_1_binaries(0));
+    harness.confirm_solicited(0, 0..1, class_1_binaries(0));
 }
 
 #[test]
@@ -370,7 +302,7 @@ fn static_value_one_byte_past_an_event_fragment_is_sent_in_the_next() {
     let mut harness = harness_with_buffer(<BufferSize>::MIN);
     harness.transaction(|db| add_binaries(db, count, 1));
 
-    harness.send_and_process(&read(&[CLASS_1, &g1v2(0, count - 1)]));
+    harness.send_and_process(&read(&[header::CLASS_1, &g1v2(0, count - 1)]));
     let flags = first_binary_true(count);
     let first = response(
         FIR_CON,
@@ -385,9 +317,9 @@ fn static_value_one_byte_past_an_event_fragment_is_sent_in_the_next() {
 
     // no events, so no confirm
     harness.expect_response(&response(
-        FIN_SEQ_1,
+        FIN | 1,
         iin1::RESTART,
-        &[&g1v2_values(count - 1, &[RESTART])],
+        &[&g1v2_values(count - 1, &[RESTART_FLAG])],
     ));
 }
 
@@ -410,12 +342,15 @@ fn static_data_and_an_attribute_that_exactly_fill_a_fragment_are_sent_in_one() {
         FIR_FIN,
         iin1::RESTART,
         &[
-            &g1v2_values(0, &vec![RESTART; count.into()]),
+            &g1v2_values(0, &vec![RESTART_FLAG; count.into()]),
             &encode_string(var::DEVICE_SERIAL_NUMBER, "S"),
         ],
     );
     assert_eq!(expected.len(), <BufferSize>::MIN);
-    harness.test_request_response(&read(&[&g1v2(0, count - 1), ALL_ATTRIBUTES]), &expected);
+    harness.test_request_response(
+        &read(&[&g1v2(0, count - 1), header::ALL_ATTRIBUTES]),
+        &expected,
+    );
 }
 
 #[test]
@@ -427,18 +362,79 @@ fn attribute_one_byte_past_a_static_fragment_is_sent_in_the_next() {
         define_serial_number(db, "SN");
     });
 
-    harness.send_and_process(&read(&[&g1v2(0, count - 1), ALL_ATTRIBUTES]));
+    harness.send_and_process(&read(&[&g1v2(0, count - 1), header::ALL_ATTRIBUTES]));
     let first = response(
         FIR_CON,
         iin1::RESTART,
-        &[&g1v2_values(0, &vec![RESTART; count.into()])],
+        &[&g1v2_values(0, &vec![RESTART_FLAG; count.into()])],
     );
     expect_first_and_confirm(&mut harness, &first, 0..0, class_1_binaries(0));
 
     harness.expect_response(&response(
-        FIN_SEQ_1,
+        FIN | 1,
         iin1::RESTART,
         &[&encode_string(var::DEVICE_SERIAL_NUMBER, "SN")],
+    ));
+}
+
+fn define_product_name(db: &mut Database, value: &str) {
+    db.define_attr(
+        AttrProp::default(),
+        StringAttr::ProductNameAndModel.with_value(value),
+    )
+    .unwrap();
+}
+
+// a response header and two 7-byte attribute headers leave 231 bytes for the values of a serial
+// number and a product name
+const SERIAL_LEN: usize = 115;
+const PRODUCT_LEN_TO_FILL: usize = <BufferSize>::MIN - 4 - 7 - 7 - SERIAL_LEN;
+
+#[test]
+fn attributes_that_exactly_fill_a_fragment_are_sent_in_one() {
+    let serial = "S".repeat(SERIAL_LEN);
+    let product = "P".repeat(PRODUCT_LEN_TO_FILL);
+    let mut harness = harness_with_buffer(<BufferSize>::MIN);
+    harness.transaction(|db| {
+        define_serial_number(db, &serial);
+        define_product_name(db, &product);
+    });
+
+    let expected = response(
+        FIR_FIN,
+        iin1::RESTART,
+        &[
+            &encode_string(var::DEVICE_SERIAL_NUMBER, &serial),
+            &encode_string(var::PRODUCT_NAME_AND_MODEL, &product),
+        ],
+    );
+    assert_eq!(expected.len(), <BufferSize>::MIN);
+    harness.test_request_response(&read(&[header::ALL_ATTRIBUTES]), &expected);
+}
+
+#[test]
+fn attribute_one_byte_past_a_fragment_is_sent_in_the_next() {
+    let serial = "S".repeat(SERIAL_LEN);
+    let product = "P".repeat(PRODUCT_LEN_TO_FILL + 1);
+    let mut harness = harness_with_buffer(<BufferSize>::MIN);
+    harness.transaction(|db| {
+        define_serial_number(db, &serial);
+        define_product_name(db, &product);
+    });
+
+    harness.send_and_process(&read(&[header::ALL_ATTRIBUTES]));
+    let first = response(
+        FIR_CON,
+        iin1::RESTART,
+        &[&encode_string(var::DEVICE_SERIAL_NUMBER, &serial)],
+    );
+    expect_first_and_confirm(&mut harness, &first, 0..0, empty_buffer_state());
+
+    // no events, so no confirm
+    harness.expect_response(&response(
+        FIN | 1,
+        iin1::RESTART,
+        &[&encode_string(var::PRODUCT_NAME_AND_MODEL, &product)],
     ));
 }
 
@@ -457,7 +453,7 @@ fn class_0_and_attributes_span_fragments_without_a_confirm_for_the_last() {
         define_serial_number(db, "S");
     });
 
-    harness.send_and_process(&read(&[CLASS_0, ALL_ATTRIBUTES]));
+    harness.send_and_process(&read(&[header::CLASS_0, header::ALL_ATTRIBUTES]));
     let first = response(
         FIR_CON,
         iin1::RESTART,
@@ -466,18 +462,18 @@ fn class_0_and_attributes_span_fragments_without_a_confirm_for_the_last() {
     expect_first_and_confirm(&mut harness, &first, 0..0, class_1_binaries(0));
 
     harness.expect_response(&response(
-        CON_SEQ_1,
+        CON | 1,
         iin1::RESTART,
         &[&g20v1_restart_values(
             COUNTERS_IN_MIN_FRAGMENT,
             COUNTERS_IN_MIN_FRAGMENT,
         )],
     ));
-    confirm_fragment(&mut harness, 1, 0..0, class_1_binaries(0));
+    harness.confirm_solicited(1, 0..0, class_1_binaries(0));
 
     // no events, so no confirm
     harness.expect_response(&response(
-        FIN_SEQ_2,
+        FIN | 2,
         iin1::RESTART,
         &[
             &g20v1_restart_values(2 * COUNTERS_IN_MIN_FRAGMENT, 6),
@@ -550,7 +546,7 @@ fn unsynchronized_g2v2_events_continue_after_a_new_cto_in_the_next_fragment() {
         }
     });
 
-    harness.send_and_process(&read(&[CLASS_1]));
+    harness.send_and_process(&read(&[header::CLASS_1]));
     let events: Vec<_> = (0..count).map(|i| (i, BINARY_TRUE, i)).collect();
     let first = response(
         FIR_CON,
@@ -564,7 +560,7 @@ fn unsynchronized_g2v2_events_continue_after_a_new_cto_in_the_next_fragment() {
     expect_first_and_confirm(&mut harness, &first, 0..count.into(), class_1_binaries(2));
 
     harness.expect_response(&response(
-        FIN_CON_SEQ_1,
+        FIN_CON | 1,
         iin1::RESTART,
         &[
             &cto(2, UNSYNCHRONIZED_START + u64::from(count)),
@@ -572,7 +568,7 @@ fn unsynchronized_g2v2_events_continue_after_a_new_cto_in_the_next_fragment() {
         ],
     ));
     let next = u64::from(count);
-    confirm_fragment(&mut harness, 1, next..next + 2, class_1_binaries(0));
+    harness.confirm_solicited(1, next..next + 2, class_1_binaries(0));
 }
 
 /// double-bit flags: ONLINE and state determined on
@@ -585,10 +581,7 @@ const CTO_EVENT_ONE_BYTE_SHORT: usize = 4 + 5 + 9 * 25 + 10 + 5 + 5 - 1;
 const SYNCHRONIZED_START: u64 = 2000;
 
 fn class_1_double_bits(count: usize) -> BufferState {
-    let mut state = empty_buffer_state();
-    state.classes.num_class_1 = count;
-    state.types.num_double_bit_binary_input = count;
-    state
+    buffer_state(count, EventClass::Class1, PointType::DoubleBitBinaryInput)
 }
 
 #[test]
@@ -621,7 +614,7 @@ fn unsynchronized_g4v2_event_whose_cto_does_not_fit_starts_the_next_fragment() {
         }
     });
 
-    harness.send_and_process(&read(&[CLASS_1]));
+    harness.send_and_process(&read(&[header::CLASS_1]));
     let events: Vec<_> = (0..absolute)
         .map(|i| (i, DOUBLE_BIT_ON, SYNCHRONIZED_START + u64::from(i)))
         .collect();
@@ -639,7 +632,7 @@ fn unsynchronized_g4v2_event_whose_cto_does_not_fit_starts_the_next_fragment() {
     );
 
     harness.expect_response(&response(
-        FIN_CON_SEQ_1,
+        FIN_CON | 1,
         iin1::RESTART,
         &[
             &cto(2, UNSYNCHRONIZED_START),
@@ -657,26 +650,10 @@ fn unsynchronized_g4v2_event_whose_cto_does_not_fit_starts_the_next_fragment() {
         ],
     ));
     let next = u64::from(absolute);
-    confirm_fragment(&mut harness, 1, next..next + 3, class_1_double_bits(0));
+    harness.confirm_solicited(1, next..next + 3, class_1_double_bits(0));
 }
 
 // ---------- unsolicited responses ----------
-
-/// confirm the unsolicited response with `seq`, expecting it to clear the events with `cleared`
-/// ids and leave `remaining` class 1 binary events
-fn confirm_unsolicited(
-    harness: &mut CoreHarness,
-    seq: u8,
-    cleared: Range<u64>,
-    remaining: BufferState,
-) {
-    harness.send_and_process(&unsolicited_confirm(seq));
-    harness.check_events(&[Event::UnsolicitedConfirmReceived(seq), Event::BeginConfirm]);
-    for id in cleared {
-        harness.check_events(&[Event::Cleared(id)]);
-    }
-    harness.check_events(&[Event::EndConfirm(remaining)]);
-}
 
 /// an outstation with unsolicited responses enabled for every class and fragments of `size`
 fn enabled_unsolicited_harness(size: usize) -> CoreHarness {
@@ -701,7 +678,7 @@ fn unsolicited_events_that_exactly_fill_a_fragment_are_sent_in_one() {
     assert_eq!(expected.len(), <BufferSize>::MIN);
     harness.expect_response(&expected);
     harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
-    confirm_unsolicited(&mut harness, 1, 0..count.into(), class_1_binaries(0));
+    harness.confirm_unsolicited(1, 0..count.into(), class_1_binaries(0));
 }
 
 #[test]
@@ -716,12 +693,7 @@ fn unsolicited_event_one_byte_past_a_fragment_is_sent_in_the_next_series() {
         &g2v1_events(0..count - 1),
     ));
     harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
-    confirm_unsolicited(
-        &mut harness,
-        1,
-        0..u64::from(count - 1),
-        class_1_binaries(1),
-    );
+    harness.confirm_unsolicited(1, 0..u64::from(count - 1), class_1_binaries(1));
 
     harness.expect_response(&unsolicited(
         2,
@@ -729,10 +701,5 @@ fn unsolicited_event_one_byte_past_a_fragment_is_sent_in_the_next_series() {
         &g2v1_events(count - 1..count),
     ));
     harness.check_events(&[Event::EnterUnsolicitedConfirmWait(2)]);
-    confirm_unsolicited(
-        &mut harness,
-        2,
-        u64::from(count - 1)..count.into(),
-        class_1_binaries(0),
-    );
+    harness.confirm_unsolicited(2, u64::from(count - 1)..count.into(), class_1_binaries(0));
 }

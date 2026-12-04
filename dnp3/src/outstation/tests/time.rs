@@ -36,11 +36,6 @@ fn write_last_recorded_time(seq: u8, count: u8, time: u64) -> Vec<u8> {
     write_time(seq, 3, &[0x07, count], count.into(), time)
 }
 
-/// g52v2, the processing delay in a DELAY_MEASURE response
-fn g52v2(delay: u16) -> Vec<u8> {
-    with_objects([0x34, 0x02, 0x07, 0x01], &delay.to_le_bytes())
-}
-
 const RECORDED_TIME: u64 = 1_000_000;
 
 /// RECORD_CURRENT_TIME with sequence `seq`, then wait `delay`
@@ -49,8 +44,10 @@ fn record_and_wait(harness: &mut CoreHarness, seq: u8, delay: Duration) {
     harness.advance(delay);
 }
 
+/// DELAY_MEASURE reports the application's processing delay, little-endian, and the WRITE of the
+/// absolute time reaches the application
 #[test]
-fn non_lan_procedure() {
+fn non_lan_procedure_reports_the_processing_delay_and_writes_the_absolute_time() {
     const TIME: u64 = 1_614_271_096_000;
     let mut harness = new_harness(get_default_config());
     harness.application_data.lock().unwrap().processing_delay = 0xCAFE;
