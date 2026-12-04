@@ -305,8 +305,12 @@ impl Router {
 }
 
 impl<L: Listen> AcceptTask<L> {
-    async fn run(mut self) -> Shutdown {
-        self.router.run(self.listener, self.shutdown_rx).await
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an async fn's future holds `self` twice, as its argument and as a local"
+    )]
+    fn run(mut self) -> impl Future<Output = Shutdown> {
+        async move { self.router.run(self.listener, self.shutdown_rx).await }
     }
 }
 

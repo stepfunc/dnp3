@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::fmt::Display;
+use std::future::Future;
 use std::time::Duration;
 
 use tokio_serial::SerialStream;
@@ -47,17 +48,19 @@ impl<S: RoleSession> SerialTask<S> {
         }
     }
 
-    pub(crate) async fn run(mut self) {
-        run_connection(&mut self).await;
-        let Self { session, port } = self;
-        let SerialLink {
-            mut listener, held, ..
-        } = port;
-        // a port opened before the task ran, and never used, is closed before the listener hears
-        // of the shutdown
-        drop(held);
-        session.finish().await;
-        listener.update(PortState::Shutdown).get().await;
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an async fn's future holds `self` twice, as its argument and as a local"
+    )]
+    pub(crate) fn run(mut self) -> impl Future<Output = ()> {
+        async move {
+            run_connection(&mut self).await;
+            // a port opened before the task ran, and never used, is closed before the listener
+            // hears of the shutdown
+            self.port.held = None;
+            self.session.finish().await;
+            self.port.listener.update(PortState::Shutdown).get().await;
+        }
     }
 }
 

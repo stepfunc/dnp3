@@ -149,44 +149,62 @@ impl OutstationTask {
 }
 
 impl Transport {
-    async fn run<A: OutstationApplication>(self, setup: OutstationSetup, application: A) {
-        match self {
-            Self::TcpClient(client) => {
-                let name = client.handler.endpoint_span_name();
-                let span = if client.is_tls() {
-                    tracing::info_span!("dnp3-outstation-tls-client", "endpoint" = ?name)
-                } else {
-                    tracing::info_span!("dnp3-outstation-tcp-client", "endpoint" = ?name)
-                };
-                let link_config = LinkConfig::stream(client.link_error_mode);
-                let session = session(Enabled::No, link_config, setup, application);
-                ClientTask::new(AnySession::new(session), client)
-                    .run()
-                    .instrument(span)
-                    .await
-            }
-            #[cfg(feature = "serial")]
-            Self::Serial(port, held) => {
-                let span = tracing::info_span!("dnp3-outstation-serial", "port" = ?port.path);
-                let session = session(Enabled::Yes, LinkConfig::serial(), setup, application);
-                crate::serial::task::SerialTask::new(port, held, AnySession::new(session))
-                    .run()
-                    .instrument(span)
-                    .await
-            }
-            Self::Udp(config) => {
-                let span = tracing::info_span!("dnp3-outstation-udp", "endpoint" = ?config.local);
-                let mut session = session(Enabled::Yes, config.link_config(), setup, application);
-                session.set_destination(PhysAddr::from(config.remote));
-                UdpTask::new(AnySession::new(session), config.factory(), config.retry)
-                    .run()
-                    .instrument(span)
-                    .await
-            }
-            Self::Server(route) => {
-                let session = session(Enabled::Yes, route.link_config, setup, application);
-                let span = route.span(session.outstation_address().raw_value());
-                route.into_adapter(session).run().instrument(span).await
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an async fn's future holds `self` twice, as its argument and as a local"
+    )]
+    fn run<A: OutstationApplication>(
+        self,
+        setup: OutstationSetup,
+        application: A,
+    ) -> impl Future<Output = ()> {
+        async move {
+            match self {
+                Self::TcpClient(client) => {
+                    let name = client.handler.endpoint_span_name();
+                    let span = if client.is_tls() {
+                        tracing::info_span!("dnp3-outstation-tls-client", "endpoint" = ?name)
+                    } else {
+                        tracing::info_span!("dnp3-outstation-tcp-client", "endpoint" = ?name)
+                    };
+                    let link_config = LinkConfig::stream(client.link_error_mode);
+                    let session = session(Enabled::No, link_config, setup, application);
+                    ClientTask::new(AnySession::new(session), client)
+                        .run()
+                        .instrument(span)
+                        .await
+                }
+                #[cfg(feature = "serial")]
+                Self::Serial(port, held) => {
+                    let span = tracing::info_span!("dnp3-outstation-serial", "port" = ?port.path);
+                    let session = session(Enabled::Yes, LinkConfig::serial(), setup, application);
+                    crate::serial::task::SerialTask::new(port, held, AnySession::new(session))
+                        .run()
+                        .instrument(span)
+                        .await
+                }
+                Self::Udp(config) => {
+                    let span =
+                        tracing::info_span!("dnp3-outstation-udp", "endpoint" = ?config.local);
+                    // the session is borrowed in a block, which keeps the future from holding it
+                    // beside the task it moves into
+                    let task = {
+                        let mut session =
+                            session(Enabled::Yes, config.link_config(), setup, application);
+                        session.set_destination(PhysAddr::from(config.remote));
+                        UdpTask::new(AnySession::new(session), config.factory(), config.retry)
+                    };
+                    task.run().instrument(span).await
+                }
+                Self::Server(route) => {
+                    // as above, a block keeps the borrowed session out of the future
+                    let (adapter, span) = {
+                        let session = session(Enabled::Yes, route.link_config, setup, application);
+                        let span = route.span(session.outstation_address().raw_value());
+                        (route.into_adapter(session), span)
+                    };
+                    adapter.run().instrument(span).await
+                }
             }
         }
     }

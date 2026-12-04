@@ -128,8 +128,8 @@ impl<S: RoleSession> Session<S> {
     }
 
     /// End the session for good once it has stopped: requests still queued fail with `Shutdown`
-    pub(crate) async fn finish(self) {
-        self.inner.finish().await
+    pub(crate) fn finish(self) -> impl Future<Output = ()> {
+        self.inner.finish()
     }
 
     pub(crate) fn enabled(&self) -> Enabled {
