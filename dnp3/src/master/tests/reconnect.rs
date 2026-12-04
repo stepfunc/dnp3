@@ -21,7 +21,6 @@ use crate::master::tests::harness::{
     create_rerunnable_association, AssocInfoEvent, ReadEvent, TestHarness,
 };
 use crate::master::{ReadType, TaskType};
-use crate::util::end::EndReason;
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::watchdog;
 
@@ -50,7 +49,7 @@ impl End {
 
     fn error(self) -> RunError {
         match self {
-            End::ConnectionDrop => RunError::End(EndReason::Io(ErrorKind::ConnectionReset.into())),
+            End::ConnectionDrop => RunError::Io(ErrorKind::ConnectionReset.into()),
             End::Disable => RunError::Stop(StopReason::Disable),
         }
     }

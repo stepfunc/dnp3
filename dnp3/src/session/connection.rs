@@ -82,7 +82,8 @@ async fn run_enabled<C: Connection>(connection: &mut C) -> Result<Infallible, St
         };
         let err = match connection.session().run(&mut phys).await {
             RunError::Stop(reason) => return Err(reason),
-            RunError::End(reason) => reason,
+            RunError::Link(fault) => EndReason::Link(fault),
+            RunError::Io(fault) => EndReason::Io(fault),
         };
         let delay = connection.failed(peer, err).await;
         // dropped here, or after the wait

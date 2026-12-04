@@ -20,6 +20,7 @@ use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer};
 use crate::transport::mock::reader::RxFrameInfo;
 use crate::transport::mock::MockTransport;
+use crate::util::end::IoFault;
 use crate::util::lifecycle::{Enabled, RunError};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -230,7 +231,7 @@ impl Harness<Connected> {
     }
 
     /// Drop the link via an injected read error and recover the task, asserting the
-    /// session terminated with a `RunError::End`. The task (and its `DatabaseHandle`)
+    /// session ended with that I/O error. The task (and its `DatabaseHandle`)
     /// survive into the returned disconnected harness.
     pub(crate) async fn drop_link(self) -> Harness<Disconnected> {
         let Harness {
@@ -245,10 +246,8 @@ impl Harness<Connected> {
 
         io.read_error(std::io::ErrorKind::ConnectionReset);
         let (task, err) = session.await.expect("outstation task panicked");
-        assert!(
-            matches!(err, RunError::End(_)),
-            "expected RunError::End but got {err:?}"
-        );
+        let reset = IoFault::from(std::io::ErrorKind::ConnectionReset);
+        assert_eq!(err, RunError::Io(reset));
 
         Harness {
             handle,

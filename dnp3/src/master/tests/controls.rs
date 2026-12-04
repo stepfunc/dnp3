@@ -30,7 +30,7 @@ use crate::master::{
     AssociationHandle, CommandBuilder, CommandHeaders, CommandMode, CommandSupport, MasterChannel,
     MasterChannelConfig, MasterConfig, ReadRequest, TaskError, TaskType,
 };
-use crate::util::end::{EndReason, IoFault};
+use crate::util::end::IoFault;
 use crate::util::lifecycle::{Enabled, RunError};
 use crate::util::test_support::watchdog;
 
@@ -324,10 +324,7 @@ async fn operate_no_ack_fails_if_the_write_fails() {
         assert_eq!(result, Err(TaskErrorKind::Io(err).into()));
 
         // the I/O error ends the session
-        assert_eq!(
-            (&mut harness.task).await.unwrap(),
-            RunError::End(EndReason::Io(err))
-        );
+        assert_eq!((&mut harness.task).await.unwrap(), RunError::Io(err));
         assert_eq!(
             harness.assoc_events.pop(),
             [

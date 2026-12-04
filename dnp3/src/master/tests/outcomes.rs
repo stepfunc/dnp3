@@ -50,7 +50,7 @@ use crate::master::{
     FileHandle, FileMode, FileReadConfig, MasterChannel, OpenFile, ReadRequest, ReadType, Request,
     TaskError, TaskType, TimeSyncError, TimeSyncProcedure,
 };
-use crate::util::end::{EndReason, IoFault};
+use crate::util::end::IoFault;
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::watchdog;
 
@@ -638,7 +638,7 @@ async fn every_task_fails_with_an_io_error_when_its_confirm_write_fails() {
             );
             assert_eq!(
                 (&mut started.harness.task).await.unwrap(),
-                RunError::End(EndReason::Io(err)),
+                RunError::Io(err),
                 "{kind:?}"
             );
             assert_eq!(
@@ -846,7 +846,7 @@ async fn every_task_fails_with_an_io_error_when_the_connection_drops() {
             );
             assert_eq!(
                 (&mut started.harness.task).await.unwrap(),
-                RunError::End(EndReason::Io(err)),
+                RunError::Io(err),
                 "{kind:?}"
             );
             assert_eq!(

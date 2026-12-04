@@ -30,7 +30,6 @@ use crate::master::{
     ReadType, TaskError, TaskType,
 };
 use crate::phys::PhysLayer;
-use crate::util::end::EndReason;
 use crate::util::lifecycle::{Enabled, RunError};
 use crate::util::test_support::watchdog;
 
@@ -438,10 +437,7 @@ async fn a_task_fails_with_the_link_fault_that_ends_the_session() {
             task.await.unwrap().0,
             Err(TaskErrorKind::Link(fault).into())
         );
-        assert_eq!(
-            harness.task.await.unwrap(),
-            RunError::End(EndReason::Link(fault))
-        );
+        assert_eq!(harness.task.await.unwrap(), RunError::Link(fault));
     })
     .await;
 }

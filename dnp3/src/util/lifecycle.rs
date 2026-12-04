@@ -7,7 +7,8 @@
 //! Shared enablement and termination types for sessions and connection runners.
 
 use crate::app::Shutdown;
-use crate::util::end::EndReason;
+use crate::link::error::LinkFault;
+use crate::util::end::{EndReason, IoFault};
 
 /// Just used to avoid bool in methods
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -36,20 +37,23 @@ impl std::fmt::Display for StopReason {
     }
 }
 
-/// Communication sessions might terminate due to being explicitly stopped or because their was some I/O error
+/// Why a session run ended: stopped by the user, or failed at the link layer or in I/O
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) enum RunError {
     /// Stopped by the user
     Stop(StopReason),
-    /// Ended by an I/O error or a link-layer fault, never a stop
-    End(EndReason),
+    /// The link layer failed
+    Link(LinkFault),
+    /// The underlying channel failed or closed
+    Io(IoFault),
 }
 
 impl std::fmt::Display for RunError {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             RunError::Stop(err) => write!(f, "{err}"),
-            RunError::End(reason) => write!(f, "{reason}"),
+            RunError::Link(fault) => write!(f, "{fault}"),
+            RunError::Io(fault) => write!(f, "{fault}"),
         }
     }
 }
@@ -71,7 +75,8 @@ impl From<EndReason> for RunError {
         match reason {
             EndReason::Disabled => RunError::Stop(StopReason::Disable),
             EndReason::Shutdown => RunError::Stop(StopReason::Shutdown),
-            EndReason::Link(_) | EndReason::Io(_) => RunError::End(reason),
+            EndReason::Link(fault) => RunError::Link(fault),
+            EndReason::Io(fault) => RunError::Io(fault),
         }
     }
 }
@@ -95,7 +100,8 @@ impl From<RunError> for EndReason {
     fn from(err: RunError) -> Self {
         match err {
             RunError::Stop(reason) => reason.into(),
-            RunError::End(reason) => reason,
+            RunError::Link(fault) => EndReason::Link(fault),
+            RunError::Io(fault) => EndReason::Io(fault),
         }
     }
 }
