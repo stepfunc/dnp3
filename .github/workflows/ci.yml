@@ -1,5 +1,6 @@
-# While 2.0 is in development, pull requests skip the feature matrix and the MSRV check; manual
-# runs and tags run everything. The full configuration is kept in
+# While 2.0 is in development, pull requests skip the feature matrix and the MSRV check, and pull
+# requests into 2.0 skip the no-panic links (run locally instead); manual runs and tags run
+# everything. The full configuration is kept in
 # .github/ci-full/ci.yml.
 name: CI
 on:
@@ -192,16 +193,18 @@ jobs:
         run: rustup toolchain install
       - name: Cache the build
         # only PR runs cache, so tag and merge-queue builds never restore one a PR wrote, and this
-        # job builds nothing that ships
-        if: github.event_name == 'pull_request' # zizmor: ignore[cache-poisoning]
+        # job builds nothing that ships; PRs into 2.0 skip the links and run them locally
+        if: github.event_name == 'pull_request' && github.base_ref != '2.0' # zizmor: ignore[cache-poisoning]
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Link the parsers, encoders and responses with the no-panic check
+        if: (github.event_name != 'pull_request' || github.base_ref != '2.0')
         run: cargo test -p dnp3 --lib --release --no-run
         env:
           RUSTFLAGS: --cfg dnp3_no_panic
           CARGO_PROFILE_RELEASE_LTO: thin
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
       - name: Link them again with overflow checks on
+        if: (github.event_name != 'pull_request' || github.base_ref != '2.0')
         run: cargo test -p dnp3 --lib --release --no-run
         env:
           RUSTFLAGS: --cfg dnp3_no_panic
