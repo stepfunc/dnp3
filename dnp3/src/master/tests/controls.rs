@@ -16,9 +16,10 @@ use crate::app::format::write::{start_request, start_response};
 use crate::app::{BufferSize, ControlField, FunctionCode, Iin, ResponseFunction, Sequence};
 use crate::decode::AppDecodeLevel;
 use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode};
-use crate::master::association::{AssociationConfig, AssociationMap};
+use crate::master::association::AssociationConfig;
 use crate::master::error::{BadEncoding, TaskErrorKind};
 use crate::master::promise::Promise;
+use crate::master::session::core::MasterCore;
 use crate::master::session::task::MasterTask;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
 use crate::master::tasks::read::SingleReadTask;
@@ -384,28 +385,28 @@ async fn operate_no_ack_fails_without_a_connection() {
     watchdog(async {
         let address = EndpointAddress::try_new(1024).unwrap();
         let clock = TokioClock::new();
-        let mut associations = AssociationMap::new();
-        associations
-            .register(
-                fragment_addr(address),
-                AssociationConfig::quiet(),
-                null(),
-                Now::read(&clock),
-            )
-            .unwrap();
+        let config = MasterChannelConfig::new(
+            MasterConfig::new(EndpointAddress::try_new(1).unwrap())
+                .tx_buffer_size(BufferSize::min())
+                .rx_buffer_size(BufferSize::min()),
+        )
+        .decode_level(AppDecodeLevel::Nothing.into());
+        let mut core = MasterCore::new(config.master.tx_buffer_size);
+        core.add_association(
+            fragment_addr(address),
+            AssociationConfig::quiet(),
+            null(),
+            Now::read(&clock),
+        )
+        .unwrap();
 
         let (channel, rx) = MasterChannel::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
-        let mut task = MasterTask::with_associations(
+        let mut task: MasterTask<_> = MasterTask::with_transport(
             Enabled::Yes,
             clock,
-            associations,
+            core,
             LinkConfig::stream(LinkErrorMode::Discard),
-            MasterChannelConfig::new(
-                MasterConfig::new(EndpointAddress::try_new(1).unwrap())
-                    .tx_buffer_size(BufferSize::min())
-                    .rx_buffer_size(BufferSize::min()),
-            )
-            .decode_level(AppDecodeLevel::Nothing.into()),
+            config,
             rx,
         );
         let association = AssociationHandle::new(address, channel.inner().clone());

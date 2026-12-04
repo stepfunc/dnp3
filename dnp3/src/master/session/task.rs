@@ -10,9 +10,9 @@ use super::core::{MasterCore, Output, Transmit};
 use crate::decode::DecodeLevel;
 use crate::link::error::LinkFault;
 use crate::link::LinkConfig;
-use crate::master::association::AssociationMap;
 use crate::master::completion::Complete;
 use crate::master::messages::{AssociationMsgType, MasterMsg, Message};
+use crate::master::poll::PollMsg;
 use crate::master::promise::PromiseFamily;
 use crate::master::{MasterApplication, MasterChannelConfig};
 use crate::phys::PhysLayer;
@@ -40,26 +40,15 @@ impl<A: MasterApplication> MasterTask<A> {
         config: MasterChannelConfig,
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
-        Self::with_associations(
+        let core = MasterCore::new(config.master.tx_buffer_size);
+        Self::with_transport(
             initial_state,
             TokioClock::new(),
-            AssociationMap::new(),
+            core,
             link_config,
             config,
             messages,
         )
-    }
-
-    /// A master with `associations`, created at times read from `clock`, which it goes on reading
-    pub(crate) fn with_associations(
-        enabled: Enabled,
-        clock: TokioClock,
-        associations: AssociationMap<A, PromiseFamily>,
-        link_config: LinkConfig,
-        config: MasterChannelConfig,
-        messages: RequestReceiver<Message<A>>,
-    ) -> Self {
-        Self::with_transport(enabled, clock, associations, link_config, config, messages)
     }
 
     pub(crate) fn seed_link(&mut self, seed_data: &[u8]) -> Result<(), LinkFault> {
@@ -79,11 +68,12 @@ impl<A: MasterApplication> MasterTask<A, crate::transport::mock::MockTransport> 
 }
 
 impl<A: MasterApplication, T: Transport> MasterTask<A, T> {
-    /// A master with `associations`, created at times read from `clock`, which it goes on reading
+    /// A master running `core` on `clock`. The timers of the associations and polls added so far
+    /// start now.
     pub(crate) fn with_transport(
         enabled: Enabled,
         clock: TokioClock,
-        associations: AssociationMap<A, PromiseFamily>,
+        mut core: Core<A>,
         link_config: LinkConfig,
         config: MasterChannelConfig,
         messages: RequestReceiver<Message<A>>,
@@ -95,8 +85,9 @@ impl<A: MasterApplication, T: Transport> MasterTask<A, T> {
             config.master.rx_buffer_size.value(),
         );
         reader.set_parse_options(config.master.parse_options());
+        core.start(Now::read(&clock));
         Self {
-            core: MasterCore::new(config.master.tx_buffer_size, associations),
+            core,
             driver: Driver {
                 clock,
                 reader,
@@ -137,7 +128,7 @@ impl<A: MasterApplication, T: Transport> MasterTask<A, T> {
     pub(crate) async fn process_next_message(&mut self) -> Result<(), StopReason> {
         self.driver
             .control
-            .next_message(self.core.associations(), self.driver.clock, false)
+            .next_message(&mut self.core, self.driver.clock, false)
             .await
     }
 
@@ -225,9 +216,7 @@ impl<A: MasterApplication, T: Transport> Driver<A, T> {
             }
             // tasks that keep ending without a write or a wait never reach the wait's handle
             // messages, so take the ones already queued here
-            Output::Repoll => Ok(self
-                .control
-                .process_queued(core.associations(), self.clock)?),
+            Output::Repoll => Ok(self.control.process_queued(core, self.clock)?),
         }
     }
 
@@ -265,7 +254,7 @@ impl<A: MasterApplication, T: Transport> Driver<A, T> {
         // biased, so a handle message, and with it a shutdown, wins over input or a deadline
         tokio::select! {
             biased;
-            res = self.control.next_message(core.associations(), self.clock, true) => {
+            res = self.control.next_message(core, self.clock, true) => {
                 res?;
                 return Ok(());
             }
@@ -296,27 +285,23 @@ impl<A: MasterApplication> TaskControl<A> {
     /// Receive and process the next handle message, at the time it's received on `clock`
     async fn next_message(
         &mut self,
-        associations: &mut AssociationMap<A, PromiseFamily>,
+        core: &mut Core<A>,
         clock: TokioClock,
         is_connected: bool,
     ) -> Result<(), StopReason> {
         let message = self.messages.receive().await?;
-        self.process(message, associations, Now::read(&clock), is_connected)
+        self.process(message, core, Now::read(&clock), is_connected)
     }
 
     /// Process the handle messages queued now without waiting, while connected, each at the time
     /// it's received on `clock`. Those queued meanwhile wait, so handles that keep sending can't
     /// hold up the tasks
-    fn process_queued(
-        &mut self,
-        associations: &mut AssociationMap<A, PromiseFamily>,
-        clock: TokioClock,
-    ) -> Result<(), StopReason> {
+    fn process_queued(&mut self, core: &mut Core<A>, clock: TokioClock) -> Result<(), StopReason> {
         for _ in 0..self.messages.queued() {
             let Some(message) = self.messages.try_receive() else {
                 return Ok(());
             };
-            self.process(message, associations, Now::read(&clock), true)?;
+            self.process(message, core, Now::read(&clock), true)?;
         }
         Ok(())
     }
@@ -326,36 +311,31 @@ impl<A: MasterApplication> TaskControl<A> {
     fn process(
         &mut self,
         message: Message<A>,
-        associations: &mut AssociationMap<A, PromiseFamily>,
+        core: &mut Core<A>,
         now: Now,
         is_connected: bool,
     ) -> Result<(), StopReason> {
         match message {
             Message::Master(msg) => {
-                self.process_master_message(msg, associations, now);
+                self.process_master_message(msg, core, now);
                 if is_connected && self.enabled != Enabled::Yes {
                     return Err(StopReason::Disable);
                 }
             }
-            Message::Association(msg) => match associations.get_mut(msg.address) {
+            Message::Association(msg) => match core.associations().get_mut(msg.address) {
                 Ok(association) => match msg.details {
                     AssociationMsgType::QueueTask(task) => {
                         association.queue_request(task, is_connected)
                     }
-                    AssociationMsgType::Poll(msg) => association.process_poll_message(now, msg),
                 },
                 Err(_) => msg.on_association_failure(),
             },
+            Message::Poll(msg) => process_poll_message(msg, core, now),
         }
         Ok(())
     }
 
-    fn process_master_message(
-        &mut self,
-        msg: MasterMsg<A>,
-        associations: &mut AssociationMap<A, PromiseFamily>,
-        now: Now,
-    ) {
+    fn process_master_message(&mut self, msg: MasterMsg<A>, core: &mut Core<A>, now: Now) {
         match msg {
             MasterMsg::EnableCommunication(enabled) => {
                 match enabled {
@@ -366,19 +346,41 @@ impl<A: MasterApplication> TaskControl<A> {
             }
             MasterMsg::AddAssociation(address, config, app, promise) => {
                 promise.complete(
-                    associations
-                        .register(address, config, *app, now)
+                    core.add_association(address, config, *app, now)
+                        .map(|_| ())
                         .map_err(Into::into),
                 );
             }
             MasterMsg::RemoveAssociation(address) => {
-                associations.remove(address);
+                core.associations().remove(address);
             }
             MasterMsg::SetDecodeLevel(level) => {
                 self.decode_level = level;
             }
             MasterMsg::GetDecodeLevel(promise) => {
                 promise.complete(Ok(self.decode_level));
+            }
+        }
+    }
+}
+
+/// Process a poll message received `now`. A handle that demands or removes a poll is told only
+/// that its message was queued, so a poll that no longer exists is only logged
+fn process_poll_message<A: MasterApplication>(msg: PollMsg, core: &mut Core<A>, now: Now) {
+    match msg {
+        PollMsg::Add(address, request, period, promise) => promise.complete(
+            core.add_poll(address, request, period, now)
+                .map_err(Into::into),
+        ),
+        PollMsg::Demand(id) => {
+            // the demand was only queued, so a stale handle would otherwise do nothing unseen
+            if let Err(err) = core.demand_poll(id, now) {
+                tracing::warn!("{err}");
+            }
+        }
+        PollMsg::Remove(id) => {
+            if let Err(err) = core.remove_poll(id) {
+                tracing::debug!("{err}");
             }
         }
     }

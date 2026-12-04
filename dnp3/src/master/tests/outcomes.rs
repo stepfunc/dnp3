@@ -1734,7 +1734,7 @@ async fn shutdown_fails_queued_requests_before_those_of_the_associations() {
     .await;
 }
 
-// catches a session that only observes shutdown while waiting or writing: the second poll, due
+// catches a session that only observes shutdown while waiting or writing: the second read, queued
 // with the first, would start after the first one's callback requested shutdown
 #[tokio::test(start_paused = true)]
 async fn a_shutdown_requested_by_a_task_callback_starts_no_other_task() {
@@ -1742,21 +1742,28 @@ async fn a_shutdown_requested_by_a_task_callback_starts_no_other_task() {
         let mut harness = create_association(AssociationConfig::quiet()).await;
         let app = TestApp::new().shutdown_on_failure(harness.master.clone());
         let mut events = app.assoc_events();
-        let association = harness
+        let other = harness
             .master
             .add_association(OTHER, AssociationConfig::quiet(), app)
             .await
             .unwrap();
-        // neither can be formatted, so the first fails without waiting
-        for _ in 0..2 {
-            let _poll = association
-                .add_poll(
-                    ReadRequest::new().add_all_objects(Variation::Group0(0)),
-                    Duration::from_secs(1),
-                )
+        let association = harness.association.clone();
+        let _running = tokio::spawn(async move {
+            association
+                .read(ReadRequest::new().add_classes(Classes::class0()))
                 .await
-                .unwrap();
-        }
+        });
+        next_request(&mut harness, 0, FunctionCode::Read).await;
+        // neither can be formatted, so the first fails without waiting. Both wait in the other
+        // association's queue for the running read
+        let _reads = tokio::spawn(async move {
+            let read = || other.read(ReadRequest::new().add_all_objects(Variation::Group0(0)));
+            tokio::join!(read(), read())
+        });
+        tokio::task::yield_now().await;
+        harness.barrier().await;
+
+        respond(&mut harness, empty_response(Sequence::new(0))).await;
         assert_eq!(
             (&mut harness.task).await.unwrap(),
             RunError::Stop(StopReason::Shutdown)
@@ -1769,7 +1776,7 @@ async fn a_shutdown_requested_by_a_task_callback_starts_no_other_task() {
         assert_eq!(
             starts,
             [AssocInfoEvent::TaskStart(
-                TaskType::PeriodicPoll,
+                TaskType::UserRead,
                 FunctionCode::Read,
                 Sequence::new(0)
             )]

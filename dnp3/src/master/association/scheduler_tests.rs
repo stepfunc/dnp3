@@ -62,6 +62,7 @@ use crate::app::format::write::start_response;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
 use crate::app::{ControlField, Iin1, Iin2, Period, ResponseFunction};
+use crate::master::completion::Complete;
 use crate::master::error::{TaskError, TaskErrorKind};
 use crate::master::request::ReadRequest;
 use crate::master::session::read::ReadOutcome;
@@ -766,7 +767,7 @@ struct System {
     /// by the order added
     addresses: Vec<EndpointAddress>,
     /// poll ids by association and the order added
-    polls: Vec<Vec<u64>>,
+    polls: Vec<Vec<PollId>>,
     /// the results of the user requests, by id
     requests: Vec<Slot<Result<(), TaskError>>>,
 }
@@ -787,9 +788,15 @@ impl MasterApplication for Clock {
 
 impl System {
     fn new() -> Self {
+        let time = MonotonicTime::from_elapsed(Duration::ZERO);
+        let mut map = AssociationMap::new();
+        map.start(Now {
+            monotonic: time,
+            wall: None,
+        });
         Self {
-            map: AssociationMap::new(),
-            time: MonotonicTime::from_elapsed(Duration::ZERO),
+            map,
+            time,
             addresses: Vec::new(),
             polls: Vec::new(),
             requests: Vec::new(),
@@ -860,7 +867,7 @@ impl System {
                 ReadTask::EventScan(classes) => Work::EventScan(*classes),
                 ReadTask::PeriodicPoll(poll) => self.polls[assoc]
                     .iter()
-                    .position(|id| *id == poll.id)
+                    .position(|id| id.serial == poll.run().serial)
                     .map_or(Work::Unexpected, Work::Poll),
             },
             Task::Solicited(SolicitedTask::NonRead(NonReadTask::Auto(task))) => match task {
@@ -1027,11 +1034,16 @@ fn apply(model: &mut Model, system: &mut System, mut running: Option<&mut Runnin
                         next: now.monotonic.saturating_add(period),
                     }));
                 }
-                let id = system.association(index).polls.add(
-                    ReadRequest::new().add_classes(Classes::all()),
-                    period,
-                    now.monotonic,
-                );
+                let id = system
+                    .map
+                    .add_poll(
+                        system.addresses[index],
+                        ReadRequest::new().add_classes(Classes::all()).into(),
+                        Period::saturating(period),
+                        now,
+                    )
+                    .ok()
+                    .unwrap();
                 system.polls[index].push(id);
             }
         }
@@ -1053,10 +1065,9 @@ fn apply(model: &mut Model, system: &mut System, mut running: Option<&mut Runnin
                     }
                 }
             }
-            let id = system.polls[index][poll];
-            system
-                .association(index)
-                .process_poll_message(now, PollMsg::Demand(id));
+            // a removed poll isn't found
+            let _: Result<(), PollErrorKind> =
+                system.map.demand_poll(system.polls[index][poll], now);
         }
         Event::RemovePoll(n, poll) => {
             let Some(index) = model.live(n) else {
@@ -1069,10 +1080,8 @@ fn apply(model: &mut Model, system: &mut System, mut running: Option<&mut Runnin
             if let Some(association) = model.association(index) {
                 association.polls[poll] = None;
             }
-            let id = system.polls[index][poll];
-            system
-                .association(index)
-                .process_poll_message(now, PollMsg::RemovePoll(id));
+            // a removed poll isn't found
+            let _: Result<(), PollErrorKind> = system.map.remove_poll(system.polls[index][poll]);
         }
     }
 }

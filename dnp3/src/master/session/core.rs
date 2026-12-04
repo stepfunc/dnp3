@@ -7,11 +7,15 @@
 use std::future::Future;
 
 use super::phase::{Phase, PollOutcome};
-use crate::app::BufferSize;
-use crate::master::association::AssociationMap;
+use crate::app::{BufferSize, Period};
+use crate::link::EndpointAddress;
+use crate::master::association::{AssociationConfig, AssociationEntry, AssociationMap};
 use crate::master::completion::Completions;
+use crate::master::error::{AssociationErrorKind, PollErrorKind};
+use crate::master::poll::PollId;
+use crate::master::request::{PollRequest, ReadRequest};
 use crate::master::MasterApplication;
-use crate::transport::{Outbound, TransportResponse};
+use crate::transport::{FragmentAddr, Outbound, TransportResponse};
 use crate::util::buffer::Buffer;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
@@ -22,26 +26,64 @@ use crate::util::end::EndReason;
 /// It has no clock: the driver passes the time into each call. Nor does it know how requesters
 /// wait for their results: each request carries a sink of the family `S`, which the core
 /// completes once, when the request ends.
-pub(super) struct MasterCore<A: MasterApplication, S: Completions> {
+pub(crate) struct MasterCore<A: MasterApplication, S: Completions> {
     phase: Phase<A, S>,
     tx: Buffer,
     associations: AssociationMap<A, S>,
 }
 
 impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
-    pub(super) fn new(
-        tx_buffer_size: BufferSize<249, 2048>,
-        associations: AssociationMap<A, S>,
-    ) -> Self {
+    pub(crate) fn new(tx_buffer_size: BufferSize<249, 2048>) -> Self {
         Self {
             phase: Phase::new(),
             tx: tx_buffer_size.create_buffer(),
-            associations,
+            associations: AssociationMap::new(),
         }
     }
 
-    pub(super) fn associations(&mut self) -> &mut AssociationMap<A, S> {
+    pub(crate) fn associations(&mut self) -> &mut AssociationMap<A, S> {
         &mut self.associations
+    }
+
+    /// Start the timers of the associations and polls added so far, such as keep-alives and
+    /// periodic polls, at `now`, the first time it's called. Those added later start when they're
+    /// added.
+    pub(crate) fn start(&mut self, now: Now) {
+        self.associations.start(now);
+    }
+
+    /// Add an association at `now`, unless the master has one with its address, returning it so
+    /// polls can be added to it
+    pub(crate) fn add_association(
+        &mut self,
+        address: FragmentAddr,
+        config: AssociationConfig,
+        app: A,
+        now: Now,
+    ) -> Result<AssociationEntry<'_, A, S>, AssociationErrorKind> {
+        self.associations.register(address, config, app, now)
+    }
+
+    /// Add a poll to the association with `address` at `now`. A poll whose READ can't be formatted
+    /// is disabled the first time it runs.
+    pub(crate) fn add_poll(
+        &mut self,
+        address: EndpointAddress,
+        request: ReadRequest,
+        period: Period,
+        now: Now,
+    ) -> Result<PollId, PollErrorKind> {
+        let request = PollRequest::from(request);
+        Ok(self.associations.add_poll(address, request, period, now)?)
+    }
+
+    /// Run the poll with `id` at `now`, or as soon as the master starts if it hasn't
+    pub(crate) fn demand_poll(&mut self, id: PollId, now: Now) -> Result<(), PollErrorKind> {
+        self.associations.demand_poll(id, now)
+    }
+
+    pub(crate) fn remove_poll(&mut self, id: PollId) -> Result<(), PollErrorKind> {
+        self.associations.remove_poll(id)
     }
 
     /// The tracing span of the task in progress, or none

@@ -11,6 +11,7 @@ use crate::app::{Iin, ObjectParseError, ParseErrorCause, Shutdown, Variation};
 use crate::link::error::LinkFault;
 use crate::link::EndpointAddress;
 use crate::master::association::NoAssociation;
+use crate::master::poll::PollId;
 use crate::transport::TransportResponseError;
 use crate::util::end::{EndReason, IoFault};
 
@@ -134,6 +135,9 @@ pub(crate) enum PollErrorKind {
     /// no association with the specified address exists
     #[error("no association with address: {0}")]
     NoSuchAssociation(EndpointAddress),
+    /// the association has no poll with this id: it was removed, or belongs to another association
+    #[error("association {} has no poll {}", .0.address, .0.serial)]
+    NoSuchPoll(PollId),
 }
 
 /// Errors that can occur when verifying the response to a command request

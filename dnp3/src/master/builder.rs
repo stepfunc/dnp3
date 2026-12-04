@@ -4,22 +4,23 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::collections::BTreeSet;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::time::Duration;
 
 use tracing::Instrument;
 
-use super::association::AssociationMap;
-use super::error::AssociationErrorKind;
+use super::association::AssociationEntry;
 use super::handler::UdpMasterChannel;
 use super::handler::{AssociationHandle, Channel, MasterChannel, MasterChannelConfig};
 use super::messages::Message;
 use super::poll::PollHandle;
-use super::request::ReadRequest;
+use super::promise::PromiseFamily;
+use super::request::{PollRequest, ReadRequest};
+use super::session::core::MasterCore;
 use super::session::task::MasterTask as InnerMasterTask;
 use super::{AssociationConfig, AssociationError, MasterApplication};
+use crate::app::Period;
 use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode};
 use crate::phys::PhysAddr;
 use crate::session::Session;
@@ -30,7 +31,7 @@ use crate::udp::factory::UdpFactory;
 use crate::udp::task::UdpTask;
 use crate::udp::UdpEndpoint;
 use crate::util::channel::RequestReceiver;
-use crate::util::clock::{Now, TokioClock};
+use crate::util::clock::{MonotonicTime, Now, TokioClock};
 use crate::util::lifecycle::Enabled;
 
 /// Builds a master on a stream-based channel (TCP, TLS or serial)
@@ -81,7 +82,7 @@ impl<A: MasterApplication> std::fmt::Debug for UdpMasterBuilder<A> {
 #[must_use = "the association is added either way; call .into_handle() to keep a handle to it"]
 pub struct AssociationBuilder<'a, A: MasterApplication> {
     handle: AssociationHandle<A>,
-    association: &'a mut PendingAssociation<A>,
+    entry: AssociationEntry<'a, A, PromiseFamily>,
 }
 
 impl<A: MasterApplication> std::fmt::Debug for AssociationBuilder<'_, A> {
@@ -110,31 +111,21 @@ impl<A: MasterApplication> std::fmt::Debug for MasterTask<A> {
     }
 }
 
-/// What a master builder gathers before it has a connection
+/// What a master builder gathers before it has a connection: the core the master runs, with the
+/// associations and polls added to it, whose timers start when the master does
 struct Setup<A: MasterApplication> {
     rx: RequestReceiver<Message<A>>,
     config: MasterChannelConfig,
     enabled: Enabled,
-    /// in the order they were added, which the master keeps
-    associations: Vec<PendingAssociation<A>>,
-    addresses: BTreeSet<EndpointAddress>,
+    core: MasterCore<A, PromiseFamily>,
 }
 
-/// An association added before the master runs, which the master creates when it starts
-struct PendingAssociation<A: MasterApplication> {
-    address: FragmentAddr,
-    config: AssociationConfig,
-    app: A,
-    polls: Vec<PendingPoll>,
-    /// the id of the next poll: the master numbers an association's polls from 0 as they're added
-    next_poll_id: u64,
-}
-
-/// A poll added before the master runs, whose timer starts when the master does
-struct PendingPoll {
-    request: ReadRequest,
-    period: Duration,
-}
+/// The time associations and polls are added at before the master runs. The core ignores it until
+/// it starts, so their timers start when the master runs, on a clock created in its runtime
+const BEFORE_RUN: Now = Now {
+    monotonic: MonotonicTime::from_elapsed(Duration::ZERO),
+    wall: None,
+};
 
 enum PhysLayerKind {
     Tcp(TcpClient),
@@ -253,8 +244,11 @@ impl<A: MasterApplication> AssociationBuilder<'_, A> {
     ///
     /// Requests made through the returned handle wait for the master to run.
     pub fn add_poll(&mut self, request: ReadRequest, period: Duration) -> PollHandle<A> {
-        let id = self.association.add_poll(request, period);
-        PollHandle::new(self.handle.clone(), id)
+        let request = PollRequest::from(request);
+        let id = self
+            .entry
+            .add_poll(request, Period::saturating(period), BEFORE_RUN);
+        self.handle.poll(id)
     }
 
     /// The handle to the association, releasing the builder's borrow
@@ -266,8 +260,8 @@ impl<A: MasterApplication> AssociationBuilder<'_, A> {
 impl<A: MasterApplication> MasterTask<A> {
     /// The future that runs the master
     ///
-    /// When it is first polled, it creates the associations added to the builder and starts their
-    /// timers, such as those of their polls. It completes when the master is shut down with
+    /// When it is first polled, it starts the timers of the associations added to the builder,
+    /// such as those of their polls. It completes when the master is shut down with
     /// [`MasterChannel::shutdown`], or when the channel and every handle made from it have been
     /// dropped.
     ///
@@ -281,12 +275,12 @@ impl<A: MasterApplication> MasterTask<A> {
 
 impl<A: MasterApplication> Setup<A> {
     fn new(config: MasterChannelConfig, rx: RequestReceiver<Message<A>>) -> Self {
+        let core = MasterCore::new(config.master.tx_buffer_size);
         Self {
             rx,
             config,
             enabled: Enabled::No,
-            associations: Vec::new(),
-            addresses: BTreeSet::new(),
+            core,
         }
     }
 
@@ -297,18 +291,12 @@ impl<A: MasterApplication> Setup<A> {
         config: AssociationConfig,
         app: A,
     ) -> Result<AssociationBuilder<'_, A>, AssociationError> {
-        if !self.addresses.insert(address.link) {
-            return Err(AssociationErrorKind::DuplicateAddress(address.link).into());
-        }
+        let entry = self
+            .core
+            .add_association(address, config, app, BEFORE_RUN)?;
         Ok(AssociationBuilder {
             handle: AssociationHandle::new(address.link, channel.clone()),
-            association: self.associations.push_mut(PendingAssociation {
-                address,
-                config,
-                app,
-                polls: Vec::new(),
-                next_poll_id: 0,
-            }),
+            entry,
         })
     }
 
@@ -316,43 +304,16 @@ impl<A: MasterApplication> Setup<A> {
         MasterTask { setup: self, phys }
     }
 
-    /// The master task, with the pending associations and their polls, each association created
-    /// at the time it's added, on the clock the task goes on reading
+    /// The master task, running the core, whose timers start now
     fn into_inner(self, link_config: LinkConfig) -> InnerMasterTask<A> {
-        let clock = TokioClock::new();
-        let mut associations = AssociationMap::new();
-        for pending in self.associations {
-            let now = Now::read(&clock);
-            let polls = pending.polls.into_iter().map(|x| (x.request, x.period));
-            // the builder refused duplicate addresses, so this can't fail
-            if let Err(err) = associations.register_with_polls(
-                pending.address,
-                pending.config,
-                pending.app,
-                polls,
-                now,
-            ) {
-                tracing::error!("association not added: {err}");
-            }
-        }
-        InnerMasterTask::with_associations(
+        InnerMasterTask::with_transport(
             self.enabled,
-            clock,
-            associations,
+            TokioClock::new(),
+            self.core,
             link_config,
             self.config,
             self.rx,
         )
-    }
-}
-
-impl<A: MasterApplication> PendingAssociation<A> {
-    /// Add a poll, returning the id the master gives it when it creates the association
-    fn add_poll(&mut self, request: ReadRequest, period: Duration) -> u64 {
-        let id = self.next_poll_id;
-        self.next_poll_id = id.wrapping_add(1);
-        self.polls.push(PendingPoll { request, period });
-        id
     }
 }
 
@@ -413,8 +374,8 @@ impl PhysLayerKind {
 mod tests {
     use super::*;
     use crate::app::{FunctionCode, Listener, MaybeAsync, Sequence, Shutdown};
-    use crate::master::messages::{AssociationMsgType, Message};
-    use crate::master::poll::PollMsg;
+    use crate::master::messages::Message;
+    use crate::master::poll::{PollId, PollMsg};
     use crate::master::test_fixtures::{null, NullHandler};
     use crate::master::{Classes, NoReader, ReadHandler, TaskType};
     use crate::tcp::{ClientConnectionHandler, ClientState, EndpointList};
@@ -500,15 +461,36 @@ mod tests {
         poll.demand().await.unwrap();
 
         match builder.setup.rx.receive().await.unwrap() {
-            Message::Association(msg) => {
-                assert_eq!(msg.address, address);
-                assert!(matches!(
-                    msg.details,
-                    AssociationMsgType::Poll(PollMsg::Demand(0))
-                ));
-            }
-            _ => panic!("expected an association message"),
+            Message::Poll(PollMsg::Demand(id)) => assert_eq!(id, poll.id),
+            _ => panic!("expected a poll message"),
         }
+    }
+
+    // catches poll serials numbered per association, from 0 for each, which would give the polls
+    // of two associations the same serial
+    #[test]
+    fn polls_of_two_associations_added_before_the_run_get_distinct_ids() {
+        let (mut builder, _channel) = MasterBuilder::new(config());
+        let mut ids = Vec::new();
+        for address in [endpoint(2048), endpoint(1024)] {
+            let mut association = add_stream_association(&mut builder, address).unwrap();
+            let poll = association.add_poll(class0(), Duration::from_secs(10));
+            ids.push(poll.id);
+        }
+
+        assert_eq!(
+            ids,
+            [
+                PollId {
+                    address: endpoint(2048),
+                    serial: 0
+                },
+                PollId {
+                    address: endpoint(1024),
+                    serial: 1
+                }
+            ]
+        );
     }
 
     #[test]

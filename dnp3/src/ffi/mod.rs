@@ -23,6 +23,7 @@ use crate::master::error::{
 };
 use crate::master::file::BlockNumber;
 use crate::master::file::{FileError, FileErrorKind};
+use crate::master::poll::PollId;
 use crate::master::Channel;
 use crate::master::{
     AssociationHandle, MasterApplication, MasterChannel, PollHandle, UdpMasterChannel,
@@ -97,14 +98,21 @@ pub fn association<A: MasterApplication>(
     AssociationHandle::new(address, requests.0.clone())
 }
 
-/// A handle to the poll with `id` on `association`, which the bindings identify by id
-pub fn poll<A: MasterApplication>(association: AssociationHandle<A>, id: u64) -> PollHandle<A> {
-    PollHandle::new(association, id)
+/// A handle to the poll with `serial` of the association with `address` on the master `requests`
+/// reach, which the bindings identify by the address and the serial
+///
+/// The master checks at dispatch that the association has a poll with this serial.
+pub fn poll<A: MasterApplication>(
+    address: EndpointAddress,
+    serial: u64,
+    requests: &Requests<A>,
+) -> PollHandle<A> {
+    PollHandle::new(requests.0.clone(), PollId { address, serial })
 }
 
-/// The id by which the bindings identify `poll`
+/// The serial by which the bindings identify `poll`, with the address of its association
 pub fn poll_id<A: MasterApplication>(poll: &PollHandle<A>) -> u64 {
-    poll.id
+    poll.id.serial
 }
 
 /// A file block number from its raw value, top bit included
@@ -288,6 +296,8 @@ pub enum PollErrorClass {
     Shutdown,
     /// Target association does not exist.
     NoSuchAssociation,
+    /// The association has no poll with this id.
+    NoSuchPoll,
 }
 
 impl From<PollError> for PollErrorClass {
@@ -295,6 +305,7 @@ impl From<PollError> for PollErrorClass {
         match err.0 {
             PollErrorKind::Shutdown => Self::Shutdown,
             PollErrorKind::NoSuchAssociation(_) => Self::NoSuchAssociation,
+            PollErrorKind::NoSuchPoll(_) => Self::NoSuchPoll,
         }
     }
 }

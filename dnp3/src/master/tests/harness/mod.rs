@@ -19,7 +19,8 @@ use crate::app::{BufferSize, FunctionCode, ResponseHeader, Sequence, Timeout, Ti
 use crate::decode::AppDecodeLevel;
 use crate::link::header::{FrameInfo, FrameType};
 use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode};
-use crate::master::association::{AssociationConfig, AssociationMap};
+use crate::master::association::AssociationConfig;
+use crate::master::session::core::MasterCore;
 use crate::master::session::task::MasterTask;
 use crate::master::test_fixtures::SYSTEM_TIME;
 use crate::master::tests::file::RecordingReader;
@@ -126,10 +127,11 @@ async fn create(
 
     // Create the master session
     let (master, rx) = MasterChannel::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
+    let core = MasterCore::new(task_config.master.tx_buffer_size);
     let mut task = MasterTask::<TestApp, MockTransport>::with_transport(
         Enabled::Yes,
         TokioClock::new(),
-        AssociationMap::new(),
+        core,
         LinkConfig::stream(LinkErrorMode::Discard),
         task_config,
         rx,

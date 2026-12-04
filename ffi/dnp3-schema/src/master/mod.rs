@@ -710,7 +710,7 @@ fn define_poll_id(lib: &mut LibraryBuilder) -> BackTraced<UniversalStructHandle>
         .add(
             "id",
             Primitive::U64,
-            "Unique poll id assigned by the association",
+            "Unique poll id assigned by the master",
         )?
         .doc("Poll identifier")?
         .end_fields()?

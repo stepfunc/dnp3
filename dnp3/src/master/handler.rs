@@ -16,8 +16,8 @@ use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
 use crate::master::build_task;
 use crate::master::error::{AssociationError, CommandError, PollError, TaskError, TimeSyncError};
-use crate::master::messages::{AssociationMsg, AssociationMsgType, MasterMsg, Message};
-use crate::master::poll::{PollHandle, PollMsg};
+use crate::master::messages::{MasterMsg, Message};
+use crate::master::poll::{PollHandle, PollId, PollMsg};
 use crate::master::promise::{Promise, PromiseFamily};
 use crate::master::request::{CommandHeaders, CommandMode, ReadRequest, TimeSyncProcedure};
 use crate::master::tasks::file::open::OpenFileRequest;
@@ -285,21 +285,12 @@ impl<A: MasterApplication> Channel<A> {
             .await
     }
 
-    async fn send_master_message(&self, msg: MasterMsg<A>) -> Result<(), Shutdown> {
-        self.sender.send(Message::Master(msg)).await
+    pub(crate) async fn send_poll_message(&self, msg: PollMsg) -> Result<(), Shutdown> {
+        self.sender.send(Message::Poll(msg)).await
     }
 
-    async fn send_association_message(
-        &self,
-        address: EndpointAddress,
-        msg: AssociationMsgType<A>,
-    ) -> Result<(), Shutdown> {
-        self.sender
-            .send(Message::Association(AssociationMsg {
-                address,
-                details: msg,
-            }))
-            .await
+    async fn send_master_message(&self, msg: MasterMsg<A>) -> Result<(), Shutdown> {
+        self.sender.send(Message::Master(msg)).await
     }
 }
 
@@ -465,12 +456,19 @@ impl<A: MasterApplication> AssociationHandle<A> {
         period: Duration,
     ) -> Result<PollHandle<A>, PollError> {
         let (promise, rx) = Promise::one_shot();
+        let period = Period::saturating(period);
         // the message carries no handle: a handle left in a queue the task can't drain would keep
         // the task alive after every other handle is dropped
-        self.send_poll_message(PollMsg::AddPoll(request, period, promise))
+        self.channel
+            .send_poll_message(PollMsg::Add(self.address, request, period, promise))
             .await?;
         let id = self.channel.sender.reply(rx).await?;
-        Ok(PollHandle::new(self.clone(), id))
+        Ok(self.poll(id))
+    }
+
+    /// A handle to the poll with `id`, one of this association's
+    pub(crate) fn poll(&self, id: PollId) -> PollHandle<A> {
+        PollHandle::new(self.channel.clone(), id)
     }
 
     /// Remove the association from the master
@@ -723,12 +721,6 @@ impl<A: MasterApplication> AssociationHandle<A> {
         self.channel
             .sender
             .send(build_task::message(self.address, task))
-            .await
-    }
-
-    pub(crate) async fn send_poll_message(&self, msg: PollMsg) -> Result<(), Shutdown> {
-        self.channel
-            .send_association_message(self.address, AssociationMsgType::Poll(msg))
             .await
     }
 }
