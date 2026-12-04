@@ -4,299 +4,144 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::outstation::database::{Add, AnalogDeadband, AnalogInputConfig, EventClass};
-use crate::outstation::tests::harness::*;
+//! READs of analog input dead bands (g34): each variation and qualifier, the default variation,
+//! saturation of the integer variations, and the IIN of ranges with points that aren't installed
 
-fn config(deadband: f64) -> AnalogInputConfig {
-    AnalogInputConfig {
-        deadband: AnalogDeadband::new(deadband).unwrap(),
-        ..Default::default()
+use crate::outstation::database::{Add, AnalogDeadband, AnalogInputConfig, Database, EventClass};
+use crate::outstation::tests::harness::core_harness::new_harness;
+use crate::outstation::tests::harness::*;
+use crate::util::test_support::named_case;
+
+/// analog input `index` with `deadband`
+fn add_analog(db: &mut Database, index: u16, deadband: f64) {
+    db.add(
+        index,
+        Some(EventClass::Class1),
+        AnalogInputConfig {
+            deadband: AnalogDeadband::new(deadband).unwrap(),
+            ..Default::default()
+        },
+    );
+}
+
+/// a READ of g34 with `variation`, followed by the qualifier and range bytes of `qualifier`
+fn read_g34(variation: u8, qualifier: &[u8]) -> Vec<u8> {
+    with_objects([0xC0, 0x01, 34, variation], qualifier)
+}
+
+/// g34 objects of `variation` for `start` to `stop`, with a 2-byte start and stop
+fn g34(variation: u8, start: u16, stop: u16, values: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![34, variation, 0x01];
+    bytes.extend(start.to_le_bytes());
+    bytes.extend(stop.to_le_bytes());
+    bytes.extend_from_slice(values);
+    bytes
+}
+
+/// all objects, then a 1-byte and a 2-byte start and stop over indices 7 to 8
+const QUALIFIERS: [(&str, &[u8]); 3] = [
+    ("all objects", &[0x06]),
+    ("1-byte range", &[0x00, 7, 8]),
+    ("2-byte range", &[0x01, 7, 0, 8, 0]),
+];
+
+/// Each variation is read with each qualifier of subset level 4, and g34v0 is answered with g34v3
+#[test]
+fn reads_each_variation_with_each_qualifier() {
+    // the dead bands of analog inputs 7 and 8 in each variation
+    let v1 = [42u16.to_le_bytes(), 300u16.to_le_bytes()].concat();
+    let v2 = [42u32.to_le_bytes(), 300u32.to_le_bytes()].concat();
+    let v3 = [42f32.to_le_bytes(), 300f32.to_le_bytes()].concat();
+    // (case, the variation read, the variation and values of the response)
+    let variations: [(&str, u8, u8, &[u8]); 4] = [
+        ("g34v0, as g34v3", 0, 3, &v3),
+        ("g34v1", 1, 1, &v1),
+        ("g34v2", 2, 2, &v2),
+        ("g34v3", 3, 3, &v3),
+    ];
+
+    for (variation_case, read_variation, response_variation, values) in variations {
+        for (qualifier_case, qualifier) in QUALIFIERS {
+            named_case(format!("{variation_case}, {qualifier_case}"), || {
+                let mut harness = new_harness(get_default_config());
+                harness.transaction(|db| {
+                    add_analog(db, 7, 42.0);
+                    add_analog(db, 8, 300.0);
+                });
+
+                harness.test_request_response(
+                    &read_g34(read_variation, qualifier),
+                    &with_objects(empty_response(0, 0), &g34(response_variation, 7, 8, values)),
+                );
+            });
+        }
     }
 }
 
-#[tokio::test]
-async fn read_g34_v1() {
-    let mut harness = new_harness(get_default_config());
+/// A dead band past the largest integer of g34v1 or g34v2 is read as that integer, and an
+/// infinite one as infinity in g34v3
+#[test]
+fn integer_variations_saturate() {
+    let u16_max = u16::MAX.to_le_bytes();
+    let u32_max = u32::MAX.to_le_bytes();
+    let infinity = f32::INFINITY.to_le_bytes();
+    // (case, the dead band, the variation, its value)
+    let cases: [(&str, f64, u8, &[u8]); 5] = [
+        ("g34v1 of 1e6", 1_000_000.0, 1, &u16_max),
+        ("g34v2 of 5e9", 5_000_000_000.0, 2, &u32_max),
+        ("g34v1 of infinity", f64::INFINITY, 1, &u16_max),
+        ("g34v2 of infinity", f64::INFINITY, 2, &u32_max),
+        ("g34v3 of infinity", f64::INFINITY, 3, &infinity),
+    ];
 
-    harness
-        .handle
-        .database
-        .transaction(|db| db.add(7, Some(EventClass::Class1), config(42.0)));
+    for (case, deadband, variation, value) in cases {
+        named_case(case, || {
+            let mut harness = new_harness(get_default_config());
+            harness.transaction(|db| add_analog(db, 7, deadband));
 
-    harness
-        .test_request_response(
-            &[0xC0, 0x01, 0x22, 0x01, 0x06],
-            &[
-                0xC0, 0x81, 0x80, 0x00, 0x22, 0x01, 0x01, 0x07, 0x00, 0x07, 0x00, 0x2A, 0x00,
-            ],
-        )
-        .await;
+            harness.test_request_response(
+                &read_g34(variation, &[0x06]),
+                &with_objects(empty_response(0, 0), &g34(variation, 7, 7, value)),
+            );
+        });
+    }
 }
 
-#[tokio::test]
-async fn read_g34_v1_by_range() {
-    let mut harness = new_harness(get_default_config());
-
-    harness
-        .handle
-        .database
-        .transaction(|db| db.add(7, Some(EventClass::Class1), config(42.0)));
-
-    harness
-        .test_request_response(
-            &[0xC0, 0x01, 0x22, 0x01, 0x00, 0x07, 0x07],
-            &[
-                0xC0, 0x81, 0x80, 0x00, 0x22, 0x01, 0x01, 0x07, 0x00, 0x07, 0x00, 0x2A, 0x00,
-            ],
-        )
-        .await;
-}
-
-#[tokio::test]
-async fn read_g34_v1_no_objects() {
-    let mut harness = new_harness(get_default_config());
-
-    // no analog inputs, so IIN2.1 (OBJECT_UNKNOWN)
-    harness
-        .test_request_response(&[0xC0, 0x01, 0x22, 0x01, 0x06], &[0xC0, 0x81, 0x80, 0x02])
-        .await;
-}
-
-#[tokio::test]
-async fn read_g34_v1_by_range_past_the_last_point() {
-    let mut harness = new_harness(get_default_config());
-
-    harness
-        .handle
-        .database
-        .transaction(|db| db.add(7, Some(EventClass::Class1), config(42.0)));
-
-    // 7 to 8, so IIN2.2 (PARAMETER_ERROR) with the value for 7
-    harness
-        .test_request_response(
-            &[0xC0, 0x01, 0x22, 0x01, 0x00, 0x07, 0x08],
-            &[
-                0xC0, 0x81, 0x80, 0x04, 0x22, 0x01, 0x01, 0x07, 0x00, 0x07, 0x00, 0x2A, 0x00,
-            ],
-        )
-        .await;
-}
-
-#[tokio::test]
-async fn read_g34_v1_by_range_without_installed_points() {
-    let mut harness = new_harness(get_default_config());
-
-    harness
-        .handle
-        .database
-        .transaction(|db| db.add(7, Some(EventClass::Class1), config(42.0)));
-
-    // 8 to 9, so IIN2.2 (PARAMETER_ERROR) with no values
-    harness
-        .test_request_response(
-            &[0xC0, 0x01, 0x22, 0x01, 0x00, 0x08, 0x09],
-            &[0xC0, 0x81, 0x80, 0x04],
-        )
-        .await;
-}
-
-#[tokio::test]
-async fn read_g34_v1_overflow() {
-    let mut harness = new_harness(get_default_config());
-
-    harness
-        .handle
-        .database
-        .transaction(|db| db.add(7, Some(EventClass::Class1), config(1000000.0)));
-
-    harness
-        .test_request_response(
-            &[0xC0, 0x01, 0x22, 0x01, 0x06],
-            &[
-                0xC0, 0x81, 0x80, 0x00, 0x22, 0x01, 0x01, 0x07, 0x00, 0x07, 0x00, 0xFF, 0xFF,
-            ],
-        )
-        .await;
-}
-
-#[tokio::test]
-async fn read_g34_v2() {
-    let mut harness = new_harness(get_default_config());
-
-    harness
-        .handle
-        .database
-        .transaction(|db| db.add(7, Some(EventClass::Class1), config(42.0)));
-
-    harness
-        .test_request_response(
-            &[0xC0, 0x01, 0x22, 0x02, 0x06],
-            &[
-                0xC0, 0x81, 0x80, 0x00, 0x22, 0x02, 0x01, 0x07, 0x00, 0x07, 0x00, 0x2A, 0x00, 0x00,
-                0x00,
-            ],
-        )
-        .await;
-}
-
-#[tokio::test]
-async fn read_g34_v2_overflow() {
-    let mut harness = new_harness(get_default_config());
-
-    harness
-        .handle
-        .database
-        .transaction(|db| db.add(7, Some(EventClass::Class1), config(5_000_000_000.0)));
-
-    harness
-        .test_request_response(
-            &[0xC0, 0x01, 0x22, 0x02, 0x06],
-            &[
-                0xC0, 0x81, 0x80, 0x00, 0x22, 0x02, 0x01, 0x07, 0x00, 0x07, 0x00, 0xFF, 0xFF, 0xFF,
-                0xFF,
-            ],
-        )
-        .await;
-}
-
-#[tokio::test]
-async fn read_g34_v3() {
-    let mut harness = new_harness(get_default_config());
-
-    harness
-        .handle
-        .database
-        .transaction(|db| db.add(7, Some(EventClass::Class1), AnalogInputConfig::default()));
-
-    harness
-        .test_request_response(
-            &[0xC0, 0x01, 0x22, 0x03, 0x06],
-            &[
-                0xC0, 0x81, 0x80, 0x00, 0x22, 0x03, 0x01, 0x07, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00,
-                0x00,
-            ],
-        )
-        .await;
-}
-
-#[tokio::test]
-async fn read_infinite_deadband_is_infinity_in_g34v3_and_saturates_the_integers() {
-    let mut harness = new_harness(get_default_config());
-
-    harness
-        .handle
-        .database
-        .transaction(|db| db.add(7, Some(EventClass::Class1), config(f64::INFINITY)));
-
-    // g34v1 saturates at u16::MAX
-    harness
-        .test_request_response(
-            &[0xC0, 0x01, 0x22, 0x01, 0x06],
-            &[
-                0xC0, 0x81, 0x80, 0x00, 0x22, 0x01, 0x01, 0x07, 0x00, 0x07, 0x00, 0xFF, 0xFF,
-            ],
-        )
-        .await;
-
-    // g34v2 saturates at u32::MAX
-    harness
-        .test_request_response(
-            &[0xC1, 0x01, 0x22, 0x02, 0x06],
-            &[
-                0xC1, 0x81, 0x80, 0x00, 0x22, 0x02, 0x01, 0x07, 0x00, 0x07, 0x00, 0xFF, 0xFF, 0xFF,
-                0xFF,
-            ],
-        )
-        .await;
-
-    // g34v3 is infinity
-    harness
-        .test_request_response(
-            &[0xC2, 0x01, 0x22, 0x03, 0x06],
-            &[
-                0xC2, 0x81, 0x80, 0x00, 0x22, 0x03, 0x01, 0x07, 0x00, 0x07, 0x00, 0x00, 0x00, 0x80,
-                0x7F,
-            ],
-        )
-        .await;
-}
-
-#[tokio::test]
-async fn read_g34_v0() {
-    let mut harness = new_harness(get_default_config());
-
-    harness
-        .handle
-        .database
-        .transaction(|db| db.add(7, Some(EventClass::Class1), AnalogInputConfig::default()));
-
-    harness
-        .test_request_response(
-            &[0xC0, 0x01, 0x22, 0x00, 0x06],
-            &[
-                0xC0, 0x81, 0x80, 0x00, 0x22, 0x03, 0x01, 0x07, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00,
-                0x00,
-            ],
-        )
-        .await;
-}
-
-/// the forms of the request header each READ of g34 is sent with: all objects, then 1-byte and
-/// 2-byte start-stop over indices 7 to 8
-const READ_QUALIFIERS: [&[u8]; 3] = [
-    &[0x06],
-    &[0x00, 0x07, 0x08],
-    &[0x01, 0x07, 0x00, 0x08, 0x00],
-];
-
-#[tokio::test]
-async fn read_g34_with_every_subset_level_4_qualifier() {
-    // the variation read, and the variation and objects of the response for indices 7 and 8
-    let variations: [(u8, u8, &[u8]); 4] = [
+/// With no analog inputs, a READ of all g34 sets OBJECT_UNKNOWN, and a range with indices that
+/// aren't installed sets PARAMETER_ERROR, with the values of those that are
+#[test]
+fn reads_of_points_that_are_not_installed_set_an_error() {
+    let g34v1_of_7 = g34(1, 7, 7, &42u16.to_le_bytes());
+    // (case, whether analog input 7 is installed, the qualifier of a g34v1 READ, the response)
+    let cases: [(&str, bool, &[u8], Vec<u8>); 3] = [
         (
-            0x00,
-            0x03,
-            &[0x00, 0x00, 0x28, 0x42, 0x00, 0x00, 0x96, 0x43],
-        ),
-        (0x01, 0x01, &[0x2A, 0x00, 0x2C, 0x01]),
-        (
-            0x02,
-            0x02,
-            &[0x2A, 0x00, 0x00, 0x00, 0x2C, 0x01, 0x00, 0x00],
+            "all objects of none",
+            false,
+            &[0x06],
+            empty_response(0, iin2::OBJECT_UNKNOWN).to_vec(),
         ),
         (
-            0x03,
-            0x03,
-            &[0x00, 0x00, 0x28, 0x42, 0x00, 0x00, 0x96, 0x43],
+            "a range past the last point",
+            true,
+            &[0x00, 7, 8],
+            with_objects(empty_response(0, iin2::PARAMETER_ERROR), &g34v1_of_7),
+        ),
+        (
+            "a range without installed points",
+            true,
+            &[0x00, 8, 9],
+            empty_response(0, iin2::PARAMETER_ERROR).to_vec(),
         ),
     ];
 
-    for (read_variation, response_variation, objects) in variations {
-        for qualifier in READ_QUALIFIERS {
+    for (case, installed, qualifier, response) in cases {
+        named_case(case, || {
             let mut harness = new_harness(get_default_config());
-            harness.handle.database.transaction(|db| {
-                db.add(7, Some(EventClass::Class1), config(42.0));
-                db.add(8, Some(EventClass::Class1), config(300.0));
-            });
+            if installed {
+                harness.transaction(|db| add_analog(db, 7, 42.0));
+            }
 
-            let mut request = vec![0xC0, 0x01, 0x22, read_variation];
-            request.extend_from_slice(qualifier);
-            let mut response = vec![
-                0xC0,
-                0x81,
-                0x80,
-                0x00,
-                0x22,
-                response_variation,
-                0x01,
-                0x07,
-                0x00,
-                0x08,
-                0x00,
-            ];
-            response.extend_from_slice(objects);
-
-            harness.test_request_response(&request, &response).await;
-        }
+            harness.test_request_response(&read_g34(1, qualifier), &response);
+        });
     }
 }
