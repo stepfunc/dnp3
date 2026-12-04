@@ -568,7 +568,9 @@ fn get_outstation_config_from_cli(cli: &CliArgs) -> OutstationConfig {
         cli.outstation_address,
         // master address
         cli.master_address,
-    );
+    )
+    // unsolicited responses are off by default
+    .unsolicited(true);
     // ANCHOR_END: outstation_config
     config
 }
@@ -704,6 +706,10 @@ impl OutstationApplication for ExampleOutstationApplication {
     fn end_write_analog_dead_bands(&mut self) -> MaybeAsync<()> {
         tracing::info!("end writing analog dead-bands: save them here");
         MaybeAsync::ready(())
+    }
+
+    fn support_assign_class(&mut self) -> bool {
+        true
     }
 
     fn begin_assign_class(&mut self) {

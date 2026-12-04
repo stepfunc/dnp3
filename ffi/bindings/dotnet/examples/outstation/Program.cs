@@ -208,6 +208,8 @@ class ExampleOutstation
             // master address
             MasterAddress
         );
+        // unsolicited responses are off by default
+        config.SetUnsolicited(true);
         // ANCHOR_END: outstation_config
         return config;
     }

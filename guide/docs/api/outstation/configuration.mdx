@@ -20,6 +20,8 @@ The following static configuration is required to create an outstation.
 
 `OutstationConfig` contains parameters that modify outstation behavior. See the generated API documentation for its settings. All have defaults except the master and outstation link addresses. Defaults aren't optimized for every use case, so you may need to adjust timeouts for higher latency links.
 
+Optional features are off until you turn them on: unsolicited responses, broadcast requests, the self address, and answering any master. The example outstations turn on unsolicited responses.
+
 <Tabs
 groupId="language"
 defaultValue="Rust"

@@ -26,17 +26,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::task::JoinHandle;
 
-pub(crate) fn get_default_config() -> OutstationConfig {
-    let mut config = get_default_unsolicited_config();
-    config.unsolicited = false;
-    config
-}
-
-pub(crate) fn get_default_unsolicited_config() -> OutstationConfig {
+/// The library's default configuration of the harness outstation
+pub(crate) fn get_library_default_config() -> OutstationConfig {
     OutstationConfig::new(
         EndpointAddress::try_new(10).unwrap(),
         EndpointAddress::try_new(1).unwrap(),
     )
+}
+
+/// The harness configuration: the library's defaults with broadcast processing on
+pub(crate) fn get_default_config() -> OutstationConfig {
+    get_library_default_config().broadcast(true)
+}
+
+/// The harness configuration with unsolicited responses on
+pub(crate) fn get_default_unsolicited_config() -> OutstationConfig {
+    get_default_config().unsolicited(true)
 }
 
 /// The database of the harness unless a test gives its own

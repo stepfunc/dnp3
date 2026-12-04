@@ -33,8 +33,7 @@ use crate::util::clock::{MonotonicClock, MonotonicTime, TokioClock};
 
 /// Configuration for a master association
 ///
-/// Start from [`AssociationConfig::default`] or [`AssociationConfig::quiet`] and change it with the
-/// setters.
+/// Start from [`AssociationConfig::default`] and change it with the setters.
 #[derive(Debug, Copy, Clone)]
 pub struct AssociationConfig {
     pub(crate) response_timeout: Timeout,

@@ -123,7 +123,7 @@ impl OutstationApplication for ffi::OutstationApplication {
     }
 
     fn support_assign_class(&mut self) -> bool {
-        ffi::OutstationApplication::support_assign_class(self).unwrap_or(true)
+        ffi::OutstationApplication::support_assign_class(self).unwrap_or(false)
     }
 
     fn begin_assign_class(&mut self) {

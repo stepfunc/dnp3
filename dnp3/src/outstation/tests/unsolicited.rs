@@ -165,6 +165,21 @@ async fn read_during_unsolicited_retry_delay_reports_unconfirmed_events() {
     harness.check_events(&[Event::EnterSolicitedConfirmWait(1)]);
 }
 
+/// No null unsolicited response comes first, and ENABLE UNSOLICITED is refused
+#[tokio::test(start_paused = true)]
+async fn unsolicited_responses_are_off_by_default() {
+    watchdog(async {
+        let mut harness = new_harness(get_library_default_config());
+        harness
+            .test_request_response(
+                ENABLE_UNSOLICITED_SEQ_0,
+                &empty_response(0, iin2::NO_FUNC_CODE_SUPPORT),
+            )
+            .await;
+    })
+    .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn read_after_disable_unsolicited_during_confirm_wait_reports_unconfirmed_events() {
     watchdog(async {

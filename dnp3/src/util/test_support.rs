@@ -56,12 +56,14 @@ impl OutstationApplication for NullApplication {}
 pub(crate) struct NullInformation;
 impl OutstationInformation for NullInformation {}
 
-/// The configuration of outstation `outstation` answering master `master`, with no event buffers
+/// The configuration of outstation `outstation` answering master `master`, with unsolicited
+/// responses on: the null unsolicited response is the first thing a running session sends
 pub(crate) fn outstation_config(outstation: u16, master: u16) -> OutstationConfig {
     OutstationConfig::new(
         EndpointAddress::try_new(outstation).unwrap(),
         EndpointAddress::try_new(master).unwrap(),
     )
+    .unsolicited(true)
 }
 
 /// A builder of the outstation `config` describes, with an empty database that buffers no events

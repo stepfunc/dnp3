@@ -91,11 +91,11 @@ async fn performs_direct_operate_no_ack_via_broadcast() {
 }
 
 #[tokio::test]
-async fn broadcast_support_can_be_disabled() {
-    let mut config = get_default_config();
-    config.broadcast = false;
-
-    let mut harness = new_harness_for_broadcast(config, BroadcastConfirmMode::Mandatory);
+async fn broadcast_is_ignored_by_default() {
+    let mut harness = new_harness_for_broadcast(
+        get_library_default_config(),
+        BroadcastConfirmMode::Mandatory,
+    );
 
     harness
         .send_and_process(DIRECT_OPERATE_NO_ACK_SEQ0_G41V2)

@@ -600,9 +600,9 @@ fn define_outstation_config(
         "set_broadcast",
         Primitive::Bool.into(),
         "Whether to process them",
-        doc("Set whether the outstation processes valid broadcast requests (default: true)"),
+        doc("Set whether the outstation processes valid broadcast requests (default: false)"),
     )?;
-    let set_unsolicited = setter(lib, "set_unsolicited", Primitive::Bool.into(), "Whether to support them", doc("Set whether the outstation processes ENABLE and DISABLE UNSOLICITED requests and produces unsolicited responses (default: true)").details("When false, it answers ENABLE and DISABLE UNSOLICITED requests with IIN2.0 (NO_FUNC_CODE_SUPPORT)."))?;
+    let set_unsolicited = setter(lib, "set_unsolicited", Primitive::Bool.into(), "Whether to support them", doc("Set whether the outstation processes ENABLE and DISABLE UNSOLICITED requests and produces unsolicited responses (default: false)").details("When false, it answers ENABLE and DISABLE UNSOLICITED requests with IIN2.0 (NO_FUNC_CODE_SUPPORT)."))?;
     let set_respond_to_any_master = setter(lib, "set_respond_to_any_master", Primitive::Bool.into(), "Whether to do so", doc("Set whether the outstation processes every request as if it came from the configured master address (default: false)").details("This can make the configuration of some systems easier, but shouldn't be used when unsolicited reporting is also required."))?;
     let set_max_unsolicited_retries = setter(
         lib,
@@ -1034,7 +1034,7 @@ fn define_outstation_application(
                             .details("Returning false answers them with IIN2.0 NO_FUNC_CODE_SUPPORT.")
                             .details("The outstation applies an accepted request to its database itself, and only to events generated afterwards: buffered events keep their class. It then reports the request with a single call to {interface:outstation_application.begin_assign_class()}, a call to {interface:outstation_application.assign_class_all()} or {interface:outstation_application.assign_class_range()} for each point header in request order, and a single call to {interface:outstation_application.end_assign_class()}. A request with any error changes nothing and makes none of these calls.")
              )?
-            .returns_with_default(PrimitiveValue::Bool(true), "True if the outstation should process ASSIGN_CLASS requests")?
+            .returns_with_default(PrimitiveValue::Bool(false), "True if the outstation should process ASSIGN_CLASS requests")?
             // an implementation that fails refuses the request instead of allowing it
             .fallback_on_failure(PrimitiveValue::Bool(false))?
             .end_callback()?
