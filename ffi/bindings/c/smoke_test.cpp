@@ -255,12 +255,11 @@ void run(State &state)
     runtime_config.num_core_threads = 2;
     dnp3::Runtime runtime(runtime_config);
 
-    auto server = dnp3::OutstationServer::create_tcp_server(runtime, dnp3::LinkErrorMode::close, endpoint);
-    auto filter = dnp3::AddressFilter::any();
-    auto outstation = server.add_outstation(dnp3::OutstationConfig(outstation_address, master_address, dnp3::EventBufferConfig::no_events()),
-                                            std::make_unique<OutstationApplication>(), std::make_unique<OutstationInformation>(),
-                                            std::make_unique<ControlHandler>(state),
-                                            dnp3::functional::connection_state_listener([](dnp3::ConnectionState) {}), filter);
+    dnp3::TcpServer tcp{std::string(endpoint)};
+    auto server = dnp3::OutstationServer::create(runtime, tcp, dnp3::LinkErrorMode::close);
+    dnp3::OutstationConfig outstation_config(outstation_address, master_address);
+    dnp3::DatabaseConfig database_config(dnp3::EventBufferConfig::no_events());
+    dnp3::OutstationBuilder builder(outstation_config, database_config);
     auto add_points = dnp3::functional::database_transaction([](dnp3::Database &db) {
         const dnp3::Flags online(dnp3::flag::online);
         db.add_binary_input(0, dnp3::EventClass::none, dnp3::BinaryInputConfig());
@@ -268,18 +267,41 @@ void run(State &state)
         db.update_binary_input(dnp3::BinaryInput(0, true, online, dnp3::Timestamp::invalid_timestamp()), dnp3::UpdateOptions::detect_event());
         db.update_analog_input(dnp3::AnalogInput(0, 42.0, online, dnp3::Timestamp::invalid_timestamp()), dnp3::UpdateOptions::detect_event());
     });
-    outstation.transaction(add_points);
+    builder.database(add_points);
+    auto filter = dnp3::AddressFilter::any();
+    auto outstation = server.start_outstation(builder, filter, dnp3::functional::connection_state_listener([](dnp3::ConnectionState) {}),
+                                              std::make_unique<OutstationApplication>(), std::make_unique<OutstationInformation>(),
+                                              std::make_unique<ControlHandler>(state));
+    // the started outstation took the builder: what's left only reports that it was consumed
+    try {
+        builder.database(add_points);
+        check(false, "a started builder is consumed");
+    }
+    catch (const dnp3::ParamException &ex) {
+        check(ex.error == dnp3::ParamError::consumed, "a started builder is consumed");
+    }
     server.bind();
 
     dnp3::EndpointList endpoints{std::string(endpoint)};
-    auto channel = dnp3::MasterChannel::create_tcp_channel(
-        runtime, dnp3::LinkErrorMode::close, dnp3::MasterChannelConfig(master_address), endpoints, dnp3::ConnectStrategy(),
-        dnp3::functional::client_state_listener([&state](dnp3::ClientState client_state) {
-            state.update([&]() { state.connected = client_state == dnp3::ClientState::connected; });
-        }));
+    dnp3::TcpClient client(endpoints);
+    client.set_listener(dnp3::functional::client_state_listener([&state](dnp3::ClientState client_state) {
+        state.update([&]() { state.connected = client_state == dnp3::ClientState::connected; });
+    }));
+    dnp3::MasterChannelConfig channel_config(master_address);
+    auto channel = dnp3::MasterChannel::start_tcp_client(runtime, channel_config, client);
+    // the channel took the client: what's left only reports that it was consumed
+    try {
+        client.set_no_delay(false);
+        check(false, "a client a master started on is consumed");
+    }
+    catch (const dnp3::ParamException &ex) {
+        check(ex.error == dnp3::ParamError::consumed, "a client a master started on is consumed");
+    }
     // no startup integrity poll or unsolicited setup, so only the test's own requests are made
-    const dnp3::AssociationConfig config(dnp3::EventClasses::none(), dnp3::EventClasses::none(), dnp3::Classes::none(),
-                                         dnp3::EventClasses::none());
+    dnp3::AssociationConfig config;
+    config.set_disable_unsol_classes(dnp3::EventClasses::none());
+    config.set_enable_unsol_classes(dnp3::EventClasses::none());
+    config.set_startup_integrity_classes(dnp3::Classes::none());
     auto association = channel.add_association(outstation_address, config, std::make_unique<ReadHandler>(state),
                                                std::make_unique<AssociationHandler>(), std::make_unique<AssociationInformation>());
     channel.enable();

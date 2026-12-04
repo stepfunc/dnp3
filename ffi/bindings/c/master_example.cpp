@@ -36,7 +36,7 @@ constexpr const char *SELF_SIGNED_ENTITY_KEY = "./certs/self_signed/entity1_key.
 
 dnp3::MasterChannel create_tcp_channel(dnp3::Runtime &runtime, const std::string &endpoint);
 dnp3::MasterChannel create_udp_channel(dnp3::Runtime &runtime, const std::string &local_endpoint);
-dnp3::MasterChannel create_serial_channel(dnp3::Runtime &runtime, const std::string &port);
+dnp3::MasterChannel create_serial_channel(dnp3::Runtime &runtime, const std::string &path);
 dnp3::MasterChannel create_tls_channel(dnp3::Runtime &runtime, const std::string &endpoint, const dnp3::TlsClientConfig &config);
 dnp3::AssociationId add_association(dnp3::MasterChannel &channel);
 dnp3::AssociationId add_udp_association(dnp3::MasterChannel &channel, const std::string &remote_endpoint);
@@ -132,16 +132,12 @@ int main(int argc, char *argv[])
 dnp3::MasterChannel create_tcp_channel(dnp3::Runtime &runtime, const std::string &endpoint)
 {
     // ANCHOR: create_tcp_channel
+    auto config = get_master_channel_config();
     dnp3::EndpointList endpoints(endpoint);
+    dnp3::TcpClient client(endpoints);
+    client.set_listener(create_client_state_listener());
 
-    auto channel = dnp3::MasterChannel::create_tcp_channel(
-        runtime,
-        dnp3::LinkErrorMode::close,
-        get_master_channel_config(),
-        endpoints,
-        dnp3::ConnectStrategy(),
-        create_client_state_listener()
-    );
+    auto channel = dnp3::MasterChannel::start_tcp_client(runtime, config, client);
     // ANCHOR_END: create_tcp_channel
     return channel;
 }
@@ -149,46 +145,36 @@ dnp3::MasterChannel create_tcp_channel(dnp3::Runtime &runtime, const std::string
 dnp3::MasterChannel create_udp_channel(dnp3::Runtime &runtime, const std::string &local_endpoint)
 {
     // ANCHOR: create_udp_channel
-    auto channel = dnp3::MasterChannel::create_udp_channel(
-        runtime,
-        get_master_channel_config(),
-        local_endpoint,
-        dnp3::LinkReadMode::datagram,
-        std::chrono::seconds(5) // retry binding the socket every 5 seconds
-    );
+    auto config = get_master_channel_config();
+    dnp3::UdpEndpoint endpoint(local_endpoint);
+
+    auto channel = dnp3::MasterChannel::start_udp(runtime, config, endpoint);
     // ANCHOR_END: create_udp_channel
     return channel;
 }
 
-dnp3::MasterChannel create_serial_channel(dnp3::Runtime &runtime, const std::string &port)
+dnp3::MasterChannel create_serial_channel(dnp3::Runtime &runtime, const std::string &path)
 {
     // ANCHOR: create_serial_channel
-    auto channel = dnp3::MasterChannel::create_serial_channel(
-        runtime,
-        get_master_channel_config(),
-        port,
-        dnp3::SerialSettings(),  // 9600 8N1, no flow control
-        std::chrono::seconds(1), // retry opening the port every second
-        create_port_state_listener()
-    );
+    auto config = get_master_channel_config();
+    dnp3::SerialPort port(path, dnp3::SerialSettings()); // 9600 8N1, no flow control
+    port.set_listener(create_port_state_listener());
+
+    auto channel = dnp3::MasterChannel::start_serial(runtime, config, port);
     // ANCHOR_END: create_serial_channel
     return channel;
 }
 
-dnp3::MasterChannel create_tls_channel(dnp3::Runtime &runtime, const std::string &endpoint, const dnp3::TlsClientConfig &config)
+dnp3::MasterChannel create_tls_channel(dnp3::Runtime &runtime, const std::string &endpoint, const dnp3::TlsClientConfig &tls_config)
 {
     // ANCHOR: create_tls_channel
+    auto config = get_master_channel_config();
     dnp3::EndpointList endpoints(endpoint);
+    dnp3::TcpClient client(endpoints);
+    client.set_listener(create_client_state_listener());
+    client.set_tls(tls_config);
 
-    auto channel = dnp3::MasterChannel::create_tls_channel(
-        runtime,
-        dnp3::LinkErrorMode::close,
-        get_master_channel_config(),
-        endpoints,
-        dnp3::ConnectStrategy(),
-        create_client_state_listener(),
-        config
-    );
+    auto channel = dnp3::MasterChannel::start_tcp_client(runtime, config, client);
     // ANCHOR_END: create_tls_channel
     return channel;
 }
@@ -196,9 +182,10 @@ dnp3::MasterChannel create_tls_channel(dnp3::Runtime &runtime, const std::string
 dnp3::AssociationId add_association(dnp3::MasterChannel &channel)
 {
     // ANCHOR: association_create
+    auto config = get_association_config();
     auto assoc = channel.add_association(
         OUTSTATION_ADDRESS,
-        get_association_config(),
+        config,
         create_read_handler(),
         create_association_handler(),
         create_association_information()
@@ -210,10 +197,11 @@ dnp3::AssociationId add_association(dnp3::MasterChannel &channel)
 dnp3::AssociationId add_udp_association(dnp3::MasterChannel &channel, const std::string &remote_endpoint)
 {
     // ANCHOR: association_create_udp
+    auto config = get_association_config();
     auto assoc = channel.add_udp_association(
         OUTSTATION_ADDRESS,
         remote_endpoint,
-        get_association_config(),
+        config,
         create_read_handler(),
         create_association_handler(),
         create_association_information()
@@ -439,7 +427,9 @@ dnp3::MasterChannelConfig get_master_channel_config()
 {
     // ANCHOR: master_channel_config
     dnp3::MasterChannelConfig config(MASTER_ADDRESS);
-    config.decode_level.application = dnp3::AppDecodeLevel::object_values;
+    dnp3::DecodeLevel level;
+    level.application = dnp3::AppDecodeLevel::object_values;
+    config.set_decode_level(level);
     // ANCHOR_END: master_channel_config
     return config;
 }
@@ -447,18 +437,13 @@ dnp3::MasterChannelConfig get_master_channel_config()
 dnp3::AssociationConfig get_association_config()
 {
     // ANCHOR: association_config
-    dnp3::AssociationConfig config(
-        // disable unsolicited first (Class 1/2/3)
-        dnp3::EventClasses::all(),
-        // after the integrity poll, enable unsolicited (Class 1/2/3)
-        dnp3::EventClasses::all(),
-        // perform startup integrity poll with Class 1/2/3/0
-        dnp3::Classes::all(),
-        // don't automatically scan Class 1/2/3 when the corresponding IIN bit is asserted
-        dnp3::EventClasses::none()
-    );
-    config.auto_time_sync = dnp3::AutoTimeSync::lan;
-    config.keep_alive = std::chrono::seconds(60);
+    // disables, then enables, unsolicited responses for Class 1/2/3 at startup, and performs a
+    // startup integrity poll with Class 1/2/3/0
+    dnp3::AssociationConfig config;
+    // don't automatically scan Class 1/2/3 when the corresponding IIN bit is asserted
+    config.set_event_scan_on_events_available(dnp3::EventClasses::none());
+    config.set_auto_time_sync(dnp3::AutoTimeSync::lan);
+    config.set_keep_alive(std::chrono::seconds(60));
     // ANCHOR_END: association_config
     return config;
 }

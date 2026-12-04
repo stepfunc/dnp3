@@ -81,8 +81,8 @@ values={[
 
 ## Adding outstations
 
-You can now associate one or more outstations with the `TCPServer`. The `TcpServer::addOutstation` method takes all the components discussed in previous sections, followed by an `AddressFilter`. This filter determines which masters are allowed to associate with a specific outstation.
-If the filter allows the same address(es) as an existing outstation's filter, then `TcpServer::addOutstation` will fail.
+You can now start one or more outstations on the server. `OutstationServer::startOutstation` takes the outstation's `OutstationBuilder` and an `AddressFilter`, followed by the callback interfaces discussed in previous sections. The filter determines which masters are allowed to associate with a specific outstation.
+If the filter allows the same address(es) as an existing outstation's filter, then `OutstationServer::startOutstation` fails. The outstation runs at once, and serves connections once the server is bound.
 
 <Tabs
 groupId="language"

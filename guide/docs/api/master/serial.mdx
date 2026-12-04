@@ -8,9 +8,9 @@ slug: /api/master/serial
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-Use the `MasterChannel::createSerialChannel` method to create a channel bound to a serial port. It requires the same serial port configuration parameters as the outstation serial port API.
+Create a `SerialPort` and start the channel on it with `MasterChannel::startSerial` in the bindings, or `MasterBuilder::serial` in Rust. The port takes the same parameters as an outstation's [serial port](../outstation/serial.mdx).
 
-The master opens the serial port after `MasterChannel.enable()` is called. If the port can't be opened, or fails later, the master reopens it after a fixed retry delay.
+The master opens the serial port after `MasterChannel.enable()` is called. If the port can't be opened, or fails later, the master reopens it after the delay set by the port's `RetryStrategy` (default: 1 second, backing off to 10).
 
 <Tabs
 groupId="language"
@@ -28,8 +28,7 @@ values={[
 {{#include ../examples/master/src/main.rs:create_serial_port}}
 ```
 
-In Rust, `MasterBuilder::serial` binds the master to a `SerialPort`, whose `RetryStrategy` sets the retry delay. To find a
-missing or busy port before the master runs, open it first with `SerialPort::open` and pass the result to
+To find a missing or busy port before the master runs, open it first with `SerialPort::open` and pass the result to
 `MasterBuilder::open_serial`.
 
 </TabItem>

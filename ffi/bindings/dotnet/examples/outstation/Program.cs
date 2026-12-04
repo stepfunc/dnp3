@@ -16,7 +16,7 @@ class ExampleOutstation
     const string TlsEndpoint = "127.0.0.1:20001";
     const string UdpLocalEndpoint = "127.0.0.1:20000";
     const string UdpRemoteEndpoint = "127.0.0.1:20001";
-    const string SerialPort = "/dev/ttyS0";
+    const string SerialPortPath = "/dev/ttyS0";
     const string TlsDomain = "test.com";
     const string CaCert = "./certs/ca_chain/ca_cert.pem";
     const string CaEntityCert = "./certs/ca_chain/entity2_cert.pem";
@@ -36,7 +36,7 @@ class ExampleOutstation
             "tcp-server" => runtime => RunTcpServer(runtime, argument ?? TcpEndpoint),
             "tcp-client" => runtime => RunTcpClient(runtime, argument ?? TcpEndpoint),
             "udp" => runtime => RunUdp(runtime, argument ?? UdpRemoteEndpoint),
-            "serial" => runtime => RunSerial(runtime, argument ?? SerialPort),
+            "serial" => runtime => RunSerial(runtime, argument ?? SerialPortPath),
             "tls-ca" => runtime => RunTlsServer(runtime, argument ?? TlsEndpoint, GetCaTlsConfig()),
             "tls-self-signed" => runtime => RunTlsServer(runtime, argument ?? TlsEndpoint, GetSelfSignedTlsConfig()),
             _ => null,
@@ -68,12 +68,17 @@ class ExampleOutstation
         }
     }
 
-    private static void RunTcpServer(Runtime runtime, string endpoint)
+    private static OutstationServer CreateServer(Runtime runtime, string endpoint)
     {
         // ANCHOR: create_tcp_server
-        var server = OutstationServer.CreateTcpServer(runtime, LinkErrorMode.Close, endpoint);
+        var server = OutstationServer.Create(runtime, new TcpServer(endpoint), LinkErrorMode.Close);
         // ANCHOR_END: create_tcp_server
+        return server;
+    }
 
+    private static void RunTcpServer(Runtime runtime, string endpoint)
+    {
+        var server = CreateServer(runtime, endpoint);
         try
         {
             RunServer(server);
@@ -87,20 +92,16 @@ class ExampleOutstation
 
     private static void RunTcpClient(Runtime runtime, string endpoint)
     {
-        var outstation = Outstation.CreateTcpClient(
+        var client = new TcpClient(new EndpointList(endpoint));
+        client.SetListener(new LogListener("client"));
+        var outstation = CreateOutstationBuilder().StartTcpClient(
             runtime,
-            LinkErrorMode.Close,
-            new EndpointList(endpoint),
-            new ConnectStrategy(),
-            new ConnectOptions(),
-            GetOutstationConfig(),
+            client,
             new ExampleOutstationApplication(),
             new ExampleOutstationInformation(),
-            new ExampleControlHandler(),
-            new LogListener("client")
+            new ExampleControlHandler()
         );
 
-        InitializeDatabase(outstation);
         // a TCP client outstation starts disabled: enable it to start connecting
         outstation.Enable();
         RunOutstation(outstation);
@@ -111,47 +112,43 @@ class ExampleOutstation
         // ANCHOR: create_udp
         var config = new OutstationUdpConfig(UdpLocalEndpoint, remoteEndpoint);
 
-        var outstation = Outstation.CreateUdp(
+        var outstation = CreateOutstationBuilder().StartUdp(
             runtime,
             config,
-            GetOutstationConfig(),
             new ExampleOutstationApplication(),
             new ExampleOutstationInformation(),
             new ExampleControlHandler()
         );
         // ANCHOR_END: create_udp
 
-        InitializeDatabase(outstation);
         RunOutstation(outstation);
     }
 
-    private static void RunSerial(Runtime runtime, string port)
+    private static void RunSerial(Runtime runtime, string path)
     {
         // ANCHOR: create_serial_server
-        var outstation = Outstation.CreateSerialSession2(
+        var port = new SerialPort(path, new SerialSettings()); // 9600 8N1, no flow control
+        port.SetListener(new LogListener("port"));
+        var outstation = CreateOutstationBuilder().StartSerial(
             runtime,
             port,
-            new SerialSettings(), // 9600 8N1, no flow control
-            TimeSpan.FromSeconds(1), // try to open the port every second
-            GetOutstationConfig(),
             // customizable interface that controls outstation behavior
             new ExampleOutstationApplication(),
             // customizable interface to receive events about what the outstation is doing
             new ExampleOutstationInformation(),
             // customizable interface to process control requests from the master
-            new ExampleControlHandler(),
-            new LogListener("port")
+            new ExampleControlHandler()
         );
         // ANCHOR_END: create_serial_server
 
-        InitializeDatabase(outstation);
         RunOutstation(outstation);
     }
 
     private static void RunTlsServer(Runtime runtime, string endpoint, TlsServerConfig config)
     {
+        var server = CreateServer(runtime, endpoint);
         // ANCHOR: create_tls_server
-        var server = OutstationServer.CreateTlsServer(runtime, LinkErrorMode.Close, endpoint, config);
+        server.SetTls(config);
         // ANCHOR_END: create_tls_server
 
         try
@@ -168,24 +165,37 @@ class ExampleOutstation
     private static void RunServer(OutstationServer server)
     {
         // ANCHOR: tcp_server_add_outstation
-        var outstation = server.AddOutstation(
-            GetOutstationConfig(),
+        var outstation = server.StartOutstation(
+            CreateOutstationBuilder(),
+            AddressFilter.Any(),
+            new LogListener("connection"),
             new ExampleOutstationApplication(),
             new ExampleOutstationInformation(),
-            new ExampleControlHandler(),
-            new LogListener("connection"),
-            AddressFilter.Any()
+            new ExampleControlHandler()
         );
         // ANCHOR_END: tcp_server_add_outstation
-
-        // set up the outstation's database before the server starts accepting connections
-        InitializeDatabase(outstation);
 
         // ANCHOR: tcp_server_bind
         server.Bind();
         // ANCHOR_END: tcp_server_bind
 
         RunOutstation(outstation);
+    }
+
+    // the example's outstation and its database, not yet started
+    private static OutstationBuilder CreateOutstationBuilder()
+    {
+        // ANCHOR: outstation_builder
+        var builder = new OutstationBuilder(GetOutstationConfig(), new DatabaseConfig(GetEventBufferConfig()));
+        // override the default application decoding level
+        builder.SetDecodeLevel(DecodeLevel.Nothing().WithApplication(AppDecodeLevel.ObjectValues));
+        // ANCHOR_END: outstation_builder
+
+        // ANCHOR: database_init
+        // add the points before the outstation starts
+        builder.Database(InitializeDatabase);
+        // ANCHOR_END: database_init
+        return builder;
     }
 
     private static OutstationConfig GetOutstationConfig()
@@ -196,10 +206,8 @@ class ExampleOutstation
             // outstation address
             OutstationAddress,
             // master address
-            MasterAddress,
-            // event buffer sizes
-            GetEventBufferConfig()
-        ).WithDecodeLevel(DecodeLevel.Nothing().WithApplication(AppDecodeLevel.ObjectValues));
+            MasterAddress
+        );
         // ANCHOR_END: outstation_config
         return config;
     }
@@ -249,35 +257,32 @@ class ExampleOutstation
     }
 
     // Add the example's points and attributes to the database
-    private static void InitializeDatabase(Outstation outstation)
+    private static void InitializeDatabase(Database db)
     {
-        // ANCHOR: database_init
-        outstation.Transaction(db =>
+        // ANCHOR: database_init_transaction
+        // initialize PointCount points of each type
+        for (ushort i = 0; i < PointCount; i++)
         {
-            // initialize PointCount points of each type
-            for (ushort i = 0; i < PointCount; i++)
-            {
-                // you can explicitly specify the configuration for each point ...
-                db.AddBinaryInput(i, EventClass.Class1,
-                    new BinaryInputConfig(StaticBinaryInputVariation.Group1Var1, EventBinaryInputVariation.Group2Var2)
-                );
-                // ... or just use the defaults
-                db.AddDoubleBitBinaryInput(i, EventClass.Class1, new DoubleBitBinaryInputConfig());
-                db.AddBinaryOutputStatus(i, EventClass.Class1, new BinaryOutputStatusConfig());
-                db.AddCounter(i, EventClass.Class1, new CounterConfig());
-                db.AddFrozenCounter(i, EventClass.Class1, new FrozenCounterConfig());
-                db.AddAnalogInput(i, EventClass.Class1,
-                    new AnalogInputConfig(StaticAnalogInputVariation.Group30Var1, EventAnalogInputVariation.Group32Var1, 0.0)
-                );
-                db.AddAnalogOutputStatus(i, EventClass.Class1, new AnalogOutputStatusConfig());
-                db.AddOctetString(i, EventClass.Class1);
-            }
+            // you can explicitly specify the configuration for each point ...
+            db.AddBinaryInput(i, EventClass.Class1,
+                new BinaryInputConfig(StaticBinaryInputVariation.Group1Var1, EventBinaryInputVariation.Group2Var2)
+            );
+            // ... or just use the defaults
+            db.AddDoubleBitBinaryInput(i, EventClass.Class1, new DoubleBitBinaryInputConfig());
+            db.AddBinaryOutputStatus(i, EventClass.Class1, new BinaryOutputStatusConfig());
+            db.AddCounter(i, EventClass.Class1, new CounterConfig());
+            db.AddFrozenCounter(i, EventClass.Class1, new FrozenCounterConfig());
+            db.AddAnalogInput(i, EventClass.Class1,
+                new AnalogInputConfig(StaticAnalogInputVariation.Group30Var1, EventAnalogInputVariation.Group32Var1, 0.0)
+            );
+            db.AddAnalogOutputStatus(i, EventClass.Class1, new AnalogOutputStatusConfig());
+            db.AddOctetString(i, EventClass.Class1);
+        }
 
-            // define device attributes made available to the master
-            db.DefineStringAttr(0, false, AttributeVariations.DeviceManufacturersName, "Step Function I/O");
-            db.DefineStringAttr(0, true, AttributeVariations.UserAssignedLocation, "Bend, OR");
-        });
-        // ANCHOR_END: database_init
+        // define device attributes made available to the master
+        db.DefineStringAttr(0, false, AttributeVariations.DeviceManufacturersName, "Step Function I/O");
+        db.DefineStringAttr(0, true, AttributeVariations.UserAssignedLocation, "Bend, OR");
+        // ANCHOR_END: database_init_transaction
     }
 
     // run the same logic regardless of the transport type

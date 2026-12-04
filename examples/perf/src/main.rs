@@ -364,7 +364,12 @@ impl Pair {
     }
 
     fn get_association_config() -> AssociationConfig {
-        AssociationConfig::quiet().enable_unsol_classes(EventClasses::all())
+        // no startup integrity poll or automatic scans, so only the test's own requests and the
+        // unsolicited responses it enables are timed
+        AssociationConfig::default()
+            .disable_unsol_classes(EventClasses::none())
+            .startup_integrity_classes(Classes::none())
+            .auto_integrity_scan_on_buffer_overflow(false)
     }
 
     fn get_outstation_config() -> OutstationConfig {

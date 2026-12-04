@@ -12,19 +12,17 @@
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
 pub(crate) use crate::tracing::*;
-pub(crate) use app_options::*;
 /// these use statements allow the code in the FFI to not have to known the real locations
 /// but instead just use `crate::<name>` when invoking an implementation
 pub use bytes::*;
 pub use client_connection_handler::*;
 pub use command::*;
-pub use connect::*;
 pub use handler::*;
 pub use master::*;
 pub use outstation::*;
 pub use request::*;
 pub use runtime::*;
-pub(crate) use tcp::*;
+pub use transport::*;
 pub use write_dead_band_request::*;
 
 pub(crate) mod attr;
@@ -32,20 +30,19 @@ pub(crate) mod attr;
 mod bytes;
 mod client_connection_handler;
 mod command;
-mod connect;
 mod decoding;
 mod handler;
 mod master;
 mod outstation;
 mod request;
 mod runtime;
-mod tcp;
+mod slot;
 mod tracing;
+mod transport;
 #[rustfmt::skip]
 mod variation;
 mod write_dead_band_request;
 
-mod app_options;
 #[allow(
     dead_code,
     clippy::derive_partial_eq_without_eq,
@@ -53,6 +50,26 @@ mod app_options;
     clippy::extra_unused_lifetimes
 )]
 pub mod ffi;
+
+// The config classes: each holds its Rust value, copied into whatever it configures
+pub type MasterChannelConfig = slot::Config<ChannelSettings>;
+pub type AssociationConfig = slot::Config<dnp3::master::AssociationConfig>;
+pub type LinkIdConfig = slot::Config<dnp3::tcp::LinkIdConfig>;
+pub type OutstationConfig = slot::Config<dnp3::outstation::OutstationConfig>;
+pub type DatabaseConfig = slot::Config<dnp3::outstation::database::DatabaseConfig>;
+pub type OutstationUdpConfig = slot::Slot<dnp3::udp::OutstationUdpConfig>;
+/// An outstation and its database, until it starts
+pub type OutstationBuilder = slot::Slot<dnp3::outstation::OutstationBuilder>;
+
+/// The handle of `runtime`, or the error of a null or shut-down runtime
+pub(crate) unsafe fn runtime_handle(
+    runtime: *mut Runtime,
+) -> Result<RuntimeHandle, ffi::ParamError> {
+    Ok(runtime
+        .as_ref()
+        .ok_or(ffi::ParamError::NullParameter)?
+        .handle()?)
+}
 
 lazy_static::lazy_static! {
     static ref VERSION: std::ffi::CString = version_c_string();

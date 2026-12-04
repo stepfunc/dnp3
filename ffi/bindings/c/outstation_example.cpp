@@ -45,10 +45,11 @@ void run_tcp_server(Runtime &runtime, const std::string &endpoint);
 void run_tcp_client(Runtime &runtime, const std::string &endpoint);
 void run_tcp_client_with_connection_handler(Runtime &runtime);
 void run_udp(Runtime &runtime, const std::string &remote_endpoint);
-void run_serial(Runtime &runtime, const std::string &port);
+void run_serial(Runtime &runtime, const std::string &path);
 void run_tls_server(Runtime &runtime, const std::string &endpoint, const TlsServerConfig &config);
+OutstationServer create_server(Runtime &runtime, const std::string &endpoint);
 void run_server(OutstationServer &server);
-void init_database(Outstation &outstation);
+OutstationBuilder create_outstation_builder();
 void run_outstation(Outstation &outstation);
 void print_help();
 OutstationConfig get_outstation_config();
@@ -113,13 +114,19 @@ int main(int argc, char *argv[])
     return EXIT_SUCCESS;
 }
 
+OutstationServer create_server(Runtime &runtime, const std::string &endpoint)
+{
+    // ANCHOR: create_tcp_server
+    TcpServer tcp(endpoint);
+    auto server = OutstationServer::create(runtime, tcp, LinkErrorMode::close);
+    // ANCHOR_END: create_tcp_server
+    return server;
+}
+
 void run_tcp_server(Runtime &runtime, const std::string &endpoint)
 {
     std::cout << "Starting TCP server on " << endpoint << std::endl;
-    // ANCHOR: create_tcp_server
-    auto server = OutstationServer::create_tcp_server(runtime, LinkErrorMode::close, endpoint);
-    // ANCHOR_END: create_tcp_server
-
+    auto server = create_server(runtime, endpoint);
     run_server(server);
 }
 
@@ -127,22 +134,13 @@ void run_tcp_client(Runtime &runtime, const std::string &endpoint)
 {
     std::cout << "Starting TCP client to " << endpoint << std::endl;
     EndpointList endpoints(endpoint);
-    ConnectOptions options;
+    TcpClient client(endpoints);
+    client.set_listener(client_state_listener([](ClientState state) { std::cout << "client state: " << to_string(state) << std::endl; }));
 
-    auto outstation = Outstation::create_tcp_client(
-        runtime,
-        LinkErrorMode::close,
-        endpoints,
-        ConnectStrategy(),
-        options,
-        get_outstation_config(),
-        create_outstation_application(),
-        create_outstation_information(),
-        create_control_handler(),
-        client_state_listener([](ClientState state) { std::cout << "client state: " << to_string(state) << std::endl; })
-    );
+    auto builder = create_outstation_builder();
+    auto outstation = builder.start_tcp_client(runtime, client, create_outstation_application(), create_outstation_information(),
+                                               create_control_handler());
 
-    init_database(outstation);
     // a TCP client outstation starts disabled: enable it to connect
     outstation.enable();
     run_outstation(outstation);
@@ -151,20 +149,14 @@ void run_tcp_client(Runtime &runtime, const std::string &endpoint)
 // a TCP client whose connection handler chooses the endpoints and the delays between attempts
 void run_tcp_client_with_connection_handler(Runtime &runtime)
 {
-    auto outstation = Outstation::create_tcp_client_with_handler(
-        runtime,
-        LinkErrorMode::close,
-        "custom-outstation", // span name for logging
-        get_outstation_config(),
-        create_outstation_application(),
-        create_outstation_information(),
-        create_control_handler(),
-        client_state_listener([](ClientState state) { std::cout << "client state: " << to_string(state) << std::endl; }),
-        create_connection_handler()
-    );
+    auto client = TcpClient::create_with_handler(create_connection_handler(), "custom-outstation" /* span name for logging */);
+    client.set_listener(client_state_listener([](ClientState state) { std::cout << "client state: " << to_string(state) << std::endl; }));
+
+    auto builder = create_outstation_builder();
+    auto outstation = builder.start_tcp_client(runtime, client, create_outstation_application(), create_outstation_information(),
+                                               create_control_handler());
 
     std::cout << "Outstation started with a connection handler: it tries several endpoints with exponential backoff" << std::endl;
-    init_database(outstation);
     // a TCP client outstation starts disabled: enable it to connect
     outstation.enable();
     run_outstation(outstation);
@@ -176,46 +168,35 @@ void run_udp(Runtime &runtime, const std::string &remote_endpoint)
     // ANCHOR: create_udp
     OutstationUdpConfig udp_config(UDP_LOCAL_ENDPOINT, remote_endpoint);
 
-    auto outstation = Outstation::create_udp(
-        runtime,
-        udp_config,
-        get_outstation_config(),
-        create_outstation_application(),
-        create_outstation_information(),
-        create_control_handler()
-    );
+    auto builder = create_outstation_builder();
+    auto outstation = builder.start_udp(runtime, udp_config, create_outstation_application(), create_outstation_information(),
+                                        create_control_handler());
     // ANCHOR_END: create_udp
 
-    init_database(outstation);
     run_outstation(outstation);
 }
 
-void run_serial(Runtime &runtime, const std::string &port)
+void run_serial(Runtime &runtime, const std::string &path)
 {
-    std::cout << "Starting serial transport on " << port << std::endl;
+    std::cout << "Starting serial transport on " << path << std::endl;
     // ANCHOR: create_serial_server
-    auto outstation = Outstation::create_serial_session_2(
-        runtime,
-        port,
-        SerialSettings(),        // 9600 8N1, no flow control
-        std::chrono::seconds(1), // retry opening the port every second
-        get_outstation_config(),
-        create_outstation_application(),
-        create_outstation_information(),
-        create_control_handler(),
-        port_state_listener([](PortState state) { std::cout << "port state: " << to_string(state) << std::endl; })
-    );
+    SerialPort port(path, SerialSettings()); // 9600 8N1, no flow control
+    port.set_listener(port_state_listener([](PortState state) { std::cout << "port state: " << to_string(state) << std::endl; }));
+
+    auto builder = create_outstation_builder();
+    auto outstation = builder.start_serial(runtime, port, create_outstation_application(), create_outstation_information(),
+                                           create_control_handler());
     // ANCHOR_END: create_serial_server
 
-    init_database(outstation);
     run_outstation(outstation);
 }
 
 void run_tls_server(Runtime &runtime, const std::string &endpoint, const TlsServerConfig &config)
 {
     std::cout << "Starting TLS server on " << endpoint << std::endl;
+    auto server = create_server(runtime, endpoint);
     // ANCHOR: create_tls_server
-    auto server = OutstationServer::create_tls_server(runtime, LinkErrorMode::close, endpoint, config);
+    server.set_tls(config);
     // ANCHOR_END: create_tls_server
 
     run_server(server);
@@ -224,19 +205,17 @@ void run_tls_server(Runtime &runtime, const std::string &endpoint, const TlsServ
 void run_server(OutstationServer &server)
 {
     // ANCHOR: tcp_server_add_outstation
+    auto builder = create_outstation_builder();
     auto filter = AddressFilter::any();
-    auto outstation = server.add_outstation(
-        get_outstation_config(),
+    auto outstation = server.start_outstation(
+        builder,
+        filter,
+        connection_state_listener([](ConnectionState state) { std::cout << "connection state: " << to_string(state) << std::endl; }),
         create_outstation_application(),
         create_outstation_information(),
-        create_control_handler(),
-        connection_state_listener([](ConnectionState state) { std::cout << "connection state: " << to_string(state) << std::endl; }),
-        filter
+        create_control_handler()
     );
     // ANCHOR_END: tcp_server_add_outstation
-
-    // set up the outstation's database before the server starts accepting connections
-    init_database(outstation);
 
     // ANCHOR: tcp_server_bind
     server.bind();
@@ -245,10 +224,22 @@ void run_server(OutstationServer &server)
     run_outstation(outstation);
 }
 
-// add the example's points and attributes to the database
-void init_database(Outstation &outstation)
+// the example's outstation and its database, not yet started
+OutstationBuilder create_outstation_builder()
 {
+    // ANCHOR: outstation_builder
+    auto config = get_outstation_config();
+    DatabaseConfig database(get_event_buffer_config());
+    OutstationBuilder builder(config, database);
+
+    // override the default application decoding level
+    DecodeLevel level;
+    level.application = AppDecodeLevel::object_values;
+    builder.set_decode_level(level);
+    // ANCHOR_END: outstation_builder
+
     // ANCHOR: database_init_transaction
+    // add the points before the outstation starts
     auto setup = database_transaction([](Database &db) {
         // initialize POINT_COUNT points of each type
         for (uint16_t i = 0; i < POINT_COUNT; ++i) {
@@ -276,8 +267,9 @@ void init_database(Outstation &outstation)
         db.define_string_attr(0, false, attribute_variations::device_manufacturers_name, "Step Function I/O");
         db.define_string_attr(0, true, attribute_variations::user_assigned_location, "Bend, OR");
     });
-    outstation.transaction(setup);
+    builder.database(setup);
     // ANCHOR_END: database_init_transaction
+    return builder;
 }
 
 // run the same console loop regardless of the transport type
@@ -413,9 +405,7 @@ void print_help()
 OutstationConfig get_outstation_config()
 {
     // ANCHOR: outstation_config
-    OutstationConfig config(OUTSTATION_ADDRESS, MASTER_ADDRESS, get_event_buffer_config());
-    // override the default application decoding level
-    config.decode_level.application = AppDecodeLevel::object_values;
+    OutstationConfig config(OUTSTATION_ADDRESS, MASTER_ADDRESS);
     // ANCHOR_END: outstation_config
     return config;
 }

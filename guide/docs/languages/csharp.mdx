@@ -68,7 +68,7 @@ Classes are mapped to C# classes. They have a private pointer to the underlying 
 such as `CommandSet`, `Request`, and `AddressFilter`.
 * Generated classes that also provide a public `Shutdown` method: `Runtime`, `MasterChannel`, `MasterServer`, `OutstationServer` and `Outstation`. They map to an asynchronous
 Rust task executing on the Tokio runtime, and `Shutdown` stops it when you choose. Calling it again does nothing, and later calls fail with a shutdown error. Garbage
-collection also stops the object, so keep a reference to it for as long as it should run. An outstation added to an `OutstationServer` runs as long as the server does.
+collection also stops the object, so keep a reference to it for as long as it should run. An outstation started on an `OutstationServer` runs as long as the server does.
 
 These classes don't implement `IDisposable`. To stop one at the end of a block, wrap its `Shutdown` method:
 
@@ -84,6 +84,16 @@ using (new Scoped(channel.Shutdown))
 {
     // use the channel
 }
+```
+
+### Names shared with .NET
+
+`dnp3.TcpClient` and `dnp3.SerialPort` have the same names as `System.Net.Sockets.TcpClient` and
+`System.IO.Ports.SerialPort`. In a file that imports `System.Net.Sockets` or `System.IO.Ports`, qualify them, or alias
+them:
+
+```csharp
+using DnpTcpClient = dnp3.TcpClient;
 ```
 
 ### Asynchronous methods

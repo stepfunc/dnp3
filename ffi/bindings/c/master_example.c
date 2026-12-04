@@ -37,15 +37,15 @@
 int run_transport(dnp3_runtime_t *runtime, const char *transport, const char *argument, dnp3_master_channel_t **channel);
 dnp3_master_channel_t *create_tcp_channel(dnp3_runtime_t *runtime, const char *endpoint);
 dnp3_master_channel_t *create_udp_channel(dnp3_runtime_t *runtime, const char *local_endpoint);
-dnp3_master_channel_t *create_serial_channel(dnp3_runtime_t *runtime, const char *port);
+dnp3_master_channel_t *create_serial_channel(dnp3_runtime_t *runtime, const char *port_path);
 dnp3_master_channel_t *create_tls_channel(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_client_config_t config);
 dnp3_param_error_t add_association(dnp3_master_channel_t *channel, dnp3_association_id_t *association_id);
 dnp3_param_error_t add_udp_association(dnp3_master_channel_t *channel, const char *remote_endpoint, dnp3_association_id_t *association_id);
 int run_channel(dnp3_master_channel_t *channel, dnp3_association_id_t association_id);
 void run_command(dnp3_master_channel_t *channel, dnp3_association_id_t association_id, dnp3_poll_id_t poll_id, const char *cmd);
 void print_help(void);
-dnp3_master_channel_config_t get_master_channel_config(void);
-dnp3_association_config_t get_association_config(void);
+dnp3_master_channel_config_t *get_master_channel_config(void);
+dnp3_association_config_t *get_association_config(void);
 dnp3_tls_client_config_t get_tls_ca_config(void);
 dnp3_tls_client_config_t get_tls_self_signed_config(void);
 dnp3_logger_t get_logger(void);
@@ -173,17 +173,18 @@ dnp3_master_channel_t *create_tcp_channel(dnp3_runtime_t *runtime, const char *e
 {
     // ANCHOR: create_tcp_channel
     dnp3_master_channel_t *channel = NULL;
+    dnp3_master_channel_config_t *config = get_master_channel_config();
     dnp3_endpoint_list_t *endpoints = dnp3_endpoint_list_create(endpoint);
-    dnp3_param_error_t err = dnp3_master_channel_create_tcp(
-        runtime,
-        DNP3_LINK_ERROR_MODE_CLOSE,
-        get_master_channel_config(),
-        endpoints,
-        dnp3_connect_strategy_init(),
-        get_client_state_listener(),
-        &channel
-    );
+    dnp3_tcp_client_t *client = NULL;
+    dnp3_param_error_t err = dnp3_tcp_client_create(endpoints, &client);
+    if (!err) {
+        dnp3_tcp_client_set_listener(client, get_client_state_listener());
+        err = dnp3_master_channel_start_tcp_client(runtime, config, client, &channel);
+    }
+    // the channel copied the config and took the client, so all three can be freed
+    dnp3_tcp_client_destroy(client);
     dnp3_endpoint_list_destroy(endpoints);
+    dnp3_master_channel_config_destroy(config);
     // ANCHOR_END: create_tcp_channel
 
     if (err) {
@@ -196,14 +197,14 @@ dnp3_master_channel_t *create_udp_channel(dnp3_runtime_t *runtime, const char *l
 {
     // ANCHOR: create_udp_channel
     dnp3_master_channel_t *channel = NULL;
-    dnp3_param_error_t err = dnp3_master_channel_create_udp(
-        runtime,
-        get_master_channel_config(),
-        local_endpoint,
-        DNP3_LINK_READ_MODE_DATAGRAM,
-        5000, // retry binding the socket every 5 seconds
-        &channel
-    );
+    dnp3_master_channel_config_t *config = get_master_channel_config();
+    dnp3_udp_endpoint_t *endpoint = NULL;
+    dnp3_param_error_t err = dnp3_udp_endpoint_create(local_endpoint, &endpoint);
+    if (!err) {
+        err = dnp3_master_channel_start_udp(runtime, config, endpoint, &channel);
+    }
+    dnp3_udp_endpoint_destroy(endpoint);
+    dnp3_master_channel_config_destroy(config);
     // ANCHOR_END: create_udp_channel
 
     if (err) {
@@ -212,19 +213,20 @@ dnp3_master_channel_t *create_udp_channel(dnp3_runtime_t *runtime, const char *l
     return channel;
 }
 
-dnp3_master_channel_t *create_serial_channel(dnp3_runtime_t *runtime, const char *port)
+dnp3_master_channel_t *create_serial_channel(dnp3_runtime_t *runtime, const char *port_path)
 {
     // ANCHOR: create_serial_channel
     dnp3_master_channel_t *channel = NULL;
-    dnp3_param_error_t err = dnp3_master_channel_create_serial(
-        runtime,
-        get_master_channel_config(),
-        port,
-        dnp3_serial_settings_init(), // 9600 8N1, no flow control
-        1000,                        // retry opening the port every second
-        get_port_state_listener(),
-        &channel
-    );
+    dnp3_master_channel_config_t *config = get_master_channel_config();
+    dnp3_serial_port_t *port = NULL;
+    // 9600 8N1, no flow control
+    dnp3_param_error_t err = dnp3_serial_port_create(port_path, dnp3_serial_settings_init(), &port);
+    if (!err) {
+        dnp3_serial_port_set_listener(port, get_port_state_listener());
+        err = dnp3_master_channel_start_serial(runtime, config, port, &channel);
+    }
+    dnp3_serial_port_destroy(port);
+    dnp3_master_channel_config_destroy(config);
     // ANCHOR_END: create_serial_channel
 
     if (err) {
@@ -233,22 +235,24 @@ dnp3_master_channel_t *create_serial_channel(dnp3_runtime_t *runtime, const char
     return channel;
 }
 
-dnp3_master_channel_t *create_tls_channel(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_client_config_t config)
+dnp3_master_channel_t *create_tls_channel(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_client_config_t tls_config)
 {
     // ANCHOR: create_tls_channel
     dnp3_master_channel_t *channel = NULL;
+    dnp3_master_channel_config_t *config = get_master_channel_config();
     dnp3_endpoint_list_t *endpoints = dnp3_endpoint_list_create(endpoint);
-    dnp3_param_error_t err = dnp3_master_channel_create_tls(
-        runtime,
-        DNP3_LINK_ERROR_MODE_CLOSE,
-        get_master_channel_config(),
-        endpoints,
-        dnp3_connect_strategy_init(),
-        get_client_state_listener(),
-        config,
-        &channel
-    );
+    dnp3_tcp_client_t *client = NULL;
+    dnp3_param_error_t err = dnp3_tcp_client_create(endpoints, &client);
+    if (!err) {
+        dnp3_tcp_client_set_listener(client, get_client_state_listener());
+        err = dnp3_tcp_client_set_tls(client, tls_config);
+    }
+    if (!err) {
+        err = dnp3_master_channel_start_tcp_client(runtime, config, client, &channel);
+    }
+    dnp3_tcp_client_destroy(client);
     dnp3_endpoint_list_destroy(endpoints);
+    dnp3_master_channel_config_destroy(config);
     // ANCHOR_END: create_tls_channel
 
     if (err) {
@@ -260,15 +264,17 @@ dnp3_master_channel_t *create_tls_channel(dnp3_runtime_t *runtime, const char *e
 dnp3_param_error_t add_association(dnp3_master_channel_t *channel, dnp3_association_id_t *association_id)
 {
     // ANCHOR: association_create
+    dnp3_association_config_t *config = get_association_config();
     dnp3_param_error_t err = dnp3_master_channel_add_association(
         channel,
         OUTSTATION_ADDRESS,
-        get_association_config(),
+        config,
         get_read_handler(),
         get_association_handler(),
         get_association_information(),
         association_id
     );
+    dnp3_association_config_destroy(config);
     // ANCHOR_END: association_create
     return err;
 }
@@ -276,16 +282,18 @@ dnp3_param_error_t add_association(dnp3_master_channel_t *channel, dnp3_associat
 dnp3_param_error_t add_udp_association(dnp3_master_channel_t *channel, const char *remote_endpoint, dnp3_association_id_t *association_id)
 {
     // ANCHOR: association_create_udp
+    dnp3_association_config_t *config = get_association_config();
     dnp3_param_error_t err = dnp3_master_channel_add_udp_association(
         channel,
         OUTSTATION_ADDRESS,
         remote_endpoint,
-        get_association_config(),
+        config,
         get_read_handler(),
         get_association_handler(),
         get_association_information(),
         association_id
     );
+    dnp3_association_config_destroy(config);
     // ANCHOR_END: association_create_udp
     return err;
 }
@@ -663,29 +671,30 @@ void print_help(void)
 }
 
 // ANCHOR: master_channel_config
-dnp3_master_channel_config_t get_master_channel_config(void)
+// the caller destroys the returned configuration
+dnp3_master_channel_config_t *get_master_channel_config(void)
 {
-    dnp3_master_channel_config_t config = dnp3_master_channel_config_init(MASTER_ADDRESS);
-    config.decode_level.application = DNP3_APP_DECODE_LEVEL_OBJECT_VALUES;
+    dnp3_master_channel_config_t *config = NULL;
+    // fails only for a reserved address
+    dnp3_master_channel_config_create(MASTER_ADDRESS, &config);
+    dnp3_decode_level_t level = dnp3_decode_level_init();
+    level.application = DNP3_APP_DECODE_LEVEL_OBJECT_VALUES;
+    dnp3_master_channel_config_set_decode_level(config, level);
     return config;
 }
 // ANCHOR_END: master_channel_config
 
 // ANCHOR: association_config
-dnp3_association_config_t get_association_config(void)
+// the caller destroys the returned configuration
+dnp3_association_config_t *get_association_config(void)
 {
-    dnp3_association_config_t config = dnp3_association_config_init(
-        // disable unsolicited first (Class 1/2/3)
-        dnp3_event_classes_all(),
-        // after the integrity poll, enable unsolicited (Class 1/2/3)
-        dnp3_event_classes_all(),
-        // perform startup integrity poll with Class 1/2/3/0
-        dnp3_classes_all(),
-        // don't automatically scan Class 1/2/3 when the corresponding IIN bit is asserted
-        dnp3_event_classes_none());
-
-    config.auto_time_sync = DNP3_AUTO_TIME_SYNC_LAN;
-    config.keep_alive = 60000;
+    // disables, then enables, unsolicited responses for Class 1/2/3 at startup, and performs a
+    // startup integrity poll with Class 1/2/3/0
+    dnp3_association_config_t *config = dnp3_association_config_create();
+    // don't automatically scan Class 1/2/3 when the corresponding IIN bit is asserted
+    dnp3_association_config_set_event_scan_on_events_available(config, dnp3_event_classes_none());
+    dnp3_association_config_set_auto_time_sync(config, DNP3_AUTO_TIME_SYNC_LAN);
+    dnp3_association_config_set_keep_alive(config, 60000);
     return config;
 }
 // ANCHOR_END: association_config

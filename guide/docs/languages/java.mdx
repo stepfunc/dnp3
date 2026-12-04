@@ -93,7 +93,7 @@ Each field has a `with<FieldName>` method that sets the field and returns the st
 
 Classes are mapped to Java classes. They have a private pointer to the underlying native resource. There are two types of generated classes in Java: 
 * Generated classes without a `shutdown()` method: their native resources are released once the garbage collector finds them unreachable. These are short-lived objects such as `CommandSet`, `Request`, and `AddressFilter`.
-* Generated classes that also provide a public `shutdown()` method: `Runtime`, `MasterChannel`, `MasterServer`, `OutstationServer` and `Outstation`. They map to an asynchronous Rust task executing on the Tokio runtime, and `shutdown()` stops it when you choose. Calling it again does nothing, and later calls fail with a shutdown error. Garbage collection also stops the object, so keep a reference to it for as long as it should run. An outstation added to an `OutstationServer` runs as long as the server does.
+* Generated classes that also provide a public `shutdown()` method: `Runtime`, `MasterChannel`, `MasterServer`, `OutstationServer` and `Outstation`. They map to an asynchronous Rust task executing on the Tokio runtime, and `shutdown()` stops it when you choose. Calling it again does nothing, and later calls fail with a shutdown error. Garbage collection also stops the object, so keep a reference to it for as long as it should run. An outstation started on an `OutstationServer` runs as long as the server does.
 
 These classes don't implement `AutoCloseable`. To stop one at the end of a block, wrap its `shutdown()` method:
 

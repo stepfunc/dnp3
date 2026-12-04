@@ -143,7 +143,10 @@ static void on_client_state(dnp3_client_state_t client_state, void *ctx)
 
 static void accept_any(const char *remote_addr, dnp3_accept_handler_t *acceptor, void *ctx)
 {
-    dnp3_accept_handler_accept(acceptor, DNP3_LINK_ERROR_MODE_CLOSE, dnp3_master_channel_config_init(MASTER_ADDRESS));
+    dnp3_master_channel_config_t *config = NULL;
+    dnp3_master_channel_config_create(MASTER_ADDRESS, &config);
+    dnp3_accept_handler_accept(acceptor, DNP3_LINK_ERROR_MODE_CLOSE, config);
+    dnp3_master_channel_config_destroy(config);
 }
 
 static void accept_by_link_identity(const char *remote_addr, dnp3_accept_handler_t *acceptor, void *ctx)
@@ -154,7 +157,10 @@ static void accept_by_link_identity(const char *remote_addr, dnp3_accept_handler
 static void accept_identified(const char *remote_addr, uint16_t source, uint16_t destination, dnp3_identified_link_handler_t *acceptor,
                               void *ctx)
 {
-    dnp3_identified_link_handler_accept(acceptor, DNP3_LINK_ERROR_MODE_CLOSE, dnp3_master_channel_config_init(MASTER_ADDRESS));
+    dnp3_master_channel_config_t *config = NULL;
+    dnp3_master_channel_config_create(MASTER_ADDRESS, &config);
+    dnp3_identified_link_handler_accept(acceptor, DNP3_LINK_ERROR_MODE_CLOSE, config);
+    dnp3_master_channel_config_destroy(config);
 }
 
 static void add_points(dnp3_database_t *db, void *ctx)
@@ -266,10 +272,30 @@ static void *get_decode_level(void *ctx)
 
 // ---- setup ----
 
+// an outstation with no events and the test's points, not yet started; the caller destroys it
+static dnp3_outstation_builder_t *create_builder(void)
+{
+    dnp3_outstation_config_t *config = NULL;
+    dnp3_outstation_config_create(OUTSTATION_ADDRESS, MASTER_ADDRESS, &config);
+    dnp3_database_config_t *database = dnp3_database_config_create(dnp3_event_buffer_config_no_events());
+    dnp3_outstation_builder_t *builder = NULL;
+    dnp3_outstation_builder_create(config, database, &builder);
+    dnp3_database_config_destroy(database);
+    dnp3_outstation_config_destroy(config);
+    dnp3_database_transaction_t transaction = {.execute = &add_points};
+    dnp3_outstation_builder_database(builder, transaction);
+    return builder;
+}
+
 static dnp3_param_error_t create_outstation_server(dnp3_runtime_t *runtime, const char *endpoint, dnp3_outstation_server_t **server,
                                                    dnp3_outstation_t **outstation)
 {
-    dnp3_param_error_t err = dnp3_outstation_server_create_tcp_server(runtime, DNP3_LINK_ERROR_MODE_CLOSE, endpoint, server);
+    dnp3_tcp_server_t *tcp = NULL;
+    dnp3_param_error_t err = dnp3_tcp_server_create(endpoint, &tcp);
+    if (!err) {
+        err = dnp3_outstation_server_create(runtime, tcp, DNP3_LINK_ERROR_MODE_CLOSE, server);
+    }
+    dnp3_tcp_server_destroy(tcp);
     if (err) {
         return err;
     }
@@ -278,44 +304,55 @@ static dnp3_param_error_t create_outstation_server(dnp3_runtime_t *runtime, cons
     dnp3_control_handler_t control_handler = {0};
     dnp3_connection_state_listener_t listener = {0};
     dnp3_address_filter_t *filter = dnp3_address_filter_any();
-    err = dnp3_outstation_server_add_outstation(
-        *server, dnp3_outstation_config_init(OUTSTATION_ADDRESS, MASTER_ADDRESS, dnp3_event_buffer_config_no_events()),
-        application, information, control_handler, listener, filter, outstation);
+    dnp3_outstation_builder_t *builder = create_builder();
+    err = dnp3_outstation_server_start_outstation(*server, builder, filter, listener, application, information, control_handler,
+                                                  outstation);
+    dnp3_outstation_builder_destroy(builder);
     dnp3_address_filter_destroy(filter);
-    if (err) {
-        return err;
-    }
-    dnp3_database_transaction_t transaction = {.execute = &add_points};
-    dnp3_outstation_transaction(*outstation, transaction);
-    return DNP3_PARAM_ERROR_OK;
+    return err;
 }
 
 static dnp3_param_error_t create_master_with_config(dnp3_runtime_t *runtime, const char *endpoint, state_t *state,
-                                                    dnp3_master_channel_config_t config, dnp3_read_handler_t read_handler,
+                                                    dnp3_master_channel_config_t *config, dnp3_read_handler_t read_handler,
                                                     dnp3_master_channel_t **channel, dnp3_association_id_t *association)
 {
     dnp3_client_state_listener_t listener = {.on_change = &on_client_state, .ctx = state};
     dnp3_endpoint_list_t *endpoints = dnp3_endpoint_list_create(endpoint);
-    dnp3_param_error_t err =
-        dnp3_master_channel_create_tcp(runtime, DNP3_LINK_ERROR_MODE_CLOSE, config, endpoints, dnp3_connect_strategy_init(), listener, channel);
+    dnp3_tcp_client_t *client = NULL;
+    dnp3_param_error_t err = dnp3_tcp_client_create(endpoints, &client);
+    if (!err) {
+        dnp3_tcp_client_set_listener(client, listener);
+        err = dnp3_master_channel_start_tcp_client(runtime, config, client, channel);
+    }
+    dnp3_tcp_client_destroy(client);
     dnp3_endpoint_list_destroy(endpoints);
     if (err) {
         return err;
     }
     // no startup integrity poll or unsolicited setup, so only the test's own requests are made
-    dnp3_association_config_t association_config = dnp3_association_config_init(
-        dnp3_event_classes_none(), dnp3_event_classes_none(), dnp3_classes_none(), dnp3_event_classes_none());
+    dnp3_association_config_t *association_config = dnp3_association_config_create();
+    // no startup integrity poll or unsolicited setup, so only the test's own requests are made
+    dnp3_association_config_set_disable_unsol_classes(association_config, dnp3_event_classes_none());
+    dnp3_association_config_set_enable_unsol_classes(association_config, dnp3_event_classes_none());
+    dnp3_association_config_set_startup_integrity_classes(association_config, dnp3_classes_none());
     dnp3_association_handler_t association_handler = {0};
     dnp3_association_information_t association_information = {0};
-    return dnp3_master_channel_add_association(*channel, OUTSTATION_ADDRESS, association_config, read_handler, association_handler,
-                                               association_information, association);
+    err = dnp3_master_channel_add_association(*channel, OUTSTATION_ADDRESS, association_config, read_handler, association_handler,
+                                              association_information, association);
+    dnp3_association_config_destroy(association_config);
+    return err;
 }
 
 static dnp3_param_error_t create_master(dnp3_runtime_t *runtime, const char *endpoint, state_t *state, dnp3_read_handler_t read_handler,
                                         dnp3_master_channel_t **channel, dnp3_association_id_t *association)
 {
-    return create_master_with_config(runtime, endpoint, state, dnp3_master_channel_config_init(MASTER_ADDRESS), read_handler, channel,
-                                     association);
+    dnp3_master_channel_config_t *config = NULL;
+    dnp3_param_error_t err = dnp3_master_channel_config_create(MASTER_ADDRESS, &config);
+    if (!err) {
+        err = create_master_with_config(runtime, endpoint, state, config, read_handler, channel, association);
+    }
+    dnp3_master_channel_config_destroy(config);
+    return err;
 }
 
 static dnp3_param_error_t start_read(dnp3_master_channel_t *channel, dnp3_association_id_t association, state_t *state)
@@ -348,23 +385,35 @@ static bool server_closes_the_connection(dnp3_connection_handler_t handler, cons
     dnp3_master_server_t *server = NULL;
     dnp3_outstation_t *outstation = NULL;
 
-    bool ok = check(runtime != NULL, "create the runtime") &&
-              check_param(dnp3_create_master_tcp_server(runtime, endpoint, dnp3_link_id_config_init(), handler, &server),
-                          DNP3_PARAM_ERROR_OK, "create the master server");
+    bool ok = check(runtime != NULL, "create the runtime");
+    if (ok) {
+        dnp3_tcp_server_t *tcp = NULL;
+        dnp3_link_id_config_t *link_id = dnp3_link_id_config_create();
+        dnp3_param_error_t err = dnp3_tcp_server_create(endpoint, &tcp);
+        if (!err) {
+            err = dnp3_master_server_start(runtime, tcp, link_id, handler, &server);
+        }
+        dnp3_link_id_config_destroy(link_id);
+        dnp3_tcp_server_destroy(tcp);
+        ok = check_param(err, DNP3_PARAM_ERROR_OK, "start the master server");
+    }
     if (ok) {
         dnp3_endpoint_list_t *endpoints = dnp3_endpoint_list_create(endpoint);
-        dnp3_connect_options_t *options = dnp3_connect_options_create();
+        dnp3_tcp_client_t *client = NULL;
+        dnp3_outstation_builder_t *builder = create_builder();
         dnp3_outstation_application_t application = {0};
         dnp3_outstation_information_t information = {0};
         dnp3_control_handler_t control_handler = {0};
         dnp3_client_state_listener_t listener = {.on_change = &on_client_state, .ctx = &state};
-        ok = check_param(dnp3_outstation_create_tcp_client(runtime, DNP3_LINK_ERROR_MODE_CLOSE, endpoints, dnp3_connect_strategy_init(),
-                                                           options,
-                                                           dnp3_outstation_config_init(OUTSTATION_ADDRESS, MASTER_ADDRESS,
-                                                                                       dnp3_event_buffer_config_no_events()),
-                                                           application, information, control_handler, listener, &outstation),
-                         DNP3_PARAM_ERROR_OK, "create the outstation");
-        dnp3_connect_options_destroy(options);
+        dnp3_param_error_t err = dnp3_tcp_client_create(endpoints, &client);
+        if (!err) {
+            dnp3_tcp_client_set_listener(client, listener);
+            err = dnp3_outstation_builder_start_tcp_client(builder, runtime, client, application, information, control_handler,
+                                                           &outstation);
+        }
+        ok = check_param(err, DNP3_PARAM_ERROR_OK, "start the outstation");
+        dnp3_outstation_builder_destroy(builder);
+        dnp3_tcp_client_destroy(client);
         dnp3_endpoint_list_destroy(endpoints);
     }
     ok = ok && check_param(dnp3_outstation_enable(outstation), DNP3_PARAM_ERROR_OK, "enable the outstation") &&
@@ -562,8 +611,9 @@ static bool a_full_request_queue_refuses_the_request(void)
     dnp3_master_channel_t *channel = NULL;
     dnp3_association_id_t association;
     dnp3_read_handler_t read_handler = {.handle_binary_input = &block_in_binary_input, .ctx = &state};
-    dnp3_master_channel_config_t config = dnp3_master_channel_config_init(MASTER_ADDRESS);
-    config.request_queue_size = 2;
+    dnp3_master_channel_config_t *config = NULL;
+    dnp3_master_channel_config_create(MASTER_ADDRESS, &config);
+    dnp3_master_channel_config_set_request_queue_size(config, 2);
     read_slot_t slots[3] = {{&state, 0}, {&state, 1}, {&state, 2}};
     dnp3_read_task_callback_t callbacks[3];
     for (int i = 0; i < 3; i++) {
@@ -600,6 +650,7 @@ static bool a_full_request_queue_refuses_the_request(void)
     dnp3_outstation_destroy(outstation);
     dnp3_outstation_server_destroy(server);
     // nothing can call a callback once the runtime is gone, so a late call to the refused one shows up here
+    dnp3_master_channel_config_destroy(config);
     dnp3_runtime_destroy(runtime);
     return ok && check(state.read_completed[0] == 1 && state.read_failed[0] == 0, "the first queued read succeeds once") &&
            check(state.read_completed[1] == 1 && state.read_failed[1] == 0, "the second queued read succeeds once") &&

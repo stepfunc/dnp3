@@ -100,7 +100,7 @@ request that completes through a callback or future, `setDecodeLevel` and `readF
 once with the `TooManyRequests` parameter error, before they're made: limit how many requests you have outstanding and
 retry later. Methods that wait for the master's answer, such as `enable`, `addAssociation` or `getDecodeLevel`, wait for
 space instead. `MasterChannelConfig`'s `request_queue_size` sets how many requests the channel's queue
-holds, 16 by default in Rust and 128 in the bindings.
+holds (default: 16).
 
 ## Logging at runtime
 

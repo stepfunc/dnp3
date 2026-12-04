@@ -6,23 +6,24 @@
 
 use std::ffi::CStr;
 use std::net::AddrParseError;
+use std::time::Duration;
 
-pub use database::*;
-use dnp3::app::{BufferSize, BufferSizeError, Listener, MaybeAsync, RetryStrategy, Timeout};
+use dnp3::app::{BufferSize, BufferSizeError, Listener, MaybeAsync, Timeout};
 use dnp3::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
 use dnp3::outstation::database::{ClassZeroConfig, DatabaseConfig, EventBufferConfig};
 use dnp3::outstation::{
     ConnectionState, OutstationBuilder, OutstationConfig, OutstationHandle, OutstationTask,
 };
-use dnp3::tcp::{FilterError, ServerHandle};
-pub use struct_constructors::*;
-
-use crate::client_connection_handler::ClientConnectionHandlerAdapter;
-use crate::{ffi, Runtime, RuntimeHandle};
-
 #[cfg(feature = "enable-tls")]
 use dnp3::tcp::tls::TlsServerConfig;
+use dnp3::tcp::{FilterError, ServerHandle};
 use dnp3::udp::{OutstationUdpConfig, UdpSocketMode};
+
+pub use database::*;
+pub use struct_constructors::*;
+
+use crate::slot::{Config, Slot};
+use crate::{ffi, Runtime, RuntimeHandle};
 
 mod adapters;
 mod database;
@@ -92,19 +93,14 @@ pub struct Outstation {
     runtime: RuntimeHandle,
 }
 
-pub unsafe fn outstation_server_create_tcp_server(
+pub unsafe fn outstation_server_create(
     runtime: *mut Runtime,
+    server: *mut crate::TcpServer,
     link_error_mode: ffi::LinkErrorMode,
-    address: &CStr,
 ) -> Result<*mut OutstationServer, ffi::ParamError> {
-    let runtime = runtime
-        .as_ref()
-        .ok_or(ffi::ParamError::NullParameter)?
-        .handle()?;
-    let address = address.to_string_lossy().parse()?;
-
-    let server = dnp3::tcp::Server::new(tcp_server(address), link_error_mode.into());
-
+    let runtime = crate::runtime_handle(runtime)?;
+    let server = Slot::take_from(server)?;
+    let server = dnp3::tcp::Server::new(server, link_error_mode.into());
     Ok(Box::into_raw(Box::new(OutstationServer::new(
         runtime.clone(),
         server,
@@ -127,41 +123,43 @@ pub unsafe fn outstation_server_shutdown(server: *mut OutstationServer) {
 }
 
 #[cfg(not(feature = "enable-tls"))]
-pub unsafe fn outstation_server_create_tls_server(
-    _runtime: *mut Runtime,
-    _link_error_mode: ffi::LinkErrorMode,
-    _address: &CStr,
-    _tls_config: ffi::TlsServerConfig,
-) -> Result<*mut OutstationServer, ffi::ParamError> {
+pub unsafe fn outstation_server_set_tls(
+    _server: *mut OutstationServer,
+    _config: ffi::TlsServerConfig,
+) -> Result<(), ffi::ParamError> {
     Err(ffi::ParamError::NoSupport)
 }
 
 #[cfg(feature = "enable-tls")]
-pub unsafe fn outstation_server_create_tls_server(
-    runtime: *mut Runtime,
-    link_error_mode: ffi::LinkErrorMode,
-    address: &CStr,
-    tls_config: ffi::TlsServerConfig,
-) -> Result<*mut OutstationServer, ffi::ParamError> {
+pub unsafe fn outstation_server_set_tls(
+    server: *mut OutstationServer,
+    config: ffi::TlsServerConfig,
+) -> Result<(), ffi::ParamError> {
+    let server = server.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    // the server's own state takes precedence over a configuration that fails to load
+    server.state().configuring()?;
+    // loaded with no lock held: it reads files and logs errors, and a logging callback may call
+    // this server
+    let config = tls_server_config(config)?;
+    server.state().configuring()?.tls(config);
+    Ok(())
+}
+
+#[cfg(feature = "enable-tls")]
+fn tls_server_config(config: ffi::TlsServerConfig) -> Result<TlsServerConfig, ffi::ParamError> {
     use std::path::Path;
 
-    let runtime = runtime
-        .as_ref()
-        .ok_or(ffi::ParamError::NullParameter)?
-        .handle()?;
-    let address = address.to_str()?.parse()?;
-
-    let password = match tls_config.password().to_str()? {
+    let password = match config.password().to_str()? {
         "" => None,
         password => Some(password),
     };
 
-    let peer_cert_path = Path::new(tls_config.peer_cert_path().to_str()?);
-    let local_cert_path = Path::new(tls_config.local_cert_path().to_str()?);
-    let private_key_path = Path::new(tls_config.private_key_path().to_str()?);
-    let min_tls_version: dnp3::tcp::tls::MinTlsVersion = tls_config.min_tls_version().into();
+    let peer_cert_path = Path::new(config.peer_cert_path().to_str()?);
+    let local_cert_path = Path::new(config.local_cert_path().to_str()?);
+    let private_key_path = Path::new(config.private_key_path().to_str()?);
+    let min_tls_version: dnp3::tcp::tls::MinTlsVersion = config.min_tls_version().into();
 
-    let tls_config = match tls_config.certificate_mode() {
+    let config = match config.certificate_mode() {
         ffi::CertificateMode::SelfSigned => TlsServerConfig::self_signed(
             peer_cert_path,
             local_cert_path,
@@ -170,10 +168,10 @@ pub unsafe fn outstation_server_create_tls_server(
             min_tls_version,
         ),
         ffi::CertificateMode::AuthorityBased => {
-            let expected_subject_name = tls_config.dns_name().to_str()?;
+            let expected_subject_name = config.dns_name().to_str()?;
 
             let expected_subject_name =
-                if tls_config.allow_client_name_wildcard && expected_subject_name == "*" {
+                if config.allow_client_name_wildcard && expected_subject_name == "*" {
                     None
                 } else {
                     Some(expected_subject_name.to_string())
@@ -189,42 +187,29 @@ pub unsafe fn outstation_server_create_tls_server(
             )
         }
     }
-    .map_err(|err| {
-        tracing::error!("TLS error: {}", err);
-        err
-    })?;
-
-    let mut server = dnp3::tcp::Server::new(tcp_server(address), link_error_mode.into());
-    server.tls(tls_config);
-
-    Ok(Box::into_raw(Box::new(OutstationServer::new(
-        runtime.clone(),
-        server,
-    ))))
+    .inspect_err(|err| tracing::error!("TLS error: {}", err))?;
+    Ok(config)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub unsafe fn outstation_server_add_outstation(
+pub unsafe fn outstation_server_start_outstation(
     server: *mut OutstationServer,
-    config: ffi::OutstationConfig,
+    builder: *mut crate::OutstationBuilder,
+    filter: *mut AddressFilter,
+    listener: ffi::ConnectionStateListener,
     application: ffi::OutstationApplication,
     information: ffi::OutstationInformation,
     control_handler: ffi::ControlHandler,
-    listener: ffi::ConnectionStateListener,
-    filter: *mut AddressFilter,
 ) -> Result<*mut Outstation, ffi::ParamError> {
     let server = server.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-
     let mut state = server.state();
-    let server_handle = state.configuring()?;
-
-    let builder = convert_outstation_config(config)?;
+    let configuring = state.configuring()?;
     let filter = filter
         .as_ref()
         .ok_or(ffi::ParamError::NullParameter)?
         .into();
+    let builder = Slot::take_from(builder)?;
 
-    let (handle, task) = server_handle.add_outstation(builder, filter, Box::new(listener))?;
+    let (handle, task) = configuring.add_outstation(builder, filter, Box::new(listener))?;
     spawn_outstation(
         &server.runtime,
         handle,
@@ -266,356 +251,6 @@ pub unsafe fn outstation_shutdown(outstation: *mut Outstation) {
     }
 }
 
-#[allow(clippy::too_many_arguments)] // TODO
-pub(crate) unsafe fn outstation_create_tcp_client(
-    runtime: *mut crate::Runtime,
-    link_error_mode: ffi::LinkErrorMode,
-    endpoints: *mut crate::EndpointList,
-    connect_strategy: ffi::ConnectStrategy,
-    connect_options: *mut crate::ConnectOptions,
-    config: ffi::OutstationConfig,
-    application: ffi::OutstationApplication,
-    information: ffi::OutstationInformation,
-    control_handler: ffi::ControlHandler,
-    listener: ffi::ClientStateListener,
-) -> Result<*mut crate::Outstation, ffi::ParamError> {
-    let runtime = runtime
-        .as_ref()
-        .ok_or(ffi::ParamError::NullParameter)?
-        .handle()?;
-    let client = crate::tcp_client(
-        link_error_mode,
-        endpoints,
-        connect_strategy,
-        connect_options,
-        listener,
-    )?;
-    let builder = convert_outstation_config(config)?;
-
-    let (handle, task) = builder.tcp_client(client);
-    spawn_outstation(
-        &runtime,
-        handle,
-        task,
-        application,
-        information,
-        control_handler,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub unsafe fn outstation_create_tcp_client_with_handler(
-    runtime: *mut crate::Runtime,
-    link_error_mode: ffi::LinkErrorMode,
-    span_name: &CStr,
-    config: ffi::OutstationConfig,
-    application: ffi::OutstationApplication,
-    information: ffi::OutstationInformation,
-    control_handler: ffi::ControlHandler,
-    listener: ffi::ClientStateListener,
-    connection_handler: ffi::ClientConnectionHandler,
-) -> Result<*mut crate::Outstation, ffi::ParamError> {
-    let runtime = runtime
-        .as_ref()
-        .ok_or(ffi::ParamError::NullParameter)?
-        .handle()?;
-    let span_name = span_name
-        .to_str()
-        .map_err(|_| ffi::ParamError::InvalidSocketAddress)?;
-
-    let builder = convert_outstation_config(config)?;
-
-    // Create a wrapper connection handler that implements the Rust trait
-    let connection_handler =
-        ClientConnectionHandlerAdapter::new(connection_handler, span_name.to_string());
-
-    let client =
-        crate::tcp_client_with_handler(link_error_mode, Box::new(connection_handler), listener);
-
-    let (handle, task) = builder.tcp_client(client);
-    spawn_outstation(
-        &runtime,
-        handle,
-        task,
-        application,
-        information,
-        control_handler,
-    )
-}
-
-#[cfg(not(feature = "enable-tls"))]
-#[allow(clippy::too_many_arguments)] // TODO
-pub(crate) unsafe fn outstation_create_tls_client(
-    _runtime: *mut crate::Runtime,
-    _link_error_mode: ffi::LinkErrorMode,
-    _endpoints: *mut crate::EndpointList,
-    _connect_strategy: ffi::ConnectStrategy,
-    _connect_options: *mut crate::ConnectOptions,
-    _config: ffi::OutstationConfig,
-    _application: ffi::OutstationApplication,
-    _information: ffi::OutstationInformation,
-    _control_handler: ffi::ControlHandler,
-    _listener: ffi::ClientStateListener,
-    _tls_config: ffi::TlsClientConfig,
-) -> Result<*mut crate::Outstation, ffi::ParamError> {
-    Err(ffi::ParamError::NoSupport)
-}
-
-#[cfg(feature = "enable-tls")]
-#[allow(clippy::too_many_arguments)] // TODO
-pub(crate) unsafe fn outstation_create_tls_client(
-    runtime: *mut crate::Runtime,
-    link_error_mode: ffi::LinkErrorMode,
-    endpoints: *mut crate::EndpointList,
-    connect_strategy: ffi::ConnectStrategy,
-    connect_options: *mut crate::ConnectOptions,
-    config: ffi::OutstationConfig,
-    application: ffi::OutstationApplication,
-    information: ffi::OutstationInformation,
-    control_handler: ffi::ControlHandler,
-    listener: ffi::ClientStateListener,
-    tls_config: ffi::TlsClientConfig,
-) -> Result<*mut crate::Outstation, ffi::ParamError> {
-    let runtime = runtime
-        .as_ref()
-        .ok_or(ffi::ParamError::NullParameter)?
-        .handle()?;
-    let builder = convert_outstation_config(config)?;
-    let tls_config: dnp3::tcp::tls::TlsClientConfig = tls_config.try_into()?;
-    let client = crate::tcp_client(
-        link_error_mode,
-        endpoints,
-        connect_strategy,
-        connect_options,
-        listener,
-    )?
-    .tls(tls_config);
-
-    let (handle, task) = builder.tcp_client(client);
-    spawn_outstation(
-        &runtime,
-        handle,
-        task,
-        application,
-        information,
-        control_handler,
-    )
-}
-
-#[cfg(not(feature = "enable-tls"))]
-#[allow(clippy::too_many_arguments)]
-pub unsafe fn outstation_create_tls_client_with_handler(
-    _runtime: *mut crate::Runtime,
-    _link_error_mode: ffi::LinkErrorMode,
-    _span_name: &CStr,
-    _config: ffi::OutstationConfig,
-    _application: ffi::OutstationApplication,
-    _information: ffi::OutstationInformation,
-    _control_handler: ffi::ControlHandler,
-    _listener: ffi::ClientStateListener,
-    _connection_handler: ffi::ClientConnectionHandler,
-    _tls_config: ffi::TlsClientConfig,
-) -> Result<*mut crate::Outstation, ffi::ParamError> {
-    Err(ffi::ParamError::NoSupport)
-}
-
-#[cfg(feature = "enable-tls")]
-#[allow(clippy::too_many_arguments)]
-pub unsafe fn outstation_create_tls_client_with_handler(
-    runtime: *mut crate::Runtime,
-    link_error_mode: ffi::LinkErrorMode,
-    span_name: &CStr,
-    config: ffi::OutstationConfig,
-    application: ffi::OutstationApplication,
-    information: ffi::OutstationInformation,
-    control_handler: ffi::ControlHandler,
-    listener: ffi::ClientStateListener,
-    connection_handler: ffi::ClientConnectionHandler,
-    tls_config: ffi::TlsClientConfig,
-) -> Result<*mut crate::Outstation, ffi::ParamError> {
-    let runtime = runtime
-        .as_ref()
-        .ok_or(ffi::ParamError::NullParameter)?
-        .handle()?;
-    let span_name = span_name
-        .to_str()
-        .map_err(|_| ffi::ParamError::InvalidSocketAddress)?;
-
-    let builder = convert_outstation_config(config)?;
-    let tls_config: dnp3::tcp::tls::TlsClientConfig = tls_config.try_into()?;
-
-    // Create a wrapper connection handler that implements the Rust trait
-    let connection_handler =
-        ClientConnectionHandlerAdapter::new(connection_handler, span_name.to_string());
-    let client =
-        crate::tcp_client_with_handler(link_error_mode, Box::new(connection_handler), listener)
-            .tls(tls_config);
-
-    let (handle, task) = builder.tcp_client(client);
-    spawn_outstation(
-        &runtime,
-        handle,
-        task,
-        application,
-        information,
-        control_handler,
-    )
-}
-
-#[cfg(not(feature = "serial"))]
-#[allow(clippy::too_many_arguments)] // TODO
-pub unsafe fn outstation_create_serial_session(
-    _runtime: *mut crate::Runtime,
-    _serial_path: &CStr,
-    _settings: ffi::SerialSettings,
-    _config: ffi::OutstationConfig,
-    _application: ffi::OutstationApplication,
-    _information: ffi::OutstationInformation,
-    _control_handler: ffi::ControlHandler,
-) -> Result<*mut crate::Outstation, ffi::ParamError> {
-    Err(ffi::ParamError::NoSupport)
-}
-
-#[cfg(feature = "serial")]
-pub unsafe fn outstation_create_serial_session(
-    runtime: *mut crate::Runtime,
-    serial_path: &CStr,
-    settings: ffi::SerialSettings,
-    config: ffi::OutstationConfig,
-    application: ffi::OutstationApplication,
-    information: ffi::OutstationInformation,
-    control_handler: ffi::ControlHandler,
-) -> Result<*mut crate::Outstation, ffi::ParamError> {
-    let runtime = runtime
-        .as_ref()
-        .ok_or(ffi::ParamError::NullParameter)?
-        .handle()?;
-    let serial_path = serial_path.to_string_lossy();
-    let builder = convert_outstation_config(config)?;
-
-    // the port is opened now, so a missing or busy port is an error here
-    let port = {
-        let _enter = runtime.enter();
-        dnp3::serial::SerialPort::new(serial_path, settings.into()).open()?
-    };
-    let (handle, task) = builder.open_serial(port);
-    spawn_outstation(
-        &runtime,
-        handle,
-        task,
-        application,
-        information,
-        control_handler,
-    )
-}
-
-/// This variant is just implemented in terms of another so we don't need feature checking
-#[allow(clippy::too_many_arguments)] // TODO
-pub(crate) unsafe fn outstation_create_serial_session_fault_tolerant(
-    runtime: *mut crate::Runtime,
-    serial_path: &CStr,
-    settings: ffi::SerialSettings,
-    open_retry_delay: std::time::Duration,
-    config: ffi::OutstationConfig,
-    application: ffi::OutstationApplication,
-    information: ffi::OutstationInformation,
-    control_handler: ffi::ControlHandler,
-) -> Result<*mut crate::Outstation, ffi::ParamError> {
-    let port_listener = ffi::PortStateListener {
-        on_change: None,
-        on_destroy: None,
-        ctx: std::ptr::null_mut(),
-    };
-
-    outstation_create_serial_session_2(
-        runtime,
-        serial_path,
-        settings,
-        open_retry_delay,
-        config,
-        application,
-        information,
-        control_handler,
-        port_listener,
-    )
-}
-
-#[cfg(not(feature = "serial"))]
-#[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn outstation_create_serial_session_2(
-    _runtime: *mut crate::Runtime,
-    _serial_path: &CStr,
-    _settings: ffi::SerialSettings,
-    _open_retry_delay: std::time::Duration,
-    _config: ffi::OutstationConfig,
-    _application: ffi::OutstationApplication,
-    _information: ffi::OutstationInformation,
-    _control_handler: ffi::ControlHandler,
-    _port_listener: ffi::PortStateListener,
-) -> Result<*mut crate::Outstation, ffi::ParamError> {
-    Err(ffi::ParamError::NoSupport)
-}
-
-#[cfg(feature = "serial")]
-#[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn outstation_create_serial_session_2(
-    runtime: *mut crate::Runtime,
-    serial_path: &CStr,
-    settings: ffi::SerialSettings,
-    open_retry_delay: std::time::Duration,
-    config: ffi::OutstationConfig,
-    application: ffi::OutstationApplication,
-    information: ffi::OutstationInformation,
-    control_handler: ffi::ControlHandler,
-    port_listener: ffi::PortStateListener,
-) -> Result<*mut crate::Outstation, ffi::ParamError> {
-    let runtime = runtime
-        .as_ref()
-        .ok_or(ffi::ParamError::NullParameter)?
-        .handle()?;
-    let serial_path = serial_path.to_string_lossy();
-    let builder = convert_outstation_config(config)?;
-
-    let port = dnp3::serial::SerialPort::new(serial_path, settings.into())
-        .retry(RetryStrategy::new(open_retry_delay, open_retry_delay))
-        .listener(Box::new(port_listener));
-    let (handle, task) = builder.serial(port);
-    spawn_outstation(
-        &runtime,
-        handle,
-        task,
-        application,
-        information,
-        control_handler,
-    )
-}
-
-pub(crate) unsafe fn outstation_create_udp(
-    runtime: *mut crate::Runtime,
-    udp_config: ffi::OutstationUdpConfig,
-    config: ffi::OutstationConfig,
-    application: ffi::OutstationApplication,
-    information: ffi::OutstationInformation,
-    control_handler: ffi::ControlHandler,
-) -> Result<*mut crate::Outstation, ffi::ParamError> {
-    let runtime = runtime
-        .as_ref()
-        .ok_or(ffi::ParamError::NullParameter)?
-        .handle()?;
-    let builder = convert_outstation_config(config)?;
-    let udp_config = convert_udp_config(udp_config)?;
-
-    let (handle, task) = builder.udp(udp_config);
-    spawn_outstation(
-        &runtime,
-        handle,
-        task,
-        application,
-        information,
-        control_handler,
-    )
-}
-
 pub(crate) unsafe fn outstation_transaction(
     outstation: *mut Outstation,
     callback: ffi::DatabaseTransaction,
@@ -652,24 +287,6 @@ pub unsafe fn outstation_disable(
     Ok(())
 }
 
-unsafe fn convert_udp_config(
-    config: ffi::OutstationUdpConfig,
-) -> Result<OutstationUdpConfig, ffi::ParamError> {
-    let local = CStr::from_ptr(config.local_endpoint).to_str()?.parse()?;
-    let remote = CStr::from_ptr(config.remote_endpoint).to_str()?.parse()?;
-    let delay = Timeout::from_millis(config.retry_delay)?.into();
-    Ok(OutstationUdpConfig::new(local, remote)
-        .socket_mode(config.socket_mode().into())
-        .read_mode(config.link_read_mode().into())
-        .retry(RetryStrategy::new(delay, delay)))
-}
-
-/// The TCP server at `address`, with the no-delay setting the bindings set for every server
-fn tcp_server(address: std::net::SocketAddr) -> dnp3::tcp::TcpServer {
-    dnp3::tcp::TcpServer::new(address).no_delay(crate::tcp::server_no_delay())
-}
-
-/// Spawn `task` with the binding handlers, returning the binding outstation
 fn spawn_outstation(
     runtime: &RuntimeHandle,
     handle: OutstationHandle,
@@ -689,37 +306,298 @@ fn spawn_outstation(
     })))
 }
 
-/// The builder of the outstation the binding configuration describes, with an empty database
-fn convert_outstation_config(
-    config: ffi::OutstationConfig,
-) -> Result<OutstationBuilder, ffi::ParamError> {
-    let outstation_address = EndpointAddress::try_new(config.outstation_address())?;
-    let master_address = EndpointAddress::try_new(config.master_address())?;
-    let solicited_buffer_size = BufferSize::new(config.solicited_buffer_size() as usize)?;
-    let unsolicited_buffer_size = BufferSize::new(config.unsolicited_buffer_size() as usize)?;
-    let rx_buffer_size = BufferSize::new(config.rx_buffer_size() as usize)?;
+pub(crate) unsafe fn outstation_builder_create(
+    config: *mut crate::OutstationConfig,
+    database: *mut crate::DatabaseConfig,
+) -> Result<*mut crate::OutstationBuilder, ffi::ParamError> {
+    let config = Config::copy(config)?;
+    let database = Config::copy(database)?;
+    Ok(Slot::create(OutstationBuilder::new(config, database)))
+}
 
-    let features = config.features();
-    let outstation = OutstationConfig::new(outstation_address, master_address)
-        .solicited_buffer_size(solicited_buffer_size)
-        .unsolicited_buffer_size(unsolicited_buffer_size)
-        .rx_buffer_size(rx_buffer_size)
-        .confirm_timeout(Timeout::from_duration(config.confirm_timeout())?)
-        .select_timeout(Timeout::from_duration(config.select_timeout())?)
-        .self_address(features.self_address())
-        .broadcast(features.broadcast())
-        .unsolicited(features.unsolicited())
-        .respond_to_any_master(features.respond_to_any_master())
-        .max_unsolicited_retries(Some(config.max_unsolicited_retries() as usize))
-        .unsolicited_retry_delay(config.unsolicited_retry_delay())
-        .keep_alive(crate::keep_alive(config.keep_alive()))
-        .max_controls_per_request(Some(config.max_controls_per_request))
-        .parse_zero_length_strings(crate::app_options::zero_length_strings_parsed());
-    let decode_level = config.decode_level().clone().into();
-    let database = DatabaseConfig::new(config.event_buffer_config().into())
-        .class_zero(config.class_zero.into())
-        .max_read_selection(config.max_read_request_headers);
-    Ok(OutstationBuilder::new(outstation, database).decode_level(decode_level))
+pub(crate) unsafe fn outstation_builder_destroy(instance: *mut crate::OutstationBuilder) {
+    Slot::destroy(instance)
+}
+
+pub(crate) unsafe fn outstation_builder_set_decode_level(
+    instance: *mut crate::OutstationBuilder,
+    value: ffi::DecodeLevel,
+) -> Result<(), ffi::ParamError> {
+    let value = value.into();
+    Slot::update(instance, |x| x.decode_level(value))
+}
+
+pub(crate) unsafe fn outstation_builder_database(
+    instance: *mut crate::OutstationBuilder,
+    callback: ffi::DatabaseTransaction,
+) -> Result<(), ffi::ParamError> {
+    Slot::update(instance, |x| {
+        x.database(|database| callback.execute(database as *mut _))
+    })
+}
+
+/// The runtime, the builder and the transport, each checked before any is taken, so a call that
+/// fails consumes nothing
+unsafe fn start_parts<T>(
+    runtime: *mut Runtime,
+    builder: *mut crate::OutstationBuilder,
+    transport: *mut Slot<T>,
+) -> Result<(RuntimeHandle, OutstationBuilder, T), ffi::ParamError> {
+    let runtime = crate::runtime_handle(runtime)?;
+    let builder = Slot::get(builder)?;
+    let transport = Slot::get(transport)?;
+    Ok((runtime, builder.take()?, transport.take()?))
+}
+
+pub(crate) unsafe fn outstation_builder_start_tcp_client(
+    instance: *mut crate::OutstationBuilder,
+    runtime: *mut Runtime,
+    client: *mut crate::TcpClient,
+    application: ffi::OutstationApplication,
+    information: ffi::OutstationInformation,
+    control_handler: ffi::ControlHandler,
+) -> Result<*mut Outstation, ffi::ParamError> {
+    let (runtime, builder, client) = start_parts(runtime, instance, client)?;
+    let (handle, task) = builder.tcp_client(client);
+    spawn_outstation(
+        &runtime,
+        handle,
+        task,
+        application,
+        information,
+        control_handler,
+    )
+}
+
+#[cfg(feature = "serial")]
+pub(crate) unsafe fn outstation_builder_start_serial(
+    instance: *mut crate::OutstationBuilder,
+    runtime: *mut Runtime,
+    port: *mut crate::SerialPort,
+    application: ffi::OutstationApplication,
+    information: ffi::OutstationInformation,
+    control_handler: ffi::ControlHandler,
+) -> Result<*mut Outstation, ffi::ParamError> {
+    let (runtime, builder, port) = start_parts(runtime, instance, port)?;
+    let (handle, task) = builder.serial(port);
+    spawn_outstation(
+        &runtime,
+        handle,
+        task,
+        application,
+        information,
+        control_handler,
+    )
+}
+
+#[cfg(not(feature = "serial"))]
+pub(crate) unsafe fn outstation_builder_start_serial(
+    _instance: *mut crate::OutstationBuilder,
+    _runtime: *mut Runtime,
+    _port: *mut crate::SerialPort,
+    _application: ffi::OutstationApplication,
+    _information: ffi::OutstationInformation,
+    _control_handler: ffi::ControlHandler,
+) -> Result<*mut Outstation, ffi::ParamError> {
+    Err(ffi::ParamError::NoSupport)
+}
+
+pub(crate) unsafe fn outstation_builder_start_udp(
+    instance: *mut crate::OutstationBuilder,
+    runtime: *mut Runtime,
+    config: *mut crate::OutstationUdpConfig,
+    application: ffi::OutstationApplication,
+    information: ffi::OutstationInformation,
+    control_handler: ffi::ControlHandler,
+) -> Result<*mut Outstation, ffi::ParamError> {
+    let (runtime, builder, config) = start_parts(runtime, instance, config)?;
+    let (handle, task) = builder.udp(config);
+    spawn_outstation(
+        &runtime,
+        handle,
+        task,
+        application,
+        information,
+        control_handler,
+    )
+}
+
+pub(crate) unsafe fn outstation_udp_config_create(
+    local: &CStr,
+    remote: &CStr,
+) -> Result<*mut crate::OutstationUdpConfig, ffi::ParamError> {
+    let local = local.to_str()?.parse()?;
+    let remote = remote.to_str()?.parse()?;
+    Ok(Slot::create(OutstationUdpConfig::new(local, remote)))
+}
+
+pub(crate) unsafe fn outstation_udp_config_destroy(instance: *mut crate::OutstationUdpConfig) {
+    Slot::destroy(instance)
+}
+
+pub(crate) unsafe fn outstation_udp_config_set_socket_mode(
+    instance: *mut crate::OutstationUdpConfig,
+    value: ffi::UdpSocketMode,
+) -> Result<(), ffi::ParamError> {
+    Slot::update(instance, |x| x.socket_mode(value.into()))
+}
+
+pub(crate) unsafe fn outstation_udp_config_set_read_mode(
+    instance: *mut crate::OutstationUdpConfig,
+    value: ffi::LinkReadMode,
+) -> Result<(), ffi::ParamError> {
+    Slot::update(instance, |x| x.read_mode(value.into()))
+}
+
+pub(crate) unsafe fn outstation_udp_config_set_retry(
+    instance: *mut crate::OutstationUdpConfig,
+    value: ffi::RetryStrategy,
+) -> Result<(), ffi::ParamError> {
+    Slot::update(instance, |x| x.retry(value.into()))
+}
+
+pub(crate) unsafe fn outstation_config_create(
+    outstation_address: u16,
+    master_address: u16,
+) -> Result<*mut crate::OutstationConfig, ffi::ParamError> {
+    let outstation = EndpointAddress::try_new(outstation_address)?;
+    let master = EndpointAddress::try_new(master_address)?;
+    Ok(Config::create(OutstationConfig::new(outstation, master)))
+}
+
+pub(crate) unsafe fn outstation_config_destroy(instance: *mut crate::OutstationConfig) {
+    Config::destroy(instance)
+}
+
+pub(crate) unsafe fn outstation_config_set_solicited_buffer_size(
+    instance: *mut crate::OutstationConfig,
+    value: u16,
+) -> Result<(), ffi::ParamError> {
+    let size = BufferSize::new(value.into())?;
+    Config::update(instance, |x| x.solicited_buffer_size(size))
+}
+
+pub(crate) unsafe fn outstation_config_set_unsolicited_buffer_size(
+    instance: *mut crate::OutstationConfig,
+    value: u16,
+) -> Result<(), ffi::ParamError> {
+    let size = BufferSize::new(value.into())?;
+    Config::update(instance, |x| x.unsolicited_buffer_size(size))
+}
+
+pub(crate) unsafe fn outstation_config_set_rx_buffer_size(
+    instance: *mut crate::OutstationConfig,
+    value: u16,
+) -> Result<(), ffi::ParamError> {
+    let size = BufferSize::new(value.into())?;
+    Config::update(instance, |x| x.rx_buffer_size(size))
+}
+
+pub(crate) unsafe fn outstation_config_set_confirm_timeout(
+    instance: *mut crate::OutstationConfig,
+    value: Duration,
+) -> Result<(), ffi::ParamError> {
+    let timeout = Timeout::from_duration(value)?;
+    Config::update(instance, |x| x.confirm_timeout(timeout))
+}
+
+pub(crate) unsafe fn outstation_config_set_select_timeout(
+    instance: *mut crate::OutstationConfig,
+    value: Duration,
+) -> Result<(), ffi::ParamError> {
+    let timeout = Timeout::from_duration(value)?;
+    Config::update(instance, |x| x.select_timeout(timeout))
+}
+
+pub(crate) unsafe fn outstation_config_set_self_address(
+    instance: *mut crate::OutstationConfig,
+    value: bool,
+) -> Result<(), ffi::ParamError> {
+    Config::update(instance, |x| x.self_address(value))
+}
+
+pub(crate) unsafe fn outstation_config_set_broadcast(
+    instance: *mut crate::OutstationConfig,
+    value: bool,
+) -> Result<(), ffi::ParamError> {
+    Config::update(instance, |x| x.broadcast(value))
+}
+
+pub(crate) unsafe fn outstation_config_set_unsolicited(
+    instance: *mut crate::OutstationConfig,
+    value: bool,
+) -> Result<(), ffi::ParamError> {
+    Config::update(instance, |x| x.unsolicited(value))
+}
+
+pub(crate) unsafe fn outstation_config_set_respond_to_any_master(
+    instance: *mut crate::OutstationConfig,
+    value: bool,
+) -> Result<(), ffi::ParamError> {
+    Config::update(instance, |x| x.respond_to_any_master(value))
+}
+
+pub(crate) unsafe fn outstation_config_set_max_unsolicited_retries(
+    instance: *mut crate::OutstationConfig,
+    value: u32,
+) -> Result<(), ffi::ParamError> {
+    // the maximum means no limit, as it did when this was a struct field
+    let value = (value != u32::MAX).then(|| usize::try_from(value).unwrap_or(usize::MAX));
+    Config::update(instance, |x| x.max_unsolicited_retries(value))
+}
+
+pub(crate) unsafe fn outstation_config_set_unsolicited_retry_delay(
+    instance: *mut crate::OutstationConfig,
+    value: Duration,
+) -> Result<(), ffi::ParamError> {
+    Config::update(instance, |x| x.unsolicited_retry_delay(value))
+}
+
+pub(crate) unsafe fn outstation_config_set_keep_alive(
+    instance: *mut crate::OutstationConfig,
+    value: Duration,
+) -> Result<(), ffi::ParamError> {
+    Config::update(instance, |x| x.keep_alive(crate::keep_alive(value)))
+}
+
+pub(crate) unsafe fn outstation_config_set_max_controls_per_request(
+    instance: *mut crate::OutstationConfig,
+    value: u16,
+) -> Result<(), ffi::ParamError> {
+    // the maximum means no limit, as it did when this was a struct field
+    let value = (value != u16::MAX).then_some(value);
+    Config::update(instance, |x| x.max_controls_per_request(value))
+}
+
+pub(crate) unsafe fn outstation_config_set_parse_zero_length_strings(
+    instance: *mut crate::OutstationConfig,
+    value: bool,
+) -> Result<(), ffi::ParamError> {
+    Config::update(instance, |x| x.parse_zero_length_strings(value))
+}
+
+pub(crate) unsafe fn database_config_create(
+    event_buffer_config: ffi::EventBufferConfig,
+) -> *mut crate::DatabaseConfig {
+    Config::create(DatabaseConfig::new((&event_buffer_config).into()))
+}
+
+pub(crate) unsafe fn database_config_destroy(instance: *mut crate::DatabaseConfig) {
+    Config::destroy(instance)
+}
+
+pub(crate) unsafe fn database_config_set_class_zero(
+    instance: *mut crate::DatabaseConfig,
+    value: ffi::ClassZeroConfig,
+) -> Result<(), ffi::ParamError> {
+    Config::update(instance, |x| x.class_zero(value.into()))
+}
+
+pub(crate) unsafe fn database_config_set_max_read_selection(
+    instance: *mut crate::DatabaseConfig,
+    value: u16,
+) -> Result<(), ffi::ParamError> {
+    Config::update(instance, |x| x.max_read_selection(value))
 }
 
 impl Listener<ConnectionState> for ffi::ConnectionStateListener {

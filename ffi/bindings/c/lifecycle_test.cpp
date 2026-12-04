@@ -70,7 +70,8 @@ private:
 
     void accept(const char *remote_addr, dnp3::AcceptHandler &acceptor) override
     {
-        acceptor.accept(dnp3::LinkErrorMode::close, dnp3::MasterChannelConfig(master_address));
+        dnp3::MasterChannelConfig config(master_address);
+        acceptor.accept(dnp3::LinkErrorMode::close, config);
     }
 
     void start(const char *remote_addr, dnp3::MasterChannel &channel) override
@@ -216,21 +217,23 @@ void run(State &state)
     runtime_config.num_core_threads = 2;
     dnp3::Runtime runtime(runtime_config);
 
-    auto server = dnp3::MasterServer::create_tcp_server(runtime, endpoint, dnp3::LinkIdConfig(), std::make_unique<ConnectionHandler>(state));
+    dnp3::TcpServer tcp{std::string(endpoint)};
+    dnp3::LinkIdConfig link_id_config;
+    auto server = dnp3::MasterServer::start(runtime, tcp, link_id_config, std::make_unique<ConnectionHandler>(state));
 
     dnp3::EndpointList endpoints{std::string(endpoint)};
-    auto options = dnp3::ConnectOptions();
-    auto outstation = dnp3::Outstation::create_tcp_client(
-        runtime, dnp3::LinkErrorMode::close, endpoints, dnp3::ConnectStrategy(), options,
-        dnp3::OutstationConfig(outstation_address, master_address, dnp3::EventBufferConfig::no_events()),
-        std::make_unique<OutstationApplication>(), std::make_unique<OutstationInformation>(), std::make_unique<ControlHandler>(),
-        dnp3::functional::client_state_listener([](dnp3::ClientState) {}));
+    dnp3::TcpClient client(endpoints);
+    dnp3::OutstationConfig outstation_config(outstation_address, master_address);
+    dnp3::DatabaseConfig database_config(dnp3::EventBufferConfig::no_events());
+    dnp3::OutstationBuilder builder(outstation_config, database_config);
     auto add_points = dnp3::functional::database_transaction([](dnp3::Database &db) {
         db.add_binary_input(0, dnp3::EventClass::none, dnp3::BinaryInputConfig());
         db.update_binary_input(dnp3::BinaryInput(0, true, dnp3::Flags(dnp3::flag::online), dnp3::Timestamp::invalid_timestamp()),
                                dnp3::UpdateOptions::detect_event());
     });
-    outstation.transaction(add_points);
+    builder.database(add_points);
+    auto outstation = builder.start_tcp_client(runtime, client, std::make_unique<OutstationApplication>(),
+                                               std::make_unique<OutstationInformation>(), std::make_unique<ControlHandler>());
     outstation.enable();
 
     state.wait_for([&]() { return state.channel != nullptr; }, "the server to start a channel");
@@ -240,8 +243,10 @@ void run(State &state)
     std::thread user([&]() {
         try {
             auto &channel = *state.channel;
-            const dnp3::AssociationConfig config(dnp3::EventClasses::none(), dnp3::EventClasses::none(), dnp3::Classes::none(),
-                                                 dnp3::EventClasses::none());
+            dnp3::AssociationConfig config;
+            config.set_disable_unsol_classes(dnp3::EventClasses::none());
+            config.set_enable_unsol_classes(dnp3::EventClasses::none());
+            config.set_startup_integrity_classes(dnp3::Classes::none());
             auto association = channel.add_association(outstation_address, config, std::make_unique<ReadHandler>(state),
                                                        std::make_unique<AssociationHandler>(), std::make_unique<AssociationInformation>());
             channel.enable();
