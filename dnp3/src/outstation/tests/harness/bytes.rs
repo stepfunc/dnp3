@@ -87,8 +87,8 @@ pub(crate) const fn empty_response(seq: u8, iin2: u8) -> [u8; 4] {
     solicited(seq, false, iin1::RESTART, iin2)
 }
 
-/// a response header followed by `objects`
-pub(crate) fn with_objects(header: [u8; 4], objects: &[u8]) -> Vec<u8> {
+/// a request or response header followed by `objects`
+pub(crate) fn with_objects<const N: usize>(header: [u8; N], objects: &[u8]) -> Vec<u8> {
     let mut bytes = header.to_vec();
     bytes.extend_from_slice(objects);
     bytes
@@ -117,20 +117,31 @@ pub(crate) fn unsolicited(seq: u8, iin1: u8, objects: &[u8]) -> Vec<u8> {
     bytes
 }
 
+/// control status codes
+pub(crate) mod status {
+    pub(crate) const SUCCESS: u8 = 0;
+    pub(crate) const TIMEOUT: u8 = 1;
+    pub(crate) const NO_SELECT: u8 = 2;
+    pub(crate) const NOT_SUPPORTED: u8 = 4;
+    pub(crate) const TOO_MANY_OPS: u8 = 8;
+}
+
+/// g41v2 at `index` with value 513 and `status`, with a 1-byte count and index
+pub(crate) const fn g41v2_object(index: u8, status: u8) -> [u8; 8] {
+    [41, 2, 0x17, 0x01, index, 0x01, 0x02, status]
+}
+
 /// a request for g41v2 at `index` with value 513
 pub(crate) fn g41v2_control(function: FunctionCode, seq: u8, index: u8) -> Vec<u8> {
-    vec![
-        0xC0 | seq,
-        function.as_u8(),
-        41,
-        2,
-        0x17,
-        0x01,
-        index,
-        0x01,
-        0x02,
-        0x00,
-    ]
+    with_objects(
+        [0xC0 | seq, function.as_u8()],
+        &g41v2_object(index, status::SUCCESS),
+    )
+}
+
+/// the response with the restart IIN to a g41v2 control at index 7, with `status`
+pub(crate) fn g41v2_response(seq: u8, status: u8) -> Vec<u8> {
+    with_objects(empty_response(seq, 0), &g41v2_object(7, status))
 }
 
 /// g2v1 events for the indices, each with flags ONLINE and state true

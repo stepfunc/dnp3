@@ -5,103 +5,64 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::attr::*;
-use crate::app::BufferSize;
-use crate::outstation::database::AttrDefErrorKind;
+use crate::app::{BufferSize, Timestamp};
+use crate::outstation::database::Database;
 use crate::outstation::tests::harness::core_harness::{new_harness, CoreHarness};
 use crate::outstation::tests::harness::*;
-use crate::util::test_support::bounded;
+use crate::util::test_support::named_case;
 
 // read g0v254 (all attributes) with qualifier 0x06
 const READ_ALL_ATTRIBUTES: &[u8] = &[0xC0, 0x01, 0x00, 0xFE, 0x06];
 
 #[test]
-fn attribute_values_longer_than_255_bytes_cannot_be_defined() {
-    bounded(|| {
-        let mut harness = new_harness(get_default_config());
-
-        let results = harness.transaction(|db| {
-            [
-                db.define_attr(
-                    AttrProp::default(),
-                    StringAttr::DeviceSerialNumber.with_value("L".repeat(256)),
-                ),
-                db.define_attr(
-                    AttrProp::default(),
-                    OwnedAttribute::new(
-                        AttrSet::new(1),
-                        1,
-                        OwnedAttrValue::OctetString(vec![0xAA; 256]),
-                    ),
-                ),
-                db.define_attr(
-                    AttrProp::default(),
-                    OwnedAttribute::new(
-                        AttrSet::new(1),
-                        2,
-                        OwnedAttrValue::BitString(vec![0xBB; 256]),
-                    ),
-                ),
-            ]
-        });
-
-        assert_eq!(
-            results,
-            [Err(AttrDefErrorKind::BadValue(BadAttribute::BadLength(256)).into()); 3]
-        );
-    });
-}
-
-#[test]
 fn attribute_values_of_255_bytes_are_defined_and_read_back() {
-    bounded(|| {
-        let mut harness = new_harness(get_default_config());
+    let mut harness = new_harness(get_default_config());
 
-        let serial = "S".repeat(255);
+    let serial = "S".repeat(255);
 
-        harness.transaction(|db| {
-            db.define_attr(
-                AttrProp::default(),
-                StringAttr::DeviceSerialNumber.with_value(serial.as_str()),
-            )
-            .unwrap();
-            db.define_attr(
-                AttrProp::default(),
-                OwnedAttribute::new(
-                    AttrSet::new(1),
-                    1,
-                    OwnedAttrValue::OctetString(vec![0xAA; 255]),
-                ),
-            )
-            .unwrap();
-            db.define_attr(
-                AttrProp::default(),
-                OwnedAttribute::new(
-                    AttrSet::new(1),
-                    2,
-                    OwnedAttrValue::BitString(vec![0xBB; 255]),
-                ),
-            )
-            .unwrap();
-        });
-
-        let mut response = empty_response(0, 0).to_vec();
-        response.extend(encode_string(var::DEVICE_SERIAL_NUMBER, &serial));
-        // g0v1, set 1, octet string, 255 bytes
-        response.extend([0x00, 0x01, 0x00, 0x01, 0x01, 0x05, 0xFF]);
-        response.extend([0xAA; 255]);
-        // g0v2, set 1, bit string, 255 bytes
-        response.extend([0x00, 0x02, 0x00, 0x01, 0x01, 0x06, 0xFF]);
-        response.extend([0xBB; 255]);
-
-        harness.test_request_response(READ_ALL_ATTRIBUTES, &response);
+    harness.transaction(|db| {
+        db.define_attr(
+            AttrProp::default(),
+            StringAttr::DeviceSerialNumber.with_value(serial.as_str()),
+        )
+        .unwrap();
+        db.define_attr(
+            AttrProp::default(),
+            OwnedAttribute::new(
+                AttrSet::new(1),
+                1,
+                OwnedAttrValue::OctetString(vec![0xAA; 255]),
+            ),
+        )
+        .unwrap();
+        db.define_attr(
+            AttrProp::default(),
+            OwnedAttribute::new(
+                AttrSet::new(1),
+                2,
+                OwnedAttrValue::BitString(vec![0xBB; 255]),
+            ),
+        )
+        .unwrap();
     });
+
+    let mut response = empty_response(0, 0).to_vec();
+    response.extend(encode_string(var::DEVICE_SERIAL_NUMBER, &serial));
+    // g0v1, set 1, octet string, 255 bytes
+    response.extend([0x00, 0x01, 0x00, 0x01, 0x01, 0x05, 0xFF]);
+    response.extend([0xAA; 255]);
+    // g0v2, set 1, bit string, 255 bytes
+    response.extend([0x00, 0x02, 0x00, 0x01, 0x01, 0x06, 0xFF]);
+    response.extend([0xBB; 255]);
+
+    harness.test_request_response(READ_ALL_ATTRIBUTES, &response);
 }
 
 // read g0v255 (list of attribute variations) for all sets with qualifier 0x06
 const READ_ALL_ATTRIBUTE_LISTS: &[u8] = &[0xC0, 0x01, 0x00, 0xFF, 0x06];
 
 /// define `count` unsigned integer attributes, variations 1..=count, in `set`
-fn define_uint_attrs(db: &mut crate::outstation::database::Database, set: u8, count: u8) {
+fn define_uint_attrs(db: &mut Database, set: u8, count: u8) {
     for var in 1..=count {
         db.define_attr(
             AttrProp::default(),
@@ -131,200 +92,166 @@ fn encode_uint_attr_list(set: u8, count: u8) -> Vec<u8> {
 
 #[test]
 fn reads_list_of_attribute_variations() {
-    bounded(|| {
-        let mut harness = new_harness(get_default_config());
+    let mut harness = new_harness(get_default_config());
 
-        harness.transaction(|db| {
-            db.define_attr(
-                AttrProp::writable(),
-                StringAttr::UserAssignedLocation.with_value("Bend"),
-            )
-            .unwrap();
-            db.define_attr(
-                AttrProp::default(),
-                StringAttr::ConfigVersion.with_value("1.0.0"),
-            )
-            .unwrap();
+    harness.transaction(|db| {
+        db.define_attr(
+            AttrProp::writable(),
+            StringAttr::UserAssignedLocation.with_value("Bend"),
+        )
+        .unwrap();
+        db.define_attr(
+            AttrProp::default(),
+            StringAttr::ConfigVersion.with_value("1.0.0"),
+        )
+        .unwrap();
+    });
+
+    let response = [
+        0xC0,
+        0x81,
+        0x80,
+        0x00,
+        // g0v255, 1-byte start/stop, set 0
+        0x00,
+        0xFF,
+        0x00,
+        0x00,
+        0x00,
+        // attribute list, 4 bytes
+        254,
+        4,
+        // variations in ascending order with their properties
+        var::CONFIG_VERSION,
+        0x00,
+        var::USER_ASSIGNED_LOCATION,
+        0x01,
+    ];
+
+    harness.test_request_response(READ_ALL_ATTRIBUTE_LISTS, &response);
+}
+
+#[test]
+fn reads_extended_and_maximum_lists_of_attribute_variations() {
+    // 200 variations take 400 bytes, which needs the extended list encoding, and 253 are every
+    // non-reserved variation in a set
+    for count in [200, 253] {
+        named_case(format!("{count} variations"), || {
+            let mut harness = new_harness(get_default_config());
+            harness.transaction(|db| define_uint_attrs(db, 1, count));
+
+            harness.test_request_response(
+                READ_ALL_ATTRIBUTE_LISTS,
+                &with_objects(empty_response(0, 0), &encode_uint_attr_list(1, count)),
+            );
         });
-
-        let response = [
-            0xC0,
-            0x81,
-            0x80,
-            0x00,
-            // g0v255, 1-byte start/stop, set 0
-            0x00,
-            0xFF,
-            0x00,
-            0x00,
-            0x00,
-            // attribute list, 4 bytes
-            254,
-            4,
-            // variations in ascending order with their properties
-            var::CONFIG_VERSION,
-            0x00,
-            var::USER_ASSIGNED_LOCATION,
-            0x01,
-        ];
-
-        harness.test_request_response(READ_ALL_ATTRIBUTE_LISTS, &response);
-    });
-}
-
-#[test]
-fn reads_extended_list_of_attribute_variations() {
-    bounded(|| {
-        let mut harness = new_harness(get_default_config());
-
-        // 200 variations take 400 bytes, which needs the extended list encoding
-        harness.transaction(|db| define_uint_attrs(db, 1, 200));
-
-        let mut response = empty_response(0, 0).to_vec();
-        response.extend(encode_uint_attr_list(1, 200));
-
-        harness.test_request_response(READ_ALL_ATTRIBUTE_LISTS, &response);
-    });
-}
-
-#[test]
-fn reads_maximum_list_of_attribute_variations() {
-    bounded(|| {
-        let mut harness = new_harness(get_default_config());
-
-        // every non-reserved variation in a set
-        harness.transaction(|db| define_uint_attrs(db, 1, 253));
-
-        let mut response = empty_response(0, 0).to_vec();
-        response.extend(encode_uint_attr_list(1, 253));
-
-        harness.test_request_response(READ_ALL_ATTRIBUTE_LISTS, &response);
-    });
+    }
 }
 
 #[test]
 fn attribute_list_that_does_not_fit_is_moved_whole_to_the_next_fragment() {
-    bounded(|| {
-        let mut config = get_default_config();
-        config.solicited_buffer_size = BufferSize::min();
-        let mut harness = new_harness(config);
+    let mut config = get_default_config();
+    config.solicited_buffer_size = BufferSize::min();
+    let mut harness = new_harness(config);
 
-        // each list fits in a fragment by itself, but not both together
-        harness.transaction(|db| {
-            define_uint_attrs(db, 1, 60);
-            define_uint_attrs(db, 2, 60);
-        });
-
-        harness.send_and_process(READ_ALL_ATTRIBUTE_LISTS);
-        // FIR, CON, seq 0
-        let mut first = vec![0xA0, 0x81, 0x80, 0x00];
-        first.extend(encode_uint_attr_list(1, 60));
-        harness.expect_response(&first);
-        harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
-
-        harness.send_and_process(&confirm(0));
-        // FIN, seq 1
-        let mut second = vec![0x41, 0x81, 0x80, 0x00];
-        second.extend(encode_uint_attr_list(2, 60));
-        harness.expect_response(&second);
+    // each list fits in a fragment by itself, but not both together
+    harness.transaction(|db| {
+        define_uint_attrs(db, 1, 60);
+        define_uint_attrs(db, 2, 60);
     });
+
+    harness.send_and_process(READ_ALL_ATTRIBUTE_LISTS);
+    // FIR, CON, seq 0
+    harness.expect_response(&with_objects(
+        response_header(0xA0, iin1::RESTART, 0),
+        &encode_uint_attr_list(1, 60),
+    ));
+    harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
+
+    harness.send_and_process(&confirm(0));
+    harness.check_events(&[
+        Event::SolicitedConfirmReceived(0),
+        Event::BeginConfirm,
+        Event::EndConfirm(empty_buffer_state()),
+    ]);
+    // FIN, seq 1
+    harness.expect_response(&with_objects(
+        response_header(0x41, iin1::RESTART, 0),
+        &encode_uint_attr_list(2, 60),
+    ));
 }
 
 #[test]
 fn attribute_defined_in_private_set_zero_is_read_from_the_default_set() {
-    bounded(|| {
-        let mut harness = new_harness(get_default_config());
+    let mut harness = new_harness(get_default_config());
 
-        harness.transaction(|db| {
-            db.define_attr(
-                AttrProp::default(),
-                OwnedAttribute::new(
-                    AttrSet::Private(0),
-                    var::DEVICE_SERIAL_NUMBER,
-                    OwnedAttrValue::VisibleString("serial".to_string()),
-                ),
-            )
-            .unwrap();
-        });
-
-        // read g0v248 (device serial number) in set 0
-        let request = &[
-            0xC0,
-            0x01,
-            0x00,
-            var::DEVICE_SERIAL_NUMBER,
-            0x00,
-            0x00,
-            0x00,
-        ];
-        let mut response = empty_response(0, 0).to_vec();
-        response.extend(encode_string(var::DEVICE_SERIAL_NUMBER, "serial"));
-
-        harness.test_request_response(request, &response);
+    harness.transaction(|db| {
+        db.define_attr(
+            AttrProp::default(),
+            OwnedAttribute::new(
+                AttrSet::Private(0),
+                var::DEVICE_SERIAL_NUMBER,
+                OwnedAttrValue::VisibleString("serial".to_string()),
+            ),
+        )
+        .unwrap();
     });
+
+    harness.test_request_response(
+        &read_attr(0, 0, var::DEVICE_SERIAL_NUMBER),
+        &attr_response(0, 0, var::DEVICE_SERIAL_NUMBER, VSTR, b"serial"),
+    );
 }
 
 #[test]
 fn writes_attribute_with_one_and_two_byte_ranges() {
-    bounded(|| {
-        let mut harness = new_harness(get_default_config());
+    let mut harness = new_harness(get_default_config());
 
-        harness.transaction(|db| {
-            db.define_attr(
-                AttrProp::writable(),
-                StringAttr::UserAssignedLocation.with_value("old"),
-            )
-            .unwrap();
-        });
-
-        // read g0v245 in the default set with a 1-byte start/stop
-        const READ_LOCATION: [u8; 6] = [0x01, 0x00, var::USER_ASSIGNED_LOCATION, 0x00, 0x00, 0x00];
-
-        // write g0v245 in the default set, 1-byte start/stop then 2-byte start/stop
-        let writes: [&[u8]; 2] = [
-            &[
-                0xC0,
-                0x02,
-                0x00,
-                var::USER_ASSIGNED_LOCATION,
-                0x00,
-                0x00,
-                0x00,
-                0x01,
-                3,
-                b'o',
-                b'n',
-                b'e',
-            ],
-            &[
-                0xC2,
-                0x02,
-                0x00,
-                var::USER_ASSIGNED_LOCATION,
-                0x01,
-                0x00,
-                0x00,
-                0x00,
-                0x00,
-                0x01,
-                3,
-                b't',
-                b'w',
-                b'o',
-            ],
-        ];
-
-        for (seq, (write, value)) in writes.into_iter().zip(["one", "two"]).enumerate() {
-            let seq: u8 = (2 * seq).try_into().unwrap();
-            harness.test_request_response(write, &empty_response(seq, 0));
-
-            let mut read = vec![0xC0 | (seq + 1)];
-            read.extend(READ_LOCATION);
-            let mut response = empty_response(seq + 1, 0).to_vec();
-            response.extend(encode_string(var::USER_ASSIGNED_LOCATION, value));
-            harness.test_request_response(&read, &response);
-        }
+    harness.transaction(|db| {
+        db.define_attr(
+            AttrProp::writable(),
+            StringAttr::UserAssignedLocation.with_value("old"),
+        )
+        .unwrap();
     });
+    let written = [Event::WriteDeviceAttr(
+        AttrSet::Default,
+        var::USER_ASSIGNED_LOCATION,
+    )];
+
+    harness.test_request_response(
+        &write_attr(0, 0, var::USER_ASSIGNED_LOCATION, VSTR, b"one"),
+        &empty_response(0, 0),
+    );
+    harness.check_events(&written);
+    harness.test_request_response(
+        &read_attr(1, 0, var::USER_ASSIGNED_LOCATION),
+        &attr_response(1, 0, var::USER_ASSIGNED_LOCATION, VSTR, b"one"),
+    );
+
+    // write g0v245 in the default set with a 2-byte start/stop
+    let two_byte_range = [
+        0xC2,
+        0x02,
+        0x00,
+        var::USER_ASSIGNED_LOCATION,
+        0x01,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        VSTR,
+        3,
+        b't',
+        b'w',
+        b'o',
+    ];
+    harness.test_request_response(&two_byte_range, &empty_response(2, 0));
+    harness.check_events(&written);
+    harness.test_request_response(
+        &read_attr(3, 0, var::USER_ASSIGNED_LOCATION),
+        &attr_response(3, 0, var::USER_ASSIGNED_LOCATION, VSTR, b"two"),
+    );
 }
 
 /// an attribute with a 1-byte start/stop of `set`: its group, variation, qualifier and range
@@ -401,68 +328,41 @@ fn expect_default_set_unchanged(harness: &mut CoreHarness, seq: u8) {
 }
 
 #[test]
-fn write_of_attribute_that_is_not_writable_sets_object_unknown_and_keeps_the_value() {
-    bounded(|| {
-        let mut harness = new_harness(get_default_config());
-        define_default_set(&mut harness);
+fn write_that_fails_a_check_is_rejected_without_a_callback_and_keeps_the_values() {
+    // (the check, the WRITE, the IIN2 of the response)
+    let cases = [
+        (
+            "attribute isn't writable",
+            write_attr(0, 0, var::CONFIG_VERSION, VSTR, b"2.0.0"),
+            iin2::OBJECT_UNKNOWN,
+        ),
+        (
+            "set isn't defined",
+            write_attr(0, 5, 1, VSTR, b"new"),
+            iin2::PARAMETER_ERROR,
+        ),
+        (
+            "attribute isn't defined in a defined set",
+            write_attr(0, 0, var::USER_ASSIGNED_ID, VSTR, b"new"),
+            iin2::OBJECT_UNKNOWN,
+        ),
+        (
+            "value has the wrong type for a visible string",
+            write_attr(0, 0, var::USER_ASSIGNED_LOCATION, UINT, &[7]),
+            iin2::PARAMETER_ERROR,
+        ),
+    ];
 
-        harness.test_request_response(
-            &write_attr(0, 0, var::CONFIG_VERSION, VSTR, b"2.0.0"),
-            &empty_response(0, iin2::OBJECT_UNKNOWN),
-        );
-        harness.check_no_events();
+    for (case, write, iin2) in cases {
+        named_case(case, || {
+            let mut harness = new_harness(get_default_config());
+            define_default_set(&mut harness);
 
-        expect_default_set_unchanged(&mut harness, 1);
-    });
-}
+            harness.test_request_response(&write, &empty_response(0, iin2));
 
-#[test]
-fn write_of_attribute_in_undefined_set_sets_parameter_error() {
-    bounded(|| {
-        let mut harness = new_harness(get_default_config());
-        define_default_set(&mut harness);
-
-        harness.test_request_response(
-            &write_attr(0, 5, 1, VSTR, b"new"),
-            &empty_response(0, iin2::PARAMETER_ERROR),
-        );
-        harness.check_no_events();
-
-        expect_default_set_unchanged(&mut harness, 1);
-    });
-}
-
-#[test]
-fn write_of_undefined_attribute_in_defined_set_sets_object_unknown() {
-    bounded(|| {
-        let mut harness = new_harness(get_default_config());
-        define_default_set(&mut harness);
-
-        harness.test_request_response(
-            &write_attr(0, 0, var::USER_ASSIGNED_ID, VSTR, b"new"),
-            &empty_response(0, iin2::OBJECT_UNKNOWN),
-        );
-        harness.check_no_events();
-
-        expect_default_set_unchanged(&mut harness, 1);
-    });
-}
-
-#[test]
-fn write_of_attribute_with_the_wrong_type_sets_parameter_error_and_keeps_the_value() {
-    bounded(|| {
-        let mut harness = new_harness(get_default_config());
-        define_default_set(&mut harness);
-
-        // the location is a visible string
-        harness.test_request_response(
-            &write_attr(0, 0, var::USER_ASSIGNED_LOCATION, UINT, &[7]),
-            &empty_response(0, iin2::PARAMETER_ERROR),
-        );
-        harness.check_no_events();
-
-        expect_default_set_unchanged(&mut harness, 1);
-    });
+            expect_default_set_unchanged(&mut harness, 1);
+        });
+    }
 }
 
 /// WRITE "new" to the location with the application answering as configured, expecting one
@@ -485,35 +385,28 @@ fn write_location_with_application_answer(accept: bool, defer: bool) -> CoreHarn
         AttrSet::Default,
         var::USER_ASSIGNED_LOCATION,
     )]);
-    harness.check_no_events();
     harness
 }
 
 #[test]
 fn write_of_attribute_the_application_rejects_sets_parameter_error_and_keeps_the_value() {
-    bounded(|| {
-        let mut harness = write_location_with_application_answer(false, false);
-        expect_default_set_unchanged(&mut harness, 1);
-    });
+    let mut harness = write_location_with_application_answer(false, false);
+    expect_default_set_unchanged(&mut harness, 1);
 }
 
 #[test]
 fn write_of_attribute_the_application_rejects_later_sets_parameter_error_and_keeps_the_value() {
-    bounded(|| {
-        let mut harness = write_location_with_application_answer(false, true);
-        expect_default_set_unchanged(&mut harness, 1);
-    });
+    let mut harness = write_location_with_application_answer(false, true);
+    expect_default_set_unchanged(&mut harness, 1);
 }
 
 #[test]
 fn write_of_attribute_the_application_accepts_later_stores_the_value() {
-    bounded(|| {
-        let mut harness = write_location_with_application_answer(true, true);
-        harness.test_request_response(
-            &read_attr(1, 0, var::USER_ASSIGNED_LOCATION),
-            &attr_response(1, 0, var::USER_ASSIGNED_LOCATION, VSTR, b"new"),
-        );
-    });
+    let mut harness = write_location_with_application_answer(true, true);
+    harness.test_request_response(
+        &read_attr(1, 0, var::USER_ASSIGNED_LOCATION),
+        &attr_response(1, 0, var::USER_ASSIGNED_LOCATION, VSTR, b"new"),
+    );
 }
 
 /// The writable attributes of private set 1, one of each type
@@ -522,7 +415,7 @@ fn typed_attrs() -> [(u8, OwnedAttrValue); 7] {
         (1, OwnedAttrValue::UnsignedInt(0)),
         (2, OwnedAttrValue::SignedInt(0)),
         (3, OwnedAttrValue::FloatingPoint(FloatType::F64(0.0))),
-        (4, OwnedAttrValue::Dnp3Time(crate::app::Timestamp::new(0))),
+        (4, OwnedAttrValue::Dnp3Time(Timestamp::new(0))),
         (5, OwnedAttrValue::OctetString(vec![0x00])),
         (6, OwnedAttrValue::BitString(vec![0x00])),
         (7, OwnedAttrValue::VisibleString("old".to_string())),
@@ -531,83 +424,80 @@ fn typed_attrs() -> [(u8, OwnedAttrValue); 7] {
 
 #[test]
 fn writes_of_every_attribute_type_are_stored_and_read_back_in_the_smallest_encoding() {
-    bounded(|| {
-        let mut harness = new_harness(get_default_config());
-        harness.transaction(|db| {
-            for (variation, value) in typed_attrs() {
-                db.define_attr(
-                    AttrProp::writable(),
-                    OwnedAttribute::new(AttrSet::new(1), variation, value),
-                )
-                .unwrap();
-            }
-        });
-
-        // (variation, data type, written bytes, bytes read back)
-        let cases: &[(u8, u8, &[u8], &[u8])] = &[
-            // unsigned integers at the width boundaries: 255, 256, 65535, 65536 and u32::MAX
-            (1, UINT, &[0xFF], &[0xFF]),
-            (1, UINT, &[0x00, 0x01], &[0x00, 0x01]),
-            (1, UINT, &[0xFF, 0xFF], &[0xFF, 0xFF]),
-            (
-                1,
-                UINT,
-                &[0x00, 0x00, 0x01, 0x00],
-                &[0x00, 0x00, 0x01, 0x00],
-            ),
-            (
-                1,
-                UINT,
-                &[0xFF, 0xFF, 0xFF, 0xFF],
-                &[0xFF, 0xFF, 0xFF, 0xFF],
-            ),
-            // values written wider than they need are read back in the smallest width
-            (1, UINT, &[0x01, 0x00, 0x00, 0x00], &[0x01]),
-            (1, UINT, &[0xFF, 0x00], &[0xFF]),
-            // signed integers at the width boundaries: 127, 128, -128, -129, 32767, 32768,
-            // -32768, -32769 and i32::MIN
-            (2, INT, &[0x7F], &[0x7F]),
-            (2, INT, &[0x80, 0x00], &[0x80, 0x00]),
-            (2, INT, &[0x80], &[0x80]),
-            (2, INT, &[0x7F, 0xFF], &[0x7F, 0xFF]),
-            (2, INT, &[0xFF, 0x7F], &[0xFF, 0x7F]),
-            (2, INT, &[0x00, 0x80, 0x00, 0x00], &[0x00, 0x80, 0x00, 0x00]),
-            (2, INT, &[0x00, 0x80], &[0x00, 0x80]),
-            (2, INT, &[0xFF, 0x7F, 0xFF, 0xFF], &[0xFF, 0x7F, 0xFF, 0xFF]),
-            (2, INT, &[0x00, 0x00, 0x00, 0x80], &[0x00, 0x00, 0x00, 0x80]),
-            // -1 written in 4 bytes is read back in 1
-            (2, INT, &[0xFF, 0xFF, 0xFF, 0xFF], &[0xFF]),
-            // a single-precision float keeps its width, then a double-precision one
-            (3, FLT, &1.5f32.to_le_bytes(), &1.5f32.to_le_bytes()),
-            (3, FLT, &(-0.1f64).to_le_bytes(), &(-0.1f64).to_le_bytes()),
-            // 48-bit times, up to the largest
-            (
-                4,
-                TIME,
-                &[0x01, 0x02, 0x03, 0x04, 0x05, 0x06],
-                &[0x01, 0x02, 0x03, 0x04, 0x05, 0x06],
-            ),
-            (4, TIME, &[0xFF; 6], &[0xFF; 6]),
-            (5, OSTR, &[0xDE, 0xAD, 0xBE], &[0xDE, 0xAD, 0xBE]),
-            (6, BSTR, &[0xAA, 0x55], &[0xAA, 0x55]),
-            (7, VSTR, b"new", b"new"),
-        ];
-
-        let mut seq: u8 = 0;
-        for &(variation, data_type, written, read_back) in cases {
-            harness.test_request_response(
-                &write_attr(seq, 1, variation, data_type, written),
-                &empty_response(seq, 0),
-            );
-            harness.check_events(&[Event::WriteDeviceAttr(AttrSet::Private(1), variation)]);
-            seq = seq.wrapping_add(1) & 0x0F;
-
-            harness.test_request_response(
-                &read_attr(seq, 1, variation),
-                &attr_response(seq, 1, variation, data_type, read_back),
-            );
-            seq = seq.wrapping_add(1) & 0x0F;
+    let mut harness = new_harness(get_default_config());
+    harness.transaction(|db| {
+        for (variation, value) in typed_attrs() {
+            db.define_attr(
+                AttrProp::writable(),
+                OwnedAttribute::new(AttrSet::new(1), variation, value),
+            )
+            .unwrap();
         }
-        harness.check_no_events();
     });
+
+    // (variation, data type, written bytes, bytes read back)
+    let cases: &[(u8, u8, &[u8], &[u8])] = &[
+        // unsigned integers at the width boundaries: 255, 256, 65535, 65536 and u32::MAX
+        (1, UINT, &[0xFF], &[0xFF]),
+        (1, UINT, &[0x00, 0x01], &[0x00, 0x01]),
+        (1, UINT, &[0xFF, 0xFF], &[0xFF, 0xFF]),
+        (
+            1,
+            UINT,
+            &[0x00, 0x00, 0x01, 0x00],
+            &[0x00, 0x00, 0x01, 0x00],
+        ),
+        (
+            1,
+            UINT,
+            &[0xFF, 0xFF, 0xFF, 0xFF],
+            &[0xFF, 0xFF, 0xFF, 0xFF],
+        ),
+        // values written wider than they need are read back in the smallest width
+        (1, UINT, &[0x01, 0x00, 0x00, 0x00], &[0x01]),
+        (1, UINT, &[0xFF, 0x00], &[0xFF]),
+        // signed integers at the width boundaries: 127, 128, -128, -129, 32767, 32768,
+        // -32768, -32769 and i32::MIN
+        (2, INT, &[0x7F], &[0x7F]),
+        (2, INT, &[0x80, 0x00], &[0x80, 0x00]),
+        (2, INT, &[0x80], &[0x80]),
+        (2, INT, &[0x7F, 0xFF], &[0x7F, 0xFF]),
+        (2, INT, &[0xFF, 0x7F], &[0xFF, 0x7F]),
+        (2, INT, &[0x00, 0x80, 0x00, 0x00], &[0x00, 0x80, 0x00, 0x00]),
+        (2, INT, &[0x00, 0x80], &[0x00, 0x80]),
+        (2, INT, &[0xFF, 0x7F, 0xFF, 0xFF], &[0xFF, 0x7F, 0xFF, 0xFF]),
+        (2, INT, &[0x00, 0x00, 0x00, 0x80], &[0x00, 0x00, 0x00, 0x80]),
+        // -1 written in 4 bytes is read back in 1
+        (2, INT, &[0xFF, 0xFF, 0xFF, 0xFF], &[0xFF]),
+        // a single-precision float keeps its width, then a double-precision one
+        (3, FLT, &1.5f32.to_le_bytes(), &1.5f32.to_le_bytes()),
+        (3, FLT, &(-0.1f64).to_le_bytes(), &(-0.1f64).to_le_bytes()),
+        // 48-bit times, up to the largest
+        (
+            4,
+            TIME,
+            &[0x01, 0x02, 0x03, 0x04, 0x05, 0x06],
+            &[0x01, 0x02, 0x03, 0x04, 0x05, 0x06],
+        ),
+        (4, TIME, &[0xFF; 6], &[0xFF; 6]),
+        (5, OSTR, &[0xDE, 0xAD, 0xBE], &[0xDE, 0xAD, 0xBE]),
+        (6, BSTR, &[0xAA, 0x55], &[0xAA, 0x55]),
+        (7, VSTR, b"new", b"new"),
+    ];
+
+    let mut seq: u8 = 0;
+    for &(variation, data_type, written, read_back) in cases {
+        harness.test_request_response(
+            &write_attr(seq, 1, variation, data_type, written),
+            &empty_response(seq, 0),
+        );
+        harness.check_events(&[Event::WriteDeviceAttr(AttrSet::Private(1), variation)]);
+        seq = seq.wrapping_add(1) & 0x0F;
+
+        harness.test_request_response(
+            &read_attr(seq, 1, variation),
+            &attr_response(seq, 1, variation, data_type, read_back),
+        );
+        seq = seq.wrapping_add(1) & 0x0F;
+    }
 }

@@ -8,14 +8,19 @@
 //!
 //! The harness hands the core whole request fragments, as the transport would, and records what
 //! the core transmits in order. After every step it polls the core until the core waits, so a test
-//! sees every response and callback a step causes as soon as the step returns.
+//! sees every response and callback a step causes as soon as the step returns. A test examines
+//! each response before it sends the next request, and everything the outstation sent and every
+//! callback it made before the harness drops.
 //!
 //! Time is the mock application's test clock. It moves only when a test advances it, or when a
 //! control callback with a delay advances it the way a slow application would use up time. The
-//! harness reads it afresh for every call into the core.
+//! harness reads it afresh for every call into the core, and polls the core only at the deadlines
+//! the core returned, as a driver sleeping until each one would.
 //!
-//! A step that keeps the core busy for more than [`STEP_BUDGET`] polls fails the test, and
-//! [`bounded`](crate::util::test_support::bounded) ends a test stuck in a call that never returns.
+//! A step fails when the core stops making progress: when it is polled more than
+//! [`POLLS_PER_INSTANT`] times at one instant, or when [`CoreHarness::advance`] polls it at a
+//! deadline and it returns one that isn't later. The harness also bounds the test's wall-clock
+//! time, for a call that never returns.
 
 use std::collections::VecDeque;
 use std::pin::pin;
@@ -36,16 +41,16 @@ use crate::outstation::tests::harness::{
 use crate::phys::PhysAddr;
 use crate::transport::{Fragment, FragmentAddr, FragmentInfo, Outbound, TransportData};
 use crate::util::clock::{MonotonicTime, Now};
-use crate::util::test_support::poll_once;
+use crate::util::test_support::{poll_once, WallClockBound};
 
 /// the application decode level of the Tokio runner, whose suites this harness takes over
 const DECODE_LEVEL: AppDecodeLevel = AppDecodeLevel::ObjectValues;
 
-/// How many times one step may poll the core or its input future before the test fails
+/// How many times a step may poll the core, or its input future, at one instant of the test clock
 ///
-/// A step makes a few polls for each response it sends and each deadline it passes, so a core that
-/// keeps asking to be polled without settling uses this up quickly.
-const STEP_BUDGET: usize = 1000;
+/// The core is polled a few times at an instant for each response it sends there, so a core that
+/// keeps asking to be polled without waiting for input or time uses this up quickly.
+const POLLS_PER_INSTANT: usize = 64;
 
 /// What the outstation transmitted
 #[derive(Debug, PartialEq)]
@@ -73,7 +78,11 @@ pub(crate) struct CoreHarness {
     info: FragmentInfo,
     /// what the core transmitted that the test hasn't looked at yet, oldest first
     sent: VecDeque<Sent>,
+    /// the deadline the core returned when it last waited
+    deadline: Option<MonotonicTime>,
     events: EventReceiver,
+    /// declared last, so it still bounds the checks the harness makes when it drops
+    _bound: WallClockBound,
 }
 
 pub(crate) fn new_harness(config: OutstationConfig) -> CoreHarness {
@@ -82,49 +91,73 @@ pub(crate) fn new_harness(config: OutstationConfig) -> CoreHarness {
 
 /// A harness whose outstation has a database configured by `database`
 pub(crate) fn new_harness_with(config: OutstationConfig, database: DatabaseConfig) -> CoreHarness {
-    CoreHarness::new(config, database, None)
+    CoreHarness::new(config, database, None, |_| {})
 }
 
 pub(crate) fn new_harness_for_broadcast(
     config: OutstationConfig,
     broadcast: BroadcastConfirmMode,
 ) -> CoreHarness {
-    CoreHarness::new(config, default_database(), Some(broadcast))
+    CoreHarness::new(config, default_database(), Some(broadcast), |_| {})
 }
 
-/// The polls left to the current step
-struct Budget {
-    left: usize,
+/// A harness whose mock application `setup` configures before the outstation starts, so that what
+/// the outstation sends at startup already reflects it
+#[expect(
+    dead_code,
+    reason = "the IIN suite, still on the Tokio runner, sets the application IIN this way"
+)]
+pub(crate) fn new_harness_with_application<F: FnOnce(&mut ApplicationData)>(
+    config: OutstationConfig,
+    setup: F,
+) -> CoreHarness {
+    CoreHarness::new(config, default_database(), None, setup)
+}
+
+/// The polls of one step at the latest instant it polled at
+struct Progress {
     step: &'static str,
+    instant: Option<MonotonicTime>,
+    polls: usize,
 }
 
-impl Budget {
+impl Progress {
     fn new(step: &'static str) -> Self {
         Self {
-            left: STEP_BUDGET,
             step,
+            instant: None,
+            polls: 0,
         }
     }
 
-    fn spend(&mut self) {
-        self.left = self.left.checked_sub(1).unwrap_or_else(|| {
-            panic!(
-                "the outstation didn't settle within {STEP_BUDGET} polls in {}",
-                self.step
-            )
-        });
+    /// Count a poll at `now`, failing the step if the core was polled too often at that instant
+    fn poll_at(&mut self, now: MonotonicTime) {
+        if self.instant != Some(now) {
+            self.instant = Some(now);
+            self.polls = 0;
+        }
+        self.polls = self.polls.saturating_add(1);
+        assert!(
+            self.polls <= POLLS_PER_INSTANT,
+            "{}: the outstation was polled more than {POLLS_PER_INSTANT} times at {now:?} without \
+             waiting for input or time",
+            self.step
+        );
     }
 }
 
-/// The time on the test clock: the outstation never reads the wall time
-fn now(data: &Mutex<ApplicationData>) -> Now {
-    let monotonic = data
-        .lock()
+/// The time on the test clock
+fn read_clock(data: &Mutex<ApplicationData>) -> MonotonicTime {
+    data.lock()
         .unwrap()
         .test_clock
-        .expect("the core harness sets the test clock");
+        .expect("the core harness sets the test clock")
+}
+
+/// `time` as the core sees it: the outstation never reads the wall time
+fn at(time: MonotonicTime) -> Now {
     Now {
-        monotonic,
+        monotonic: time,
         wall: None,
     }
 }
@@ -132,15 +165,21 @@ fn now(data: &Mutex<ApplicationData>) -> Now {
 impl CoreHarness {
     /// A core over a new database, run until it waits, so whatever it sends at startup is there
     /// to expect
-    fn new(
+    fn new<F: FnOnce(&mut ApplicationData)>(
         config: OutstationConfig,
         database: DatabaseConfig,
         broadcast: Option<BroadcastConfirmMode>,
+        setup: F,
     ) -> Self {
+        let bound = WallClockBound::new();
         let (sender, events) = event_handlers();
         let (settings, application) = MockOutstationApplication::create(sender);
         let start = MonotonicTime::from_elapsed(Duration::ZERO);
-        settings.data.lock().unwrap().test_clock = Some(start);
+        {
+            let mut data = settings.data.lock().unwrap();
+            data.test_clock = Some(start);
+            setup(&mut data);
+        }
 
         let mut database = DatabaseOwner::new(database);
         let max_read_selection = database.with_database(|db| db.max_read_selection());
@@ -157,9 +196,11 @@ impl CoreHarness {
             requests_from_idle: settings.requests_from_idle,
             info: FragmentInfo::new(source, broadcast),
             sent: VecDeque::new(),
+            deadline: None,
             events,
+            _bound: bound,
         };
-        harness.run_until_idle(&mut Budget::new("startup"));
+        harness.run_until_idle(&mut Progress::new("startup"));
         harness
     }
 
@@ -167,19 +208,27 @@ impl CoreHarness {
 
     /// Hand the core `request` as one fragment from the master, then run it until it waits
     pub(crate) fn send_and_process(&mut self, request: &[u8]) {
-        let mut budget = Budget::new("handle_input");
+        // otherwise a response sent before the request it should wait for would look like one sent
+        // after it
+        assert_eq!(
+            self.sent.front(),
+            None,
+            "examine what the outstation sent before sending it a request"
+        );
+        let mut progress = Progress::new("handle_input");
         let input = TransportData::Fragment(Fragment {
             info: self.info,
             data: request,
         });
         {
-            let now = now(&self.application_data);
-            let mut future = pin!(self.core.handle_input(input, DECODE_LEVEL, now));
+            let now = read_clock(&self.application_data);
+            let mut future = pin!(self.core.handle_input(input, DECODE_LEVEL, at(now)));
+            progress.poll_at(now);
             while poll_once(future.as_mut()).is_pending() {
-                budget.spend();
+                progress.poll_at(read_clock(&self.application_data));
             }
         }
-        self.run_until_idle(&mut budget);
+        self.run_until_idle(&mut progress);
     }
 
     pub(crate) fn test_request_response(&mut self, request: &[u8], response: &[u8]) {
@@ -191,36 +240,43 @@ impl CoreHarness {
     /// until it waits, as a driver woken by the change would
     pub(crate) fn transaction<R, F: FnOnce(&mut Database) -> R>(&mut self, func: F) -> R {
         let result = self.core.transaction(func);
-        self.run_until_idle(&mut Budget::new("transaction"));
+        self.run_until_idle(&mut Progress::new("transaction"));
         result
     }
 
-    /// Move the test clock ahead by `duration`, stopping at every deadline the core returns on the
-    /// way, as a driver sleeping until each deadline would
+    /// Move the test clock ahead by `duration`, polling the core at each deadline it returns on the
+    /// way, as a driver sleeping until each deadline would. The core isn't polled at the end unless
+    /// a deadline falls there, since a driver would still be asleep
     pub(crate) fn advance(&mut self, duration: Duration) {
-        let mut budget = Budget::new("advance");
-        let target = now(&self.application_data)
-            .monotonic
-            .saturating_add(duration);
-        let mut deadline = self.run_until_idle(&mut budget);
-        while let Some(due) = deadline.filter(|due| *due <= target) {
+        let mut progress = Progress::new("advance");
+        let target = read_clock(&self.application_data).saturating_add(duration);
+        while let Some(due) = self.deadline.filter(|due| *due <= target) {
             self.set_time(due);
-            deadline = self.run_until_idle(&mut budget);
+            if let Some(next) = self.run_until_idle(&mut progress) {
+                assert!(
+                    next > due,
+                    "advance: polled at its deadline {due:?}, the outstation returned the \
+                     deadline {next:?}, which isn't later"
+                );
+            }
         }
         self.set_time(target);
-        self.run_until_idle(&mut budget);
     }
 
     /// Poll the core, recording each transmission and reporting it sent at the time on the clock
     /// then, until the core waits; returns the deadline it waits for
-    fn run_until_idle(&mut self, budget: &mut Budget) -> Option<MonotonicTime> {
+    fn run_until_idle(&mut self, progress: &mut Progress) -> Option<MonotonicTime> {
         loop {
-            budget.spend();
-            match self.core.poll(now(&self.application_data)) {
-                Output::Wait(deadline) => return deadline,
+            let now = read_clock(&self.application_data);
+            progress.poll_at(now);
+            match self.core.poll(at(now)) {
+                Output::Wait(deadline) => {
+                    self.deadline = deadline;
+                    return deadline;
+                }
                 Output::Transmit(tx) => {
                     self.sent.push_back(tx.outbound().into());
-                    tx.sent(now(&self.application_data));
+                    tx.sent(at(read_clock(&self.application_data)));
                 }
             }
         }
@@ -238,18 +294,20 @@ impl CoreHarness {
 
     // ---------- what the outstation sent ----------
 
+    /// The next response the outstation sent that the test hasn't looked at, if any
+    pub(crate) fn pop_response(&mut self) -> Option<Vec<u8>> {
+        match self.sent.pop_front()? {
+            Sent::Fragment(bytes) => Some(bytes),
+            x => panic!("expected a response, but the outstation sent {x:?}"),
+        }
+    }
+
     pub(crate) fn expect_response(&mut self, response: &[u8]) {
-        assert_eq!(
-            self.sent.pop_front(),
-            Some(Sent::Fragment(response.to_vec()))
-        );
+        assert_eq!(self.pop_response().as_deref(), Some(response));
     }
 
     pub(crate) fn expect_write(&mut self) -> Vec<u8> {
-        match self.sent.pop_front() {
-            Some(Sent::Fragment(bytes)) => bytes,
-            x => panic!("Expected write but got: {x:?}"),
-        }
+        self.pop_response().expect("a response")
     }
 
     pub(crate) fn expect_link_status_request(&mut self) {
@@ -263,29 +321,15 @@ impl CoreHarness {
     // ---------- callbacks ----------
 
     pub(crate) fn next_event(&mut self) -> Event {
-        match self.events.poll() {
-            Some(event) => event,
-            None => panic!("Expected an event but no event ready"),
-        }
+        self.events.next_event()
     }
 
     pub(crate) fn check_events(&mut self, expected: &[Event]) {
-        for event in expected {
-            match self.events.poll() {
-                Some(next) => {
-                    if next != *event {
-                        panic!("Expected {event:?} but next event is {next:?}")
-                    }
-                }
-                None => panic!("Expected {event:?} but no event ready"),
-            }
-        }
+        self.events.check_events(expected);
     }
 
     pub(crate) fn check_no_events(&mut self) {
-        if let Some(x) = self.events.poll() {
-            panic!("expected no events, but next event is: {x:?}")
-        }
+        self.events.check_no_events();
     }
 
     // ---------- settings ----------
@@ -306,34 +350,21 @@ impl CoreHarness {
     /// sends at the start of the new connection is there to expect
     pub(crate) fn reconnect(&mut self) {
         self.core.reset();
-        self.run_until_idle(&mut Budget::new("reconnect"));
+        self.run_until_idle(&mut Progress::new("reconnect"));
     }
 
     /// Move the test clock to the core's next deadline and run the core there
     pub(crate) fn advance_to_next_deadline(&mut self) {
-        let mut budget = Budget::new("advance_to_next_deadline");
-        let deadline = self
-            .run_until_idle(&mut budget)
+        let due = self
+            .deadline
             .expect("the outstation waits without a deadline");
-        self.set_time(deadline);
-        self.run_until_idle(&mut budget);
-    }
-
-    /// The next response the outstation sent that the test hasn't looked at, if any
-    pub(crate) fn pop_response(&mut self) -> Option<Vec<u8>> {
-        match self.sent.pop_front()? {
-            Sent::Fragment(bytes) => Some(bytes),
-            x => panic!("Expected write but got: {x:?}"),
-        }
+        self.set_time(due);
+        self.run_until_idle(&mut Progress::new("advance_to_next_deadline"));
     }
 
     /// Every response the outstation sent that the test hasn't looked at
     pub(crate) fn drain_responses(&mut self) -> Vec<Vec<u8>> {
         std::iter::from_fn(|| self.pop_response()).collect()
-    }
-
-    pub(crate) fn wait_for_events(&mut self, expected: &[Event]) {
-        self.check_events(expected);
     }
 
     pub(crate) fn poll_event(&mut self) -> Option<Event> {
@@ -342,7 +373,7 @@ impl CoreHarness {
 
     /// Every event already reported
     pub(crate) fn drain_events(&mut self) -> Vec<Event> {
-        std::iter::from_fn(|| self.events.poll()).collect()
+        self.events.drain_events()
     }
 
     /// Make the control handler return `status` for every control at `index`
@@ -353,5 +384,25 @@ impl CoreHarness {
     /// Report each `on_request_from_idle` call from now on as [`Event::RequestFromIdle`]
     pub(crate) fn record_requests_from_idle(&self) {
         self.requests_from_idle.store(true, Ordering::Relaxed);
+    }
+}
+
+/// A test examines everything the outstation sent and every callback it made, unless it already
+/// failed
+impl Drop for CoreHarness {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        assert_eq!(
+            self.sent.front(),
+            None,
+            "the test ended without examining everything the outstation sent"
+        );
+        assert_eq!(
+            self.events.poll(),
+            None,
+            "the test ended without examining every callback"
+        );
     }
 }

@@ -14,7 +14,7 @@ use crate::app::{FunctionCode, Period, Timeout};
 use crate::decode::DecodeLevel;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::traits::OperateType;
-use crate::util::test_support::{bounded, watchdog};
+use crate::util::test_support::watchdog;
 
 use super::harness::core_harness::new_harness;
 use super::harness::link::{from_master, LinkHarness, MASTER};
@@ -32,56 +32,32 @@ fn with_distinct_timeouts(mut config: OutstationConfig) -> OutstationConfig {
     config
 }
 
-/// the response to a g41v2 control of index 7 with `status`
-fn g41v2_response(seq: u8, status: u8) -> Vec<u8> {
-    vec![
-        0xC0 | seq,
-        0x81,
-        0x80,
-        0x00,
-        41,
-        2,
-        0x17,
-        0x01,
-        7,
-        0x01,
-        0x02,
-        status,
-    ]
-}
-
-const SUCCESS: u8 = 0;
-const TIMEOUT: u8 = 1;
-
 #[test]
 fn operate_is_accepted_at_the_select_timeout_and_rejected_one_millisecond_later() {
-    bounded(|| {
-        let mut harness = new_harness(with_distinct_timeouts(get_default_config()));
+    let mut harness = new_harness(with_distinct_timeouts(get_default_config()));
 
-        harness.test_request_response(
-            &g41v2_control(FunctionCode::Select, 0, 7),
-            &g41v2_response(0, SUCCESS),
-        );
-        harness.check_events(&selected());
-        harness.advance(SELECT_TIMEOUT);
-        harness.test_request_response(
-            &g41v2_control(FunctionCode::Operate, 1, 7),
-            &g41v2_response(1, SUCCESS),
-        );
-        harness.check_events(&operated(OperateType::SelectBeforeOperate));
+    harness.test_request_response(
+        &g41v2_control(FunctionCode::Select, 0, 7),
+        &g41v2_response(0, status::SUCCESS),
+    );
+    harness.check_events(&selected());
+    harness.advance(SELECT_TIMEOUT);
+    harness.test_request_response(
+        &g41v2_control(FunctionCode::Operate, 1, 7),
+        &g41v2_response(1, status::SUCCESS),
+    );
+    harness.check_events(&operated(OperateType::SelectBeforeOperate));
 
-        harness.test_request_response(
-            &g41v2_control(FunctionCode::Select, 2, 7),
-            &g41v2_response(2, SUCCESS),
-        );
-        harness.check_events(&selected());
-        harness.advance(SELECT_TIMEOUT + Duration::from_millis(1));
-        harness.test_request_response(
-            &g41v2_control(FunctionCode::Operate, 3, 7),
-            &g41v2_response(3, TIMEOUT),
-        );
-        harness.check_no_events();
-    });
+    harness.test_request_response(
+        &g41v2_control(FunctionCode::Select, 2, 7),
+        &g41v2_response(2, status::SUCCESS),
+    );
+    harness.check_events(&selected());
+    harness.advance(SELECT_TIMEOUT + Duration::from_millis(1));
+    harness.test_request_response(
+        &g41v2_control(FunctionCode::Operate, 3, 7),
+        &g41v2_response(3, status::TIMEOUT),
+    );
 }
 
 /// long enough for any timer the outstation could have set to expire many times over
@@ -89,15 +65,13 @@ const LONG_IDLE: Duration = Duration::from_secs(4 * 60 * 60);
 
 #[test]
 fn outstation_without_keep_alive_sends_nothing_while_idle_and_still_answers() {
-    bounded(|| {
-        let mut harness = new_harness(without_keep_alive(get_default_config()));
+    let mut harness = new_harness(without_keep_alive(get_default_config()));
 
-        harness.advance(LONG_IDLE);
-        harness.expect_no_response();
-        harness.check_no_events();
+    harness.advance(LONG_IDLE);
+    harness.expect_no_response();
+    harness.check_no_events();
 
-        harness.test_request_response(&read_class_0(0), &[0xC0, 0x81, 0x80, 0x00]);
-    });
+    harness.test_request_response(&read_class_0(0), &empty_response(0, 0));
 }
 
 // catches a session owner whose own database accesses notify: each idle scan for unsolicited
@@ -136,24 +110,29 @@ const KEEP_ALIVE_PERIOD: Duration = Duration::from_secs(7);
 // confirm timeout instead of two, and send one retry before the link status request
 #[test]
 fn advancing_past_several_deadlines_stops_at_each() {
-    bounded(|| {
-        let mut config = get_default_unsolicited_config();
-        config.keep_alive = Some(Period::saturating(KEEP_ALIVE_PERIOD));
-        let mut harness = new_harness(config);
-        harness.expect_response(&null_unsolicited(0));
-        harness.check_events(&[Event::EnterUnsolicitedConfirmWait(0)]);
+    let mut config = get_default_unsolicited_config();
+    config.keep_alive = Some(Period::saturating(KEEP_ALIVE_PERIOD));
+    let mut harness = new_harness(config);
+    harness.expect_response(&null_unsolicited(0));
+    harness.check_events(&[Event::EnterUnsolicitedConfirmWait(0)]);
 
-        // a confirm of the wrong sequence postpones the link status request to 11 seconds, so
-        // it's sent after the confirm wait that ends at 15, not the one that ends at 10. The
-        // response is sent again at 5, 10 and 15 seconds
-        harness.advance(Duration::from_secs(4));
-        harness.send_and_process(&unsolicited_confirm(1));
-        harness.advance(Duration::from_secs(11));
+    // a confirm of the wrong sequence postpones the link status request to 11 seconds, so
+    // it's sent after the confirm wait that ends at 15, not the one that ends at 10. The
+    // response is sent again at 5, 10 and 15 seconds
+    harness.advance(Duration::from_secs(4));
+    harness.send_and_process(&unsolicited_confirm(1));
+    harness.advance(Duration::from_secs(11));
 
-        harness.expect_response(&null_unsolicited(1));
-        harness.expect_response(&null_unsolicited(2));
-        harness.expect_link_status_request();
-        harness.expect_response(&null_unsolicited(3));
-        harness.expect_no_response();
-    });
+    harness.expect_response(&null_unsolicited(1));
+    harness.expect_response(&null_unsolicited(2));
+    harness.expect_link_status_request();
+    harness.expect_response(&null_unsolicited(3));
+    harness.check_events(&[
+        Event::UnsolicitedConfirmTimeout(0, false),
+        Event::EnterUnsolicitedConfirmWait(1),
+        Event::UnsolicitedConfirmTimeout(1, false),
+        Event::EnterUnsolicitedConfirmWait(2),
+        Event::UnsolicitedConfirmTimeout(2, false),
+        Event::EnterUnsolicitedConfirmWait(3),
+    ]);
 }

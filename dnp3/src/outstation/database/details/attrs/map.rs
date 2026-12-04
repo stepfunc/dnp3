@@ -311,6 +311,31 @@ mod test {
     }
 
     #[test]
+    fn cannot_define_attribute_values_longer_than_255_bytes() {
+        let too_long = [
+            StringAttr::DeviceSerialNumber.with_value("L".repeat(256)),
+            OwnedAttribute::new(
+                AttrSet::new(1),
+                1,
+                OwnedAttrValue::OctetString(vec![0xAA; 256]),
+            ),
+            OwnedAttribute::new(
+                AttrSet::new(1),
+                2,
+                OwnedAttrValue::BitString(vec![0xBB; 256]),
+            ),
+        ];
+
+        let mut map = SetMap::default();
+        for attr in too_long {
+            assert_eq!(
+                map.define(AttrProp::default(), attr),
+                Err(AttrDefErrorKind::BadValue(BadAttribute::BadLength(256)))
+            );
+        }
+    }
+
+    #[test]
     fn cannot_define_attributes_with_wrong_types_in_default_set() {
         let mut map = SetMap::default();
         let attr = OwnedAttribute::new(

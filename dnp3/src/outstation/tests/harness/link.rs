@@ -112,15 +112,11 @@ impl LinkHarness {
 
     pub(crate) fn expect_nothing(&mut self) {
         assert_eq!(self.io.pop_event(), None);
-        if let Some(x) = self.events.poll() {
-            panic!("expected no events, but next event is: {x:?}")
-        }
+        self.events.check_no_events();
     }
 
     pub(crate) fn check_events(&mut self, expected: &[Event]) {
-        for event in expected {
-            assert_eq!(self.events.poll(), Some(*event));
-        }
+        self.events.check_events(expected);
     }
 
     pub(crate) async fn send_dropped(&mut self, frame: &[u8]) {
