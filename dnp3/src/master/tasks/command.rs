@@ -7,8 +7,8 @@
 use crate::app::format::write::HeaderWriter;
 use crate::app::parse::parser::Response;
 use crate::app::FunctionCode;
+use crate::master::completion::{Complete, Completions};
 use crate::master::error::{CommandError, CommandErrorKind, TaskErrorKind};
-use crate::master::promise::Promise;
 use crate::master::request::*;
 use crate::master::tasks::{NonReadTask, ResponseTask, SolicitedTask, Step, Task};
 use crate::master::{MasterApplication, TaskType};
@@ -19,14 +19,17 @@ enum State {
     DirectOperate,
 }
 
-pub(crate) struct CommandTask {
+/// A command, whose result goes to `done`
+pub(crate) struct CommandTask<D> {
     state: State,
     headers: CommandHeaders,
-    promise: Promise<Result<(), CommandError>>,
+    done: D,
 }
 
-impl<A: MasterApplication> From<CommandTask> for Task<A> {
-    fn from(value: CommandTask) -> Self {
+impl<A: MasterApplication, S: Completions> From<CommandTask<S::Sink<Result<(), CommandError>>>>
+    for Task<A, S>
+{
+    fn from(value: CommandTask<S::Sink<Result<(), CommandError>>>) -> Self {
         Task::Solicited(SolicitedTask::NonRead(NonReadTask::Command(value)))
     }
 }
@@ -40,21 +43,17 @@ impl CommandMode {
     }
 }
 
-impl CommandTask {
-    pub(crate) fn from_mode(
-        mode: CommandMode,
-        headers: CommandHeaders,
-        promise: Promise<Result<(), CommandError>>,
-    ) -> Self {
+impl<D: Complete<Result<(), CommandError>>> CommandTask<D> {
+    pub(crate) fn from_mode(mode: CommandMode, headers: CommandHeaders, done: D) -> Self {
         Self {
             state: mode.to_state(),
             headers,
-            promise,
+            done,
         }
     }
 }
 
-impl ResponseTask for CommandTask {
+impl<D: Complete<Result<(), CommandError>>> ResponseTask for CommandTask<D> {
     type Output = ();
     type Error = CommandErrorKind;
 
@@ -89,6 +88,6 @@ impl ResponseTask for CommandTask {
     }
 
     fn complete(self, result: Result<(), CommandErrorKind>) {
-        self.promise.complete(result.map_err(Into::into))
+        self.done.complete(result.map_err(Into::into))
     }
 }

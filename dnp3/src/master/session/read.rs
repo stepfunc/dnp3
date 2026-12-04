@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::{Iin, Iin1, Iin2};
+use crate::master::completion::Completions;
 use crate::master::error::TaskErrorKind;
 use crate::master::extract::Delivered;
 use crate::master::tasks::ReadTask;
@@ -35,9 +36,9 @@ impl ReadOutcome {
     }
 
     /// A read with errors still succeeds if it delivered data, or if it's an automatic task
-    pub(crate) fn result<A: MasterApplication>(
+    pub(crate) fn result<A: MasterApplication, S: Completions>(
         &self,
-        task: &ReadTask<A>,
+        task: &ReadTask<A, S>,
     ) -> Result<(), TaskErrorKind> {
         if self.errors == Iin2::default() {
             return Ok(());

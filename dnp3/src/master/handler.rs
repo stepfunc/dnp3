@@ -18,11 +18,13 @@ use crate::master::build_task;
 use crate::master::error::{AssociationError, CommandError, PollError, TaskError, TimeSyncError};
 use crate::master::messages::{AssociationMsg, AssociationMsgType, MasterMsg, Message};
 use crate::master::poll::{PollHandle, PollMsg};
-use crate::master::promise::Promise;
+use crate::master::promise::{Promise, PromiseFamily};
 use crate::master::request::{CommandHeaders, CommandMode, ReadRequest, TimeSyncProcedure};
 use crate::master::tasks::file::open::OpenFileRequest;
 use crate::master::tasks::restart::RestartType;
 use crate::master::tasks::QueuedTask;
+#[cfg(test)]
+use crate::master::tasks::Task;
 use crate::master::{
     AuthKey, BlockNumber, DeadBandHeader, DirReadConfig, FileCredentials, FileError, FileHandle,
     FileInfo, FileMode, FileReadConfig, FileReader, OpenFile, ReadHandler, Request,
@@ -701,20 +703,23 @@ impl<A: MasterApplication> AssociationHandle<A> {
 
     /// Queue a task, as the tests do to reach tasks the public API doesn't expose directly
     #[cfg(test)]
-    pub(crate) async fn send_task(
+    pub(crate) async fn send_task<T: Into<Task<A, PromiseFamily>>>(
         &self,
-        task: impl Into<crate::master::tasks::Task<A>>,
+        task: T,
     ) -> Result<(), Shutdown> {
         self.queue(task.into()).await
     }
 
     /// Queue a task that isn't ready to send as is, as the tests do
     #[cfg(test)]
-    pub(crate) async fn queue_task(&self, task: QueuedTask<A>) -> Result<(), Shutdown> {
+    pub(crate) async fn queue_task(
+        &self,
+        task: QueuedTask<A, PromiseFamily>,
+    ) -> Result<(), Shutdown> {
         self.queue(task).await
     }
 
-    async fn queue(&self, task: impl Into<QueuedTask<A>>) -> Result<(), Shutdown> {
+    async fn queue<T: Into<QueuedTask<A, PromiseFamily>>>(&self, task: T) -> Result<(), Shutdown> {
         self.channel
             .sender
             .send(build_task::message(self.address, task))

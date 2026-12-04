@@ -900,7 +900,7 @@ async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
         let (promise, queued_link_status) = Promise::one_shot();
         harness
             .association
-            .send_task(Task::LinkStatus(promise))
+            .send_task(Task::LinkStatus(Some(promise)))
             .await
             .unwrap();
         let reader = RecordingReader::default();
@@ -991,7 +991,7 @@ async fn queued_tasks_fail_with_no_such_association_when_the_association_is_remo
         let (promise, queued_link_status) = Promise::one_shot();
         harness
             .association
-            .send_task(Task::LinkStatus(promise))
+            .send_task(Task::LinkStatus(Some(promise)))
             .await
             .unwrap();
         let (promise, queued_time_sync) = Promise::one_shot();

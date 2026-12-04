@@ -9,8 +9,8 @@
 use super::read::ReadOutcome;
 use crate::app::{FunctionCode, Sequence};
 use crate::master::association::{Association, AssociationMap};
+use crate::master::completion::{Complete, Completions};
 use crate::master::error::{TaskError, TaskErrorKind};
-use crate::master::promise::Promise;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
 use crate::master::tasks::{
     NonReadDone, NonReadStep, NonReadTask, ReadTask, RequestError, SolicitedTask,
@@ -36,11 +36,11 @@ pub(super) struct TaskMeta {
 impl TaskMeta {
     /// Start a task, telling the association's information callback, before its first request
     /// takes a sequence
-    pub(super) fn start<A: MasterApplication>(
+    pub(super) fn start<A: MasterApplication, S: Completions>(
         dest: FragmentAddr,
         task_type: TaskType,
         function: FunctionCode,
-        associations: &mut AssociationMap<A>,
+        associations: &mut AssociationMap<A, S>,
     ) -> Self {
         if let Ok(assoc) = associations.get_mut(dest.link) {
             assoc.notify_task_start(task_type, function, assoc.seq());
@@ -59,9 +59,9 @@ impl TaskMeta {
     /// Tell the association's information callback how the task ended. On success, with the
     /// function it started with and the sequence of its last request, or for a read, of its last
     /// fragment
-    fn notify_end<A: MasterApplication>(
+    fn notify_end<A: MasterApplication, S: Completions>(
         self,
-        association: &mut Association<A>,
+        association: &mut Association<A, S>,
         result: Result<Sequence, TaskErrorKind>,
     ) {
         match result {
@@ -71,8 +71,8 @@ impl TaskMeta {
     }
 }
 
-impl<A: MasterApplication> Started<SolicitedTask<A>> {
-    pub(super) fn fail(self, associations: &mut AssociationMap<A>, err: TaskErrorKind) {
+impl<A: MasterApplication, S: Completions> Started<SolicitedTask<A, S>> {
+    pub(super) fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
         let Self { task, meta } = self;
         match task {
             SolicitedTask::Read(task) => Started { task, meta }.fail(associations, err),
@@ -93,11 +93,11 @@ pub(super) enum NextRun {
     Never,
 }
 
-impl<A: MasterApplication> Started<ReadTask<A>> {
+impl<A: MasterApplication, S: Completions> Started<ReadTask<A, S>> {
     /// Complete a read whose last fragment arrived, with the sequence of that fragment
     pub(super) fn complete(
         self,
-        associations: &mut AssociationMap<A>,
+        associations: &mut AssociationMap<A, S>,
         outcome: &ReadOutcome,
         seq: Sequence,
         next_run: NextRun,
@@ -108,13 +108,13 @@ impl<A: MasterApplication> Started<ReadTask<A>> {
     }
 
     /// Fail a read when no callback ran since the master was entered
-    pub(super) fn fail(self, associations: &mut AssociationMap<A>, err: TaskErrorKind) {
+    pub(super) fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
         self.end(associations, Err(err), false, NextRun::FromEntry);
     }
 
     /// Fail a read whose request can't be formatted. A periodic poll's never will be, so it's
     /// disabled
-    pub(super) fn fail_format(self, associations: &mut AssociationMap<A>, err: TaskErrorKind) {
+    pub(super) fn fail_format(self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
         self.end(associations, Err(err), false, NextRun::Never);
     }
 
@@ -122,7 +122,7 @@ impl<A: MasterApplication> Started<ReadTask<A>> {
     /// and schedule a periodic poll's next run
     fn end(
         self,
-        associations: &mut AssociationMap<A>,
+        associations: &mut AssociationMap<A, S>,
         result: Result<Sequence, TaskErrorKind>,
         events_without_request_errors: bool,
         next_run: NextRun,
@@ -157,8 +157,8 @@ impl<A: MasterApplication> Started<ReadTask<A>> {
     }
 }
 
-impl<A: MasterApplication> Started<NonReadTask<A>> {
-    pub(super) fn fail(self, associations: &mut AssociationMap<A>, err: TaskErrorKind) {
+impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
+    pub(super) fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
         let now = associations.now();
         match associations.get_mut(self.meta.dest.link) {
             Ok(assoc) => {
@@ -170,9 +170,9 @@ impl<A: MasterApplication> Started<NonReadTask<A>> {
     }
 }
 
-impl<A: MasterApplication> Started<NonReadDone<A>> {
+impl<A: MasterApplication, S: Completions> Started<NonReadDone<A, S>> {
     /// Complete a non-read task that is done, whose last request had this sequence
-    pub(super) fn complete(self, associations: &mut AssociationMap<A>, seq: Sequence) {
+    pub(super) fn complete(self, associations: &mut AssociationMap<A, S>, seq: Sequence) {
         let now = associations.now();
         let address = self.meta.dest.link;
         let assoc = match associations.get_mut(address) {
@@ -194,9 +194,9 @@ impl<A: MasterApplication> Started<NonReadDone<A>> {
     }
 }
 
-impl<A: MasterApplication> Started<NonReadStep<A>> {
+impl<A: MasterApplication, S: Completions> Started<NonReadStep<A, S>> {
     /// Fail a task that has another request to send, or that is done, replacing its outcome
-    pub(super) fn fail(self, associations: &mut AssociationMap<A>, err: TaskErrorKind) {
+    pub(super) fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
         let task = match self.task {
             NonReadStep::Next(task) => task,
             NonReadStep::Done(done) => done.into_task(),
@@ -209,11 +209,11 @@ impl<A: MasterApplication> Started<NonReadStep<A>> {
     }
 }
 
-impl Started<CommandNoAckTask> {
+impl<D: Complete<Result<(), TaskError>>> Started<CommandNoAckTask<D>> {
     /// Complete a command once it's written, with the sequence of its request
-    pub(super) fn complete<A: MasterApplication>(
+    pub(super) fn complete<A: MasterApplication, S: Completions>(
         self,
-        associations: &mut AssociationMap<A>,
+        associations: &mut AssociationMap<A, S>,
         seq: Sequence,
     ) {
         self.task.complete();
@@ -222,9 +222,9 @@ impl Started<CommandNoAckTask> {
         }
     }
 
-    pub(super) fn fail<A: MasterApplication>(
+    pub(super) fn fail<A: MasterApplication, S: Completions>(
         self,
-        associations: &mut AssociationMap<A>,
+        associations: &mut AssociationMap<A, S>,
         err: TaskErrorKind,
     ) {
         self.task.on_task_error(err);
@@ -234,19 +234,25 @@ impl Started<CommandNoAckTask> {
     }
 }
 
-/// A link status request and whoever waits for its answer. It has no application sequence and no
-/// task notifications
-pub(super) struct LinkCheck {
-    pub(super) promise: Promise<Result<(), TaskError>>,
+/// A link status request and the user who waits for its answer, if any: a keep-alive has none.
+/// It has no application sequence and no task notifications
+pub(super) struct LinkCheck<D> {
+    pub(super) done: Option<D>,
     pub(super) dest: FragmentAddr,
 }
 
-impl LinkCheck {
+impl<D: Complete<Result<(), TaskError>>> LinkCheck<D> {
     pub(super) fn complete(self) {
-        self.promise.complete(Ok(()));
+        self.finish(Ok(()));
     }
 
     pub(super) fn fail(self, err: TaskErrorKind) {
-        self.promise.complete(Err(err.into()));
+        self.finish(Err(err.into()));
+    }
+
+    fn finish(self, result: Result<(), TaskError>) {
+        if let Some(done) = self.done {
+            done.complete(result);
+        }
     }
 }

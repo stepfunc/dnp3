@@ -31,21 +31,28 @@ use crate::app::{
 use crate::link::EndpointAddress;
 use crate::master::association::{AssociationConfig, AssociationMap};
 use crate::master::build_task;
+use crate::master::completion::Completions;
 use crate::master::error::{BadEncoding, TaskErrorKind, TimeSyncError};
-use crate::master::messages::AssociationMsgType;
 use crate::master::poll::PollMsg;
-use crate::master::promise::Promise;
+use crate::master::promise::{Promise, PromiseFamily};
 use crate::master::request::{
     Classes, CommandBuilder, CommandSupport, ReadRequest, TimeSyncProcedure,
 };
-use crate::master::tasks::QueuedTask;
-use crate::master::test_fixtures::{fragment_addr, null};
+use crate::master::tasks::command_no_ack::CommandNoAckTask;
+use crate::master::tasks::file::directory::DirectoryReader;
+use crate::master::tasks::file::read::{FileReadTask, FileReaderType};
+use crate::master::tasks::read::SingleReadTask;
+use crate::master::tasks::restart::RestartType;
+use crate::master::tasks::time::PendingTimeSync;
+use crate::master::tasks::{OneShot, QueuedTask, Task};
+use crate::master::test_fixtures::{fragment_addr, null, TestCompletions, TestSink};
 use crate::master::{
-    FileAction, FileError, FileReadConfig, FileReader, MasterApplication, NoReader, ReadHandler,
-    ReadType, TaskError, TaskType,
+    DirReadConfig, FileAction, FileError, FileReadConfig, FileReader, MasterApplication, NoReader,
+    ReadHandler, ReadType, TaskError, TaskType,
 };
 use crate::transport::{LinkLayerMessage, LinkLayerMessageType, Outbound, TransportResponse};
 use crate::util::clock::{MonotonicTime, Now};
+use crate::util::end::EndReason;
 use crate::util::test_support::{poll_once, WallClockBound};
 
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
@@ -98,12 +105,15 @@ impl TestClock {
 }
 
 /// A core with one quiet association, whose application is `app`
-fn core<A: MasterApplication>(app: A) -> MasterCore<A> {
+fn core<A: MasterApplication>(app: A) -> MasterCore<A, PromiseFamily> {
     core_with(app, AssociationConfig::quiet())
 }
 
 /// A core with one association with `config`, whose application is `app`
-fn core_with<A: MasterApplication>(app: A, config: AssociationConfig) -> MasterCore<A> {
+fn core_with<A: MasterApplication, S: Completions>(
+    app: A,
+    config: AssociationConfig,
+) -> MasterCore<A, S> {
     let mut associations = AssociationMap::new();
     associations
         .register(fragment_addr(OUTSTATION), config, app, START)
@@ -112,11 +122,14 @@ fn core_with<A: MasterApplication>(app: A, config: AssociationConfig) -> MasterC
 }
 
 /// Queue a user request on the core's association
-fn queue<A: MasterApplication>(core: &mut MasterCore<A>, task: QueuedTask<A>) {
+fn queue<A: MasterApplication, S: Completions>(
+    core: &mut MasterCore<A, S>,
+    task: QueuedTask<A, S>,
+) {
     let Ok(association) = core.associations().get_mut(OUTSTATION) else {
         panic!("no association");
     };
-    association.process_message(START, AssociationMsgType::QueueTask(task), true);
+    association.queue_request(task, true);
 }
 
 /// What a poll returned, leaving any transmission staged
@@ -128,7 +141,7 @@ enum Polled {
 }
 
 /// Poll the core at `now`, without writing what it stages
-fn poll<A: MasterApplication>(core: &mut MasterCore<A>, now: Now) -> Polled {
+fn poll<A: MasterApplication, S: Completions>(core: &mut MasterCore<A, S>, now: Now) -> Polled {
     match core.poll(now) {
         Output::Transmit(_) => Polled::Transmit,
         Output::Wait(deadline) => Polled::Wait(deadline),
@@ -175,7 +188,7 @@ fn last_block_response(seq: u8) -> Vec<u8> {
 }
 
 /// Write the request the core staged at `now`
-fn send<A: MasterApplication>(core: &mut MasterCore<A>, now: Now) {
+fn send<A: MasterApplication, S: Completions>(core: &mut MasterCore<A, S>, now: Now) {
     match core.poll(now) {
         Output::Transmit(tx) => tx.sent(now),
         Output::Wait(_) | Output::Repoll => panic!("nothing to transmit"),
@@ -192,7 +205,11 @@ fn from_outstation(fragment: &[u8]) -> TransportResponse<'_> {
 }
 
 /// Pass the outstation's fragment to the core at `now`, which handles it in one poll
-fn receive<A: MasterApplication>(core: &mut MasterCore<A>, fragment: &[u8], now: Now) {
+fn receive<A: MasterApplication, S: Completions>(
+    core: &mut MasterCore<A, S>,
+    fragment: &[u8],
+    now: Now,
+) {
     let fut = pin!(core.handle_input(from_outstation(fragment), now));
     assert!(matches!(poll_once(fut), Poll::Ready(())));
 }
@@ -346,7 +363,7 @@ const SECOND_WALL_TIME: Timestamp = Timestamp::new(2_000_000);
 
 /// Queue a time sync with `procedure`, returning the receiver of its outcome
 fn queue_time_sync<A: MasterApplication>(
-    core: &mut MasterCore<A>,
+    core: &mut MasterCore<A, PromiseFamily>,
     procedure: TimeSyncProcedure,
 ) -> oneshot::Receiver<Result<(), TimeSyncError>> {
     let (promise, rx) = Promise::one_shot();
@@ -356,8 +373,8 @@ fn queue_time_sync<A: MasterApplication>(
 
 /// Write the request the core staged at `now`, returning its function and the time it carries,
 /// if it carries one
-fn send_request<A: MasterApplication>(
-    core: &mut MasterCore<A>,
+fn send_request<A: MasterApplication, S: Completions>(
+    core: &mut MasterCore<A, S>,
     now: Now,
 ) -> (FunctionCode, Option<Timestamp>) {
     let Output::Transmit(tx) = core.poll(now) else {
@@ -507,7 +524,7 @@ fn a_time_sync_that_fails_to_start_retries_from_after_the_callbacks() {
     let config = AssociationConfig::quiet()
         .auto_time_sync(Some(TimeSyncProcedure::Lan))
         .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
-    let mut core = core_with(app, config);
+    let mut core: MasterCore<_, TestCompletions> = core_with(app, config);
     let Ok(association) = core.associations().get_mut(OUTSTATION) else {
         panic!("no association");
     };
@@ -569,7 +586,7 @@ fn removing_an_association_tells_the_requester_of_a_time_sync_that_failed_to_sta
 
 /// Queue a read of `request`, returning the receiver of its outcome
 fn queue_read<A: MasterApplication>(
-    core: &mut MasterCore<A>,
+    core: &mut MasterCore<A, PromiseFamily>,
     request: ReadRequest,
 ) -> oneshot::Receiver<Result<(), TaskError>> {
     let (promise, rx) = Promise::one_shot();
@@ -731,7 +748,7 @@ impl MasterApplication for SlowReads<'_> {
 fn core_with_polls<A: MasterApplication, P: IntoIterator<Item = (ReadRequest, Duration)>>(
     app: A,
     polls: P,
-) -> MasterCore<A> {
+) -> MasterCore<A, PromiseFamily> {
     let mut associations = AssociationMap::new();
     associations
         .register_with_polls(
@@ -846,11 +863,11 @@ fn too_large_to_format() -> ReadRequest {
 }
 
 /// Demand the poll with `id` of the core's association at `now`
-fn demand_poll<A: MasterApplication>(core: &mut MasterCore<A>, id: u64, now: Now) {
+fn demand_poll<A: MasterApplication>(core: &mut MasterCore<A, PromiseFamily>, id: u64, now: Now) {
     let Ok(association) = core.associations().get_mut(OUTSTATION) else {
         panic!("no association");
     };
-    association.process_message(now, AssociationMsgType::Poll(PollMsg::Demand(id)), true);
+    association.process_poll_message(now, PollMsg::Demand(id));
 }
 
 // catches a poll whose request can't be formatted that runs again, after a period or on demand:
@@ -900,7 +917,7 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
     let time_sync = AssociationConfig::quiet()
         .auto_time_sync(Some(TimeSyncProcedure::Lan))
         .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
-    let mut associations = AssociationMap::new();
+    let mut associations = AssociationMap::<_, TestCompletions>::new();
     for address in [1, 2] {
         let address = EndpointAddress::raw(address);
         associations
@@ -963,7 +980,7 @@ fn an_automatic_time_sync_that_fails_on_a_response_retries_from_after_the_callba
     let config = AssociationConfig::quiet()
         .auto_time_sync(Some(TimeSyncProcedure::NonLan))
         .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
-    let mut core = core_with(app, config);
+    let mut core: MasterCore<_, TestCompletions> = core_with(app, config);
     let Ok(association) = core.associations().get_mut(OUTSTATION) else {
         panic!("no association");
     };
@@ -1007,4 +1024,365 @@ fn input_after_a_task_ends_leaves_its_boundary_to_the_next_poll() {
     }
     assert_eq!(poll(&mut core, START), Polled::Repoll);
     assert_eq!(poll(&mut core, START), Polled::Wait(None));
+}
+
+/// What happened, in order: the application's task and read callbacks, and the requesters being
+/// told how their requests ended
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Event {
+    Start(TaskType),
+    /// the end of a read's fragment
+    Fragment,
+    Success(TaskType),
+    Fail(TaskType),
+    /// the requester with this name was told whether its request succeeded
+    Completed(&'static str, bool),
+    /// the requester with this name was told its request failed with this error
+    Failed(&'static str, TaskErrorKind),
+}
+
+/// The events of a core and its requesters, shared between them
+#[derive(Clone, Default)]
+struct Log(Rc<Cell<Vec<Event>>>);
+
+impl Log {
+    fn push(&self, event: Event) {
+        let mut events = self.0.take();
+        events.push(event);
+        self.0.set(events);
+    }
+
+    /// The events since the last take
+    fn take(&self) -> Vec<Event> {
+        self.0.take()
+    }
+
+    /// A sink that records whether the request of the requester with `name` succeeded
+    fn sink<T: 'static, E: 'static>(&self, name: &'static str) -> TestSink<Result<T, E>> {
+        let log = self.clone();
+        TestSink::new(move |result: Result<T, E>| log.push(Event::Completed(name, result.is_ok())))
+    }
+
+    /// A sink that records whether the request of the requester with `name` succeeded, or the
+    /// error it failed with
+    fn task_sink<T: 'static>(&self, name: &'static str) -> TestSink<Result<T, TaskError>> {
+        let log = self.clone();
+        TestSink::new(move |result: Result<T, TaskError>| {
+            log.push(match result {
+                Ok(_) => Event::Completed(name, true),
+                Err(err) => Event::Failed(name, err.0),
+            })
+        })
+    }
+}
+
+/// An application that records its task callbacks and the end of each read fragment
+struct Logged(Log);
+
+impl ReadHandler for Logged {
+    async fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) {
+        self.0.push(Event::Fragment);
+    }
+}
+
+impl MasterApplication for Logged {
+    type RequestReader = NoReader;
+    type FileReader = NoReader;
+
+    fn on_task_start(&mut self, task_type: TaskType, _fc: FunctionCode, _seq: Sequence) {
+        self.0.push(Event::Start(task_type));
+    }
+
+    fn on_task_success(&mut self, task_type: TaskType, _fc: FunctionCode, _seq: Sequence) {
+        self.0.push(Event::Success(task_type));
+    }
+
+    fn on_task_fail(&mut self, task_type: TaskType, _error: TaskError) {
+        self.0.push(Event::Fail(task_type));
+    }
+}
+
+/// A core with one association with `config`, whose application and requesters record to `log`
+fn logged_core(log: &Log, config: AssociationConfig) -> MasterCore<Logged, TestCompletions> {
+    core_with(Logged(log.clone()), config)
+}
+
+/// Queue a class 0 read whose requester is `name`
+fn queue_logged_read(
+    core: &mut MasterCore<Logged, TestCompletions>,
+    log: &Log,
+    name: &'static str,
+) {
+    let read = ReadRequest::new().add_classes(Classes::class0());
+    queue(
+        core,
+        Task::from(SingleReadTask::new(read, log.sink(name))).into(),
+    );
+}
+
+// catches a read whose requester is told before the read's callbacks run, before the confirm its
+// last fragment asks for is written, or after its success is reported
+#[test]
+fn a_read_completes_once_its_confirm_is_written_and_before_its_success_is_reported() {
+    let _bound = WallClockBound::new();
+    let log = Log::default();
+    let mut core = logged_core(&log, AssociationConfig::quiet());
+    queue_logged_read(&mut core, &log, "read");
+
+    send(&mut core, START);
+    // FIR, FIN and CON
+    receive(&mut core, &[0xE0, 0x81, 0x00, 0x00], START);
+    assert_eq!(
+        log.take(),
+        [Event::Start(TaskType::UserRead), Event::Fragment]
+    );
+    let Output::Transmit(confirm) = core.poll(START) else {
+        panic!("no confirm to transmit");
+    };
+    // offered, but not yet written
+    assert_eq!(log.take(), []);
+    confirm.sent(START);
+    assert_eq!(
+        log.take(),
+        [
+            Event::Completed("read", true),
+            Event::Success(TaskType::UserRead)
+        ]
+    );
+}
+
+// catches a read whose requester is told of its failure after the application, or not at all
+#[test]
+fn a_read_that_times_out_completes_before_its_failure_is_reported() {
+    let _bound = WallClockBound::new();
+    let log = Log::default();
+    let mut core = logged_core(&log, AssociationConfig::quiet());
+    queue_logged_read(&mut core, &log, "read");
+
+    send(&mut core, START);
+    let deadline = after(Timeout::default().into());
+    assert_eq!(poll(&mut core, deadline), Polled::Repoll);
+    assert_eq!(
+        log.take(),
+        [
+            Event::Start(TaskType::UserRead),
+            Event::Completed("read", false),
+            Event::Fail(TaskType::UserRead)
+        ]
+    );
+}
+
+// catches a task answered by one response whose requester is told after its success is reported
+#[test]
+fn a_restart_completes_before_its_success_is_reported() {
+    let _bound = WallClockBound::new();
+    let log = Log::default();
+    let mut core = logged_core(&log, AssociationConfig::quiet());
+    let restart = OneShot::new(RestartType::ColdRestart, log.sink("restart"));
+    queue(&mut core, Task::from(restart).into());
+
+    send(&mut core, START);
+    receive(&mut core, &delay_response(0, 100), START);
+    assert_eq!(
+        log.take(),
+        [
+            Event::Start(TaskType::Restart),
+            Event::Completed("restart", true),
+            Event::Success(TaskType::Restart)
+        ]
+    );
+}
+
+// catches a task answered by one response whose requester is told of its failure after the
+// application, or not at all
+#[test]
+fn a_restart_that_times_out_completes_before_its_failure_is_reported() {
+    let _bound = WallClockBound::new();
+    let log = Log::default();
+    let mut core = logged_core(&log, AssociationConfig::quiet());
+    let restart = OneShot::new(RestartType::ColdRestart, log.sink("restart"));
+    queue(&mut core, Task::from(restart).into());
+
+    send(&mut core, START);
+    let deadline = after(Timeout::default().into());
+    assert_eq!(poll(&mut core, deadline), Polled::Repoll);
+    assert_eq!(
+        log.take(),
+        [
+            Event::Start(TaskType::Restart),
+            Event::Completed("restart", false),
+            Event::Fail(TaskType::Restart)
+        ]
+    );
+}
+
+// catches a time sync whose requester is told after its success is reported
+#[test]
+fn a_user_time_sync_completes_before_its_success_is_reported() {
+    let _bound = WallClockBound::new();
+    let log = Log::default();
+    let mut core = logged_core(&log, AssociationConfig::quiet());
+    let time_sync = PendingTimeSync::user(TimeSyncProcedure::DirectWriteAbsTime, log.sink("time"));
+    queue(&mut core, time_sync.into());
+    let now = Now {
+        wall: Some(FIRST_WALL_TIME),
+        ..START
+    };
+
+    send(&mut core, now);
+    receive(&mut core, &empty_response(0), now);
+    assert_eq!(
+        log.take(),
+        [
+            Event::Start(TaskType::TimeSync),
+            Event::Completed("time", true),
+            Event::Success(TaskType::TimeSync)
+        ]
+    );
+}
+
+// catches a user's time sync that fails to start and tells its requester in the poll that
+// started it, or reports it to the application as a task
+#[test]
+fn a_user_time_sync_that_fails_to_start_completes_at_the_next_entry_without_task_callbacks() {
+    let _bound = WallClockBound::new();
+    let log = Log::default();
+    let mut core = logged_core(&log, AssociationConfig::quiet());
+    let time_sync = PendingTimeSync::user(TimeSyncProcedure::Lan, log.sink("time"));
+    queue(&mut core, time_sync.into());
+
+    // without a wall time, it fails to start
+    assert_eq!(poll(&mut core, START), Polled::Repoll);
+    assert_eq!(log.take(), []);
+    assert_eq!(poll(&mut core, START), Polled::Wait(None));
+    assert_eq!(log.take(), [Event::Completed("time", false)]);
+}
+
+// catches a command without acknowledgement whose requester is told before it's written, or
+// after its success is reported
+#[test]
+fn a_command_without_acknowledgement_completes_once_written_before_its_success_is_reported() {
+    let _bound = WallClockBound::new();
+    let log = Log::default();
+    let mut core = logged_core(&log, AssociationConfig::quiet());
+    let headers = CommandBuilder::single_header_u16(Group12Var1::from_op_type(OpType::LatchOn), 3);
+    let command = CommandNoAckTask::new(headers, log.sink("command"));
+    queue(&mut core, Task::from(command).into());
+
+    assert_eq!(poll(&mut core, START), Polled::Transmit);
+    assert_eq!(log.take(), [Event::Start(TaskType::Command)]);
+    send(&mut core, START);
+    assert_eq!(
+        log.take(),
+        [
+            Event::Completed("command", true),
+            Event::Success(TaskType::Command)
+        ]
+    );
+}
+
+// catches a link status request reported to the application as a task, or whose requester is
+// told before its answer arrives
+#[test]
+fn a_link_status_request_completes_on_its_answer_without_task_callbacks() {
+    let _bound = WallClockBound::new();
+    let log = Log::default();
+    let mut core = logged_core(&log, AssociationConfig::quiet());
+    queue(&mut core, Task::LinkStatus(Some(log.sink("link"))).into());
+
+    send(&mut core, START);
+    assert_eq!(log.take(), []);
+    let answer = TransportResponse::LinkLayerMessage(LinkLayerMessage {
+        source: OUTSTATION,
+        message: LinkLayerMessageType::LinkStatusResponse,
+    });
+    {
+        let fut = pin!(core.handle_input(answer, START));
+        assert!(matches!(poll_once(fut), Poll::Ready(())));
+    }
+    assert_eq!(log.take(), [Event::Completed("link", true)]);
+}
+
+// catches a directory read that tells its requester only once the file is closed, or after its
+// success is reported
+#[test]
+fn a_directory_read_completes_with_its_last_block_before_the_file_is_closed() {
+    let _bound = WallClockBound::new();
+    let log = Log::default();
+    let mut core = logged_core(&log, AssociationConfig::quiet());
+    let reader = FileReaderType::directory(DirectoryReader::new(log.sink("directory")));
+    let read = FileReadTask::start(
+        "dir".to_string(),
+        DirReadConfig::default().into(),
+        reader,
+        None,
+    );
+    queue(&mut core, Task::from(read).into());
+
+    send(&mut core, START);
+    receive(&mut core, &open_response(0), START);
+    send(&mut core, START);
+    receive(&mut core, &last_block_response(1), START);
+    // the block isn't a valid listing: the requester is told so, while the transfer succeeds
+    assert_eq!(
+        log.take(),
+        [
+            Event::Start(TaskType::FileRead),
+            Event::Completed("directory", false)
+        ]
+    );
+    send(&mut core, START);
+    receive(&mut core, &open_response(2), START);
+    assert_eq!(log.take(), [Event::Success(TaskType::FileRead)]);
+}
+
+// catches a request refused when it's queued that is reported to the application as a task, not
+// reported to its requester at once, or refused for a full queue rather than for being offline
+#[test]
+fn a_request_refused_when_queued_completes_at_once_without_task_callbacks() {
+    let _bound = WallClockBound::new();
+    let log = Log::default();
+    let config = AssociationConfig::quiet().max_queued_user_requests(1);
+    let mut core = logged_core(&log, config);
+    let Ok(association) = core.associations().get_mut(OUTSTATION) else {
+        panic!("no association");
+    };
+    let read = |name| -> QueuedTask<Logged, TestCompletions> {
+        let read = ReadRequest::new().add_classes(Classes::class0());
+        Task::from(SingleReadTask::new(read, log.task_sink(name))).into()
+    };
+
+    association.queue_request(read("queued"), true);
+    assert_eq!(log.take(), []);
+    association.queue_request(read("full"), true);
+    assert_eq!(
+        log.take(),
+        [Event::Failed("full", TaskErrorKind::TooManyRequests)]
+    );
+    // the queue is still full
+    association.queue_request(read("offline"), false);
+    assert_eq!(
+        log.take(),
+        [Event::Failed("offline", TaskErrorKind::NoConnection)]
+    );
+}
+
+// catches queued requests failed out of order when the session ends, or reported to the
+// application as tasks
+#[test]
+fn queued_requests_fail_in_order_when_the_session_ends_without_task_callbacks() {
+    let _bound = WallClockBound::new();
+    let log = Log::default();
+    let mut core = logged_core(&log, AssociationConfig::quiet());
+    queue_logged_read(&mut core, &log, "first");
+    queue_logged_read(&mut core, &log, "second");
+
+    core.reset(EndReason::Disabled);
+    assert_eq!(
+        log.take(),
+        [
+            Event::Completed("first", false),
+            Event::Completed("second", false)
+        ]
+    );
 }

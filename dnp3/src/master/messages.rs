@@ -9,7 +9,7 @@ use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
 use crate::master::error::{AssociationError, PollErrorKind, TaskErrorKind};
 use crate::master::poll::PollMsg;
-use crate::master::promise::Promise;
+use crate::master::promise::{Promise, PromiseFamily};
 use crate::master::tasks::QueuedTask;
 use crate::master::{AssociationConfig, MasterApplication};
 use crate::transport::FragmentAddr;
@@ -48,7 +48,7 @@ pub(crate) struct AssociationMsg<A: MasterApplication> {
 
 pub(crate) enum AssociationMsgType<A: MasterApplication> {
     /// Queue an I/O task for execution later
-    QueueTask(QueuedTask<A>),
+    QueueTask(QueuedTask<A, PromiseFamily>),
     /// Modify polls
     Poll(PollMsg),
 }

@@ -6,11 +6,14 @@
 
 //! Applications and associations shared by the master's tests
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use crate::app::Timestamp;
 use crate::link::EndpointAddress;
 use crate::master::association::{Association, AssociationConfig};
+use crate::master::completion::{Complete, Completions};
 use crate::master::{MasterApplication, NoReader, ReadHandler};
 use crate::phys::PhysAddr;
 use crate::transport::FragmentAddr;
@@ -43,14 +46,59 @@ pub(crate) fn fragment_addr(link: EndpointAddress) -> FragmentAddr {
 
 /// An association with the outstation at `link`, whose application is `app`, created at its
 /// clock's epoch
-pub(crate) fn association<A: MasterApplication>(
+pub(crate) fn association<A: MasterApplication, S: Completions>(
     link: EndpointAddress,
     config: AssociationConfig,
     app: A,
-) -> Association<A> {
+) -> Association<A, S> {
     let epoch = Now {
         monotonic: MonotonicTime::from_elapsed(Duration::ZERO),
         wall: None,
     };
     Association::new(fragment_addr(link), config, app, epoch)
+}
+
+/// Completions for tests that drive the master without Tokio: each result goes to a closure the
+/// test chose
+pub(crate) struct TestCompletions;
+
+impl Completions for TestCompletions {
+    type Sink<T: 'static> = TestSink<T>;
+}
+
+/// A closure that receives a result
+pub(crate) struct TestSink<T>(Box<dyn FnOnce(T)>);
+
+impl<T> Complete<T> for TestSink<T> {
+    fn complete(self, value: T) {
+        (self.0)(value)
+    }
+}
+
+impl<T: 'static> TestSink<T> {
+    pub(crate) fn new<F: FnOnce(T) + 'static>(f: F) -> Self {
+        Self(Box::new(f))
+    }
+
+    /// A sink that drops the result, for a test that ignores it
+    pub(crate) fn discard() -> Self {
+        Self::new(drop)
+    }
+
+    /// A sink that keeps the result in the slot returned with it
+    pub(crate) fn kept() -> (Self, Slot<T>) {
+        let slot = Rc::new(Cell::new(None));
+        let kept = Rc::clone(&slot);
+        (Self::new(move |value| kept.set(Some(value))), Slot(slot))
+    }
+}
+
+/// Where a [`TestSink::kept`] sink keeps its result
+pub(crate) struct Slot<T>(Rc<Cell<Option<T>>>);
+
+impl<T> Slot<T> {
+    /// The result, if the sink was completed and it wasn't taken yet
+    pub(crate) fn take(&self) -> Option<T> {
+        self.0.take()
+    }
 }

@@ -4,23 +4,28 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::{Group70Var7, ObjectParseError};
-use crate::master::file::FileErrorKind;
-use crate::master::promise::Promise;
-use crate::master::{FileError, FileInfo};
 use scursor::ReadCursor;
 
-/// The reader of a directory read, which collects the blocks and parses the entries at the end
-pub(crate) struct DirectoryReader {
+use crate::app::{Group70Var7, ObjectParseError};
+use crate::master::completion::Complete;
+use crate::master::file::FileErrorKind;
+use crate::master::{FileError, FileInfo};
+
+/// What a directory read reports to its requester
+pub(crate) type DirectoryResult = Result<Vec<FileInfo>, FileError>;
+
+/// The reader of a directory read, which collects the blocks and passes the entries it parses at
+/// the end to `done`
+pub(crate) struct DirectoryReader<D> {
     data: Vec<u8>,
-    promise: Promise<Result<Vec<FileInfo>, FileError>>,
+    done: D,
 }
 
-impl DirectoryReader {
-    pub(crate) fn new(promise: Promise<Result<Vec<FileInfo>, FileError>>) -> Self {
+impl<D: Complete<DirectoryResult>> DirectoryReader<D> {
+    pub(crate) fn new(done: D) -> Self {
         Self {
             data: Vec::new(),
-            promise,
+            done,
         }
     }
 
@@ -31,7 +36,7 @@ impl DirectoryReader {
 
     /// The read ended early with `err`
     pub(crate) fn aborted(self, err: FileError) {
-        self.promise.complete(Err(err));
+        self.done.complete(Err(err));
     }
 
     /// The read completed: parse the entries collected
@@ -67,7 +72,7 @@ impl DirectoryReader {
         // parse the accumulated data
 
         let res = parse(self.data.as_slice()).map_err(FileError::from);
-        self.promise.complete(res);
+        self.done.complete(res);
     }
 }
 
@@ -90,6 +95,7 @@ mod tests {
     use super::*;
     use crate::app::format::free_format::FreeFormat;
     use crate::app::{FileType, PermissionSet, Permissions, Timestamp};
+    use crate::master::promise::Promise;
 
     const ENTRIES: [Group70Var7<'static>; 2] = [
         Group70Var7 {

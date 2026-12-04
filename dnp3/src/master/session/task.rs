@@ -11,7 +11,9 @@ use crate::decode::DecodeLevel;
 use crate::link::error::LinkFault;
 use crate::link::LinkConfig;
 use crate::master::association::AssociationMap;
-use crate::master::messages::{MasterMsg, Message};
+use crate::master::completion::Complete;
+use crate::master::messages::{AssociationMsgType, MasterMsg, Message};
+use crate::master::promise::PromiseFamily;
 use crate::master::{MasterApplication, MasterChannelConfig};
 use crate::phys::PhysLayer;
 use crate::transport::{RealTransport, Transport, TransportReader, TransportWriter};
@@ -21,10 +23,13 @@ use crate::util::end::EndReason;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::shutdown::ShutdownListener;
 
+/// The core the driver runs, whose requesters wait on promises
+type Core<A> = MasterCore<A, PromiseFamily>;
+
 /// Thin Tokio driver wiring [`MasterCore`] and a [`Transport`] to a [`PhysLayer`] and the
 /// handles' messages.
 pub(crate) struct MasterTask<A: MasterApplication, T: Transport = RealTransport> {
-    core: MasterCore<A>,
+    core: Core<A>,
     driver: Driver<A, T>,
 }
 
@@ -49,7 +54,7 @@ impl<A: MasterApplication> MasterTask<A> {
     pub(crate) fn with_associations(
         enabled: Enabled,
         clock: TokioClock,
-        associations: AssociationMap<A>,
+        associations: AssociationMap<A, PromiseFamily>,
         link_config: LinkConfig,
         config: MasterChannelConfig,
         messages: RequestReceiver<Message<A>>,
@@ -78,7 +83,7 @@ impl<A: MasterApplication, T: Transport> MasterTask<A, T> {
     pub(crate) fn with_transport(
         enabled: Enabled,
         clock: TokioClock,
-        associations: AssociationMap<A>,
+        associations: AssociationMap<A, PromiseFamily>,
         link_config: LinkConfig,
         config: MasterChannelConfig,
         messages: RequestReceiver<Message<A>>,
@@ -169,7 +174,7 @@ struct Driver<A: MasterApplication, T: Transport> {
 
 impl<A: MasterApplication, T: Transport> Driver<A, T> {
     /// Run the core until an error or shutdown, then end the session with it
-    async fn run(&mut self, io: &mut PhysLayer, core: &mut MasterCore<A>) -> RunError {
+    async fn run(&mut self, io: &mut PhysLayer, core: &mut Core<A>) -> RunError {
         loop {
             // a write or a wait sees a shutdown, but a task can end without either (a request
             // that can't be formatted), and tasks that keep doing so would never reach them
@@ -185,7 +190,7 @@ impl<A: MasterApplication, T: Transport> Driver<A, T> {
     /// Fail the task in progress with `err`, then the queued work, unless the task's callbacks
     /// requested shutdown: then report it instead, so the connection doesn't retry, and leave the
     /// queued work to `finish`, which drains the handle queue first
-    fn end(&mut self, core: &mut MasterCore<A>, err: RunError) -> RunError {
+    fn end(&mut self, core: &mut Core<A>, err: RunError) -> RunError {
         let now = self.now();
         core.span().in_scope(|| core.fail(err.into(), now));
         if let Err(shutdown) = self.check_shutdown() {
@@ -208,7 +213,7 @@ impl<A: MasterApplication, T: Transport> Driver<A, T> {
     }
 
     /// Poll the core, and write what it stages or wait, in the span of its task
-    async fn step(&mut self, io: &mut PhysLayer, core: &mut MasterCore<A>) -> Result<(), RunError> {
+    async fn step(&mut self, io: &mut PhysLayer, core: &mut Core<A>) -> Result<(), RunError> {
         match core.poll(self.now()) {
             Output::Transmit(tx) => {
                 let span = tx.span();
@@ -226,7 +231,11 @@ impl<A: MasterApplication, T: Transport> Driver<A, T> {
         }
     }
 
-    async fn transmit(&mut self, io: &mut PhysLayer, tx: Transmit<'_, A>) -> Result<(), RunError> {
+    async fn transmit(
+        &mut self,
+        io: &mut PhysLayer,
+        tx: Transmit<'_, A, PromiseFamily>,
+    ) -> Result<(), RunError> {
         let write = self
             .writer
             .write_outbound(io, self.control.decode_level, tx.outbound());
@@ -250,7 +259,7 @@ impl<A: MasterApplication, T: Transport> Driver<A, T> {
         &mut self,
         io: &mut PhysLayer,
         deadline: Option<MonotonicTime>,
-        core: &mut MasterCore<A>,
+        core: &mut Core<A>,
     ) -> Result<(), RunError> {
         let level = self.control.decode_level;
         // biased, so a handle message, and with it a shutdown, wins over input or a deadline
@@ -287,7 +296,7 @@ impl<A: MasterApplication> TaskControl<A> {
     /// Receive and process the next handle message, at the time it's received on `clock`
     async fn next_message(
         &mut self,
-        associations: &mut AssociationMap<A>,
+        associations: &mut AssociationMap<A, PromiseFamily>,
         clock: TokioClock,
         is_connected: bool,
     ) -> Result<(), StopReason> {
@@ -300,7 +309,7 @@ impl<A: MasterApplication> TaskControl<A> {
     /// hold up the tasks
     fn process_queued(
         &mut self,
-        associations: &mut AssociationMap<A>,
+        associations: &mut AssociationMap<A, PromiseFamily>,
         clock: TokioClock,
     ) -> Result<(), StopReason> {
         for _ in 0..self.messages.queued() {
@@ -317,7 +326,7 @@ impl<A: MasterApplication> TaskControl<A> {
     fn process(
         &mut self,
         message: Message<A>,
-        associations: &mut AssociationMap<A>,
+        associations: &mut AssociationMap<A, PromiseFamily>,
         now: Now,
         is_connected: bool,
     ) -> Result<(), StopReason> {
@@ -328,13 +337,15 @@ impl<A: MasterApplication> TaskControl<A> {
                     return Err(StopReason::Disable);
                 }
             }
-            Message::Association(msg) => {
-                if let Ok(association) = associations.get_mut(msg.address) {
-                    association.process_message(now, msg.details, is_connected);
-                } else {
-                    msg.on_association_failure();
-                }
-            }
+            Message::Association(msg) => match associations.get_mut(msg.address) {
+                Ok(association) => match msg.details {
+                    AssociationMsgType::QueueTask(task) => {
+                        association.queue_request(task, is_connected)
+                    }
+                    AssociationMsgType::Poll(msg) => association.process_poll_message(now, msg),
+                },
+                Err(_) => msg.on_association_failure(),
+            },
         }
         Ok(())
     }
@@ -342,7 +353,7 @@ impl<A: MasterApplication> TaskControl<A> {
     fn process_master_message(
         &mut self,
         msg: MasterMsg<A>,
-        associations: &mut AssociationMap<A>,
+        associations: &mut AssociationMap<A, PromiseFamily>,
         now: Now,
     ) {
         match msg {

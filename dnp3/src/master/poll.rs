@@ -15,6 +15,7 @@ use crate::master::handler::AssociationHandle;
 use crate::master::request::ReadRequest;
 use crate::master::MasterApplication;
 
+use crate::master::completion::Complete;
 use crate::master::promise::Promise;
 use crate::util::clock::MonotonicTime;
 
