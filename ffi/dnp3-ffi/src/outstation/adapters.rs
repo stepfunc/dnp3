@@ -41,6 +41,9 @@ impl Application {
     }
 }
 
+// every callback reaches the binding: a method added to the trait fails the build until it's
+// forwarded here
+#[deny(clippy::missing_trait_methods)]
 impl OutstationApplication for Application {
     fn get_processing_delay_ms(&self) -> u16 {
         ffi::OutstationApplication::get_processing_delay_ms(&self.app).unwrap_or(0)

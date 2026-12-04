@@ -70,6 +70,7 @@ impl<'a, A: OutstationApplication> ControlTransaction<'a, A> {
     }
 }
 
+/// Counts the controls in a request against the configured maximum
 pub(crate) struct ControlLimit {
     max: Option<u16>,
     seen: u16,
@@ -88,6 +89,7 @@ impl ControlLimit {
     }
 }
 
+/// How the application executes each control
 #[derive(Copy, Clone)]
 pub(crate) enum ControlMode {
     Select,
@@ -110,12 +112,14 @@ impl<'a> ObjectHeader<'a> {
     }
 }
 
+/// A header of controls with a one-byte or two-byte count and index prefix
 #[derive(Debug, PartialEq)]
 pub(crate) enum ControlHeader<'a> {
     OneByte(ControlObjects<'a, u8>),
     TwoByte(ControlObjects<'a, u16>),
 }
 
+/// The controls in a header, by object type
 #[derive(Debug, PartialEq)]
 pub(crate) enum ControlObjects<'a, I: Index> {
     Group12Var1(CountSequence<'a, Prefix<I, Group12Var1>>),
@@ -286,6 +290,7 @@ impl<'a> Iterator for ControlHeaderIterator<'a> {
     }
 }
 
+/// Processes the controls of one header, whose object type and index width are type parameters
 trait ControlVisitor {
     type Output;
 
@@ -295,7 +300,7 @@ trait ControlVisitor {
     ) -> Self::Output;
 }
 
-/// A visitor that calls the application, so it awaits
+/// [`ControlVisitor`] for a visitor that calls the application, so it awaits
 trait AsyncControlVisitor {
     type Output;
 
@@ -305,6 +310,7 @@ trait AsyncControlVisitor {
     ) -> impl Future<Output = Self::Output>;
 }
 
+/// Echoes each control with a fixed status
 struct Echo<'c, 'w> {
     cursor: &'c mut WriteCursor<'w>,
     status: CommandStatus,
@@ -325,6 +331,7 @@ impl ControlVisitor for Echo<'_, '_> {
     }
 }
 
+/// Executes each control on the application while the limit admits it
 struct Executor<'t, 'a, A: OutstationApplication> {
     mode: ControlMode,
     transaction: &'t mut ControlTransaction<'a, A>,
@@ -357,6 +364,7 @@ impl<A: OutstationApplication> AsyncControlVisitor for Executor<'_, '_, A> {
     }
 }
 
+/// Executes each control and echoes it with the status of its execution
 struct Respond<'c, 'w, 't, 'a, A: OutstationApplication> {
     cursor: &'c mut WriteCursor<'w>,
     executor: Executor<'t, 'a, A>,

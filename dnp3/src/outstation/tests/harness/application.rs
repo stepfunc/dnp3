@@ -45,7 +45,7 @@ pub(crate) struct ApplicationData {
     pub(crate) defer_attr_writes: bool,
     /// whether the application supports ASSIGN_CLASS
     pub(crate) support_assign_class: bool,
-    /// how long each select and operate takes before it answers
+    /// how long each select, operate and `end_controls` takes before it answers
     pub(crate) control_delay: Option<Duration>,
     /// the answers to the next freezes, in order; `Ok` once they run out
     pub(crate) freeze_results: VecDeque<Result<(), RequestError>>,
@@ -318,6 +318,7 @@ impl OutstationApplication for MockOutstationApplication {
     }
 
     async fn end_controls(&mut self, _: &mut impl DatabaseAccess) {
+        self.control_delay().await;
         self.events.send(Event::EndControls);
     }
 

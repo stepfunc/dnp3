@@ -26,24 +26,27 @@ async fn immediate_freeze_all_counters() {
 
 /// Each header's freeze gets its own call, in request order, and the response reports the error
 /// of any of them
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn freeze_of_two_headers_reports_the_error_of_the_first() {
-    let mut harness = new_harness(get_default_config());
-    harness.application_data.lock().unwrap().freeze_results =
-        [Err(RequestError::NotSupported), Ok(())].into();
+    watchdog(async {
+        let mut harness = new_harness(get_default_config());
+        harness.application_data.lock().unwrap().freeze_results =
+            [Err(RequestError::NotSupported), Ok(())].into();
 
-    // counters 0 to 1, then 2 to 3
-    harness
-        .test_request_response(
-            &[0xC0, 0x07, 20, 0, 0x00, 0, 1, 20, 0, 0x00, 2, 3],
-            &empty_response(0, iin2::OBJECT_UNKNOWN),
-        )
-        .await;
+        // counters 0 to 1, then 2 to 3
+        harness
+            .test_request_response(
+                &[0xC0, 0x07, 20, 0, 0x00, 0, 1, 20, 0, 0x00, 2, 3],
+                &empty_response(0, iin2::OBJECT_UNKNOWN),
+            )
+            .await;
 
-    harness.check_events(&[
-        Event::Freeze(FreezeIndices::Range(0, 1), FreezeType::ImmediateFreeze),
-        Event::Freeze(FreezeIndices::Range(2, 3), FreezeType::ImmediateFreeze),
-    ]);
+        harness.check_events(&[
+            Event::Freeze(FreezeIndices::Range(0, 1), FreezeType::ImmediateFreeze),
+            Event::Freeze(FreezeIndices::Range(2, 3), FreezeType::ImmediateFreeze),
+        ]);
+    })
+    .await;
 }
 
 #[tokio::test]

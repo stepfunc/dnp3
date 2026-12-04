@@ -1352,4 +1352,29 @@ mod test {
         handle.transaction(|_| {});
         assert!(matches!(poll_once(wait.as_mut()), Poll::Ready(())));
     }
+
+    // catches the access lent to callbacks waking the session, or the handle's `DatabaseAccess`
+    // not waking it, so an update through a helper on the handle would sit unreported
+    #[test]
+    fn only_the_handles_database_access_notifies_unsolicited_waiters() {
+        use std::pin::pin;
+        use std::task::Poll;
+
+        use crate::util::test_support::poll_once;
+
+        let mut handle = DatabaseHandle::new(
+            DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
+            ClassZeroConfig::default(),
+            EventBufferConfig::all_types(5),
+        );
+        let waiter_handle = handle.clone();
+        let mut wait = pin!(waiter_handle.wait_for_change());
+        assert!(matches!(poll_once(wait.as_mut()), Poll::Pending));
+
+        SilentDatabase::new(&waiter_handle).with_database(|_| {});
+        assert!(matches!(poll_once(wait.as_mut()), Poll::Pending));
+
+        DatabaseAccess::with_database(&mut handle, |_| {});
+        assert!(matches!(poll_once(wait.as_mut()), Poll::Ready(())));
+    }
 }

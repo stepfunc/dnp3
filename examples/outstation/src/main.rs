@@ -844,7 +844,6 @@ impl OutstationApplication for ExampleOutstationApplication {
     ) -> CommandStatus {
         operate_analog_output(control.value, index, database)
     }
-    // ANCHOR_END: control_handler
 }
 
 fn is_latch(control: Group12Var1) -> bool {
@@ -877,6 +876,7 @@ fn operate_analog_output(
         CommandStatus::NotSupported
     }
 }
+// ANCHOR_END: control_handler
 
 /// Logs each state change of a connection, client or serial port
 struct LogListener {

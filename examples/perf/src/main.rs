@@ -287,8 +287,9 @@ impl Pair {
             LinkErrorMode::Close,
         );
 
-        // room for a whole batch of events of one type
-        let capacity = u16::try_from(config.num_values).unwrap_or(u16::MAX);
+        // room for two whole batches of events of one type: the next batch can be written before the
+        // master confirms the previous one
+        let capacity = u16::try_from(config.num_values.saturating_mul(2)).unwrap_or(u16::MAX);
         let database = DatabaseConfig::new(EventBufferConfig::all_types(capacity));
         let builder = OutstationBuilder::new(Self::get_outstation_config(), database)
             .database(|db| {

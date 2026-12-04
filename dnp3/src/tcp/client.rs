@@ -311,24 +311,13 @@ mod tests {
     use crate::util::test_support::{watchdog, Timeline};
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-    /// Connecting as the task does when it opens, without the session around it
-    impl<S: RoleSession> ClientTask<S> {
-        async fn connect(
-            &mut self,
-        ) -> Result<(PhysLayer, SocketAddr, Option<Arc<String>>), OpenError> {
-            let shutdown = self.session.shutdown_listener();
-            let connected = self.link.connect(shutdown).await?;
-            Ok((connected.phys, connected.addr, connected.hostname))
-        }
-
-        async fn connect_socket(
-            &mut self,
-            socket: TcpSocket,
-            addr: SocketAddr,
-            timeout: Option<Duration>,
-        ) -> Option<PhysLayer> {
-            self.link.connect_socket(socket, addr, timeout).await
-        }
+    /// Connect as `task` does when it opens, without the session around it
+    async fn connect_task<S: RoleSession>(
+        task: &mut ClientTask<S>,
+    ) -> Result<(PhysLayer, SocketAddr, Option<Arc<String>>), OpenError> {
+        let shutdown = task.session.shutdown_listener();
+        let connected = task.link.connect(shutdown).await?;
+        Ok((connected.phys, connected.addr, connected.hostname))
     }
 
     /// a hostname the test resolver answers with the addresses after the prefix, separated by
@@ -485,7 +474,7 @@ mod tests {
                 let (session, _channel) = master_session();
                 let mut task = ClientTask::new(session, client);
                 let socket = TcpSocket::new_v4().unwrap();
-                let phys = task.connect_socket(socket, addr, None).await.unwrap();
+                let phys = task.link.connect_socket(socket, addr, None).await.unwrap();
                 let crate::phys::PhysIo::Tcp(stream) = phys.io() else {
                     panic!("not a TCP stream");
                 };
@@ -528,7 +517,7 @@ mod tests {
                 tokio::task::yield_now().await;
                 channel.shutdown();
             };
-            let (result, ()) = tokio::join!(task.connect(), shutdown);
+            let (result, ()) = tokio::join!(connect_task(&mut task), shutdown);
             assert_eq!(result.err(), Some(OpenError::Shutdown));
             assert_eq!(events(&mut rx), [Event::Connecting(BLACK_HOLE, None)]);
         })
@@ -541,7 +530,7 @@ mod tests {
         let (mut task, mut rx, _channel) = client_task(addr, PostConnectionHandler::Tcp);
 
         assert_eq!(
-            task.connect().await.err(),
+            connect_task(&mut task).await.err(),
             Some(OpenError::Retry(Duration::from_secs(60)))
         );
         assert_eq!(
@@ -560,7 +549,10 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let (mut task, mut rx, _channel) = client_task(addr, PostConnectionHandler::Tcp);
 
-        assert_eq!(task.connect().await.ok().map(|(_, x, _)| x), Some(addr));
+        assert_eq!(
+            connect_task(&mut task).await.ok().map(|(_, x, _)| x),
+            Some(addr)
+        );
         assert_eq!(
             events(&mut rx),
             [Event::Connecting(addr, None), Event::Connected(addr, None)]
@@ -584,7 +576,7 @@ mod tests {
         let (mut task, mut rx, _channel) = client_task(addr, PostConnectionHandler::Tls(config));
 
         assert_eq!(
-            task.connect().await.err(),
+            connect_task(&mut task).await.err(),
             Some(OpenError::Retry(Duration::from_secs(60)))
         );
         server.await.unwrap();
@@ -613,7 +605,10 @@ mod tests {
                 client_task_with(attempts, PostConnectionHandler::Tcp);
 
             let start = tokio::time::Instant::now();
-            assert_eq!(connected_to(task.connect().await), Ok((addr, None)));
+            assert_eq!(
+                connected_to(connect_task(&mut task).await),
+                Ok((addr, None))
+            );
             assert_eq!(start.elapsed(), Duration::from_secs(3));
             assert_eq!(
                 events(&mut rx),
@@ -639,7 +634,7 @@ mod tests {
                 client_task_with(vec![hostname(&host)], PostConnectionHandler::Tcp);
 
             assert_eq!(
-                connected_to(task.connect().await),
+                connected_to(connect_task(&mut task).await),
                 Ok((addr, Some(host.clone())))
             );
             let host = Some(host);
@@ -687,7 +682,7 @@ mod tests {
                 client_task_with(vec![hostname(&host)], PostConnectionHandler::Tcp);
 
             assert_eq!(
-                connected_to(task.connect().await),
+                connected_to(connect_task(&mut task).await),
                 Ok((addr, Some(host.clone())))
             );
             let host = Some(host);
@@ -724,7 +719,7 @@ mod tests {
                 client_task_with(vec![hostname("no-port")], PostConnectionHandler::Tcp);
 
             assert_eq!(
-                connected_to(task.connect().await),
+                connected_to(connect_task(&mut task).await),
                 Err(OpenError::Retry(Duration::from_secs(60)))
             );
             assert_eq!(
@@ -750,7 +745,10 @@ mod tests {
             let (mut task, mut rx, _channel) =
                 client_task_with(attempts, PostConnectionHandler::Tcp);
 
-            assert_eq!(connected_to(task.connect().await), Ok((addr, None)));
+            assert_eq!(
+                connected_to(connect_task(&mut task).await),
+                Ok((addr, None))
+            );
             assert_eq!(
                 events(&mut rx),
                 [Event::Connecting(addr, None), Event::Connected(addr, None)]
@@ -771,7 +769,10 @@ mod tests {
             let (mut task, mut rx, _channel) =
                 client_task_with(attempts, PostConnectionHandler::Tcp);
 
-            assert_eq!(connected_to(task.connect().await), Ok((addr, None)));
+            assert_eq!(
+                connected_to(connect_task(&mut task).await),
+                Ok((addr, None))
+            );
             assert_eq!(
                 events(&mut rx),
                 [Event::Connecting(addr, None), Event::Connected(addr, None)]
@@ -819,7 +820,10 @@ mod tests {
             let (mut task, mut rx, _channel) =
                 client_task_with(vec![info], PostConnectionHandler::Tcp);
 
-            assert_eq!(connected_to(task.connect().await), Ok((addr, None)));
+            assert_eq!(
+                connected_to(connect_task(&mut task).await),
+                Ok((addr, None))
+            );
             let (_stream, peer) = listener.accept().await.unwrap();
             assert_eq!(peer.ip(), local);
             assert_eq!(

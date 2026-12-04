@@ -149,8 +149,10 @@ pub struct BufferState {
 /// time writes and every change the master requests.
 ///
 /// Methods that return `impl Future` can be written as `async fn`. The outstation awaits each one
-/// before it goes on, so a slow callback delays the response to the request that caused it; the
-/// other methods run synchronously, some inside the database lock or a timer.
+/// before it goes on, and the whole session waits with it: while a callback is pending, the
+/// outstation doesn't read from the link, so link status requests and confirms go unanswered, and
+/// its confirm, unsolicited retry and keep-alive timers are only checked afterwards. The other
+/// methods run synchronously, some inside the database lock or a timer.
 ///
 /// # Application decisions
 ///
@@ -819,5 +821,29 @@ mod tests {
             value: AttrValue::VisibleString("name"),
         };
         assert!(!app.write_device_attr(attr).await);
+
+        let crob = Group12Var1::from_op_type(OpType::LatchOn);
+        let op = OperateType::DirectOperate;
+        let statuses = [
+            app.select_crob(crob, 0, &mut db).await,
+            app.operate_crob(crob, 0, op, &mut db).await,
+            app.select_analog_output_i32(Group41Var1::new(1), 0, &mut db)
+                .await,
+            app.operate_analog_output_i32(Group41Var1::new(1), 0, op, &mut db)
+                .await,
+            app.select_analog_output_i16(Group41Var2::new(2), 0, &mut db)
+                .await,
+            app.operate_analog_output_i16(Group41Var2::new(2), 0, op, &mut db)
+                .await,
+            app.select_analog_output_f32(Group41Var3::new(3.0), 0, &mut db)
+                .await,
+            app.operate_analog_output_f32(Group41Var3::new(3.0), 0, op, &mut db)
+                .await,
+            app.select_analog_output_f64(Group41Var4::new(4.0), 0, &mut db)
+                .await,
+            app.operate_analog_output_f64(Group41Var4::new(4.0), 0, op, &mut db)
+                .await,
+        ];
+        assert_eq!(statuses, [CommandStatus::NotSupported; 10]);
     }
 }

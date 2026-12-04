@@ -916,8 +916,9 @@ fn control_request(seq: u8, function: FunctionCode) -> Vec<u8> {
     request
 }
 
-// catches a core that keeps the repeat history of the previous connection when an operate is
-// abandoned: the repeated SELECT would then be answered from it without reaching the application
+// catches a core that keeps the repeat history when an operate is abandoned: the repeated SELECT
+// would then be taken for a repeat, which gets no answer since the stored response is gone, and
+// would never reach the application
 #[test]
 fn input_dropped_during_an_operate_clears_the_repeat_history() {
     let clock = TestClock::new();
