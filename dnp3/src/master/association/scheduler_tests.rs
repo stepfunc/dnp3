@@ -8,7 +8,7 @@
 //! against a model of the scheduling rules listed below. The guide's scheduling page
 //! (`guide/docs/api/master/scheduling.mdx`) gives users an overview of the same rules.
 //!
-//! The associations run without I/O on a paused clock. Each step asks the scheduler for the next
+//! The associations run without I/O on a test clock. Each step asks the scheduler for the next
 //! task and compares it with the model's prediction. The task is then answered, or times out,
 //! through the calls the session makes, while generated events (unsolicited IIN bits, requests,
 //! poll changes and time) arrive, and the model sees the same events.
@@ -49,14 +49,13 @@
 
 #![expect(
     clippy::arithmetic_side_effects,
-    reason = "the model adds delays to instants on a paused clock and counts failures"
+    reason = "the model adds delays to instants and counts failures"
 )]
 
 use std::collections::VecDeque;
 
 use proptest::prelude::*;
 use scursor::WriteCursor;
-use tokio::sync::oneshot;
 
 use super::*;
 use crate::app::format::write::start_response;
@@ -68,11 +67,9 @@ use crate::master::request::ReadRequest;
 use crate::master::session::read::ReadOutcome;
 use crate::master::tasks::read::SingleReadTask;
 use crate::master::tasks::{NonReadDone, NonReadStep, NonReadTask, SolicitedTask};
-use crate::master::test_fixtures::fragment_addr;
+use crate::master::test_fixtures::{fragment_addr, Slot, TestCompletions, TestSink};
 use crate::master::{NoReader, ReadHandler};
-use crate::util::clock::{MonotonicClock, TokioClock};
 use crate::util::end::IoFault;
-use crate::util::test_support::run_paused;
 use std::time::Duration;
 
 /// What the channel starts, as the model names it
@@ -762,15 +759,15 @@ enum Op {
 
 /// The associations under test
 struct System {
-    map: AssociationMap<Clock>,
-    /// the master's clock, paused
-    clock: TokioClock,
+    map: AssociationMap<Clock, TestCompletions>,
+    /// the master's time, which only events advance
+    time: MonotonicTime,
     /// by the order added
     addresses: Vec<EndpointAddress>,
     /// poll ids by association and the order added
     polls: Vec<Vec<u64>>,
     /// the results of the user requests, by id
-    requests: Vec<oneshot::Receiver<Result<(), TaskError>>>,
+    requests: Vec<Slot<Result<(), TaskError>>>,
 }
 
 /// An application that has the time if it's true
@@ -791,7 +788,7 @@ impl System {
     fn new() -> Self {
         Self {
             map: AssociationMap::new(),
-            clock: TokioClock::new(),
+            time: MonotonicTime::from_elapsed(Duration::ZERO),
             addresses: Vec::new(),
             polls: Vec::new(),
             requests: Vec::new(),
@@ -813,12 +810,15 @@ impl System {
     }
 
     fn now(&self) -> Now {
-        Now::read(&self.clock)
+        Now {
+            monotonic: self.time,
+            wall: None,
+        }
     }
 
     /// Scan the schedule as the session does, entering the master again after each time sync
     /// that fails to start
-    fn next_task(&mut self) -> Next<AssociationTask<Clock>> {
+    fn next_task(&mut self) -> Next<AssociationTask<Clock, TestCompletions>> {
         loop {
             self.map.enter(self.now());
             if let Ok(next) = self.map.next_task() {
@@ -827,23 +827,19 @@ impl System {
         }
     }
 
-    fn association(&mut self, index: usize) -> &mut Association<Clock> {
+    fn association(&mut self, index: usize) -> &mut Association<Clock, TestCompletions> {
         self.map.get_mut(self.addresses[index]).ok().unwrap()
     }
 
     fn queue_request(&mut self, index: usize) {
-        let (promise, reply) = Promise::one_shot();
-        let task = SingleReadTask::new(ReadRequest::new().add_classes(Classes::all()), promise);
-        let now = self.now();
-        self.association(index).process_message(
-            now,
-            AssociationMsgType::QueueTask(Task::from(task).into()),
-            true,
-        );
+        let (done, reply) = TestSink::kept();
+        let task = SingleReadTask::new(ReadRequest::new().add_classes(Classes::all()), done);
+        self.association(index)
+            .queue_request(Task::from(task).into(), true);
         self.requests.push(reply);
     }
 
-    fn observe(&self, next: &Next<AssociationTask<Clock>>) -> Observed {
+    fn observe(&self, next: &Next<AssociationTask<Clock, TestCompletions>>) -> Observed {
         let task = match next {
             Next::Now(task) => task,
             Next::NotBefore(at) => return Observed::NotBefore(*at),
@@ -878,9 +874,9 @@ impl System {
     }
 
     /// Complete the task the way the session does, for this outcome
-    async fn complete(
+    fn complete(
         &mut self,
-        task: AssociationTask<Clock>,
+        task: AssociationTask<Clock, TestCompletions>,
         outcome: &Outcome,
     ) -> Result<(), TestCaseError> {
         let now = self.now();
@@ -905,7 +901,8 @@ impl System {
         association.on_link_activity(now);
         let iin = answer.iin.iin();
         match task.details {
-            Task::LinkStatus(promise) => promise.complete(Ok(())),
+            Task::LinkStatus(Some(done)) => done.complete(Ok(())),
+            Task::LinkStatus(None) => {}
             Task::Solicited(SolicitedTask::Read(read)) => {
                 association.process_iin(iin);
                 // a response with events delivers their values
@@ -934,18 +931,7 @@ impl System {
                     association.fail_non_read(now, task, TaskErrorKind::RejectedByIin2(iin));
                 } else {
                     let mut buffer = [0; 4];
-                    let mut cursor = WriteCursor::new(&mut buffer);
-                    start_response(
-                        ControlField::response(Sequence::default(), true, true, false),
-                        ResponseFunction::Response,
-                        iin,
-                        &mut cursor,
-                    )
-                    .unwrap();
-                    let response = ParsedFragment::parse(ParseOptions::default(), &buffer)
-                        .unwrap()
-                        .to_response()
-                        .unwrap();
+                    let response = empty_response(&mut buffer, iin);
                     // the session's dispatch for the tasks here, which need no callback
                     let step = match task {
                         NonReadTask::Auto(task) => {
@@ -970,11 +956,27 @@ impl System {
     }
 }
 
+/// A response with `iin` and no objects, written into `buffer`
+fn empty_response(buffer: &mut [u8; 4], iin: Iin) -> Response<'_> {
+    let mut cursor = WriteCursor::new(buffer);
+    start_response(
+        ControlField::response(Sequence::default(), true, true, false),
+        ResponseFunction::Response,
+        iin,
+        &mut cursor,
+    )
+    .unwrap();
+    ParsedFragment::parse(ParseOptions::default(), buffer)
+        .unwrap()
+        .to_response()
+        .unwrap()
+}
+
 /// Fail a task that ran, the way the session does for its kind
 fn fail_running(
-    association: &mut Association<Clock>,
+    association: &mut Association<Clock, TestCompletions>,
     now: Now,
-    task: Task<Clock>,
+    task: Task<Clock, TestCompletions>,
     err: TaskErrorKind,
 ) {
     match task {
@@ -989,15 +991,10 @@ fn fail_running(
 }
 
 /// Apply an event to the model and the associations
-async fn apply(
-    model: &mut Model,
-    system: &mut System,
-    mut running: Option<&mut Running>,
-    event: Event,
-) {
+fn apply(model: &mut Model, system: &mut System, mut running: Option<&mut Running>, event: Event) {
     let now = system.now();
     match event {
-        Event::Advance(delay) => tokio::time::advance(delay).await,
+        Event::Advance(delay) => system.time = system.time.saturating_add(delay),
         Event::Request(n) => {
             if let Some(index) = model.live(n) {
                 model.queue_request(index);
@@ -1056,11 +1053,9 @@ async fn apply(
                 }
             }
             let id = system.polls[index][poll];
-            system.association(index).process_message(
-                now,
-                AssociationMsgType::Poll(PollMsg::Demand(id)),
-                true,
-            );
+            system
+                .association(index)
+                .process_poll_message(now, PollMsg::Demand(id));
         }
         Event::RemovePoll(n, poll) => {
             let Some(index) = model.live(n) else {
@@ -1074,11 +1069,9 @@ async fn apply(
                 association.polls[poll] = None;
             }
             let id = system.polls[index][poll];
-            system.association(index).process_message(
-                now,
-                AssociationMsgType::Poll(PollMsg::RemovePoll(id)),
-                true,
-            );
+            system
+                .association(index)
+                .process_poll_message(now, PollMsg::RemovePoll(id));
         }
     }
 }
@@ -1091,7 +1084,7 @@ struct Case {
     ops: Vec<Op>,
 }
 
-async fn run(case: Case) -> Result<(), TestCaseError> {
+fn run(case: Case) -> Result<(), TestCaseError> {
     let mut model = Model::default();
     let mut system = System::new();
     let mut fairness = Fairness::default();
@@ -1099,13 +1092,13 @@ async fn run(case: Case) -> Result<(), TestCaseError> {
 
     for config in &case.associations {
         system.add(config, case.addresses[model.associations.len()]);
-        model.add(*config, system.clock.now());
+        model.add(*config, system.time);
     }
 
     for op in &case.ops {
         match op {
             Op::Step(events, outcome) => {
-                let now = system.clock.now();
+                let now = system.time;
                 let ready = model.ready(now);
                 let (prediction, failed_starts) = model.pick(now);
                 let next = system.next_task();
@@ -1128,17 +1121,17 @@ async fn run(case: Case) -> Result<(), TestCaseError> {
                             restart_seen: false,
                         };
                         for event in events {
-                            apply(&mut model, &mut system, Some(&mut running), *event).await;
+                            apply(&mut model, &mut system, Some(&mut running), *event);
                         }
-                        let now = system.clock.now();
+                        let now = system.time;
                         if let Some(association) = model.association(running.assoc) {
                             association.complete(&running, outcome, now);
                         }
-                        system.complete(task, outcome).await?;
+                        system.complete(task, outcome)?;
                         if let Some(id) = running.user {
                             // the request the model expected is the one that ran
-                            let reply = system.requests[usize::try_from(id).unwrap()].try_recv();
-                            prop_assert!(reply.is_ok(), "user request {} didn't run", id);
+                            let reply = system.requests[usize::try_from(id)?].take();
+                            prop_assert!(reply.is_some(), "user request {} didn't run", id);
                         }
                     }
                     (next, _) => {
@@ -1146,17 +1139,16 @@ async fn run(case: Case) -> Result<(), TestCaseError> {
                             wake = Some(at);
                         }
                         for event in events {
-                            apply(&mut model, &mut system, None, *event).await;
+                            apply(&mut model, &mut system, None, *event);
                         }
                     }
                 }
             }
-            Op::Event(event) => apply(&mut model, &mut system, None, *event).await,
+            Op::Event(event) => apply(&mut model, &mut system, None, *event),
             Op::Sleep => {
                 if let Some(at) = wake.take() {
-                    let now = system.clock.now();
-                    if at > now {
-                        tokio::time::advance(at.saturating_duration_since(now)).await;
+                    if at > system.time {
+                        system.time = at;
                     }
                 }
             }
@@ -1169,7 +1161,7 @@ async fn run(case: Case) -> Result<(), TestCaseError> {
             Op::AddAssociation(config) => {
                 if let Some(address) = case.addresses.get(model.associations.len()) {
                     system.add(config, *address);
-                    model.add(*config, system.clock.now());
+                    model.add(*config, system.time);
                 }
             }
             Op::RemoveAssociation(n) => {
@@ -1311,7 +1303,7 @@ proptest! {
 
     #[test]
     fn next_task_follows_the_scheduling_model(case in case()) {
-        run_paused(run(case))?;
+        run(case)?;
     }
 }
 
@@ -1347,7 +1339,7 @@ fn sleeps_past_a_failed_time_sync_held_up_by_a_failed_integrity_scan() {
             Op::Step(Vec::new(), success),
         ],
     };
-    run_paused(run(case)).unwrap();
+    run(case).unwrap();
 }
 
 fn quiet_config() -> Config {

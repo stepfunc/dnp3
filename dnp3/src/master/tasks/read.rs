@@ -5,43 +5,46 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::format::write::HeaderWriter;
+use crate::master::completion::{Complete, Completions};
 use crate::master::error::{TaskError, TaskErrorKind};
-use crate::master::promise::Promise;
 use crate::master::request::ReadRequest;
-use crate::master::tasks::{ReadTask, Task};
+use crate::master::tasks::{ReadTask, Task, TaskSink};
 use crate::master::MasterApplication;
 
-/// A read the user requested, whose measurements go to its own reader if it has one
-pub(crate) struct SingleReadTask<R> {
+/// A read the user requested, whose measurements go to its own reader if it has one, and whose
+/// result goes to `done`
+pub(crate) struct SingleReadTask<R, D> {
     request: ReadRequest,
     pub(crate) custom_handler: Option<Box<R>>,
-    promise: Promise<Result<(), TaskError>>,
+    done: D,
 }
 
-impl<A: MasterApplication> From<SingleReadTask<A::RequestReader>> for Task<A> {
-    fn from(value: SingleReadTask<A::RequestReader>) -> Self {
+impl<A: MasterApplication, S: Completions> From<SingleReadTask<A::RequestReader, TaskSink<S>>>
+    for Task<A, S>
+{
+    fn from(value: SingleReadTask<A::RequestReader, TaskSink<S>>) -> Self {
         ReadTask::SingleRead(value).wrap()
     }
 }
 
-impl<R> SingleReadTask<R> {
-    pub(crate) fn new(request: ReadRequest, promise: Promise<Result<(), TaskError>>) -> Self {
+impl<R, D: Complete<Result<(), TaskError>>> SingleReadTask<R, D> {
+    pub(crate) fn new(request: ReadRequest, done: D) -> Self {
         Self {
             request,
             custom_handler: None,
-            promise,
+            done,
         }
     }
 
     pub(crate) fn new_with_custom_handler(
         request: ReadRequest,
         custom_handler: R,
-        promise: Promise<Result<(), TaskError>>,
+        done: D,
     ) -> Self {
         Self {
             request,
             custom_handler: Some(Box::new(custom_handler)),
-            promise,
+            done,
         }
     }
 
@@ -50,10 +53,10 @@ impl<R> SingleReadTask<R> {
     }
 
     pub(crate) fn on_task_error(self, err: TaskErrorKind) {
-        self.promise.complete(Err(err.into()))
+        self.done.complete(Err(err.into()))
     }
 
     pub(crate) fn on_complete(self) {
-        self.promise.complete(Ok(()))
+        self.done.complete(Ok(()))
     }
 }

@@ -7,9 +7,10 @@
 use crate::app::format::write::HeaderWriter;
 use crate::app::parse::parser::Response;
 use crate::app::FunctionCode;
+use crate::master::completion::Completions;
 use crate::master::error::TaskErrorKind;
 use crate::master::file::FileErrorKind;
-use crate::master::tasks::{NonReadTask, OneShot, OneShotRequest};
+use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::MasterApplication;
 use crate::master::{AuthKey, FileCredentials, TaskType};
 
@@ -37,7 +38,7 @@ impl OneShotRequest for AuthFileRequest {
         super::parse_auth_response(response.objects?.get_only_header()?)
     }
 
-    fn wrap<A: MasterApplication>(task: OneShot<Self>) -> NonReadTask<A> {
+    fn wrap<A: MasterApplication, S: Completions>(task: OneShotTask<Self, S>) -> NonReadTask<A, S> {
         NonReadTask::AuthFile(task)
     }
 }

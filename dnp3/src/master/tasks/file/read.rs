@@ -8,25 +8,26 @@ use super::*;
 use crate::app::file::*;
 use crate::app::parse::parser::Response;
 use crate::app::FunctionCode;
+use crate::master::completion::{Complete, Completions};
 use crate::master::file::{BlockNumber, FileErrorKind};
-use crate::master::tasks::file::directory::DirectoryReader;
+use crate::master::tasks::file::directory::{DirectoryReader, DirectoryResult};
 use crate::master::tasks::{NonReadTask, ResponseTask, SolicitedTask, Step, Task};
 use crate::master::TaskType;
 use crate::master::{FileAction, FileMode, FileReadConfig, FileReader, MasterApplication};
 
-/// Who receives the file: the user's reader, or a directory read's own
-enum Reader<F> {
+/// Who receives the file: the user's reader, or a directory read's own, which reports to `D`
+enum Reader<F, D> {
     User(Box<F>),
     /// boxed, so a task holding a reader of the user's isn't as large as a directory read's
-    Directory(Box<DirectoryReader>),
+    Directory(Box<DirectoryReader<D>>),
 }
 
 /// The read's reader, until it is told how the read ended
-pub(crate) struct FileReaderType<F: FileReader> {
-    inner: Option<Reader<F>>,
+pub(crate) struct FileReaderType<F: FileReader, D: Complete<DirectoryResult>> {
+    inner: Option<Reader<F, D>>,
 }
 
-impl<F: FileReader> FileReaderType<F> {
+impl<F: FileReader, D: Complete<DirectoryResult>> FileReaderType<F, D> {
     /// The user's reader
     pub(crate) fn user(reader: F) -> Self {
         Self {
@@ -35,7 +36,7 @@ impl<F: FileReader> FileReaderType<F> {
     }
 
     /// The reader of a directory read
-    pub(crate) fn directory(reader: DirectoryReader) -> Self {
+    pub(crate) fn directory(reader: DirectoryReader<D>) -> Self {
         Self {
             inner: Some(Reader::Directory(Box::new(reader))),
         }
@@ -77,16 +78,16 @@ impl<F: FileReader> FileReaderType<F> {
     }
 }
 
-impl<F: FileReader> Drop for FileReaderType<F> {
+impl<F: FileReader, D: Complete<DirectoryResult>> Drop for FileReaderType<F, D> {
     fn drop(&mut self) {
         self.aborted(TaskErrorKind::Shutdown.into());
     }
 }
 
-pub(crate) struct Settings<F: FileReader> {
+pub(crate) struct Settings<F: FileReader, D: Complete<DirectoryResult>> {
     pub(crate) name: Filename,
     pub(crate) config: FileReadConfig,
-    pub(crate) reader: FileReaderType<F>,
+    pub(crate) reader: FileReaderType<F, D>,
 }
 
 #[derive(Copy, Clone)]
@@ -121,28 +122,31 @@ enum State {
     Close(FileHandle, Option<FileErrorKind>),
 }
 
-pub(crate) struct FileReadTask<F: FileReader> {
+/// A read of a file, or of a directory's listing, which reports to `D`
+pub(crate) struct FileReadTask<F: FileReader, D: Complete<DirectoryResult>> {
     /// settings that don't change
-    settings: Settings<F>,
+    settings: Settings<F, D>,
     /// state of the read operation determines the next action
     state: State,
 }
 
-impl<A: MasterApplication> From<FileReadTask<A::FileReader>> for Task<A> {
-    fn from(value: FileReadTask<A::FileReader>) -> Self {
+impl<A: MasterApplication, S: Completions>
+    From<FileReadTask<A::FileReader, S::Sink<DirectoryResult>>> for Task<A, S>
+{
+    fn from(value: FileReadTask<A::FileReader, S::Sink<DirectoryResult>>) -> Self {
         Task::Solicited(SolicitedTask::NonRead(NonReadTask::FileRead(value)))
     }
 }
 
-impl<F: FileReader> FileReadTask<F> {
-    fn new(settings: Settings<F>, state: State) -> Self {
+impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
+    fn new(settings: Settings<F, D>, state: State) -> Self {
         Self { settings, state }
     }
 
     pub(crate) fn start(
         file_name: String,
         config: FileReadConfig,
-        reader: FileReaderType<F>,
+        reader: FileReaderType<F, D>,
         credentials: Option<FileCredentials>,
     ) -> Self {
         let settings = Settings {
@@ -165,7 +169,7 @@ impl<F: FileReader> FileReadTask<F> {
 
     /// The state that reads the next block, or `None` if this block was the last
     async fn handle_read_response(
-        settings: &mut Settings<F>,
+        settings: &mut Settings<F, D>,
         rs: ReadState,
         header: ObjectHeader<'_>,
     ) -> Result<Option<ReadState>, FileErrorKind> {
@@ -241,7 +245,7 @@ impl<F: FileReader> FileReadTask<F> {
     }
 }
 
-impl<F: FileReader> ResponseTask for FileReadTask<F> {
+impl<F: FileReader, D: Complete<DirectoryResult>> ResponseTask for FileReadTask<F, D> {
     type Output = ();
     type Error = FileErrorKind;
 
@@ -364,7 +368,7 @@ mod tests {
     use crate::app::parse::parser::ParsedFragment;
     use crate::app::{FileType, Group70Var4, Group70Var5, Group70Var7, Timestamp};
     use crate::master::build_task;
-    use crate::master::promise::Promise;
+    use crate::master::promise::{Promise, PromiseFamily};
     use crate::master::test_fixtures::NullHandler;
     use crate::master::DirReadConfig;
 
@@ -392,8 +396,8 @@ mod tests {
         })
     }
 
-    async fn respond<F: FileReader>(
-        task: &mut FileReadTask<F>,
+    async fn respond<F: FileReader, D: Complete<DirectoryResult>>(
+        task: &mut FileReadTask<F, D>,
         fragment: &[u8],
     ) -> Result<Step<()>, FileErrorKind> {
         let response = ParsedFragment::parse(ParseOptions::default(), fragment)
@@ -421,7 +425,7 @@ mod tests {
         let entries = cursor.written().to_vec();
 
         let (promise, mut reply) = Promise::one_shot();
-        let task: Task<NullHandler> =
+        let task: Task<NullHandler, PromiseFamily> =
             build_task::read_directory("dir".to_string(), DirReadConfig::default(), None, promise);
         let Task::Solicited(SolicitedTask::NonRead(NonReadTask::FileRead(mut task))) = task else {
             panic!("not a file read");

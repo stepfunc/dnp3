@@ -4,15 +4,20 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::master::completion::{Complete, Completions};
+
+/// The completions of the Tokio master: a [`Promise`] for each result
+pub(crate) struct PromiseFamily;
+
+impl Completions for PromiseFamily {
+    type Sink<T: 'static> = Promise<T>;
+}
+
 /// A reply that's sent once, if anyone is waiting for it
 ///
 /// An async caller waits on a oneshot receiver; the bindings pass a callback. A promise dropped
 /// before it completes drops its completion uncalled.
-pub(crate) struct Promise<T> {
-    completion: Option<Completion<T>>,
-}
-
-enum Completion<T> {
+pub(crate) enum Promise<T> {
     OneShot(tokio::sync::oneshot::Sender<T>),
     #[cfg_attr(
         all(not(feature = "ffi"), not(test)),
@@ -25,26 +30,9 @@ enum Completion<T> {
 }
 
 impl<T> Promise<T> {
-    pub(crate) fn null() -> Self {
-        Self { completion: None }
-    }
-
     pub(crate) fn one_shot() -> (Self, tokio::sync::oneshot::Receiver<T>) {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let promise = Self {
-            completion: Some(Completion::OneShot(tx)),
-        };
-        (promise, rx)
-    }
-
-    pub(crate) fn complete(mut self, value: T) {
-        if let Some(completion) = self.completion.take() {
-            match completion {
-                // the caller may have stopped waiting
-                Completion::OneShot(tx) => drop(tx.send(value)),
-                Completion::Callback(callback) => callback(value),
-            }
-        }
+        (Self::OneShot(tx), rx)
     }
 }
 
@@ -57,9 +45,17 @@ impl<T: Send + 'static> Promise<T> {
             reason = "only the FFI bridge completes requests through a callback"
         )
     )]
-    pub(crate) fn callback(callback: impl FnOnce(T) + Send + Sync + 'static) -> Self {
-        Self {
-            completion: Some(Completion::Callback(Box::new(callback))),
+    pub(crate) fn callback<F: FnOnce(T) + Send + Sync + 'static>(callback: F) -> Self {
+        Self::Callback(Box::new(callback))
+    }
+}
+
+impl<T> Complete<T> for Promise<T> {
+    fn complete(self, value: T) {
+        match self {
+            // the caller may have stopped waiting
+            Self::OneShot(tx) => drop(tx.send(value)),
+            Self::Callback(callback) => callback(value),
         }
     }
 }
@@ -91,6 +87,18 @@ mod tests {
         assert_eq!(
             rx.try_recv(),
             Err(std::sync::mpsc::TryRecvError::Disconnected)
+        );
+    }
+
+    // catches a drop that sends a value, which an async caller would take for the request's
+    // result instead of seeing that the master dropped it
+    #[test]
+    fn dropping_a_one_shot_promise_closes_its_receiver() {
+        let (promise, mut rx) = Promise::<u8>::one_shot();
+        drop(promise);
+        assert_eq!(
+            rx.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
         );
     }
 }

@@ -10,8 +10,9 @@ use crate::app::format::write::HeaderWriter;
 use crate::app::gen::count::CountVariation;
 use crate::app::parse::parser::Response;
 use crate::app::FunctionCode;
+use crate::master::completion::Completions;
 use crate::master::error::TaskErrorKind;
-use crate::master::tasks::{NonReadTask, OneShot, OneShotRequest};
+use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::MasterApplication;
 use crate::master::TaskType;
 
@@ -67,7 +68,7 @@ impl OneShotRequest for RestartType {
         }
     }
 
-    fn wrap<A: MasterApplication>(task: OneShot<Self>) -> NonReadTask<A> {
+    fn wrap<A: MasterApplication, S: Completions>(task: OneShotTask<Self, S>) -> NonReadTask<A, S> {
         NonReadTask::Restart(task)
     }
 }

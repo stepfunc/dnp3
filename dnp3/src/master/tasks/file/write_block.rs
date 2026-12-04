@@ -8,9 +8,10 @@ use crate::app::format::write::HeaderWriter;
 use crate::app::parse::free_format::FreeFormatVariation;
 use crate::app::parse::parser::{ObjectHeader, Response};
 use crate::app::{FileStatus, FunctionCode, Group70Var5};
+use crate::master::completion::Completions;
 use crate::master::error::TaskErrorKind;
 use crate::master::file::FileErrorKind;
-use crate::master::tasks::{NonReadTask, OneShot, OneShotRequest};
+use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::MasterApplication;
 use crate::master::{BlockNumber, FileHandle, TaskType};
 
@@ -67,7 +68,7 @@ impl OneShotRequest for WriteBlockRequest {
         Ok(())
     }
 
-    fn wrap<A: MasterApplication>(task: OneShot<Self>) -> NonReadTask<A> {
+    fn wrap<A: MasterApplication, S: Completions>(task: OneShotTask<Self, S>) -> NonReadTask<A, S> {
         NonReadTask::WriteFileBlock(task)
     }
 }

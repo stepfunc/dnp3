@@ -9,6 +9,7 @@ use std::future::Future;
 use super::phase::{Phase, PollOutcome};
 use crate::app::BufferSize;
 use crate::master::association::AssociationMap;
+use crate::master::completion::Completions;
 use crate::master::MasterApplication;
 use crate::transport::{Outbound, TransportResponse};
 use crate::util::buffer::Buffer;
@@ -18,17 +19,19 @@ use crate::util::end::EndReason;
 /// Sans-I/O DNP3 master application layer: the associations, their scheduler, the task in
 /// progress and the transmit buffer.
 ///
-/// It has no clock: the driver passes the time into each call.
-pub(super) struct MasterCore<A: MasterApplication> {
-    phase: Phase<A>,
+/// It has no clock: the driver passes the time into each call. Nor does it know how requesters
+/// wait for their results: each request carries a sink of the family `S`, which the core
+/// completes once, when the request ends.
+pub(super) struct MasterCore<A: MasterApplication, S: Completions> {
+    phase: Phase<A, S>,
     tx: Buffer,
-    associations: AssociationMap<A>,
+    associations: AssociationMap<A, S>,
 }
 
-impl<A: MasterApplication> MasterCore<A> {
+impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
     pub(super) fn new(
         tx_buffer_size: BufferSize<249, 2048>,
-        associations: AssociationMap<A>,
+        associations: AssociationMap<A, S>,
     ) -> Self {
         Self {
             phase: Phase::new(),
@@ -37,7 +40,7 @@ impl<A: MasterApplication> MasterCore<A> {
         }
     }
 
-    pub(super) fn associations(&mut self) -> &mut AssociationMap<A> {
+    pub(super) fn associations(&mut self) -> &mut AssociationMap<A, S> {
         &mut self.associations
     }
 
@@ -49,7 +52,7 @@ impl<A: MasterApplication> MasterCore<A> {
     /// Drive the task in progress at `now`, or start the next one, returning a [`Transmit`]
     /// borrow token to write, the deadline to wait on, or [`Output::Repoll`] when a task ended
     /// without either.
-    pub(super) fn poll(&mut self, now: Now) -> Output<'_, A> {
+    pub(super) fn poll(&mut self, now: Now) -> Output<'_, A, S> {
         self.associations.enter(now);
         match self.phase.poll(&mut self.tx, &mut self.associations) {
             PollOutcome::Repoll => Output::Repoll,
@@ -101,9 +104,9 @@ impl<A: MasterApplication> MasterCore<A> {
 
 /// Output of [`MasterCore::poll`].
 #[must_use]
-pub(super) enum Output<'a, A: MasterApplication> {
+pub(super) enum Output<'a, A: MasterApplication, S: Completions> {
     /// Transmit this payload, then call [`Transmit::sent`] once the write completes.
-    Transmit(Transmit<'a, A>),
+    Transmit(Transmit<'a, A, S>),
     /// Wait for input or a handle message, until this deadline if there is one: a response's,
     /// or, when no task is due, the time the next one is.
     Wait(Option<MonotonicTime>),
@@ -117,18 +120,18 @@ pub(super) enum Output<'a, A: MasterApplication> {
 
 /// Borrow token representing an outbound transmission in progress.
 ///
-/// Holding `Transmit<'_, A>` borrows the [`MasterCore`], statically preventing `handle_input` or
+/// Holding `Transmit<'_, A, S>` borrows the [`MasterCore`], statically preventing `handle_input` or
 /// another `poll` while a write is underway. Call [`Self::sent`] once the write completes, or fail
 /// the task with [`MasterCore::fail`] if the write fails. Dropping `Transmit` without calling
 /// [`Self::sent`] leaves the transmission staged, so the next `poll` offers it again.
 #[must_use]
-pub(super) struct Transmit<'a, A: MasterApplication> {
+pub(super) struct Transmit<'a, A: MasterApplication, S: Completions> {
     outbound: Outbound<'a>,
-    phase: &'a mut Phase<A>,
-    associations: &'a mut AssociationMap<A>,
+    phase: &'a mut Phase<A, S>,
+    associations: &'a mut AssociationMap<A, S>,
 }
 
-impl<'a, A: MasterApplication> Transmit<'a, A> {
+impl<'a, A: MasterApplication, S: Completions> Transmit<'a, A, S> {
     /// The payload to write to the transport.
     pub(super) fn outbound(&self) -> Outbound<'a> {
         self.outbound

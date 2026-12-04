@@ -7,8 +7,9 @@
 use crate::app::format::write::HeaderWriter;
 use crate::app::parse::parser::Response;
 use crate::app::FunctionCode;
+use crate::master::completion::Completions;
 use crate::master::error::TaskErrorKind;
-use crate::master::tasks::{NonReadTask, OneShot, OneShotRequest};
+use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::MasterApplication;
 use crate::master::{Request, TaskType};
 
@@ -53,7 +54,7 @@ impl OneShotRequest for EmptyResponseRequest {
         expect_empty(&response)
     }
 
-    fn wrap<A: MasterApplication>(task: OneShot<Self>) -> NonReadTask<A> {
+    fn wrap<A: MasterApplication, S: Completions>(task: OneShotTask<Self, S>) -> NonReadTask<A, S> {
         NonReadTask::EmptyResponseTask(task)
     }
 }

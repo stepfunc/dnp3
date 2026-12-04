@@ -9,9 +9,10 @@ use crate::app::format::write::HeaderWriter;
 use crate::app::parse::free_format::FreeFormatVariation;
 use crate::app::parse::parser::{ObjectHeader, Response};
 use crate::app::{FunctionCode, Timestamp};
+use crate::master::completion::Completions;
 use crate::master::error::TaskErrorKind;
 use crate::master::file::FileErrorKind;
-use crate::master::tasks::{NonReadTask, OneShot, OneShotRequest};
+use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::MasterApplication;
 use crate::master::{FileInfo, TaskType};
 
@@ -70,7 +71,7 @@ impl OneShotRequest for GetFileInfoRequest {
         }
     }
 
-    fn wrap<A: MasterApplication>(task: OneShot<Self>) -> NonReadTask<A> {
+    fn wrap<A: MasterApplication, S: Completions>(task: OneShotTask<Self, S>) -> NonReadTask<A, S> {
         NonReadTask::GetFileInfo(task)
     }
 }
