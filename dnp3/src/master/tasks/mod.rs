@@ -36,7 +36,7 @@ use crate::master::tasks::file::open::OpenFileRequest;
 use crate::master::tasks::file::read::FileReadTask;
 use crate::master::tasks::file::write_block::WriteBlockRequest;
 use crate::transport::FragmentAddr;
-use crate::util::clock::MonotonicClock;
+use crate::util::clock::Now;
 
 pub(crate) mod auto;
 pub(crate) mod command;
@@ -596,14 +596,10 @@ impl<A: MasterApplication> Association<A> {
     /// Perform any operation needed before sending and check that the task should still be sent
     ///
     /// Returning `None` means starting failed and the failure has already been reported.
-    pub(crate) fn start_task<C: MonotonicClock>(
-        &mut self,
-        clock: &C,
-        task: QueuedTask<A>,
-    ) -> Option<Task<A>> {
+    pub(crate) fn start_task(&mut self, now: Now, task: QueuedTask<A>) -> Option<Task<A>> {
         match task {
             QueuedTask::Ready(task) => Some(task),
-            QueuedTask::TimeSync(task) => self.start_time_sync(clock, task).map(Task::from),
+            QueuedTask::TimeSync(task) => self.start_time_sync(now, task).map(Task::from),
         }
     }
 
@@ -626,65 +622,55 @@ impl<A: MasterApplication> Association<A> {
     }
 
     /// Complete a read, given whether it returned events without an IIN2 request error
-    pub(crate) fn complete_read<C: MonotonicClock>(
+    pub(crate) fn complete_read(
         &mut self,
-        clock: &C,
+        now: Now,
         task: ReadTask<A>,
         events_without_request_errors: bool,
     ) {
         match task {
             ReadTask::StartupIntegrity(_) => self.on_integrity_scan_complete(),
-            ReadTask::PeriodicPoll(poll) => self.complete_poll(clock, &poll),
+            ReadTask::PeriodicPoll(poll) => self.complete_poll(now, &poll),
             ReadTask::EventScan(_) => self.on_event_scan_complete(events_without_request_errors),
             ReadTask::SingleRead(task) => task.on_complete(),
         }
     }
 
     /// Fail a read that ran: an automatic read reschedules, a user read reports to its requester
-    pub(crate) fn fail_read<C: MonotonicClock>(
-        &mut self,
-        clock: &C,
-        task: ReadTask<A>,
-        err: TaskErrorKind,
-    ) {
+    pub(crate) fn fail_read(&mut self, now: Now, task: ReadTask<A>, err: TaskErrorKind) {
         task.log_failure(err);
         match task {
-            ReadTask::StartupIntegrity(_) => self.on_integrity_scan_failure(clock),
-            ReadTask::PeriodicPoll(poll) => self.complete_poll(clock, &poll),
-            ReadTask::EventScan(_) => self.on_event_scan_failure(clock),
+            ReadTask::StartupIntegrity(_) => self.on_integrity_scan_failure(now),
+            ReadTask::PeriodicPoll(poll) => self.complete_poll(now, &poll),
+            ReadTask::EventScan(_) => self.on_event_scan_failure(now),
             ReadTask::SingleRead(task) => task.on_task_error(err),
         }
     }
 
     /// Fail a non-read task that ran: an automatic task or time synchronization updates the
     /// schedule, any other task reports to its requester
-    pub(crate) fn fail_non_read<C: MonotonicClock>(
-        &mut self,
-        clock: &C,
-        task: NonReadTask<A>,
-        err: TaskErrorKind,
-    ) {
+    pub(crate) fn fail_non_read(&mut self, now: Now, task: NonReadTask<A>, err: TaskErrorKind) {
         match task {
-            NonReadTask::Auto(task) => self.complete_auto_task(clock, &task, Err(err)),
-            NonReadTask::TimeSync(task) => self.complete_time_sync(clock, task, Err(err.into())),
+            NonReadTask::Auto(task) => self.complete_auto_task(now, &task, Err(err)),
+            NonReadTask::TimeSync(task) => self.complete_time_sync(now, task, Err(err.into())),
             task => task.on_task_error(err),
         }
     }
 
     /// Complete a non-read task that is done: an automatic task or time synchronization updates the
     /// schedule, any other task reports to its requester. Returns the outcome as the session sees it
-    pub(crate) fn complete_non_read<C: MonotonicClock>(
+    pub(crate) fn complete_non_read(
         &mut self,
-        clock: &C,
+        now: Now,
         done: NonReadDone<A>,
     ) -> Result<(), TaskErrorKind> {
         match done {
             NonReadDone::Auto(task, result) => {
-                self.complete_auto_task(clock, &task, result);
+                self.complete_auto_task(now, &task, result);
                 result
             }
             NonReadDone::TimeSync(task, result) => {
-                self.complete_time_sync(clock, task, result);
+                self.complete_time_sync(now, task, result);
                 result.map_err(RequestError::task_error)
             }
             NonReadDone::Command(done) => done.complete(),
@@ -698,7 +684,7 @@ impl<A: MasterApplication> Association<A> {
             NonReadDone::WriteFileBlock(done) => done.complete(),
             NonReadDone::GetFileInfo(done) => done.complete(),
             NonReadDone::Failed(task, err) => {
-                self.fail_non_read(clock, task, err);
+                self.fail_non_read(now, task, err);
                 Err(err)
             }
         }
@@ -706,9 +692,9 @@ impl<A: MasterApplication> Association<A> {
 
     /// Handle the response to a non-read task, without completing it. A response with IIN2 bits
     /// that reject the request fails the task
-    pub(crate) async fn handle_non_read_response<C: MonotonicClock>(
+    pub(crate) async fn handle_non_read_response(
         &mut self,
-        clock: &C,
+        now: Now,
         task: NonReadTask<A>,
         response: Response<'_>,
     ) -> NonReadStep<A> {
@@ -724,7 +710,7 @@ impl<A: MasterApplication> Association<A> {
                 let result = task.check_response(response);
                 NonReadStep::Done(D::Auto(task, result))
             }
-            T::TimeSync(task) => self.respond_time_sync(clock, task, response),
+            T::TimeSync(task) => self.respond_time_sync(now, task, response),
             T::Command(task) => respond(task, response, T::Command, D::Command).await,
             T::Restart(task) => respond(task, response, T::Restart, D::Restart).await,
             T::DeadBands(task) => respond(task, response, T::DeadBands, D::DeadBands).await,

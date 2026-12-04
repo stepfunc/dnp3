@@ -14,7 +14,7 @@ use crate::master::association::{Association, AssociationConfig};
 use crate::master::{MasterApplication, NoReader, ReadHandler};
 use crate::phys::PhysAddr;
 use crate::transport::FragmentAddr;
-use crate::util::clock::MonotonicTime;
+use crate::util::clock::{MonotonicTime, Now};
 
 /// An application that ignores every callback
 pub(crate) struct NullHandler;
@@ -48,6 +48,9 @@ pub(crate) fn association<A: MasterApplication>(
     config: AssociationConfig,
     app: A,
 ) -> Association<A> {
-    let epoch = MonotonicTime::from_elapsed(Duration::ZERO);
+    let epoch = Now {
+        monotonic: MonotonicTime::from_elapsed(Duration::ZERO),
+        wall: None,
+    };
     Association::new(fragment_addr(link), config, app, epoch)
 }

@@ -15,7 +15,7 @@ use crate::master::tasks::command_no_ack::CommandNoAckTask;
 use crate::master::tasks::{NonReadDone, NonReadStep, NonReadTask, ReadTask, SolicitedTask};
 use crate::master::{MasterApplication, TaskType};
 use crate::transport::FragmentAddr;
-use crate::util::clock::MonotonicClock;
+use crate::util::clock::{MonotonicClock, Now};
 
 /// A task the scheduler started
 pub(super) struct Started<T> {
@@ -95,9 +95,10 @@ impl<A: MasterApplication> Started<ReadTask<A>> {
         if let Err(err) = outcome.result(&self.task) {
             return self.fail(associations, err);
         }
-        match associations.get_mut_with_clock(self.meta.dest.link) {
-            Ok((assoc, clock)) => {
-                assoc.complete_read(clock, self.task, outcome.events_without_request_errors());
+        let now = Now::read(associations.clock());
+        match associations.get_mut(self.meta.dest.link) {
+            Ok(assoc) => {
+                assoc.complete_read(now, self.task, outcome.events_without_request_errors());
                 self.meta.notify_end(assoc, Ok(seq));
             }
             Err(err) => self.task.on_task_error(err.into()),
@@ -109,9 +110,10 @@ impl<A: MasterApplication> Started<ReadTask<A>> {
         associations: &mut AssociationMap<A, C>,
         err: TaskErrorKind,
     ) {
-        match associations.get_mut_with_clock(self.meta.dest.link) {
-            Ok((assoc, clock)) => {
-                assoc.fail_read(clock, self.task, err);
+        let now = Now::read(associations.clock());
+        match associations.get_mut(self.meta.dest.link) {
+            Ok(assoc) => {
+                assoc.fail_read(now, self.task, err);
                 self.meta.notify_end(assoc, Err(err));
             }
             Err(_) => self.task.on_task_error(err),
@@ -125,9 +127,10 @@ impl<A: MasterApplication> Started<NonReadTask<A>> {
         associations: &mut AssociationMap<A, C>,
         err: TaskErrorKind,
     ) {
-        match associations.get_mut_with_clock(self.meta.dest.link) {
-            Ok((assoc, clock)) => {
-                assoc.fail_non_read(clock, self.task, err);
+        let now = Now::read(associations.clock());
+        match associations.get_mut(self.meta.dest.link) {
+            Ok(assoc) => {
+                assoc.fail_non_read(now, self.task, err);
                 self.meta.notify_end(assoc, Err(err));
             }
             Err(_) => self.task.on_task_error(err),
@@ -142,9 +145,10 @@ impl<A: MasterApplication> Started<NonReadDone<A>> {
         associations: &mut AssociationMap<A, C>,
         seq: Sequence,
     ) {
-        match associations.get_mut_with_clock(self.meta.dest.link) {
-            Ok((assoc, clock)) => {
-                let result = assoc.complete_non_read(clock, self.task);
+        let now = Now::read(associations.clock());
+        match associations.get_mut(self.meta.dest.link) {
+            Ok(assoc) => {
+                let result = assoc.complete_non_read(now, self.task);
                 self.meta.notify_end(assoc, result.map(|()| seq));
             }
             Err(err) => self.task.into_task().on_task_error(err.into()),

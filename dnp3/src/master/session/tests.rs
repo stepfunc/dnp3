@@ -14,43 +14,66 @@ use std::task::Poll;
 use std::time::Duration;
 
 use scursor::WriteCursor;
+use tokio::sync::oneshot;
 
 use super::core::{MasterCore, Output, Running};
 use crate::app::format::free_format::FreeFormat;
 use crate::app::format::write::HeaderWriter;
+use crate::app::gen::count::CountVariation;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
-use crate::app::{BufferSize, FileStatus, Group70Var4, Group70Var5, ResponseHeader, Timestamp};
+use crate::app::{
+    BufferSize, FileStatus, FunctionCode, Group70Var4, Group70Var5, ResponseHeader, Timestamp,
+};
 use crate::link::EndpointAddress;
 use crate::master::association::{AssociationConfig, AssociationMap};
 use crate::master::build_task;
+use crate::master::error::{TaskErrorKind, TimeSyncError};
 use crate::master::messages::AssociationMsgType;
-use crate::master::test_fixtures::{fragment_addr, SYSTEM_TIME};
+use crate::master::promise::Promise;
+use crate::master::request::TimeSyncProcedure;
+use crate::master::tasks::QueuedTask;
+use crate::master::test_fixtures::{fragment_addr, null};
 use crate::master::{
     FileAction, FileError, FileReadConfig, FileReader, MasterApplication, ReadHandler, ReadType,
 };
-use crate::transport::TransportResponse;
-use crate::util::clock::{MonotonicClock, MonotonicTime};
+use crate::transport::{Outbound, TransportResponse};
+use crate::util::clock::{MonotonicClock, MonotonicTime, Now};
 use crate::util::test_support::poll_once;
 
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
 const HANDLE: u32 = 7;
 
-struct TestClock(Cell<MonotonicTime>);
+/// A clock whose monotonic and wall times change only when told to
+struct TestClock {
+    now: Cell<MonotonicTime>,
+    wall: Cell<Option<Timestamp>>,
+}
 
 impl TestClock {
     fn new() -> Self {
-        Self(Cell::new(MonotonicTime::from_elapsed(Duration::ZERO)))
+        Self::with_wall_time(None)
+    }
+
+    fn with_wall_time(wall: Option<Timestamp>) -> Self {
+        Self {
+            now: Cell::new(MonotonicTime::from_elapsed(Duration::ZERO)),
+            wall: Cell::new(wall),
+        }
+    }
+
+    fn advance(&self, delay: Duration) {
+        self.now.set(self.now.get().saturating_add(delay));
     }
 }
 
 impl MonotonicClock for TestClock {
     fn now(&self) -> MonotonicTime {
-        self.0.get()
+        self.now.get()
     }
 
     fn wall_time(&self) -> Option<Timestamp> {
-        Some(SYSTEM_TIME)
+        self.wall.get()
     }
 }
 
@@ -61,6 +84,18 @@ fn core<A: MasterApplication, C: MonotonicClock>(app: A, clock: C) -> MasterCore
         .register(fragment_addr(OUTSTATION), AssociationConfig::quiet(), app)
         .unwrap();
     MasterCore::new(BufferSize::min(), associations)
+}
+
+/// Queue a user request on the core's association
+fn queue<A: MasterApplication, C: MonotonicClock>(
+    core: &mut MasterCore<A, C>,
+    task: QueuedTask<A>,
+) {
+    let now = Now::read(core.associations().clock());
+    let Ok(association) = core.associations().get_mut(OUTSTATION) else {
+        panic!("no association");
+    };
+    association.process_message(now, AssociationMsgType::QueueTask(task), true);
 }
 
 /// A response with sequence `seq` that carries one free-format object
@@ -202,10 +237,7 @@ fn core_runs_a_borrowed_application_and_reader_that_are_not_send() {
         let mut core = core(app, &clock);
         let task =
             build_task::read_file("f.txt".to_string(), FileReadConfig::default(), reader, None);
-        let Ok((association, clock)) = core.associations().get_mut_with_clock(OUTSTATION) else {
-            panic!("no association");
-        };
-        association.process_message(clock, AssociationMsgType::QueueTask(task.into()), true);
+        queue(&mut core, task.into());
 
         let (mut running, _span) = core.schedule();
         send(&mut running);
@@ -276,4 +308,131 @@ fn handle_input_future_fits_its_budget() {
     ));
     let size = std::mem::size_of_val(&fut);
     assert!(size <= HANDLE_INPUT_FUTURE_BUDGET, "{size} bytes");
+}
+
+/// Wall times for a scripted clock, unlike the system time
+const FIRST_WALL_TIME: Timestamp = Timestamp::new(1_000_000);
+const SECOND_WALL_TIME: Timestamp = Timestamp::new(2_000_000);
+
+/// Queue a time sync with `procedure`, returning the receiver of its outcome
+fn queue_time_sync<A: MasterApplication, C: MonotonicClock>(
+    core: &mut MasterCore<A, C>,
+    procedure: TimeSyncProcedure,
+) -> oneshot::Receiver<Result<(), TimeSyncError>> {
+    let (promise, rx) = Promise::one_shot();
+    queue(core, build_task::synchronize_time(procedure, promise));
+    rx
+}
+
+/// Write the request the running task staged, returning its function and the time it carries, if
+/// it carries one
+fn send_request<A: MasterApplication, C: MonotonicClock>(
+    running: &mut Running<'_, A, C>,
+) -> (FunctionCode, Option<Timestamp>) {
+    let Output::Transmit(tx) = running.poll() else {
+        panic!("nothing to transmit");
+    };
+    let Outbound::Fragment { bytes, .. } = tx.outbound() else {
+        panic!("not a fragment");
+    };
+    let request = ParsedFragment::parse(ParseOptions::default(), bytes)
+        .unwrap()
+        .to_request()
+        .unwrap();
+    let header = request.objects.ok().and_then(|x| x.get_only_header().ok());
+    let time = match header.as_ref().and_then(|x| x.count()) {
+        Some(CountVariation::Group50Var1(seq)) => seq.single().map(|x| x.time),
+        Some(CountVariation::Group50Var3(seq)) => seq.single().map(|x| x.time),
+        _ => None,
+    };
+    let function = request.header.function;
+    tx.sent();
+    (function, time)
+}
+
+/// The response with sequence `seq` to a delay measurement, with the outstation's delay
+fn delay_response(seq: u8, delay_ms: u16) -> Vec<u8> {
+    let [low, high] = delay_ms.to_le_bytes();
+    vec![0xC0 | seq, 0x81, 0x00, 0x00, 52, 2, 0x07, 0x01, low, high]
+}
+
+/// An empty response with sequence `seq`
+fn empty_response(seq: u8) -> Vec<u8> {
+    vec![0xC0 | seq, 0x81, 0x00, 0x00]
+}
+
+// catches a time sync that reuses the wall time it read at the start, or gives the application a
+// time that isn't the clock's
+#[test]
+fn non_lan_time_sync_writes_the_wall_time_read_after_the_delay_measurement() {
+    let clock = TestClock::with_wall_time(Some(FIRST_WALL_TIME));
+    let mut core = core(null(), &clock);
+    let _rx = queue_time_sync(&mut core, TimeSyncProcedure::NonLan);
+    let (mut running, _span) = core.schedule();
+
+    assert_eq!(
+        send_request(&mut running),
+        (FunctionCode::DelayMeasure, None)
+    );
+    clock.wall.set(Some(SECOND_WALL_TIME));
+    clock.advance(Duration::from_millis(200));
+    receive(&mut running, &delay_response(0, 100));
+    // half of the 200 ms round trip less the outstation's 100 ms
+    let expected = SECOND_WALL_TIME.checked_add(Duration::from_millis(50));
+    assert_eq!(send_request(&mut running), (FunctionCode::Write, expected));
+}
+
+// catches a time sync that keeps the wall time it read at the start instead of reading the clock
+// again after the delay measurement
+#[test]
+fn non_lan_time_sync_fails_when_the_clock_has_no_wall_time_after_the_delay_measurement() {
+    let clock = TestClock::with_wall_time(Some(FIRST_WALL_TIME));
+    let mut core = core(null(), &clock);
+    let mut rx = queue_time_sync(&mut core, TimeSyncProcedure::NonLan);
+    let (mut running, _span) = core.schedule();
+
+    assert_eq!(
+        send_request(&mut running),
+        (FunctionCode::DelayMeasure, None)
+    );
+    clock.wall.set(None);
+    clock.advance(Duration::from_millis(200));
+    receive(&mut running, &delay_response(0, 100));
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        Err(TaskErrorKind::SystemTimeNotAvailable.into())
+    );
+}
+
+// catches a LAN time sync that records the system time instead of the clock's wall time
+#[test]
+fn lan_time_sync_records_the_wall_time_of_the_clock() {
+    let clock = TestClock::with_wall_time(Some(FIRST_WALL_TIME));
+    let mut core = core(null(), &clock);
+    let _rx = queue_time_sync(&mut core, TimeSyncProcedure::Lan);
+    let (mut running, _span) = core.schedule();
+
+    assert_eq!(
+        send_request(&mut running),
+        (FunctionCode::RecordCurrentTime, None)
+    );
+    receive(&mut running, &empty_response(0));
+    assert_eq!(
+        send_request(&mut running),
+        (FunctionCode::Write, Some(FIRST_WALL_TIME))
+    );
+}
+
+// catches a direct write that sends the system time instead of the clock's wall time
+#[test]
+fn direct_write_time_sync_writes_the_wall_time_of_the_clock() {
+    let clock = TestClock::with_wall_time(Some(FIRST_WALL_TIME));
+    let mut core = core(null(), &clock);
+    let _rx = queue_time_sync(&mut core, TimeSyncProcedure::DirectWriteAbsTime);
+    let (mut running, _span) = core.schedule();
+
+    assert_eq!(
+        send_request(&mut running),
+        (FunctionCode::Write, Some(FIRST_WALL_TIME))
+    );
 }

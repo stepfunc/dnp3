@@ -26,7 +26,7 @@ use crate::transport::{
     TransportResponseError,
 };
 use crate::util::buffer::Buffer;
-use crate::util::clock::{MonotonicClock, MonotonicTime};
+use crate::util::clock::{MonotonicClock, MonotonicTime, Now};
 
 /// Encapsulated master application-layer phase state machine.
 ///
@@ -709,8 +709,9 @@ impl<A: MasterApplication> Started<NonReadTask<A>> {
         }
 
         // a response for a removed association isn't processed, so it isn't confirmed
-        let (association, clock) = match associations.get_mut_with_clock(self.meta.dest().link) {
-            Ok(found) => found,
+        let now = Now::read(associations.clock());
+        let association = match associations.get_mut(self.meta.dest().link) {
+            Ok(association) => association,
             Err(err) => {
                 self.fail(associations, err.into());
                 return State::idle();
@@ -720,7 +721,7 @@ impl<A: MasterApplication> Started<NonReadTask<A>> {
         let Started { task, meta } = self;
         association.process_iin(response.header.iin);
         let step = association
-            .handle_non_read_response(clock, task, response)
+            .handle_non_read_response(now, task, response)
             .await;
 
         let then = Then::NonRead(Started { task: step, meta }, seq);
@@ -813,7 +814,8 @@ fn credit_link_activity<A: MasterApplication, C: MonotonicClock>(
         TransportResponse::LinkLayerMessage(msg) => msg.source,
         TransportResponse::Error(..) => return,
     };
-    if let Ok((association, clock)) = associations.get_mut_with_clock(source) {
-        association.on_link_activity(clock);
+    let now = Now::read(associations.clock());
+    if let Ok(association) = associations.get_mut(source) {
+        association.on_link_activity(now);
     }
 }

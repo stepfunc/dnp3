@@ -45,6 +45,24 @@ impl MonotonicTime {
     }
 }
 
+/// A clock read once for an operation: its monotonic time, and its wall time, which a master's
+/// time sync uses
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Now {
+    pub(crate) monotonic: MonotonicTime,
+    pub(crate) wall: Option<Timestamp>,
+}
+
+impl Now {
+    /// Read `clock`
+    pub(crate) fn read<C: MonotonicClock>(clock: &C) -> Self {
+        Self {
+            monotonic: clock.now(),
+            wall: clock.wall_time(),
+        }
+    }
+}
+
 /// Monotonic time source for protocol state machines.
 pub(crate) trait MonotonicClock {
     /// Current monotonic time.
@@ -248,6 +266,19 @@ mod tests {
         assert_eq!(
             clock.to_tokio_instant(target),
             tokio_now.checked_add(delay).unwrap()
+        );
+    }
+
+    // catches a Tokio clock without the system time, which fails every time sync of the master
+    #[test]
+    fn tokio_clock_wall_time_is_the_system_time() {
+        let clock = TokioClock::new();
+        let before = Timestamp::try_from_system_time(SystemTime::now()).unwrap();
+        let time = clock.wall_time().unwrap().raw_value();
+        let after = Timestamp::try_from_system_time(SystemTime::now()).unwrap();
+        assert!(
+            (before.raw_value()..=after.raw_value()).contains(&time),
+            "{time}"
         );
     }
 

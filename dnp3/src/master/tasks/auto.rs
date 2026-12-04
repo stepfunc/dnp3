@@ -12,7 +12,7 @@ use crate::master::error::TaskErrorKind;
 use crate::master::request::EventClasses;
 use crate::master::tasks::{NonReadTask, SolicitedTask, Task};
 use crate::master::{MasterApplication, TaskType};
-use crate::util::clock::MonotonicClock;
+use crate::util::clock::Now;
 
 #[derive(Clone)]
 pub(crate) enum AutoTask {
@@ -78,9 +78,9 @@ impl AutoTask {
 
 impl<A: MasterApplication> Association<A> {
     /// Update the schedule with the outcome of an automatic task
-    pub(crate) fn complete_auto_task<C: MonotonicClock>(
+    pub(crate) fn complete_auto_task(
         &mut self,
-        clock: &C,
+        now: Now,
         task: &AutoTask,
         result: Result<(), TaskErrorKind>,
     ) {
@@ -91,14 +91,14 @@ impl<A: MasterApplication> Association<A> {
                 // a rejection still answers the task, unless the restart bit is still set
                 if matches!(task, AutoTask::ClearRestartBit) && iin.iin1.get_device_restart() {
                     tracing::warn!("device failed to clear restart IIN bit");
-                    self.on_auto_task_failure(clock, task);
+                    self.on_auto_task_failure(now, task);
                 } else {
                     self.on_auto_task_success(task);
                 }
             }
             Err(_) => {
                 tracing::warn!("failed to {}", task.description());
-                self.on_auto_task_failure(clock, task);
+                self.on_auto_task_failure(now, task);
             }
         }
     }

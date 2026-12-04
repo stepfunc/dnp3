@@ -17,7 +17,7 @@ use crate::master::{MasterApplication, MasterChannelConfig};
 use crate::phys::PhysLayer;
 use crate::transport::{RealTransport, Transport, TransportReader, TransportWriter};
 use crate::util::channel::RequestReceiver;
-use crate::util::clock::{MonotonicClock, MonotonicTime, TokioClock};
+use crate::util::clock::{MonotonicClock, MonotonicTime, Now, TokioClock};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::shutdown::ShutdownListener;
 
@@ -296,8 +296,9 @@ impl<A: MasterApplication> TaskControl<A> {
                 }
             }
             Message::Association(msg) => {
-                if let Ok((association, clock)) = associations.get_mut_with_clock(msg.address) {
-                    association.process_message(clock, msg.details, is_connected);
+                let now = Now::read(associations.clock());
+                if let Ok(association) = associations.get_mut(msg.address) {
+                    association.process_message(now, msg.details, is_connected);
                 } else {
                     msg.on_association_failure();
                 }
