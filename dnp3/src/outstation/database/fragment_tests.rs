@@ -447,13 +447,13 @@ fn write_fragments(spec: &Spec, size: usize, max_fragments: usize) -> Vec<(Heade
     let request = spec.request();
     let headers =
         HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &request).unwrap();
-    handle.select(&headers);
+    select_read(&mut handle, &headers);
 
     let mut buffer = vec![0; size.checked_sub(ResponseHeader::LENGTH).unwrap()];
     let mut values = Vec::new();
     for _ in 0..max_fragments {
         let mut cursor = WriteCursor::new(&mut buffer);
-        let info = handle.write_response_headers(&mut cursor);
+        let info = handle.with_database_silent(|db| db.write_response_headers(&mut cursor));
 
         // the objects parse, and every relative-time event follows a CTO in the same fragment
         let (result, recorder) = extract(cursor.written());

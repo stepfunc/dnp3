@@ -10,7 +10,7 @@ use tracing::Instrument;
 
 use crate::decode::DecodeLevel;
 use crate::link::LinkConfig;
-use crate::outstation::database::{Database, DatabaseConfig};
+use crate::outstation::database::{Database, DatabaseAccess, DatabaseConfig, DatabaseOwner};
 use crate::outstation::session::task::{OutstationSetup, OutstationTask as Session};
 use crate::outstation::{OutstationApplication, OutstationConfig, OutstationHandle};
 use crate::phys::PhysAddr;
@@ -29,7 +29,7 @@ use crate::util::lifecycle::Enabled;
 /// to a [`Server`](crate::tcp::Server).
 pub struct OutstationBuilder {
     config: OutstationConfig,
-    database: Database,
+    database: DatabaseOwner,
     decode_level: DecodeLevel,
 }
 
@@ -77,7 +77,7 @@ impl OutstationBuilder {
     pub fn new(config: OutstationConfig, database: DatabaseConfig) -> Self {
         Self {
             config,
-            database: Database::new(database),
+            database: DatabaseOwner::new(database),
             decode_level: DecodeLevel::nothing(),
         }
     }
@@ -85,7 +85,7 @@ impl OutstationBuilder {
     /// Change the outstation's database, such as to add its points, before it exists
     #[must_use]
     pub fn database(mut self, setup: impl FnOnce(&mut Database)) -> Self {
-        setup(&mut self.database);
+        self.database.with_database(setup);
         self
     }
 
@@ -159,7 +159,7 @@ impl Transport {
                     tracing::info_span!("dnp3-outstation-tcp-client", "endpoint" = ?name)
                 };
                 let link_config = LinkConfig::stream(client.link_error_mode);
-                let session = session(Enabled::No, link_config, PhysAddr::NONE, setup, application);
+                let session = session(Enabled::No, link_config, setup, application);
                 ClientTask::new(AnySession::new(session), client)
                     .run()
                     .instrument(span)
@@ -168,13 +168,7 @@ impl Transport {
             #[cfg(feature = "serial")]
             Self::Serial(port, held) => {
                 let span = tracing::info_span!("dnp3-outstation-serial", "port" = ?port.path);
-                let session = session(
-                    Enabled::Yes,
-                    LinkConfig::serial(),
-                    PhysAddr::NONE,
-                    setup,
-                    application,
-                );
+                let session = session(Enabled::Yes, LinkConfig::serial(), setup, application);
                 crate::serial::task::SerialTask::new(port, held, AnySession::new(session))
                     .run()
                     .instrument(span)
@@ -182,23 +176,16 @@ impl Transport {
             }
             Self::Udp(config) => {
                 let span = tracing::info_span!("dnp3-outstation-udp", "endpoint" = ?config.local);
-                let phys = PhysAddr::from(config.remote);
-                let session = session(Enabled::Yes, config.link_config(), phys, setup, application);
+                let mut session = session(Enabled::Yes, config.link_config(), setup, application);
+                session.set_destination(PhysAddr::from(config.remote));
                 UdpTask::new(AnySession::new(session), config.factory(), config.retry)
                     .run()
                     .instrument(span)
                     .await
             }
             Self::Server(route) => {
-                let span = route.span(setup.config.outstation_address.raw_value());
-                let link_config = route.link_config;
-                let session = session(
-                    Enabled::Yes,
-                    link_config,
-                    PhysAddr::NONE,
-                    setup,
-                    application,
-                );
+                let session = session(Enabled::Yes, route.link_config, setup, application);
+                let span = route.span(session.outstation_address().raw_value());
                 route.into_adapter(session).run().instrument(span).await
             }
         }
@@ -208,11 +195,10 @@ impl Transport {
 fn session<A: OutstationApplication>(
     enabled: Enabled,
     link_config: LinkConfig,
-    phys: PhysAddr,
     setup: OutstationSetup,
     application: A,
 ) -> Session<A> {
-    Session::with_transport(enabled, link_config, phys, setup, application)
+    Session::with_transport(enabled, link_config, setup, application)
 }
 
 #[cfg(test)]

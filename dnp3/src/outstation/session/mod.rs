@@ -7,10 +7,10 @@
 //! Sans-I/O outstation protocol core and thin Tokio driver.
 //!
 //! [`OutstationCore`](self::core::OutstationCore) owns all application-layer protocol state, response buffers,
-//! handler callbacks, and its [`MonotonicClock`](crate::util::clock::MonotonicClock).
+//! handler callbacks, and the owner of its database; it has no clock, so its caller passes the time.
 //! [`OutstationTask`](crate::outstation::session::task::OutstationTask) is a thin Tokio driver
 //! that wires it to a [`Transport`](crate::transport::Transport),
-//! [`PhysLayer`](crate::phys::PhysLayer), and
+//! [`PhysLayer`](crate::phys::PhysLayer), its clock, and the change notifications of a
 //! [`DatabaseHandle`](crate::outstation::database::DatabaseHandle).
 
 mod broadcast;

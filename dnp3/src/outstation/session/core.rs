@@ -4,6 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::future::Future;
+
 use super::context::SessionContext;
 use super::phase::{Phase, PollOutcome};
 use super::response::Slots;
@@ -11,36 +13,52 @@ use super::state::ConfirmWaitInfo;
 use crate::decode::AppDecodeLevel;
 use crate::link::EndpointAddress;
 use crate::outstation::config::OutstationConfig;
-use crate::outstation::database::DatabaseHandle;
+use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
 use crate::phys::PhysAddr;
 use crate::transport::{Outbound, TransportData};
-use crate::util::clock::{MonotonicClock, MonotonicTime};
+use crate::util::clock::{MonotonicTime, Now};
 
 /// Sans-I/O DNP3 outstation application-layer protocol state machine.
-pub(super) struct OutstationCore<A: OutstationApplication, C: MonotonicClock> {
+///
+/// It has no clock: the driver passes the time into each call.
+pub(super) struct OutstationCore<A: OutstationApplication, D: DatabaseAccess> {
     phase: Phase,
     slots: Slots,
-    ctx: SessionContext<A, C>,
+    ctx: SessionContext<A, D>,
 }
 
-impl<A: OutstationApplication, C: MonotonicClock> OutstationCore<A, C> {
+impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
+    /// A core over the database `db` lends, whose timers start at `now`
+    ///
+    /// `max_read_selection` is the database's, which a deferred READ also holds. The caller reads
+    /// it while it still owns the database, so constructing the core never takes its lock.
     pub(super) fn new(
         config: &OutstationConfig,
-        phys_addr: PhysAddr,
-        db: DatabaseHandle,
+        db: D,
+        max_read_selection: u16,
         application: A,
-        clock: C,
+        now: MonotonicTime,
     ) -> Self {
         Self {
             phase: Phase::idle(),
             slots: Slots::new(config),
-            ctx: SessionContext::new(config, phys_addr, db, application, clock),
+            ctx: SessionContext::new(config, db, max_read_selection, application, now),
         }
     }
 
     pub(super) fn change_master_address(&mut self, address: EndpointAddress) {
         self.ctx.destination.link = address;
+    }
+
+    /// Where unsolicited responses and link status requests go, such as the remote of a UDP socket
+    pub(super) fn set_destination(&mut self, phys: PhysAddr) {
+        self.ctx.destination.phys = phys;
+    }
+
+    /// The outstation's own link address
+    pub(super) fn outstation_address(&self) -> EndpointAddress {
+        self.ctx.config.outstation_address
     }
 
     /// Reset per-connection protocol state and database selection between communication sessions.
@@ -55,9 +73,10 @@ impl<A: OutstationApplication, C: MonotonicClock> OutstationCore<A, C> {
         self.phase.confirm_wait_info()
     }
 
-    /// Drive timers and outbound staging, returning either a [`Transmit`] borrow token to write or
-    /// the next timer deadline to wait on.
-    pub(super) fn poll(&mut self) -> Output<'_, A, C> {
+    /// Drive timers and outbound staging at `now`, returning either a [`Transmit`] borrow token to
+    /// write or the next timer deadline to wait on.
+    pub(super) fn poll(&mut self, now: Now) -> Output<'_, A, D> {
+        self.ctx.enter(now.monotonic);
         match self.phase.poll(&mut self.slots, &mut self.ctx) {
             PollOutcome::Wait(deadline) => Output::Wait(deadline),
             PollOutcome::Transmit(outbound) => Output::Transmit(Transmit {
@@ -68,27 +87,31 @@ impl<A: OutstationApplication, C: MonotonicClock> OutstationCore<A, C> {
         }
     }
 
-    /// Process one incoming fragment or link-layer message, staging any response to be returned by
-    /// the next [`Self::poll`].
+    /// Process one incoming fragment or link-layer message that arrived at `now`, staging any
+    /// response to be returned by the next [`Self::poll`].
     ///
     /// Dropping this future mid-await leaves the phase in flight so the next `poll` or
     /// `handle_input` resets per-connection state and the database.
-    pub(super) async fn handle_input(
-        &mut self,
-        input: TransportData<'_>,
+    ///
+    /// The core takes `now` when this is called, not when the future is first polled. It's not an
+    /// `async fn`, which would keep `now` in its future for as long as it runs.
+    pub(super) fn handle_input<'a>(
+        &'a mut self,
+        input: TransportData<'a>,
         app_decode_level: AppDecodeLevel,
-    ) {
+        now: Now,
+    ) -> impl Future<Output = ()> + 'a {
+        self.ctx.enter(now.monotonic);
         self.phase
             .input(&mut self.slots, &mut self.ctx, input, app_decode_level)
-            .await;
     }
 }
 
 /// Output of [`OutstationCore::poll`].
 #[must_use]
-pub(super) enum Output<'a, A: OutstationApplication, C: MonotonicClock> {
+pub(super) enum Output<'a, A: OutstationApplication, D: DatabaseAccess> {
     /// Transmit this payload, then call [`Transmit::sent`] once the write completes.
-    Transmit(Transmit<'a, A, C>),
+    Transmit(Transmit<'a, A, D>),
     /// Nothing to transmit now; wait for incoming input, database updates, or the next timer
     /// deadline.
     Wait(Option<MonotonicTime>),
@@ -96,26 +119,28 @@ pub(super) enum Output<'a, A: OutstationApplication, C: MonotonicClock> {
 
 /// Borrow token representing an outbound transmission in progress.
 ///
-/// Holding `Transmit<'_, C>` borrows `&mut OutstationCore<C>`, statically preventing `handle_input`
-/// or another `poll` while a write is underway. Call [`Self::sent`] once the write completes, or
+/// Holding `Transmit` borrows the [`OutstationCore`], statically preventing `handle_input` or
+/// another `poll` while a write is underway. Call [`Self::sent`] once the write completes, or
 /// tear down the session with [`OutstationCore::reset`] if the write fails or is cancelled.
 /// Dropping `Transmit` without calling [`Self::sent`] leaves the transmission staged, so the next
 /// `poll` offers it again.
 #[must_use]
-pub(super) struct Transmit<'a, A: OutstationApplication, C: MonotonicClock> {
+pub(super) struct Transmit<'a, A: OutstationApplication, D: DatabaseAccess> {
     outbound: Outbound<'a>,
     phase: &'a mut Phase,
-    ctx: &'a mut SessionContext<A, C>,
+    ctx: &'a mut SessionContext<A, D>,
 }
 
-impl<'a, A: OutstationApplication, C: MonotonicClock> Transmit<'a, A, C> {
+impl<'a, A: OutstationApplication, D: DatabaseAccess> Transmit<'a, A, D> {
     /// The payload to write to the transport.
     pub(super) fn outbound(&self) -> Outbound<'a> {
         self.outbound
     }
 
-    /// Commit the state transition after the write completes.
-    pub(super) fn sent(self) {
+    /// Commit the state transition once the write completes at `now`, which arms the timers that
+    /// start when a response is sent.
+    pub(super) fn sent(self, now: Now) {
+        self.ctx.enter(now.monotonic);
         self.phase.sent(self.ctx);
     }
 }

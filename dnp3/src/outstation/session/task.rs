@@ -7,7 +7,9 @@
 use std::future::Future;
 use std::ops::ControlFlow;
 use std::pin::pin;
+use std::sync::Arc;
 
+use tokio::sync::Notify;
 use tracing::Instrument;
 
 use super::core::{Output, OutstationCore};
@@ -15,7 +17,7 @@ use super::state::ConfirmWaitInfo;
 use crate::decode::DecodeLevel;
 use crate::link::{EndpointAddress, LinkConfig, LinkRole};
 use crate::outstation::config::*;
-use crate::outstation::database::{Database, DatabaseHandle};
+use crate::outstation::database::{DatabaseAccess, DatabaseHandle, DatabaseOwner, SilentDatabase};
 use crate::outstation::traits::OutstationApplication;
 use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer};
@@ -23,14 +25,14 @@ use crate::transport::{
     Outbound, RealTransport, Transport, TransportData, TransportRead, TransportWriter,
 };
 use crate::util::channel::RequestReceiver;
-use crate::util::clock::{MonotonicTime, TokioClock};
+use crate::util::clock::{MonotonicClock, MonotonicTime, Now, TokioClock};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::shutdown::ShutdownListener;
 
 /// Thin Tokio driver wiring [`OutstationCore`] and a [`Transport`] to a [`PhysLayer`] and
 /// [`DatabaseHandle`].
 pub(crate) struct OutstationTask<A: OutstationApplication, T: Transport = RealTransport> {
-    core: OutstationCore<A, TokioClock>,
+    core: OutstationCore<A, SilentDatabase>,
     driver: Driver<T>,
 }
 
@@ -38,23 +40,32 @@ pub(crate) struct OutstationTask<A: OutstationApplication, T: Transport = RealTr
 /// configuration and database, the queue its handle sends to, and its decode level
 pub(crate) struct OutstationSetup {
     pub(crate) config: OutstationConfig,
-    pub(crate) database: DatabaseHandle,
+    pub(crate) database: SilentDatabase,
+    /// Notified of the changes made through the outstation's database handles
+    pub(crate) database_changes: Arc<Notify>,
+    /// The database's limit on the headers a READ selects, read while the setup owned the
+    /// database, so starting the session doesn't lock it
+    pub(crate) max_read_selection: u16,
     pub(crate) messages: RequestReceiver<OutstationMessage>,
     pub(crate) decode_level: DecodeLevel,
 }
 
 impl OutstationSetup {
-    /// The setup of an outstation with `database`, and the handle that controls it
+    /// The setup of an outstation with the database of `database`, and the handle that controls it
     pub(crate) fn new(
         config: OutstationConfig,
-        database: Database,
+        mut database: DatabaseOwner,
         decode_level: DecodeLevel,
     ) -> (Self, OutstationHandle) {
-        let database = DatabaseHandle::from_database(database);
-        let (handle, messages) = OutstationHandle::create(database.clone());
+        let max_read_selection = database.with_database(|db| db.max_read_selection());
+        let handle = DatabaseHandle::from_owner(database);
+        let (database, database_changes) = handle.clone().split();
+        let (handle, messages) = OutstationHandle::create(handle);
         let setup = Self {
             config,
             database,
+            database_changes,
+            max_read_selection,
             messages,
             decode_level,
         };
@@ -67,13 +78,14 @@ impl<A: OutstationApplication, T: Transport> OutstationTask<A, T> {
     pub(crate) fn with_transport(
         initial_state: Enabled,
         link_config: LinkConfig,
-        phys_addr: PhysAddr,
         setup: OutstationSetup,
         application: A,
     ) -> Self {
         let OutstationSetup {
             config,
             database,
+            database_changes,
+            max_read_selection,
             messages,
             decode_level,
         } = setup;
@@ -86,14 +98,20 @@ impl<A: OutstationApplication, T: Transport> OutstationTask<A, T> {
             config.rx_buffer_size.value(),
         );
         let clock = TokioClock::new();
-        let core = OutstationCore::new(&config, phys_addr, database.clone(), application, clock);
+        let core = OutstationCore::new(
+            &config,
+            database,
+            max_read_selection,
+            application,
+            clock.now(),
+        );
         Self {
             core,
             driver: Driver {
                 clock,
                 reader,
                 writer: TransportWriter::new(writer),
-                database,
+                database_changes,
                 control: TaskControl {
                     messages,
                     enabled: initial_state,
@@ -109,6 +127,16 @@ impl<A: OutstationApplication, T: Transport> OutstationTask<A, T> {
 
     pub(crate) fn change_master_address(&mut self, address: EndpointAddress) {
         self.core.change_master_address(address);
+    }
+
+    /// Where unsolicited responses and link status requests go, such as the remote of a UDP socket
+    pub(crate) fn set_destination(&mut self, phys: PhysAddr) {
+        self.core.set_destination(phys);
+    }
+
+    /// The outstation's own link address
+    pub(crate) fn outstation_address(&self) -> EndpointAddress {
+        self.core.outstation_address()
     }
 
     /// True once shutdown is requested, or every handle is dropped
@@ -202,27 +230,28 @@ struct Driver<T: Transport> {
     clock: TokioClock,
     reader: T::Reader,
     writer: TransportWriter<T>,
-    database: DatabaseHandle,
+    database_changes: Arc<Notify>,
     control: TaskControl,
 }
 
 impl<T: Transport> Driver<T> {
     /// Poll the core, write what it stages or wait, and hand it any input, unless `cancel`
     /// resolves first
-    async fn step<A: OutstationApplication, R>(
+    async fn step<A: OutstationApplication, R, F: Future<Output = R>>(
         &mut self,
         io: &mut PhysLayer,
-        core: &mut OutstationCore<A, TokioClock>,
-        cancel: impl Future<Output = R>,
+        core: &mut OutstationCore<A, SilentDatabase>,
+        cancel: F,
     ) -> Result<ControlFlow<R>, RunError> {
         let span = confirm_wait_span(core.confirm_wait_info());
         async {
             let app_level = self.control.decode_level.application;
+            let clock = self.clock;
             let io_step = async {
-                match core.poll() {
+                match core.poll(now(clock)) {
                     Output::Transmit(tx) => {
                         self.write(io, tx.outbound()).await?;
-                        tx.sent();
+                        tx.sent(now(clock));
                         Ok(None)
                     }
                     Output::Wait(deadline) => self.wait(io, deadline).await,
@@ -238,7 +267,7 @@ impl<T: Transport> Driver<T> {
             if let Some(input) = input {
                 // In-flight `handle_input` runs to completion before switching TCP
                 // connections or shutting down.
-                core.handle_input(input, app_level).await;
+                core.handle_input(input, app_level, now(clock)).await;
             }
 
             Ok(ControlFlow::Continue(()))
@@ -284,13 +313,21 @@ impl<T: Transport> Driver<T> {
                 res?;
                 Ok(self.reader.pop())
             }
-            _ = self.database.wait_for_change() => Ok(None),
+            _ = self.database_changes.notified() => Ok(None),
         }
     }
 
     fn reset(&mut self) {
         self.reader.reset();
         self.writer.reset();
+    }
+}
+
+/// The time to pass the core: the outstation never reads the wall time
+fn now(clock: TokioClock) -> Now {
+    Now {
+        monotonic: clock.now(),
+        wall: None,
     }
 }
 

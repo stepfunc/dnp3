@@ -11,7 +11,7 @@ use crate::app::parse::parser::HeaderCollection;
 use crate::app::{Iin1, ObjectParseError, Period, RequestHeader, ResponseHeader, Sequence};
 use crate::link::header::BroadcastConfirmMode;
 use crate::master::EventClasses;
-use crate::outstation::control::select::SelectState;
+use crate::outstation::control::select::Selection;
 use crate::transport::{FragmentAddr, FragmentInfo};
 use crate::util::clock::MonotonicTime;
 
@@ -24,7 +24,7 @@ pub(super) enum ControlRequest {
     },
     Operate {
         /// The selection that this request ended.
-        selection: Option<SelectState>,
+        selection: Selection,
     },
     DirectOperate,
 }
@@ -269,7 +269,7 @@ pub(super) struct SessionState {
     pub(super) restart_iin_asserted: bool,
     pub(super) enabled_unsolicited_classes: EventClasses,
     pub(super) last_valid_request: Option<LastValidRequest>,
-    pub(super) select: Option<SelectState>,
+    pub(super) selection: Selection,
     pub(super) unsolicited: UnsolicitedState,
     pub(super) unsolicited_seq: Sequence,
     pub(super) deferred_read: DeferredRead,
@@ -283,7 +283,7 @@ impl SessionState {
             enabled_unsolicited_classes: EventClasses::none(),
             restart_iin_asserted: true,
             last_valid_request: None,
-            select: None,
+            selection: Selection::None,
             unsolicited: UnsolicitedState::new(unsolicited),
             unsolicited_seq: Sequence::default(),
             deferred_read: DeferredRead::new(max_read_headers),
@@ -295,7 +295,7 @@ impl SessionState {
     /// Reset items that should reset between communication (TCP) sessions.
     pub(super) fn reset(&mut self) {
         self.last_valid_request = None;
-        self.select = None;
+        self.selection = Selection::None;
         self.deferred_read.clear();
     }
 }
@@ -309,7 +309,7 @@ pub(super) enum FragmentType<'a> {
     NewNonRead {
         hash: u64,
         objects: HeaderCollection<'a>,
-        selection: Option<SelectState>,
+        selection: Selection,
     },
     RepeatNonRead,
     Broadcast {

@@ -13,12 +13,11 @@ use crate::app::{Iin, Iin2, ResponseHeader, Sequence};
 use crate::outstation::control::collection::{
     ControlCollection, ControlLimit, ControlMode, ControlTransaction,
 };
-use crate::outstation::control::select::SelectState;
-use crate::outstation::database::SilentDatabase;
+use crate::outstation::control::select::{PendingSelect, Selection};
+use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::{OperateType, OutstationApplication};
-use crate::util::clock::MonotonicClock;
 
-impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
+impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     pub(super) async fn handle_controls<'a>(
         &mut self,
         sol: &'a mut ResponseSlot,
@@ -46,27 +45,21 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
                     .execute_controls(sol, ControlMode::Select, &controls)
                     .await;
                 if let Ok(CommandStatus::Success) = result {
-                    // Sample after the async control callback so the select timeout starts when
-                    // the selection completes, not when the request arrived.
-                    self.state.select = Some(SelectState::new(
-                        seq,
-                        request_hash,
-                        self.clock.now(),
-                        controls.hash(),
-                    ));
+                    // Started by the next call into the core, so the select timeout starts when
+                    // the async select callbacks completed, not when the request arrived.
+                    self.state.selection =
+                        Selection::Pending(PendingSelect::new(seq, request_hash, controls.hash()));
                 }
                 (result, staged)
             }
             ControlRequest::Operate { selection } => {
                 // The OPERATE has already ended the selection, so it is used at most once.
-                let matched = selection.ok_or(CommandStatus::NoSelect).and_then(|s| {
-                    s.match_operate(
-                        self.clock.now(),
-                        self.config.select_timeout,
-                        seq,
-                        controls.hash(),
-                    )
-                });
+                let matched = match selection {
+                    Selection::Active(s) => {
+                        s.match_operate(self.now, self.config.select_timeout, seq, controls.hash())
+                    }
+                    Selection::None | Selection::Pending(_) => Err(CommandStatus::NoSelect),
+                };
                 match matched {
                     Err(status) => sol.build(|cursor| {
                         controls.respond_with_status(cursor, status).map(|_| status)
@@ -102,7 +95,7 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
             return;
         };
         let limit = ControlLimit::new(self.config.max_controls_per_request);
-        let mut tx = ControlTransaction::new(&mut self.application, SilentDatabase::new(&self.db));
+        let mut tx = ControlTransaction::new(&mut self.application, &mut self.db);
         controls.operate_no_ack(&mut tx, limit).await;
         tx.finish().await;
     }
@@ -116,7 +109,7 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
         controls: &ControlCollection<'_>,
     ) -> (Result<CommandStatus, scursor::WriteError>, Staged<'a>) {
         let limit = ControlLimit::new(self.config.max_controls_per_request);
-        let mut tx = ControlTransaction::new(&mut self.application, SilentDatabase::new(&self.db));
+        let mut tx = ControlTransaction::new(&mut self.application, &mut self.db);
         let built = sol
             .build_async(async |cursor| {
                 controls

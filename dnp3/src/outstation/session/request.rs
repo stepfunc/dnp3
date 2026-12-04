@@ -9,19 +9,20 @@ use xxhash_rust::xxh64::xxh64;
 use super::context::SessionContext;
 use super::phase::{Answer, SolTx};
 use super::response::ResponseSlot;
-use super::state::{FragmentType, Intake, LastValidRequest, Received};
+use super::state::{FragmentType, Intake, LastValidRequest, Received, SessionState};
 use crate::app::parse::parser::{HeaderCollection, Request};
 use crate::app::{
     ControlField, FunctionCode, HeaderParseError, Iin, Iin2, ObjectParseError, ResponseFunction,
     ResponseHeader, Sequence,
 };
 use crate::decode::AppDecodeLevel;
+use crate::outstation::control::select::Selection;
+use crate::outstation::database::{select_read, DatabaseAccess};
 use crate::outstation::read_log::Tracing;
 use crate::outstation::traits::OutstationApplication;
 use crate::transport::{FragmentAddr, FragmentInfo, TransportData};
-use crate::util::clock::MonotonicClock;
 
-impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
+impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     /// Filter and classify one incoming fragment or link-layer message. Every accepted fragment or
     /// link-layer message counts as link activity for keep-alive, and every request or unknown
     /// function ends any active control selection (except a retry of the SELECT).
@@ -36,7 +37,7 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
     ) -> Option<Intake<'a>> {
         let fragment = match input {
             TransportData::LinkLayerMessage(_) => {
-                self.keep_alive.on_activity(self.clock.now());
+                self.keep_alive.on_activity(self.now);
                 return None;
             }
             TransportData::Fragment(fragment) => fragment,
@@ -53,7 +54,7 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
             }
         }
 
-        self.keep_alive.on_activity(self.clock.now());
+        self.keep_alive.on_activity(self.now);
 
         let parsed = match crate::transport::parse_fragment(
             self.parse_options,
@@ -63,7 +64,7 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
             Ok(parsed) => parsed,
             Err(HeaderParseError::UnknownFunction(seq, _)) => {
                 // Unknown function ends any active selection (TB2016-001).
-                self.state.select = None;
+                self.state.selection = Selection::None;
                 return Some(Intake::UnknownFunction(fragment.info.addr, seq));
             }
             Err(HeaderParseError::InsufficientBytes) => {
@@ -84,7 +85,7 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
             return Some(Intake::Confirm(fragment.info.addr, request.header));
         }
 
-        let classified = self.classify(fragment.info, request)?;
+        let classified = self.state.classify(fragment.info, request)?;
         Some(Intake::Request(Received {
             info: fragment.info,
             header: request.header,
@@ -129,7 +130,7 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
                 // repeated READ. We deliberately answer it as a new READ instead: the fresh
                 // response carries current values, and events that were never confirmed are still
                 // buffered, so they are reported again.
-                let iin2 = self.db.select(&objects);
+                let iin2 = select_read(&mut self.db, &objects);
                 let tx = self.publish_read_response(sol, info.addr, true, seq, iin2);
                 self.state.last_valid_request = Some(LastValidRequest::new(seq, hash));
                 Answer::Respond(tx)
@@ -199,84 +200,17 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
 
     /// If a deferred READ is pending, select it and publish its first response fragment into `sol`.
     pub(super) fn stage_deferred_read(&mut self, sol: &mut ResponseSlot) -> Option<SolTx> {
-        let deferred = self.state.deferred_read.select(&mut self.db)?;
+        let deferred_read = &mut self.state.deferred_read;
+        // checked before locking: an idle poll with nothing deferred must not take the lock
+        if !deferred_read.is_set() {
+            return None;
+        }
+        let deferred = self.db.with_database(|db| deferred_read.select(db))?;
         tracing::info!("handling deferred READ request");
         let tx =
             self.publish_read_response(sol, deferred.info.addr, true, deferred.seq, deferred.iin2);
         self.state.last_valid_request = Some(LastValidRequest::new(deferred.seq, deferred.hash));
         Some(tx)
-    }
-
-    /// Classify a request against the last valid request and update selection state.
-    ///
-    /// Returns `None` if a SELECT repeats the active selection's sequence number with different
-    /// contents (IEEE 1815-2012 Table 4-9). Otherwise ends any active selection, passing it to a
-    /// `NewNonRead` (for OPERATE) unless the request is a retry of the SELECT itself (4.4.4 Rule 4
-    /// and Table 4-9).
-    fn classify<'a>(
-        &mut self,
-        info: FragmentInfo,
-        request: Request<'a>,
-    ) -> Option<FragmentType<'a>> {
-        if let Some(mode) = info.broadcast {
-            self.state.select = None;
-            return Some(FragmentType::Broadcast {
-                mode,
-                objects: request.objects,
-            });
-        }
-
-        let this_hash = xxh64(request.raw_fragment, 0);
-
-        let object_headers = match request.objects {
-            Ok(x) => x,
-            Err(err) => {
-                self.state.select = None;
-                return Some(FragmentType::MalformedRequest(this_hash, err));
-            }
-        };
-
-        let is_repeat = self.state.last_valid_request.is_some_and(|last| {
-            last.seq == request.header.control.seq && last.request_hash == this_hash
-        });
-
-        if request.header.function == FunctionCode::Read {
-            self.state.select = None;
-            return Some(if is_repeat {
-                FragmentType::RepeatRead(this_hash, object_headers)
-            } else {
-                FragmentType::NewRead(this_hash, object_headers)
-            });
-        }
-
-        if is_repeat {
-            // Keep the selection only when this repeat is a retry of the SELECT itself.
-            if !self
-                .state
-                .select
-                .is_some_and(|select| select.request_hash() == this_hash)
-            {
-                self.state.select = None;
-            }
-            return Some(FragmentType::RepeatNonRead);
-        }
-
-        if request.header.function == FunctionCode::Select
-            && self
-                .state
-                .select
-                .is_some_and(|select| select.seq() == request.header.control.seq)
-        {
-            tracing::warn!("discarding SELECT that repeats the selection's sequence number with different contents");
-            return None;
-        }
-
-        let selection = self.state.select.take();
-        Some(FragmentType::NewNonRead {
-            hash: this_hash,
-            objects: object_headers,
-            selection,
-        })
     }
 
     fn publish_read_response(
@@ -287,11 +221,15 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
         seq: Sequence,
         iin2: Iin2,
     ) -> SolTx {
-        let (result, staged) = sol.build(|cursor| Ok(self.db.write_response_headers(cursor)));
+        let (result, staged) = sol.build(|cursor| {
+            Ok(self
+                .db
+                .with_database(|db| db.write_response_headers(cursor)))
+        });
         let header = match result {
             Ok(info) if !info.complete && !staged.has_objects() => {
                 tracing::error!("unable to make progress writing a READ response");
-                self.db.reset();
+                self.db.with_database(|db| db.reset());
                 ResponseHeader::new(
                     ControlField::response(seq, fir, true, false),
                     ResponseFunction::Response,
@@ -309,6 +247,74 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
             }
         };
         self.publish_solicited(to, staged.with_header(header))
+    }
+}
+
+impl SessionState {
+    /// Classify a request against the last valid request and update selection state.
+    ///
+    /// Returns `None` if a SELECT repeats the active selection's sequence number with different
+    /// contents (IEEE 1815-2012 Table 4-9). Otherwise ends any active selection, passing it to a
+    /// `NewNonRead` (for OPERATE) unless the request is a retry of the SELECT itself (4.4.4 Rule 4
+    /// and Table 4-9).
+    fn classify<'a>(
+        &mut self,
+        info: FragmentInfo,
+        request: Request<'a>,
+    ) -> Option<FragmentType<'a>> {
+        if let Some(mode) = info.broadcast {
+            self.selection = Selection::None;
+            return Some(FragmentType::Broadcast {
+                mode,
+                objects: request.objects,
+            });
+        }
+
+        let this_hash = xxh64(request.raw_fragment, 0);
+
+        let object_headers = match request.objects {
+            Ok(x) => x,
+            Err(err) => {
+                self.selection = Selection::None;
+                return Some(FragmentType::MalformedRequest(this_hash, err));
+            }
+        };
+
+        let is_repeat = self.last_valid_request.is_some_and(|last| {
+            last.seq == request.header.control.seq && last.request_hash == this_hash
+        });
+
+        if request.header.function == FunctionCode::Read {
+            self.selection = Selection::None;
+            return Some(if is_repeat {
+                FragmentType::RepeatRead(this_hash, object_headers)
+            } else {
+                FragmentType::NewRead(this_hash, object_headers)
+            });
+        }
+
+        if is_repeat {
+            // Keep the selection only when this repeat is a retry of the SELECT itself.
+            if !matches!(self.selection, Selection::Active(select) if select.request_hash() == this_hash)
+            {
+                self.selection = Selection::None;
+            }
+            return Some(FragmentType::RepeatNonRead);
+        }
+
+        if request.header.function == FunctionCode::Select
+            && matches!(self.selection, Selection::Active(select) if select.seq() == request.header.control.seq)
+        {
+            tracing::warn!("discarding SELECT that repeats the selection's sequence number with different contents");
+            return None;
+        }
+
+        let selection = std::mem::take(&mut self.selection);
+        Some(FragmentType::NewNonRead {
+            hash: this_hash,
+            objects: object_headers,
+            selection,
+        })
     }
 }
 

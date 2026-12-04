@@ -7,15 +7,16 @@
 use super::context::SessionContext;
 use super::response::Slots;
 use super::state::{
-    ConfirmWaitInfo, ExpectedConfirm, FragmentType, Intake, ResponseKind, ResponseSeries,
-    SolConfirmWait, UnsolConfirmWait, UnsolicitedState, UnsolicitedWaitKind,
+    ConfirmWaitInfo, ExpectedConfirm, FragmentType, Intake, KeepAlive, ResponseKind,
+    ResponseSeries, SolConfirmWait, UnsolConfirmWait, UnsolicitedState, UnsolicitedWaitKind,
 };
 use crate::app::{FunctionCode, ResponseHeader, Sequence};
 use crate::decode::AppDecodeLevel;
+use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::BroadcastAction;
 use crate::outstation::traits::OutstationApplication;
 use crate::transport::{FragmentAddr, Outbound, TransportData};
-use crate::util::clock::{MonotonicClock, MonotonicTime};
+use crate::util::clock::MonotonicTime;
 
 /// Encapsulated outstation application-layer phase state machine.
 ///
@@ -49,10 +50,10 @@ impl Phase {
     /// token is held, until [`Self::sent`] commits the post-send phase. If the token is dropped
     /// instead, the next `poll` offers the transmission again, unless an input or
     /// [`Self::reset`] discards it first.
-    pub(super) fn poll<'a, A: OutstationApplication, C: MonotonicClock>(
+    pub(super) fn poll<'a, A: OutstationApplication, D: DatabaseAccess>(
         &mut self,
         slots: &'a mut Slots,
-        ctx: &mut SessionContext<A, C>,
+        ctx: &mut SessionContext<A, D>,
     ) -> PollOutcome<'a> {
         let waiting = match self.begin(slots, ctx).on_poll(slots, ctx) {
             Active::Waiting(waiting) => waiting,
@@ -67,17 +68,17 @@ impl Phase {
                 }
             },
         };
-        let outcome = PollOutcome::Wait(waiting.deadline(ctx));
+        let outcome = PollOutcome::Wait(waiting.deadline(ctx.state.unsolicited, ctx.keep_alive));
         self.state = State::Waiting(waiting);
         outcome
     }
 
     /// Process one incoming fragment or link-layer message, leaving `self` in [`State::InFlight`]
     /// while awaiting callbacks.
-    pub(super) async fn input<A: OutstationApplication, C: MonotonicClock>(
+    pub(super) async fn input<A: OutstationApplication, D: DatabaseAccess>(
         &mut self,
         slots: &mut Slots,
-        ctx: &mut SessionContext<A, C>,
+        ctx: &mut SessionContext<A, D>,
         input: TransportData<'_>,
         app_decode_level: AppDecodeLevel,
     ) {
@@ -91,9 +92,9 @@ impl Phase {
 
     /// Commit the post-send transition once the transmission [`Self::poll`] returned finishes
     /// writing. The transmit token's borrow keeps the phase staged until then.
-    pub(super) fn sent<A: OutstationApplication, C: MonotonicClock>(
+    pub(super) fn sent<A: OutstationApplication, D: DatabaseAccess>(
         &mut self,
-        ctx: &mut SessionContext<A, C>,
+        ctx: &mut SessionContext<A, D>,
     ) {
         if let State::Staged(staged) = self.state {
             self.state = State::Waiting(staged.on_sent(ctx));
@@ -102,10 +103,10 @@ impl Phase {
 
     /// Take the active phase out, leaving [`State::InFlight`] in place. If a previous `input` was
     /// dropped while in flight, reset per-connection state and the database before proceeding.
-    fn begin<A: OutstationApplication, C: MonotonicClock>(
+    fn begin<A: OutstationApplication, D: DatabaseAccess>(
         &mut self,
         slots: &mut Slots,
-        ctx: &mut SessionContext<A, C>,
+        ctx: &mut SessionContext<A, D>,
     ) -> Active {
         match std::mem::replace(&mut self.state, State::InFlight) {
             State::Waiting(waiting) => Active::Waiting(waiting),
@@ -172,11 +173,11 @@ impl StagedState {
     }
 
     /// Commit the post-send transition once this transmission finishes writing.
-    fn on_sent<A: OutstationApplication, C: MonotonicClock>(
+    fn on_sent<A: OutstationApplication, D: DatabaseAccess>(
         self,
-        ctx: &mut SessionContext<A, C>,
+        ctx: &mut SessionContext<A, D>,
     ) -> Waiting {
-        let confirm_deadline = || ctx.clock.deadline(ctx.config.confirm_timeout.into());
+        let confirm_deadline = ctx.deadline(ctx.config.confirm_timeout.into());
         match self {
             Self::Idle(IdleTx::Solicited(SolTx {
                 awaits: Some(series),
@@ -185,20 +186,20 @@ impl StagedState {
                 ctx.application.on_solicited_confirm_wait(series.ecsn);
                 Waiting::SolConfirmWait(SolConfirmWait {
                     series,
-                    deadline: confirm_deadline(),
+                    deadline: confirm_deadline,
                 })
             }
             Self::Idle(IdleTx::Unsolicited { seq, kind }) => {
                 ctx.application.on_unsolicited_confirm_wait(seq);
                 Waiting::UnsolConfirmWait(UnsolConfirmWait {
                     seq,
-                    deadline: confirm_deadline(),
+                    deadline: confirm_deadline,
                     solicited: None,
                     kind,
                 })
             }
             Self::Idle(IdleTx::LinkStatus) => {
-                ctx.keep_alive.on_activity(ctx.clock.now());
+                ctx.keep_alive.on_activity(ctx.now);
                 Waiting::Idle
             }
             Self::Idle(IdleTx::Solicited(SolTx { awaits: None, .. }) | IdleTx::Transient(_)) => {
@@ -206,20 +207,20 @@ impl StagedState {
             }
 
             Self::SolWait(mut wait, _) => {
-                wait.deadline = confirm_deadline();
+                wait.deadline = confirm_deadline;
                 Waiting::SolConfirmWait(wait)
             }
 
             Self::UnsolWait(mut wait, UnsolTx::Solicited(sol)) => {
                 wait.solicited = sol.awaits.map(|series| ExpectedConfirm {
                     ecsn: series.ecsn,
-                    deadline: confirm_deadline(),
+                    deadline: confirm_deadline,
                 });
                 Waiting::UnsolConfirmWait(wait)
             }
             Self::UnsolWait(wait, UnsolTx::Transient(_)) => Waiting::UnsolConfirmWait(wait),
             Self::UnsolWait(mut wait, UnsolTx::Retry) => {
-                wait.deadline = confirm_deadline();
+                wait.deadline = confirm_deadline;
                 Waiting::UnsolConfirmWait(wait)
             }
         }
@@ -262,10 +263,10 @@ enum Active {
 
 impl Active {
     /// Drive timers and outbound staging, leaving any already-staged transmission intact.
-    fn on_poll<A: OutstationApplication, C: MonotonicClock>(
+    fn on_poll<A: OutstationApplication, D: DatabaseAccess>(
         self,
         slots: &mut Slots,
-        ctx: &mut SessionContext<A, C>,
+        ctx: &mut SessionContext<A, D>,
     ) -> Self {
         let waiting = match self {
             Self::Staged(staged) => return Self::Staged(staged),
@@ -274,18 +275,18 @@ impl Active {
 
         match waiting {
             Waiting::SolConfirmWait(wait) => {
-                if !ctx.clock.has_reached(wait.deadline) {
+                if !ctx.has_reached(wait.deadline) {
                     return Self::sol_wait(wait);
                 }
                 ctx.application
                     .on_solicited_confirm_timeout(wait.series.ecsn);
                 tracing::warn!("confirm timeout");
-                ctx.db.reset();
+                ctx.db.with_database(|db| db.reset());
                 Self::idle_poll(slots, ctx)
             }
 
             Waiting::UnsolConfirmWait(wait) => {
-                if !ctx.clock.has_reached(wait.deadline) {
+                if !ctx.has_reached(wait.deadline) {
                     return Self::unsol_wait(wait);
                 }
                 Self::unsol_confirm_timeout(wait, slots, ctx)
@@ -296,10 +297,10 @@ impl Active {
     }
 
     /// Process one incoming fragment or link-layer message, dropping any previously staged tx.
-    async fn on_input<A: OutstationApplication, C: MonotonicClock>(
+    async fn on_input<A: OutstationApplication, D: DatabaseAccess>(
         self,
         slots: &mut Slots,
-        ctx: &mut SessionContext<A, C>,
+        ctx: &mut SessionContext<A, D>,
         intake: Intake<'_>,
     ) -> Self {
         let waiting = match self {
@@ -315,9 +316,9 @@ impl Active {
         }
     }
 
-    fn idle_poll<A: OutstationApplication, C: MonotonicClock>(
+    fn idle_poll<A: OutstationApplication, D: DatabaseAccess>(
         slots: &mut Slots,
-        ctx: &mut SessionContext<A, C>,
+        ctx: &mut SessionContext<A, D>,
     ) -> Self {
         // Priority order in Idle: deferred READ -> keep-alive -> unsolicited.
         // Keep-alive runs before unsolicited so an unconfirmed NULL unsolicited loop cannot starve
@@ -326,7 +327,7 @@ impl Active {
             return Self::stage_idle(IdleTx::Solicited(sol));
         }
 
-        if ctx.keep_alive.is_due(ctx.clock.now()) {
+        if ctx.keep_alive.is_due(ctx.now) {
             return Self::stage_idle(IdleTx::LinkStatus);
         }
 
@@ -337,16 +338,16 @@ impl Active {
         Self::idle()
     }
 
-    fn unsol_confirm_timeout<A: OutstationApplication, C: MonotonicClock>(
+    fn unsol_confirm_timeout<A: OutstationApplication, D: DatabaseAccess>(
         wait: UnsolConfirmWait,
         slots: &mut Slots,
-        ctx: &mut SessionContext<A, C>,
+        ctx: &mut SessionContext<A, D>,
     ) -> Self {
         match wait.kind {
             UnsolicitedWaitKind::Null => {
                 ctx.application
                     .on_unsolicited_confirm_timeout(wait.seq, false);
-                ctx.db.reset();
+                ctx.db.with_database(|db| db.reset());
                 ctx.state.unsolicited = UnsolicitedState::NullRequired;
                 Self::idle_poll(slots, ctx)
             }
@@ -362,7 +363,7 @@ impl Active {
                     return Self::stage_unsol(wait, UnsolTx::Retry);
                 }
 
-                ctx.db.reset();
+                ctx.db.with_database(|db| db.reset());
                 ctx.state.unsolicited = UnsolicitedState::Ready {
                     retry_at: Some(ctx.new_unsolicited_retry_deadline()),
                 };
@@ -371,9 +372,9 @@ impl Active {
         }
     }
 
-    async fn idle_input<A: OutstationApplication, C: MonotonicClock>(
+    async fn idle_input<A: OutstationApplication, D: DatabaseAccess>(
         slots: &mut Slots,
-        ctx: &mut SessionContext<A, C>,
+        ctx: &mut SessionContext<A, D>,
         intake: Intake<'_>,
     ) -> Self {
         match intake {
@@ -406,10 +407,10 @@ impl Active {
         }
     }
 
-    async fn sol_wait_input<A: OutstationApplication, C: MonotonicClock>(
+    async fn sol_wait_input<A: OutstationApplication, D: DatabaseAccess>(
         wait: SolConfirmWait,
         slots: &mut Slots,
-        ctx: &mut SessionContext<A, C>,
+        ctx: &mut SessionContext<A, D>,
         intake: Intake<'_>,
     ) -> Self {
         match intake {
@@ -461,16 +462,16 @@ impl Active {
             intake @ (Intake::UnknownFunction(..) | Intake::Request(_)) => {
                 ctx.application.on_solicited_confirm_wait_new_request();
                 tracing::info!("aborting solicited response due to new request");
-                ctx.db.reset();
+                ctx.db.with_database(|db| db.reset());
                 Self::idle_input(slots, ctx, intake).await
             }
         }
     }
 
-    async fn unsol_wait_input<A: OutstationApplication, C: MonotonicClock>(
+    async fn unsol_wait_input<A: OutstationApplication, D: DatabaseAccess>(
         mut wait: UnsolConfirmWait,
         slots: &mut Slots,
-        ctx: &mut SessionContext<A, C>,
+        ctx: &mut SessionContext<A, D>,
         intake: Intake<'_>,
     ) -> Self {
         match intake {
@@ -502,7 +503,7 @@ impl Active {
                     // IEEE 1815-2012 Table 6-1 rows 20, 21 and 30: only the expected confirm,
                     // before its timeout.
                     wait.solicited
-                        .take_if(|expected| ctx.clock.has_reached(expected.deadline));
+                        .take_if(|expected| ctx.has_reached(expected.deadline));
                     if wait
                         .solicited
                         .take_if(|expected| expected.ecsn == seq)
@@ -608,19 +609,20 @@ impl Waiting {
     }
 
     /// Next timer deadline relevant while waiting.
-    fn deadline<A: OutstationApplication, C: MonotonicClock>(
+    fn deadline(
         &self,
-        ctx: &SessionContext<A, C>,
+        unsolicited: UnsolicitedState,
+        keep_alive: KeepAlive,
     ) -> Option<MonotonicTime> {
         match *self {
             Self::SolConfirmWait(wait) => Some(wait.deadline),
             Self::UnsolConfirmWait(wait) => Some(wait.deadline),
             Self::Idle => {
-                let unsol = match ctx.state.unsolicited {
+                let unsol = match unsolicited {
                     UnsolicitedState::Ready { retry_at } => retry_at,
                     UnsolicitedState::Disabled | UnsolicitedState::NullRequired => None,
                 };
-                match (unsol, ctx.keep_alive.next_deadline()) {
+                match (unsol, keep_alive.next_deadline()) {
                     (Some(a), Some(b)) => Some(a.min(b)),
                     (a, b) => a.or(b),
                 }

@@ -142,11 +142,15 @@ fn write_and_extract(points: &Points, (variation, event): Read) -> Vec<(HeaderIn
     let request = [group, var, QualifierCode::AllObjects.as_u8()];
     let headers =
         HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &request).unwrap();
-    assert_eq!(handle.select(&headers), Iin2::default());
+    assert_eq!(select_read(&mut handle, &headers), Iin2::default());
 
     let mut buffer = vec![0; 8192];
     let mut cursor = WriteCursor::new(&mut buffer);
-    assert!(handle.write_response_headers(&mut cursor).complete);
+    assert!(
+        handle
+            .with_database_silent(|db| db.write_response_headers(&mut cursor))
+            .complete
+    );
 
     let (result, recorder) = extract(cursor.written());
     result.unwrap();

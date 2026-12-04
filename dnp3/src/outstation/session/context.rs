@@ -11,54 +11,71 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::Timeout;
 use crate::link::EndpointAddress;
 use crate::outstation::config::OutstationConfig;
-use crate::outstation::database::DatabaseHandle;
+use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
 use crate::phys::PhysAddr;
 use crate::transport::FragmentAddr;
-use crate::util::clock::MonotonicClock;
+use crate::util::clock::MonotonicTime;
 
-/// Protocol state, database handle, handlers, and clock owned by [`super::core::OutstationCore`]
-/// separately from its active [`super::phase::Phase`] and response [`super::response::Slots`].
-pub(super) struct SessionContext<A: OutstationApplication, C: MonotonicClock> {
+/// Protocol state, database owner, handlers, and the time of the current call, owned by
+/// [`super::core::OutstationCore`] separately from its active [`super::phase::Phase`] and response
+/// [`super::response::Slots`].
+pub(super) struct SessionContext<A: OutstationApplication, D: DatabaseAccess> {
     pub(super) config: SessionConfig,
     pub(super) parse_options: ParseOptions,
     pub(super) destination: FragmentAddr,
     pub(super) state: SessionState,
     pub(super) keep_alive: KeepAlive,
-    pub(super) db: DatabaseHandle,
+    pub(super) db: D,
     pub(super) application: A,
-    pub(super) clock: C,
+    /// The time the driver passed to the call in progress
+    pub(super) now: MonotonicTime,
 }
 
-impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
+impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     pub(super) fn new(
         config: &OutstationConfig,
-        phys_addr: PhysAddr,
-        db: DatabaseHandle,
+        db: D,
+        max_read_selection: u16,
         application: A,
-        clock: C,
+        now: MonotonicTime,
     ) -> Self {
-        let session_config = SessionConfig::from(config);
-        let state = SessionState::new(db.max_read_selection(), config.unsolicited);
+        let state = SessionState::new(max_read_selection, config.unsolicited);
         let destination = FragmentAddr {
             link: config.master_address,
-            phys: phys_addr,
+            phys: PhysAddr::NONE,
         };
-        let now = clock.now();
         Self {
-            config: session_config,
+            config: SessionConfig::from(config),
             parse_options: config.parse_options(),
             destination,
             state,
             keep_alive: KeepAlive::new(config.keep_alive, now),
             db,
             application,
-            clock,
+            now,
         }
     }
 
+    /// Take the time of a call from the driver. A selection that a SELECT made since the last
+    /// call starts its timeout now, after the select callbacks completed.
+    pub(super) fn enter(&mut self, now: MonotonicTime) {
+        self.now = now;
+        self.state.selection.start(now);
+    }
+
+    /// The time `delay` from now
+    pub(super) fn deadline(&self, delay: Duration) -> MonotonicTime {
+        self.now.saturating_add(delay)
+    }
+
+    /// True once now has reached `target`
+    pub(super) fn has_reached(&self, target: MonotonicTime) -> bool {
+        self.now >= target
+    }
+
     pub(super) fn reset(&mut self) {
-        self.db.reset();
+        self.db.with_database(|db| db.reset());
         self.state.reset();
     }
 
@@ -71,7 +88,7 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
     pub(super) async fn clear_written_events(&mut self) {
         self.application.begin_confirm();
         let application = &mut self.application;
-        let state = self.db.with_database_silent(|db| {
+        let state = self.db.with_database(|db| {
             db.inner
                 .clear_written_events(&mut |id| application.event_cleared(id))
         });
@@ -80,6 +97,7 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
 }
 
 pub(super) struct SessionConfig {
+    pub(super) outstation_address: EndpointAddress,
     pub(super) confirm_timeout: Timeout,
     pub(super) select_timeout: Timeout,
     pub(super) broadcast: bool,
@@ -92,6 +110,7 @@ pub(super) struct SessionConfig {
 impl From<&OutstationConfig> for SessionConfig {
     fn from(config: &OutstationConfig) -> Self {
         SessionConfig {
+            outstation_address: config.outstation_address,
             confirm_timeout: config.confirm_timeout,
             select_timeout: config.select_timeout,
             broadcast: config.broadcast,
