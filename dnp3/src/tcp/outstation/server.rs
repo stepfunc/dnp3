@@ -316,15 +316,13 @@ mod tests {
     use super::*;
     use crate::app::{MaybeAsync, NullListener};
     use crate::outstation::{
-        DefaultControlHandler, OutstationApplication, OutstationConfig, OutstationHandle,
+        OutstationApplication, OutstationConfig, OutstationHandle, OutstationTask,
     };
     use crate::tcp::accept::test_util::{
         expect_attempt_gaps, Fault, FaultyListener, Peers, LOOPBACK, RESET, UNKNOWN,
     };
     use crate::tcp::accept::ACCEPT_ERROR_DELAY;
-    use crate::util::test_support::{
-        self, outstation_builder, watchdog, NullApplication, NullInformation,
-    };
+    use crate::util::test_support::{self, outstation_builder, watchdog, NullApplication};
     use std::time::Duration;
     use tokio::sync::mpsc;
 
@@ -334,20 +332,15 @@ mod tests {
 
     /// Add the outstation `config` describes to `server`, returning its handle and the future
     /// that runs it with `application`
-    fn add_outstation_no_spawn(
+    fn add_outstation_no_spawn<A: OutstationApplication>(
         server: &mut Server,
         config: OutstationConfig,
-        application: Box<dyn OutstationApplication>,
+        application: A,
         listener: Box<dyn Listener<ConnectionState>>,
         filter: AddressFilter,
-    ) -> Result<(OutstationHandle, impl Future<Output = ()> + Send + 'static), FilterError> {
+    ) -> Result<(OutstationHandle, impl Future<Output = ()>), FilterError> {
         let (handle, task) = server.add_outstation(outstation_builder(config), filter, listener)?;
-        let future = task.run(
-            application,
-            Box::new(NullInformation),
-            DefaultControlHandler::create(),
-        );
-        Ok((handle, future))
+        Ok((handle, task.run(application)))
     }
 
     struct ConnectionListener(mpsc::UnboundedSender<ConnectionState>);
@@ -383,7 +376,7 @@ mod tests {
         let (_handle, future) = add_outstation_no_spawn(
             server,
             outstation_config(),
-            Box::new(NullApplication),
+            NullApplication,
             Box::new(ConnectionListener(tx)),
             filter,
         )?;
@@ -420,14 +413,9 @@ mod tests {
             );
             server.tls(server_config(MinTlsVersion::V12));
             let (listener, timeline) = Timeline::new();
-            let (_handle, future) = add_outstation_no_spawn(
-                &mut server,
-                config,
-                Box::new(NullApplication),
-                listener,
-                filter,
-            )
-            .unwrap();
+            let (_handle, future) =
+                add_outstation_no_spawn(&mut server, config, NullApplication, listener, filter)
+                    .unwrap();
             tokio::spawn(future);
             (server, timeline)
         }
@@ -536,7 +524,7 @@ mod tests {
                     let (gone, future) = add_outstation_no_spawn(
                         &mut server,
                         outstation_config(),
-                        Box::new(NullApplication),
+                        NullApplication,
                         crate::app::NullListener::create(),
                         AddressFilter::Exact(LOOPBACK),
                     )
@@ -547,7 +535,7 @@ mod tests {
                     let (_sibling, future) = add_outstation_no_spawn(
                         &mut server,
                         outstation_config(),
-                        Box::new(NullApplication),
+                        NullApplication,
                         listener,
                         AddressFilter::Exact(sibling_ip),
                     )
@@ -967,7 +955,7 @@ mod tests {
             let (handle, future) = add_outstation_no_spawn(
                 &mut server,
                 outstation_config(),
-                Box::new(NullApplication),
+                NullApplication,
                 NullListener::create(),
                 AddressFilter::Any,
             )
@@ -1004,10 +992,14 @@ mod tests {
         /// a server in `LinkErrorMode::Close` with outstation 1024, which sends nothing until it is
         /// asked, running on an in-memory listener
         fn spawn() -> Fixture {
-            spawn_with_app(Box::new(NullApplication))
+            spawn_with_app(|task| tokio::spawn(task.run(NullApplication)))
         }
 
-        fn spawn_with_app(application: Box<dyn OutstationApplication>) -> Fixture {
+        /// [`spawn`] with an outstation that `run` spawns, so the application's type is concrete
+        /// where it's spawned
+        fn spawn_with_app(
+            run: impl FnOnce(OutstationTask) -> tokio::task::JoinHandle<()>,
+        ) -> Fixture {
             let mut config = crate::util::test_support::outstation_config(1024, 1);
             config.unsolicited = false;
             let mut server = Server::new(
@@ -1015,15 +1007,10 @@ mod tests {
                 LinkErrorMode::Close,
             );
             let (listener, states) = Timeline::new();
-            let (outstation, future) = add_outstation_no_spawn(
-                &mut server,
-                config,
-                application,
-                listener,
-                AddressFilter::Any,
-            )
-            .unwrap();
-            let outstation_task = tokio::spawn(future);
+            let (outstation, task) = server
+                .add_outstation(outstation_builder(config), AddressFilter::Any, listener)
+                .unwrap();
+            let outstation_task = run(task);
             let (accept, peers) = FaultyListener::new(&[]);
             let (server, task) = server.router.accept_task(accept, None);
             Fixture {
@@ -1180,20 +1167,14 @@ mod tests {
         }
 
         impl OutstationApplication for GatedAttrApp {
-            fn write_device_attr(
-                &mut self,
-                _attr: crate::app::attr::Attribute,
-            ) -> MaybeAsync<bool> {
+            async fn write_device_attr(&mut self, _attr: crate::app::attr::Attribute<'_>) -> bool {
                 if let Some(started) = self.started.take() {
                     let _sent: Result<(), ()> = started.send(());
                 }
-                let gate = self.gate.take();
-                MaybeAsync::asynchronous(async move {
-                    match gate {
-                        Some(rx) => rx.await.unwrap_or(false),
-                        None => true,
-                    }
-                })
+                match self.gate.take() {
+                    Some(rx) => rx.await.unwrap_or(false),
+                    None => true,
+                }
             }
         }
 
@@ -1243,10 +1224,11 @@ mod tests {
             use crate::app::attr::{AttrProp, AttrSet, OwnedAttrValue, OwnedAttribute};
             let (started_tx, started_rx) = tokio::sync::oneshot::channel();
             let (gate_tx, gate_rx) = tokio::sync::oneshot::channel();
-            let fixture = spawn_with_app(Box::new(GatedAttrApp {
+            let app = GatedAttrApp {
                 started: Some(started_tx),
                 gate: Some(gate_rx),
-            }));
+            };
+            let fixture = spawn_with_app(|task| tokio::spawn(task.run(app)));
             fixture.outstation.transaction(|db| {
                 db.define_attr(
                     AttrProp::writable(),
@@ -1372,7 +1354,7 @@ mod tests {
                 let (stopped, future) = add_outstation_no_spawn(
                     &mut server,
                     outstation_config(),
-                    Box::new(NullApplication),
+                    NullApplication,
                     Box::new(HeldConnected {
                         entered: Some(entered_tx),
                         gate: Some(gate),
@@ -1426,7 +1408,7 @@ mod tests {
                 let (_handle, future) = add_outstation_no_spawn(
                     &mut server,
                     quiet_outstation_1024(),
-                    Box::new(NullApplication),
+                    NullApplication,
                     Box::new(HeldConnected {
                         entered: Some(entered_tx),
                         gate: Some(gate),
@@ -1468,7 +1450,7 @@ mod tests {
                 let (_held, _never_run) = add_outstation_no_spawn(
                     &mut server,
                     outstation_config(),
-                    Box::new(NullApplication),
+                    NullApplication,
                     NullListener::create(),
                     AddressFilter::Exact(LOOPBACK),
                 )

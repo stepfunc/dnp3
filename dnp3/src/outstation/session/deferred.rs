@@ -91,7 +91,7 @@ impl DeferredRead {
         match self.info {
             None => None,
             Some(x) => {
-                let iin2 = database.with_database(|db| {
+                let iin2 = database.with_database_silent(|db| {
                     db.inner
                         .select_read::<Tracing>(self.headers.iter().copied())
                 });

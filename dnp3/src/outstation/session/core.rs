@@ -12,40 +12,30 @@ use crate::decode::AppDecodeLevel;
 use crate::link::EndpointAddress;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::DatabaseHandle;
-use crate::outstation::traits::{ControlHandler, OutstationApplication, OutstationInformation};
+use crate::outstation::traits::OutstationApplication;
 use crate::phys::PhysAddr;
 use crate::transport::{Outbound, TransportData};
 use crate::util::clock::{MonotonicClock, MonotonicTime};
 
 /// Sans-I/O DNP3 outstation application-layer protocol state machine.
-pub(super) struct OutstationCore<C: MonotonicClock> {
+pub(super) struct OutstationCore<A: OutstationApplication, C: MonotonicClock> {
     phase: Phase,
     slots: Slots,
-    ctx: SessionContext<C>,
+    ctx: SessionContext<A, C>,
 }
 
-impl<C: MonotonicClock> OutstationCore<C> {
+impl<A: OutstationApplication, C: MonotonicClock> OutstationCore<A, C> {
     pub(super) fn new(
         config: &OutstationConfig,
         phys_addr: PhysAddr,
         db: DatabaseHandle,
-        application: Box<dyn OutstationApplication>,
-        information: Box<dyn OutstationInformation>,
-        control_handler: Box<dyn ControlHandler>,
+        application: A,
         clock: C,
     ) -> Self {
         Self {
             phase: Phase::idle(),
             slots: Slots::new(config),
-            ctx: SessionContext::new(
-                config,
-                phys_addr,
-                db,
-                application,
-                information,
-                control_handler,
-                clock,
-            ),
+            ctx: SessionContext::new(config, phys_addr, db, application, clock),
         }
     }
 
@@ -67,7 +57,7 @@ impl<C: MonotonicClock> OutstationCore<C> {
 
     /// Drive timers and outbound staging, returning either a [`Transmit`] borrow token to write or
     /// the next timer deadline to wait on.
-    pub(super) fn poll(&mut self) -> Output<'_, C> {
+    pub(super) fn poll(&mut self) -> Output<'_, A, C> {
         match self.phase.poll(&mut self.slots, &mut self.ctx) {
             PollOutcome::Wait(deadline) => Output::Wait(deadline),
             PollOutcome::Transmit(outbound) => Output::Transmit(Transmit {
@@ -96,9 +86,9 @@ impl<C: MonotonicClock> OutstationCore<C> {
 
 /// Output of [`OutstationCore::poll`].
 #[must_use]
-pub(super) enum Output<'a, C: MonotonicClock> {
+pub(super) enum Output<'a, A: OutstationApplication, C: MonotonicClock> {
     /// Transmit this payload, then call [`Transmit::sent`] once the write completes.
-    Transmit(Transmit<'a, C>),
+    Transmit(Transmit<'a, A, C>),
     /// Nothing to transmit now; wait for incoming input, database updates, or the next timer
     /// deadline.
     Wait(Option<MonotonicTime>),
@@ -112,13 +102,13 @@ pub(super) enum Output<'a, C: MonotonicClock> {
 /// Dropping `Transmit` without calling [`Self::sent`] leaves the transmission staged, so the next
 /// `poll` offers it again.
 #[must_use]
-pub(super) struct Transmit<'a, C: MonotonicClock> {
+pub(super) struct Transmit<'a, A: OutstationApplication, C: MonotonicClock> {
     outbound: Outbound<'a>,
     phase: &'a mut Phase,
-    ctx: &'a mut SessionContext<C>,
+    ctx: &'a mut SessionContext<A, C>,
 }
 
-impl<'a, C: MonotonicClock> Transmit<'a, C> {
+impl<'a, A: OutstationApplication, C: MonotonicClock> Transmit<'a, A, C> {
     /// The payload to write to the transport.
     pub(super) fn outbound(&self) -> Outbound<'a> {
         self.outbound

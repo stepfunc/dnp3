@@ -8,81 +8,112 @@ use crate::attr::FfiAttrValue;
 use dnp3::app::attr::{AnyAttribute, Attribute, FloatType};
 use dnp3::app::control::*;
 use dnp3::app::*;
-use dnp3::outstation::database::{DatabaseHandle, EventClass};
+use dnp3::outstation::database::{DatabaseAccess, DatabaseHandle, EventClass};
 use dnp3::outstation::*;
 use std::ffi::CString;
+use std::future::{ready, Future};
 
 use crate::ffi;
 
-impl OutstationApplication for ffi::OutstationApplication {
+/// The binding interfaces an outstation runs with, as one Rust application
+pub(crate) struct Application {
+    app: ffi::OutstationApplication,
+    info: ffi::OutstationInformation,
+    controls: ffi::ControlHandler,
+    /// lent to the foreign freeze and control callbacks, which may run transactions on it; it's
+    /// never locked while they run
+    database: DatabaseHandle,
+}
+
+impl Application {
+    pub(crate) fn new(
+        app: ffi::OutstationApplication,
+        info: ffi::OutstationInformation,
+        controls: ffi::ControlHandler,
+        database: DatabaseHandle,
+    ) -> Self {
+        Self {
+            app,
+            info,
+            controls,
+            database,
+        }
+    }
+}
+
+impl OutstationApplication for Application {
     fn get_processing_delay_ms(&self) -> u16 {
-        ffi::OutstationApplication::get_processing_delay_ms(self).unwrap_or(0)
+        ffi::OutstationApplication::get_processing_delay_ms(&self.app).unwrap_or(0)
     }
 
-    fn write_absolute_time(&mut self, time: Timestamp) -> Result<(), RequestError> {
-        ffi::OutstationApplication::write_absolute_time(self, time.raw_value())
+    fn write_absolute_time(
+        &mut self,
+        time: Timestamp,
+    ) -> impl Future<Output = Result<(), RequestError>> {
+        let result = ffi::OutstationApplication::write_absolute_time(&self.app, time.raw_value())
             .map(|res| res.into())
-            .unwrap_or(Err(RequestError::NotSupported))
+            .unwrap_or(Err(RequestError::NotSupported));
+        ready(result)
     }
 
     fn get_application_iin(&self) -> ApplicationIin {
-        ffi::OutstationApplication::get_application_iin(self)
+        ffi::OutstationApplication::get_application_iin(&self.app)
             .map(|iin| iin.into())
             .unwrap_or_default()
     }
 
-    fn cold_restart(&mut self) -> Option<RestartDelay> {
-        ffi::OutstationApplication::cold_restart(self).and_then(|delay| delay.into())
+    fn cold_restart(&mut self) -> impl Future<Output = Option<RestartDelay>> {
+        ready(ffi::OutstationApplication::cold_restart(&self.app).and_then(|delay| delay.into()))
     }
 
-    fn warm_restart(&mut self) -> Option<RestartDelay> {
-        ffi::OutstationApplication::warm_restart(self).and_then(|delay| delay.into())
+    fn warm_restart(&mut self) -> impl Future<Output = Option<RestartDelay>> {
+        ready(ffi::OutstationApplication::warm_restart(&self.app).and_then(|delay| delay.into()))
     }
 
     fn freeze_counter(
         &mut self,
         indices: FreezeIndices,
         freeze_type: FreezeType,
-        database: &mut DatabaseHandle,
-    ) -> Result<(), RequestError> {
+        _database: &mut impl DatabaseAccess,
+    ) -> impl Future<Output = Result<(), RequestError>> {
         let result: Option<ffi::FreezeResult> = match (indices, freeze_type) {
             (FreezeIndices::All, FreezeType::ImmediateFreeze) => {
                 ffi::OutstationApplication::freeze_counters_all(
-                    self,
+                    &self.app,
                     ffi::FreezeType::ImmediateFreeze,
-                    database as *mut _,
+                    &mut self.database as *mut _,
                 )
             }
             (FreezeIndices::All, FreezeType::FreezeAndClear) => {
                 ffi::OutstationApplication::freeze_counters_all(
-                    self,
+                    &self.app,
                     ffi::FreezeType::FreezeAndClear,
-                    database as *mut _,
+                    &mut self.database as *mut _,
                 )
             }
             (FreezeIndices::Range(start, stop), FreezeType::ImmediateFreeze) => {
                 ffi::OutstationApplication::freeze_counters_range(
-                    self,
+                    &self.app,
                     start,
                     stop,
                     ffi::FreezeType::ImmediateFreeze,
-                    database as *mut _,
+                    &mut self.database as *mut _,
                 )
             }
             (FreezeIndices::Range(start, stop), FreezeType::FreezeAndClear) => {
                 ffi::OutstationApplication::freeze_counters_range(
-                    self,
+                    &self.app,
                     start,
                     stop,
                     ffi::FreezeType::FreezeAndClear,
-                    database as *mut _,
+                    &mut self.database as *mut _,
                 )
             }
             (FreezeIndices::All, FreezeType::FreezeAtTime(timing)) => {
                 let (time, interval) = timing.get_time_and_interval();
                 ffi::OutstationApplication::freeze_counters_all_at_time(
-                    self,
-                    database as *mut _,
+                    &self.app,
+                    &mut self.database as *mut _,
                     time.raw_value(),
                     interval,
                 )
@@ -90,44 +121,46 @@ impl OutstationApplication for ffi::OutstationApplication {
             (FreezeIndices::Range(start, stop), FreezeType::FreezeAtTime(timing)) => {
                 let (time, interval) = timing.get_time_and_interval();
                 ffi::OutstationApplication::freeze_counters_range_at_time(
-                    self,
+                    &self.app,
                     start,
                     stop,
-                    database as *mut _,
+                    &mut self.database as *mut _,
                     time.raw_value(),
                     interval,
                 )
             }
         };
 
-        result
-            .map(|res| res.into())
-            .unwrap_or(Err(RequestError::NotSupported))
+        ready(
+            result
+                .map(|res| res.into())
+                .unwrap_or(Err(RequestError::NotSupported)),
+        )
     }
 
     fn support_write_analog_dead_bands(&mut self) -> bool {
-        ffi::OutstationApplication::support_write_analog_dead_bands(self).unwrap_or(false)
+        ffi::OutstationApplication::support_write_analog_dead_bands(&self.app).unwrap_or(false)
     }
 
     fn begin_write_analog_dead_bands(&mut self) {
-        ffi::OutstationApplication::begin_write_analog_dead_bands(self)
+        ffi::OutstationApplication::begin_write_analog_dead_bands(&self.app)
     }
 
     fn write_analog_dead_band(&mut self, index: u16, dead_band: f64) {
-        ffi::OutstationApplication::write_analog_dead_band(self, index, dead_band)
+        ffi::OutstationApplication::write_analog_dead_band(&self.app, index, dead_band)
     }
 
-    fn end_write_analog_dead_bands(&mut self) -> MaybeAsync<()> {
-        ffi::OutstationApplication::end_write_analog_dead_bands(self);
-        MaybeAsync::ready(())
+    fn end_write_analog_dead_bands(&mut self) -> impl Future<Output = ()> {
+        ffi::OutstationApplication::end_write_analog_dead_bands(&self.app);
+        ready(())
     }
 
     fn support_assign_class(&mut self) -> bool {
-        ffi::OutstationApplication::support_assign_class(self).unwrap_or(false)
+        ffi::OutstationApplication::support_assign_class(&self.app).unwrap_or(false)
     }
 
     fn begin_assign_class(&mut self) {
-        ffi::OutstationApplication::begin_assign_class(self)
+        ffi::OutstationApplication::begin_assign_class(&self.app)
     }
 
     fn assign_class(
@@ -140,10 +173,10 @@ impl OutstationApplication for ffi::OutstationApplication {
         let point_type = point_type.into();
         match indices {
             PointIndices::All => {
-                ffi::OutstationApplication::assign_class_all(self, point_type, point_class)
+                ffi::OutstationApplication::assign_class_all(&self.app, point_type, point_class)
             }
             PointIndices::Range(start, stop) => ffi::OutstationApplication::assign_class_range(
-                self,
+                &self.app,
                 point_type,
                 start,
                 stop,
@@ -152,16 +185,16 @@ impl OutstationApplication for ffi::OutstationApplication {
         }
     }
 
-    fn end_assign_class(&mut self) -> MaybeAsync<()> {
-        ffi::OutstationApplication::end_assign_class(self);
-        MaybeAsync::ready(())
+    fn end_assign_class(&mut self) -> impl Future<Output = ()> {
+        ffi::OutstationApplication::end_assign_class(&self.app);
+        ready(())
     }
 
-    fn write_device_attr(&mut self, attr: Attribute) -> MaybeAsync<bool> {
+    fn write_device_attr(&mut self, attr: Attribute) -> impl Future<Output = bool> {
         let any = match AnyAttribute::try_from(&attr) {
             Ok(any) => any,
             Err(_) => {
-                return MaybeAsync::ready(false);
+                return ready(false);
             }
         };
 
@@ -169,43 +202,49 @@ impl OutstationApplication for ffi::OutstationApplication {
         match value {
             FfiAttrValue::VariationList(_, _) => {
                 // we can't write a variation list
-                MaybeAsync::ready(false)
+                ready(false)
             }
             FfiAttrValue::String(attr, value) => match CString::new(value) {
                 Ok(str) => {
                     let attr = attr.map(|x| x.into()).unwrap_or(ffi::StringAttr::Unknown);
-                    let res = self.write_string_attr(set.value(), var, attr, &str);
-                    MaybeAsync::ready(res.unwrap_or(false))
+                    let res = self.app.write_string_attr(set.value(), var, attr, &str);
+                    ready(res.unwrap_or(false))
                 }
                 Err(err) => {
                     tracing::warn!("Cannot convert string attribute to CString: {err}");
-                    MaybeAsync::ready(false)
+                    ready(false)
                 }
             },
             FfiAttrValue::Float(attr, value) => {
                 let attr = attr.map(|x| x.into()).unwrap_or(ffi::FloatAttr::Unknown);
                 let res = match value {
-                    FloatType::F32(value) => self.write_float_attr(set.value(), var, attr, value),
-                    FloatType::F64(value) => self.write_double_attr(set.value(), var, attr, value),
+                    FloatType::F32(value) => {
+                        self.app.write_float_attr(set.value(), var, attr, value)
+                    }
+                    FloatType::F64(value) => {
+                        self.app.write_double_attr(set.value(), var, attr, value)
+                    }
                 };
-                MaybeAsync::ready(res.unwrap_or(false))
+                ready(res.unwrap_or(false))
             }
             FfiAttrValue::UInt(attr, value) => {
                 let attr = attr.map(|x| x.into()).unwrap_or(ffi::UintAttr::Unknown);
                 let res = self
+                    .app
                     .write_uint_attr(set.value(), var, attr, value)
                     .unwrap_or(false);
-                MaybeAsync::ready(res)
+                ready(res)
             }
             FfiAttrValue::Int(value) => {
                 let res = self
+                    .app
                     .write_int_attr(set.value(), var, ffi::IntAttr::Unknown, value)
                     .unwrap_or(false);
-                MaybeAsync::ready(res)
+                ready(res)
             }
             FfiAttrValue::Bool(_, _) => {
                 // none of the bool attributes are writable so we ignore this
-                MaybeAsync::ready(false)
+                ready(false)
             }
             FfiAttrValue::OctetString(attr, value) => {
                 let attr = attr
@@ -213,38 +252,302 @@ impl OutstationApplication for ffi::OutstationApplication {
                     .unwrap_or(ffi::OctetStringAttr::Unknown);
                 let mut iter = crate::ByteIterator::new(value);
                 let res = self
+                    .app
                     .write_octet_string_attr(set.value(), var, attr, &mut iter)
                     .unwrap_or(false);
-                MaybeAsync::ready(res)
+                ready(res)
             }
             FfiAttrValue::BitString(value) => {
                 let mut iter = crate::ByteIterator::new(value);
                 let res = self
+                    .app
                     .write_bit_string_attr(set.value(), var, ffi::BitStringAttr::Unknown, &mut iter)
                     .unwrap_or(false);
-                MaybeAsync::ready(res)
+                ready(res)
             }
             FfiAttrValue::DNP3Time(attr, value) => {
                 let attr = attr.map(|x| x.into()).unwrap_or(ffi::TimeAttr::Unknown);
                 let res = self
+                    .app
                     .write_time_attr(set.value(), var, attr, value.raw_value())
                     .unwrap_or(false);
-                MaybeAsync::ready(res)
+                ready(res)
             }
         }
     }
 
     fn begin_confirm(&mut self) {
-        ffi::OutstationApplication::begin_confirm(self)
+        ffi::OutstationApplication::begin_confirm(&self.app)
     }
 
     fn event_cleared(&mut self, id: u64) {
-        ffi::OutstationApplication::event_cleared(self, id);
+        ffi::OutstationApplication::event_cleared(&self.app, id);
     }
 
-    fn end_confirm(&mut self, state: BufferState) -> MaybeAsync<()> {
-        ffi::OutstationApplication::end_confirm(self, state.into());
-        MaybeAsync::ready(())
+    fn end_confirm(&mut self, state: BufferState) -> impl Future<Output = ()> {
+        ffi::OutstationApplication::end_confirm(&self.app, state.into());
+        ready(())
+    }
+
+    fn begin_controls(&mut self) {
+        ffi::ControlHandler::begin_fragment(&self.controls);
+    }
+
+    fn end_controls(&mut self, _database: &mut impl DatabaseAccess) -> impl Future<Output = ()> {
+        ffi::ControlHandler::end_fragment(&self.controls, &mut self.database as *mut _);
+        ready(())
+    }
+
+    fn select_crob(
+        &mut self,
+        control: Group12Var1,
+        index: u16,
+        _database: &mut impl DatabaseAccess,
+    ) -> impl Future<Output = CommandStatus> {
+        let status = ffi::ControlHandler::select_g12v1(
+            &self.controls,
+            control.into(),
+            index,
+            &mut self.database as *mut _,
+        );
+        ready(
+            status
+                .map(|e| e.into())
+                .unwrap_or(CommandStatus::NotSupported),
+        )
+    }
+
+    fn operate_crob(
+        &mut self,
+        control: Group12Var1,
+        index: u16,
+        op_type: OperateType,
+        _database: &mut impl DatabaseAccess,
+    ) -> impl Future<Output = CommandStatus> {
+        let status = ffi::ControlHandler::operate_g12v1(
+            &self.controls,
+            control.into(),
+            index,
+            op_type.into(),
+            &mut self.database as *mut _,
+        );
+        ready(
+            status
+                .map(|e| e.into())
+                .unwrap_or(CommandStatus::NotSupported),
+        )
+    }
+
+    fn select_analog_output_i32(
+        &mut self,
+        control: Group41Var1,
+        index: u16,
+        _database: &mut impl DatabaseAccess,
+    ) -> impl Future<Output = CommandStatus> {
+        let status = ffi::ControlHandler::select_g41v1(
+            &self.controls,
+            control.value,
+            index,
+            &mut self.database as *mut _,
+        );
+        ready(
+            status
+                .map(|e| e.into())
+                .unwrap_or(CommandStatus::NotSupported),
+        )
+    }
+
+    fn operate_analog_output_i32(
+        &mut self,
+        control: Group41Var1,
+        index: u16,
+        op_type: OperateType,
+        _database: &mut impl DatabaseAccess,
+    ) -> impl Future<Output = CommandStatus> {
+        let status = ffi::ControlHandler::operate_g41v1(
+            &self.controls,
+            control.value,
+            index,
+            op_type.into(),
+            &mut self.database as *mut _,
+        );
+        ready(
+            status
+                .map(|e| e.into())
+                .unwrap_or(CommandStatus::NotSupported),
+        )
+    }
+
+    fn select_analog_output_i16(
+        &mut self,
+        control: Group41Var2,
+        index: u16,
+        _database: &mut impl DatabaseAccess,
+    ) -> impl Future<Output = CommandStatus> {
+        let status = ffi::ControlHandler::select_g41v2(
+            &self.controls,
+            control.value,
+            index,
+            &mut self.database as *mut _,
+        );
+        ready(
+            status
+                .map(|e| e.into())
+                .unwrap_or(CommandStatus::NotSupported),
+        )
+    }
+
+    fn operate_analog_output_i16(
+        &mut self,
+        control: Group41Var2,
+        index: u16,
+        op_type: OperateType,
+        _database: &mut impl DatabaseAccess,
+    ) -> impl Future<Output = CommandStatus> {
+        let status = ffi::ControlHandler::operate_g41v2(
+            &self.controls,
+            control.value,
+            index,
+            op_type.into(),
+            &mut self.database as *mut _,
+        );
+        ready(
+            status
+                .map(|e| e.into())
+                .unwrap_or(CommandStatus::NotSupported),
+        )
+    }
+
+    fn select_analog_output_f32(
+        &mut self,
+        control: Group41Var3,
+        index: u16,
+        _database: &mut impl DatabaseAccess,
+    ) -> impl Future<Output = CommandStatus> {
+        let status = ffi::ControlHandler::select_g41v3(
+            &self.controls,
+            control.value,
+            index,
+            &mut self.database as *mut _,
+        );
+        ready(
+            status
+                .map(|e| e.into())
+                .unwrap_or(CommandStatus::NotSupported),
+        )
+    }
+
+    fn operate_analog_output_f32(
+        &mut self,
+        control: Group41Var3,
+        index: u16,
+        op_type: OperateType,
+        _database: &mut impl DatabaseAccess,
+    ) -> impl Future<Output = CommandStatus> {
+        let status = ffi::ControlHandler::operate_g41v3(
+            &self.controls,
+            control.value,
+            index,
+            op_type.into(),
+            &mut self.database as *mut _,
+        );
+        ready(
+            status
+                .map(|e| e.into())
+                .unwrap_or(CommandStatus::NotSupported),
+        )
+    }
+
+    fn select_analog_output_f64(
+        &mut self,
+        control: Group41Var4,
+        index: u16,
+        _database: &mut impl DatabaseAccess,
+    ) -> impl Future<Output = CommandStatus> {
+        let status = ffi::ControlHandler::select_g41v4(
+            &self.controls,
+            control.value,
+            index,
+            &mut self.database as *mut _,
+        );
+        ready(
+            status
+                .map(|e| e.into())
+                .unwrap_or(CommandStatus::NotSupported),
+        )
+    }
+
+    fn operate_analog_output_f64(
+        &mut self,
+        control: Group41Var4,
+        index: u16,
+        op_type: OperateType,
+        _database: &mut impl DatabaseAccess,
+    ) -> impl Future<Output = CommandStatus> {
+        let status = ffi::ControlHandler::operate_g41v4(
+            &self.controls,
+            control.value,
+            index,
+            op_type.into(),
+            &mut self.database as *mut _,
+        );
+        ready(
+            status
+                .map(|e| e.into())
+                .unwrap_or(CommandStatus::NotSupported),
+        )
+    }
+
+    fn on_request_from_idle(&mut self, header: RequestHeader) {
+        ffi::OutstationInformation::process_request_from_idle(&self.info, header.into());
+    }
+
+    fn on_broadcast(&mut self, function: FunctionCode, action: BroadcastAction) {
+        ffi::OutstationInformation::broadcast_received(&self.info, function.into(), action.into());
+    }
+
+    fn on_solicited_confirm_wait(&mut self, ecsn: Sequence) {
+        ffi::OutstationInformation::enter_solicited_confirm_wait(&self.info, ecsn.value());
+    }
+
+    fn on_solicited_confirm_timeout(&mut self, ecsn: Sequence) {
+        ffi::OutstationInformation::solicited_confirm_timeout(&self.info, ecsn.value());
+    }
+
+    fn on_solicited_confirmed(&mut self, ecsn: Sequence) {
+        ffi::OutstationInformation::solicited_confirm_received(&self.info, ecsn.value());
+    }
+
+    fn on_solicited_confirm_wait_new_request(&mut self) {
+        ffi::OutstationInformation::solicited_confirm_wait_new_request(&self.info);
+    }
+
+    fn on_wrong_solicited_confirm_seq(&mut self, ecsn: Sequence, seq: Sequence) {
+        ffi::OutstationInformation::wrong_solicited_confirm_seq(
+            &self.info,
+            ecsn.value(),
+            seq.value(),
+        );
+    }
+
+    fn on_unexpected_confirm(&mut self, unsolicited: bool, seq: Sequence) {
+        ffi::OutstationInformation::unexpected_confirm(&self.info, unsolicited, seq.value());
+    }
+
+    fn on_unsolicited_confirm_wait(&mut self, ecsn: Sequence) {
+        ffi::OutstationInformation::enter_unsolicited_confirm_wait(&self.info, ecsn.value());
+    }
+
+    fn on_unsolicited_confirm_timeout(&mut self, ecsn: Sequence, retry: bool) {
+        ffi::OutstationInformation::unsolicited_confirm_timeout(&self.info, ecsn.value(), retry);
+    }
+
+    fn on_unsolicited_confirmed(&mut self, ecsn: Sequence) {
+        ffi::OutstationInformation::unsolicited_confirmed(&self.info, ecsn.value());
+    }
+
+    fn on_restart_iin_cleared(&mut self) {
+        ffi::OutstationInformation::clear_restart_iin(&self.info);
     }
 }
 
@@ -320,222 +623,6 @@ impl From<ffi::FreezeResult> for Result<(), RequestError> {
             ffi::FreezeResult::ParameterError => Err(RequestError::ParameterError),
             ffi::FreezeResult::NotSupported => Err(RequestError::NotSupported),
         }
-    }
-}
-
-impl OutstationInformation for ffi::OutstationInformation {
-    fn process_request_from_idle(&mut self, header: RequestHeader) {
-        ffi::OutstationInformation::process_request_from_idle(self, header.into());
-    }
-
-    fn broadcast_received(&mut self, function: FunctionCode, action: BroadcastAction) {
-        ffi::OutstationInformation::broadcast_received(self, function.into(), action.into());
-    }
-
-    fn enter_solicited_confirm_wait(&mut self, ecsn: Sequence) {
-        ffi::OutstationInformation::enter_solicited_confirm_wait(self, ecsn.value());
-    }
-
-    fn solicited_confirm_timeout(&mut self, ecsn: Sequence) {
-        ffi::OutstationInformation::solicited_confirm_timeout(self, ecsn.value());
-    }
-
-    fn solicited_confirm_received(&mut self, ecsn: Sequence) {
-        ffi::OutstationInformation::solicited_confirm_received(self, ecsn.value());
-    }
-
-    fn solicited_confirm_wait_new_request(&mut self) {
-        ffi::OutstationInformation::solicited_confirm_wait_new_request(self);
-    }
-
-    fn wrong_solicited_confirm_seq(&mut self, ecsn: Sequence, seq: Sequence) {
-        ffi::OutstationInformation::wrong_solicited_confirm_seq(self, ecsn.value(), seq.value());
-    }
-
-    fn unexpected_confirm(&mut self, unsolicited: bool, seq: Sequence) {
-        ffi::OutstationInformation::unexpected_confirm(self, unsolicited, seq.value());
-    }
-
-    fn enter_unsolicited_confirm_wait(&mut self, ecsn: Sequence) {
-        ffi::OutstationInformation::enter_unsolicited_confirm_wait(self, ecsn.value());
-    }
-
-    fn unsolicited_confirm_timeout(&mut self, ecsn: Sequence, retry: bool) {
-        ffi::OutstationInformation::unsolicited_confirm_timeout(self, ecsn.value(), retry);
-    }
-
-    fn unsolicited_confirmed(&mut self, ecsn: Sequence) {
-        ffi::OutstationInformation::unsolicited_confirmed(self, ecsn.value());
-    }
-
-    fn clear_restart_iin(&mut self) {
-        ffi::OutstationInformation::clear_restart_iin(self);
-    }
-}
-
-impl ControlHandler for ffi::ControlHandler {
-    fn begin_fragment(&mut self) {
-        ffi::ControlHandler::begin_fragment(self);
-    }
-
-    fn end_fragment(&mut self, database: &mut DatabaseHandle) -> MaybeAsync<()> {
-        ffi::ControlHandler::end_fragment(self, database as *mut _);
-        MaybeAsync::ready(())
-    }
-}
-
-impl ControlSupport<Group12Var1> for ffi::ControlHandler {
-    fn select(
-        &mut self,
-        control: Group12Var1,
-        index: u16,
-        database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        ffi::ControlHandler::select_g12v1(self, control.into(), index, database as *mut _)
-            .map(|e| e.into())
-            .unwrap_or(CommandStatus::NotSupported)
-    }
-
-    fn operate(
-        &mut self,
-        control: Group12Var1,
-        index: u16,
-        op_type: OperateType,
-        database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        ffi::ControlHandler::operate_g12v1(
-            self,
-            control.into(),
-            index,
-            op_type.into(),
-            database as *mut _,
-        )
-        .map(|e| e.into())
-        .unwrap_or(CommandStatus::NotSupported)
-    }
-}
-
-impl ControlSupport<Group41Var1> for ffi::ControlHandler {
-    fn select(
-        &mut self,
-        control: Group41Var1,
-        index: u16,
-        database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        ffi::ControlHandler::select_g41v1(self, control.value, index, database as *mut _)
-            .map(|e| e.into())
-            .unwrap_or(CommandStatus::NotSupported)
-    }
-
-    fn operate(
-        &mut self,
-        control: Group41Var1,
-        index: u16,
-        op_type: OperateType,
-        database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        ffi::ControlHandler::operate_g41v1(
-            self,
-            control.value,
-            index,
-            op_type.into(),
-            database as *mut _,
-        )
-        .map(|e| e.into())
-        .unwrap_or(CommandStatus::NotSupported)
-    }
-}
-
-impl ControlSupport<Group41Var2> for ffi::ControlHandler {
-    fn select(
-        &mut self,
-        control: Group41Var2,
-        index: u16,
-        database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        ffi::ControlHandler::select_g41v2(self, control.value, index, database as *mut _)
-            .map(|e| e.into())
-            .unwrap_or(CommandStatus::NotSupported)
-    }
-
-    fn operate(
-        &mut self,
-        control: Group41Var2,
-        index: u16,
-        op_type: OperateType,
-        database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        ffi::ControlHandler::operate_g41v2(
-            self,
-            control.value,
-            index,
-            op_type.into(),
-            database as *mut _,
-        )
-        .map(|e| e.into())
-        .unwrap_or(CommandStatus::NotSupported)
-    }
-}
-
-impl ControlSupport<Group41Var3> for ffi::ControlHandler {
-    fn select(
-        &mut self,
-        control: Group41Var3,
-        index: u16,
-        database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        ffi::ControlHandler::select_g41v3(self, control.value, index, database as *mut _)
-            .map(|e| e.into())
-            .unwrap_or(CommandStatus::NotSupported)
-    }
-
-    fn operate(
-        &mut self,
-        control: Group41Var3,
-        index: u16,
-        op_type: OperateType,
-        database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        ffi::ControlHandler::operate_g41v3(
-            self,
-            control.value,
-            index,
-            op_type.into(),
-            database as *mut _,
-        )
-        .map(|e| e.into())
-        .unwrap_or(CommandStatus::NotSupported)
-    }
-}
-
-impl ControlSupport<Group41Var4> for ffi::ControlHandler {
-    fn select(
-        &mut self,
-        control: Group41Var4,
-        index: u16,
-        database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        ffi::ControlHandler::select_g41v4(self, control.value, index, database as *mut _)
-            .map(|e| e.into())
-            .unwrap_or(CommandStatus::NotSupported)
-    }
-
-    fn operate(
-        &mut self,
-        control: Group41Var4,
-        index: u16,
-        op_type: OperateType,
-        database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        ffi::ControlHandler::operate_g41v4(
-            self,
-            control.value,
-            index,
-            op_type.into(),
-            database as *mut _,
-        )
-        .map(|e| e.into())
-        .unwrap_or(CommandStatus::NotSupported)
     }
 }
 

@@ -101,7 +101,7 @@ restarts on its own: your application does.
 
 ## Counter freezes
 
-When the master freezes counters, use the `DatabaseHandle` you're given to copy each counter to its frozen counter, and with
+When the master freezes counters, use the database access you're given to copy each counter to its frozen counter, and with
 `FREEZE_AND_CLEAR`, also reset the counter to 0. Requests to freeze at a given time and interval are passed to your
 application too.
 

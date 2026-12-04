@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::future::Future;
-use std::pin::Pin;
 
 use tracing::Instrument;
 
@@ -13,10 +12,7 @@ use crate::decode::DecodeLevel;
 use crate::link::reader::LinkModes;
 use crate::outstation::database::{Database, DatabaseConfig};
 use crate::outstation::session::task::{OutstationSetup, OutstationTask as Session};
-use crate::outstation::{
-    ControlHandler, OutstationApplication, OutstationConfig, OutstationHandle,
-    OutstationInformation,
-};
+use crate::outstation::{OutstationApplication, OutstationConfig, OutstationHandle};
 use crate::phys::PhysAddr;
 use crate::session::Session as AnySession;
 use crate::tcp::client::ClientTask;
@@ -48,7 +44,7 @@ impl std::fmt::Debug for OutstationBuilder {
 
 /// An outstation bound to its transport, not yet running
 ///
-/// [`run`](Self::run) takes the outstation's handlers and returns the future to spawn. Dropping
+/// [`run`](Self::run) takes the outstation's application and returns the future to spawn. Dropping
 /// the task without running it shuts the outstation down: requests through its handle fail with
 /// [`Shutdown`](crate::app::Shutdown).
 #[must_use = "an OutstationTask does nothing unless you call .run()"]
@@ -74,13 +70,6 @@ pub(crate) enum Transport {
     ),
     Udp(OutstationUdpConfig),
     Server(ServerRoute),
-}
-
-/// The handlers an outstation is given when it runs
-struct Handlers {
-    application: Box<dyn OutstationApplication>,
-    information: Box<dyn OutstationInformation>,
-    control_handler: Box<dyn ControlHandler>,
 }
 
 impl OutstationBuilder {
@@ -144,33 +133,23 @@ impl OutstationBuilder {
 }
 
 impl OutstationTask {
-    /// The future that runs the outstation with its handlers
+    /// The future that runs the outstation with its application
     ///
     /// It completes when the outstation is shut down with [`OutstationHandle::shutdown`], or when
     /// every clone of its handle has been dropped. An outstation added to a
     /// [`Server`](crate::tcp::Server) also completes when the server stops or is dropped, and the
     /// server holds a clone of its handle until then.
-    pub fn run(
-        self,
-        application: Box<dyn OutstationApplication>,
-        information: Box<dyn OutstationInformation>,
-        control_handler: Box<dyn ControlHandler>,
-    ) -> impl Future<Output = ()> + Send + 'static {
-        let handlers = Handlers {
-            application,
-            information,
-            control_handler,
-        };
-        // boxed so that the crate that polls it, which may not be this one, reaches the session
-        // through a vtable instead of compiling it again
-        let future: Pin<Box<dyn Future<Output = ()> + Send>> =
-            Box::pin(self.transport.run(self.setup, handlers));
-        future
+    ///
+    /// The future is `Send` when the application and the futures its methods return are, so
+    /// `tokio::spawn(task.run(app))` works for an ordinary application; one holding `!Send` state
+    /// runs on a local executor instead.
+    pub fn run<A: OutstationApplication>(self, application: A) -> impl Future<Output = ()> {
+        self.transport.run(self.setup, application)
     }
 }
 
 impl Transport {
-    async fn run(self, setup: OutstationSetup, handlers: Handlers) {
+    async fn run<A: OutstationApplication>(self, setup: OutstationSetup, application: A) {
         match self {
             Self::TcpClient(client) => {
                 let name = client.handler.endpoint_span_name();
@@ -180,8 +159,8 @@ impl Transport {
                     tracing::info_span!("dnp3-outstation-tcp-client", "endpoint" = ?name)
                 };
                 let link_modes = LinkModes::stream(client.link_error_mode);
-                let session = session(Enabled::No, link_modes, PhysAddr::None, setup, handlers);
-                ClientTask::new(AnySession::outstation(session), client)
+                let session = session(Enabled::No, link_modes, PhysAddr::None, setup, application);
+                ClientTask::new(AnySession::new(session), client)
                     .run()
                     .instrument(span)
                     .await
@@ -194,9 +173,9 @@ impl Transport {
                     LinkModes::serial(),
                     PhysAddr::None,
                     setup,
-                    handlers,
+                    application,
                 );
-                crate::serial::task::SerialTask::new(port, held, AnySession::outstation(session))
+                crate::serial::task::SerialTask::new(port, held, AnySession::new(session))
                     .run()
                     .instrument(span)
                     .await
@@ -204,42 +183,30 @@ impl Transport {
             Self::Udp(config) => {
                 let span = tracing::info_span!("dnp3-outstation-udp", "endpoint" = ?config.local);
                 let phys = PhysAddr::Udp(config.remote);
-                let session = session(Enabled::Yes, config.link_modes(), phys, setup, handlers);
-                UdpTask::new(
-                    AnySession::outstation(session),
-                    config.factory(),
-                    config.retry,
-                )
-                .run()
-                .instrument(span)
-                .await
+                let session = session(Enabled::Yes, config.link_modes(), phys, setup, application);
+                UdpTask::new(AnySession::new(session), config.factory(), config.retry)
+                    .run()
+                    .instrument(span)
+                    .await
             }
             Self::Server(route) => {
                 let span = route.span(setup.config.outstation_address.raw_value());
                 let link_modes = route.link_modes;
-                let session = session(Enabled::Yes, link_modes, PhysAddr::None, setup, handlers);
+                let session = session(Enabled::Yes, link_modes, PhysAddr::None, setup, application);
                 route.into_adapter(session).run().instrument(span).await
             }
         }
     }
 }
 
-fn session(
+fn session<A: OutstationApplication>(
     enabled: Enabled,
     link_modes: LinkModes,
     phys: PhysAddr,
     setup: OutstationSetup,
-    handlers: Handlers,
-) -> Session {
-    Session::with_transport(
-        enabled,
-        link_modes,
-        phys,
-        setup,
-        handlers.application,
-        handlers.information,
-        handlers.control_handler,
-    )
+    application: A,
+) -> Session<A> {
+    Session::with_transport(enabled, link_modes, phys, setup, application)
 }
 
 #[cfg(test)]

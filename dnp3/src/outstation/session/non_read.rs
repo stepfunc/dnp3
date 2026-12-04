@@ -15,13 +15,14 @@ use crate::app::variations::{Group52Var1, Group52Var2};
 use crate::app::{FunctionCode, Iin, Iin2, ResponseHeader, Sequence};
 use crate::outstation::control::select::SelectState;
 use crate::outstation::database::assign::Assignments;
-use crate::outstation::database::EventClass;
+use crate::outstation::database::{EventClass, SilentDatabase};
 use crate::outstation::target::{FreezeTarget, Selector};
+use crate::outstation::traits::OutstationApplication;
 use crate::outstation::traits::{FreezeInterval, FreezeType, RestartDelay};
 use crate::util::clock::MonotonicClock;
 use crate::util::skipped::Skipped;
 
-impl<C: MonotonicClock> SessionContext<C> {
+impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
     pub(super) async fn handle_non_read<'a>(
         &mut self,
         sol: &'a mut ResponseSlot,
@@ -50,11 +51,11 @@ impl<C: MonotonicClock> SessionContext<C> {
                 sol.empty(header)
             }
             FunctionCode::ColdRestart => {
-                let delay = self.application.cold_restart();
+                let delay = self.application.cold_restart().await;
                 handle_restart(sol, seq, delay)
             }
             FunctionCode::WarmRestart => {
-                let delay = self.application.warm_restart();
+                let delay = self.application.warm_restart().await;
                 handle_restart(sol, seq, delay)
             }
             // Controls
@@ -85,29 +86,36 @@ impl<C: MonotonicClock> SessionContext<C> {
                 return None;
             }
             FunctionCode::ImmediateFreeze => {
-                let header =
-                    self.handle_freeze(seq, object_headers, function, FreezeType::ImmediateFreeze);
+                let header = self
+                    .handle_freeze(seq, object_headers, function, FreezeType::ImmediateFreeze)
+                    .await;
                 sol.empty(header)
             }
             FunctionCode::ImmediateFreezeNoResponse => {
-                self.handle_freeze(seq, object_headers, function, FreezeType::ImmediateFreeze);
+                self.handle_freeze(seq, object_headers, function, FreezeType::ImmediateFreeze)
+                    .await;
                 return None;
             }
             FunctionCode::FreezeClear => {
-                let header =
-                    self.handle_freeze(seq, object_headers, function, FreezeType::FreezeAndClear);
+                let header = self
+                    .handle_freeze(seq, object_headers, function, FreezeType::FreezeAndClear)
+                    .await;
                 sol.empty(header)
             }
             FunctionCode::FreezeClearNoResponse => {
-                self.handle_freeze(seq, object_headers, function, FreezeType::FreezeAndClear);
+                self.handle_freeze(seq, object_headers, function, FreezeType::FreezeAndClear)
+                    .await;
                 return None;
             }
             FunctionCode::FreezeAtTime => {
-                let header = self.handle_freeze_at_time(seq, object_headers, function);
+                let header = self
+                    .handle_freeze_at_time(seq, object_headers, function)
+                    .await;
                 sol.empty(header)
             }
             FunctionCode::FreezeAtTimeNoResponse => {
-                self.handle_freeze_at_time(seq, object_headers, function);
+                self.handle_freeze_at_time(seq, object_headers, function)
+                    .await;
                 return None;
             }
             FunctionCode::EnableUnsolicited => {
@@ -191,7 +199,7 @@ impl<C: MonotonicClock> SessionContext<C> {
         }
         if let Err(iin2) = self
             .db
-            .with_database(|db| db.inner.assign_classes(&object_headers))
+            .with_database_silent(|db| db.inner.assign_classes(&object_headers))
         {
             return ResponseHeader::solicited(seq, Iin::default() | iin2);
         }
@@ -204,14 +212,14 @@ impl<C: MonotonicClock> SessionContext<C> {
                 assignment.class,
             );
         }
-        self.application.end_assign_class().get().await;
+        self.application.end_assign_class().await;
         ResponseHeader::solicited(seq, Iin::default())
     }
 
-    pub(super) fn handle_freeze(
+    pub(super) async fn handle_freeze(
         &mut self,
         seq: Sequence,
-        object_headers: HeaderCollection,
+        object_headers: HeaderCollection<'_>,
         function: FunctionCode,
         freeze_type: FreezeType,
     ) -> ResponseHeader {
@@ -219,17 +227,19 @@ impl<C: MonotonicClock> SessionContext<C> {
         let mut selector = Selector::new(function);
 
         for header in object_headers.iter() {
-            iin |= self.handle_freeze_header(&mut selector, freeze_type, header);
+            iin |= self
+                .handle_freeze_header(&mut selector, freeze_type, header)
+                .await;
         }
         selector.log();
 
         ResponseHeader::solicited(seq, iin)
     }
 
-    pub(super) fn handle_freeze_at_time(
+    pub(super) async fn handle_freeze_at_time(
         &mut self,
         seq: Sequence,
-        object_headers: HeaderCollection,
+        object_headers: HeaderCollection<'_>,
         function: FunctionCode,
     ) -> ResponseHeader {
         let mut iin = Iin::default();
@@ -260,11 +270,13 @@ impl<C: MonotonicClock> SessionContext<C> {
                             iin.iin2 |= Iin2::PARAMETER_ERROR;
                         }
                         Some(x) => {
-                            iin |= self.handle_freeze_header(
-                                &mut selector,
-                                FreezeType::FreezeAtTime(x),
-                                header,
-                            );
+                            iin |= self
+                                .handle_freeze_header(
+                                    &mut selector,
+                                    FreezeType::FreezeAtTime(x),
+                                    header,
+                                )
+                                .await;
                         }
                     }
                 }
@@ -279,16 +291,17 @@ impl<C: MonotonicClock> SessionContext<C> {
         ResponseHeader::solicited(seq, iin)
     }
 
-    fn handle_freeze_header(
+    async fn handle_freeze_header(
         &mut self,
         selector: &mut Selector,
         freeze_type: FreezeType,
-        header: ObjectHeader,
+        header: ObjectHeader<'_>,
     ) -> Iin2 {
         match selector.select::<FreezeTarget>(header) {
             Ok(indices) => self
                 .application
-                .freeze_counter(indices, freeze_type, &mut self.db)
+                .freeze_counter(indices, freeze_type, &mut SilentDatabase::new(&self.db))
+                .await
                 .map_or_else(|err| err.into(), |_| Iin2::default()),
             Err(err) => err,
         }

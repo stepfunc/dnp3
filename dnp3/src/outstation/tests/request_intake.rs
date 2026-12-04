@@ -652,7 +652,7 @@ async fn disable_unsolicited_in_the_unsolicited_confirm_wait_is_the_last_request
     .await;
 }
 
-// ---------- process_request_from_idle ----------
+// ---------- on_request_from_idle ----------
 
 /// requests and confirms in idle are reported, but not a request with an unknown function code
 #[tokio::test]

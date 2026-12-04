@@ -343,17 +343,11 @@ fn create_outstation(cli: &CliArgs) -> OutstationBuilder {
     // ANCHOR_END: outstation_builder
 }
 
-/// Spawn the outstation's task with the example's handlers
+/// Spawn the outstation's task with the example's application
 fn spawn_outstation(task: OutstationTask) {
     // ANCHOR: run_outstation_task
-    tokio::spawn(task.run(
-        // customizable trait that controls outstation behavior
-        Box::new(ExampleOutstationApplication::new()),
-        // customizable trait to receive events about what the outstation is doing
-        Box::new(ExampleOutstationInformation),
-        // customizable trait to process control requests from the master
-        Box::new(ExampleControlHandler),
-    ));
+    // the application's callbacks decide what the outstation does with requests
+    tokio::spawn(task.run(ExampleOutstationApplication::new()));
     // ANCHOR_END: run_outstation_task
 }
 
@@ -647,7 +641,7 @@ impl OutstationApplication for ExampleOutstationApplication {
         }
     }
 
-    fn write_absolute_time(&mut self, time: Timestamp) -> Result<(), RequestError> {
+    async fn write_absolute_time(&mut self, time: Timestamp) -> Result<(), RequestError> {
         // a real device sets its clock here, and sets need_time again when its clock drifts
         tracing::info!("write absolute time: {time}");
         self.need_time = false;
@@ -656,11 +650,11 @@ impl OutstationApplication for ExampleOutstationApplication {
     // ANCHOR_END: time_sync
 
     // ANCHOR: freeze
-    fn freeze_counter(
+    async fn freeze_counter(
         &mut self,
         indices: FreezeIndices,
         freeze_type: FreezeType,
-        database: &mut DatabaseHandle,
+        database: &mut impl DatabaseAccess,
     ) -> Result<(), RequestError> {
         let clear = match freeze_type {
             FreezeType::ImmediateFreeze => false,
@@ -673,7 +667,7 @@ impl OutstationApplication for ExampleOutstationApplication {
             FreezeIndices::Range(start, stop) => (start, stop.min(POINT_COUNT - 1)),
         };
         tracing::info!("freeze counters {start} to {stop} (clear: {clear})");
-        database.transaction(|db| {
+        database.with_database(|db| {
             for index in start..=stop {
                 if let Some(counter) = Get::<Counter>::get(db, index) {
                     let time = get_current_time();
@@ -703,9 +697,8 @@ impl OutstationApplication for ExampleOutstationApplication {
         tracing::info!("change analog dead-band {index} to {dead_band}");
     }
 
-    fn end_write_analog_dead_bands(&mut self) -> MaybeAsync<()> {
+    async fn end_write_analog_dead_bands(&mut self) {
         tracing::info!("end writing analog dead-bands: save them here");
-        MaybeAsync::ready(())
     }
 
     fn support_assign_class(&mut self) -> bool {
@@ -725,55 +718,45 @@ impl OutstationApplication for ExampleOutstationApplication {
         tracing::info!("assign class {class:?} to {point_type:?} {indices:?}");
     }
 
-    fn end_assign_class(&mut self) -> MaybeAsync<()> {
+    async fn end_assign_class(&mut self) {
         tracing::info!("end assigning classes: save them here");
-        MaybeAsync::ready(())
     }
     // ANCHOR_END: save_changes
 
-    fn write_device_attr(&mut self, attr: Attribute) -> MaybeAsync<bool> {
+    async fn write_device_attr(&mut self, attr: Attribute<'_>) -> bool {
         tracing::info!("write device attribute: {:?}", attr);
         // Allow writing any attribute that has been defined as writable
-        MaybeAsync::ready(true)
+        true
     }
-}
 
-// ANCHOR: control_handler
-struct ExampleControlHandler;
-impl ControlHandler for ExampleControlHandler {}
-
-impl ControlSupport<Group12Var1> for ExampleControlHandler {
-    fn select(
+    // ANCHOR: control_handler
+    async fn select_crob(
         &mut self,
         control: Group12Var1,
         index: u16,
-        _database: &mut DatabaseHandle,
+        _database: &mut impl DatabaseAccess,
     ) -> CommandStatus {
-        if index < POINT_COUNT
-            && (control.code.op_type == OpType::LatchOn || control.code.op_type == OpType::LatchOff)
-        {
+        if index < POINT_COUNT && is_latch(control) {
             CommandStatus::Success
         } else {
             CommandStatus::NotSupported
         }
     }
 
-    fn operate(
+    async fn operate_crob(
         &mut self,
         control: Group12Var1,
         index: u16,
         op_type: OperateType,
-        database: &mut DatabaseHandle,
+        database: &mut impl DatabaseAccess,
     ) -> CommandStatus {
         tracing::info!(
             "operate {:?} on binary output {index} via {op_type:?}",
             control.code.op_type
         );
-        if index < POINT_COUNT
-            && (control.code.op_type == OpType::LatchOn || control.code.op_type == OpType::LatchOff)
-        {
+        if index < POINT_COUNT && is_latch(control) {
             let status = control.code.op_type == OpType::LatchOn;
-            database.transaction(|db| {
+            database.with_database(|db| {
                 db.update(
                     index,
                     &BinaryOutputStatus::new(status, Flags::ONLINE, get_current_time()),
@@ -785,125 +768,115 @@ impl ControlSupport<Group12Var1> for ExampleControlHandler {
             CommandStatus::NotSupported
         }
     }
-}
 
-impl ExampleControlHandler {
-    fn select_analog_output(&self, index: u16) -> CommandStatus {
-        if index < POINT_COUNT {
-            CommandStatus::Success
-        } else {
-            CommandStatus::NotSupported
-        }
-    }
-
-    fn operate_analog_output(
-        &self,
-        value: f64,
-        index: u16,
-        database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        if index < POINT_COUNT {
-            database.transaction(|db| {
-                db.update(
-                    index,
-                    &AnalogOutputStatus::new(value, Flags::ONLINE, get_current_time()),
-                    UpdateOptions::detect_event(),
-                );
-            });
-            CommandStatus::Success
-        } else {
-            CommandStatus::NotSupported
-        }
-    }
-}
-
-impl ControlSupport<Group41Var1> for ExampleControlHandler {
-    fn select(
+    async fn select_analog_output_i32(
         &mut self,
         _control: Group41Var1,
         index: u16,
-        _database: &mut DatabaseHandle,
+        _database: &mut impl DatabaseAccess,
     ) -> CommandStatus {
-        self.select_analog_output(index)
+        select_analog_output(index)
     }
 
-    fn operate(
+    async fn operate_analog_output_i32(
         &mut self,
         control: Group41Var1,
         index: u16,
         _op_type: OperateType,
-        database: &mut DatabaseHandle,
+        database: &mut impl DatabaseAccess,
     ) -> CommandStatus {
-        self.operate_analog_output(control.value as f64, index, database)
+        operate_analog_output(control.value as f64, index, database)
     }
-}
 
-impl ControlSupport<Group41Var2> for ExampleControlHandler {
-    fn select(
+    async fn select_analog_output_i16(
         &mut self,
         _control: Group41Var2,
         index: u16,
-        _database: &mut DatabaseHandle,
+        _database: &mut impl DatabaseAccess,
     ) -> CommandStatus {
-        self.select_analog_output(index)
+        select_analog_output(index)
     }
 
-    fn operate(
+    async fn operate_analog_output_i16(
         &mut self,
         control: Group41Var2,
         index: u16,
         _op_type: OperateType,
-        database: &mut DatabaseHandle,
+        database: &mut impl DatabaseAccess,
     ) -> CommandStatus {
-        self.operate_analog_output(control.value as f64, index, database)
+        operate_analog_output(control.value as f64, index, database)
     }
-}
 
-impl ControlSupport<Group41Var3> for ExampleControlHandler {
-    fn select(
+    async fn select_analog_output_f32(
         &mut self,
         _control: Group41Var3,
         index: u16,
-        _database: &mut DatabaseHandle,
+        _database: &mut impl DatabaseAccess,
     ) -> CommandStatus {
-        self.select_analog_output(index)
+        select_analog_output(index)
     }
 
-    fn operate(
+    async fn operate_analog_output_f32(
         &mut self,
         control: Group41Var3,
         index: u16,
         _op_type: OperateType,
-        database: &mut DatabaseHandle,
+        database: &mut impl DatabaseAccess,
     ) -> CommandStatus {
-        self.operate_analog_output(control.value as f64, index, database)
+        operate_analog_output(control.value as f64, index, database)
     }
-}
 
-impl ControlSupport<Group41Var4> for ExampleControlHandler {
-    fn select(
+    async fn select_analog_output_f64(
         &mut self,
         _control: Group41Var4,
         index: u16,
-        _database: &mut DatabaseHandle,
+        _database: &mut impl DatabaseAccess,
     ) -> CommandStatus {
-        self.select_analog_output(index)
+        select_analog_output(index)
     }
 
-    fn operate(
+    async fn operate_analog_output_f64(
         &mut self,
         control: Group41Var4,
         index: u16,
         _op_type: OperateType,
-        database: &mut DatabaseHandle,
+        database: &mut impl DatabaseAccess,
     ) -> CommandStatus {
-        self.operate_analog_output(control.value, index, database)
+        operate_analog_output(control.value, index, database)
+    }
+    // ANCHOR_END: control_handler
+}
+
+fn is_latch(control: Group12Var1) -> bool {
+    control.code.op_type == OpType::LatchOn || control.code.op_type == OpType::LatchOff
+}
+
+fn select_analog_output(index: u16) -> CommandStatus {
+    if index < POINT_COUNT {
+        CommandStatus::Success
+    } else {
+        CommandStatus::NotSupported
     }
 }
-// ANCHOR_END: control_handler
 
-struct ExampleOutstationInformation;
-impl OutstationInformation for ExampleOutstationInformation {}
+fn operate_analog_output(
+    value: f64,
+    index: u16,
+    database: &mut impl DatabaseAccess,
+) -> CommandStatus {
+    if index < POINT_COUNT {
+        database.with_database(|db| {
+            db.update(
+                index,
+                &AnalogOutputStatus::new(value, Flags::ONLINE, get_current_time()),
+                UpdateOptions::detect_event(),
+            );
+        });
+        CommandStatus::Success
+    } else {
+        CommandStatus::NotSupported
+    }
+}
 
 /// Logs each state change of a connection, client or serial port
 struct LogListener {

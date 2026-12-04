@@ -12,7 +12,7 @@ use tracing::Instrument;
 use crate::app::{Listener, Shutdown};
 use crate::link::reader::LinkModes;
 use crate::outstation::session::task::OutstationTask;
-use crate::outstation::ConnectionState;
+use crate::outstation::{ConnectionState, OutstationApplication};
 use crate::phys::PhysLayer;
 use crate::tcp::session_slot::{session_slot, SessionInbox, SessionOffer};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
@@ -67,7 +67,10 @@ impl ServerRoute {
         }
     }
 
-    pub(crate) fn into_adapter(self, task: OutstationTask) -> SessionAdapter {
+    pub(crate) fn into_adapter<A: OutstationApplication>(
+        self,
+        task: OutstationTask<A>,
+    ) -> SessionAdapter<A> {
         SessionAdapter {
             inbox: self.inbox,
             task,
@@ -77,13 +80,13 @@ impl ServerRoute {
 }
 
 /// Wraps an outstation task allowing it to receive new physical layers from a server component
-pub(crate) struct SessionAdapter {
+pub(crate) struct SessionAdapter<A: OutstationApplication> {
     inbox: SessionInbox,
-    task: OutstationTask,
+    task: OutstationTask<A>,
     listener: Box<dyn Listener<ConnectionState>>,
 }
 
-impl SessionAdapter {
+impl<A: OutstationApplication> SessionAdapter<A> {
     async fn wait_for_session(&mut self) -> Result<NewSession, Shutdown> {
         loop {
             tokio::select! {

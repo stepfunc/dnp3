@@ -19,6 +19,7 @@ Access the database in a transaction two ways:
 1. Call `Outstation.transaction` to acquire a locked reference and make changes.
 
 2. `ControlHandler` callbacks and `OutstationApplication` freeze operations provide a `DatabaseHandle` with an identical `transaction` method.
+   In Rust, they provide a `DatabaseAccess`, whose `with_database` method works the same way.
 
 The database stays locked while a transaction runs, so the transaction must not wait for space in the outstation's
 request queue, as `enable`, `disable` and `set_decode_level` can; the outstation's own `shutdown` never waits. For the

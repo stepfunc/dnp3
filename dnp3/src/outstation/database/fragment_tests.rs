@@ -45,7 +45,6 @@ use crate::app::{FunctionCode, QualifierCode, ResponseHeader, Timestamp, Variati
 use crate::master::extract_recorder::{extract, Value};
 use crate::master::HeaderInfo;
 use crate::outstation::database::*;
-use crate::outstation::OutstationApplication;
 
 /// The largest solicited fragment
 const LARGEST: usize = 65535;
@@ -441,10 +440,6 @@ impl Spec {
 
 // ---------- writing fragments ----------
 
-struct Confirms;
-
-impl OutstationApplication for Confirms {}
-
 /// Write fragments of `size` bytes until the response is complete, returning what master
 /// extraction reports across all of them
 fn write_fragments(spec: &Spec, size: usize, max_fragments: usize) -> Vec<(HeaderInfo, Value)> {
@@ -469,7 +464,7 @@ fn write_fragments(spec: &Spec, size: usize, max_fragments: usize) -> Vec<(Heade
             return values;
         }
         // the master confirms the fragment
-        handle.transaction(|db| db.inner.clear_written_events(&mut Confirms));
+        handle.transaction(|db| db.inner.clear_written_events(&mut |_| {}));
     }
     panic!("the response is not complete after {max_fragments} fragments");
 }

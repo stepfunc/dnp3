@@ -8,6 +8,13 @@ slug: /api/outstation/controls
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
+:::note
+In Rust, the control callbacks are methods of `OutstationApplication`: one `select_*` and one `operate_*` method per
+control object (`select_crob`, `operate_crob`, `select_analog_output_i32` and so on), with `begin_controls` and
+`end_controls` in place of `beginFragment` and `endFragment`. They can be `async`, and the outstation awaits each one
+before it answers. The bindings keep the separate `ControlHandler` interface this page describes.
+:::
+
 The `ControlHandler` interface receives control requests. When a request results in at least one `select` or `operate` callback, the callbacks are preceded by `beginFragment` and followed by `endFragment`, useful
 for handling operations atomically or in batches. These two methods are not called if no control callback runs.
 
@@ -40,11 +47,12 @@ The `operate*` methods of `ControlHandler` are called when the outstation receiv
 * `DIRECT_OPERATE` function code (single-pass control with response).
 * `DIRECT_OPERATE_NO_RESPONSE` function code (single-pass control without a response).
 
-A `DatabaseHandle` reference lets you update point values in response to controls. Typically used for `BinaryOutputStatus` and `AnalogOutputStatus`, but you can update other types too—for example, tracking control operations in a counter.
+A `DatabaseHandle` reference (in Rust, a `DatabaseAccess` with a `with_database` method) lets you update point values in response to controls. Typically used for `BinaryOutputStatus` and `AnalogOutputStatus`, but you can update other types too—for example, tracking control operations in a counter.
 
 :::tip
 Every call to `DatabaseHandle.transaction` locks and unlocks a mutex. Since DNP3 can carry multiple controls in a single message, the most
-efficient way to update feedback points is to do a single transaction in the `ControlHandler.end_fragment` method.
+efficient way to update feedback points is to do a single transaction in the `ControlHandler.end_fragment` method
+(`end_controls` in Rust).
 :::
 
 The OperateType enum lets you identify which of the three operate function codes invoked the method. You can probably ignore this value. The specification

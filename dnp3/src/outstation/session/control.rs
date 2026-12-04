@@ -14,10 +14,11 @@ use crate::outstation::control::collection::{
     ControlCollection, ControlLimit, ControlMode, ControlTransaction,
 };
 use crate::outstation::control::select::SelectState;
-use crate::outstation::traits::OperateType;
+use crate::outstation::database::SilentDatabase;
+use crate::outstation::traits::{OperateType, OutstationApplication};
 use crate::util::clock::MonotonicClock;
 
-impl<C: MonotonicClock> SessionContext<C> {
+impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
     pub(super) async fn handle_controls<'a>(
         &mut self,
         sol: &'a mut ResponseSlot,
@@ -100,11 +101,10 @@ impl<C: MonotonicClock> SessionContext<C> {
         let Some(controls) = controls(object_headers) else {
             return;
         };
-        let max_controls_per_request = self.config.max_controls_per_request;
-        ControlTransaction::execute(self.control_handler.as_mut(), &mut self.db, |tx, db| {
-            controls.operate_no_ack(tx, db, ControlLimit::new(max_controls_per_request))
-        })
-        .await;
+        let limit = ControlLimit::new(self.config.max_controls_per_request);
+        let mut tx = ControlTransaction::new(&mut self.application, SilentDatabase::new(&self.db));
+        controls.operate_no_ack(&mut tx, limit).await;
+        tx.finish().await;
     }
 
     /// Execute the controls and build the response that echoes them, returning their overall
@@ -115,23 +115,17 @@ impl<C: MonotonicClock> SessionContext<C> {
         mode: ControlMode,
         controls: &ControlCollection<'_>,
     ) -> (Result<CommandStatus, scursor::WriteError>, Staged<'a>) {
-        let max_controls_per_request = self.config.max_controls_per_request;
-        ControlTransaction::execute(
-            self.control_handler.as_mut(),
-            &mut self.db,
-            move |tx, db| {
-                sol.build(|cursor| {
-                    controls.execute_with_response(
-                        cursor,
-                        mode,
-                        tx,
-                        db,
-                        ControlLimit::new(max_controls_per_request),
-                    )
-                })
-            },
-        )
-        .await
+        let limit = ControlLimit::new(self.config.max_controls_per_request);
+        let mut tx = ControlTransaction::new(&mut self.application, SilentDatabase::new(&self.db));
+        let built = sol
+            .build_async(async |cursor| {
+                controls
+                    .execute_with_response(cursor, mode, &mut tx, limit)
+                    .await
+            })
+            .await;
+        tx.finish().await;
+        built
     }
 }
 

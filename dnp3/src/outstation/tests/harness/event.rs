@@ -21,6 +21,18 @@ pub(crate) enum Control {
     G41V4(Group41Var4, u16),
 }
 
+impl Control {
+    pub(crate) fn index(&self) -> u16 {
+        match self {
+            Self::G12V1(_, index)
+            | Self::G41V1(_, index)
+            | Self::G41V2(_, index)
+            | Self::G41V3(_, index)
+            | Self::G41V4(_, index) => *index,
+        }
+    }
+}
+
 /// the g41v2 control with value 513 at index 7 that tests in several files send
 pub(crate) const G41V2_INDEX_7: Control = Control::G41V2(Group41Var2::new(513), 7);
 

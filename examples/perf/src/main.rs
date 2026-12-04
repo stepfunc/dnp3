@@ -118,11 +118,21 @@ async fn run(args: Cli) {
     }
 }
 
-struct NullOutstationApplication;
-impl OutstationApplication for NullOutstationApplication {}
+/// Accepts every CROB without touching the database, so that DIRECT_OPERATE times the success
+/// path and generates no events
+struct PerfOutstationApplication;
 
-struct NullOutstationInformation;
-impl OutstationInformation for NullOutstationInformation {}
+impl OutstationApplication for PerfOutstationApplication {
+    async fn operate_crob(
+        &mut self,
+        _control: Group12Var1,
+        _index: u16,
+        _op_type: OperateType,
+        _database: &mut impl DatabaseAccess,
+    ) -> CommandStatus {
+        CommandStatus::Success
+    }
+}
 
 #[derive(Copy, Clone)]
 struct TestConfig {
@@ -310,13 +320,7 @@ impl Pair {
         let (outstation, task) = server
             .add_outstation(builder, AddressFilter::Any, NullListener::create())
             .unwrap();
-        tokio::spawn(task.run(
-            Box::new(NullOutstationApplication),
-            Box::new(NullOutstationInformation),
-            // accept every control without touching the database, so that DIRECT_OPERATE
-            // times the success path and generates no events
-            DefaultControlHandler::with_status(CommandStatus::Success),
-        ));
+        tokio::spawn(task.run(PerfOutstationApplication));
 
         let (server_handle, task) = server.bind().await.unwrap();
         tokio::spawn(task.run());

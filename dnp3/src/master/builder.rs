@@ -279,7 +279,7 @@ impl MasterTask {
         // through a vtable instead of compiling it again
         let future: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
             let task = self.setup.into_inner(self.transport.link_modes());
-            self.transport.run(Session::master(task)).await;
+            self.transport.run(Session::new(task)).await;
         });
         future
     }
@@ -373,7 +373,7 @@ impl Transport {
         }
     }
 
-    async fn run(self, session: Session) {
+    async fn run(self, session: Session<crate::master::session::task::MasterTask>) {
         match self {
             Self::Tcp(client) => {
                 let name = client.handler.endpoint_span_name();

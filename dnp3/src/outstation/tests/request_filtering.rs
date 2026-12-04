@@ -130,18 +130,15 @@ struct LinkHarness {
 impl LinkHarness {
     fn new(config: OutstationConfig, level: DecodeLevel) -> Self {
         let (sender, events) = event_handlers();
-        let (_, application) = MockOutstationApplication::create(sender.clone());
-        let (_, information) = MockOutstationInformation::create(sender.clone());
+        let (_, application) = MockOutstationApplication::create(sender);
         let database = Database::new(default_database());
         let (setup, handle) = OutstationSetup::new(config, database, level);
-        let mut task = OutstationTask::<RealTransport>::with_transport(
+        let mut task = OutstationTask::<_, RealTransport>::with_transport(
             Enabled::Yes,
             LinkModes::test(),
             PhysAddr::None,
             setup,
             application,
-            information,
-            MockControlHandler::create(sender, ControlStatuses::default()),
         );
         let (io, io_handle) = sfio_tokio_mock_io::mock();
         let session = tokio::spawn(async move {

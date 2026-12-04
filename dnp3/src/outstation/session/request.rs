@@ -17,10 +17,11 @@ use crate::app::{
 };
 use crate::decode::AppDecodeLevel;
 use crate::outstation::read_log::Tracing;
+use crate::outstation::traits::OutstationApplication;
 use crate::transport::{FragmentAddr, FragmentInfo, TransportData};
 use crate::util::clock::MonotonicClock;
 
-impl<C: MonotonicClock> SessionContext<C> {
+impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
     /// Filter and classify one incoming fragment or link-layer message. Every accepted fragment or
     /// link-layer message counts as link activity for keep-alive, and every request or unknown
     /// function ends any active control selection (except a retry of the SELECT).
