@@ -363,35 +363,41 @@ impl Transport {
         }
     }
 
-    async fn run<A: MasterApplication>(self, setup: Setup<A>) {
-        let session = Session::new(setup.into_inner(self.link_config()));
-        match self {
-            Self::Tcp(client) => {
-                let name = client.handler.endpoint_span_name();
-                let span = if client.is_tls() {
-                    tracing::info_span!("dnp3-master-tls-client", "endpoint" = ?name)
-                } else {
-                    tracing::info_span!("dnp3-master-tcp-client", "endpoint" = ?name)
-                };
-                ClientTask::new(session, client)
-                    .run()
-                    .instrument(span)
-                    .await
-            }
-            #[cfg(feature = "serial")]
-            Self::Serial(port, held) => {
-                let span = tracing::info_span!("dnp3-master-serial", "port" = ?port.path);
-                crate::serial::task::SerialTask::new(port, held, session)
-                    .run()
-                    .instrument(span)
-                    .await
-            }
-            Self::Udp(endpoint) => {
-                let span = tracing::info_span!("dnp3-master-udp", "endpoint" = ?endpoint.local);
-                UdpTask::new(session, UdpFactory::bound(endpoint.local), endpoint.retry)
-                    .run()
-                    .instrument(span)
-                    .await
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an async fn's future holds `self` twice, as its argument and as a local"
+    )]
+    fn run<A: MasterApplication>(self, setup: Setup<A>) -> impl Future<Output = ()> {
+        async move {
+            let session = Session::new(setup.into_inner(self.link_config()));
+            match self {
+                Self::Tcp(client) => {
+                    let name = client.handler.endpoint_span_name();
+                    let span = if client.is_tls() {
+                        tracing::info_span!("dnp3-master-tls-client", "endpoint" = ?name)
+                    } else {
+                        tracing::info_span!("dnp3-master-tcp-client", "endpoint" = ?name)
+                    };
+                    ClientTask::new(session, client)
+                        .run()
+                        .instrument(span)
+                        .await
+                }
+                #[cfg(feature = "serial")]
+                Self::Serial(port, held) => {
+                    let span = tracing::info_span!("dnp3-master-serial", "port" = ?port.path);
+                    crate::serial::task::SerialTask::new(port, held, session)
+                        .run()
+                        .instrument(span)
+                        .await
+                }
+                Self::Udp(endpoint) => {
+                    let span = tracing::info_span!("dnp3-master-udp", "endpoint" = ?endpoint.local);
+                    UdpTask::new(session, UdpFactory::bound(endpoint.local), endpoint.retry)
+                        .run()
+                        .instrument(span)
+                        .await
+                }
             }
         }
     }

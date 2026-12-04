@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::future::Future;
 use std::time::Duration;
 
 use crate::app::{ExponentialBackOff, RetryStrategy};
@@ -37,9 +38,15 @@ impl<S: RoleSession> UdpTask<S> {
         }
     }
 
-    pub(crate) async fn run(mut self) {
-        run_connection(&mut self).await;
-        self.session.finish().await;
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an async fn's future holds `self` twice, as its argument and as a local"
+    )]
+    pub(crate) fn run(mut self) -> impl Future<Output = ()> {
+        async move {
+            run_connection(&mut self).await;
+            self.session.finish().await;
+        }
     }
 }
 

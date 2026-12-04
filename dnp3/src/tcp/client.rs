@@ -16,6 +16,7 @@ use crate::tcp::{
 };
 use crate::util::end::EndReason;
 use crate::util::shutdown::ShutdownListener;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,7 +33,7 @@ use tokio::net::lookup_host;
 fn connect(
     socket: TcpSocket,
     addr: SocketAddr,
-) -> impl std::future::Future<Output = std::io::Result<TcpStream>> {
+) -> impl Future<Output = std::io::Result<TcpStream>> {
     socket.connect(addr)
 }
 
@@ -73,11 +74,16 @@ impl<S: RoleSession> ClientTask<S> {
         }
     }
 
-    pub(crate) async fn run(mut self) {
-        run_connection(&mut self).await;
-        let Self { session, mut link } = self;
-        session.finish().await;
-        link.listener.update(ClientState::Shutdown).get().await;
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an async fn's future holds `self` twice, as its argument and as a local"
+    )]
+    pub(crate) fn run(mut self) -> impl Future<Output = ()> {
+        async move {
+            run_connection(&mut self).await;
+            self.session.finish().await;
+            self.link.listener.update(ClientState::Shutdown).get().await;
+        }
     }
 }
 
