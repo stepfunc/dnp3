@@ -8,7 +8,10 @@
 //! they wait for it
 
 /// Where the result of one request goes. Completing consumes it, so a result is reported at most
-/// once; dropping it reports nothing
+/// once. What dropping it without completing reports is up to each family: a [`Promise`]'s receiver
+/// sees a closed channel, and the bindings' callback reports a failure when it's dropped
+///
+/// [`Promise`]: crate::master::promise::Promise
 pub(crate) trait Complete<T> {
     fn complete(self, value: T);
 }

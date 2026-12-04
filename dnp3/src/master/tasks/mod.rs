@@ -280,12 +280,19 @@ impl RequestError for FileErrorKind {
 }
 
 /// Handle a response, returning the task if it has another request to send, or its outcome
-pub(crate) async fn respond<A: MasterApplication, S: Completions, T: ResponseTask>(
+pub(crate) async fn respond<A, S, T, N, D>(
     mut task: T,
     response: Response<'_>,
-    next: impl FnOnce(T) -> NonReadTask<A, S>,
-    done: impl FnOnce(Done<T>) -> NonReadDone<A, S>,
-) -> NonReadStep<A, S> {
+    next: N,
+    done: D,
+) -> NonReadStep<A, S>
+where
+    A: MasterApplication,
+    S: Completions,
+    T: ResponseTask,
+    N: FnOnce(T) -> NonReadTask<A, S>,
+    D: FnOnce(Done<T>) -> NonReadDone<A, S>,
+{
     let result = match task.on_response(response).await {
         Ok(Step::Next) => return NonReadStep::Next(next(task)),
         Ok(Step::Done(output)) => Ok(output),

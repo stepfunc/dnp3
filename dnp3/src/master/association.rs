@@ -906,17 +906,17 @@ pub(crate) struct AssociationMap<A: MasterApplication, S: Completions> {
     /// the time the master was last entered at, which the associations are passed
     now: Now,
     /// what the last task left to do at the next entry's time
-    deferred: Option<Deferred<S>>,
+    deferred: Option<Deferred<TimeSyncSink<S>>>,
 }
 
 /// What a task leaves for the master's next entry to do at that entry's time, because the
 /// application's callbacks ran since the time the master has: the next run of a periodic poll
 /// counts from after its read's callbacks, and the retry of an automatic time sync from after
 /// the callbacks that reported its failure
-enum Deferred<S: Completions> {
+enum Deferred<D> {
     PollRun(EndpointAddress, PollRun),
     /// a time sync that failed to start: its requester is told at the next entry
-    TimeSyncStart(EndpointAddress, FailedStart<TimeSyncSink<S>>),
+    TimeSyncStart(EndpointAddress, FailedStart<D>),
     /// an automatic time sync that failed on a response
     TimeSyncFailure(EndpointAddress, TimeSyncErrorKind),
 }
@@ -1117,7 +1117,7 @@ fn start_task<A: MasterApplication, S: Completions>(
     association: &mut Association<A, S>,
     now: Now,
     task: QueuedTask<A, S>,
-    deferred: &mut Option<Deferred<S>>,
+    deferred: &mut Option<Deferred<TimeSyncSink<S>>>,
 ) -> Result<Task<A, S>, StartFailed> {
     association.start_task(now, task).map_err(|failed| {
         *deferred = Some(Deferred::TimeSyncStart(association.address.link, failed));

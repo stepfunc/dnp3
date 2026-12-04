@@ -70,6 +70,7 @@ use crate::master::tasks::{NonReadDone, NonReadStep, NonReadTask, SolicitedTask}
 use crate::master::test_fixtures::{fragment_addr, Slot, TestCompletions, TestSink};
 use crate::master::{NoReader, ReadHandler};
 use crate::util::end::IoFault;
+use crate::util::test_support::WallClockBound;
 use std::time::Duration;
 
 /// What the channel starts, as the model names it
@@ -1085,6 +1086,7 @@ struct Case {
 }
 
 fn run(case: Case) -> Result<(), TestCaseError> {
+    let _bound = WallClockBound::new();
     let mut model = Model::default();
     let mut system = System::new();
     let mut fairness = Fairness::default();

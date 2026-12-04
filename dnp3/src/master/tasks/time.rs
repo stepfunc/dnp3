@@ -359,6 +359,7 @@ mod tests {
         association, null, Slot, TestCompletions, TestSink, SYSTEM_TIME,
     };
     use crate::master::{AssociationConfig, NoReader, ReadHandler};
+    use crate::util::test_support::WallClockBound;
 
     use scursor::WriteCursor;
 
@@ -408,14 +409,29 @@ mod tests {
     }
     type TestTask = NonReadTask<TimeApp, TestCompletions>;
 
-    /// Answer `task` with a response that has this IIN and these object headers
-    async fn respond(
+    /// Answer `task` with a response that has this IIN and these object headers, completing it
+    /// if that ends it
+    fn respond(
         task: TestTask,
         association: &mut TestAssociation,
         now: Now,
         iin: Iin,
         objects: &[u8],
     ) -> Result<Option<TestTask>, TaskErrorKind> {
+        match answer(task, association, now, iin, objects) {
+            NonReadStep::Next(task) => Ok(Some(task)),
+            NonReadStep::Done(done) => association.complete_non_read(now, done).map(|()| None),
+        }
+    }
+
+    /// Answer `task` with a response that has this IIN and these object headers
+    fn answer(
+        task: TestTask,
+        association: &mut TestAssociation,
+        now: Now,
+        iin: Iin,
+        objects: &[u8],
+    ) -> NonReadStep<TimeApp, TestCompletions> {
         let mut buffer = [0; 20];
         let mut cursor = WriteCursor::new(&mut buffer);
         start_response(
@@ -434,10 +450,7 @@ mod tests {
         let NonReadTask::TimeSync(task) = task else {
             panic!("not a time sync");
         };
-        match association.respond_time_sync(now, task, response) {
-            NonReadStep::Next(task) => Ok(Some(task)),
-            NonReadStep::Done(done) => association.complete_non_read(now, done).map(|()| None),
-        }
+        association.respond_time_sync(now, task, response)
     }
 
     fn time_sync_setup(
@@ -512,10 +525,8 @@ mod tests {
         assert_eq!(seq.single().unwrap().time, SYSTEM_TIME);
     }
 
-    async fn send_write_response(task: TestTask, association: &mut TestAssociation) {
-        respond(task, association, START, Iin::default(), &[])
-            .await
-            .unwrap();
+    fn send_write_response(task: TestTask, association: &mut TestAssociation) {
+        respond(task, association, START, Iin::default(), &[]).unwrap();
     }
 
     mod non_lan {
@@ -543,21 +554,22 @@ mod tests {
             time_sync_setup(TimeSyncProcedure::NonLan, true)
         }
 
-        #[tokio::test]
-        async fn success() {
+        #[test]
+        fn success() {
+            let _bound = WallClockBound::new();
             let (task, system_time, mut association, result) = non_lan_time_sync_setup();
             let task = check_measure_delay_request(task, &mut association);
             let task = send_measure_delay_response(task, &mut association, after(TOTAL_DELAY_MS))
-                .await
                 .unwrap()
                 .unwrap();
             let task = check_write_request(task, system_time);
-            send_write_response(task, &mut association).await;
+            send_write_response(task, &mut association);
             result.take().unwrap().unwrap();
         }
 
-        #[tokio::test]
-        async fn with_16bit_count() {
+        #[test]
+        fn with_16bit_count() {
+            let _bound = WallClockBound::new();
             let (task, system_time, mut association, result) = non_lan_time_sync_setup();
 
             let task = check_measure_delay_request(task, &mut association);
@@ -571,24 +583,22 @@ mod tests {
                 Iin::default(),
                 &[52, 2, 0x08, 0x01, 0x00, low, high],
             )
-            .await
             .unwrap()
             .unwrap();
 
             let task = check_write_request(task, system_time);
-            send_write_response(task, &mut association).await;
+            send_write_response(task, &mut association);
             result.take().unwrap().unwrap();
         }
 
-        #[tokio::test]
-        async fn delay_reported_by_outstation_greater_than_actual_delay() {
+        #[test]
+        fn delay_reported_by_outstation_greater_than_actual_delay() {
+            let _bound = WallClockBound::new();
             let (task, _system_time, mut association, result) = non_lan_time_sync_setup();
             let task = check_measure_delay_request(task, &mut association);
             // the response arrives sooner than the outstation's reported delay
             assert_eq!(
-                send_measure_delay_response(task, &mut association, after(1))
-                    .await
-                    .err(),
+                send_measure_delay_response(task, &mut association, after(1)).err(),
                 Some(TaskErrorKind::UnexpectedResponseHeaders)
             );
             assert_eq!(
@@ -597,8 +607,9 @@ mod tests {
             );
         }
 
-        #[tokio::test]
-        async fn empty_measure_delay_response() {
+        #[test]
+        fn empty_measure_delay_response() {
+            let _bound = WallClockBound::new();
             let (task, _system_time, mut association, result) = non_lan_time_sync_setup();
             let task = check_measure_delay_request(task, &mut association);
             assert_eq!(
@@ -609,7 +620,6 @@ mod tests {
                     Iin::default(),
                     &[]
                 )
-                .await
                 .err(),
                 Some(TaskErrorKind::UnexpectedResponseHeaders)
             );
@@ -619,19 +629,17 @@ mod tests {
             );
         }
 
-        #[tokio::test]
-        async fn non_empty_write_response() {
+        #[test]
+        fn non_empty_write_response() {
+            let _bound = WallClockBound::new();
             let (task, system_time, mut association, result) = non_lan_time_sync_setup();
             let task = check_measure_delay_request(task, &mut association);
             let task = send_measure_delay_response(task, &mut association, after(TOTAL_DELAY_MS))
-                .await
                 .unwrap()
                 .unwrap();
             let task = check_write_request(task, system_time);
             assert_eq!(
-                respond(task, &mut association, START, Iin::default(), CLASS_1230)
-                    .await
-                    .err(),
+                respond(task, &mut association, START, Iin::default(), CLASS_1230).err(),
                 Some(TaskErrorKind::UnexpectedResponseHeaders)
             );
             assert_eq!(
@@ -640,20 +648,18 @@ mod tests {
             );
         }
 
-        #[tokio::test]
-        async fn iin_bit_not_reset() {
+        #[test]
+        fn iin_bit_not_reset() {
+            let _bound = WallClockBound::new();
             let (task, system_time, mut association, result) = non_lan_time_sync_setup();
 
             let task = check_measure_delay_request(task, &mut association);
             let task = send_measure_delay_response(task, &mut association, after(TOTAL_DELAY_MS))
-                .await
                 .unwrap()
                 .unwrap();
             let task = check_write_request(task, system_time);
             assert_eq!(
-                respond(task, &mut association, START, NEED_TIME, &[])
-                    .await
-                    .err(),
+                respond(task, &mut association, START, NEED_TIME, &[]).err(),
                 Some(TaskErrorKind::UnexpectedResponseHeaders)
             );
             assert_eq!(
@@ -662,12 +668,12 @@ mod tests {
             );
         }
 
-        #[tokio::test]
-        async fn error_response() {
+        #[test]
+        fn error_response() {
+            let _bound = WallClockBound::new();
             let (task, system_time, mut association, result) = non_lan_time_sync_setup();
             let task = check_measure_delay_request(task, &mut association);
             let task = send_measure_delay_response(task, &mut association, after(TOTAL_DELAY_MS))
-                .await
                 .unwrap()
                 .unwrap();
             let task = check_write_request(task, system_time);
@@ -694,15 +700,14 @@ mod tests {
             );
         }
 
-        #[tokio::test]
-        async fn no_system_time_at_delay() {
+        #[test]
+        fn no_system_time_at_delay() {
+            let _bound = WallClockBound::new();
             let (task, _system_time, mut association, result) =
                 non_lan_time_sync_single_time_setup();
             let task = check_measure_delay_request(task, &mut association);
             assert_eq!(
-                send_measure_delay_response(task, &mut association, after(TOTAL_DELAY_MS))
-                    .await
-                    .err(),
+                send_measure_delay_response(task, &mut association, after(TOTAL_DELAY_MS)).err(),
                 Some(TaskErrorKind::SystemTimeNotAvailable)
             );
             assert_eq!(
@@ -734,7 +739,7 @@ mod tests {
             task
         }
 
-        async fn send_measure_delay_response(
+        fn send_measure_delay_response(
             task: TestTask,
             association: &mut TestAssociation,
             now: Now,
@@ -748,7 +753,6 @@ mod tests {
                 Iin::default(),
                 &[52, 2, 0x07, 0x01, low, high],
             )
-            .await
         }
 
         fn check_write_request(task: TestTask, system_time: Timestamp) -> TestTask {
@@ -787,32 +791,30 @@ mod tests {
 
         const DELAY_MS: u16 = 200;
 
-        #[tokio::test]
-        async fn success() {
+        #[test]
+        fn success() {
+            let _bound = WallClockBound::new();
             let (task, system_time, mut association, result) = lan_time_sync_setup();
             let task = check_record_current_time_request(task, &mut association);
             let task = send_record_current_time_response(task, &mut association)
-                .await
                 .unwrap()
                 .unwrap();
             let task = check_write_request(task, system_time);
-            send_write_response(task, &mut association).await;
+            send_write_response(task, &mut association);
             result.take().unwrap().unwrap();
         }
 
-        #[tokio::test]
-        async fn non_empty_write_response() {
+        #[test]
+        fn non_empty_write_response() {
+            let _bound = WallClockBound::new();
             let (task, system_time, mut association, result) = lan_time_sync_setup();
             let task = check_record_current_time_request(task, &mut association);
             let task = send_record_current_time_response(task, &mut association)
-                .await
                 .unwrap()
                 .unwrap();
             let task = check_write_request(task, system_time);
             assert_eq!(
-                respond(task, &mut association, START, Iin::default(), CLASS_1230)
-                    .await
-                    .err(),
+                respond(task, &mut association, START, Iin::default(), CLASS_1230).err(),
                 Some(TaskErrorKind::UnexpectedResponseHeaders)
             );
             assert_eq!(
@@ -821,12 +823,12 @@ mod tests {
             );
         }
 
-        #[tokio::test]
-        async fn error_response() {
+        #[test]
+        fn error_response() {
+            let _bound = WallClockBound::new();
             let (task, system_time, mut association, result) = lan_time_sync_setup();
             let task = check_record_current_time_request(task, &mut association);
             let task = send_record_current_time_response(task, &mut association)
-                .await
                 .unwrap()
                 .unwrap();
             let task = check_write_request(task, system_time);
@@ -884,11 +886,11 @@ mod tests {
             task
         }
 
-        async fn send_record_current_time_response(
+        fn send_record_current_time_response(
             task: TestTask,
             association: &mut TestAssociation,
         ) -> Result<Option<TestTask>, TaskErrorKind> {
-            respond(task, association, START, Iin::default(), &[]).await
+            respond(task, association, START, Iin::default(), &[])
         }
 
         fn check_write_request(task: TestTask, system_time: Timestamp) -> TestTask {

@@ -524,7 +524,7 @@ fn a_time_sync_that_fails_to_start_retries_from_after_the_callbacks() {
     let config = AssociationConfig::quiet()
         .auto_time_sync(Some(TimeSyncProcedure::Lan))
         .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
-    let mut core: MasterCore<_, PromiseFamily> = core_with(app, config);
+    let mut core: MasterCore<_, TestCompletions> = core_with(app, config);
     let Ok(association) = core.associations().get_mut(OUTSTATION) else {
         panic!("no association");
     };
@@ -917,7 +917,7 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
     let time_sync = AssociationConfig::quiet()
         .auto_time_sync(Some(TimeSyncProcedure::Lan))
         .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
-    let mut associations = AssociationMap::<_, PromiseFamily>::new();
+    let mut associations = AssociationMap::<_, TestCompletions>::new();
     for address in [1, 2] {
         let address = EndpointAddress::raw(address);
         associations
@@ -980,7 +980,7 @@ fn an_automatic_time_sync_that_fails_on_a_response_retries_from_after_the_callba
     let config = AssociationConfig::quiet()
         .auto_time_sync(Some(TimeSyncProcedure::NonLan))
         .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
-    let mut core: MasterCore<_, PromiseFamily> = core_with(app, config);
+    let mut core: MasterCore<_, TestCompletions> = core_with(app, config);
     let Ok(association) = core.associations().get_mut(OUTSTATION) else {
         panic!("no association");
     };
@@ -1037,6 +1037,8 @@ enum Event {
     Fail(TaskType),
     /// the requester with this name was told whether its request succeeded
     Completed(&'static str, bool),
+    /// the requester with this name was told its request failed with this error
+    Failed(&'static str, TaskErrorKind),
 }
 
 /// The events of a core and its requesters, shared between them
@@ -1059,6 +1061,18 @@ impl Log {
     fn sink<T: 'static, E: 'static>(&self, name: &'static str) -> TestSink<Result<T, E>> {
         let log = self.clone();
         TestSink::new(move |result: Result<T, E>| log.push(Event::Completed(name, result.is_ok())))
+    }
+
+    /// A sink that records whether the request of the requester with `name` succeeded, or the
+    /// error it failed with
+    fn task_sink<T: 'static>(&self, name: &'static str) -> TestSink<Result<T, TaskError>> {
+        let log = self.clone();
+        TestSink::new(move |result: Result<T, TaskError>| {
+            log.push(match result {
+                Ok(_) => Event::Completed(name, true),
+                Err(err) => Event::Failed(name, err.0),
+            })
+        })
     }
 }
 
@@ -1122,7 +1136,12 @@ fn a_read_completes_once_its_confirm_is_written_and_before_its_success_is_report
         log.take(),
         [Event::Start(TaskType::UserRead), Event::Fragment]
     );
-    send(&mut core, START);
+    let Output::Transmit(confirm) = core.poll(START) else {
+        panic!("no confirm to transmit");
+    };
+    // offered, but not yet written
+    assert_eq!(log.take(), []);
+    confirm.sent(START);
     assert_eq!(
         log.take(),
         [
@@ -1317,8 +1336,8 @@ fn a_directory_read_completes_with_its_last_block_before_the_file_is_closed() {
     assert_eq!(log.take(), [Event::Success(TaskType::FileRead)]);
 }
 
-// catches a request refused when it's queued that is reported to the application as a task, or
-// not reported to its requester at once
+// catches a request refused when it's queued that is reported to the application as a task, not
+// reported to its requester at once, or refused for a full queue rather than for being offline
 #[test]
 fn a_request_refused_when_queued_completes_at_once_without_task_callbacks() {
     let _bound = WallClockBound::new();
@@ -1328,18 +1347,23 @@ fn a_request_refused_when_queued_completes_at_once_without_task_callbacks() {
     let Ok(association) = core.associations().get_mut(OUTSTATION) else {
         panic!("no association");
     };
-    let read = || ReadRequest::new().add_classes(Classes::class0());
-    for (name, is_connected) in [("queued", true), ("full", true), ("offline", false)] {
-        let task = SingleReadTask::new(read(), log.sink(name));
-        association.queue_request(Task::from(task).into(), is_connected);
-    }
+    let read = |name| -> QueuedTask<Logged, TestCompletions> {
+        let read = ReadRequest::new().add_classes(Classes::class0());
+        Task::from(SingleReadTask::new(read, log.task_sink(name))).into()
+    };
 
+    association.queue_request(read("queued"), true);
+    assert_eq!(log.take(), []);
+    association.queue_request(read("full"), true);
     assert_eq!(
         log.take(),
-        [
-            Event::Completed("full", false),
-            Event::Completed("offline", false)
-        ]
+        [Event::Failed("full", TaskErrorKind::TooManyRequests)]
+    );
+    // the queue is still full
+    association.queue_request(read("offline"), false);
+    assert_eq!(
+        log.take(),
+        [Event::Failed("offline", TaskErrorKind::NoConnection)]
     );
 }
 

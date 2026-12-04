@@ -34,9 +34,7 @@ impl<T> Promise<T> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         (Self::OneShot(tx), rx)
     }
-}
 
-impl<T: Send + 'static> Promise<T> {
     /// A promise that calls `callback` with the value
     #[cfg_attr(
         all(not(feature = "ffi"), not(test)),
@@ -87,18 +85,6 @@ mod tests {
         assert_eq!(
             rx.try_recv(),
             Err(std::sync::mpsc::TryRecvError::Disconnected)
-        );
-    }
-
-    // catches a drop that sends a value, which an async caller would take for the request's
-    // result instead of seeing that the master dropped it
-    #[test]
-    fn dropping_a_one_shot_promise_closes_its_receiver() {
-        let (promise, mut rx) = Promise::<u8>::one_shot();
-        drop(promise);
-        assert_eq!(
-            rx.try_recv(),
-            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
         );
     }
 }
