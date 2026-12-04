@@ -17,7 +17,9 @@ use crate::master::{FileAction, FileError, FileReader};
 /// each object header it extracts, and one [`Self::end_fragment`]. The two fragment methods return
 /// `impl Future` and can be written as `async fn`: the master awaits each one before it goes on,
 /// and waits for nothing else meanwhile, so it doesn't read from the link or check its timers
-/// until the callback completes. The `handle_` methods run synchronously.
+/// until the callback completes. The `handle_` methods run synchronously and must return
+/// promptly: the master's fair turns between associations, and the times it sends to
+/// outstations, assume they don't block.
 ///
 /// The fragment methods are `where Self: Sized` (an implementation doesn't repeat the clause), which
 /// keeps the trait dyn-compatible.

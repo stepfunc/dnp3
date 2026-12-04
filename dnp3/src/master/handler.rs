@@ -807,6 +807,9 @@ pub enum TaskType {
 ///
 /// [`NoReader`]: crate::master::NoReader
 ///
+/// Its synchronous methods, like those of [`ReadHandler`], must return promptly: the master's fair
+/// turns between associations, and the times it sends to outstations, assume they don't block.
+///
 /// # Diagnostics
 ///
 /// The `on_` methods report the progress of the association's tasks, for statistics or health

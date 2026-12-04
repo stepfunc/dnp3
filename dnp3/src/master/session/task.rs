@@ -218,7 +218,11 @@ impl<A: MasterApplication, T: Transport> Driver<A, T> {
                 let span = core.span();
                 self.wait(io, deadline, core).instrument(span).await
             }
-            Output::Repoll => Ok(()),
+            // tasks that keep ending without a write or a wait never reach the wait's handle
+            // messages, so take the ones already queued here
+            Output::Repoll => Ok(self
+                .control
+                .process_queued(core.associations(), self.clock)?),
         }
     }
 
@@ -280,8 +284,7 @@ struct TaskControl<A: MasterApplication> {
 }
 
 impl<A: MasterApplication> TaskControl<A> {
-    /// Receive and process the next handle message, at the time it's received on `clock`. While
-    /// connected, a master message that leaves communication disabled stops the session
+    /// Receive and process the next handle message, at the time it's received on `clock`
     async fn next_message(
         &mut self,
         associations: &mut AssociationMap<A>,
@@ -289,7 +292,35 @@ impl<A: MasterApplication> TaskControl<A> {
         is_connected: bool,
     ) -> Result<(), StopReason> {
         let message = self.messages.receive().await?;
-        let now = Now::read(&clock);
+        self.process(message, associations, Now::read(&clock), is_connected)
+    }
+
+    /// Process the handle messages queued now without waiting, while connected, each at the time
+    /// it's received on `clock`. Those queued meanwhile wait, so handles that keep sending can't
+    /// hold up the tasks
+    fn process_queued(
+        &mut self,
+        associations: &mut AssociationMap<A>,
+        clock: TokioClock,
+    ) -> Result<(), StopReason> {
+        for _ in 0..self.messages.queued() {
+            let Some(message) = self.messages.try_receive() else {
+                return Ok(());
+            };
+            self.process(message, associations, Now::read(&clock), true)?;
+        }
+        Ok(())
+    }
+
+    /// Process a handle message received `now`. While connected, a master message that leaves
+    /// communication disabled stops the session
+    fn process(
+        &mut self,
+        message: Message<A>,
+        associations: &mut AssociationMap<A>,
+        now: Now,
+        is_connected: bool,
+    ) -> Result<(), StopReason> {
         match message {
             Message::Master(msg) => {
                 self.process_master_message(msg, associations, now);

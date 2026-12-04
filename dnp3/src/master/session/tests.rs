@@ -549,6 +549,24 @@ fn each_user_time_sync_that_fails_to_start_is_a_task_boundary() {
     assert_eq!(second.try_recv(), Ok(not_started));
 }
 
+// catches a removal that drops the requester of a time sync whose failure to start is left for
+// the next entry, which no longer finds the association to tell it
+#[test]
+fn removing_an_association_tells_the_requester_of_a_time_sync_that_failed_to_start() {
+    let _bound = WallClockBound::new();
+    // without a wall time, it fails to start
+    let mut core = core(null());
+    let mut rx = queue_time_sync(&mut core, TimeSyncProcedure::Lan);
+
+    assert_eq!(poll(&mut core, START), Polled::Repoll);
+    core.associations().remove(OUTSTATION);
+    assert_eq!(poll(&mut core, START), Polled::Wait(None));
+    assert_eq!(
+        rx.try_recv(),
+        Ok(Err(TaskErrorKind::SystemTimeNotAvailable.into()))
+    );
+}
+
 /// Queue a read of `request`, returning the receiver of its outcome
 fn queue_read<A: MasterApplication>(
     core: &mut MasterCore<A>,

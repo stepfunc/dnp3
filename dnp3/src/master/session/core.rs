@@ -65,7 +65,8 @@ impl<A: MasterApplication> MasterCore<A> {
     /// Process one fragment or link-layer message that arrived at `now`, staging any confirm or
     /// request to be returned by the next [`Self::poll`].
     ///
-    /// A task that ended before it stays for the next poll to report with [`Output::Repoll`].
+    /// A task that ended before it stays for a later poll to report with [`Output::Repoll`], once
+    /// any confirm the input stages is sent.
     /// Don't call it while a transmission is staged: input is then credited as link activity and
     /// otherwise ignored. Dropping the future while it awaits a callback drops the task in
     /// progress without reporting it.
@@ -108,6 +109,9 @@ pub(super) enum Output<'a, A: MasterApplication> {
     Wait(Option<MonotonicTime>),
     /// A task ended, or a time sync failed to start, without anything to transmit or wait for:
     /// poll again.
+    ///
+    /// A task boundary is reported by a later poll once any transmission the core already owes,
+    /// such as a confirm of an unsolicited response that arrived after the task ended, is sent.
     Repoll,
 }
 

@@ -1049,6 +1049,14 @@ impl<A: MasterApplication> AssociationMap<A> {
     }
 
     pub(crate) fn remove(&mut self, address: EndpointAddress) {
+        // the next entry, which tells the requester of a time sync that failed to start, won't
+        // find the association
+        match self.deferred.take() {
+            Some(Deferred::TimeSyncStart(deferred, failed)) if deferred == address => {
+                failed.fail_removed();
+            }
+            other => self.deferred = other,
+        }
         if let Some(mut association) = self.map.remove(&address) {
             association.fail_queued_requests(TaskErrorKind::NoSuchAssociation(address));
         }
