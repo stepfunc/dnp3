@@ -4,43 +4,38 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::{Group70Var7, MaybeAsync, ObjectParseError};
+use crate::app::{Group70Var7, ObjectParseError};
 use crate::master::file::FileErrorKind;
 use crate::master::promise::Promise;
-use crate::master::{FileAction, FileError, FileInfo, FileReader};
+use crate::master::{FileError, FileInfo};
 use scursor::ReadCursor;
 
+/// The reader of a directory read, which collects the blocks and parses the entries at the end
 pub(crate) struct DirectoryReader {
     data: Vec<u8>,
-    promise: Option<Promise<Result<Vec<FileInfo>, FileError>>>,
+    promise: Promise<Result<Vec<FileInfo>, FileError>>,
 }
 
 impl DirectoryReader {
     pub(crate) fn new(promise: Promise<Result<Vec<FileInfo>, FileError>>) -> Self {
         Self {
             data: Vec::new(),
-            promise: Some(promise),
+            promise,
         }
     }
-}
 
-impl FileReader for DirectoryReader {
-    fn opened(&mut self, _size: u32) -> FileAction {
-        FileAction::Continue
-    }
-
-    fn block_received(&mut self, _block_num: u32, data: &[u8]) -> MaybeAsync<FileAction> {
+    /// Collect a block
+    pub(crate) fn append(&mut self, data: &[u8]) {
         self.data.extend(data);
-        MaybeAsync::ready(FileAction::Continue)
     }
 
-    fn aborted(&mut self, err: FileError) {
-        if let Some(x) = self.promise.take() {
-            x.complete(Err(err));
-        }
+    /// The read ended early with `err`
+    pub(crate) fn aborted(self, err: FileError) {
+        self.promise.complete(Err(err));
     }
 
-    fn completed(&mut self) {
+    /// The read completed: parse the entries collected
+    pub(crate) fn completed(self) {
         /// Read every entry in `data`, passing each one to `each`
         fn read_entries<'a>(
             data: &'a [u8],
@@ -72,9 +67,7 @@ impl FileReader for DirectoryReader {
         // parse the accumulated data
 
         let res = parse(self.data.as_slice()).map_err(FileError::from);
-        if let Some(promise) = self.promise.take() {
-            promise.complete(res);
-        }
+        self.promise.complete(res);
     }
 }
 
@@ -135,8 +128,8 @@ mod tests {
         )
     }
 
-    #[tokio::test]
-    async fn completes_with_every_entry_of_every_block() {
+    #[test]
+    fn completes_with_every_entry_of_every_block() {
         let mut buffer = [0; 128];
         let mut cursor = WriteCursor::new(&mut buffer);
         for entry in &ENTRIES {
@@ -147,12 +140,8 @@ mod tests {
 
         let (promise, mut rx) = Promise::one_shot();
         let mut reader = DirectoryReader::new(promise);
-        assert_eq!(reader.opened(0), FileAction::Continue);
-        for (block, data) in [first, second].into_iter().enumerate() {
-            let block = u32::try_from(block).unwrap();
-            let action = reader.block_received(block, data).get().await;
-            assert_eq!(action, FileAction::Continue);
-        }
+        reader.append(first);
+        reader.append(second);
         reader.completed();
 
         let entries = rx.try_recv().unwrap().unwrap();

@@ -12,9 +12,9 @@ use crate::app::{Period, Sequence};
 use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorKind;
-use crate::master::test_fixtures::null;
 use crate::master::tests::harness::create_association;
 use crate::master::tests::harness::requests::{class_scan_request, empty_response};
+use crate::master::tests::harness::TestApp;
 use crate::master::{Classes, ReadRequest};
 use crate::util::test_support::watchdog;
 
@@ -46,9 +46,7 @@ async fn response_from_another_outstation_during_any_task_refreshes_its_own_keep
                 .add_association(
                     EndpointAddress::try_new(2048).unwrap(),
                     AssociationConfig::quiet(),
-                    null(),
-                    null(),
-                    null(),
+                    TestApp::new(),
                 )
                 .await
                 .unwrap();

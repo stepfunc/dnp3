@@ -13,7 +13,7 @@ use crate::link::reader::LinkModes;
 use crate::master::association::{AssociationMap, MasterClock};
 use crate::master::error::TaskErrorKind;
 use crate::master::messages::{MasterMsg, Message};
-use crate::master::MasterChannelConfig;
+use crate::master::{MasterApplication, MasterChannelConfig};
 use crate::phys::PhysLayer;
 use crate::transport::{RealTransport, Transport, TransportReader, TransportWriter};
 use crate::util::channel::RequestReceiver;
@@ -23,17 +23,17 @@ use crate::util::shutdown::ShutdownListener;
 
 /// Thin Tokio driver wiring [`MasterCore`] and a [`Transport`] to a [`PhysLayer`] and the
 /// handles' messages.
-pub(crate) struct MasterTask<T: Transport = RealTransport> {
-    core: MasterCore<TokioClock>,
-    driver: Driver<T>,
+pub(crate) struct MasterTask<A: MasterApplication, T: Transport = RealTransport> {
+    core: MasterCore<A, TokioClock>,
+    driver: Driver<A, T>,
 }
 
-impl MasterTask {
+impl<A: MasterApplication> MasterTask<A> {
     pub(crate) fn new(
         initial_state: Enabled,
         link_modes: LinkModes,
         config: MasterChannelConfig,
-        messages: RequestReceiver<Message>,
+        messages: RequestReceiver<Message<A>>,
     ) -> Self {
         Self::with_associations(
             initial_state,
@@ -46,10 +46,10 @@ impl MasterTask {
 
     pub(crate) fn with_associations(
         enabled: Enabled,
-        associations: AssociationMap<TokioClock>,
+        associations: AssociationMap<A, TokioClock>,
         link_modes: LinkModes,
         config: MasterChannelConfig,
-        messages: RequestReceiver<Message>,
+        messages: RequestReceiver<Message<A>>,
     ) -> Self {
         Self::with_transport(enabled, associations, link_modes, config, messages)
     }
@@ -60,7 +60,7 @@ impl MasterTask {
 }
 
 #[cfg(test)]
-impl MasterTask<crate::transport::mock::MockTransport> {
+impl<A: MasterApplication> MasterTask<A, crate::transport::mock::MockTransport> {
     pub(crate) fn set_rx_frame_info(&mut self, info: crate::link::header::FrameInfo) {
         self.driver.reader.set_rx_frame_info(info);
     }
@@ -70,13 +70,13 @@ impl MasterTask<crate::transport::mock::MockTransport> {
     }
 }
 
-impl<T: Transport> MasterTask<T> {
+impl<A: MasterApplication, T: Transport> MasterTask<A, T> {
     pub(crate) fn with_transport(
         enabled: Enabled,
-        associations: AssociationMap<TokioClock>,
+        associations: AssociationMap<A, TokioClock>,
         link_modes: LinkModes,
         config: MasterChannelConfig,
-        messages: RequestReceiver<Message>,
+        messages: RequestReceiver<Message<A>>,
     ) -> Self {
         let clock = associations.clock();
         let (mut reader, writer) = crate::transport::create_transport_layer(
@@ -152,19 +152,19 @@ impl<T: Transport> MasterTask<T> {
 
 /// Tokio I/O, clock, and handle control owned separately from [`MasterCore`] so transmit and wait
 /// steps can run while borrows into the core or reader are live.
-struct Driver<T: Transport> {
+struct Driver<A: MasterApplication, T: Transport> {
     clock: TokioClock,
     reader: TransportReader<T>,
     writer: TransportWriter<T>,
-    control: TaskControl,
+    control: TaskControl<A>,
 }
 
-impl<T: Transport> Driver<T> {
+impl<A: MasterApplication, T: Transport> Driver<A, T> {
     /// Schedule work and run it, resetting the associations if it fails
     async fn step(
         &mut self,
         io: &mut PhysLayer,
-        core: &mut MasterCore<TokioClock>,
+        core: &mut MasterCore<A, TokioClock>,
     ) -> Result<(), RunError> {
         // a write or a wait sees a shutdown, but a task can fail without either (a poll that
         // can't be formatted), and one that is due again each time would never reach them
@@ -191,7 +191,7 @@ impl<T: Transport> Driver<T> {
     async fn run_work(
         &mut self,
         io: &mut PhysLayer,
-        core: &mut MasterCore<TokioClock>,
+        core: &mut MasterCore<A, TokioClock>,
     ) -> Result<(), RunError> {
         let (mut running, span) = core.schedule();
         async {
@@ -208,7 +208,7 @@ impl<T: Transport> Driver<T> {
     async fn drive(
         &mut self,
         io: &mut PhysLayer,
-        running: &mut Running<'_, TokioClock>,
+        running: &mut Running<'_, A, TokioClock>,
     ) -> Result<(), RunError> {
         loop {
             match running.poll() {
@@ -222,7 +222,7 @@ impl<T: Transport> Driver<T> {
     async fn transmit(
         &mut self,
         io: &mut PhysLayer,
-        tx: Transmit<'_, TokioClock>,
+        tx: Transmit<'_, A, TokioClock>,
     ) -> Result<(), RunError> {
         let write = self
             .writer
@@ -247,7 +247,7 @@ impl<T: Transport> Driver<T> {
         &mut self,
         io: &mut PhysLayer,
         deadline: Option<MonotonicTime>,
-        running: &mut Running<'_, TokioClock>,
+        running: &mut Running<'_, A, TokioClock>,
     ) -> Result<(), RunError> {
         let level = self.control.decode_level;
         // biased, so a handle message, and with it a shutdown, wins over input or a deadline
@@ -274,18 +274,18 @@ impl<T: Transport> Driver<T> {
 
 /// Handle-driven control state kept separate from I/O so `tokio::select!` can borrow it alongside
 /// reads and writes.
-struct TaskControl {
-    messages: RequestReceiver<Message>,
+struct TaskControl<A: MasterApplication> {
+    messages: RequestReceiver<Message<A>>,
     enabled: Enabled,
     decode_level: DecodeLevel,
 }
 
-impl TaskControl {
+impl<A: MasterApplication> TaskControl<A> {
     /// Receive and process the next handle message. While connected, a master message that leaves
     /// communication disabled stops the session
     async fn next_message<C: MasterClock>(
         &mut self,
-        associations: &mut AssociationMap<C>,
+        associations: &mut AssociationMap<A, C>,
         is_connected: bool,
     ) -> Result<(), StopReason> {
         match self.messages.receive().await? {
@@ -308,8 +308,8 @@ impl TaskControl {
 
     fn process_master_message<C: MasterClock>(
         &mut self,
-        msg: MasterMsg,
-        associations: &mut AssociationMap<C>,
+        msg: MasterMsg<A>,
+        associations: &mut AssociationMap<A, C>,
     ) {
         match msg {
             MasterMsg::EnableCommunication(enabled) => {
@@ -319,10 +319,10 @@ impl TaskControl {
                 }
                 self.enabled = enabled;
             }
-            MasterMsg::AddAssociation(address, config, callbacks, promise) => {
+            MasterMsg::AddAssociation(address, config, app, promise) => {
                 promise.complete(
                     associations
-                        .register(address, config, callbacks)
+                        .register(address, config, *app)
                         .map_err(Into::into),
                 );
             }

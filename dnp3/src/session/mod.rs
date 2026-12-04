@@ -12,6 +12,9 @@ use std::future::Future;
 
 use crate::app::Shutdown;
 use crate::link::EndpointAddress;
+use crate::master::session::task::MasterTask;
+use crate::master::MasterApplication;
+use crate::outstation::session::task::OutstationTask;
 use crate::outstation::OutstationApplication;
 use crate::phys::PhysLayer;
 use crate::util::deadline::deadline;
@@ -41,7 +44,7 @@ pub(crate) trait RoleSession {
     fn finish(self) -> impl Future<Output = ()>;
 }
 
-impl RoleSession for crate::master::session::task::MasterTask {
+impl<A: MasterApplication> RoleSession for MasterTask<A> {
     fn enabled(&self) -> Enabled {
         self.enabled()
     }
@@ -67,7 +70,7 @@ impl RoleSession for crate::master::session::task::MasterTask {
     }
 }
 
-impl<A: OutstationApplication> RoleSession for crate::outstation::session::task::OutstationTask<A> {
+impl<A: OutstationApplication> RoleSession for OutstationTask<A> {
     fn enabled(&self) -> Enabled {
         self.enabled()
     }
@@ -176,12 +179,13 @@ impl<S: RoleSession> Session<S> {
 mod tests {
     use super::*;
     use crate::link::reader::LinkModes;
-    use crate::master::session::task::MasterTask;
+    use crate::master::test_fixtures::NullHandler;
     use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
+    use crate::util::channel::DEFAULT_QUEUE_SIZE;
 
     #[tokio::test]
     async fn retry_wait_accepts_a_delay_too_long_to_represent() {
-        let (channel, rx) = MasterChannel::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
+        let (channel, rx) = MasterChannel::<NullHandler>::create(DEFAULT_QUEUE_SIZE);
         let mut session = Session::new(MasterTask::new(
             Enabled::Yes,
             LinkModes::test(),

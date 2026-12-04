@@ -44,14 +44,12 @@ use crate::app::{
 use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
 use crate::master::error::{CommandResponseError, TaskErrorKind};
-use crate::master::test_fixtures::FixedTime;
 use crate::master::tests::harness::requests::{analog_event, response};
 use crate::master::tests::harness::{
-    create_association_with_handler, AssocInfoEvent, ReadEvent, TestHarness,
+    create_association_with_time, AssocInfoEvent, Entry, Log, ReadEvent, TestApp, TestHarness,
+    TestTime,
 };
-use crate::master::tests::outcomes::{
-    Entry, Kind, Log, Reply, MALFORMED, OTHER, OUTSTATION, UNKNOWN,
-};
+use crate::master::tests::outcomes::{Kind, Reply, MALFORMED, OTHER, OUTSTATION, UNKNOWN};
 use crate::master::{Classes, ReadType, TaskType};
 use crate::util::test_support::run_paused;
 
@@ -941,16 +939,14 @@ async fn start(task: Task) -> (TestHarness, Log) {
             ..AssociationConfig::quiet()
         },
     };
-    let harness = create_association_with_handler(config, Box::new(FixedTime)).await;
+    let harness = create_association_with_time(config, TestTime::Fixed).await;
     let other = Log::default();
     harness
         .master
         .add_association(
             OTHER,
             AssociationConfig::quiet(),
-            Box::new(other.clone()),
-            Box::new(other.clone()),
-            Box::new(other.clone()),
+            TestApp::new().log(other.clone()),
         )
         .await
         .unwrap();

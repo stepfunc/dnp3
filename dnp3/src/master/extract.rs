@@ -17,22 +17,21 @@ use crate::util::skipped::Skipped;
 #[rustfmt::skip]
 mod generated;
 
-/// Extract measurements from a processable response, sinking them into
-/// something that implements `MeasurementHandler`
-pub(crate) async fn extract_measurements(
+/// Pass the measurements of a processable response to a handler, between its fragment callbacks
+pub(crate) async fn extract_measurements<H: ReadHandler>(
     read_type: ReadType,
     header: ResponseHeader,
     objects: ProcessableResponse<'_>,
-    handler: &mut dyn ReadHandler,
+    handler: &mut H,
 ) -> Delivered {
-    handler.begin_fragment(read_type, header).get().await;
+    handler.begin_fragment(read_type, header).await;
     let delivered = extract_measurements_inner(objects, handler);
-    handler.end_fragment(read_type, header).get().await;
+    handler.end_fragment(read_type, header).await;
     delivered
 }
 
-/// Extract measurements from a processable response, sinking them into
-/// something that implements `MeasurementHandler`
+/// Extract measurements from a processable response, through `dyn` so that one copy serves every
+/// handler type
 pub(crate) fn extract_measurements_inner(
     objects: ProcessableResponse<'_>,
     handler: &mut dyn ReadHandler,

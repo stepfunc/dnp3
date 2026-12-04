@@ -114,6 +114,11 @@ values={[
 {{#include ../examples/master/src/main.rs:read_file}}
 ```
 
+:::note
+In Rust, the reader is a value of the application's `FileReader` type, and `block_received` can be `async`: the master
+awaits it before it requests the next block. A directory read needs no reader, so it works with `NoReader`.
+:::
+
 </TabItem>
 <TabItem value="C">
 

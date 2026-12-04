@@ -13,31 +13,18 @@ use tokio::time::Instant;
 
 use crate::app::format::write::start_request;
 use crate::app::variations::{Group50Var1, Group50Var3};
-use crate::app::Timestamp;
 use crate::app::{ControlField, FunctionCode, Iin, Iin1, Iin2, ObjectParseError, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::{TaskErrorKind, TimeSyncErrorKind};
-use crate::master::test_fixtures::{FixedTime, SYSTEM_TIME};
+use crate::master::test_fixtures::SYSTEM_TIME;
 use crate::master::tests::harness::AssocInfoEvent;
-use crate::master::{
-    AssociationHandler, Classes, EventClasses, PollHandle, ReadRequest, TaskType, TimeSyncProcedure,
-};
+use crate::master::{Classes, EventClasses, PollHandle, ReadRequest, TaskType, TimeSyncProcedure};
 
 use super::harness::requests::*;
-use super::harness::{create_association_with_handler, TestHarness};
+use super::harness::{create_association_with_time, TestApp, TestHarness, TestTime};
 use crate::util::test_support::watchdog;
 
 pub(super) const NEED_TIME: Iin = Iin::new(Iin1::new(0x10), Iin2::new(0x00));
-
-/// Never has the time, and counts how often it is asked for it
-struct NoTime(Arc<AtomicUsize>);
-
-impl AssociationHandler for NoTime {
-    fn get_current_time(&self) -> Option<Timestamp> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        None
-    }
-}
 
 fn config(auto_time_sync: Option<TimeSyncProcedure>) -> AssociationConfig {
     AssociationConfig {
@@ -47,7 +34,7 @@ fn config(auto_time_sync: Option<TimeSyncProcedure>) -> AssociationConfig {
 }
 
 async fn harness(auto_time_sync: Option<TimeSyncProcedure>) -> TestHarness {
-    create_association_with_handler(config(auto_time_sync), Box::new(FixedTime)).await
+    create_association_with_time(config(auto_time_sync), TestTime::Fixed).await
 }
 
 fn empty_request(function: FunctionCode, seq: Sequence) -> Vec<u8> {
@@ -221,9 +208,9 @@ async fn auto_time_sync_retries_after_the_backoff_when_the_outstation_still_need
 async fn auto_time_sync_without_system_time_reports_failure_and_retries_with_a_growing_backoff() {
     watchdog(async {
         let count = Arc::new(AtomicUsize::new(0));
-        let mut harness = create_association_with_handler(
+        let mut harness = create_association_with_time(
             config(Some(TimeSyncProcedure::Lan)),
-            Box::new(NoTime(count.clone())),
+            TestTime::None(count.clone()),
         )
         .await;
 
@@ -319,7 +306,7 @@ const BAD_DELAYS: [&[u8]; 5] = [
 #[tokio::test(start_paused = true)]
 async fn non_lan_time_sync_fails_without_a_write_if_the_delay_is_not_one_g52v2() {
     watchdog(async {
-        let mut harness = create_association_with_handler(config(None), Box::new(FixedTime)).await;
+        let mut harness = create_association_with_time(config(None), TestTime::Fixed).await;
         let mut seq = Sequence::default();
 
         for objects in BAD_DELAYS {
@@ -388,9 +375,9 @@ async fn user_time_sync_timeout_is_reported_to_the_caller_and_not_retried() {
 async fn user_time_sync_without_system_time_fails_without_scheduling_a_retry() {
     watchdog(async {
         let count = Arc::new(AtomicUsize::new(0));
-        let mut harness = create_association_with_handler(
+        let mut harness = create_association_with_time(
             config(Some(TimeSyncProcedure::Lan)),
-            Box::new(NoTime(count.clone())),
+            TestTime::None(count.clone()),
         )
         .await;
 
@@ -478,8 +465,7 @@ async fn user_non_lan_time_sync_fails_with_the_cause_when_the_delay_measure_resp
             ),
         ];
         for (objects, cause) in cases {
-            let mut harness =
-                create_association_with_handler(config(None), Box::new(FixedTime)).await;
+            let mut harness = create_association_with_time(config(None), TestTime::Fixed).await;
             let seq = Sequence::default();
 
             let association = harness.association.clone();
@@ -536,8 +522,7 @@ async fn user_time_sync_fails_when_the_write_response_has_objects() {
         ];
         for procedure in procedures {
             for (objects, err) in cases {
-                let mut harness =
-                    create_association_with_handler(config(None), Box::new(FixedTime)).await;
+                let mut harness = create_association_with_time(config(None), TestTime::Fixed).await;
                 let mut seq = Sequence::default();
 
                 let association = harness.association.clone();
@@ -601,7 +586,7 @@ async fn startup_harness() -> TestHarness {
         auto_time_sync: Some(TimeSyncProcedure::Lan),
         ..AssociationConfig::default()
     };
-    create_association_with_handler(config, Box::new(FixedTime)).await
+    create_association_with_time(config, TestTime::Fixed).await
 }
 
 #[tokio::test(start_paused = true)]
@@ -664,13 +649,13 @@ const CLASS_1_EVENTS: Iin = Iin::new(Iin1::new(0x02), Iin2::new(0x00));
 
 /// The default startup procedure with the automatic LAN time sync and event scans, and the
 /// handler that provides the system time
-async fn busy_harness(handler: Box<dyn AssociationHandler>) -> TestHarness {
+async fn busy_harness(time: TestTime) -> TestHarness {
     let config = AssociationConfig {
         auto_time_sync: Some(TimeSyncProcedure::Lan),
         event_scan_on_events_available: EventClasses::all(),
         ..AssociationConfig::default()
     };
-    create_association_with_handler(config, handler).await
+    create_association_with_time(config, time).await
 }
 
 fn class_1() -> Classes {
@@ -682,7 +667,7 @@ fn class_3() -> Classes {
 }
 
 /// Add a poll of class 3 events
-async fn add_class_3_poll(harness: &mut TestHarness, period: Duration) -> PollHandle {
+async fn add_class_3_poll(harness: &mut TestHarness, period: Duration) -> PollHandle<TestApp> {
     harness
         .association
         .add_poll(ReadRequest::new().add_classes(class_3()), period)
@@ -717,7 +702,7 @@ async fn finish_startup(harness: &mut TestHarness, seq: &mut Sequence) {
 async fn auto_time_sync_without_system_time_does_not_hold_up_the_association() {
     watchdog(async {
         let count = Arc::new(AtomicUsize::new(0));
-        let mut harness = busy_harness(Box::new(NoTime(count.clone()))).await;
+        let mut harness = busy_harness(TestTime::None(count.clone())).await;
         let mut seq = Sequence::default();
         let start = Instant::now();
         let _poll = add_class_3_poll(&mut harness, Duration::from_secs(5)).await;
@@ -752,7 +737,7 @@ async fn auto_time_sync_without_system_time_does_not_hold_up_the_association() {
 #[tokio::test(start_paused = true)]
 async fn auto_time_sync_that_times_out_does_not_hold_up_the_association() {
     watchdog(async {
-        let mut harness = busy_harness(Box::new(FixedTime)).await;
+        let mut harness = busy_harness(TestTime::Fixed).await;
         let mut seq = Sequence::default();
         let start = Instant::now();
         let _poll = add_class_3_poll(&mut harness, Duration::from_secs(4)).await;

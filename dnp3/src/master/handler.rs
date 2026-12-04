@@ -6,14 +6,14 @@
 
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use crate::app::*;
 
 use crate::app::parse::options::ParseOptions;
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
-use crate::master::association::{AssociationCallbacks, AssociationConfig};
+use crate::master::association::AssociationConfig;
 use crate::master::build_task;
 use crate::master::error::{AssociationError, CommandError, PollError, TaskError, TimeSyncError};
 use crate::master::messages::{AssociationMsg, AssociationMsgType, MasterMsg, Message};
@@ -34,26 +34,75 @@ use crate::util::lifecycle::Enabled;
 
 /// Handle to a master task on a stream-based channel (TCP, TLS or serial)
 ///
-/// Clones control the same task. The task shuts down when every clone, and every
-/// [`AssociationHandle`] and [`PollHandle`] made from it, has been dropped.
-#[derive(Debug, Clone)]
-pub struct MasterChannel {
-    inner: Channel,
+/// Every association of the master has an application of type `A`. Clones control the same task.
+/// The task shuts down when every clone, and every [`AssociationHandle`] and [`PollHandle`] made
+/// from it, has been dropped.
+pub struct MasterChannel<A: MasterApplication> {
+    inner: Channel<A>,
 }
 
 /// Handle to a master task on a UDP channel
 ///
 /// Like [`MasterChannel`], except that each association also names the outstation's UDP address.
-#[derive(Debug, Clone)]
-pub struct UdpMasterChannel {
-    inner: Channel,
+pub struct UdpMasterChannel<A: MasterApplication> {
+    inner: Channel<A>,
 }
 
 /// Handle used to make requests against a particular outstation associated with the master channel
-#[derive(Clone, Debug)]
-pub struct AssociationHandle {
+pub struct AssociationHandle<A: MasterApplication> {
     address: EndpointAddress,
-    channel: Channel,
+    channel: Channel<A>,
+}
+
+// written out, since a derive would require `A: Clone`
+impl<A: MasterApplication> Clone for MasterChannel<A> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
+impl<A: MasterApplication> Clone for UdpMasterChannel<A> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
+impl<A: MasterApplication> Clone for AssociationHandle<A> {
+    fn clone(&self) -> Self {
+        Self {
+            address: self.address,
+            channel: self.channel.clone(),
+        }
+    }
+}
+
+impl<A: MasterApplication> std::fmt::Debug for MasterChannel<A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MasterChannel")
+            .field("inner", &self.inner)
+            .finish()
+    }
+}
+
+impl<A: MasterApplication> std::fmt::Debug for UdpMasterChannel<A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UdpMasterChannel")
+            .field("inner", &self.inner)
+            .finish()
+    }
+}
+
+impl<A: MasterApplication> std::fmt::Debug for AssociationHandle<A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AssociationHandle")
+            .field("address", &self.address)
+            .field("channel", &self.channel)
+            .finish()
+    }
 }
 
 /// Protocol settings of a master: its address, buffer sizes and parsing options
@@ -153,14 +202,29 @@ impl MasterChannelConfig {
 }
 
 /// The queue to a master task that both kinds of channel, and the handles made from them, share
-#[derive(Debug, Clone)]
-pub(crate) struct Channel {
-    pub(crate) sender: RequestSender<Message>,
+pub(crate) struct Channel<A: MasterApplication> {
+    pub(crate) sender: RequestSender<Message<A>>,
 }
 
-impl Channel {
+impl<A: MasterApplication> Clone for Channel<A> {
+    fn clone(&self) -> Self {
+        Self {
+            sender: self.sender.clone(),
+        }
+    }
+}
+
+impl<A: MasterApplication> std::fmt::Debug for Channel<A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Channel")
+            .field("sender", &self.sender)
+            .finish()
+    }
+}
+
+impl<A: MasterApplication> Channel<A> {
     /// Create a channel and the queue its task receives from, holding `queue_size` requests
-    pub(crate) fn create(queue_size: NonZeroUsize) -> (Self, RequestReceiver<Message>) {
+    pub(crate) fn create(queue_size: NonZeroUsize) -> (Self, RequestReceiver<Message<A>>) {
         let (sender, receiver) = crate::util::channel::request_queue(queue_size);
         (Self { sender }, receiver)
     }
@@ -195,11 +259,14 @@ impl Channel {
         &self,
         address: FragmentAddr,
         config: AssociationConfig,
-        callbacks: AssociationCallbacks,
-    ) -> Result<AssociationHandle, AssociationError> {
+        app: A,
+    ) -> Result<AssociationHandle<A>, AssociationError> {
         let (promise, rx) = Promise::one_shot();
         self.send_master_message(MasterMsg::AddAssociation(
-            address, config, callbacks, promise,
+            address,
+            config,
+            Box::new(app),
+            promise,
         ))
         .await?;
         self.sender
@@ -216,14 +283,14 @@ impl Channel {
             .await
     }
 
-    async fn send_master_message(&self, msg: MasterMsg) -> Result<(), Shutdown> {
+    async fn send_master_message(&self, msg: MasterMsg<A>) -> Result<(), Shutdown> {
         self.sender.send(Message::Master(msg)).await
     }
 
     async fn send_association_message(
         &self,
         address: EndpointAddress,
-        msg: AssociationMsgType,
+        msg: AssociationMsgType<A>,
     ) -> Result<(), Shutdown> {
         self.sender
             .send(Message::Association(AssociationMsg {
@@ -234,14 +301,14 @@ impl Channel {
     }
 }
 
-impl MasterChannel {
+impl<A: MasterApplication> MasterChannel<A> {
     /// Create a channel and the queue its task receives from, holding `queue_size` requests
-    pub(crate) fn create(queue_size: NonZeroUsize) -> (Self, RequestReceiver<Message>) {
+    pub(crate) fn create(queue_size: NonZeroUsize) -> (Self, RequestReceiver<Message<A>>) {
         let (inner, rx) = Channel::create(queue_size);
         (Self { inner }, rx)
     }
 
-    pub(crate) fn inner(&self) -> &Channel {
+    pub(crate) fn inner(&self) -> &Channel<A> {
         &self.inner
     }
 
@@ -287,21 +354,18 @@ impl MasterChannel {
     ///
     /// * `address` is the DNP3 link-layer address of the outstation
     /// * `config` controls the behavior of the master for this outstation
-    /// * the handlers receive the association's measurements and events
+    /// * `app` receives the association's measurements and events
     pub async fn add_association(
         &self,
         address: EndpointAddress,
         config: AssociationConfig,
-        read_handler: Box<dyn ReadHandler>,
-        assoc_handler: Box<dyn AssociationHandler>,
-        assoc_information: Box<dyn AssociationInformation>,
-    ) -> Result<AssociationHandle, AssociationError> {
+        app: A,
+    ) -> Result<AssociationHandle<A>, AssociationError> {
         let address = FragmentAddr {
             link: address,
             phys: PhysAddr::None,
         };
-        let callbacks = AssociationCallbacks::new(read_handler, assoc_handler, assoc_information);
-        self.inner.add_association(address, config, callbacks).await
+        self.inner.add_association(address, config, app).await
     }
 
     /// Remove an association
@@ -312,14 +376,14 @@ impl MasterChannel {
     }
 }
 
-impl UdpMasterChannel {
+impl<A: MasterApplication> UdpMasterChannel<A> {
     /// Create a channel and the queue its task receives from, holding `queue_size` requests
-    pub(crate) fn create(queue_size: NonZeroUsize) -> (Self, RequestReceiver<Message>) {
+    pub(crate) fn create(queue_size: NonZeroUsize) -> (Self, RequestReceiver<Message<A>>) {
         let (inner, rx) = Channel::create(queue_size);
         (Self { inner }, rx)
     }
 
-    pub(crate) fn inner(&self) -> &Channel {
+    pub(crate) fn inner(&self) -> &Channel<A> {
         &self.inner
     }
 
@@ -353,22 +417,19 @@ impl UdpMasterChannel {
     /// * `address` is the DNP3 link-layer address of the outstation
     /// * `destination` is the IP address and port of the outstation
     /// * `config` controls the behavior of the master for this outstation
-    /// * the handlers receive the association's measurements and events
+    /// * `app` receives the association's measurements and events
     pub async fn add_association(
         &self,
         address: EndpointAddress,
         destination: SocketAddr,
         config: AssociationConfig,
-        read_handler: Box<dyn ReadHandler>,
-        assoc_handler: Box<dyn AssociationHandler>,
-        assoc_information: Box<dyn AssociationInformation>,
-    ) -> Result<AssociationHandle, AssociationError> {
+        app: A,
+    ) -> Result<AssociationHandle<A>, AssociationError> {
         let address = FragmentAddr {
             link: address,
             phys: PhysAddr::Udp(destination),
         };
-        let callbacks = AssociationCallbacks::new(read_handler, assoc_handler, assoc_information);
-        self.inner.add_association(address, config, callbacks).await
+        self.inner.add_association(address, config, app).await
     }
 
     /// Remove an association
@@ -379,8 +440,8 @@ impl UdpMasterChannel {
     }
 }
 
-impl AssociationHandle {
-    pub(crate) fn new(address: EndpointAddress, channel: Channel) -> Self {
+impl<A: MasterApplication> AssociationHandle<A> {
+    pub(crate) fn new(address: EndpointAddress, channel: Channel<A>) -> Self {
         Self { address, channel }
     }
 
@@ -397,7 +458,7 @@ impl AssociationHandle {
         &self,
         request: ReadRequest,
         period: Duration,
-    ) -> Result<PollHandle, PollError> {
+    ) -> Result<PollHandle<A>, PollError> {
         let (promise, rx) = Promise::one_shot();
         // the message carries no handle: a handle left in a queue the task can't drain would keep
         // the task alive after every other handle is dropped
@@ -414,7 +475,7 @@ impl AssociationHandle {
 
     /// Perform an asynchronous READ request
     ///
-    /// If successful, the [ReadHandler] will process the received measurement data
+    /// The association's application receives the measurements
     pub async fn read(&self, request: ReadRequest) -> Result<(), TaskError> {
         let (promise, rx) = Promise::one_shot();
         self.queue(build_task::read(request, promise)).await?;
@@ -440,16 +501,17 @@ impl AssociationHandle {
         self.channel.sender.reply(rx).await
     }
 
-    /// Perform an asynchronous READ request with a custom read handler
+    /// Perform an asynchronous READ request whose measurements go to `reader` instead of the
+    /// association's application
     ///
-    /// If successful, the custom [ReadHandler] will process the received measurement data
-    pub async fn read_with_handler(
+    /// The application still receives the task's `on_` notifications.
+    pub async fn read_with(
         &self,
         request: ReadRequest,
-        handler: Box<dyn ReadHandler>,
+        reader: A::RequestReader,
     ) -> Result<(), TaskError> {
         let (promise, rx) = Promise::one_shot();
-        self.queue(build_task::read_with_handler(request, handler, promise))
+        self.queue(build_task::read_with_handler(request, reader, promise))
             .await?;
         self.channel.sender.reply(rx).await
     }
@@ -593,7 +655,7 @@ impl AssociationHandle {
         &self,
         remote_file_path: T,
         config: FileReadConfig,
-        reader: Box<dyn FileReader>,
+        reader: A::FileReader,
         credentials: Option<FileCredentials>,
     ) -> Result<(), Shutdown> {
         let path = remote_file_path.to_string();
@@ -604,8 +666,10 @@ impl AssociationHandle {
     /// Read a file directory
     ///
     /// The returned result is the source of truth for the read. Entries that fail to parse after
-    /// the transfer completes return a [`FileError`], while [`AssociationInformation`] may still
-    /// report the [`TaskType::FileRead`] task as a success.
+    /// the transfer completes return a [`FileError`], while
+    /// [`MasterApplication::on_task_success`] may still report the [`TaskType::FileRead`] task.
+    ///
+    /// It needs no [`FileReader`], so it works with [`NoReader`](crate::master::NoReader).
     pub async fn read_directory<T: ToString>(
         &self,
         dir_path: T,
@@ -636,18 +700,18 @@ impl AssociationHandle {
     #[cfg(test)]
     pub(crate) async fn send_task(
         &self,
-        task: impl Into<crate::master::tasks::Task>,
+        task: impl Into<crate::master::tasks::Task<A>>,
     ) -> Result<(), Shutdown> {
         self.queue(task.into()).await
     }
 
     /// Queue a task that isn't ready to send as is, as the tests do
     #[cfg(test)]
-    pub(crate) async fn queue_task(&self, task: QueuedTask) -> Result<(), Shutdown> {
+    pub(crate) async fn queue_task(&self, task: QueuedTask<A>) -> Result<(), Shutdown> {
         self.queue(task).await
     }
 
-    async fn queue(&self, task: impl Into<QueuedTask>) -> Result<(), Shutdown> {
+    async fn queue(&self, task: impl Into<QueuedTask<A>>) -> Result<(), Shutdown> {
         self.channel
             .sender
             .send(build_task::message(self.address, task))
@@ -661,7 +725,7 @@ impl AssociationHandle {
     }
 }
 
-/// Task types used in [`AssociationInformation`]
+/// Task types reported to the `on_task_` methods of [`MasterApplication`]
 #[cfg_attr(not(feature = "ffi"), non_exhaustive)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TaskType {
@@ -714,33 +778,74 @@ pub enum TaskType {
     GetFileInfo,
 }
 
-/// callbacks associated with a single master to outstation association
-pub trait AssociationHandler: Send + Sync {
-    /// Retrieve the system time used for time synchronization
-    fn get_current_time(&self) -> Option<Timestamp> {
-        Timestamp::try_from_system_time(SystemTime::now())
-    }
-}
+/// The callbacks of one association: its measurements, the time it synchronizes outstations to,
+/// and the progress of its tasks
+///
+/// The [`ReadHandler`] methods receive the measurements of the association's polls, scans,
+/// unsolicited responses and reads, except those of a
+/// [`read_with`](AssociationHandle::read_with), which go to its [`Self::RequestReader`].
+///
+/// Every association of a master has an application of the same type. To give associations
+/// different behavior, use an enum or a type with per-association settings. Name [`NoReader`] for
+/// a reader the application doesn't use:
+///
+/// ```
+/// use dnp3::master::{MasterApplication, NoReader, ReadHandler};
+///
+/// struct Meter;
+///
+/// impl ReadHandler for Meter {}
+///
+/// impl MasterApplication for Meter {
+///     type RequestReader = NoReader;
+///     type FileReader = NoReader;
+/// }
+/// ```
+///
+/// [`NoReader`]: crate::master::NoReader
+///
+/// # Diagnostics
+///
+/// The `on_` methods report the progress of the association's tasks, for statistics or health
+/// monitoring. The master doesn't rely on them. They run synchronously, and can run while the
+/// master is shutting down, so they must not wait for another unfinished request on the same
+/// channel.
+#[expect(
+    unused_variables,
+    reason = "the default implementations ignore their arguments"
+)]
+pub trait MasterApplication: ReadHandler {
+    /// The reader of [`AssociationHandle::read_with`]
+    type RequestReader: ReadHandler;
 
-/// Informational callbacks that can be used to monitor master communication
-/// to a particular outstation. Useful for assessing communication health.
-pub trait AssociationInformation: Send + Sync {
+    /// The reader of [`AssociationHandle::read_file`]
+    type FileReader: FileReader;
+
+    /// The time to synchronize the outstation to, given the system time when the master needs it
+    ///
+    /// `clock_time` is the system time, or `None` if it can't be represented as a timestamp. The
+    /// default returns it unchanged. Returning `None` fails the time synchronization.
+    fn current_time(&self, clock_time: Option<Timestamp>) -> Option<Timestamp> {
+        clock_time
+    }
+
     /// Called when a new task is started
-    fn task_start(&mut self, _task_type: TaskType, _fc: FunctionCode, _seq: Sequence) {}
+    fn on_task_start(&mut self, task_type: TaskType, function: FunctionCode, seq: Sequence) {}
+
     /// Called when a task successfully completes
     ///
     /// For [`TaskType::FileRead`], this doesn't mean that the transfer succeeded. See its
     /// documentation.
-    fn task_success(&mut self, _task_type: TaskType, _fc: FunctionCode, _seq: Sequence) {}
+    fn on_task_success(&mut self, task_type: TaskType, function: FunctionCode, seq: Sequence) {}
+
     /// Called when a task fails
-    ///
-    /// This can run while the master is shutting down, so it must not wait for another
-    /// unfinished request on the same channel.
-    fn task_fail(&mut self, _task_type: TaskType, _error: TaskError) {}
+    fn on_task_fail(&mut self, task_type: TaskType, error: TaskError) {}
 
     /// Called when an unsolicited response is processed, or when it duplicates the last one
-    /// processed (`is_duplicate`). Unsolicited responses that the master discards without
-    /// confirming, because they're invalid or arrive before the startup procedure completes,
-    /// aren't reported
-    fn unsolicited_response(&mut self, _is_duplicate: bool, _seq: Sequence) {}
+    /// processed (`is_duplicate`)
+    ///
+    /// For a response that isn't a duplicate, it's called after the response's measurements. An
+    /// unsolicited response that the master discards without confirming, because it's invalid or
+    /// arrives before the startup procedure completes, isn't reported.
+    fn on_unsolicited_response(&mut self, is_duplicate: bool, seq: Sequence) {}
 }

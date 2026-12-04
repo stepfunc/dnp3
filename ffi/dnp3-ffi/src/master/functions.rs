@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::ffi::{CStr, CString};
+use std::future::{ready, Future};
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::str::Utf8Error;
@@ -28,6 +29,7 @@ use dnp3::serial::*;
 use dnp3::tcp::tls::*;
 
 use crate::ffi::ParamError;
+use crate::handler::Application;
 use crate::slot::{Config, Slot};
 use crate::{ffi, ByteIterator};
 
@@ -74,21 +76,21 @@ pub(crate) unsafe fn file_info_iterator_next<'a>(
 pub struct MasterChannel {
     pub(crate) runtime: crate::runtime::RuntimeHandle,
     /// Queues requests on the master, whichever kind of channel it is
-    pub(crate) handle: dnp3::ffi::Requests,
+    pub(crate) handle: dnp3::ffi::Requests<Application>,
     channel: Channel,
 }
 
 /// The master's own channel, whose type decides which kind of association it can add
 enum Channel {
-    Stream(dnp3::master::MasterChannel),
-    Udp(dnp3::master::UdpMasterChannel),
+    Stream(dnp3::master::MasterChannel<Application>),
+    Udp(dnp3::master::UdpMasterChannel<Application>),
 }
 
 impl MasterChannel {
     /// The channel of a master session that a master server accepted
     pub(crate) fn accepted(
         runtime: crate::runtime::RuntimeHandle,
-        channel: dnp3::master::MasterChannel,
+        channel: dnp3::master::MasterChannel<Application>,
     ) -> *mut Self {
         Self::create(runtime, Channel::Stream(channel))
     }
@@ -110,7 +112,7 @@ impl MasterChannel {
 fn spawn_stream_master(
     runtime: &crate::runtime::RuntimeHandle,
     config: MasterChannelConfig,
-    terminal: impl FnOnce(MasterBuilder) -> MasterTask,
+    terminal: impl FnOnce(MasterBuilder<Application>) -> MasterTask<Application>,
 ) -> Result<*mut MasterChannel, ffi::ParamError> {
     let (builder, channel) = MasterBuilder::new(config);
     runtime.spawn(terminal(builder).run())?;
@@ -369,13 +371,8 @@ pub(crate) unsafe fn master_channel_add_association(
     let Channel::Stream(stream) = &channel.channel else {
         return Err(ffi::ParamError::WrongChannelType);
     };
-    let future = stream.add_association(
-        address,
-        config,
-        Box::new(read_handler),
-        Box::new(assoc_handler),
-        Box::new(assoc_info),
-    );
+    let app = Application::new(read_handler, assoc_handler, assoc_info);
+    let future = stream.add_association(address, config, app);
 
     channel.runtime.block_on(future)??;
     Ok(ffi::AssociationId {
@@ -400,14 +397,8 @@ pub(crate) unsafe fn master_channel_add_udp_association(
     let Channel::Udp(udp) = &channel.channel else {
         return Err(ffi::ParamError::WrongChannelType);
     };
-    let future = udp.add_association(
-        address,
-        destination,
-        config,
-        Box::new(read_handler),
-        Box::new(assoc_handler),
-        Box::new(assoc_info),
-    );
+    let app = Application::new(read_handler, assoc_handler, assoc_info);
+    let future = udp.add_association(address, destination, config, app);
 
     channel.runtime.block_on(future)??;
     Ok(ffi::AssociationId {
@@ -1197,12 +1188,12 @@ impl FileReader for ffi::FileReader {
         }
     }
 
-    fn block_received(&mut self, block_num: u32, data: &[u8]) -> MaybeAsync<FileAction> {
+    fn block_received(&mut self, block_num: u32, data: &[u8]) -> impl Future<Output = FileAction> {
         let mut iter = ByteIterator::new(data);
         if ffi::FileReader::block_received(self, block_num, &mut iter).unwrap_or(false) {
-            MaybeAsync::ready(FileAction::Continue)
+            ready(FileAction::Continue)
         } else {
-            MaybeAsync::ready(FileAction::Abort)
+            ready(FileAction::Abort)
         }
     }
 

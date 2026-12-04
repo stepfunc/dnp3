@@ -9,58 +9,84 @@ use crate::app::file::*;
 use crate::app::parse::parser::Response;
 use crate::app::FunctionCode;
 use crate::master::file::{BlockNumber, FileErrorKind};
+use crate::master::tasks::file::directory::DirectoryReader;
 use crate::master::tasks::{NonReadTask, ResponseTask, SolicitedTask, Step, Task};
-use crate::master::{FileAction, FileMode, FileReadConfig, FileReader, TaskType};
+use crate::master::TaskType;
+use crate::master::{FileAction, FileMode, FileReadConfig, FileReader, MasterApplication};
 
-/// The user's reader, until it is told how the read ended
-pub(crate) struct FileReaderType {
-    inner: Option<Box<dyn FileReader>>,
+/// Who receives the file: the user's reader, or a directory read's own
+enum Reader<F> {
+    User(Box<F>),
+    /// boxed, so a task holding a reader of the user's isn't as large as a directory read's
+    Directory(Box<DirectoryReader>),
 }
 
-impl FileReaderType {
-    pub(crate) fn from_reader(reader: Box<dyn FileReader>) -> Self {
+/// The read's reader, until it is told how the read ended
+pub(crate) struct FileReaderType<F: FileReader> {
+    inner: Option<Reader<F>>,
+}
+
+impl<F: FileReader> FileReaderType<F> {
+    /// The user's reader
+    pub(crate) fn user(reader: F) -> Self {
         Self {
-            inner: Some(reader),
+            inner: Some(Reader::User(Box::new(reader))),
+        }
+    }
+
+    /// The reader of a directory read
+    pub(crate) fn directory(reader: DirectoryReader) -> Self {
+        Self {
+            inner: Some(Reader::Directory(Box::new(reader))),
         }
     }
 
     fn opened(&mut self, size: u32) -> FileAction {
         match self.inner.as_mut() {
-            Some(x) => x.opened(size),
+            Some(Reader::User(x)) => x.opened(size),
+            Some(Reader::Directory(_)) => FileAction::Continue,
             None => FileAction::Abort,
         }
     }
 
     async fn block_received(&mut self, block_num: u32, data: &[u8]) -> FileAction {
         match self.inner.as_mut() {
-            Some(x) => x.block_received(block_num, data).get().await,
+            Some(Reader::User(x)) => x.block_received(block_num, data).await,
+            Some(Reader::Directory(x)) => {
+                x.append(data);
+                FileAction::Continue
+            }
             None => FileAction::Abort,
         }
     }
 
     fn aborted(&mut self, err: FileErrorKind) {
-        if let Some(mut x) = self.inner.take() {
-            x.aborted(err.into());
+        match self.inner.take() {
+            Some(Reader::User(mut x)) => x.aborted(err.into()),
+            Some(Reader::Directory(x)) => x.aborted(err.into()),
+            None => {}
         }
     }
 
     fn completed(&mut self) {
-        if let Some(mut x) = self.inner.take() {
-            x.completed();
+        match self.inner.take() {
+            Some(Reader::User(mut x)) => x.completed(),
+            Some(Reader::Directory(x)) => x.completed(),
+            None => {}
         }
     }
 }
 
-impl Drop for FileReaderType {
+impl<F: FileReader> Drop for FileReaderType<F> {
     fn drop(&mut self) {
         self.aborted(TaskErrorKind::Shutdown.into());
     }
 }
 
-pub(crate) struct Settings {
+pub(crate) struct Settings<F: FileReader> {
     pub(crate) name: Filename,
     pub(crate) config: FileReadConfig,
-    pub(crate) reader: FileReaderType,
+    pub(crate) reader: FileReaderType<F>,
 }
 
 #[derive(Copy, Clone)]
@@ -95,28 +121,28 @@ enum State {
     Close(FileHandle, Option<FileErrorKind>),
 }
 
-pub(crate) struct FileReadTask {
+pub(crate) struct FileReadTask<F: FileReader> {
     /// settings that don't change
-    settings: Settings,
+    settings: Settings<F>,
     /// state of the read operation determines the next action
     state: State,
 }
 
-impl From<FileReadTask> for Task {
-    fn from(value: FileReadTask) -> Self {
+impl<A: MasterApplication> From<FileReadTask<A::FileReader>> for Task<A> {
+    fn from(value: FileReadTask<A::FileReader>) -> Self {
         Task::Solicited(SolicitedTask::NonRead(NonReadTask::FileRead(value)))
     }
 }
 
-impl FileReadTask {
-    fn new(settings: Settings, state: State) -> Self {
+impl<F: FileReader> FileReadTask<F> {
+    fn new(settings: Settings<F>, state: State) -> Self {
         Self { settings, state }
     }
 
     pub(crate) fn start(
         file_name: String,
         config: FileReadConfig,
-        reader: FileReaderType,
+        reader: FileReaderType<F>,
         credentials: Option<FileCredentials>,
     ) -> Self {
         let settings = Settings {
@@ -139,7 +165,7 @@ impl FileReadTask {
 
     /// The state that reads the next block, or `None` if this block was the last
     async fn handle_read_response(
-        settings: &mut Settings,
+        settings: &mut Settings<F>,
         rs: ReadState,
         header: ObjectHeader<'_>,
     ) -> Result<Option<ReadState>, FileErrorKind> {
@@ -215,7 +241,7 @@ impl FileReadTask {
     }
 }
 
-impl ResponseTask for FileReadTask {
+impl<F: FileReader> ResponseTask for FileReadTask<F> {
     type Output = ();
     type Error = FileErrorKind;
 
@@ -324,5 +350,103 @@ fn closed_early(
         | FileErrorKind::NoPermission
         | FileErrorKind::BadBlockNum
         | FileErrorKind::Task(_) => Err(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use scursor::WriteCursor;
+
+    use super::*;
+    use crate::app::format::free_format::FreeFormat;
+    use crate::app::format::write::HeaderWriter;
+    use crate::app::parse::options::ParseOptions;
+    use crate::app::parse::parser::ParsedFragment;
+    use crate::app::{FileType, Group70Var4, Group70Var5, Group70Var7, Timestamp};
+    use crate::master::build_task;
+    use crate::master::promise::Promise;
+    use crate::master::test_fixtures::NullHandler;
+    use crate::master::DirReadConfig;
+
+    const HANDLE: u32 = 7;
+
+    /// A response carrying one free-format object
+    fn response<T: FreeFormat>(object: &T) -> Vec<u8> {
+        let mut buffer = [0; 128];
+        let mut cursor = WriteCursor::new(&mut buffer);
+        cursor.write_bytes(&[0xC0, 0x81, 0x00, 0x00]).unwrap();
+        HeaderWriter::new(&mut cursor)
+            .write_free_format(object)
+            .unwrap();
+        cursor.written().to_vec()
+    }
+
+    fn status(file_size: u32) -> Vec<u8> {
+        response(&Group70Var4 {
+            file_handle: HANDLE,
+            file_size,
+            max_block_size: 1024,
+            request_id: 0,
+            status_code: FileStatus::Success,
+            text: "",
+        })
+    }
+
+    async fn respond<F: FileReader>(
+        task: &mut FileReadTask<F>,
+        fragment: &[u8],
+    ) -> Result<Step<()>, FileErrorKind> {
+        let response = ParsedFragment::parse(ParseOptions::default(), fragment)
+            .unwrap()
+            .to_response()
+            .unwrap();
+        task.on_response(response).await
+    }
+
+    // catches a directory read that reads with the application's file reader, which an
+    // application without one can't supply, or whose own reader isn't given the blocks
+    #[tokio::test]
+    async fn a_directory_read_needs_no_file_reader_of_the_application() {
+        let entry = Group70Var7 {
+            file_type: FileType::File,
+            file_size: 3,
+            time_of_creation: Timestamp::new(1),
+            permissions: Permissions::default(),
+            request_id: 0,
+            file_name: "f.txt",
+        };
+        let mut buffer = [0; 64];
+        let mut cursor = WriteCursor::new(&mut buffer);
+        entry.write(&mut cursor).unwrap();
+        let entries = cursor.written().to_vec();
+
+        let (promise, mut reply) = Promise::one_shot();
+        let task: Task<NullHandler> =
+            build_task::read_directory("dir".to_string(), DirReadConfig::default(), None, promise);
+        let Task::Solicited(SolicitedTask::NonRead(NonReadTask::FileRead(mut task))) = task else {
+            panic!("not a file read");
+        };
+
+        let opened = respond(&mut task, &status(0)).await;
+        assert!(matches!(opened, Ok(Step::Next)));
+        let block = Group70Var5 {
+            file_handle: HANDLE,
+            block_number: 0x8000_0000,
+            file_data: &entries,
+        };
+        let read = respond(&mut task, &response(&block)).await;
+        assert!(matches!(read, Ok(Step::Next)));
+        let closed = respond(&mut task, &status(0)).await;
+        assert!(matches!(closed, Ok(Step::Done(()))));
+        task.complete(Ok(()));
+
+        let names: Vec<String> = reply
+            .try_recv()
+            .unwrap()
+            .unwrap()
+            .into_iter()
+            .map(|info| info.name)
+            .collect();
+        assert_eq!(names, ["f.txt"]);
     }
 }

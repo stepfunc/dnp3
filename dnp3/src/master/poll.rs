@@ -13,6 +13,7 @@ use crate::master::association::Next;
 use crate::master::error::{PollError, PollErrorKind, TaskErrorKind};
 use crate::master::handler::AssociationHandle;
 use crate::master::request::ReadRequest;
+use crate::master::MasterApplication;
 
 use crate::master::promise::Promise;
 use crate::util::clock::MonotonicTime;
@@ -167,14 +168,23 @@ impl PollMsg {
 ///
 /// Dropping it leaves the poll running. Like every handle made from the master's channel, it
 /// keeps the master running while it exists.
-#[derive(Clone)]
 #[must_use = "dropping the handle leaves the poll running, but the master shuts down once its channel and every handle to it are dropped"]
-pub struct PollHandle {
-    association: AssociationHandle,
+pub struct PollHandle<A: MasterApplication> {
+    association: AssociationHandle<A>,
     pub(crate) id: u64,
 }
 
-impl std::fmt::Debug for PollHandle {
+// written out, since a derive would require `A: Clone`
+impl<A: MasterApplication> Clone for PollHandle<A> {
+    fn clone(&self) -> Self {
+        Self {
+            association: self.association.clone(),
+            id: self.id,
+        }
+    }
+}
+
+impl<A: MasterApplication> std::fmt::Debug for PollHandle<A> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PollHandle")
             .field("id", &self.id)
@@ -182,8 +192,8 @@ impl std::fmt::Debug for PollHandle {
     }
 }
 
-impl PollHandle {
-    pub(crate) fn new(association: AssociationHandle, id: u64) -> Self {
+impl<A: MasterApplication> PollHandle<A> {
+    pub(crate) fn new(association: AssociationHandle<A>, id: u64) -> Self {
         Self { association, id }
     }
 

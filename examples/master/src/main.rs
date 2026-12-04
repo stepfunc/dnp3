@@ -210,10 +210,15 @@ enum TransportCommand {
     },
 }
 
+/// A spawned master: its channel, its association, and the association's event poll
+type Master = (
+    Channel,
+    AssociationHandle<ExampleApplication>,
+    PollHandle<ExampleApplication>,
+);
+
 // build and spawn the master on the transport the command line names
-fn spawn_master(
-    cli: &CliArgs,
-) -> Result<(Channel, AssociationHandle, PollHandle), Box<dyn std::error::Error>> {
+fn spawn_master(cli: &CliArgs) -> Result<Master, Box<dyn std::error::Error>> {
     let config = get_master_channel_config(cli.master_address, cli.parse_zero_length_strings);
     match &cli.transport {
         TransportCommand::TcpClient {
@@ -288,16 +293,14 @@ fn spawn_master(
 fn spawn_stream_master(
     config: MasterChannelConfig,
     outstation_address: EndpointAddress,
-    transport: impl FnOnce(MasterBuilder) -> MasterTask,
-) -> Result<(Channel, AssociationHandle, PollHandle), Box<dyn std::error::Error>> {
+    transport: impl FnOnce(MasterBuilder<ExampleApplication>) -> MasterTask<ExampleApplication>,
+) -> Result<Master, Box<dyn std::error::Error>> {
     // ANCHOR: association_create
     let (mut builder, channel) = MasterBuilder::new(config);
     let mut association = builder.add_association(
         outstation_address,
         get_association_config(),
-        Box::new(ExampleReadHandler),
-        Box::new(ExampleAssociationHandler),
-        Box::new(ExampleAssociationInformation),
+        ExampleApplication,
     )?;
     // ANCHOR_END: association_create
     let poll = add_event_poll(&mut association);
@@ -315,16 +318,14 @@ fn spawn_udp_master(
     local_endpoint: SocketAddr,
     remote_endpoint: SocketAddr,
     outstation_address: EndpointAddress,
-) -> Result<(Channel, AssociationHandle, PollHandle), Box<dyn std::error::Error>> {
+) -> Result<Master, Box<dyn std::error::Error>> {
     // ANCHOR: create_udp_master
     let (mut builder, channel) = UdpMasterBuilder::new(config);
     let mut association = builder.add_association(
         outstation_address,
         remote_endpoint,
         get_association_config(),
-        Box::new(ExampleReadHandler),
-        Box::new(ExampleAssociationHandler),
-        Box::new(ExampleAssociationInformation),
+        ExampleApplication,
     )?;
     let poll = add_event_poll(&mut association);
     let association = association.into_handle();
@@ -335,7 +336,9 @@ fn spawn_udp_master(
     Ok((Channel::Udp(channel), association, poll))
 }
 
-fn add_event_poll(association: &mut AssociationBuilder<'_>) -> PollHandle {
+fn add_event_poll(
+    association: &mut AssociationBuilder<'_, ExampleApplication>,
+) -> PollHandle<ExampleApplication> {
     // ANCHOR: add_poll
     association.add_poll(
         ReadRequest::new().add_classes(Classes::class123()),
@@ -380,8 +383,8 @@ fn create_tls_client(endpoint: SocketAddr, config: TlsClientConfig) -> TcpClient
 
 // the master's channel, a different type on UDP
 enum Channel {
-    Stream(MasterChannel),
-    Udp(UdpMasterChannel),
+    Stream(MasterChannel<ExampleApplication>),
+    Udp(UdpMasterChannel<ExampleApplication>),
 }
 
 impl Channel {
@@ -408,9 +411,9 @@ impl Channel {
 }
 
 struct CliHandler {
-    poll: PollHandle,
+    poll: PollHandle<ExampleApplication>,
     channel: Channel,
-    association: AssociationHandle,
+    association: AssociationHandle<ExampleApplication>,
 }
 
 impl CliHandler {
@@ -590,7 +593,7 @@ impl CliHandler {
                     .read_file(
                         ".", // this reads the root "directory" file but doesn't parse it
                         FileReadConfig::default(),
-                        Box::new(FileLogger),
+                        FileLogger,
                         None,
                     )
                     .await?;
@@ -729,20 +732,18 @@ fn get_tls_authority_config(
 }
 
 // ANCHOR: read_handler
-struct ExampleReadHandler;
+struct ExampleApplication;
 
-impl ReadHandler for ExampleReadHandler {
-    fn begin_fragment(&mut self, read_type: ReadType, header: ResponseHeader) -> MaybeAsync<()> {
+impl ReadHandler for ExampleApplication {
+    async fn begin_fragment(&mut self, read_type: ReadType, header: ResponseHeader) {
         println!(
             "begin fragment: {read_type:?} (broadcast: {})",
             header.iin.iin1.get_broadcast()
         );
-        MaybeAsync::ready(())
     }
 
-    fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) -> MaybeAsync<()> {
+    async fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) {
         println!("end fragment");
-        MaybeAsync::ready(())
     }
 
     fn handle_binary_input(
@@ -995,19 +996,19 @@ fn print_attribute(set: u8, variation: u8, value: impl std::fmt::Display) {
 }
 // ANCHOR_END: read_handler
 
-// ANCHOR: association_handler
-#[derive(Copy, Clone)]
-struct ExampleAssociationHandler;
+// ANCHOR: master_application
+impl MasterApplication for ExampleApplication {
+    // the example reads no measurements with a reader of their own
+    type RequestReader = NoReader;
+    type FileReader = FileLogger;
 
-impl AssociationHandler for ExampleAssociationHandler {}
-// ANCHOR_END: association_handler
+    // `current_time` returns the system time by default
 
-// ANCHOR: association_information
-#[derive(Copy, Clone)]
-struct ExampleAssociationInformation;
-
-impl AssociationInformation for ExampleAssociationInformation {}
-// ANCHOR_END: association_information
+    fn on_task_fail(&mut self, task_type: TaskType, error: TaskError) {
+        tracing::warn!("task {task_type:?} failed: {error}");
+    }
+}
+// ANCHOR_END: master_application
 
 // ANCHOR: file_logger
 struct FileLogger;
@@ -1018,9 +1019,9 @@ impl FileReader for FileLogger {
         FileAction::Continue
     }
 
-    fn block_received(&mut self, block_num: u32, data: &[u8]) -> MaybeAsync<FileAction> {
+    async fn block_received(&mut self, block_num: u32, data: &[u8]) -> FileAction {
         tracing::info!("Received block {block_num} with size: {}", data.len());
-        MaybeAsync::ready(FileAction::Continue)
+        FileAction::Continue
     }
 
     fn aborted(&mut self, err: FileError) {

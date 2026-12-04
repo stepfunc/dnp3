@@ -19,6 +19,12 @@ An association is how the master talks to one outstation on a channel. Add one t
 | [AssociationHandler](./association_handler.mdx) | Supplies the time for time synchronization |
 | [AssociationInformation](./association_information.mdx) | Reports the start and outcome of each task |
 
+:::note
+In Rust, the three callback interfaces are one application type that implements `MasterApplication`, a `ReadHandler`
+with the time and the task diagnostics added. Every association of a master has an application of the same type, so an
+`add_association` takes one value of it.
+:::
+
 <Tabs
 groupId="language"
 defaultValue="Rust"

@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! The outcome of every kind of task with a response, as its requester and the
-//! `AssociationInformation` see it, for each way the task can end, and how responses that don't
+//! application's diagnostics see it, for each way the task can end, and how responses that don't
 //! belong to the task are handled while it waits
 
 use std::io::ErrorKind;
@@ -20,8 +20,7 @@ use crate::app::attr::{var, AttrSet, BadAttribute, OwnedAttrValue, OwnedAttribut
 use crate::app::control::{Group12Var1, OpType};
 use crate::app::{
     ControlField, FileStatus, FileType, FunctionCode, Group70Var2, Group70Var6, Group70Var7, Iin,
-    Iin1, Iin2, MaybeAsync, ObjectParseError, Permissions, ResponseHeader, Sequence, Timestamp,
-    Variation,
+    Iin1, Iin2, ObjectParseError, Permissions, Sequence, Timestamp, Variation,
 };
 use crate::link::error::LinkError;
 use crate::link::EndpointAddress;
@@ -34,7 +33,6 @@ use crate::master::tasks::command::CommandTask;
 use crate::master::tasks::read::SingleReadTask;
 use crate::master::tasks::time::PendingTimeSync;
 use crate::master::tasks::Task;
-use crate::master::test_fixtures::{null, FixedTime};
 use crate::master::tests::file::{
     file_status_response, file_transport_response, last_block, response as file_response,
     ReaderEvent, RecordingReader,
@@ -44,15 +42,14 @@ use crate::master::tests::harness::requests::{
     integrity_poll_request, response, solicited_confirm, unsol_confirm, unsol_with_data, with_con,
 };
 use crate::master::tests::harness::{
-    create_association, create_association_with_handler, AssocInfoEvent,
-    AssociationInformationEventHandler, ReadEvent, TestHarness,
+    create_association, create_association_with_time, AssocInfoEvent, Entry, Gate, Log, ReadEvent,
+    TestApp, TestFileReader, TestHarness, TestTime,
 };
 use crate::master::{
-    AssociationHandle, AssociationHandler, AssociationInformation, AuthKey, BlockNumber, Classes,
-    CommandBuilder, CommandError, CommandHeaders, CommandMode, CommandSupport, DeadBandHeader,
-    DirReadConfig, FileCredentials, FileError, FileHandle, FileMode, FileReadConfig, HeaderInfo,
-    MasterChannel, OpenFile, ReadHandler, ReadRequest, ReadType, Request, TaskError, TaskType,
-    TimeSyncError, TimeSyncProcedure,
+    AssociationHandle, AuthKey, BlockNumber, Classes, CommandBuilder, CommandError, CommandHeaders,
+    CommandMode, CommandSupport, DeadBandHeader, DirReadConfig, FileCredentials, FileError,
+    FileHandle, FileMode, FileReadConfig, MasterChannel, OpenFile, ReadRequest, ReadType, Request,
+    TaskError, TaskType, TimeSyncError, TimeSyncProcedure,
 };
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::watchdog;
@@ -128,7 +125,7 @@ pub(super) enum Reply {
 }
 
 impl Kind {
-    pub(super) fn spawn(self, mut association: AssociationHandle) -> JoinHandle<Reply> {
+    pub(super) fn spawn(self, mut association: AssociationHandle<TestApp>) -> JoinHandle<Reply> {
         tokio::spawn(async move {
             let association = &mut association;
             match self {
@@ -437,7 +434,7 @@ struct Started {
 
 async fn start(kind: Kind) -> Started {
     let mut harness =
-        create_association_with_handler(AssociationConfig::quiet(), Box::new(FixedTime)).await;
+        create_association_with_time(AssociationConfig::quiet(), TestTime::Fixed).await;
     let reply = kind.spawn(harness.association.clone());
     let request = next_request(&mut harness, 0, kind.function()).await;
     assert_eq!(harness.assoc_events.pop(), [kind.start_event()], "{kind:?}");
@@ -912,7 +909,7 @@ async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
             .read_file(
                 "f.txt",
                 FileReadConfig::default(),
-                Box::new(reader.clone()),
+                reader.clone().into(),
                 None,
             )
             .await
@@ -957,7 +954,7 @@ async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
 async fn queued_tasks_fail_with_no_such_association_when_the_association_is_removed() {
     watchdog(async {
         let mut harness =
-            create_association_with_handler(AssociationConfig::quiet(), Box::new(FixedTime)).await;
+            create_association_with_time(AssociationConfig::quiet(), TestTime::Fixed).await;
 
         let (promise, _running) = Promise::one_shot();
         harness
@@ -1009,7 +1006,7 @@ async fn queued_tasks_fail_with_no_such_association_when_the_association_is_remo
             .read_file(
                 "f.txt",
                 FileReadConfig::default(),
-                Box::new(reader.clone()),
+                reader.clone().into(),
                 None,
             )
             .await
@@ -1082,8 +1079,7 @@ async fn requests_to_a_removed_association_fail_with_no_such_association() {
     watchdog(async {
         for via_handle in [false, true] {
             let mut harness =
-                create_association_with_handler(AssociationConfig::quiet(), Box::new(FixedTime))
-                    .await;
+                create_association_with_time(AssociationConfig::quiet(), TestTime::Fixed).await;
             let stale = harness.association.clone();
             if via_handle {
                 harness.association.clone().remove().await.unwrap();
@@ -1118,9 +1114,7 @@ async fn requests_to_a_removed_association_fail_with_no_such_association() {
                 .add_association(
                     OTHER,
                     AssociationConfig::quiet(),
-                    Box::new(log.clone()),
-                    Box::new(log.clone()),
-                    Box::new(log.clone()),
+                    TestApp::new().log(log.clone()),
                 )
                 .await
                 .unwrap();
@@ -1149,9 +1143,7 @@ async fn adding_an_association_fails_for_a_used_address() {
             .add_association(
                 OUTSTATION,
                 AssociationConfig::quiet(),
-                Box::new(log.clone()),
-                Box::new(log.clone()),
-                Box::new(log.clone()),
+                TestApp::new().log(log.clone()),
             )
             .await;
         assert_eq!(
@@ -1228,9 +1220,7 @@ async fn every_task_attributes_fragments_from_other_outstations_to_them() {
                 .add_association(
                     OTHER,
                     AssociationConfig::quiet(),
-                    Box::new(other.clone()),
-                    Box::new(other.clone()),
-                    Box::new(other.clone()),
+                    TestApp::new().log(other.clone()),
                 )
                 .await
                 .unwrap();
@@ -1267,75 +1257,6 @@ async fn every_task_attributes_fragments_from_other_outstations_to_them() {
 }
 
 /// The callbacks of one association, in the order they were made
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub(super) enum Entry {
-    Read(ReadEvent),
-    Info(AssocInfoEvent),
-}
-
-#[derive(Clone, Default)]
-pub(super) struct Log(Arc<Mutex<Vec<Entry>>>);
-
-impl Log {
-    fn push(&self, entry: Entry) {
-        self.0.lock().unwrap().push(entry);
-    }
-
-    pub(super) fn pop(&self) -> Vec<Entry> {
-        std::mem::take(&mut *self.0.lock().unwrap())
-    }
-}
-
-impl AssociationHandler for Log {}
-
-impl ReadHandler for Log {
-    fn begin_fragment(&mut self, read_type: ReadType, _header: ResponseHeader) -> MaybeAsync<()> {
-        self.push(Entry::Read(ReadEvent::BeginFragment(read_type)));
-        MaybeAsync::ready(())
-    }
-
-    fn end_fragment(&mut self, read_type: ReadType, _header: ResponseHeader) -> MaybeAsync<()> {
-        self.push(Entry::Read(ReadEvent::EndFragment(read_type)));
-        MaybeAsync::ready(())
-    }
-
-    fn handle_binary_input(
-        &mut self,
-        _info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (crate::app::measurement::BinaryInput, u16)>,
-    ) {
-        iter.for_each(drop);
-        self.push(Entry::Read(ReadEvent::BinaryInput));
-    }
-
-    fn handle_analog_input(
-        &mut self,
-        _info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (crate::app::measurement::AnalogInput, u16)>,
-    ) {
-        iter.for_each(drop);
-        self.push(Entry::Read(ReadEvent::AnalogInput));
-    }
-}
-
-impl AssociationInformation for Log {
-    fn task_start(&mut self, task_type: TaskType, fc: FunctionCode, seq: Sequence) {
-        self.push(Entry::Info(AssocInfoEvent::TaskStart(task_type, fc, seq)));
-    }
-
-    fn task_success(&mut self, task_type: TaskType, fc: FunctionCode, seq: Sequence) {
-        self.push(Entry::Info(AssocInfoEvent::TaskSuccess(task_type, fc, seq)));
-    }
-
-    fn task_fail(&mut self, task_type: TaskType, error: TaskError) {
-        self.push(Entry::Info(AssocInfoEvent::TaskFailure(task_type, error)));
-    }
-
-    fn unsolicited_response(&mut self, is_duplicate: bool, seq: Sequence) {
-        self.push(Entry::Info(AssocInfoEvent::Unsolicited(is_duplicate, seq)));
-    }
-}
-
 /// A read response fragment with one analog input event
 fn read_fragment(seq: Sequence, fir: bool, fin: bool, con: bool) -> Vec<u8> {
     response(
@@ -1355,9 +1276,7 @@ async fn read_callbacks_and_sequence_numbers_follow_the_fragments_in_order() {
             .add_association(
                 OTHER,
                 AssociationConfig::quiet(),
-                Box::new(log.clone()),
-                Box::new(log.clone()),
-                Box::new(log.clone()),
+                TestApp::new().log(log.clone()),
             )
             .await
             .unwrap();
@@ -1676,31 +1595,6 @@ async fn every_task_fails_with_shutdown_when_shutdown_is_requested() {
     .await;
 }
 
-/// A read handler whose `end_fragment` signals `entered`, waits for `gate`, then signals
-/// `finished`
-struct GatedEndFragment {
-    entered: Option<tokio::sync::oneshot::Sender<()>>,
-    gate: Option<tokio::sync::oneshot::Receiver<()>>,
-    finished: Option<tokio::sync::oneshot::Sender<()>>,
-}
-
-impl ReadHandler for GatedEndFragment {
-    fn begin_fragment(&mut self, _: ReadType, _: ResponseHeader) -> MaybeAsync<()> {
-        MaybeAsync::ready(())
-    }
-
-    fn end_fragment(&mut self, _: ReadType, _: ResponseHeader) -> MaybeAsync<()> {
-        let entered = self.entered.take().unwrap();
-        let gate = self.gate.take().unwrap();
-        let finished = self.finished.take().unwrap();
-        MaybeAsync::asynchronous(async move {
-            entered.send(()).unwrap();
-            gate.await.unwrap();
-            finished.send(()).unwrap();
-        })
-    }
-}
-
 // catches a shutdown observed around the whole task, which drops a callback in progress
 #[tokio::test(start_paused = true)]
 async fn shutdown_lets_a_pending_end_fragment_complete_before_the_session_ends() {
@@ -1709,21 +1603,14 @@ async fn shutdown_lets_a_pending_end_fragment_complete_before_the_session_ends()
         let (entered_tx, entered) = tokio::sync::oneshot::channel();
         let (open, gate) = tokio::sync::oneshot::channel();
         let (finished_tx, mut finished) = tokio::sync::oneshot::channel();
-        let handler = GatedEndFragment {
-            entered: Some(entered_tx),
-            gate: Some(gate),
-            finished: Some(finished_tx),
+        let gate = Gate {
+            entered: entered_tx,
+            gate,
+            finished: finished_tx,
         };
-        let log = Log::default();
         let association = harness
             .master
-            .add_association(
-                OTHER,
-                AssociationConfig::quiet(),
-                Box::new(handler),
-                Box::new(log.clone()),
-                Box::new(log),
-            )
+            .add_association(OTHER, AssociationConfig::quiet(), TestApp::new().gate(gate))
             .await
             .unwrap();
         harness.set_source(OTHER);
@@ -1784,9 +1671,7 @@ async fn shutdown_during_a_stalled_write_ends_the_session_without_a_link_error()
             .add_association(
                 OUTSTATION,
                 AssociationConfig::quiet(),
-                Box::new(log.clone()),
-                Box::new(log.clone()),
-                Box::new(log.clone()),
+                TestApp::new().log(log.clone()),
             )
             .await
             .unwrap();
@@ -1803,25 +1688,6 @@ async fn shutdown_during_a_stalled_write_ends_the_session_without_a_link_error()
         assert_eq!(read.await.unwrap(), Err(TaskErrorKind::Shutdown.into()));
     })
     .await;
-}
-
-/// Records its tag when its read is aborted
-struct TaggedReader(char, Arc<Mutex<Vec<(char, FileError)>>>);
-
-impl crate::master::FileReader for TaggedReader {
-    fn opened(&mut self, _: u32) -> crate::master::FileAction {
-        crate::master::FileAction::Continue
-    }
-
-    fn block_received(&mut self, _: u32, _: &[u8]) -> MaybeAsync<crate::master::FileAction> {
-        MaybeAsync::ready(crate::master::FileAction::Continue)
-    }
-
-    fn aborted(&mut self, err: FileError) {
-        self.1.lock().unwrap().push((self.0, err));
-    }
-
-    fn completed(&mut self) {}
 }
 
 // catches resetting the associations before draining the request queue: the read still in the
@@ -1841,7 +1707,7 @@ async fn shutdown_fails_queued_requests_before_those_of_the_associations() {
         let aborted = Arc::new(Mutex::new(Vec::new()));
         let association = harness.association.clone();
         let read_file = |tag| {
-            let reader = Box::new(TaggedReader(tag, aborted.clone()));
+            let reader = TestFileReader::Tagged(tag, aborted.clone());
             let association = association.clone();
             async move {
                 association
@@ -1868,36 +1734,17 @@ async fn shutdown_fails_queued_requests_before_those_of_the_associations() {
     .await;
 }
 
-/// Records task starts and failures, and shuts its channel down when a task fails
-struct ShutdownOnFailure(MasterChannel, AssociationInformationEventHandler);
-
-impl AssociationInformation for ShutdownOnFailure {
-    fn task_start(&mut self, task_type: TaskType, fc: FunctionCode, seq: Sequence) {
-        self.1.task_start(task_type, fc, seq);
-    }
-
-    fn task_fail(&mut self, task_type: TaskType, error: TaskError) {
-        self.1.task_fail(task_type, error);
-        self.0.shutdown();
-    }
-}
-
 // catches a session that only observes shutdown while waiting or writing: the second poll, due
 // with the first, would start after the first one's callback requested shutdown
 #[tokio::test(start_paused = true)]
 async fn a_shutdown_requested_by_a_task_callback_starts_no_other_task() {
     watchdog(async {
         let mut harness = create_association(AssociationConfig::quiet()).await;
-        let (info, mut events) = AssociationInformationEventHandler::pair();
+        let app = TestApp::new().shutdown_on_failure(harness.master.clone());
+        let mut events = app.assoc_events();
         let association = harness
             .master
-            .add_association(
-                OTHER,
-                AssociationConfig::quiet(),
-                null(),
-                null(),
-                Box::new(ShutdownOnFailure(harness.master.clone(), info)),
-            )
+            .add_association(OTHER, AssociationConfig::quiet(), app)
             .await
             .unwrap();
         // neither can be formatted, so the first fails without waiting
@@ -1938,16 +1785,10 @@ async fn a_shutdown_requested_by_a_task_callback_starts_no_other_task() {
 async fn a_shutdown_requested_as_the_link_fails_ends_the_session_with_shutdown() {
     watchdog(async {
         let mut harness = create_association(AssociationConfig::quiet()).await;
-        let (info, _events) = AssociationInformationEventHandler::pair();
+        let app = TestApp::new().shutdown_on_failure(harness.master.clone());
         let other = harness
             .master
-            .add_association(
-                OTHER,
-                AssociationConfig::quiet(),
-                null(),
-                null(),
-                Box::new(ShutdownOnFailure(harness.master.clone(), info)),
-            )
+            .add_association(OTHER, AssociationConfig::quiet(), app)
             .await
             .unwrap();
         let _poll = other
@@ -1976,33 +1817,19 @@ async fn a_shutdown_requested_as_the_link_fails_ends_the_session_with_shutdown()
     .await;
 }
 
-/// Counts how often it's asked for the time, and has none
-struct CountedTimeRequests(Arc<AtomicUsize>);
-
-impl AssociationHandler for CountedTimeRequests {
-    fn get_current_time(&self) -> Option<Timestamp> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        None
-    }
-}
-
 // catches a session that checks for shutdown only after scheduling: the scheduler would ask for
 // the time to prepare the queued time sync after the read's callback requested shutdown
 #[tokio::test(start_paused = true)]
 async fn a_shutdown_requested_by_a_task_callback_runs_no_scheduler_callback() {
     watchdog(async {
         let mut harness = create_association(AssociationConfig::quiet()).await;
-        let (info, _events) = AssociationInformationEventHandler::pair();
         let time_requests = Arc::new(AtomicUsize::new(0));
+        let app = TestApp::new()
+            .time(TestTime::None(time_requests.clone()))
+            .shutdown_on_failure(harness.master.clone());
         let association = harness
             .master
-            .add_association(
-                OTHER,
-                AssociationConfig::quiet(),
-                null(),
-                Box::new(CountedTimeRequests(time_requests.clone())),
-                Box::new(ShutdownOnFailure(harness.master.clone(), info)),
-            )
+            .add_association(OTHER, AssociationConfig::quiet(), app)
             .await
             .unwrap();
         let reader = association.clone();

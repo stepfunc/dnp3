@@ -21,10 +21,10 @@ use tokio::net::UdpSocket;
 
 use crate::app::RetryStrategy;
 use crate::link::EndpointAddress;
+use crate::master::test_fixtures::{null, NullHandler};
 use crate::master::{
-    AssociationConfig, AssociationHandle, AssociationHandler, AssociationInformation, Classes,
-    MasterChannelConfig, MasterConfig, ReadHandler, ReadRequest, UdpMasterBuilder,
-    UdpMasterChannel,
+    AssociationConfig, AssociationHandle, Classes, MasterChannelConfig, MasterConfig, ReadRequest,
+    UdpMasterBuilder, UdpMasterChannel,
 };
 use crate::outstation::{OutstationConfig, OutstationHandle};
 use crate::udp::{OutstationUdpConfig, UdpEndpoint, UdpSocketMode};
@@ -68,12 +68,12 @@ async fn settle() {
 
 /// A disabled master with no associations, bound to `address` and retrying a failed bind every
 /// 2 seconds
-fn spawn_master(address: SocketAddr) -> UdpMasterChannel {
+fn spawn_master(address: SocketAddr) -> UdpMasterChannel<NullHandler> {
     spawn_master_with(address, RetryStrategy::new(secs(2), secs(2)))
 }
 
-fn spawn_master_with(address: SocketAddr, retry: RetryStrategy) -> UdpMasterChannel {
-    let (builder, channel) = UdpMasterBuilder::new(master_config());
+fn spawn_master_with(address: SocketAddr, retry: RetryStrategy) -> UdpMasterChannel<NullHandler> {
+    let (builder, channel) = UdpMasterBuilder::<NullHandler>::new(master_config());
     let endpoint = UdpEndpoint::new(address).retry(retry);
     tokio::spawn(builder.udp(endpoint).run());
     channel
@@ -357,12 +357,6 @@ async fn one_to_many_outstation_answers_each_requester_at_its_address() {
     .await;
 }
 
-struct NullReadHandler;
-impl ReadHandler for NullReadHandler {}
-
-struct NullAssociationHandler;
-impl AssociationHandler for NullAssociationHandler {}
-
 // catches a fixed retry delay, and a back-off that a successful bind doesn't reset
 #[tokio::test(start_paused = true)]
 async fn master_backs_off_failed_binds_and_starts_over_after_one_succeeds() {
@@ -426,7 +420,7 @@ async fn outstation_retries_failed_binds_as_its_config_says() {
 async fn master_enabled_by_its_builder_binds_without_being_enabled() {
     watchdog(async {
         let (address, reservation) = reserve();
-        let (mut builder, _channel) = UdpMasterBuilder::new(master_config());
+        let (mut builder, _channel) = UdpMasterBuilder::<NullHandler>::new(master_config());
         builder.enable();
         drop(reservation);
         tokio::spawn(builder.udp(UdpEndpoint::new(address)).run());
@@ -446,16 +440,14 @@ async fn master_udp_association_added_before_the_run_reads_from_its_destination(
         drop((master_reservation, outstation_reservation));
         let _outstation = spawn_quiet_outstation(outstation, master);
 
-        let (mut builder, _channel) = UdpMasterBuilder::new(master_config());
+        let (mut builder, _channel) = UdpMasterBuilder::<NullHandler>::new(master_config());
         builder.enable();
         let association = builder
             .add_association(
                 EndpointAddress::try_new(1024).unwrap(),
                 outstation,
                 AssociationConfig::quiet(),
-                Box::new(NullReadHandler),
-                Box::new(NullAssociationHandler),
-                Box::new(NullAssociationInformation),
+                null(),
             )
             .unwrap()
             .into_handle();
@@ -464,9 +456,6 @@ async fn master_udp_association_added_before_the_run_reads_from_its_destination(
     })
     .await;
 }
-
-struct NullAssociationInformation;
-impl AssociationInformation for NullAssociationInformation {}
 
 /// Outstation 1024 at `local`, answering master 1 and sending no unsolicited responses
 fn spawn_quiet_outstation(local: SocketAddr, master: SocketAddr) -> OutstationHandle {
@@ -479,7 +468,10 @@ fn spawn_quiet_outstation(local: SocketAddr, master: SocketAddr) -> OutstationHa
 async fn spawn_associated_master(
     local: SocketAddr,
     destination: SocketAddr,
-) -> (UdpMasterChannel, AssociationHandle) {
+) -> (
+    UdpMasterChannel<NullHandler>,
+    AssociationHandle<NullHandler>,
+) {
     let channel = spawn_master(local);
     channel.enable().await.unwrap();
     let association = channel
@@ -487,9 +479,7 @@ async fn spawn_associated_master(
             EndpointAddress::try_new(1024).unwrap(),
             destination,
             AssociationConfig::quiet(),
-            Box::new(NullReadHandler),
-            Box::new(NullAssociationHandler),
-            Box::new(NullAssociationInformation),
+            null(),
         )
         .await
         .unwrap();

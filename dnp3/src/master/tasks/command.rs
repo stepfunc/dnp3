@@ -11,7 +11,7 @@ use crate::master::error::{CommandError, CommandErrorKind, TaskErrorKind};
 use crate::master::promise::Promise;
 use crate::master::request::*;
 use crate::master::tasks::{NonReadTask, ResponseTask, SolicitedTask, Step, Task};
-use crate::master::TaskType;
+use crate::master::{MasterApplication, TaskType};
 
 enum State {
     Select,
@@ -25,7 +25,7 @@ pub(crate) struct CommandTask {
     promise: Promise<Result<(), CommandError>>,
 }
 
-impl From<CommandTask> for Task {
+impl<A: MasterApplication> From<CommandTask> for Task<A> {
     fn from(value: CommandTask) -> Self {
         Task::Solicited(SolicitedTask::NonRead(NonReadTask::Command(value)))
     }

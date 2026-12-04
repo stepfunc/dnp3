@@ -4,15 +4,18 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::ffi;
-use crate::ffi::ParamError;
-use dnp3::app::Timeout;
-use dnp3::tcp::{AcceptAction, AcceptConfig, LinkIdConfig, Reject, ServerHandle};
 use std::ffi::CString;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
+use dnp3::app::Timeout;
+use dnp3::master::MasterChannel;
+use dnp3::tcp::{AcceptAction, AcceptConfig, AcceptedSession, LinkIdConfig, Reject, ServerHandle};
+
+use crate::ffi;
+use crate::ffi::ParamError;
+use crate::handler::Application;
 use crate::slot::{Config, Slot};
 
 pub struct MasterServer {
@@ -153,6 +156,8 @@ pub unsafe fn accept_handler_get_link_identity(instance: *mut AcceptHandler) -> 
 }
 
 impl dnp3::tcp::ConnectionHandler for ffi::ConnectionHandler {
+    type Application = Application;
+
     async fn accept(&mut self, addr: SocketAddr) -> Result<AcceptAction, Reject> {
         let mut handler = AcceptHandler { action: None };
         let addr = CString::new(addr.to_string()).map_err(|_| Reject)?;
@@ -163,14 +168,22 @@ impl dnp3::tcp::ConnectionHandler for ffi::ConnectionHandler {
         }
     }
 
-    async fn start(&mut self, channel: dnp3::master::MasterChannel, addr: SocketAddr) {
-        // without a callback to take ownership, dropping the channel here releases it
+    fn start(
+        &mut self,
+        channel: MasterChannel<Application>,
+        session: AcceptedSession<Application>,
+        addr: SocketAddr,
+    ) {
+        // without a callback to take the channel, the session is dropped unrun, which closes
+        // the connection
         if self.start.is_none() {
             return;
         }
         let Some((addr, channel)) = binding_channel(channel, addr) else {
             return;
         };
+        // the session runs before the binding gets its channel, so the binding can set it up
+        tokio::spawn(session.run());
         Self::start(self, &addr, channel);
     }
 
@@ -189,20 +202,22 @@ impl dnp3::tcp::ConnectionHandler for ffi::ConnectionHandler {
         }
     }
 
-    async fn start_with_link_id(
+    fn start_with_link_id(
         &mut self,
-        channel: dnp3::master::MasterChannel,
+        channel: MasterChannel<Application>,
+        session: AcceptedSession<Application>,
         addr: SocketAddr,
         source: u16,
         destination: u16,
     ) {
-        // without a callback to take ownership, dropping the channel here releases it
+        // as in `start`
         if self.start_with_link_id.is_none() {
             return;
         }
         let Some((addr, channel)) = binding_channel(channel, addr) else {
             return;
         };
+        tokio::spawn(session.run());
         Self::start_with_link_id(self, &addr, source, destination, channel);
     }
 }
@@ -210,7 +225,7 @@ impl dnp3::tcp::ConnectionHandler for ffi::ConnectionHandler {
 /// The address and channel of an accepted session to give the callback. Returns nothing,
 /// releasing the channel, if the address can't be a C string.
 fn binding_channel(
-    channel: dnp3::master::MasterChannel,
+    channel: MasterChannel<Application>,
     addr: SocketAddr,
 ) -> Option<(CString, *mut crate::MasterChannel)> {
     let addr = CString::new(addr.to_string()).ok()?;

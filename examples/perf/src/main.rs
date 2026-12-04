@@ -230,9 +230,9 @@ struct Pair {
     // have to hold onto this to keep TCP server alive
     _server: ServerHandle,
     // have to hold onto this to keep master alive
-    _master: MasterChannel,
+    _master: MasterChannel<TestHandler>,
     // used to send commands
-    assoc: AssociationHandle,
+    assoc: AssociationHandle<TestHandler>,
     // what each received fragment delivered
     rx: tokio::sync::mpsc::Receiver<Delivered>,
     // used to update the database
@@ -333,8 +333,8 @@ impl Pair {
         port: u16,
         config: TestConfig,
     ) -> (
-        MasterChannel,
-        AssociationHandle,
+        MasterChannel<TestHandler>,
+        AssociationHandle<TestHandler>,
         Measurements,
         tokio::sync::mpsc::Receiver<Delivered>,
     ) {
@@ -353,9 +353,7 @@ impl Pair {
             .add_association(
                 Self::outstation_address(),
                 Self::get_association_config(),
-                Box::new(handler),
-                Box::new(TestAssociationHandler),
-                Box::new(TestAssociationInformation),
+                handler,
             )
             .unwrap()
             .into_handle();
@@ -421,22 +419,18 @@ impl TestHandler {
 }
 
 impl ReadHandler for TestHandler {
-    fn begin_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) -> MaybeAsync<()> {
+    async fn begin_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) {
         self.count = 0;
         self.mismatch = false;
-        MaybeAsync::ready(())
     }
 
-    fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) -> MaybeAsync<()> {
-        let sender = self.tx.clone();
+    async fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) {
         let delivered = if self.mismatch {
             Delivered::Mismatch
         } else {
             Delivered::Values(self.count)
         };
-        MaybeAsync::asynchronous(async move {
-            let _ = sender.send(delivered).await;
-        })
+        let _ = self.tx.send(delivered).await;
     }
 
     fn handle_binary_input(
@@ -510,11 +504,10 @@ impl ReadHandler for TestHandler {
     }
 }
 
-struct TestAssociationHandler;
-impl AssociationHandler for TestAssociationHandler {}
-
-struct TestAssociationInformation;
-impl AssociationInformation for TestAssociationInformation {}
+impl MasterApplication for TestHandler {
+    type RequestReader = NoReader;
+    type FileReader = NoReader;
+}
 
 // don't need to send every type
 #[derive(Copy, Clone, PartialEq, Debug)]

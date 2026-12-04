@@ -102,8 +102,9 @@ pub(crate) enum TaskErrorKind {
     /// The master was disabled
     #[error("the master was disabled while executing the task")]
     Disabled,
-    /// The master had no system time to synchronize the outstation with, because the
-    /// [`AssociationHandler`](crate::master::AssociationHandler) didn't provide one
+    /// The master had no system time to synchronize the outstation with, because
+    /// [`MasterApplication::current_time`](crate::master::MasterApplication::current_time)
+    /// didn't provide one
     #[error("system time not available")]
     SystemTimeNotAvailable,
 }

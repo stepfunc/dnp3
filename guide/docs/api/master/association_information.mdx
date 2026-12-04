@@ -8,6 +8,11 @@ slug: /api/master/association_information
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
+:::note
+In Rust, these callbacks are the `on_` methods of `MasterApplication`: `on_task_start`, `on_task_success`,
+`on_task_fail` and `on_unsolicited_response`. The bindings keep the separate `AssociationInformation` interface.
+:::
+
 `AssociationInformation` tells you what the master does with an outstation: every task it runs, whether yours or
 [automatic](./scheduling.mdx), and every unsolicited response it receives. Use it for alarms and metrics. A failing
 automatic task, such as a rejected enable-unsolicited, shows up here before anywhere else.
@@ -41,11 +46,11 @@ values={[
 <TabItem value="Rust">
 
 ```rust
-{{#include ../examples/master/src/main.rs:association_information}}
+{{#include ../examples/master/src/main.rs:master_application}}
 ```
 
 :::note
-In Rust, every `AssociationInformation` callback does nothing by default, so you implement only the ones you need.
+In Rust, every `on_` method does nothing by default, so you implement only the ones you need.
 :::
 
 </TabItem>

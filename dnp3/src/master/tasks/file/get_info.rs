@@ -12,6 +12,7 @@ use crate::app::{FunctionCode, Timestamp};
 use crate::master::error::TaskErrorKind;
 use crate::master::file::FileErrorKind;
 use crate::master::tasks::{NonReadTask, OneShot, OneShotRequest};
+use crate::master::MasterApplication;
 use crate::master::{FileInfo, TaskType};
 
 pub(crate) struct GetFileInfoRequest {
@@ -69,7 +70,7 @@ impl OneShotRequest for GetFileInfoRequest {
         }
     }
 
-    fn wrap(task: OneShot<Self>) -> NonReadTask {
+    fn wrap<A: MasterApplication>(task: OneShot<Self>) -> NonReadTask<A> {
         NonReadTask::GetFileInfo(task)
     }
 }

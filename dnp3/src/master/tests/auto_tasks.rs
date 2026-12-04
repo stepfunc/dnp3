@@ -17,9 +17,8 @@ use crate::master::tests::harness::AssocInfoEvent;
 use crate::master::{Classes, TaskType, TimeSyncProcedure};
 
 use super::harness::requests::*;
-use super::harness::{create_association, create_association_with_handler, TestHarness};
+use super::harness::{create_association, create_association_with_time, TestHarness, TestTime};
 use super::time_sync::{record_current_time, write_last_recorded_time, NEED_TIME};
-use crate::master::test_fixtures::FixedTime;
 use crate::util::test_support::watchdog;
 
 const BUFFER_OVERFLOW: Iin = Iin::new(Iin1::new(0x00), Iin2::new(0x08));
@@ -365,8 +364,7 @@ async fn auto_tasks_retry_after_the_backoff_on_timeout() {
     watchdog(async {
         for case in retry_cases() {
             let mut seq = Sequence::default();
-            let mut harness =
-                create_association_with_handler(case.config, Box::new(FixedTime)).await;
+            let mut harness = create_association_with_time(case.config, TestTime::Fixed).await;
 
             if let Some(iin) = case.trigger {
                 harness

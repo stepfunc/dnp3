@@ -4,24 +4,44 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::future::{ready, Future};
+
 use crate::app::attr::{AnyAttribute, Attribute};
 use crate::app::measurement::*;
-use crate::app::{MaybeAsync, QualifierCode, ResponseHeader, Timestamp, Variation};
+use crate::app::{QualifierCode, ResponseHeader, Timestamp, Variation};
+use crate::master::{FileAction, FileError, FileReader};
 
 /// Trait used to process measurement data received from an outstation
+///
+/// The master passes each response fragment as one [`Self::begin_fragment`], a `handle_` call for
+/// each object header it extracts, and one [`Self::end_fragment`]. The two fragment methods return
+/// `impl Future` and can be written as `async fn`: the master awaits each one before it goes on,
+/// and waits for nothing else meanwhile, so it doesn't read from the link or check its timers
+/// until the callback completes. The `handle_` methods run synchronously.
+///
+/// The fragment methods are `where Self: Sized` (an implementation doesn't repeat the clause), which
+/// keeps the trait dyn-compatible.
 #[expect(
     unused_variables,
     reason = "the default implementations ignore their arguments"
 )]
-pub trait ReadHandler: Send + Sync {
+pub trait ReadHandler {
     /// Called as the first action before any of the type-specific handle methods are invoked
     ///
     /// `read_type` provides information about what triggered the call, e.g. response vs unsolicited
     /// `header` provides the full response header
     ///
-    /// Note: The operation may or may not be async depending on the implementation
-    fn begin_fragment(&mut self, read_type: ReadType, header: ResponseHeader) -> MaybeAsync<()> {
-        MaybeAsync::ready(())
+    /// Don't await a request on the same master from it: the master awaits the callback before it
+    /// reads its request queue again, so such a request never completes.
+    fn begin_fragment(
+        &mut self,
+        read_type: ReadType,
+        header: ResponseHeader,
+    ) -> impl Future<Output = ()>
+    where
+        Self: Sized,
+    {
+        ready(())
     }
 
     /// Called as the last action after all the type-specific handle methods have been invoked
@@ -29,10 +49,18 @@ pub trait ReadHandler: Send + Sync {
     /// `read_type` provides information about what triggered the call, e.g. response vs unsolicited
     /// `header` provides the full response header
     ///
-    /// Note: The operation may or may not be async depending on the implementation. A typical use case for using async
-    /// here would be to publish a message to an async MPSC.
-    fn end_fragment(&mut self, read_type: ReadType, header: ResponseHeader) -> MaybeAsync<()> {
-        MaybeAsync::ready(())
+    /// A typical use of an `async fn` here is to publish the fragment's values to an async
+    /// channel. Don't await a request on the same master from it: the master awaits the callback
+    /// before it reads its request queue again, so such a request never completes.
+    fn end_fragment(
+        &mut self,
+        read_type: ReadType,
+        header: ResponseHeader,
+    ) -> impl Future<Output = ()>
+    where
+        Self: Sized,
+    {
+        ready(())
     }
 
     /// Process an object header of `BinaryInput` values
@@ -149,6 +177,43 @@ pub trait ReadHandler: Send + Sync {
     /// response contains a count != 1, a warning will be logged and this
     /// callback will not be invoked.
     fn handle_abs_time(&mut self, info: HeaderInfo, time: Timestamp) {}
+}
+
+/// The reader of an application that has none
+///
+/// Name it as [`MasterApplication::RequestReader`](crate::master::MasterApplication::RequestReader)
+/// or [`MasterApplication::FileReader`](crate::master::MasterApplication::FileReader) when the
+/// application doesn't read with a reader of its own. It has no values, so no request can take
+/// one: [`AssociationHandle::read_with`](crate::master::AssociationHandle::read_with) or
+/// [`AssociationHandle::read_file`](crate::master::AssociationHandle::read_file) can't be called.
+/// [`AssociationHandle::read_directory`](crate::master::AssociationHandle::read_directory) still
+/// works, since it needs no reader.
+#[derive(Copy, Clone, Debug)]
+pub enum NoReader {}
+
+impl ReadHandler for NoReader {}
+
+impl FileReader for NoReader {
+    fn opened(&mut self, _size: u32) -> FileAction {
+        match *self {}
+    }
+
+    fn block_received(
+        &mut self,
+        _block_num: u32,
+        _data: &[u8],
+    ) -> impl Future<Output = FileAction> {
+        let never = *self;
+        async move { match never {} }
+    }
+
+    fn aborted(&mut self, _err: FileError) {
+        match *self {}
+    }
+
+    fn completed(&mut self) {
+        match *self {}
+    }
 }
 
 /// Returns false for an attribute whose type doesn't match the one its variation defines

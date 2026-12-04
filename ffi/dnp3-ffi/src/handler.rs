@@ -4,15 +4,15 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::attr::FfiAttrValue;
+use std::ffi::CString;
+use std::future::{ready, Future};
+
 use dnp3::app::attr::*;
 use dnp3::app::measurement::*;
 use dnp3::app::*;
-use dnp3::master::{
-    AssociationHandler, AssociationInformation, HeaderInfo, ReadHandler, ReadType, TaskError,
-    TaskType,
-};
-use std::ffi::CString;
+use dnp3::master::{HeaderInfo, MasterApplication, ReadHandler, ReadType, TaskError, TaskType};
+
+use crate::attr::FfiAttrValue;
 
 use crate::ffi;
 
@@ -51,43 +51,217 @@ impl From<AttrItem> for ffi::AttrItem {
     }
 }
 
-impl AssociationHandler for ffi::AssociationHandler {
-    fn get_current_time(&self) -> Option<Timestamp> {
-        if let Some(time) = self.get_current_time() {
-            time.into()
-        } else {
-            None
+/// The application of an association: the binding interfaces it was added with
+pub struct Application {
+    read: ffi::ReadHandler,
+    handler: ffi::AssociationHandler,
+    information: ffi::AssociationInformation,
+}
+
+impl Application {
+    pub(crate) fn new(
+        read: ffi::ReadHandler,
+        handler: ffi::AssociationHandler,
+        information: ffi::AssociationInformation,
+    ) -> Self {
+        Self {
+            read,
+            handler,
+            information,
         }
     }
 }
 
-impl AssociationInformation for ffi::AssociationInformation {
-    fn task_start(&mut self, task_type: TaskType, fc: FunctionCode, seq: Sequence) {
-        ffi::AssociationInformation::task_start(self, task_type.into(), fc.into(), seq.value());
+// every callback reaches the binding: a method added to the trait fails the build until it's
+// forwarded here
+#[deny(clippy::missing_trait_methods)]
+impl MasterApplication for Application {
+    type RequestReader = ffi::ReadHandler;
+    type FileReader = ffi::FileReader;
+
+    fn current_time(&self, _clock_time: Option<Timestamp>) -> Option<Timestamp> {
+        // the binding has its own time, and an invalid one is no time, whatever the clock says
+        ffi::AssociationHandler::get_current_time(&self.handler).and_then(Option::from)
     }
 
-    fn task_success(&mut self, task_type: TaskType, fc: FunctionCode, seq: Sequence) {
-        ffi::AssociationInformation::task_success(self, task_type.into(), fc.into(), seq.value());
+    fn on_task_start(&mut self, task_type: TaskType, function: FunctionCode, seq: Sequence) {
+        ffi::AssociationInformation::task_start(
+            &self.information,
+            task_type.into(),
+            function.into(),
+            seq.value(),
+        );
     }
 
-    fn task_fail(&mut self, task_type: TaskType, error: TaskError) {
-        ffi::AssociationInformation::task_fail(self, task_type.into(), error.into());
+    fn on_task_success(&mut self, task_type: TaskType, function: FunctionCode, seq: Sequence) {
+        ffi::AssociationInformation::task_success(
+            &self.information,
+            task_type.into(),
+            function.into(),
+            seq.value(),
+        );
     }
 
-    fn unsolicited_response(&mut self, is_duplicate: bool, seq: Sequence) {
-        ffi::AssociationInformation::unsolicited_response(self, is_duplicate, seq.value());
+    fn on_task_fail(&mut self, task_type: TaskType, error: TaskError) {
+        ffi::AssociationInformation::task_fail(&self.information, task_type.into(), error.into());
+    }
+
+    fn on_unsolicited_response(&mut self, is_duplicate: bool, seq: Sequence) {
+        ffi::AssociationInformation::unsolicited_response(
+            &self.information,
+            is_duplicate,
+            seq.value(),
+        );
     }
 }
 
-impl ReadHandler for ffi::ReadHandler {
-    fn begin_fragment(&mut self, read_type: ReadType, header: ResponseHeader) -> MaybeAsync<()> {
-        ffi::ReadHandler::begin_fragment(self, read_type.into(), header.into());
-        MaybeAsync::ready(())
+#[deny(clippy::missing_trait_methods)]
+impl ReadHandler for Application {
+    fn begin_fragment(
+        &mut self,
+        read_type: ReadType,
+        header: ResponseHeader,
+    ) -> impl Future<Output = ()> {
+        ReadHandler::begin_fragment(&mut self.read, read_type, header)
     }
 
-    fn end_fragment(&mut self, read_type: ReadType, header: ResponseHeader) -> MaybeAsync<()> {
+    fn end_fragment(
+        &mut self,
+        read_type: ReadType,
+        header: ResponseHeader,
+    ) -> impl Future<Output = ()> {
+        ReadHandler::end_fragment(&mut self.read, read_type, header)
+    }
+
+    fn handle_binary_input(
+        &mut self,
+        info: HeaderInfo,
+        iter: &mut dyn Iterator<Item = (BinaryInput, u16)>,
+    ) {
+        ReadHandler::handle_binary_input(&mut self.read, info, iter)
+    }
+
+    fn handle_double_bit_binary_input(
+        &mut self,
+        info: HeaderInfo,
+        iter: &mut dyn Iterator<Item = (DoubleBitBinaryInput, u16)>,
+    ) {
+        ReadHandler::handle_double_bit_binary_input(&mut self.read, info, iter)
+    }
+
+    fn handle_binary_output_status(
+        &mut self,
+        info: HeaderInfo,
+        iter: &mut dyn Iterator<Item = (BinaryOutputStatus, u16)>,
+    ) {
+        ReadHandler::handle_binary_output_status(&mut self.read, info, iter)
+    }
+
+    fn handle_counter(&mut self, info: HeaderInfo, iter: &mut dyn Iterator<Item = (Counter, u16)>) {
+        ReadHandler::handle_counter(&mut self.read, info, iter)
+    }
+
+    fn handle_frozen_counter(
+        &mut self,
+        info: HeaderInfo,
+        iter: &mut dyn Iterator<Item = (FrozenCounter, u16)>,
+    ) {
+        ReadHandler::handle_frozen_counter(&mut self.read, info, iter)
+    }
+
+    fn handle_analog_input(
+        &mut self,
+        info: HeaderInfo,
+        iter: &mut dyn Iterator<Item = (AnalogInput, u16)>,
+    ) {
+        ReadHandler::handle_analog_input(&mut self.read, info, iter)
+    }
+
+    fn handle_frozen_analog_input(
+        &mut self,
+        info: HeaderInfo,
+        iter: &mut dyn Iterator<Item = (FrozenAnalogInput, u16)>,
+    ) {
+        ReadHandler::handle_frozen_analog_input(&mut self.read, info, iter)
+    }
+
+    fn handle_analog_input_dead_band(
+        &mut self,
+        info: HeaderInfo,
+        iter: &mut dyn Iterator<Item = (AnalogInputDeadBand, u16)>,
+    ) {
+        ReadHandler::handle_analog_input_dead_band(&mut self.read, info, iter)
+    }
+
+    fn handle_analog_output_status(
+        &mut self,
+        info: HeaderInfo,
+        iter: &mut dyn Iterator<Item = (AnalogOutputStatus, u16)>,
+    ) {
+        ReadHandler::handle_analog_output_status(&mut self.read, info, iter)
+    }
+
+    fn handle_analog_output_command_event(
+        &mut self,
+        info: HeaderInfo,
+        iter: &mut dyn Iterator<Item = (AnalogOutputCommandEvent, u16)>,
+    ) {
+        ReadHandler::handle_analog_output_command_event(&mut self.read, info, iter)
+    }
+
+    fn handle_binary_output_command_event(
+        &mut self,
+        info: HeaderInfo,
+        iter: &mut dyn Iterator<Item = (BinaryOutputCommandEvent, u16)>,
+    ) {
+        ReadHandler::handle_binary_output_command_event(&mut self.read, info, iter)
+    }
+
+    fn handle_unsigned_integer(
+        &mut self,
+        info: HeaderInfo,
+        iter: &mut dyn Iterator<Item = (UnsignedInteger, u16)>,
+    ) {
+        ReadHandler::handle_unsigned_integer(&mut self.read, info, iter)
+    }
+
+    fn handle_octet_string<'a>(
+        &mut self,
+        info: HeaderInfo,
+        iter: &'a mut dyn Iterator<Item = (&'a [u8], u16)>,
+    ) {
+        ReadHandler::handle_octet_string(&mut self.read, info, iter)
+    }
+
+    fn handle_device_attribute(&mut self, info: HeaderInfo, attr: AnyAttribute) {
+        ReadHandler::handle_device_attribute(&mut self.read, info, attr)
+    }
+
+    fn handle_abs_time(&mut self, info: HeaderInfo, time: Timestamp) {
+        ReadHandler::handle_abs_time(&mut self.read, info, time)
+    }
+}
+
+// every measurement callback reaches the binding: a method added to the trait fails the build
+// until it's forwarded here
+#[deny(clippy::missing_trait_methods)]
+impl ReadHandler for ffi::ReadHandler {
+    fn begin_fragment(
+        &mut self,
+        read_type: ReadType,
+        header: ResponseHeader,
+    ) -> impl Future<Output = ()> {
+        ffi::ReadHandler::begin_fragment(self, read_type.into(), header.into());
+        ready(())
+    }
+
+    fn end_fragment(
+        &mut self,
+        read_type: ReadType,
+        header: ResponseHeader,
+    ) -> impl Future<Output = ()> {
         ffi::ReadHandler::end_fragment(self, read_type.into(), header.into());
-        MaybeAsync::ready(())
+        ready(())
     }
 
     fn handle_binary_input(

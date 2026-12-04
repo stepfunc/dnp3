@@ -20,7 +20,7 @@ use crate::link;
 use crate::link::reader::LinkModes;
 use crate::link::LinkErrorMode;
 use crate::master::session::task::MasterTask;
-use crate::master::{MasterChannel, MasterChannelConfig};
+use crate::master::{MasterApplication, MasterChannel, MasterChannelConfig};
 use crate::phys::{PhysLayer, Socket};
 use crate::session::Session;
 use crate::tcp::accept::{Acceptor, Listen};
@@ -149,7 +149,10 @@ impl MasterServer {
 impl MasterServerTask {
     /// The future that accepts connections, passing each to `handler`, until the server's handle
     /// shuts it down or is dropped
-    pub fn run<C: ConnectionHandler>(self, handler: C) -> impl Future<Output = Shutdown> + Send {
+    ///
+    /// The future is `Send` when the handler and the futures of its methods are, so it can be
+    /// spawned on a multi-threaded runtime.
+    pub fn run<C: ConnectionHandler>(self, handler: C) -> impl Future<Output = Shutdown> {
         let span = self.span.clone();
         let task = self.into_accept_task(handler);
         async move {
@@ -217,25 +220,100 @@ pub enum AcceptAction {
 }
 
 /// Callbacks to user code that determine how a master acting as a TCP server processes connections
-pub trait ConnectionHandler: Send + 'static {
+///
+/// Each accepted connection gets a master of its own, whose associations have applications of type
+/// [`Self::Application`]. The server hands it over as a channel and an [`AcceptedSession`]. Spawn
+/// the session's [`run`](AcceptedSession::run) future first, then add associations through the
+/// channel and enable it in a task of your own: the session processes those requests, so setup
+/// awaited before it runs never completes.
+///
+/// ```no_run
+/// use std::net::SocketAddr;
+///
+/// use dnp3::link::EndpointAddress;
+/// use dnp3::master::*;
+/// use dnp3::tcp::*;
+///
+/// struct Meter;
+///
+/// impl ReadHandler for Meter {}
+///
+/// impl MasterApplication for Meter {
+///     type RequestReader = NoReader;
+///     type FileReader = NoReader;
+/// }
+///
+/// struct Handler;
+///
+/// impl ConnectionHandler for Handler {
+///     type Application = Meter;
+///
+///     async fn accept(&mut self, _addr: SocketAddr) -> Result<AcceptAction, Reject> {
+///         let master = MasterConfig::new(EndpointAddress::try_new(1).unwrap());
+///         Ok(AcceptAction::Accept(AcceptConfig::new(MasterChannelConfig::new(master))))
+///     }
+///
+///     async fn accept_link_id(
+///         &mut self,
+///         _addr: SocketAddr,
+///         _source: u16,
+///         _destination: u16,
+///     ) -> Result<AcceptConfig, Reject> {
+///         Err(Reject)
+///     }
+///
+///     fn start(
+///         &mut self,
+///         channel: MasterChannel<Meter>,
+///         session: AcceptedSession<Meter>,
+///         _addr: SocketAddr,
+///     ) {
+///         let session = tokio::spawn(session.run());
+///         tokio::spawn(async move {
+///             let address = EndpointAddress::try_new(1024).unwrap();
+///             let config = AssociationConfig::default();
+///             if let Ok(association) = channel.add_association(address, config, Meter).await {
+///                 let _ = channel.enable().await;
+///                 // the handle keeps the session running until its connection closes
+///                 let _ = session.await;
+///                 drop(association);
+///             }
+///         });
+///     }
+///
+///     fn start_with_link_id(
+///         &mut self,
+///         _channel: MasterChannel<Meter>,
+///         _session: AcceptedSession<Meter>,
+///         _addr: SocketAddr,
+///         _source: u16,
+///         _destination: u16,
+///     ) {
+///     }
+/// }
+/// ```
+pub trait ConnectionHandler {
+    /// The application of each association of an accepted session's master
+    type Application: MasterApplication;
+
     /// Filter the connection solely based on the remote address
-    fn accept(
-        &mut self,
-        addr: SocketAddr,
-    ) -> impl Future<Output = Result<AcceptAction, Reject>> + Send;
+    fn accept(&mut self, addr: SocketAddr) -> impl Future<Output = Result<AcceptAction, Reject>>;
 
     /// Start a session accepted using only the socket address
     ///
-    /// The session is already running, disabled: add associations through its channel and enable
-    /// it. The session ends once the channel and every handle made from it have been dropped.
+    /// The session's master is disabled. Spawn [`AcceptedSession::run`], then add associations
+    /// through the channel and enable it. Dropping the session without running it closes the
+    /// connection. Once it runs, it ends when the channel and every handle made from it have been
+    /// dropped.
     ///
-    /// The server accepts no other connection until this returns, so spawn anything that waits on
-    /// the outstation.
+    /// It runs on the server's accept loop, which accepts no other connection until it returns, so
+    /// return promptly and spawn anything that waits.
     fn start(
         &mut self,
-        channel: MasterChannel,
+        channel: MasterChannel<Self::Application>,
+        session: AcceptedSession<Self::Application>,
         addr: SocketAddr,
-    ) -> impl Future<Output = ()> + Send;
+    );
 
     /// Filter the connection based on the remote address and the link addresses it sent
     fn accept_link_id(
@@ -243,22 +321,49 @@ pub trait ConnectionHandler: Send + 'static {
         addr: SocketAddr,
         source: u16,
         destination: u16,
-    ) -> impl Future<Output = Result<AcceptConfig, Reject>> + Send;
+    ) -> impl Future<Output = Result<AcceptConfig, Reject>>;
 
     /// Start a session accepted using link identity information
     ///
-    /// The session is already running, disabled: add associations through its channel and enable
-    /// it. The session ends once the channel and every handle made from it have been dropped.
-    ///
-    /// The server accepts no other connection until this returns, so spawn anything that waits on
-    /// the outstation.
+    /// Like [`Self::start`]. Once it runs, the session answers the link header that identified it.
     fn start_with_link_id(
         &mut self,
-        channel: MasterChannel,
+        channel: MasterChannel<Self::Application>,
+        session: AcceptedSession<Self::Application>,
         addr: SocketAddr,
         source: u16,
         destination: u16,
-    ) -> impl Future<Output = ()> + Send;
+    );
+}
+
+/// The master of an accepted connection, not yet running
+///
+/// [`run`](Self::run) returns the future to spawn. Dropping it without running it closes the
+/// connection, and requests made through its channel fail with [`Shutdown`].
+#[must_use = "dropping the session closes the connection; spawn .run()"]
+pub struct AcceptedSession<A: MasterApplication> {
+    task: SessionTask<A>,
+    span: tracing::Span,
+}
+
+impl<A: MasterApplication> std::fmt::Debug for AcceptedSession<A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AcceptedSession").finish_non_exhaustive()
+    }
+}
+
+impl<A: MasterApplication> AcceptedSession<A> {
+    /// The future that runs the session's master
+    ///
+    /// It waits for the master to be enabled, then runs it until it's shut down, disabled, or the
+    /// connection fails. It ends once the channel and every handle made from it have been
+    /// dropped, or the connection closes, independently of the server's own shutdown.
+    ///
+    /// The future is `Send` when the application, its readers and the futures of their methods
+    /// are.
+    pub fn run(self) -> impl Future<Output = ()> {
+        self.task.run().instrument(self.span)
+    }
 }
 
 type LinkIdResult = std::io::Result<(PhysLayer, SocketAddr, LinkIdentity)>;
@@ -363,9 +468,7 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
             .accept_link_id(addr, id.source, id.destination)
             .await
         {
-            Ok(x) => {
-                self.spawn_session(phys, addr, x, Some(id)).await;
-            }
+            Ok(x) => self.start_session(phys, addr, x, Some(id)),
             Err(Reject) => {
                 tracing::warn!(
                     "Dropping connection from {addr:?} with source = {} and destination = {}",
@@ -383,16 +486,15 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
             Err(Reject) => {
                 tracing::info!("rejected connection from {addr}");
             }
-            Ok(AcceptAction::Accept(x)) => {
-                self.spawn_session(phys, addr, x, None).await;
-            }
+            Ok(AcceptAction::Accept(x)) => self.start_session(phys, addr, x, None),
             Ok(AcceptAction::GetLinkIdentity) => {
                 spawn_identify_link(&mut self.link_id_tasks, &self.link_id_config, phys, addr);
             }
         }
     }
 
-    async fn spawn_session(
+    /// Hand the session, disabled, and the channel that controls it to the handler
+    fn start_session(
         &mut self,
         phys: PhysLayer,
         addr: SocketAddr,
@@ -400,7 +502,8 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
         link_id: Option<LinkIdentity>,
     ) {
         let conn_id = self.next_conn_id();
-        let Some(channel) = SessionTask::spawn(phys, addr, conn_id, accept, link_id.as_ref())
+        let Some((session, channel)) =
+            AcceptedSession::create(phys, addr, conn_id, accept, link_id.as_ref())
         else {
             return;
         };
@@ -408,42 +511,40 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
         match link_id {
             Some(id) => {
                 self.handler
-                    .start_with_link_id(channel, addr, id.source, id.destination)
-                    .await
+                    .start_with_link_id(channel, session, addr, id.source, id.destination)
             }
-            None => self.handler.start(channel, addr).await,
+            None => self.handler.start(channel, session, addr),
         }
     }
 }
 
-/// The master of one accepted connection
-struct SessionTask {
-    phys: PhysLayer,
-    session: Session<crate::master::session::task::MasterTask>,
-}
-
-// Creating and spawning the session outside the generic `AcceptTask` keeps the session future
-// from being compiled again in every crate that instantiates `MasterServerTask::run`.
-impl SessionTask {
-    /// Spawn the session, disabled, returning the channel that controls it
-    fn spawn(
+impl<A: MasterApplication> AcceptedSession<A> {
+    /// The session, disabled, and the channel that controls it
+    fn create(
         phys: PhysLayer,
         addr: SocketAddr,
         conn_id: u64,
         accept: AcceptConfig,
         link_id: Option<&LinkIdentity>,
-    ) -> Option<MasterChannel> {
-        let (task, channel) = Self::create(phys, accept, link_id)?;
+    ) -> Option<(Self, MasterChannel<A>)> {
+        let (task, channel) = SessionTask::create(phys, accept, link_id)?;
         let span = tracing::info_span!("master-session", remote = ?addr, conn = conn_id);
-        tokio::spawn(task.run().instrument(span));
-        Some(channel)
+        Some((Self { task, span }, channel))
     }
+}
 
+/// The master of one accepted connection
+struct SessionTask<A: MasterApplication> {
+    phys: PhysLayer,
+    session: Session<MasterTask<A>>,
+}
+
+impl<A: MasterApplication> SessionTask<A> {
     fn create(
         phys: PhysLayer,
         accept: AcceptConfig,
         link_id: Option<&LinkIdentity>,
-    ) -> Option<(Self, MasterChannel)> {
+    ) -> Option<(Self, MasterChannel<A>)> {
         let (channel, rx) = MasterChannel::create(accept.config.request_queue_size);
         let mut task = MasterTask::new(
             Enabled::No,
@@ -490,8 +591,8 @@ struct LinkIdentity {
     header_bytes: HeaderBytes,
 }
 
-/// Spawn a task to identify the remote link layer, outside the generic `AcceptTask` for the same
-/// reason as [`SessionTask::spawn`]
+/// Spawn a task to identify the remote link layer, outside the generic `AcceptTask`, which would
+/// otherwise compile it again for each handler
 fn spawn_identify_link(
     tasks: &mut JoinSet<LinkIdResult>,
     config: &LinkIdConfig,
@@ -566,6 +667,9 @@ async fn read_link_identity(
 mod tests {
     use super::*;
     use crate::link::EndpointAddress;
+    use crate::master::error::AssociationErrorKind;
+    use crate::master::test_fixtures::{null, NullHandler};
+    use crate::master::AssociationConfig;
     use crate::tcp::accept::test_util::{
         assert_closed, expect_attempt_gaps, Fault, FaultyListener, LOOPBACK, RESET, UNKNOWN,
     };
@@ -589,8 +693,23 @@ mod tests {
         /// reject the connection at the last decision: `accept` if not identifying, otherwise
         /// `accept_link_id`
         reject: bool,
+        /// spawn each session it starts, or drop it without running it
+        run: bool,
         events: mpsc::UnboundedSender<Event>,
-        channels: mpsc::UnboundedSender<MasterChannel>,
+        channels: mpsc::UnboundedSender<MasterChannel<NullHandler>>,
+    }
+
+    impl Handler {
+        fn hand_over(
+            &mut self,
+            channel: MasterChannel<NullHandler>,
+            session: AcceptedSession<NullHandler>,
+        ) {
+            if self.run {
+                tokio::spawn(session.run());
+            }
+            self.channels.send(channel).unwrap();
+        }
     }
 
     fn accept_config() -> AcceptConfig {
@@ -600,6 +719,8 @@ mod tests {
     }
 
     impl ConnectionHandler for Handler {
+        type Application = NullHandler;
+
         async fn accept(&mut self, _: SocketAddr) -> Result<AcceptAction, Reject> {
             self.events.send(Event::Accept).unwrap();
             if self.identify {
@@ -611,9 +732,14 @@ mod tests {
             }
         }
 
-        async fn start(&mut self, channel: MasterChannel, _: SocketAddr) {
+        fn start(
+            &mut self,
+            channel: MasterChannel<NullHandler>,
+            session: AcceptedSession<NullHandler>,
+            _: SocketAddr,
+        ) {
             self.events.send(Event::Start).unwrap();
-            self.channels.send(channel).unwrap();
+            self.hand_over(channel, session);
         }
 
         async fn accept_link_id(
@@ -632,9 +758,10 @@ mod tests {
             }
         }
 
-        async fn start_with_link_id(
+        fn start_with_link_id(
             &mut self,
-            channel: MasterChannel,
+            channel: MasterChannel<NullHandler>,
+            session: AcceptedSession<NullHandler>,
             _: SocketAddr,
             source: u16,
             destination: u16,
@@ -642,22 +769,26 @@ mod tests {
             self.events
                 .send(Event::StartWithLinkId(source, destination))
                 .unwrap();
-            self.channels.send(channel).unwrap();
+            self.hand_over(channel, session);
         }
     }
 
-    /// Accepts every connection without identifying it, and waits for a reply through each
-    /// channel before handing it over
-    struct Awaiting(mpsc::UnboundedSender<MasterChannel>);
+    /// Accepts every connection without identifying it, and drops each session it starts
+    struct AcceptAll;
 
-    impl ConnectionHandler for Awaiting {
+    impl ConnectionHandler for AcceptAll {
+        type Application = NullHandler;
+
         async fn accept(&mut self, _: SocketAddr) -> Result<AcceptAction, Reject> {
             Ok(AcceptAction::Accept(accept_config()))
         }
 
-        async fn start(&mut self, channel: MasterChannel, _: SocketAddr) {
-            channel.get_decode_level().await.unwrap();
-            self.0.send(channel).unwrap();
+        fn start(
+            &mut self,
+            _: MasterChannel<NullHandler>,
+            _: AcceptedSession<NullHandler>,
+            _: SocketAddr,
+        ) {
         }
 
         async fn accept_link_id(
@@ -669,30 +800,15 @@ mod tests {
             Err(Reject)
         }
 
-        async fn start_with_link_id(&mut self, _: MasterChannel, _: SocketAddr, _: u16, _: u16) {}
-    }
-
-    // catches a session spawned after the handler's start returns, or not at all, so that a
-    // handler awaiting its channel stalls the server
-    #[tokio::test]
-    async fn a_handler_that_awaits_its_channel_while_starting_does_not_stall_the_server() {
-        watchdog(async {
-            let (server, task) = MasterServer::new(
-                TcpServer::new("127.0.0.1:0".parse().unwrap()),
-                LinkIdConfig::new(),
-            )
-            .bind()
-            .await
-            .unwrap();
-            let (tx, mut channels) = mpsc::unbounded_channel();
-            tokio::spawn(task.run(Awaiting(tx)));
-            let addr = server.local_addr().unwrap();
-            let _first = TcpStream::connect(addr).await.unwrap();
-            let _second = TcpStream::connect(addr).await.unwrap();
-            channels.recv().await.unwrap();
-            channels.recv().await.unwrap();
-        })
-        .await;
+        fn start_with_link_id(
+            &mut self,
+            _: MasterChannel<NullHandler>,
+            _: AcceptedSession<NullHandler>,
+            _: SocketAddr,
+            _: u16,
+            _: u16,
+        ) {
+        }
     }
 
     /// Bind `server`, connect to it, and return the stream its accept task accepts, with the
@@ -702,8 +818,7 @@ mod tests {
             .bind()
             .await
             .unwrap();
-        let (tx, _) = mpsc::unbounded_channel();
-        let mut task = task.into_accept_task(Awaiting(tx));
+        let mut task = task.into_accept_task(AcceptAll);
         let stream = TcpStream::connect(handle.local_addr().unwrap())
             .await
             .unwrap();
@@ -760,21 +875,21 @@ mod tests {
     async fn read_zero_length_string(parse: bool) -> Result<(), crate::master::TaskError> {
         use crate::link::header::{AnyAddress, Header};
         use crate::link::test_data::{data_frame, segment};
-        use crate::master::test_fixtures::null;
 
         let (io, mut io_handle) = sfio_tokio_mock_io::mock();
         let master = crate::master::MasterConfig::new(EndpointAddress::try_new(1).unwrap())
             .parse_zero_length_strings(parse);
         let accept = AcceptConfig::new(MasterChannelConfig::new(master));
         let addr = "127.0.0.1:20000".parse().unwrap();
-        let channel = SessionTask::spawn(PhysLayer::mock(io), addr, 0, accept, None).unwrap();
+        let (session, channel) =
+            AcceptedSession::<NullHandler>::create(PhysLayer::mock(io), addr, 0, accept, None)
+                .unwrap();
+        tokio::spawn(session.run());
 
         let association = channel
             .add_association(
                 EndpointAddress::try_new(1024).unwrap(),
-                crate::master::AssociationConfig::quiet(),
-                null(),
-                null(),
+                AssociationConfig::quiet(),
                 null(),
             )
             .await
@@ -819,8 +934,8 @@ mod tests {
         _server: ServerHandle,
         stream: TcpStream,
         events: mpsc::UnboundedReceiver<Event>,
-        channels: mpsc::UnboundedReceiver<MasterChannel>,
-        channel: Option<MasterChannel>,
+        channels: mpsc::UnboundedReceiver<MasterChannel<NullHandler>>,
+        channel: Option<MasterChannel<NullHandler>>,
     }
 
     impl Fixture {
@@ -834,6 +949,7 @@ mod tests {
             let handler = Handler {
                 identify,
                 reject,
+                run: true,
                 events: events_tx,
                 channels: channels_tx,
             };
@@ -1038,7 +1154,7 @@ mod tests {
         handle: ServerHandle,
         task: tokio::task::JoinHandle<Shutdown>,
         events: mpsc::UnboundedReceiver<Event>,
-        channels: mpsc::UnboundedReceiver<MasterChannel>,
+        channels: mpsc::UnboundedReceiver<MasterChannel<NullHandler>>,
     }
 
     impl FaultyServer {
@@ -1047,11 +1163,26 @@ mod tests {
         }
 
         fn spawn_with(listener: FaultyListener, identify: bool, config: LinkIdConfig) -> Self {
+            Self::create(listener, identify, true, config)
+        }
+
+        /// A server whose handler drops each session it starts without running it
+        fn dropping_sessions(listener: FaultyListener) -> Self {
+            Self::create(listener, false, false, LinkIdConfig::new())
+        }
+
+        fn create(
+            listener: FaultyListener,
+            identify: bool,
+            run: bool,
+            config: LinkIdConfig,
+        ) -> Self {
             let (events_tx, events) = mpsc::unbounded_channel();
             let (channels_tx, channels) = mpsc::unbounded_channel();
             let handler = Handler {
                 identify,
                 reject: false,
+                run,
                 events: events_tx,
                 channels: channels_tx,
             };
@@ -1326,6 +1457,51 @@ mod tests {
             let channel = server.channels.recv().await.unwrap();
             channel.enable().await.unwrap();
             answers(&mut second).await;
+        })
+        .await;
+    }
+
+    // catches a session that keeps the connection open, or keeps serving its channel, when the
+    // handler drops it without running it
+    #[tokio::test(start_paused = true)]
+    async fn a_session_dropped_without_running_closes_its_connection_and_channel() {
+        watchdog(async {
+            let (listener, mut peers) = FaultyListener::new(&[]);
+            let (mut peer, _) = peers.connect(LOOPBACK);
+            let mut server = FaultyServer::dropping_sessions(listener);
+            assert_eq!(server.events.recv().await, Some(Event::Accept));
+            assert_eq!(server.events.recv().await, Some(Event::Start));
+            let channel = server.channels.recv().await.unwrap();
+
+            assert_closed(&mut peer).await;
+            let added = channel
+                .add_association(
+                    EndpointAddress::raw(1024),
+                    AssociationConfig::quiet(),
+                    null(),
+                )
+                .await;
+            assert_eq!(added.unwrap_err(), AssociationErrorKind::Shutdown.into());
+        })
+        .await;
+    }
+
+    // catches a session that holds a handle to its own channel, which would keep it running
+    // after the user drops theirs
+    #[tokio::test(start_paused = true)]
+    async fn dropping_the_last_channel_handle_ends_a_running_session() {
+        watchdog(async {
+            let (listener, mut peers) = FaultyListener::new(&[]);
+            let (mut peer, _) = peers.connect(LOOPBACK);
+            let mut server = FaultyServer::spawn(listener, false);
+            assert_eq!(server.events.recv().await, Some(Event::Accept));
+            assert_eq!(server.events.recv().await, Some(Event::Start));
+            let channel = server.channels.recv().await.unwrap();
+            channel.enable().await.unwrap();
+            answers(&mut peer).await;
+
+            drop(channel);
+            assert_closed(&mut peer).await;
         })
         .await;
     }

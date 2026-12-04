@@ -10,6 +10,7 @@ use crate::app::FunctionCode;
 use crate::master::error::TaskErrorKind;
 use crate::master::file::FileErrorKind;
 use crate::master::tasks::{NonReadTask, OneShot, OneShotRequest};
+use crate::master::MasterApplication;
 use crate::master::{FileHandle, TaskType};
 
 pub(crate) struct CloseFileRequest {
@@ -36,7 +37,7 @@ impl OneShotRequest for CloseFileRequest {
         super::check_close_response(self.handle, response.objects?.get_only_header()?)
     }
 
-    fn wrap(task: OneShot<Self>) -> NonReadTask {
+    fn wrap<A: MasterApplication>(task: OneShot<Self>) -> NonReadTask<A> {
         NonReadTask::CloseFile(task)
     }
 }

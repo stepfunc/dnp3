@@ -8,6 +8,7 @@ use crate::app::{Iin, Iin1, Iin2};
 use crate::master::error::TaskErrorKind;
 use crate::master::extract::Delivered;
 use crate::master::tasks::ReadTask;
+use crate::master::MasterApplication;
 
 /// What the fragments of a read reported and delivered, which decides its outcome when it completes
 #[derive(Default)]
@@ -34,7 +35,10 @@ impl ReadOutcome {
     }
 
     /// A read with errors still succeeds if it delivered data, or if it's an automatic task
-    pub(crate) fn result(&self, task: &ReadTask) -> Result<(), TaskErrorKind> {
+    pub(crate) fn result<A: MasterApplication>(
+        &self,
+        task: &ReadTask<A>,
+    ) -> Result<(), TaskErrorKind> {
         if self.errors == Iin2::default() {
             return Ok(());
         }

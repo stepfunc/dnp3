@@ -32,97 +32,105 @@ use crate::master::tasks::time::PendingTimeSync;
 use crate::master::tasks::{OneShot, QueuedTask, Task};
 use crate::master::{
     AuthKey, BlockNumber, DeadBandHeader, DirReadConfig, FileCredentials, FileError, FileHandle,
-    FileInfo, FileReadConfig, FileReader, OpenFile, ReadHandler, Request,
+    FileInfo, FileReadConfig, MasterApplication, OpenFile, Request,
 };
 
 /// The message that queues `task` on the association with `address`
-pub(crate) fn message(address: EndpointAddress, task: impl Into<QueuedTask>) -> Message {
+pub(crate) fn message<A: MasterApplication>(
+    address: EndpointAddress,
+    task: impl Into<QueuedTask<A>>,
+) -> Message<A> {
     Message::Association(AssociationMsg {
         address,
         details: AssociationMsgType::QueueTask(task.into()),
     })
 }
 
-pub(crate) fn read(request: ReadRequest, promise: Promise<Result<(), TaskError>>) -> Task {
+pub(crate) fn read<A: MasterApplication>(
+    request: ReadRequest,
+    promise: Promise<Result<(), TaskError>>,
+) -> Task<A> {
     SingleReadTask::new(request, promise).into()
 }
 
-pub(crate) fn read_with_handler(
+pub(crate) fn read_with_handler<A: MasterApplication>(
     request: ReadRequest,
-    handler: Box<dyn ReadHandler>,
+    reader: A::RequestReader,
     promise: Promise<Result<(), TaskError>>,
-) -> Task {
-    SingleReadTask::new_with_custom_handler(request, handler, promise).into()
+) -> Task<A> {
+    SingleReadTask::new_with_custom_handler(request, reader, promise).into()
 }
 
-pub(crate) fn empty_response(
+pub(crate) fn empty_response<A: MasterApplication>(
     function: FunctionCode,
     request: Request,
     promise: Promise<Result<(), TaskError>>,
-) -> Task {
+) -> Task<A> {
     OneShot::new(EmptyResponseRequest::new(function, request), promise).into()
 }
 
-pub(crate) fn operate(
+pub(crate) fn operate<A: MasterApplication>(
     mode: CommandMode,
     headers: CommandHeaders,
     promise: Promise<Result<(), CommandError>>,
-) -> Task {
+) -> Task<A> {
     CommandTask::from_mode(mode, headers, promise).into()
 }
 
-pub(crate) fn operate_no_ack(
+pub(crate) fn operate_no_ack<A: MasterApplication>(
     headers: CommandHeaders,
     promise: Promise<Result<(), TaskError>>,
-) -> Task {
+) -> Task<A> {
     CommandNoAckTask::new(headers, promise).into()
 }
 
-pub(crate) fn restart(
+pub(crate) fn restart<A: MasterApplication>(
     restart_type: RestartType,
     promise: Promise<Result<Duration, TaskError>>,
-) -> Task {
+) -> Task<A> {
     OneShot::new(restart_type, promise).into()
 }
 
-pub(crate) fn synchronize_time(
+pub(crate) fn synchronize_time<A: MasterApplication>(
     procedure: TimeSyncProcedure,
     promise: Promise<Result<(), TimeSyncError>>,
-) -> QueuedTask {
+) -> QueuedTask<A> {
     PendingTimeSync::user(procedure, promise).into()
 }
 
-pub(crate) fn write_dead_bands(
+pub(crate) fn write_dead_bands<A: MasterApplication>(
     headers: Vec<DeadBandHeader>,
     promise: Promise<Result<(), TaskError>>,
-) -> Task {
+) -> Task<A> {
     OneShot::new(DeadBandsRequest::new(headers), promise).into()
 }
 
-pub(crate) fn check_link_status(promise: Promise<Result<(), TaskError>>) -> Task {
+pub(crate) fn check_link_status<A: MasterApplication>(
+    promise: Promise<Result<(), TaskError>>,
+) -> Task<A> {
     Task::LinkStatus(promise)
 }
 
-pub(crate) fn get_file_auth_key(
+pub(crate) fn get_file_auth_key<A: MasterApplication>(
     credentials: FileCredentials,
     promise: Promise<Result<AuthKey, FileError>>,
-) -> Task {
+) -> Task<A> {
     OneShot::new(AuthFileRequest { credentials }, promise).into()
 }
 
-pub(crate) fn open_file(
+pub(crate) fn open_file<A: MasterApplication>(
     request: OpenFileRequest,
     promise: Promise<Result<OpenFile, FileError>>,
-) -> Task {
+) -> Task<A> {
     OneShot::new(request, promise).into()
 }
 
-pub(crate) fn write_file_block(
+pub(crate) fn write_file_block<A: MasterApplication>(
     handle: FileHandle,
     block_number: BlockNumber,
     block_data: Vec<u8>,
     promise: Promise<Result<(), FileError>>,
-) -> Task {
+) -> Task<A> {
     let request = WriteBlockRequest {
         handle,
         block_number,
@@ -131,38 +139,41 @@ pub(crate) fn write_file_block(
     OneShot::new(request, promise).into()
 }
 
-pub(crate) fn close_file(handle: FileHandle, promise: Promise<Result<(), FileError>>) -> Task {
+pub(crate) fn close_file<A: MasterApplication>(
+    handle: FileHandle,
+    promise: Promise<Result<(), FileError>>,
+) -> Task<A> {
     OneShot::new(CloseFileRequest { handle }, promise).into()
 }
 
-pub(crate) fn get_file_info(
+pub(crate) fn get_file_info<A: MasterApplication>(
     file_path: String,
     promise: Promise<Result<FileInfo, FileError>>,
-) -> Task {
+) -> Task<A> {
     OneShot::new(GetFileInfoRequest::new(file_path), promise).into()
 }
 
-pub(crate) fn read_file(
+pub(crate) fn read_file<A: MasterApplication>(
     remote_file_path: String,
     config: FileReadConfig,
-    reader: Box<dyn FileReader>,
+    reader: A::FileReader,
     credentials: Option<FileCredentials>,
-) -> Task {
+) -> Task<A> {
     FileReadTask::start(
         remote_file_path,
         config,
-        FileReaderType::from_reader(reader),
+        FileReaderType::user(reader),
         credentials,
     )
     .into()
 }
 
-pub(crate) fn read_directory(
+pub(crate) fn read_directory<A: MasterApplication>(
     dir_path: String,
     config: DirReadConfig,
     credentials: Option<FileCredentials>,
     promise: Promise<Result<Vec<FileInfo>, FileError>>,
-) -> Task {
-    let reader = Box::new(DirectoryReader::new(promise));
-    read_file(dir_path, config.into(), reader, credentials)
+) -> Task<A> {
+    let reader = FileReaderType::directory(DirectoryReader::new(promise));
+    FileReadTask::start(dir_path, config.into(), reader, credentials).into()
 }

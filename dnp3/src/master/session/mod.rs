@@ -17,3 +17,6 @@ mod phase;
 pub(crate) mod read;
 mod started;
 pub(crate) mod task;
+
+#[cfg(test)]
+mod tests;

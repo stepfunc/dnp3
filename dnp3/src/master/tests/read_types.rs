@@ -178,10 +178,7 @@ async fn single_read_with_custom_handler_reports_single_poll_to_that_handler_onl
         let association = harness.association.clone();
         let read = tokio::spawn(async move {
             association
-                .read_with_handler(
-                    ReadRequest::new().add_classes(Classes::class0()),
-                    Box::new(handler),
-                )
+                .read_with(ReadRequest::new().add_classes(Classes::class0()), handler)
                 .await
         });
         harness

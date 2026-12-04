@@ -67,7 +67,8 @@ use crate::master::request::ReadRequest;
 use crate::master::session::read::ReadOutcome;
 use crate::master::tasks::read::SingleReadTask;
 use crate::master::tasks::{NonReadStep, NonReadTask, SolicitedTask};
-use crate::master::test_fixtures::{callbacks, fragment_addr};
+use crate::master::test_fixtures::fragment_addr;
+use crate::master::{NoReader, ReadHandler};
 use crate::util::test_support::run_paused;
 use std::time::Duration;
 
@@ -129,7 +130,7 @@ struct Config {
     enable_unsolicited: bool,
     integrity: bool,
     time_sync: bool,
-    /// whether the association handler can provide the time for a time sync
+    /// whether the application can provide the time for a time sync
     has_clock: bool,
     integrity_on_overflow: bool,
     event_scan: EventClasses,
@@ -731,7 +732,7 @@ enum Op {
 
 /// The associations under test
 struct System {
-    map: AssociationMap<TokioClock>,
+    map: AssociationMap<Clock, TokioClock>,
     /// by the order added
     addresses: Vec<EndpointAddress>,
     /// poll ids by association and the order added
@@ -740,10 +741,16 @@ struct System {
     requests: Vec<oneshot::Receiver<Result<(), TaskError>>>,
 }
 
+/// An application that has the time if it's true
 struct Clock(bool);
 
-impl AssociationHandler for Clock {
-    fn get_current_time(&self) -> Option<Timestamp> {
+impl ReadHandler for Clock {}
+
+impl MasterApplication for Clock {
+    type RequestReader = NoReader;
+    type FileReader = NoReader;
+
+    fn current_time(&self, _clock_time: Option<Timestamp>) -> Option<Timestamp> {
         self.0.then_some(Timestamp::new(0))
     }
 }
@@ -764,14 +771,14 @@ impl System {
             .register(
                 fragment_addr(link),
                 config.association_config(),
-                callbacks(Box::new(Clock(config.has_clock))),
+                Clock(config.has_clock),
             )
             .unwrap();
         self.addresses.push(link);
         self.polls.push(Vec::new());
     }
 
-    fn association(&mut self, index: usize) -> &mut Association<TokioClock> {
+    fn association(&mut self, index: usize) -> &mut Association<Clock, TokioClock> {
         self.map.get_mut(self.addresses[index]).ok().unwrap()
     }
 
@@ -783,7 +790,7 @@ impl System {
         self.requests.push(reply);
     }
 
-    fn observe(&self, next: &Next<AssociationTask>) -> Observed {
+    fn observe(&self, next: &Next<AssociationTask<Clock>>) -> Observed {
         let task = match next {
             Next::Now(task) => task,
             Next::NotBefore(at) => return Observed::NotBefore(*at),
@@ -820,7 +827,7 @@ impl System {
     /// Complete the task the way the session does, for this outcome
     async fn complete(
         &mut self,
-        task: AssociationTask,
+        task: AssociationTask<Clock>,
         outcome: &Outcome,
     ) -> Result<(), TestCaseError> {
         let Ok(association) = self.map.get_mut(task.dest.link) else {
@@ -891,7 +898,11 @@ impl System {
 }
 
 /// Fail a task that ran, the way the session does for its kind
-fn fail_running(association: &mut Association<TokioClock>, task: Task, err: TaskErrorKind) {
+fn fail_running(
+    association: &mut Association<Clock, TokioClock>,
+    task: Task<Clock>,
+    err: TaskErrorKind,
+) {
     match task {
         Task::Solicited(SolicitedTask::Read(task)) => association.fail_read(task, err),
         Task::Solicited(SolicitedTask::NonRead(task)) => association.fail_non_read(task, err),
