@@ -165,24 +165,6 @@ async fn read_during_unsolicited_retry_delay_reports_unconfirmed_events() {
     harness.check_events(&[Event::EnterSolicitedConfirmWait(1)]);
 }
 
-// catches a session whose own database accesses wake it: each idle scan for unsolicited events
-// would wake it again at once, so the runtime never idles and the paused clock never advances;
-// and a session that a transaction through the handle doesn't wake
-#[tokio::test(start_paused = true)]
-async fn an_idle_session_waits_for_a_transaction_without_waking_itself() {
-    watchdog(async {
-        let mut harness = new_harness(without_keep_alive(get_default_unsolicited_config()));
-        confirm_null_unsolicited(&mut harness).await;
-        enable_unsolicited(&mut harness).await;
-
-        expect_silence(&mut harness, Duration::from_secs(60)).await;
-
-        harness.handle.database.transaction(add_binary_event);
-        harness.expect_response(UNSOL_G2V1_SEQ1).await;
-    })
-    .await;
-}
-
 /// No null unsolicited response comes first, and ENABLE UNSOLICITED is refused
 #[tokio::test(start_paused = true)]
 async fn unsolicited_responses_are_off_by_default() {

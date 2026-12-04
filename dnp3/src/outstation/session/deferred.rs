@@ -8,7 +8,7 @@ use crate::app::parse::parser::HeaderCollection;
 use crate::app::Sequence;
 use crate::app::{Iin2, QualifierCode, Variation};
 use crate::outstation::database::read::{ReadHeader, ReadHeaders};
-use crate::outstation::database::DatabaseAccess;
+use crate::outstation::database::Database;
 use crate::outstation::read_log::{ReadLog, Tracing};
 use crate::transport::FragmentInfo;
 use crate::util::bounded::{BoundedQueue, Full};
@@ -87,14 +87,13 @@ impl DeferredRead {
         self.info = Some(DeferredInfo::new(hash, seq, info, iin2));
     }
 
-    pub(crate) fn select<D: DatabaseAccess>(&mut self, database: &mut D) -> Option<DeferredInfo> {
+    pub(crate) fn select(&mut self, db: &mut Database) -> Option<DeferredInfo> {
         match self.info {
             None => None,
             Some(x) => {
-                let iin2 = database.with_database(|db| {
-                    db.inner
-                        .select_read::<Tracing>(self.headers.iter().copied())
-                });
+                let iin2 = db
+                    .inner
+                    .select_read::<Tracing>(self.headers.iter().copied());
                 self.clear();
                 Some(x.merge(iin2))
             }

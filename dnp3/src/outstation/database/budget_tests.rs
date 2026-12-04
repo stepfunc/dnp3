@@ -106,7 +106,7 @@ fn read(handle: &mut DatabaseHandle, objects: &[u8]) -> (Iin2, Vec<u8>) {
         objects,
     )
     .unwrap();
-    let iin2 = handle.with_database_silent(|db| db.select(&headers));
+    let iin2 = select_read(handle, &headers);
     let mut buffer = vec![0u8; 1 << 20];
     let mut cursor = WriteCursor::new(&mut buffer);
     let info = handle.with_database_silent(|db| db.write_response_headers(&mut cursor));

@@ -35,11 +35,11 @@ pub(super) struct SessionContext<A: OutstationApplication, D: DatabaseAccess> {
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     pub(super) fn new(
         config: &OutstationConfig,
-        mut db: D,
+        db: D,
+        max_read_selection: u16,
         application: A,
         now: MonotonicTime,
     ) -> Self {
-        let max_read_selection = db.with_database(|db| db.max_read_selection());
         let state = SessionState::new(max_read_selection, config.unsolicited);
         let destination = FragmentAddr {
             link: config.master_address,
@@ -61,9 +61,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     /// call starts its timeout now, after the select callbacks completed.
     pub(super) fn enter(&mut self, now: MonotonicTime) {
         self.now = now;
-        if let Some(select) = &mut self.state.select {
-            select.stamp(now);
-        }
+        self.state.start_selection(now);
     }
 
     /// The time `delay` from now

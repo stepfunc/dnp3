@@ -13,7 +13,7 @@ use crate::app::{Iin, Iin2, ResponseHeader, Sequence};
 use crate::outstation::control::collection::{
     ControlCollection, ControlLimit, ControlMode, ControlTransaction,
 };
-use crate::outstation::control::select::SelectState;
+use crate::outstation::control::select::PendingSelect;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::{OperateType, OutstationApplication};
 
@@ -45,9 +45,10 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                     .execute_controls(sol, ControlMode::Select, &controls)
                     .await;
                 if let Ok(CommandStatus::Success) = result {
-                    // Stamped by the next call into the core, so the select timeout starts when
+                    // Started by the next call into the core, so the select timeout starts when
                     // the async select callbacks completed, not when the request arrived.
-                    self.state.select = Some(SelectState::new(seq, request_hash, controls.hash()));
+                    self.state.pending_select =
+                        Some(PendingSelect::new(seq, request_hash, controls.hash()));
                 }
                 (result, staged)
             }

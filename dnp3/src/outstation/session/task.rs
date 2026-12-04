@@ -15,7 +15,7 @@ use super::state::ConfirmWaitInfo;
 use crate::decode::DecodeLevel;
 use crate::link::{EndpointAddress, LinkConfig, LinkRole};
 use crate::outstation::config::*;
-use crate::outstation::database::{DatabaseHandle, DatabaseOwner, SilentDatabase};
+use crate::outstation::database::{DatabaseAccess, DatabaseHandle, DatabaseOwner, SilentDatabase};
 use crate::outstation::traits::OutstationApplication;
 use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer};
@@ -39,6 +39,9 @@ pub(crate) struct OutstationTask<A: OutstationApplication, T: Transport = RealTr
 pub(crate) struct OutstationSetup {
     pub(crate) config: OutstationConfig,
     pub(crate) database: DatabaseHandle,
+    /// The database's limit on the headers a READ selects, read while the setup owned the
+    /// database, so starting the session doesn't lock it
+    pub(crate) max_read_selection: u16,
     pub(crate) messages: RequestReceiver<OutstationMessage>,
     pub(crate) decode_level: DecodeLevel,
 }
@@ -47,14 +50,16 @@ impl OutstationSetup {
     /// The setup of an outstation with the database of `database`, and the handle that controls it
     pub(crate) fn new(
         config: OutstationConfig,
-        database: DatabaseOwner,
+        mut database: DatabaseOwner,
         decode_level: DecodeLevel,
     ) -> (Self, OutstationHandle) {
+        let max_read_selection = database.with_database(|db| db.max_read_selection());
         let database = DatabaseHandle::from_owner(database);
         let (handle, messages) = OutstationHandle::create(database.clone());
         let setup = Self {
             config,
             database,
+            max_read_selection,
             messages,
             decode_level,
         };
@@ -73,6 +78,7 @@ impl<A: OutstationApplication, T: Transport> OutstationTask<A, T> {
         let OutstationSetup {
             config,
             database,
+            max_read_selection,
             messages,
             decode_level,
         } = setup;
@@ -88,6 +94,7 @@ impl<A: OutstationApplication, T: Transport> OutstationTask<A, T> {
         let core = OutstationCore::new(
             &config,
             SilentDatabase::new(database.clone()),
+            max_read_selection,
             application,
             clock.now(),
         );

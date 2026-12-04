@@ -15,27 +15,43 @@ pub(crate) struct SelectState {
     seq: Sequence,
     /// hash of the SELECT request, which recognizes its retry
     request_hash: u64,
-    /// when the selection was made: the first call after the SELECT's callbacks completed, or `None`
-    /// until then
-    time: Option<MonotonicTime>,
+    /// when the selection's timeout started: the first call after the SELECT's callbacks completed
+    time: MonotonicTime,
     /// the hash of the object headers
     object_hash: u64,
 }
 
-impl SelectState {
-    /// A selection whose timeout starts when [`Self::stamp`] is first called
+/// A selection that a successful SELECT made, whose timeout hasn't started yet
+#[derive(Copy, Clone)]
+pub(crate) struct PendingSelect {
+    seq: Sequence,
+    request_hash: u64,
+    object_hash: u64,
+}
+
+impl PendingSelect {
     pub(crate) fn new(seq: Sequence, request_hash: u64, object_hash: u64) -> Self {
         Self {
             seq,
             request_hash,
-            time: None,
             object_hash,
         }
     }
 
-    /// Start the timeout at `now`, unless it already started
-    pub(crate) fn stamp(&mut self, now: MonotonicTime) {
-        self.time.get_or_insert(now);
+    /// The selection, with its timeout starting at `time`
+    pub(crate) fn start(self, time: MonotonicTime) -> SelectState {
+        SelectState::new(self.seq, self.request_hash, time, self.object_hash)
+    }
+}
+
+impl SelectState {
+    fn new(seq: Sequence, request_hash: u64, time: MonotonicTime, object_hash: u64) -> Self {
+        Self {
+            seq,
+            request_hash,
+            time,
+            object_hash,
+        }
     }
 
     pub(crate) fn seq(&self) -> Sequence {
@@ -53,8 +69,7 @@ impl SelectState {
         seq: Sequence,
         object_hash: u64,
     ) -> Result<(), CommandStatus> {
-        // the session stamps a selection before it handles the OPERATE, so `now` is only a fallback
-        let elapsed = now.checked_duration_since(self.time.unwrap_or(now));
+        let elapsed = now.checked_duration_since(self.time);
 
         // check the sequence number
         if self.seq.next() != seq.value() {

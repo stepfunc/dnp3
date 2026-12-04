@@ -11,7 +11,7 @@ use crate::app::parse::parser::HeaderCollection;
 use crate::app::{Iin1, ObjectParseError, Period, RequestHeader, ResponseHeader, Sequence};
 use crate::link::header::BroadcastConfirmMode;
 use crate::master::EventClasses;
-use crate::outstation::control::select::SelectState;
+use crate::outstation::control::select::{PendingSelect, SelectState};
 use crate::transport::{FragmentAddr, FragmentInfo};
 use crate::util::clock::MonotonicTime;
 
@@ -270,6 +270,8 @@ pub(super) struct SessionState {
     pub(super) enabled_unsolicited_classes: EventClasses,
     pub(super) last_valid_request: Option<LastValidRequest>,
     pub(super) select: Option<SelectState>,
+    /// A selection the SELECT in progress made, which the next call into the core starts
+    pub(super) pending_select: Option<PendingSelect>,
     pub(super) unsolicited: UnsolicitedState,
     pub(super) unsolicited_seq: Sequence,
     pub(super) deferred_read: DeferredRead,
@@ -284,6 +286,7 @@ impl SessionState {
             restart_iin_asserted: true,
             last_valid_request: None,
             select: None,
+            pending_select: None,
             unsolicited: UnsolicitedState::new(unsolicited),
             unsolicited_seq: Sequence::default(),
             deferred_read: DeferredRead::new(max_read_headers),
@@ -295,8 +298,27 @@ impl SessionState {
     /// Reset items that should reset between communication (TCP) sessions.
     pub(super) fn reset(&mut self) {
         self.last_valid_request = None;
-        self.select = None;
+        self.end_selection();
         self.deferred_read.clear();
+    }
+
+    /// Start the timeout of a selection that a SELECT made since the last call, at `now`
+    pub(super) fn start_selection(&mut self, now: MonotonicTime) {
+        if let Some(pending) = self.pending_select.take() {
+            self.select = Some(pending.start(now));
+        }
+    }
+
+    /// End any selection, including one whose timeout hasn't started
+    pub(super) fn end_selection(&mut self) {
+        self.select = None;
+        self.pending_select = None;
+    }
+
+    /// End the selection, returning it for an OPERATE to match
+    pub(super) fn take_selection(&mut self) -> Option<SelectState> {
+        self.pending_select = None;
+        self.select.take()
     }
 }
 

@@ -274,7 +274,7 @@ fn check(spec: &Spec) -> Result<(), TestCaseError> {
     let headers = HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &request)
         .map_err(|err| TestCaseError::fail(format!("the READ doesn't parse: {err:?}")))?;
     handle.with_database_silent(|db| db.reset());
-    handle.with_database_silent(|db| db.select(&headers));
+    select_read(&handle, &headers);
     let mut pending = model.select(&spec.reads);
 
     // every fragment but the last writes at least one object, since any one fits in an empty

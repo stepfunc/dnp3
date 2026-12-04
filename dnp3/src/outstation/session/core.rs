@@ -30,16 +30,20 @@ pub(super) struct OutstationCore<A: OutstationApplication, D: DatabaseAccess> {
 
 impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
     /// A core over the database `db` lends, whose timers start at `now`
+    ///
+    /// `max_read_selection` is the database's, which a deferred READ also holds. The caller reads
+    /// it while it still owns the database, so constructing the core never takes its lock.
     pub(super) fn new(
         config: &OutstationConfig,
         db: D,
+        max_read_selection: u16,
         application: A,
         now: MonotonicTime,
     ) -> Self {
         Self {
             phase: Phase::idle(),
             slots: Slots::new(config),
-            ctx: SessionContext::new(config, db, application, now),
+            ctx: SessionContext::new(config, db, max_read_selection, application, now),
         }
     }
 
@@ -89,7 +93,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
     /// Dropping this future mid-await leaves the phase in flight so the next `poll` or
     /// `handle_input` resets per-connection state and the database.
     ///
-    /// Not an `async fn`, which would keep `now` in its future for as long as it runs.
+    /// The core takes `now` when this is called, not when the future is first polled. It's not an
+    /// `async fn`, which would keep `now` in its future for as long as it runs.
     pub(super) fn handle_input<'a>(
         &'a mut self,
         input: TransportData<'a>,

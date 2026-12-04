@@ -16,6 +16,7 @@ use crate::app::{
     ResponseHeader, Sequence,
 };
 use crate::decode::AppDecodeLevel;
+use crate::outstation::database::read::ReadHeaders;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::read_log::Tracing;
 use crate::outstation::traits::OutstationApplication;
@@ -63,7 +64,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             Ok(parsed) => parsed,
             Err(HeaderParseError::UnknownFunction(seq, _)) => {
                 // Unknown function ends any active selection (TB2016-001).
-                self.state.select = None;
+                self.state.end_selection();
                 return Some(Intake::UnknownFunction(fragment.info.addr, seq));
             }
             Err(HeaderParseError::InsufficientBytes) => {
@@ -129,7 +130,11 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 // repeated READ. We deliberately answer it as a new READ instead: the fresh
                 // response carries current values, and events that were never confirmed are still
                 // buffered, so they are reported again.
-                let iin2 = self.db.with_database(|db| db.select(&objects));
+                // Only the selection holds the database lock: the rest of the headers are
+                // drained, and the unsupported ones logged, after it's released.
+                let mut headers = ReadHeaders::new(&objects);
+                let selected = self.db.with_database(|db| db.select(&mut headers));
+                let iin2 = selected | headers.finish::<Tracing>();
                 let tx = self.publish_read_response(sol, info.addr, true, seq, iin2);
                 self.state.last_valid_request = Some(LastValidRequest::new(seq, hash));
                 Answer::Respond(tx)
@@ -199,7 +204,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
     /// If a deferred READ is pending, select it and publish its first response fragment into `sol`.
     pub(super) fn stage_deferred_read(&mut self, sol: &mut ResponseSlot) -> Option<SolTx> {
-        let deferred = self.state.deferred_read.select(&mut self.db)?;
+        let deferred_read = &mut self.state.deferred_read;
+        let deferred = self.db.with_database(|db| deferred_read.select(db))?;
         tracing::info!("handling deferred READ request");
         let tx =
             self.publish_read_response(sol, deferred.info.addr, true, deferred.seq, deferred.iin2);
@@ -219,7 +225,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         request: Request<'a>,
     ) -> Option<FragmentType<'a>> {
         if let Some(mode) = info.broadcast {
-            self.state.select = None;
+            self.state.end_selection();
             return Some(FragmentType::Broadcast {
                 mode,
                 objects: request.objects,
@@ -231,7 +237,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         let object_headers = match request.objects {
             Ok(x) => x,
             Err(err) => {
-                self.state.select = None;
+                self.state.end_selection();
                 return Some(FragmentType::MalformedRequest(this_hash, err));
             }
         };
@@ -241,7 +247,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         });
 
         if request.header.function == FunctionCode::Read {
-            self.state.select = None;
+            self.state.end_selection();
             return Some(if is_repeat {
                 FragmentType::RepeatRead(this_hash, object_headers)
             } else {
@@ -256,7 +262,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 .select
                 .is_some_and(|select| select.request_hash() == this_hash)
             {
-                self.state.select = None;
+                self.state.end_selection();
             }
             return Some(FragmentType::RepeatNonRead);
         }
@@ -271,7 +277,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             return None;
         }
 
-        let selection = self.state.select.take();
+        let selection = self.state.take_selection();
         Some(FragmentType::NewNonRead {
             hash: this_hash,
             objects: object_headers,

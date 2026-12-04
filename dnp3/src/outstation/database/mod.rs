@@ -12,6 +12,7 @@ use details::range::static_db::{Deadband, FlagsDetector, OctetStringDetector, Po
 pub use variations::*;
 
 use crate::app::measurement::*;
+#[cfg(test)]
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::Iin2;
 use crate::master::EventClasses;
@@ -604,14 +605,11 @@ impl Database {
         }
     }
 
-    /// Select what a READ's headers ask for, returning the IIN2 bits of the headers it can't
-    /// select
-    pub(crate) fn select(&mut self, headers: &HeaderCollection) -> Iin2 {
-        let mut headers = ReadHeaders::new(headers);
-        let selected = self
-            .inner
-            .select_read::<Tracing>(headers.by_ref().map(|(header, _read_with)| header));
-        selected | headers.finish::<Tracing>()
+    /// Select what the supported headers of a READ ask for, returning the IIN2 bits of those it
+    /// can't select. [`ReadHeaders::finish`] gives the bits of the unsupported ones.
+    pub(crate) fn select(&mut self, headers: &mut ReadHeaders<'_>) -> Iin2 {
+        self.inner
+            .select_read::<Tracing>(headers.map(|(header, _read_with)| header))
     }
 
     pub(crate) fn write_response_headers(&mut self, cursor: &mut WriteCursor) -> ResponseInfo {
@@ -780,6 +778,15 @@ impl DatabaseHandle {
             notify: Arc::new(tokio::sync::Notify::new()),
         }
     }
+}
+
+/// Select a READ's headers in the database of `handle` as the session does, returning the IIN2
+/// bits of the headers it can't select and of those READ doesn't support
+#[cfg(test)]
+pub(crate) fn select_read(handle: &DatabaseHandle, headers: &HeaderCollection) -> Iin2 {
+    let mut headers = ReadHeaders::new(headers);
+    let selected = handle.with_database_silent(|db| db.select(&mut headers));
+    selected | headers.finish::<Tracing>()
 }
 
 /// Access to an outstation's database from a callback, a transaction, or user code

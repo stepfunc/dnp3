@@ -110,6 +110,9 @@ async fn outstation_without_keep_alive_sends_nothing_while_idle_and_still_answer
     .await;
 }
 
+// catches a session owner whose own database accesses notify: each idle scan for unsolicited
+// events wakes the session again at once, so paused time never advances and the watchdog fires;
+// and a driver that a transaction through the handle doesn't wake, so the event is never sent
 #[tokio::test(start_paused = true)]
 async fn outstation_without_keep_alive_sends_an_unsolicited_response_after_a_long_idle() {
     watchdog(async {

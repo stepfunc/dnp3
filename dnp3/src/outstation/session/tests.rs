@@ -208,7 +208,13 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
     let mut db = new_db();
     add_class_1_binary_event(&mut db);
 
-    let mut core = OutstationCore::new(&config, db.clone(), info.clone(), clock.monotonic());
+    let mut core = OutstationCore::new(
+        &config,
+        db.clone(),
+        DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
+        info.clone(),
+        clock.monotonic(),
+    );
 
     assert!(matches!(core.poll(clock.now()), Output::Wait(None)));
 
@@ -282,7 +288,13 @@ fn multi_fragment_continuation_updates_confirm_wait_and_survives_noop_input() {
         }
     });
 
-    let mut core = OutstationCore::new(&config, db, NullApplication, clock.monotonic());
+    let mut core = OutstationCore::new(
+        &config,
+        db,
+        DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
+        NullApplication,
+        clock.monotonic(),
+    );
 
     // READ class 1 (seq 0) spans two fragments because 35 g2v2 events exceed 249 bytes.
     let read_class_1 = [0xC0, 0x01, 60, 2, 0x06];
@@ -340,7 +352,13 @@ fn static_final_continuation_fragment_does_not_hold_confirm_wait() {
         }
     });
 
-    let mut core = OutstationCore::new(&config, db, NullApplication, clock.monotonic());
+    let mut core = OutstationCore::new(
+        &config,
+        db,
+        DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
+        NullApplication,
+        clock.monotonic(),
+    );
 
     // READ class 0 (60 g30v1 points = 300 bytes) spans two static-only fragments.
     run_sync_input(
@@ -395,7 +413,13 @@ fn dropped_in_flight_handle_input_resets_core_and_db_on_next_poll_and_input() {
             .unwrap();
         });
 
-        let mut core = OutstationCore::new(&config, db.clone(), PendingAttrApp, clock.monotonic());
+        let mut core = OutstationCore::new(
+            &config,
+            db.clone(),
+            DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
+            PendingAttrApp,
+            clock.monotonic(),
+        );
 
         // Complete NULL unsolicited, enable Class 1 unsolicited, and enter UnsolConfirmWait(1)
         // with the Class 1 event in the Written state (`!unwritten_classes.class1`).
@@ -705,7 +729,13 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
 
     let called = Arc::new(Mutex::new(BTreeSet::new()));
     let callbacks = ReentrantCallbacks::new(db.clone(), called.clone());
-    let mut core = OutstationCore::new(&config, db.clone(), callbacks, clock.monotonic());
+    let mut core = OutstationCore::new(
+        &config,
+        db.clone(),
+        DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
+        callbacks,
+        clock.monotonic(),
+    );
 
     // 1. NULL unsolicited -> timeout -> second NULL -> confirm.
     assert_eq!(send_expect_fragment(&mut core, &clock)[1], 0x82);
@@ -971,7 +1001,13 @@ fn a_session_over_a_database_owner_reads_the_points_added_to_it() {
             UpdateOptions::no_event(),
         );
     });
-    let mut core = OutstationCore::new(&base_config(), owner, NullApplication, clock.monotonic());
+    let mut core = OutstationCore::new(
+        &base_config(),
+        owner,
+        DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
+        NullApplication,
+        clock.monotonic(),
+    );
 
     // READ class 0, seq 0
     run_sync_input(
@@ -992,7 +1028,13 @@ fn a_session_over_a_database_owner_reads_the_points_added_to_it() {
 fn input_dropped_during_an_operate_clears_the_repeat_history() {
     let clock = TestClock::new();
     let app = StuckOperate::default();
-    let mut core = OutstationCore::new(&base_config(), new_db(), app.clone(), clock.monotonic());
+    let mut core = OutstationCore::new(
+        &base_config(),
+        new_db(),
+        DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
+        app.clone(),
+        clock.monotonic(),
+    );
 
     let select = control_request(0, FunctionCode::Select);
     run_sync_input(&mut core, &clock, input_fragment(&select));
@@ -1014,6 +1056,39 @@ fn input_dropped_during_an_operate_clears_the_repeat_history() {
 
     run_sync_input(&mut core, &clock, input_fragment(&select));
     assert_eq!(app.selects.get(), 2);
+}
+
+// catches a reset that keeps a selection whose timeout hasn't started yet: the driver resets the
+// core when a connection ends, which can come before the next poll starts the selection, so an
+// OPERATE on the next connection would match it (and here run an operate that never finishes)
+#[test]
+fn a_reset_right_after_a_select_ends_its_selection() {
+    let clock = TestClock::new();
+    let mut core = OutstationCore::new(
+        &base_config(),
+        new_db(),
+        DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
+        StuckOperate::default(),
+        clock.monotonic(),
+    );
+
+    run_sync_input(
+        &mut core,
+        &clock,
+        input_fragment(&control_request(0, FunctionCode::Select)),
+    );
+    core.reset();
+
+    run_sync_input(
+        &mut core,
+        &clock,
+        input_fragment(&control_request(1, FunctionCode::Operate)),
+    );
+    // the CROB echoed with status NO_SELECT (2)
+    assert_eq!(
+        send_expect_fragment(&mut core, &clock),
+        [0xC1, 0x81, 0x80, 0x00, 12, 1, 0x17, 1, 0, 0x03, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2]
+    );
 }
 
 /// Neither `Send` nor `'static`: the core holds it without requiring either
@@ -1042,7 +1117,13 @@ fn core_runs_a_borrowed_application_that_is_not_send() {
             restarts: restarts.clone(),
             log: &mut log,
         };
-        let mut core = OutstationCore::new(&base_config(), new_db(), app, clock.monotonic());
+        let mut core = OutstationCore::new(
+            &base_config(),
+            new_db(),
+            DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
+            app,
+            clock.monotonic(),
+        );
         run_sync_input(&mut core, &clock, input_fragment(&[0xC0, 0x0D]));
     }
     assert_eq!(restarts.get(), 1);
@@ -1056,8 +1137,13 @@ const HANDLE_INPUT_FUTURE_BUDGET: usize = 2048;
 #[test]
 fn handle_input_future_fits_its_budget() {
     let clock = TestClock::new();
-    let mut core =
-        OutstationCore::new(&base_config(), new_db(), NullApplication, clock.monotonic());
+    let mut core = OutstationCore::new(
+        &base_config(),
+        new_db(),
+        DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
+        NullApplication,
+        clock.monotonic(),
+    );
     let fut = core.handle_input(
         input_fragment(&[0xC0, 0x01]),
         AppDecodeLevel::Nothing,
