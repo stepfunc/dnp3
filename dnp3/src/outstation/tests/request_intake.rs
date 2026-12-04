@@ -744,6 +744,33 @@ fn requests_in_the_unsolicited_confirm_wait_discard_the_deferred_read() {
     }
 }
 
+/// DISABLE_UNSOLICITED of every class ends the retries, but a READ deferred after it is still
+/// answered when the wait times out, with the event the unsolicited response carried: catches a
+/// deferred READ dropped once no class is enabled
+#[test]
+fn read_after_disable_unsolicited_in_the_unsolicited_confirm_wait_is_answered_at_its_timeout() {
+    let mut harness = new_harness(get_default_unsolicited_config());
+    harness.confirm_null_unsolicited();
+    harness.enable_unsolicited();
+    harness.send_unsolicited_event();
+
+    harness.test_request_response(&disable_unsolicited(0, [true; 3]), &empty_response(0, 0));
+
+    // deferred until the wait times out, without a retry
+    harness.send_and_process(&read_class_1(1));
+    harness.expect_no_response();
+    harness.advance_to_next_deadline();
+    harness.expect_response(&g2v1_response(1, iin1::RESTART, 0, 0..1));
+    harness.check_events(&[
+        Event::UnsolicitedConfirmTimeout(1, false),
+        Event::EnterSolicitedConfirmWait(1),
+    ]);
+
+    // the event is cleared once the master confirms the response that delivered it
+    harness.confirm_solicited(1, 0..1, empty_buffer_state());
+    harness.test_request_response(&read_class_1(2), &empty_response(2, 0));
+}
+
 #[test]
 fn disable_unsolicited_in_the_unsolicited_confirm_wait_is_the_last_request() {
     let mut harness = new_harness(get_default_unsolicited_config());
