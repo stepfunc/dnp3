@@ -65,6 +65,7 @@ impl<A: MasterApplication> MasterCore<A> {
     /// Process one fragment or link-layer message that arrived at `now`, staging any confirm or
     /// request to be returned by the next [`Self::poll`].
     ///
+    /// A task that ended before it stays for the next poll to report with [`Output::Repoll`].
     /// Don't call it while a transmission is staged: input is then credited as link activity and
     /// otherwise ignored. Dropping the future while it awaits a callback drops the task in
     /// progress without reporting it.

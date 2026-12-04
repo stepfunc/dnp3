@@ -4,8 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::convert::Infallible;
-
 use tracing::Instrument;
 
 use super::core::{MasterCore, Output, Transmit};
@@ -172,20 +170,15 @@ struct Driver<A: MasterApplication, T: Transport> {
 impl<A: MasterApplication, T: Transport> Driver<A, T> {
     /// Run the core until an error or shutdown, then end the session with it
     async fn run(&mut self, io: &mut PhysLayer, core: &mut MasterCore<A>) -> RunError {
-        let Err(err) = self.run_steps(io, core).await;
-        self.end(core, err)
-    }
-
-    async fn run_steps(
-        &mut self,
-        io: &mut PhysLayer,
-        core: &mut MasterCore<A>,
-    ) -> Result<Infallible, RunError> {
         loop {
-            // a write or a wait sees a shutdown, but a task can end without either (a poll that
-            // can't be formatted), and one that is due again each time would never reach them
-            self.check_shutdown()?;
-            self.step(io, core).await?;
+            // a write or a wait sees a shutdown, but a task can end without either (a request
+            // that can't be formatted), and tasks that keep doing so would never reach them
+            if let Err(err) = self.check_shutdown() {
+                return self.end(core, err);
+            }
+            if let Err(err) = self.step(io, core).await {
+                return self.end(core, err);
+            }
         }
     }
 

@@ -641,15 +641,23 @@ impl<A: MasterApplication> Association<A> {
         None
     }
 
-    /// Fail a read that ran: an automatic read reschedules, a user read reports to its requester
-    pub(crate) fn fail_read(&mut self, now: Now, task: ReadTask<A>, err: TaskErrorKind) {
+    /// Fail a read that ran: an automatic scan reschedules, a user read reports to its requester.
+    /// Returns the run of a periodic poll, for the caller to schedule its next run with
+    /// [`Self::complete_poll`] or to disable it
+    pub(crate) fn fail_read(
+        &mut self,
+        now: Now,
+        task: ReadTask<A>,
+        err: TaskErrorKind,
+    ) -> Option<PollRun> {
         task.log_failure(err);
         match task {
             ReadTask::StartupIntegrity(_) => self.on_integrity_scan_failure(now),
-            ReadTask::PeriodicPoll(poll) => self.complete_poll(now, poll.run()),
+            ReadTask::PeriodicPoll(poll) => return Some(poll.run()),
             ReadTask::EventScan(_) => self.on_event_scan_failure(now),
             ReadTask::SingleRead(task) => task.on_task_error(err),
         }
+        None
     }
 
     /// Fail a non-read task that ran: an automatic task or time synchronization updates the

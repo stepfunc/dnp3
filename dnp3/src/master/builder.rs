@@ -316,13 +316,13 @@ impl<A: MasterApplication> Setup<A> {
         }
     }
 
-    /// The master task, with the pending associations and their polls created now, on the clock
-    /// the task goes on reading
+    /// The master task, with the pending associations and their polls, each association created
+    /// at the time it's added, on the clock the task goes on reading
     fn into_inner(self, link_config: LinkConfig) -> InnerMasterTask<A> {
         let clock = TokioClock::new();
-        let now = Now::read(&clock);
         let mut associations = AssociationMap::new();
         for pending in self.associations {
+            let now = Now::read(&clock);
             let polls = pending.polls.into_iter().map(|x| (x.request, x.period));
             // the builder refused duplicate addresses, so this can't fail
             if let Err(err) = associations.register_with_polls(

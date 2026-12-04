@@ -12,7 +12,9 @@ use crate::master::association::{Association, AssociationMap};
 use crate::master::error::{TaskError, TaskErrorKind};
 use crate::master::promise::Promise;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
-use crate::master::tasks::{NonReadDone, NonReadStep, NonReadTask, ReadTask, SolicitedTask};
+use crate::master::tasks::{
+    NonReadDone, NonReadStep, NonReadTask, ReadTask, RequestError, SolicitedTask,
+};
 use crate::master::{MasterApplication, TaskType};
 use crate::transport::FragmentAddr;
 
@@ -79,6 +81,18 @@ impl<A: MasterApplication> Started<SolicitedTask<A>> {
     }
 }
 
+/// When a periodic poll whose read ended runs next
+#[derive(Copy, Clone)]
+pub(super) enum NextRun {
+    /// one period after the time the master has: no callback ran since it was entered
+    FromEntry,
+    /// one period after the master's next entry: the read's callbacks ran since it was entered,
+    /// so the time it has is from before them
+    FromNextEntry,
+    /// never: its request can't be formatted
+    Never,
+}
+
 impl<A: MasterApplication> Started<ReadTask<A>> {
     /// Complete a read whose last fragment arrived, with the sequence of that fragment
     pub(super) fn complete(
@@ -86,37 +100,59 @@ impl<A: MasterApplication> Started<ReadTask<A>> {
         associations: &mut AssociationMap<A>,
         outcome: &ReadOutcome,
         seq: Sequence,
+        next_run: NextRun,
     ) {
-        if let Err(err) = outcome.result(&self.task) {
-            return self.fail(associations, err);
-        }
-        let address = self.meta.dest.link;
-        let run = match associations.get_mut(address) {
-            Ok(assoc) => {
-                let run = assoc.complete_read(self.task, outcome.events_without_request_errors());
-                self.meta.notify_end(assoc, Ok(seq));
-                run
-            }
-            Err(err) => {
-                self.task.on_task_error(err.into());
-                None
-            }
-        };
-        // the next run counts from the master's next entry: a read without a confirm completes
-        // after its callbacks, and the time the master has is from before them
-        if let Some(run) = run {
-            associations.complete_poll_later(address, run);
-        }
+        let result = outcome.result(&self.task).map(|()| seq);
+        let events = outcome.events_without_request_errors();
+        self.end(associations, result, events, next_run);
     }
 
+    /// Fail a read when no callback ran since the master was entered
     pub(super) fn fail(self, associations: &mut AssociationMap<A>, err: TaskErrorKind) {
+        self.end(associations, Err(err), false, NextRun::FromEntry);
+    }
+
+    /// Fail a read whose request can't be formatted. A periodic poll's never will be, so it's
+    /// disabled
+    pub(super) fn fail_format(self, associations: &mut AssociationMap<A>, err: TaskErrorKind) {
+        self.end(associations, Err(err), false, NextRun::Never);
+    }
+
+    /// End the read with `result`, the sequence of its last fragment or the error that failed it,
+    /// and schedule a periodic poll's next run
+    fn end(
+        self,
+        associations: &mut AssociationMap<A>,
+        result: Result<Sequence, TaskErrorKind>,
+        events_without_request_errors: bool,
+        next_run: NextRun,
+    ) {
+        let Self { task, meta } = self;
+        let address = meta.dest.link;
         let now = associations.now();
-        match associations.get_mut(self.meta.dest.link) {
-            Ok(assoc) => {
-                assoc.fail_read(now, self.task, err);
-                self.meta.notify_end(assoc, Err(err));
+        let assoc = match associations.get_mut(address) {
+            Ok(assoc) => assoc,
+            Err(no) => return task.on_task_error(result.err().unwrap_or_else(|| no.into())),
+        };
+        let run = match result {
+            Ok(_) => assoc.complete_read(task, events_without_request_errors),
+            Err(err) => assoc.fail_read(now, task, err),
+        };
+        let later = match (run, next_run) {
+            (Some(run), NextRun::FromEntry) => {
+                assoc.complete_poll(now, run);
+                None
             }
-            Err(_) => self.task.on_task_error(err),
+            (Some(run), NextRun::Never) => {
+                assoc.disable_poll(run);
+                None
+            }
+            (Some(run), NextRun::FromNextEntry) => Some(run),
+            (None, _) => None,
+        };
+        meta.notify_end(assoc, result);
+        if let Some(run) = later {
+            associations.complete_poll_later(address, run);
         }
     }
 }
@@ -138,12 +174,22 @@ impl<A: MasterApplication> Started<NonReadDone<A>> {
     /// Complete a non-read task that is done, whose last request had this sequence
     pub(super) fn complete(self, associations: &mut AssociationMap<A>, seq: Sequence) {
         let now = associations.now();
-        match associations.get_mut(self.meta.dest.link) {
-            Ok(assoc) => {
-                let result = assoc.complete_non_read(now, self.task);
+        let address = self.meta.dest.link;
+        let assoc = match associations.get_mut(address) {
+            Ok(assoc) => assoc,
+            Err(err) => return self.task.into_task().on_task_error(err.into()),
+        };
+        match self.task {
+            // the response that failed it may have waited on the application's clock, so the
+            // retry counts from the next entry, like that of a time sync that fails to start
+            NonReadDone::TimeSync(task, Err(err)) if task.is_auto() => {
+                self.meta.notify_end(assoc, Err(err.task_error()));
+                associations.fail_time_sync_later(address, err);
+            }
+            done => {
+                let result = assoc.complete_non_read(now, done);
                 self.meta.notify_end(assoc, result.map(|()| seq));
             }
-            Err(err) => self.task.into_task().on_task_error(err.into()),
         }
     }
 }

@@ -9,7 +9,7 @@
 //! unsolicited reception states run per outstation, in `Association`.
 
 use super::read::ReadOutcome;
-use super::started::{LinkCheck, Started, TaskMeta};
+use super::started::{LinkCheck, NextRun, Started, TaskMeta};
 use crate::app::format::write;
 use crate::app::parse::parser::Response;
 use crate::app::{ControlField, FunctionCode, Sequence, Timeout};
@@ -60,7 +60,6 @@ impl<A: MasterApplication> Phase<A> {
     /// Fail the task with `err`, wherever the phase holds it
     pub(super) fn fail(&mut self, associations: &mut AssociationMap<A>, err: TaskErrorKind) {
         match self.take() {
-            State::Finished => {}
             State::Waiting(waiting) => waiting.fail(associations, err),
             State::Staged(staged) => staged.fail(associations, err),
         }
@@ -79,7 +78,7 @@ impl<A: MasterApplication> Phase<A> {
         associations: &mut AssociationMap<A>,
     ) -> PollOutcome<'a> {
         let staged = match self.take() {
-            State::Finished => {
+            State::Waiting(Waiting::Finished) => {
                 self.span = tracing::Span::none();
                 return PollOutcome::Repoll;
             }
@@ -107,7 +106,7 @@ impl<A: MasterApplication> Phase<A> {
                 PollOutcome::Transmit(outbound)
             }
             Err(err) => {
-                staged.fail(associations, err);
+                staged.fail_format(associations, err);
                 PollOutcome::Repoll
             }
         }
@@ -143,7 +142,6 @@ impl<A: MasterApplication> Phase<A> {
         credit_link_activity(associations, &input);
         self.state = match self.take() {
             State::Waiting(waiting) => waiting.on_input(associations, input).await,
-            State::Finished => Waiting::Idle.on_input(associations, input).await,
             State::Staged(staged) => {
                 tracing::warn!("ignoring input while a transmission is staged");
                 State::Staged(staged)
@@ -175,9 +173,7 @@ pub(super) enum PollOutcome<'a> {
 }
 
 enum State<A: MasterApplication> {
-    /// A task ended outside `poll`: the next poll reports it, before the scheduler runs again
-    Finished,
-    /// No transmission staged. Without a task, the next poll runs the scheduler
+    /// No transmission staged
     Waiting(Waiting<A>),
     Staged(StagedTx<A>),
 }
@@ -186,6 +182,11 @@ impl<A: MasterApplication> State<A> {
     /// No task
     fn ready() -> Self {
         Self::Waiting(Waiting::Idle)
+    }
+
+    /// A task ended outside `poll`
+    fn finished() -> Self {
+        Self::Waiting(Waiting::Finished)
     }
 
     /// Transmit `confirm` to `to` if there is one, then continue with `then`
@@ -197,7 +198,8 @@ impl<A: MasterApplication> State<A> {
     ) -> Self {
         match confirm {
             Some(control) => Self::Staged(StagedTx::Confirm { to, control, then }),
-            None => then.proceed(associations),
+            // input ran the application's callbacks since the master was entered
+            None => then.proceed(associations, NextRun::FromNextEntry),
         }
     }
 }
@@ -250,7 +252,11 @@ impl Deadline {
 
 /// Phase with no transmission staged: waiting on input, timers, or handle messages
 enum Waiting<A: MasterApplication> {
+    /// No task: the next poll runs the scheduler
     Idle,
+    /// A task ended outside `poll`: the next poll reports it, before the scheduler runs again.
+    /// Input handled meanwhile, as when idle, leaves it to report
+    Finished,
     AwaitFirst {
         task: Started<SolicitedTask<A>>,
         seq: Sequence,
@@ -269,7 +275,7 @@ enum Waiting<A: MasterApplication> {
 impl<A: MasterApplication> Waiting<A> {
     fn deadline(&self) -> Option<Deadline> {
         match self {
-            Self::Idle => None,
+            Self::Idle | Self::Finished => None,
             Self::AwaitFirst { deadline, .. }
             | Self::Assembly { deadline, .. }
             | Self::AwaitLinkStatus { deadline, .. } => Some(*deadline),
@@ -278,7 +284,7 @@ impl<A: MasterApplication> Waiting<A> {
 
     fn fail(self, associations: &mut AssociationMap<A>, err: TaskErrorKind) {
         match self {
-            Self::Idle => {}
+            Self::Idle | Self::Finished => {}
             Self::AwaitFirst { task, .. } => task.fail(associations, err),
             Self::Assembly { read, .. } => read.read.fail(associations, err),
             Self::AwaitLinkStatus { check, .. } => check.fail(err),
@@ -315,9 +321,9 @@ impl<A: MasterApplication> Waiting<A> {
                 let confirm = handle_unsolicited(associations, source, response).await;
                 State::confirm_then(confirm, source, Then::Wait(waiting), associations)
             }
-            Self::Idle => {
+            waiting @ (Self::Idle | Self::Finished) => {
                 warn_unexpected(response);
-                State::ready()
+                State::Waiting(waiting)
             }
             Self::AwaitFirst { task, seq, .. }
                 if is_response_to(task.meta.dest(), seq, source, response) =>
@@ -341,7 +347,7 @@ impl<A: MasterApplication> Waiting<A> {
                     && msg.message == LinkLayerMessageType::LinkStatusResponse =>
             {
                 check.complete();
-                State::Finished
+                State::finished()
             }
             waiting => State::Waiting(waiting),
         }
@@ -358,15 +364,15 @@ impl<A: MasterApplication> Waiting<A> {
         match self {
             Self::AwaitFirst { task, .. } if fails_task(source, task.meta.dest()) => {
                 task.fail(associations, err.into());
-                State::Finished
+                State::finished()
             }
             Self::Assembly { read, .. } if fails_task(source, read.read.meta.dest()) => {
                 read.read.fail(associations, err.into());
-                State::Finished
+                State::finished()
             }
             Self::AwaitLinkStatus { check, .. } if fails_task(source, check.dest) => {
                 check.fail(TaskErrorKind::UnexpectedResponseHeaders);
-                State::Finished
+                State::finished()
             }
             waiting => State::Waiting(waiting),
         }
@@ -538,6 +544,22 @@ impl<A: MasterApplication> StagedTx<A> {
         }
     }
 
+    /// Fail a transmission that can't be formatted. A read's request never will be, so a
+    /// periodic poll that makes it is disabled
+    fn fail_format(self, associations: &mut AssociationMap<A>, err: TaskErrorKind) {
+        match self {
+            Self::Request {
+                task:
+                    Started {
+                        task: SolicitedTask::Read(task),
+                        meta,
+                    },
+                ..
+            } => Started { task, meta }.fail_format(associations, err),
+            staged => staged.fail(associations, err),
+        }
+    }
+
     /// Commit the transition once this transmission is written
     fn on_sent(self, associations: &mut AssociationMap<A>) -> State<A> {
         match self {
@@ -548,13 +570,14 @@ impl<A: MasterApplication> StagedTx<A> {
             }),
             Self::NoResponse { task, seq } => {
                 task.complete(associations, seq);
-                State::Finished
+                State::finished()
             }
             Self::LinkStatus { check, timeout } => State::Waiting(Waiting::AwaitLinkStatus {
                 check,
                 deadline: Deadline::after_write(timeout, associations.now()),
             }),
-            Self::Confirm { then, .. } => then.proceed(associations),
+            // the confirm was written after the callbacks of what it confirms
+            Self::Confirm { then, .. } => then.proceed(associations, NextRun::FromEntry),
         }
     }
 }
@@ -587,18 +610,20 @@ enum Then<A: MasterApplication> {
 }
 
 impl<A: MasterApplication> Then<A> {
-    fn proceed(self, associations: &mut AssociationMap<A>) -> State<A> {
+    /// Go on, completing a periodic poll's read with its next run counted from `next_run`
+    fn proceed(self, associations: &mut AssociationMap<A>, next_run: NextRun) -> State<A> {
         match self {
             Self::Wait(waiting) => State::Waiting(waiting),
             Self::Assemble(read) => read.await_next(associations),
             Self::FinishRead(read) => {
-                read.read.complete(associations, &read.outcome, read.seq);
-                State::Finished
+                read.read
+                    .complete(associations, &read.outcome, read.seq, next_run);
+                State::finished()
             }
             Self::NonRead(step, seq) => step.proceed(associations, seq),
             Self::FailLinkCheck(check) => {
                 check.fail(TaskErrorKind::UnexpectedResponseHeaders);
-                State::Finished
+                State::finished()
             }
         }
     }
@@ -623,11 +648,11 @@ impl<A: MasterApplication> Started<NonReadStep<A>> {
                     task: SolicitedTask::NonRead(task),
                     meta,
                 };
-                request(task, associations).map_or(State::Finished, State::Staged)
+                request(task, associations).map_or_else(State::finished, State::Staged)
             }
             NonReadStep::Done(task) => {
                 Started { task, meta }.complete(associations, seq);
-                State::Finished
+                State::finished()
             }
         }
     }
@@ -650,7 +675,7 @@ impl<A: MasterApplication> ReadProgress<A> {
     ) -> State<A> {
         if let Err(err) = self.process(associations, response, first).await {
             self.read.fail(associations, err);
-            return State::Finished;
+            return State::finished();
         }
         let control = response.header.control;
         let confirm = control.con.then(|| ControlField::request(self.seq));
@@ -705,7 +730,7 @@ impl<A: MasterApplication> ReadProgress<A> {
             }
             Err(err) => {
                 self.read.fail(associations, err);
-                State::Finished
+                State::finished()
             }
         }
     }
@@ -721,7 +746,7 @@ impl<A: MasterApplication> Started<NonReadTask<A>> {
     ) -> State<A> {
         if !response.header.control.is_fir_and_fin() {
             self.fail(associations, TaskErrorKind::MultiFragmentResponse);
-            return State::Finished;
+            return State::finished();
         }
 
         // a response for a removed association isn't processed, so it isn't confirmed
@@ -730,7 +755,7 @@ impl<A: MasterApplication> Started<NonReadTask<A>> {
             Ok(association) => association,
             Err(err) => {
                 self.fail(associations, err.into());
-                return State::Finished;
+                return State::finished();
             }
         };
 

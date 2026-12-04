@@ -22,7 +22,7 @@ use crate::master::messages::AssociationMsgType;
 use crate::master::poll::{Poll, PollMap, PollMsg, PollRun};
 use crate::master::request::{Classes, EventClasses, ReadRequest, TimeSyncProcedure};
 use crate::master::tasks::auto::AutoTask;
-use crate::master::tasks::time::PendingTimeSync;
+use crate::master::tasks::time::{FailedStart, PendingTimeSync};
 use crate::master::tasks::{AssociationTask, QueuedTask, ReadTask, Task};
 use crate::master::{MasterApplication, ReadType, TaskType};
 
@@ -593,6 +593,16 @@ impl<A: MasterApplication> Association<A> {
         self.polls.complete(run, now.monotonic)
     }
 
+    /// Disable the periodic poll of `run`, whose request can't be formatted, so it can't be run
+    pub(crate) fn disable_poll(&mut self, run: PollRun) {
+        tracing::error!(
+            "disabling poll {} of association {}: its request can't be formatted",
+            run.id,
+            self.address.link
+        );
+        self.polls.disable(run);
+    }
+
     /// How long to wait for a response to a request
     pub(crate) fn response_timeout(&self) -> Timeout {
         self.config.response_timeout
@@ -915,14 +925,18 @@ pub(crate) struct AssociationMap<A: MasterApplication> {
 
 /// What a task leaves for the master's next entry to do at that entry's time, because the
 /// application's callbacks ran since the time the master has: the next run of a periodic poll
-/// counts from after its read's callbacks, the retry of a time sync that failed to start from
-/// after its failure's
+/// counts from after its read's callbacks, and the retry of an automatic time sync from after
+/// the callbacks that reported its failure
 enum Deferred {
     PollRun(EndpointAddress, PollRun),
-    TimeSyncRetry(EndpointAddress),
+    /// a time sync that failed to start: its requester is told at the next entry
+    TimeSyncStart(EndpointAddress, FailedStart),
+    /// an automatic time sync that failed on a response
+    TimeSyncFailure(EndpointAddress, TimeSyncErrorKind),
 }
 
-/// A time sync failed to start, and its requester was told: scan the schedule again
+/// A time sync failed to start, and the application's callbacks were told: scan the schedule
+/// again
 pub(crate) struct StartFailed;
 
 #[derive(Copy, Clone)]
@@ -952,9 +966,14 @@ impl<A: MasterApplication> AssociationMap<A> {
                     association.complete_poll(now, run);
                 }
             }
-            Some(Deferred::TimeSyncRetry(address)) => {
+            Some(Deferred::TimeSyncStart(address, failed)) => {
                 if let Ok(association) = self.get_mut(address) {
-                    association.retry_time_sync(now);
+                    association.fail_time_sync_start(now, failed);
+                }
+            }
+            Some(Deferred::TimeSyncFailure(address, err)) => {
+                if let Ok(association) = self.get_mut(address) {
+                    association.on_time_sync_failure(now, err);
                 }
             }
             None => {}
@@ -971,8 +990,16 @@ impl<A: MasterApplication> AssociationMap<A> {
         self.deferred = Some(Deferred::PollRun(address, run));
     }
 
+    /// Retry an automatic time sync that failed on a response, after a delay from the next entry
+    pub(crate) fn fail_time_sync_later(
+        &mut self,
+        address: EndpointAddress,
+        err: TimeSyncErrorKind,
+    ) {
+        self.deferred = Some(Deferred::TimeSyncFailure(address, err));
+    }
+
     pub(crate) fn reset(&mut self, err: TaskErrorKind) {
-        self.deferred = None;
         for association in &mut self.map.values_mut() {
             association.reset(err);
         }
@@ -1065,12 +1092,17 @@ impl<A: MasterApplication> AssociationMap<A> {
             if let Some(association) = self.map.get_mut(address) {
                 match association.next_scheduled(now) {
                     Next::Now(task) => {
-                        let task = start_task(association, now, task, &mut self.deferred)?;
-                        // just before returning, move this session to last priority
+                        let started = start_task(association, now, task, &mut self.deferred);
+                        // move this session to last priority, even if its time sync failed to
+                        // start: the next scan then starts after it, so associations whose time
+                        // syncs keep failing can't hold up the others
                         if let Some(x) = self.priority.remove(index) {
                             self.priority.push_back(x);
                         }
-                        return Ok(Next::Now(AssociationTask::new(association.address, task)));
+                        return Ok(Next::Now(AssociationTask::new(
+                            association.address,
+                            started?,
+                        )));
                     }
                     Next::NotBefore(x) => earliest = Some(earliest.map_or(x, |e| e.min(x))),
                     Next::None => {}
@@ -1085,8 +1117,8 @@ impl<A: MasterApplication> AssociationMap<A> {
     }
 }
 
-/// Start a task, or report that it failed to start. A user's request fails at once; an automatic
-/// time sync's retry waits for the next entry, since the failure ran the application's callbacks
+/// Start a task, or report that it failed to start. Its requester is told at the next entry, so
+/// an automatic time sync's retry counts from after the application's callbacks the failure ran
 fn start_task<A: MasterApplication>(
     association: &mut Association<A>,
     now: Now,
@@ -1094,9 +1126,7 @@ fn start_task<A: MasterApplication>(
     deferred: &mut Option<Deferred>,
 ) -> Result<Task<A>, StartFailed> {
     association.start_task(now, task).map_err(|failed| {
-        if failed.fail_requester() {
-            *deferred = Some(Deferred::TimeSyncRetry(association.address.link));
-        }
+        *deferred = Some(Deferred::TimeSyncStart(association.address.link, failed));
         StartFailed
     })
 }
