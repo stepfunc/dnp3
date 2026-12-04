@@ -4,54 +4,88 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::future::Future;
+
 use super::phase::{Phase, PollOutcome};
 use crate::app::BufferSize;
-use crate::master::association::{AssociationMap, Next};
+use crate::master::association::AssociationMap;
 use crate::master::MasterApplication;
 use crate::transport::{Outbound, TransportResponse};
 use crate::util::buffer::Buffer;
-use crate::util::clock::{MonotonicClock, MonotonicTime};
+use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
 
-/// Sans-I/O DNP3 master application layer: the associations, their scheduler, and the transmit
-/// buffer. Each task, or idle wait, runs as a [`Running`] that owns its solicited response phase.
-pub(super) struct MasterCore<A: MasterApplication, C: MonotonicClock> {
+/// Sans-I/O DNP3 master application layer: the associations, their scheduler, the task in
+/// progress and the transmit buffer.
+///
+/// It has no clock: the driver passes the time into each call.
+pub(super) struct MasterCore<A: MasterApplication> {
+    phase: Phase<A>,
     tx: Buffer,
-    associations: AssociationMap<A, C>,
+    associations: AssociationMap<A>,
 }
 
-impl<A: MasterApplication, C: MonotonicClock> MasterCore<A, C> {
+impl<A: MasterApplication> MasterCore<A> {
     pub(super) fn new(
         tx_buffer_size: BufferSize<249, 2048>,
-        associations: AssociationMap<A, C>,
+        associations: AssociationMap<A>,
     ) -> Self {
         Self {
+            phase: Phase::new(),
             tx: tx_buffer_size.create_buffer(),
             associations,
         }
     }
 
-    pub(super) fn associations(&mut self) -> &mut AssociationMap<A, C> {
+    pub(super) fn associations(&mut self) -> &mut AssociationMap<A> {
         &mut self.associations
     }
 
-    /// Take one step of the scheduler: start the next task, staging its first request, or idle
-    /// until one is due. Returns it with the tracing span everything done for it runs in, the
-    /// task's or none when idle. Preparing a time sync reads the clock's wall time
-    pub(super) fn schedule(&mut self) -> (Running<'_, A, C>, tracing::Span) {
-        let (phase, span) = match self.associations.next_task() {
-            Next::Now(task) => {
-                let id = task.details.get_id();
-                let span =
-                    tracing::info_span!("task", "type" = ?id, "dest" = task.dest.link.raw_value())
-                        .entered();
-                let phase = Phase::start(task, &mut self.associations);
-                (phase, span.exit())
-            }
-            Next::NotBefore(time) => (Phase::idle(Some(time)), tracing::Span::none()),
-            Next::None => (Phase::idle(None), tracing::Span::none()),
-        };
-        (self.run(phase), span)
+    /// The tracing span of the task in progress, or none
+    pub(super) fn span(&self) -> tracing::Span {
+        self.phase.span().clone()
+    }
+
+    /// Drive the task in progress at `now`, or start the next one, returning a [`Transmit`]
+    /// borrow token to write, the deadline to wait on, or [`Output::Repoll`] when a task ended
+    /// without either.
+    pub(super) fn poll(&mut self, now: Now) -> Output<'_, A> {
+        self.associations.enter(now);
+        match self.phase.poll(&mut self.tx, &mut self.associations) {
+            PollOutcome::Repoll => Output::Repoll,
+            PollOutcome::Wait(deadline) => Output::Wait(deadline),
+            PollOutcome::Transmit(outbound) => Output::Transmit(Transmit {
+                outbound,
+                phase: &mut self.phase,
+                associations: &mut self.associations,
+            }),
+        }
+    }
+
+    /// Process one fragment or link-layer message that arrived at `now`, staging any confirm or
+    /// request to be returned by the next [`Self::poll`].
+    ///
+    /// A task that ended before it stays for a later poll to report with [`Output::Repoll`], once
+    /// any confirm the input stages is sent.
+    /// Don't call it while a transmission is staged: input is then credited as link activity and
+    /// otherwise ignored. Dropping the future while it awaits a callback drops the task in
+    /// progress without reporting it.
+    ///
+    /// The core takes `now` when this is called, not when the future is first polled. It's not an
+    /// `async fn`, which would keep `now` in its future for as long as it runs.
+    pub(super) fn handle_input<'a>(
+        &'a mut self,
+        input: TransportResponse<'a>,
+        now: Now,
+    ) -> impl Future<Output = ()> + 'a {
+        self.associations.enter(now);
+        self.phase.input(&mut self.associations, input)
+    }
+
+    /// Fail the task in progress, if any, when the session ends with it at `now`, for `reason`
+    pub(super) fn fail(&mut self, reason: EndReason, now: Now) {
+        self.associations.enter(now);
+        self.phase.fail(&mut self.associations, reason.into());
     }
 
     /// Reset every association, between communication sessions that ended for `reason`
@@ -59,90 +93,56 @@ impl<A: MasterApplication, C: MonotonicClock> MasterCore<A, C> {
         self.associations.reset(reason.into());
     }
 
-    fn run(&mut self, phase: Phase<A>) -> Running<'_, A, C> {
-        Running {
-            phase,
-            tx: &mut self.tx,
-            associations: &mut self.associations,
-        }
+    /// Drop the task in progress without reporting it, when the driver is dropped
+    pub(super) fn abandon(&mut self) {
+        self.phase.abandon();
     }
 }
 
-/// A task, or an idle wait, from its start until the scheduler runs again. It owns the task, so
-/// dropping it drops the task without reporting it.
-pub(super) struct Running<'a, A: MasterApplication, C: MonotonicClock> {
-    phase: Phase<A>,
-    tx: &'a mut Buffer,
-    associations: &'a mut AssociationMap<A, C>,
-}
-
-impl<A: MasterApplication, C: MonotonicClock> Running<'_, A, C> {
-    pub(super) fn associations(&mut self) -> &mut AssociationMap<A, C> {
-        self.associations
-    }
-
-    /// Drive the task's timer, returning a [`Transmit`] borrow token to write, the deadline to
-    /// wait on, or that it's time to schedule again.
-    pub(super) fn poll(&mut self) -> Output<'_, A, C> {
-        match self.phase.poll(self.tx, self.associations) {
-            PollOutcome::Schedule => Output::Schedule,
-            PollOutcome::Wait(deadline) => Output::Wait(deadline),
-            PollOutcome::Transmit(outbound) => Output::Transmit(Transmit {
-                outbound,
-                phase: &mut self.phase,
-                associations: self.associations,
-            }),
-        }
-    }
-
-    /// Process one fragment or link-layer message, staging any confirm or request to be returned
-    /// by the next [`Self::poll`].
-    ///
-    /// Don't call it while a transmission is staged: input is then credited as link activity and
-    /// otherwise ignored.
-    pub(super) async fn handle_input(&mut self, input: TransportResponse<'_>) {
-        self.phase.input(self.associations, input).await;
-    }
-
-    /// Fail the task when the session ends with it, for `reason`
-    pub(super) fn fail(self, reason: EndReason) {
-        self.phase.fail(self.associations, reason.into());
-    }
-}
-
-/// Output of [`Running::poll`].
+/// Output of [`MasterCore::poll`].
 #[must_use]
-pub(super) enum Output<'a, A: MasterApplication, C: MonotonicClock> {
+pub(super) enum Output<'a, A: MasterApplication> {
     /// Transmit this payload, then call [`Transmit::sent`] once the write completes.
-    Transmit(Transmit<'a, A, C>),
+    Transmit(Transmit<'a, A>),
     /// Wait for input or a handle message, until this deadline if there is one: a response's,
     /// or, when no task is due, the time the next one is.
     Wait(Option<MonotonicTime>),
-    /// The task ended and was reported, or there was none: run the scheduler.
-    Schedule,
+    /// A task ended, or a time sync failed to start, without anything to transmit or wait for:
+    /// poll again.
+    ///
+    /// A task boundary is reported by a later poll once any transmission the core already owes,
+    /// such as a confirm of an unsolicited response that arrived after the task ended, is sent.
+    Repoll,
 }
 
 /// Borrow token representing an outbound transmission in progress.
 ///
-/// Holding `Transmit<'_, A, C>` borrows the [`Running`], statically preventing `handle_input` or
+/// Holding `Transmit<'_, A>` borrows the [`MasterCore`], statically preventing `handle_input` or
 /// another `poll` while a write is underway. Call [`Self::sent`] once the write completes, or fail
-/// the task with [`Running::fail`] if the write fails. Dropping `Transmit` without calling
+/// the task with [`MasterCore::fail`] if the write fails. Dropping `Transmit` without calling
 /// [`Self::sent`] leaves the transmission staged, so the next `poll` offers it again.
 #[must_use]
-pub(super) struct Transmit<'a, A: MasterApplication, C: MonotonicClock> {
+pub(super) struct Transmit<'a, A: MasterApplication> {
     outbound: Outbound<'a>,
     phase: &'a mut Phase<A>,
-    associations: &'a mut AssociationMap<A, C>,
+    associations: &'a mut AssociationMap<A>,
 }
 
-impl<'a, A: MasterApplication, C: MonotonicClock> Transmit<'a, A, C> {
+impl<'a, A: MasterApplication> Transmit<'a, A> {
     /// The payload to write to the transport.
     pub(super) fn outbound(&self) -> Outbound<'a> {
         self.outbound
     }
 
-    /// Commit the state transition after the write completes.
-    pub(super) fn sent(self) {
+    /// The tracing span of the task that transmits, or none
+    pub(super) fn span(&self) -> tracing::Span {
+        self.phase.span().clone()
+    }
+
+    /// Commit the state transition once the write completes at `now`, which starts the wait for
+    /// a response.
+    pub(super) fn sent(self, now: Now) {
+        self.associations.enter(now);
         self.phase.sent(self.associations);
     }
 }

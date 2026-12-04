@@ -44,6 +44,14 @@ impl Requester {
 /// application's callbacks were told; [`Association::fail_time_sync_start`] tells its requester
 pub(crate) struct FailedStart(Requester);
 
+impl FailedStart {
+    /// Tell the requester, when its association was removed before it could be told: the user,
+    /// as [`Association::fail_time_sync_start`] does. An automatic one has no one to tell
+    pub(crate) fn fail_removed(self) {
+        self.0.fail(TaskErrorKind::SystemTimeNotAvailable)
+    }
+}
+
 /// A time synchronization that hasn't started. Starting it captures the time the first
 /// request is based on.
 pub(crate) struct PendingTimeSync {
@@ -163,6 +171,11 @@ impl TimeSyncTask {
     /// Fail the time synchronization, reporting to its requester if it has one
     pub(crate) fn on_task_error(self, err: TaskErrorKind) {
         self.requester.fail(err)
+    }
+
+    /// True if it was started automatically, with no requester but the schedule
+    pub(crate) fn is_auto(&self) -> bool {
+        matches!(self.requester, Requester::Auto)
     }
 }
 

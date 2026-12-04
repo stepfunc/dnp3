@@ -27,16 +27,22 @@ pub(crate) struct Poll {
     request: ReadRequest,
     /// Period to wait between two polls
     period: Period,
-    /// Next instant to send the request (`None` if it was just created)
+    /// Next instant to send the request, `None` past the end of time or once disabled
     next: Option<MonotonicTime>,
     /// How many times the poll was demanded, so a run can tell if it was demanded meanwhile
     demands: u64,
+    /// Its request can't be formatted, so it never runs again, even on demand
+    disabled: bool,
 }
 
-/// The time one period after `now`, or `None` past the end of time. A run that fails before
-/// anything is written (a request too large for the transmit buffer) is due again one period
-/// later, so a period is never zero: with a zero period the run was due at once, and the master
-/// ran it again and again without reading its handles' messages
+/// A run of a poll: which poll, and how many times it was demanded when the run started
+#[derive(Copy, Clone)]
+pub(crate) struct PollRun {
+    pub(crate) id: u64,
+    demands: u64,
+}
+
+/// The time one period after `now`, or `None` past the end of time
 fn after(period: Period, now: MonotonicTime) -> Option<MonotonicTime> {
     now.checked_add(period.into())
 }
@@ -82,11 +88,19 @@ impl PollMap {
 
     /// Schedule the poll after `run` completes: one period later, or at once if it was demanded
     /// while it ran
-    pub(crate) fn complete(&mut self, run: &Poll, now: MonotonicTime) {
+    pub(crate) fn complete(&mut self, run: PollRun, now: MonotonicTime) {
         if let Some(x) = self.polls.get_mut(&run.id) {
             if x.demands == run.demands {
                 x.reset_next(now)
             }
+        }
+    }
+
+    /// Disable the poll of `run`, whose request can't be formatted: it stays until it's removed,
+    /// but never runs again
+    pub(crate) fn disable(&mut self, run: PollRun) {
+        if let Some(x) = self.polls.get_mut(&run.id) {
+            x.disable();
         }
     }
 
@@ -119,6 +133,15 @@ impl Poll {
             period,
             next: after(period, now),
             demands: 0,
+            disabled: false,
+        }
+    }
+
+    /// This run of the poll
+    pub(crate) fn run(&self) -> PollRun {
+        PollRun {
+            id: self.id,
+            demands: self.demands,
         }
     }
 
@@ -127,8 +150,16 @@ impl Poll {
     }
 
     pub(crate) fn demand(&mut self, now: MonotonicTime) {
+        if self.disabled {
+            return;
+        }
         self.next = Some(now);
         self.demands = self.demands.wrapping_add(1);
+    }
+
+    fn disable(&mut self) {
+        self.disabled = true;
+        self.next = None;
     }
 
     pub(crate) fn reset_next(&mut self, now: MonotonicTime) {

@@ -30,6 +30,7 @@ use crate::udp::factory::UdpFactory;
 use crate::udp::task::UdpTask;
 use crate::udp::UdpEndpoint;
 use crate::util::channel::RequestReceiver;
+use crate::util::clock::{Now, TokioClock};
 use crate::util::lifecycle::Enabled;
 
 /// Builds a master on a stream-based channel (TCP, TLS or serial)
@@ -247,6 +248,9 @@ impl<A: MasterApplication> AssociationBuilder<'_, A> {
     /// Add a periodic poll, whose timer starts when the master runs. A `period` under 1 ms is
     /// treated as 1 ms.
     ///
+    /// A poll whose request doesn't fit in the master's transmit buffer fails the first time it runs
+    /// and is never run again.
+    ///
     /// Requests made through the returned handle wait for the master to run.
     pub fn add_poll(&mut self, request: ReadRequest, period: Duration) -> PollHandle<A> {
         let id = self.association.add_poll(request, period);
@@ -315,10 +319,13 @@ impl<A: MasterApplication> Setup<A> {
         }
     }
 
-    /// The master task, with the pending associations and their polls created now
+    /// The master task, with the pending associations and their polls, each association created
+    /// at the time it's added, on the clock the task goes on reading
     fn into_inner(self, link_config: LinkConfig) -> InnerMasterTask<A> {
+        let clock = TokioClock::new();
         let mut associations = AssociationMap::new();
         for pending in self.associations {
+            let now = Now::read(&clock);
             let polls = pending.polls.into_iter().map(|x| (x.request, x.period));
             // the builder refused duplicate addresses, so this can't fail
             if let Err(err) = associations.register_with_polls(
@@ -326,12 +333,14 @@ impl<A: MasterApplication> Setup<A> {
                 pending.config,
                 pending.app,
                 polls,
+                now,
             ) {
                 tracing::error!("association not added: {err}");
             }
         }
         InnerMasterTask::with_associations(
             self.enabled,
+            clock,
             associations,
             link_config,
             self.config,

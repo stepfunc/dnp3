@@ -68,11 +68,6 @@ pub(crate) trait MonotonicClock {
     /// Current monotonic time.
     fn now(&self) -> MonotonicTime;
 
-    /// Returns `true` once the clock has reached or passed `target` (`now >= target`).
-    fn has_reached(&self, target: MonotonicTime) -> bool {
-        self.now() >= target
-    }
-
     /// The wall-clock time a master synchronizes outstations to, or `None` if this clock has none
     fn wall_time(&self) -> Option<Timestamp> {
         None
@@ -84,10 +79,6 @@ pub(crate) trait MonotonicClock {
 impl<C: MonotonicClock + ?Sized> MonotonicClock for &C {
     fn now(&self) -> MonotonicTime {
         (**self).now()
-    }
-
-    fn has_reached(&self, target: MonotonicTime) -> bool {
-        (**self).has_reached(target)
     }
 
     fn wall_time(&self) -> Option<Timestamp> {
@@ -271,25 +262,5 @@ mod tests {
             (before.raw_value()..=after.raw_value()).contains(&time),
             "{time}"
         );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn monotonic_clock_has_reached() {
-        let clock = TokioClock::new();
-        tokio::time::advance(Duration::from_secs(10)).await;
-
-        let target = MonotonicTime::from_elapsed(Duration::from_secs(15));
-        assert!(!clock.has_reached(target));
-
-        tokio::time::advance(Duration::from_millis(4_999)).await;
-        assert!(!clock.has_reached(target));
-
-        // exact boundary: now == target counts as reached
-        tokio::time::advance(Duration::from_millis(1)).await;
-        assert!(clock.has_reached(target));
-
-        // past boundary
-        tokio::time::advance(Duration::from_secs(1)).await;
-        assert!(clock.has_reached(target));
     }
 }

@@ -142,6 +142,19 @@ impl<T> RequestReceiver<T> {
         }
     }
 
+    /// Receive a value already queued without waiting, unless shutdown is requested
+    pub(crate) fn try_receive(&mut self) -> Option<T> {
+        if self.is_shutdown() {
+            return None;
+        }
+        self.inner.try_recv().ok()
+    }
+
+    /// How many values are queued
+    pub(crate) fn queued(&self) -> usize {
+        self.inner.len()
+    }
+
     /// True once shutdown is requested, or every sender is dropped
     pub(crate) fn is_shutdown(&self) -> bool {
         self.listener.is_shutdown()

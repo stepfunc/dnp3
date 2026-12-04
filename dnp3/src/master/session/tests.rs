@@ -15,8 +15,10 @@ use std::time::Duration;
 
 use scursor::WriteCursor;
 use tokio::sync::oneshot;
+use tokio::sync::oneshot::error::TryRecvError;
 
-use super::core::{MasterCore, Output, Running};
+use super::core::{MasterCore, Output};
+use crate::app::control::{Group12Var1, OpType};
 use crate::app::format::free_format::FreeFormat;
 use crate::app::format::write::HeaderWriter;
 use crate::app::gen::count::CountVariation;
@@ -24,29 +26,47 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
 use crate::app::{
     BufferSize, FileStatus, FunctionCode, Group70Var4, Group70Var5, ResponseHeader, RetryStrategy,
-    Timestamp,
+    Sequence, Timeout, Timestamp, Variation,
 };
 use crate::link::EndpointAddress;
 use crate::master::association::{AssociationConfig, AssociationMap};
 use crate::master::build_task;
-use crate::master::error::{TaskErrorKind, TimeSyncError};
+use crate::master::error::{BadEncoding, TaskErrorKind, TimeSyncError};
 use crate::master::messages::AssociationMsgType;
+use crate::master::poll::PollMsg;
 use crate::master::promise::Promise;
-use crate::master::request::TimeSyncProcedure;
+use crate::master::request::{
+    Classes, CommandBuilder, CommandSupport, ReadRequest, TimeSyncProcedure,
+};
 use crate::master::tasks::QueuedTask;
 use crate::master::test_fixtures::{fragment_addr, null};
 use crate::master::{
     FileAction, FileError, FileReadConfig, FileReader, MasterApplication, NoReader, ReadHandler,
     ReadType, TaskError, TaskType,
 };
-use crate::transport::{Outbound, TransportResponse};
-use crate::util::clock::{MonotonicClock, MonotonicTime, Now};
-use crate::util::test_support::poll_once;
+use crate::transport::{LinkLayerMessage, LinkLayerMessageType, Outbound, TransportResponse};
+use crate::util::clock::{MonotonicTime, Now};
+use crate::util::test_support::{poll_once, WallClockBound};
 
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
 const HANDLE: u32 = 7;
 
-/// A clock whose monotonic and wall times change only when told to
+/// The time the tests start at
+const START: Now = Now {
+    monotonic: MonotonicTime::from_elapsed(Duration::ZERO),
+    wall: None,
+};
+
+/// The time `delay` after [`START`]
+fn after(delay: Duration) -> Now {
+    Now {
+        monotonic: START.monotonic.saturating_add(delay),
+        wall: None,
+    }
+}
+
+/// A clock whose monotonic and wall times change only when told to, for tests whose callbacks
+/// take time
 struct TestClock {
     now: Cell<MonotonicTime>,
     wall: Cell<Option<Timestamp>>,
@@ -59,7 +79,7 @@ impl TestClock {
 
     fn with_wall_time(wall: Option<Timestamp>) -> Self {
         Self {
-            now: Cell::new(MonotonicTime::from_elapsed(Duration::ZERO)),
+            now: Cell::new(START.monotonic),
             wall: Cell::new(wall),
         }
     }
@@ -67,46 +87,53 @@ impl TestClock {
     fn advance(&self, delay: Duration) {
         self.now.set(self.now.get().saturating_add(delay));
     }
-}
 
-impl MonotonicClock for TestClock {
-    fn now(&self) -> MonotonicTime {
-        self.now.get()
-    }
-
-    fn wall_time(&self) -> Option<Timestamp> {
-        self.wall.get()
+    /// The time to pass the core
+    fn now(&self) -> Now {
+        Now {
+            monotonic: self.now.get(),
+            wall: self.wall.get(),
+        }
     }
 }
 
 /// A core with one quiet association, whose application is `app`
-fn core<A: MasterApplication, C: MonotonicClock>(app: A, clock: C) -> MasterCore<A, C> {
-    core_with(app, clock, AssociationConfig::quiet())
+fn core<A: MasterApplication>(app: A) -> MasterCore<A> {
+    core_with(app, AssociationConfig::quiet())
 }
 
 /// A core with one association with `config`, whose application is `app`
-fn core_with<A: MasterApplication, C: MonotonicClock>(
-    app: A,
-    clock: C,
-    config: AssociationConfig,
-) -> MasterCore<A, C> {
-    let mut associations = AssociationMap::with_clock(clock);
+fn core_with<A: MasterApplication>(app: A, config: AssociationConfig) -> MasterCore<A> {
+    let mut associations = AssociationMap::new();
     associations
-        .register(fragment_addr(OUTSTATION), config, app)
+        .register(fragment_addr(OUTSTATION), config, app, START)
         .unwrap();
     MasterCore::new(BufferSize::min(), associations)
 }
 
 /// Queue a user request on the core's association
-fn queue<A: MasterApplication, C: MonotonicClock>(
-    core: &mut MasterCore<A, C>,
-    task: QueuedTask<A>,
-) {
-    let now = Now::read(core.associations().clock());
+fn queue<A: MasterApplication>(core: &mut MasterCore<A>, task: QueuedTask<A>) {
     let Ok(association) = core.associations().get_mut(OUTSTATION) else {
         panic!("no association");
     };
-    association.process_message(now, AssociationMsgType::QueueTask(task), true);
+    association.process_message(START, AssociationMsgType::QueueTask(task), true);
+}
+
+/// What a poll returned, leaving any transmission staged
+#[derive(Debug, PartialEq)]
+enum Polled {
+    Transmit,
+    Wait(Option<MonotonicTime>),
+    Repoll,
+}
+
+/// Poll the core at `now`, without writing what it stages
+fn poll<A: MasterApplication>(core: &mut MasterCore<A>, now: Now) -> Polled {
+    match core.poll(now) {
+        Output::Transmit(_) => Polled::Transmit,
+        Output::Wait(deadline) => Polled::Wait(deadline),
+        Output::Repoll => Polled::Repoll,
+    }
 }
 
 /// A response with sequence `seq` that carries one free-format object
@@ -147,25 +174,26 @@ fn last_block_response(seq: u8) -> Vec<u8> {
     )
 }
 
-/// Write the request the running task staged
-fn send<A: MasterApplication, C: MonotonicClock>(running: &mut Running<'_, A, C>) {
-    match running.poll() {
-        Output::Transmit(tx) => tx.sent(),
-        Output::Wait(_) | Output::Schedule => panic!("nothing to transmit"),
+/// Write the request the core staged at `now`
+fn send<A: MasterApplication>(core: &mut MasterCore<A>, now: Now) {
+    match core.poll(now) {
+        Output::Transmit(tx) => tx.sent(now),
+        Output::Wait(_) | Output::Repoll => panic!("nothing to transmit"),
     }
 }
 
-/// Pass the outstation's fragment to the running task, which handles it in one poll
-fn receive<A: MasterApplication, C: MonotonicClock>(
-    running: &mut Running<'_, A, C>,
-    fragment: &[u8],
-) {
+/// The outstation's fragment, as the transport passes it on
+fn from_outstation(fragment: &[u8]) -> TransportResponse<'_> {
     let response = ParsedFragment::parse(ParseOptions::default(), fragment)
         .unwrap()
         .to_response()
         .unwrap();
-    let input = TransportResponse::Response(fragment_addr(OUTSTATION), response);
-    let fut = pin!(running.handle_input(input));
+    TransportResponse::Response(fragment_addr(OUTSTATION), response)
+}
+
+/// Pass the outstation's fragment to the core at `now`, which handles it in one poll
+fn receive<A: MasterApplication>(core: &mut MasterCore<A>, fragment: &[u8], now: Now) {
+    let fut = pin!(core.handle_input(from_outstation(fragment), now));
     assert!(matches!(poll_once(fut), Poll::Ready(())));
 }
 
@@ -231,7 +259,7 @@ fn null_unsolicited(seq: u8) -> Vec<u8> {
 // or on the futures of their callbacks or of a response task stops this from compiling
 #[test]
 fn core_runs_a_borrowed_application_and_reader_that_are_not_send() {
-    let clock = TestClock::new();
+    let _bound = WallClockBound::new();
     let blocks = Rc::new(Cell::new(0));
     let fragments = Rc::new(Cell::new(0));
     let mut data = Vec::new();
@@ -245,19 +273,18 @@ fn core_runs_a_borrowed_application_and_reader_that_are_not_send() {
             fragments: fragments.clone(),
             log: &mut log,
         };
-        let mut core = core(app, &clock);
+        let mut core = core(app);
         let task =
             build_task::read_file("f.txt".to_string(), FileReadConfig::default(), reader, None);
         queue(&mut core, task.into());
 
-        let (mut running, _span) = core.schedule();
-        send(&mut running);
-        receive(&mut running, &open_response(0));
-        send(&mut running);
-        receive(&mut running, &last_block_response(1));
+        send(&mut core, START);
+        receive(&mut core, &open_response(0), START);
+        send(&mut core, START);
+        receive(&mut core, &last_block_response(1), START);
         // the unsolicited response reaches the application while the read waits for its CLOSE
-        send(&mut running);
-        receive(&mut running, &null_unsolicited(0));
+        send(&mut core, START);
+        receive(&mut core, &null_unsolicited(0), START);
     }
     assert_eq!(blocks.get(), 1);
     assert_eq!(data, b"abc");
@@ -305,18 +332,10 @@ const HANDLE_INPUT_FUTURE_BUDGET: usize = 2672;
 
 #[test]
 fn handle_input_future_fits_its_budget() {
-    let clock = TestClock::new();
-    let mut core = core(LargeReaders, &clock);
-    let (mut running, _span) = core.schedule();
+    let _bound = WallClockBound::new();
+    let mut core = core(LargeReaders);
     let fragment = open_response(0);
-    let response = ParsedFragment::parse(ParseOptions::default(), &fragment)
-        .unwrap()
-        .to_response()
-        .unwrap();
-    let fut = running.handle_input(TransportResponse::Response(
-        fragment_addr(OUTSTATION),
-        response,
-    ));
+    let fut = core.handle_input(from_outstation(&fragment), START);
     let size = std::mem::size_of_val(&fut);
     assert!(size <= HANDLE_INPUT_FUTURE_BUDGET, "{size} bytes");
 }
@@ -326,8 +345,8 @@ const FIRST_WALL_TIME: Timestamp = Timestamp::new(1_000_000);
 const SECOND_WALL_TIME: Timestamp = Timestamp::new(2_000_000);
 
 /// Queue a time sync with `procedure`, returning the receiver of its outcome
-fn queue_time_sync<A: MasterApplication, C: MonotonicClock>(
-    core: &mut MasterCore<A, C>,
+fn queue_time_sync<A: MasterApplication>(
+    core: &mut MasterCore<A>,
     procedure: TimeSyncProcedure,
 ) -> oneshot::Receiver<Result<(), TimeSyncError>> {
     let (promise, rx) = Promise::one_shot();
@@ -335,12 +354,13 @@ fn queue_time_sync<A: MasterApplication, C: MonotonicClock>(
     rx
 }
 
-/// Write the request the running task staged, returning its function and the time it carries, if
-/// it carries one
-fn send_request<A: MasterApplication, C: MonotonicClock>(
-    running: &mut Running<'_, A, C>,
+/// Write the request the core staged at `now`, returning its function and the time it carries,
+/// if it carries one
+fn send_request<A: MasterApplication>(
+    core: &mut MasterCore<A>,
+    now: Now,
 ) -> (FunctionCode, Option<Timestamp>) {
-    let Output::Transmit(tx) = running.poll() else {
+    let Output::Transmit(tx) = core.poll(now) else {
         panic!("nothing to transmit");
     };
     let Outbound::Fragment { bytes, .. } = tx.outbound() else {
@@ -357,7 +377,7 @@ fn send_request<A: MasterApplication, C: MonotonicClock>(
         _ => None,
     };
     let function = request.header.function;
-    tx.sent();
+    tx.sent(now);
     (function, time)
 }
 
@@ -376,39 +396,42 @@ fn empty_response(seq: u8) -> Vec<u8> {
 // time that isn't the clock's
 #[test]
 fn non_lan_time_sync_writes_the_wall_time_read_after_the_delay_measurement() {
+    let _bound = WallClockBound::new();
     let clock = TestClock::with_wall_time(Some(FIRST_WALL_TIME));
-    let mut core = core(null(), &clock);
+    let mut core = core(null());
     let _rx = queue_time_sync(&mut core, TimeSyncProcedure::NonLan);
-    let (mut running, _span) = core.schedule();
 
     assert_eq!(
-        send_request(&mut running),
+        send_request(&mut core, clock.now()),
         (FunctionCode::DelayMeasure, None)
     );
     clock.wall.set(Some(SECOND_WALL_TIME));
     clock.advance(Duration::from_millis(200));
-    receive(&mut running, &delay_response(0, 100));
+    receive(&mut core, &delay_response(0, 100), clock.now());
     // half of the 200 ms round trip less the outstation's 100 ms
     let expected = SECOND_WALL_TIME.checked_add(Duration::from_millis(50));
-    assert_eq!(send_request(&mut running), (FunctionCode::Write, expected));
+    assert_eq!(
+        send_request(&mut core, clock.now()),
+        (FunctionCode::Write, expected)
+    );
 }
 
 // catches a time sync that keeps the wall time it read at the start instead of reading the clock
 // again after the delay measurement
 #[test]
 fn non_lan_time_sync_fails_when_the_clock_has_no_wall_time_after_the_delay_measurement() {
+    let _bound = WallClockBound::new();
     let clock = TestClock::with_wall_time(Some(FIRST_WALL_TIME));
-    let mut core = core(null(), &clock);
+    let mut core = core(null());
     let mut rx = queue_time_sync(&mut core, TimeSyncProcedure::NonLan);
-    let (mut running, _span) = core.schedule();
 
     assert_eq!(
-        send_request(&mut running),
+        send_request(&mut core, clock.now()),
         (FunctionCode::DelayMeasure, None)
     );
     clock.wall.set(None);
     clock.advance(Duration::from_millis(200));
-    receive(&mut running, &delay_response(0, 100));
+    receive(&mut core, &delay_response(0, 100), clock.now());
     assert_eq!(
         rx.try_recv().unwrap(),
         Err(TaskErrorKind::SystemTimeNotAvailable.into())
@@ -419,20 +442,20 @@ fn non_lan_time_sync_fails_when_the_clock_has_no_wall_time_after_the_delay_measu
 // the clock again at the response, or corrects the recorded time for the time since
 #[test]
 fn lan_time_sync_records_the_wall_time_of_the_clock() {
+    let _bound = WallClockBound::new();
     let clock = TestClock::with_wall_time(Some(FIRST_WALL_TIME));
-    let mut core = core(null(), &clock);
+    let mut core = core(null());
     let _rx = queue_time_sync(&mut core, TimeSyncProcedure::Lan);
-    let (mut running, _span) = core.schedule();
 
     assert_eq!(
-        send_request(&mut running),
+        send_request(&mut core, clock.now()),
         (FunctionCode::RecordCurrentTime, None)
     );
     clock.advance(Duration::from_millis(200));
     clock.wall.set(Some(SECOND_WALL_TIME));
-    receive(&mut running, &empty_response(0));
+    receive(&mut core, &empty_response(0), clock.now());
     assert_eq!(
-        send_request(&mut running),
+        send_request(&mut core, clock.now()),
         (FunctionCode::Write, Some(FIRST_WALL_TIME))
     );
 }
@@ -440,13 +463,13 @@ fn lan_time_sync_records_the_wall_time_of_the_clock() {
 // catches a direct write that sends the system time instead of the clock's wall time
 #[test]
 fn direct_write_time_sync_writes_the_wall_time_of_the_clock() {
+    let _bound = WallClockBound::new();
     let clock = TestClock::with_wall_time(Some(FIRST_WALL_TIME));
-    let mut core = core(null(), &clock);
+    let mut core = core(null());
     let _rx = queue_time_sync(&mut core, TimeSyncProcedure::DirectWriteAbsTime);
-    let (mut running, _span) = core.schedule();
 
     assert_eq!(
-        send_request(&mut running),
+        send_request(&mut core, clock.now()),
         (FunctionCode::Write, Some(FIRST_WALL_TIME))
     );
 }
@@ -469,9 +492,11 @@ impl MasterApplication for SlowFailures<'_> {
 }
 
 // catches a time sync that fails to start, and arms its retry from the time read before the
-// application's callbacks rather than after them
+// application's callbacks rather than after them, and a scheduler that goes on to the retry in the
+// same poll as the failure
 #[test]
 fn a_time_sync_that_fails_to_start_retries_from_after_the_callbacks() {
+    let _bound = WallClockBound::new();
     // without a wall time, the time sync fails to start
     let clock = TestClock::new();
     let app = SlowFailures {
@@ -482,16 +507,504 @@ fn a_time_sync_that_fails_to_start_retries_from_after_the_callbacks() {
     let config = AssociationConfig::quiet()
         .auto_time_sync(Some(TimeSyncProcedure::Lan))
         .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
-    let mut core = core_with(app, &clock, config);
+    let mut core = core_with(app, config);
     let Ok(association) = core.associations().get_mut(OUTSTATION) else {
         panic!("no association");
     };
     association.on_need_time_observed();
 
-    let (mut running, _span) = core.schedule();
-    let Output::Wait(deadline) = running.poll() else {
-        panic!("not waiting");
-    };
+    // each attempt that fails is a task boundary
+    assert_eq!(poll(&mut core, clock.now()), Polled::Repoll);
     let after_callbacks = MonotonicTime::from_elapsed(Duration::from_secs(5));
-    assert_eq!(deadline, Some(after_callbacks.saturating_add(retry)));
+    assert_eq!(
+        poll(&mut core, clock.now()),
+        Polled::Wait(Some(after_callbacks.saturating_add(retry)))
+    );
+    clock.advance(retry);
+    assert_eq!(poll(&mut core, clock.now()), Polled::Repoll);
+    let after_callbacks = MonotonicTime::from_elapsed(Duration::from_secs(11));
+    assert_eq!(
+        poll(&mut core, clock.now()),
+        Polled::Wait(Some(after_callbacks.saturating_add(retry)))
+    );
+}
+
+// catches a scheduler that goes on to the next request in the poll where a time sync failed to
+// start: the second would fail in the same poll
+#[test]
+fn each_user_time_sync_that_fails_to_start_is_a_task_boundary() {
+    let _bound = WallClockBound::new();
+    // without a wall time, both fail to start
+    let mut core = core(null());
+    let mut first = queue_time_sync(&mut core, TimeSyncProcedure::Lan);
+    let mut second = queue_time_sync(&mut core, TimeSyncProcedure::Lan);
+    let not_started = Err(TaskErrorKind::SystemTimeNotAvailable.into());
+
+    assert_eq!(poll(&mut core, START), Polled::Repoll);
+    assert_eq!(poll(&mut core, START), Polled::Repoll);
+    // each requester is told at the entry after its failure
+    assert_eq!(first.try_recv(), Ok(not_started));
+    assert_eq!(second.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(poll(&mut core, START), Polled::Wait(None));
+    assert_eq!(second.try_recv(), Ok(not_started));
+}
+
+// catches a removal that drops the requester of a time sync whose failure to start is left for
+// the next entry, which no longer finds the association to tell it
+#[test]
+fn removing_an_association_tells_the_requester_of_a_time_sync_that_failed_to_start() {
+    let _bound = WallClockBound::new();
+    // without a wall time, it fails to start
+    let mut core = core(null());
+    let mut rx = queue_time_sync(&mut core, TimeSyncProcedure::Lan);
+
+    assert_eq!(poll(&mut core, START), Polled::Repoll);
+    core.associations().remove(OUTSTATION);
+    assert_eq!(poll(&mut core, START), Polled::Wait(None));
+    assert_eq!(
+        rx.try_recv(),
+        Ok(Err(TaskErrorKind::SystemTimeNotAvailable.into()))
+    );
+}
+
+/// Queue a read of `request`, returning the receiver of its outcome
+fn queue_read<A: MasterApplication>(
+    core: &mut MasterCore<A>,
+    request: ReadRequest,
+) -> oneshot::Receiver<Result<(), TaskError>> {
+    let (promise, rx) = Promise::one_shot();
+    queue(core, build_task::read(request, promise).into());
+    rx
+}
+
+// catches a poll that fails a request it can't format and goes on to schedule in the same call
+#[test]
+fn a_request_that_cannot_be_formatted_ends_its_task_in_the_poll_that_starts_it() {
+    let _bound = WallClockBound::new();
+    let mut core = core(null());
+    // g0v0 names no attribute, so the request can't be formatted
+    let mut rx = queue_read(
+        &mut core,
+        ReadRequest::new().add_all_objects(Variation::Group0(0)),
+    );
+
+    assert_eq!(poll(&mut core, START), Polled::Repoll);
+    let undefined = BadEncoding::UndefinedVariation(Variation::Group0(0));
+    assert_eq!(rx.try_recv(), Ok(Err(undefined.into())));
+    assert_eq!(poll(&mut core, START), Polled::Wait(None));
+}
+
+// catches a response timeout that ends the task without a task boundary, or counts from the time
+// the request was staged rather than written
+#[test]
+fn an_expired_response_deadline_ends_its_task_with_a_repoll() {
+    let _bound = WallClockBound::new();
+    let mut core = core(null());
+    let mut rx = queue_read(&mut core, ReadRequest::new().add_classes(Classes::class0()));
+    let written = after(Duration::from_secs(1));
+    let deadline = after(Duration::from_secs(1).saturating_add(Timeout::default().into()));
+
+    let Output::Transmit(tx) = core.poll(START) else {
+        panic!("nothing to transmit");
+    };
+    tx.sent(written);
+    assert_eq!(
+        poll(&mut core, written),
+        Polled::Wait(Some(deadline.monotonic))
+    );
+    assert_eq!(poll(&mut core, deadline), Polled::Repoll);
+    assert_eq!(
+        rx.try_recv(),
+        Ok(Err(TaskErrorKind::ResponseTimeout.into()))
+    );
+    assert_eq!(poll(&mut core, deadline), Polled::Wait(None));
+}
+
+// catches a task completed by its response that leaves the next poll to schedule at once, without
+// a task boundary
+#[test]
+fn a_task_completed_by_its_response_ends_with_a_repoll() {
+    let _bound = WallClockBound::new();
+    let mut core = core(null());
+    let mut rx = queue_read(&mut core, ReadRequest::new().add_classes(Classes::class0()));
+
+    send(&mut core, START);
+    receive(&mut core, &empty_response(0), START);
+    assert_eq!(rx.try_recv(), Ok(Ok(())));
+    assert_eq!(poll(&mut core, START), Polled::Repoll);
+    assert_eq!(poll(&mut core, START), Polled::Wait(None));
+}
+
+// catches a command without acknowledgement completed by its write that leaves the next poll to
+// schedule at once, without a task boundary
+#[test]
+fn a_command_completed_by_its_write_ends_with_a_repoll() {
+    let _bound = WallClockBound::new();
+    let mut core = core(null());
+    let (promise, mut rx) = Promise::one_shot();
+    let headers = CommandBuilder::single_header_u16(Group12Var1::from_op_type(OpType::LatchOn), 3);
+    queue(
+        &mut core,
+        build_task::operate_no_ack(headers, promise).into(),
+    );
+
+    send(&mut core, START);
+    assert_eq!(rx.try_recv(), Ok(Ok(())));
+    assert_eq!(poll(&mut core, START), Polled::Repoll);
+    assert_eq!(poll(&mut core, START), Polled::Wait(None));
+}
+
+// catches an idle wake, for input or a deadline, taken for a task boundary
+#[test]
+fn an_idle_wake_is_not_a_task_boundary() {
+    let _bound = WallClockBound::new();
+    let mut core = core(null());
+
+    assert_eq!(poll(&mut core, START), Polled::Wait(None));
+    assert_eq!(poll(&mut core, START), Polled::Wait(None));
+    receive(&mut core, &null_unsolicited(0), START);
+    assert_eq!(poll(&mut core, START), Polled::Wait(None));
+}
+
+/// An application whose first `begin_fragment` never returns, and that records whether the last
+/// unsolicited response it was told of was a duplicate
+struct StallsOnce {
+    stall: bool,
+    duplicate: Rc<Cell<Option<bool>>>,
+}
+
+impl ReadHandler for StallsOnce {
+    async fn begin_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) {
+        if std::mem::take(&mut self.stall) {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+impl MasterApplication for StallsOnce {
+    type RequestReader = NoReader;
+    type FileReader = NoReader;
+
+    fn on_unsolicited_response(&mut self, is_duplicate: bool, _seq: Sequence) {
+        self.duplicate.set(Some(is_duplicate));
+    }
+}
+
+// catches an unsolicited response remembered before it's delivered: the outstation's retry would
+// be taken for a duplicate and never delivered
+#[test]
+fn an_unsolicited_response_whose_delivery_is_dropped_is_delivered_again() {
+    let _bound = WallClockBound::new();
+    let duplicate = Rc::new(Cell::new(None));
+    let mut core = core(StallsOnce {
+        stall: true,
+        duplicate: duplicate.clone(),
+    });
+    let fragment = null_unsolicited(0);
+    {
+        let fut = pin!(core.handle_input(from_outstation(&fragment), START));
+        assert!(poll_once(fut).is_pending());
+    }
+
+    receive(&mut core, &fragment, START);
+    assert_eq!(duplicate.get(), Some(false));
+}
+
+/// An application whose read callbacks take `delay` on the master's clock
+struct SlowReads<'a> {
+    clock: &'a TestClock,
+    delay: Duration,
+}
+
+impl ReadHandler for SlowReads<'_> {
+    async fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) {
+        self.clock.advance(self.delay);
+    }
+}
+
+impl MasterApplication for SlowReads<'_> {
+    type RequestReader = NoReader;
+    type FileReader = NoReader;
+}
+
+/// A core with one quiet association, whose application is `app`, and its `polls`
+fn core_with_polls<A: MasterApplication, P: IntoIterator<Item = (ReadRequest, Duration)>>(
+    app: A,
+    polls: P,
+) -> MasterCore<A> {
+    let mut associations = AssociationMap::new();
+    associations
+        .register_with_polls(
+            fragment_addr(OUTSTATION),
+            AssociationConfig::quiet(),
+            app,
+            polls,
+            START,
+        )
+        .unwrap();
+    MasterCore::new(BufferSize::min(), associations)
+}
+
+/// A class 0 read every `period`
+fn class0_poll(period: Duration) -> (ReadRequest, Duration) {
+    (ReadRequest::new().add_classes(Classes::class0()), period)
+}
+
+/// Run a ten-second class 0 poll whose read callbacks take five seconds, answering it with
+/// `response`, and return what the master waits for once the poll has ended
+fn after_a_poll_with_slow_reads(response: &[u8]) -> Polled {
+    let clock = TestClock::new();
+    let app = SlowReads {
+        clock: &clock,
+        delay: Duration::from_secs(5),
+    };
+    let period = Duration::from_secs(10);
+    let mut core = core_with_polls(app, [class0_poll(period)]);
+
+    assert_eq!(
+        poll(&mut core, clock.now()),
+        Polled::Wait(Some(after(period).monotonic))
+    );
+    clock.advance(period);
+    send(&mut core, clock.now());
+    receive(&mut core, response, clock.now());
+    assert_eq!(poll(&mut core, clock.now()), Polled::Repoll);
+    poll(&mut core, clock.now())
+}
+
+// catches a periodic poll whose next run counts from the time its response arrived, before its
+// read callbacks, rather than from after them
+#[test]
+fn a_periodic_poll_runs_again_one_period_after_its_read_callbacks() {
+    let _bound = WallClockBound::new();
+    assert_eq!(
+        after_a_poll_with_slow_reads(&empty_response(0)),
+        Polled::Wait(Some(after(Duration::from_secs(25)).monotonic))
+    );
+}
+
+// catches a periodic poll that fails on the IIN2 bits of its response, after its read callbacks,
+// whose next run counts from before them
+#[test]
+fn a_periodic_poll_rejected_by_iin2_runs_again_one_period_after_its_read_callbacks() {
+    let _bound = WallClockBound::new();
+    // IIN2.1, object unknown, and no objects
+    assert_eq!(
+        after_a_poll_with_slow_reads(&[0xC0, 0x81, 0x00, 0x02]),
+        Polled::Wait(Some(after(Duration::from_secs(25)).monotonic))
+    );
+}
+
+/// An application whose `on_task_success` takes `delay` on the master's clock
+struct SlowSuccess<'a> {
+    clock: &'a TestClock,
+    delay: Duration,
+}
+
+impl ReadHandler for SlowSuccess<'_> {}
+
+impl MasterApplication for SlowSuccess<'_> {
+    type RequestReader = NoReader;
+    type FileReader = NoReader;
+
+    fn on_task_success(&mut self, _task_type: TaskType, _fc: FunctionCode, _seq: Sequence) {
+        self.clock.advance(self.delay);
+    }
+}
+
+// catches a periodic poll whose response it confirms, and whose next run counts from after the
+// callback that reports its success rather than from the confirm's write
+#[test]
+fn a_confirmed_periodic_poll_runs_again_one_period_after_its_confirm() {
+    let _bound = WallClockBound::new();
+    let clock = TestClock::new();
+    let app = SlowSuccess {
+        clock: &clock,
+        delay: Duration::from_secs(5),
+    };
+    let period = Duration::from_secs(10);
+    let mut core = core_with_polls(app, [class0_poll(period)]);
+
+    clock.advance(period);
+    send(&mut core, clock.now());
+    // FIR, FIN and CON
+    receive(&mut core, &[0xE0, 0x81, 0x00, 0x00], clock.now());
+    let confirmed = clock.now();
+    send(&mut core, confirmed);
+    assert_eq!(poll(&mut core, clock.now()), Polled::Repoll);
+    assert_eq!(
+        poll(&mut core, clock.now()),
+        Polled::Wait(Some(confirmed.monotonic.saturating_add(period)))
+    );
+}
+
+/// A read with more object headers than the smallest transmit buffer holds
+fn too_large_to_format() -> ReadRequest {
+    (0..100).fold(ReadRequest::new(), |request, _| {
+        request.add_all_objects(Variation::Group30Var1)
+    })
+}
+
+/// Demand the poll with `id` of the core's association at `now`
+fn demand_poll<A: MasterApplication>(core: &mut MasterCore<A>, id: u64, now: Now) {
+    let Ok(association) = core.associations().get_mut(OUTSTATION) else {
+        panic!("no association");
+    };
+    association.process_message(now, AssociationMsgType::Poll(PollMsg::Demand(id)), true);
+}
+
+// catches a poll whose request can't be formatted that runs again, after a period or on demand:
+// it would fail each time
+#[test]
+fn a_periodic_poll_that_cannot_be_formatted_never_runs_again() {
+    let _bound = WallClockBound::new();
+    let failed = after(Duration::from_secs(1));
+    let period = Duration::from_secs(10);
+    let mut core = core_with_polls(
+        null(),
+        [
+            (too_large_to_format(), Duration::from_secs(1)),
+            class0_poll(period),
+        ],
+    );
+
+    assert_eq!(poll(&mut core, failed), Polled::Repoll);
+    demand_poll(&mut core, 0, failed);
+    assert_eq!(
+        poll(&mut core, failed),
+        Polled::Wait(Some(after(period).monotonic))
+    );
+    // the other poll still runs, with the sequence after the one the failed poll took
+    send(&mut core, after(period));
+    receive(&mut core, &empty_response(1), after(period));
+    assert_eq!(poll(&mut core, after(period)), Polled::Repoll);
+    assert_eq!(
+        poll(&mut core, after(period)),
+        Polled::Wait(Some(after(Duration::from_secs(20)).monotonic))
+    );
+}
+
+// catches a scheduler that leaves an association whose time sync failed to start at the front of
+// the line: two whose time syncs keep failing, each due again by the time the other's failure is
+// reported, would take every turn
+#[test]
+fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
+    let _bound = WallClockBound::new();
+    // without a wall time, the time syncs fail to start
+    let clock = TestClock::new();
+    let app = || SlowFailures {
+        clock: &clock,
+        delay: Duration::from_secs(5),
+    };
+    let retry = Duration::from_secs(1);
+    let time_sync = AssociationConfig::quiet()
+        .auto_time_sync(Some(TimeSyncProcedure::Lan))
+        .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
+    let mut associations = AssociationMap::new();
+    for address in [1, 2] {
+        let address = EndpointAddress::raw(address);
+        associations
+            .register(fragment_addr(address), time_sync, app(), START)
+            .unwrap();
+        associations
+            .get_mut(address)
+            .ok()
+            .unwrap()
+            .on_need_time_observed();
+    }
+    associations
+        .register_with_polls(
+            fragment_addr(EndpointAddress::raw(3)),
+            AssociationConfig::quiet(),
+            app(),
+            [class0_poll(retry)],
+            START,
+        )
+        .unwrap();
+    let mut core = MasterCore::new(BufferSize::min(), associations);
+
+    assert_eq!(poll(&mut core, clock.now()), Polled::Repoll);
+    assert_eq!(poll(&mut core, clock.now()), Polled::Repoll);
+    // the third association's poll, due since the first second
+    assert_eq!(poll(&mut core, clock.now()), Polled::Transmit);
+}
+
+/// An application whose clock takes `delay` on the master's clock to report that it has no time
+struct SlowWithoutTime<'a> {
+    clock: &'a TestClock,
+    delay: Duration,
+}
+
+impl ReadHandler for SlowWithoutTime<'_> {}
+
+impl MasterApplication for SlowWithoutTime<'_> {
+    type RequestReader = NoReader;
+    type FileReader = NoReader;
+
+    fn current_time(&self, clock_time: Option<Timestamp>) -> Option<Timestamp> {
+        if clock_time.is_none() {
+            self.clock.advance(self.delay);
+        }
+        clock_time
+    }
+}
+
+// catches an automatic non-LAN time sync that fails on its delay measurement, when the
+// application's clock is slow to report it has no time, and arms its retry from before that
+#[test]
+fn an_automatic_time_sync_that_fails_on_a_response_retries_from_after_the_callbacks() {
+    let _bound = WallClockBound::new();
+    let clock = TestClock::with_wall_time(Some(FIRST_WALL_TIME));
+    let app = SlowWithoutTime {
+        clock: &clock,
+        delay: Duration::from_secs(5),
+    };
+    let retry = Duration::from_secs(1);
+    let config = AssociationConfig::quiet()
+        .auto_time_sync(Some(TimeSyncProcedure::NonLan))
+        .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
+    let mut core = core_with(app, config);
+    let Ok(association) = core.associations().get_mut(OUTSTATION) else {
+        panic!("no association");
+    };
+    association.on_need_time_observed();
+
+    assert_eq!(
+        send_request(&mut core, clock.now()),
+        (FunctionCode::DelayMeasure, None)
+    );
+    clock.wall.set(None);
+    receive(&mut core, &delay_response(0, 0), clock.now());
+    assert_eq!(poll(&mut core, clock.now()), Polled::Repoll);
+    let after_callbacks = MonotonicTime::from_elapsed(Duration::from_secs(5));
+    assert_eq!(
+        poll(&mut core, clock.now()),
+        Polled::Wait(Some(after_callbacks.saturating_add(retry)))
+    );
+}
+
+// catches input that erases a task boundary not yet reported: the next poll would start the next
+// task without it
+#[test]
+fn input_after_a_task_ends_leaves_its_boundary_to_the_next_poll() {
+    let _bound = WallClockBound::new();
+    let mut core = core(null());
+    let (promise, _rx) = Promise::one_shot();
+    let headers = CommandBuilder::single_header_u16(Group12Var1::from_op_type(OpType::LatchOn), 3);
+    queue(
+        &mut core,
+        build_task::operate_no_ack(headers, promise).into(),
+    );
+
+    send(&mut core, START);
+    let link_status = TransportResponse::LinkLayerMessage(LinkLayerMessage {
+        source: OUTSTATION,
+        message: LinkLayerMessageType::LinkStatusResponse,
+    });
+    {
+        let fut = pin!(core.handle_input(link_status, START));
+        assert!(matches!(poll_once(fut), Poll::Ready(())));
+    }
+    assert_eq!(poll(&mut core, START), Polled::Repoll);
+    assert_eq!(poll(&mut core, START), Polled::Wait(None));
 }

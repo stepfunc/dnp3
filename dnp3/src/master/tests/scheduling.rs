@@ -420,7 +420,7 @@ async fn a_poll_with_no_period_that_cannot_be_sent_does_not_hold_up_other_reques
     watchdog(async {
         let mut harness = Harness::new();
         let a = harness.add(A, quiet(1)).await;
-        // more object headers than fit in the transmit buffer: each run fails before anything is
+        // more object headers than fit in the transmit buffer: its run fails before anything is
         // written
         let too_large = (0..100).fold(ReadRequest::new(), |request, _| {
             request.add_one_byte_range(Variation::Group1Var2, 0, 1)

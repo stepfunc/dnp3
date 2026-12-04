@@ -30,6 +30,7 @@ use crate::master::{
 use crate::phys::{PhysAddr, PhysLayer};
 use crate::transport::mock::reader::RxFrameInfo;
 use crate::transport::mock::MockTransport;
+use crate::util::clock::TokioClock;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 
 pub(crate) mod requests;
@@ -127,6 +128,7 @@ async fn create(
     let (master, rx) = MasterChannel::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
     let mut task = MasterTask::<TestApp, MockTransport>::with_transport(
         Enabled::Yes,
+        TokioClock::new(),
         AssociationMap::new(),
         LinkConfig::stream(LinkErrorMode::Discard),
         task_config,
