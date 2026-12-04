@@ -11,6 +11,7 @@ use crate::app::FunctionCode;
 use crate::master::error::TaskErrorKind;
 use crate::master::tasks::empty_response::expect_empty;
 use crate::master::tasks::{NonReadTask, OneShot, OneShotRequest};
+use crate::master::MasterApplication;
 use crate::master::{DeadBandHeader, DeadBandHeaderVariants, DeadBands, TaskType};
 
 pub(crate) struct DeadBandsRequest {
@@ -66,7 +67,7 @@ impl OneShotRequest for DeadBandsRequest {
         expect_empty(&response)
     }
 
-    fn wrap(task: OneShot<Self>) -> NonReadTask {
+    fn wrap<A: MasterApplication>(task: OneShot<Self>) -> NonReadTask<A> {
         NonReadTask::DeadBands(task)
     }
 }

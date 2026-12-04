@@ -305,6 +305,7 @@ mod tests {
     use crate::link::reader::LinkModes;
     use crate::link::EndpointAddress;
     use crate::master::session::task::MasterTask;
+    use crate::master::test_fixtures::NullHandler;
     use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
     use crate::tcp::Endpoint;
     use crate::util::lifecycle::Enabled;
@@ -406,9 +407,9 @@ mod tests {
         addr: SocketAddr,
         post_connection: PostConnectionHandler,
     ) -> (
-        ClientTask<MasterTask>,
+        ClientTask<MasterTask<NullHandler>>,
         UnboundedReceiver<Event>,
-        MasterChannel,
+        MasterChannel<NullHandler>,
     ) {
         client_task_with(
             vec![ConnectionInfo::new(Endpoint::address(addr))],
@@ -421,9 +422,9 @@ mod tests {
         attempts: Vec<ConnectionInfo>,
         post_connection: PostConnectionHandler,
     ) -> (
-        ClientTask<MasterTask>,
+        ClientTask<MasterTask<NullHandler>>,
         UnboundedReceiver<Event>,
-        MasterChannel,
+        MasterChannel<NullHandler>,
     ) {
         client_task_listening(attempts, post_connection, NullListener::create())
     }
@@ -435,9 +436,9 @@ mod tests {
         post_connection: PostConnectionHandler,
         listener: Box<dyn Listener<ClientState>>,
     ) -> (
-        ClientTask<MasterTask>,
+        ClientTask<MasterTask<NullHandler>>,
         UnboundedReceiver<Event>,
-        MasterChannel,
+        MasterChannel<NullHandler>,
     ) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let handler = RecordingHandler {
@@ -453,7 +454,7 @@ mod tests {
     }
 
     /// a disabled master session, with the channel that keeps it from shutting down
-    fn master_session() -> (Session<MasterTask>, MasterChannel) {
+    fn master_session() -> (Session<MasterTask<NullHandler>>, MasterChannel<NullHandler>) {
         let config = MasterChannelConfig::new(MasterConfig::new(EndpointAddress::raw(1)));
         let (channel, messages) = MasterChannel::create(config.request_queue_size);
         let task = MasterTask::new(Enabled::No, LinkModes::test(), config, messages);

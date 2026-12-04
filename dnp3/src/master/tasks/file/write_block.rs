@@ -11,6 +11,7 @@ use crate::app::{FileStatus, FunctionCode, Group70Var5};
 use crate::master::error::TaskErrorKind;
 use crate::master::file::FileErrorKind;
 use crate::master::tasks::{NonReadTask, OneShot, OneShotRequest};
+use crate::master::MasterApplication;
 use crate::master::{BlockNumber, FileHandle, TaskType};
 
 pub(crate) struct WriteBlockRequest {
@@ -66,7 +67,7 @@ impl OneShotRequest for WriteBlockRequest {
         Ok(())
     }
 
-    fn wrap(task: OneShot<Self>) -> NonReadTask {
+    fn wrap<A: MasterApplication>(task: OneShot<Self>) -> NonReadTask<A> {
         NonReadTask::WriteFileBlock(task)
     }
 }

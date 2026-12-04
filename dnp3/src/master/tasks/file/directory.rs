@@ -4,7 +4,9 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::{Group70Var7, MaybeAsync, ObjectParseError};
+use std::future::{ready, Future};
+
+use crate::app::{Group70Var7, ObjectParseError};
 use crate::master::file::FileErrorKind;
 use crate::master::promise::Promise;
 use crate::master::{FileAction, FileError, FileInfo, FileReader};
@@ -29,9 +31,9 @@ impl FileReader for DirectoryReader {
         FileAction::Continue
     }
 
-    fn block_received(&mut self, _block_num: u32, data: &[u8]) -> MaybeAsync<FileAction> {
+    fn block_received(&mut self, _block_num: u32, data: &[u8]) -> impl Future<Output = FileAction> {
         self.data.extend(data);
-        MaybeAsync::ready(FileAction::Continue)
+        ready(FileAction::Continue)
     }
 
     fn aborted(&mut self, err: FileError) {
@@ -150,7 +152,7 @@ mod tests {
         assert_eq!(reader.opened(0), FileAction::Continue);
         for (block, data) in [first, second].into_iter().enumerate() {
             let block = u32::try_from(block).unwrap();
-            let action = reader.block_received(block, data).get().await;
+            let action = reader.block_received(block, data).await;
             assert_eq!(action, FileAction::Continue);
         }
         reader.completed();

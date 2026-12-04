@@ -21,10 +21,11 @@ use crate::app::gen::ranged::RangedVariation;
 use crate::app::measurement::Time;
 use crate::app::parse::traits::Index;
 use crate::app::{QualifierCode, Variation};
-use crate::master::{HeaderInfo, ReadHandler};
+use crate::master::HeaderInfo;
+use crate::master::read_handler::MeasurementHandler;
 
 impl<'a> RangedVariation<'a> {
-    pub(crate) fn extract_measurements_to<H: ReadHandler + ?Sized>(&self, qualifier: QualifierCode, handler: &mut H) -> bool {
+    pub(crate) fn extract_measurements_to<H: MeasurementHandler + ?Sized>(&self, qualifier: QualifierCode, handler: &mut H) -> bool {
         match self {
             RangedVariation::Group0Var254 => {
                 false // extraction not supported
@@ -343,7 +344,7 @@ impl<'a> RangedVariation<'a> {
 }
 
 impl<'a, I> PrefixedVariation<'a, I> where I : Index {
-    pub(crate) fn extract_measurements_to<H: ReadHandler + ?Sized>(&self, cto: Option<Time>, handler: &mut H) -> bool {
+    pub(crate) fn extract_measurements_to<H: MeasurementHandler + ?Sized>(&self, cto: Option<Time>, handler: &mut H) -> bool {
         match self {
             PrefixedVariation::Group0(attr) => {
                 let info = self.get_header_info();

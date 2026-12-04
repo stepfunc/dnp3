@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use crate::app::RetryStrategy;
 use crate::link::EndpointAddress;
+use crate::master::test_fixtures::NullHandler;
 use crate::master::{MasterBuilder, MasterChannel, MasterChannelConfig, MasterConfig};
 use crate::outstation::OutstationHandle;
 use crate::serial::{PortState, SerialPort, SerialSettings};
@@ -40,7 +41,10 @@ fn spawn_outstation(path: &str, retry: RetryStrategy) -> (OutstationHandle, Time
     (handle, timeline)
 }
 
-fn spawn_master(path: &str, retry_delay: Duration) -> (MasterChannel, Timeline<PortState>) {
+fn spawn_master(
+    path: &str,
+    retry_delay: Duration,
+) -> (MasterChannel<NullHandler>, Timeline<PortState>) {
     let (listener, timeline) = Timeline::new();
     let (builder, channel) = MasterBuilder::new(MasterChannelConfig::new(MasterConfig::new(
         EndpointAddress::try_new(1).unwrap(),
@@ -306,7 +310,11 @@ mod pty {
     fn opened_master(
         path: &str,
         enabled: bool,
-    ) -> (MasterTask, MasterChannel, Timeline<PortState>) {
+    ) -> (
+        MasterTask<NullHandler>,
+        MasterChannel<NullHandler>,
+        Timeline<PortState>,
+    ) {
         let (listener, timeline) = Timeline::new();
         let (task, channel) = opened_master_with(path, enabled, listener);
         (task, channel, timeline)
@@ -318,7 +326,7 @@ mod pty {
         path: &str,
         enabled: bool,
         listener: Box<dyn Listener<PortState>>,
-    ) -> (MasterTask, MasterChannel) {
+    ) -> (MasterTask<NullHandler>, MasterChannel<NullHandler>) {
         let port = SerialPort::new(path, SerialSettings::default())
             .retry(RetryStrategy::new(secs(1), secs(1)))
             .listener(listener)

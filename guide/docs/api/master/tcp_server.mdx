@@ -154,9 +154,13 @@ values={[
 `start` and `startWithLinkId` hand you the new `MasterChannel`. Like any channel, it doesn't communicate until it's
 enabled: [add an association](./association_create.mdx) for the outstation, then call `enable`.
 
-In Rust, these callbacks are async, so you can do this directly in them. In the bindings, adding an association and
-enabling a channel [can't be called from a callback](../runtime.mdx#callbacks), so pass the channel to another thread.
-The Java example puts it on a queue that a starter thread reads.
+In Rust, these callbacks also hand you an `AcceptedSession`, the channel's master before it runs, and its
+`ConnectionHandler` names the type of the applications its sessions use (`type Application`). Spawn the session's
+`run()` future first, then spawn a task that adds the association and enables the channel: the session serves those
+requests, so setup awaited before it runs never completes. Dropping the session without running it closes the
+connection. In the bindings, the library runs each session itself, but adding an association and enabling a channel
+[can't be called from a callback](../runtime.mdx#callbacks), so pass the channel to another thread. The Java example
+puts it on a queue that a starter thread reads.
 
 The server waits for each callback to return before it handles the next connection, so return quickly. If the Java
 example's queue is full, its callback shuts the channel down rather than wait.
@@ -217,7 +221,8 @@ move-construct the channel into its new owner, for example `std::make_unique<dnp
 before returning. In C, a server whose `start` callback is left unset closes each accepted connection.
 
 The server doesn't track the channels it has created. When an outstation reconnects, it gets a new channel, so shut down
-the old one. Both examples keep their channels in a map keyed by the outstation's address and replace the old entry.
+the old one. Both examples keep their channels, or in Rust the association handles made from them, in a map keyed by the
+outstation's address and replace the old entry.
 
 ## Shutting down
 

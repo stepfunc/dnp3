@@ -13,7 +13,10 @@ use tokio::net::TcpListener;
 use crate::app::ConnectStrategy;
 use crate::decode::PhysDecodeLevel;
 use crate::link::EndpointAddress;
-use crate::master::{MasterBuilder, MasterChannel, MasterChannelConfig, MasterConfig};
+use crate::master::{
+    FileAction, FileError, FileReader, MasterApplication, MasterBuilder, MasterChannel,
+    MasterChannelConfig, MasterConfig, NoReader, ReadHandler,
+};
 use crate::outstation::{OutstationConfig, OutstationHandle};
 use crate::phys::{PhysAddr, PhysLayer};
 #[cfg(feature = "enable-tls")]
@@ -112,8 +115,37 @@ fn spawn_outstation_on(client: TcpClient) -> OutstationHandle {
     handle
 }
 
+/// The application of the masters spawned here, whose file reads report how they're aborted
+struct SpawnedMaster;
+
+impl ReadHandler for SpawnedMaster {}
+
+impl MasterApplication for SpawnedMaster {
+    type RequestReader = NoReader;
+    type FileReader = AbortReader;
+}
+
+/// A file reader that passes the error of an aborted read to its callback
+struct AbortReader(Box<dyn FnMut(FileError) + Send>);
+
+impl FileReader for AbortReader {
+    fn opened(&mut self, _: u32) -> FileAction {
+        FileAction::Continue
+    }
+
+    async fn block_received(&mut self, _: u32, _: &[u8]) -> FileAction {
+        FileAction::Continue
+    }
+
+    fn aborted(&mut self, err: FileError) {
+        (self.0)(err)
+    }
+
+    fn completed(&mut self) {}
+}
+
 /// Spawn a disabled master with no associations on `client`
-fn spawn_master_on(client: TcpClient) -> MasterChannel {
+fn spawn_master_on(client: TcpClient) -> MasterChannel<SpawnedMaster> {
     let (builder, channel) = MasterBuilder::new(master_config());
     tokio::spawn(builder.tcp_client(client).run());
     channel
@@ -123,7 +155,7 @@ fn spawn_master_on(client: TcpClient) -> MasterChannel {
 fn spawn_master(
     endpoints: EndpointList,
     strategy: ConnectStrategy,
-) -> (MasterChannel, Timeline<ClientState>) {
+) -> (MasterChannel<SpawnedMaster>, Timeline<ClientState>) {
     let (listener, timeline) = Timeline::new();
     let client = TcpClient::new(endpoints.connect_strategy(strategy)).listener(listener);
     (spawn_master_on(client), timeline)
@@ -134,7 +166,7 @@ fn spawn_master(
 fn spawn_tls_master(
     endpoints: EndpointList,
     strategy: ConnectStrategy,
-) -> (MasterChannel, Timeline<ClientState>) {
+) -> (MasterChannel<SpawnedMaster>, Timeline<ClientState>) {
     let (listener, timeline) = Timeline::new();
     let client = TcpClient::new(endpoints.connect_strategy(strategy))
         .listener(listener)
@@ -704,26 +736,15 @@ mod lifecycle {
         }
     }
 
-    struct RecordingReader(Log);
-
-    impl crate::master::FileReader for RecordingReader {
-        fn opened(&mut self, _: u32) -> crate::master::FileAction {
-            crate::master::FileAction::Continue
-        }
-
-        fn block_received(&mut self, _: u32, _: &[u8]) -> MaybeAsync<crate::master::FileAction> {
-            MaybeAsync::ready(crate::master::FileAction::Continue)
-        }
-
-        fn aborted(&mut self, err: crate::master::FileError) {
-            self.0.lock().unwrap().push(Seen::Aborted(err));
-        }
-
-        fn completed(&mut self) {}
+    /// A file reader that records how its read is aborted in `log`
+    fn recording_reader(log: Log) -> AbortReader {
+        AbortReader(Box::new(move |err| {
+            log.lock().unwrap().push(Seen::Aborted(err))
+        }))
     }
 
     struct Gated {
-        channel: MasterChannel,
+        channel: MasterChannel<SpawnedMaster>,
         entered: oneshot::Receiver<()>,
         open: oneshot::Sender<()>,
         request: PendingRequest,
@@ -843,9 +864,9 @@ mod lifecycle {
                 .await
                 .unwrap();
             *gated.request.lock().unwrap() = Some(request);
-            let reader = RecordingReader(gated.log.clone());
+            let reader = recording_reader(gated.log.clone());
             association
-                .read_file("f.txt", FileReadConfig::default(), Box::new(reader), None)
+                .read_file("f.txt", FileReadConfig::default(), reader, None)
                 .await
                 .unwrap();
 
@@ -876,9 +897,7 @@ mod lifecycle {
                 .add_association(
                     EndpointAddress::try_new(OUTSTATION).unwrap(),
                     crate::master::AssociationConfig::quiet(),
-                    crate::master::test_fixtures::null(),
-                    crate::master::test_fixtures::null(),
-                    crate::master::test_fixtures::null(),
+                    SpawnedMaster,
                 )
                 .await
                 .unwrap();
@@ -887,7 +906,7 @@ mod lifecycle {
                 .read_file(
                     "f.txt",
                     FileReadConfig::default(),
-                    Box::new(RecordingReader(log.clone())),
+                    recording_reader(log.clone()),
                     None,
                 )
                 .await
@@ -977,7 +996,11 @@ mod lifecycle {
         /// ClientHello yet
         async fn connecting_tls_master(
             peer: &Peer,
-        ) -> (MasterChannel, Timeline<ClientState>, tokio::net::TcpStream) {
+        ) -> (
+            MasterChannel<SpawnedMaster>,
+            Timeline<ClientState>,
+            tokio::net::TcpStream,
+        ) {
             let (channel, mut states) = spawn_tls_master(peer.endpoints(), strategy());
             expect(&mut states, ClientState::Disabled).await;
             channel.enable().await.unwrap();

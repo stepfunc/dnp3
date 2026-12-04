@@ -9,21 +9,22 @@ use crate::master::error::{TaskError, TaskErrorKind};
 use crate::master::promise::Promise;
 use crate::master::request::ReadRequest;
 use crate::master::tasks::{ReadTask, Task};
-use crate::master::ReadHandler;
+use crate::master::MasterApplication;
 
-pub(crate) struct SingleReadTask {
+/// A read the user requested, whose measurements go to its own reader if it has one
+pub(crate) struct SingleReadTask<R> {
     request: ReadRequest,
-    pub(crate) custom_handler: Option<Box<dyn ReadHandler>>,
+    pub(crate) custom_handler: Option<R>,
     promise: Promise<Result<(), TaskError>>,
 }
 
-impl From<SingleReadTask> for Task {
-    fn from(value: SingleReadTask) -> Self {
+impl<A: MasterApplication> From<SingleReadTask<A::RequestReader>> for Task<A> {
+    fn from(value: SingleReadTask<A::RequestReader>) -> Self {
         ReadTask::SingleRead(value).wrap()
     }
 }
 
-impl SingleReadTask {
+impl<R> SingleReadTask<R> {
     pub(crate) fn new(request: ReadRequest, promise: Promise<Result<(), TaskError>>) -> Self {
         Self {
             request,
@@ -34,7 +35,7 @@ impl SingleReadTask {
 
     pub(crate) fn new_with_custom_handler(
         request: ReadRequest,
-        custom_handler: Box<dyn ReadHandler>,
+        custom_handler: R,
         promise: Promise<Result<(), TaskError>>,
     ) -> Self {
         Self {

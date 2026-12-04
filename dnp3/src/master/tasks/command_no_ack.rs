@@ -10,6 +10,7 @@ use crate::master::error::{TaskError, TaskErrorKind};
 use crate::master::promise::Promise;
 use crate::master::request::CommandHeaders;
 use crate::master::tasks::{RequestWriter, Task};
+use crate::master::MasterApplication;
 
 /// Command sent with `DIRECT_OPERATE_NO_ACK`, which the outstation never responds to
 pub(crate) struct CommandNoAckTask {
@@ -17,7 +18,7 @@ pub(crate) struct CommandNoAckTask {
     promise: Promise<Result<(), TaskError>>,
 }
 
-impl From<CommandNoAckTask> for Task {
+impl<A: MasterApplication> From<CommandNoAckTask> for Task<A> {
     fn from(value: CommandNoAckTask) -> Self {
         Task::NoResponse(value)
     }

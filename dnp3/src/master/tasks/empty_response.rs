@@ -9,6 +9,7 @@ use crate::app::parse::parser::Response;
 use crate::app::FunctionCode;
 use crate::master::error::TaskErrorKind;
 use crate::master::tasks::{NonReadTask, OneShot, OneShotRequest};
+use crate::master::MasterApplication;
 use crate::master::{Request, TaskType};
 
 /// Any request whose response has no object headers
@@ -52,7 +53,7 @@ impl OneShotRequest for EmptyResponseRequest {
         expect_empty(&response)
     }
 
-    fn wrap(task: OneShot<Self>) -> NonReadTask {
+    fn wrap<A: MasterApplication>(task: OneShot<Self>) -> NonReadTask<A> {
         NonReadTask::EmptyResponseTask(task)
     }
 }

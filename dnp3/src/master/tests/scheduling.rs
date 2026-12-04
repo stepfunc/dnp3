@@ -47,7 +47,7 @@ use crate::link::reader::LinkModes;
 use crate::link::{EndpointAddress, LinkErrorMode};
 use crate::master::association::AssociationConfig;
 use crate::master::session::task::MasterTask;
-use crate::master::test_fixtures::null;
+use crate::master::test_fixtures::{null, NullHandler};
 use crate::master::tests::harness::requests::{
     class_scan_request, empty_response, empty_response_custom_iin, unsol_null,
 };
@@ -130,7 +130,7 @@ fn keep_alive(response_timeout: u64, keep_alive: Duration) -> AssociationConfig 
 
 /// A master with no associations, and the clock it's measured against
 struct Harness {
-    master: MasterChannel,
+    master: MasterChannel<NullHandler>,
     io: sfio_tokio_mock_io::Handle,
     start: Instant,
     /// The destination and sequence of the last request the master wrote
@@ -166,9 +166,9 @@ impl Harness {
         &mut self,
         address: EndpointAddress,
         config: AssociationConfig,
-    ) -> AssociationHandle {
+    ) -> AssociationHandle<NullHandler> {
         self.master
-            .add_association(address, config, null(), null(), null())
+            .add_association(address, config, null())
             .await
             .unwrap()
     }
@@ -228,7 +228,7 @@ impl Harness {
 }
 
 fn spawn_read(
-    association: &AssociationHandle,
+    association: &AssociationHandle<NullHandler>,
     classes: Classes,
 ) -> JoinHandle<Result<(), TaskError>> {
     let association = association.clone();
@@ -240,10 +240,10 @@ fn spawn_read(
 }
 
 async fn add_poll(
-    association: &mut AssociationHandle,
+    association: &mut AssociationHandle<NullHandler>,
     classes: Classes,
     period: Duration,
-) -> PollHandle {
+) -> PollHandle<NullHandler> {
     association
         .add_poll(ReadRequest::new().add_classes(classes), period)
         .await

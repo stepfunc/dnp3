@@ -11,7 +11,7 @@ use crate::master::association::{Association, MasterClock};
 use crate::master::error::TaskErrorKind;
 use crate::master::request::EventClasses;
 use crate::master::tasks::{NonReadTask, SolicitedTask, Task};
-use crate::master::TaskType;
+use crate::master::{MasterApplication, TaskType};
 
 #[derive(Clone)]
 pub(crate) enum AutoTask {
@@ -21,7 +21,7 @@ pub(crate) enum AutoTask {
 }
 
 impl AutoTask {
-    pub(crate) fn wrap(self) -> Task {
+    pub(crate) fn wrap<A: MasterApplication>(self) -> Task<A> {
         Task::Solicited(SolicitedTask::NonRead(NonReadTask::Auto(self)))
     }
 
@@ -75,7 +75,7 @@ impl AutoTask {
     }
 }
 
-impl<C: MasterClock> Association<C> {
+impl<A: MasterApplication, C: MasterClock> Association<A, C> {
     /// Update the schedule with the outcome of an automatic task
     pub(crate) fn complete_auto_task(
         &mut self,

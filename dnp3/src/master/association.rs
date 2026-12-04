@@ -6,7 +6,7 @@
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use xxhash_rust::xxh64::xxh64;
 
@@ -18,14 +18,13 @@ use crate::app::{Period, Sequence, Timeout};
 use crate::link::EndpointAddress;
 use crate::master::error::{AssociationErrorKind, TaskErrorKind, TimeSyncErrorKind};
 use crate::master::extract::{extract_measurements, Delivered, ProcessableResponse};
-use crate::master::handler::AssociationHandler;
 use crate::master::messages::AssociationMsgType;
 use crate::master::poll::{Poll, PollMap, PollMsg};
 use crate::master::request::{Classes, EventClasses, ReadRequest, TimeSyncProcedure};
 use crate::master::tasks::auto::AutoTask;
 use crate::master::tasks::time::PendingTimeSync;
 use crate::master::tasks::{AssociationTask, QueuedTask, ReadTask, Task};
-use crate::master::{AssociationInformation, ReadHandler, ReadType, TaskType};
+use crate::master::{MasterApplication, ReadType, TaskType};
 
 use crate::master::promise::Promise;
 use crate::transport::FragmentAddr;
@@ -216,12 +215,12 @@ impl AutoTaskState {
         matches!(self, Self::Failed(..))
     }
 
-    /// Create a `Next<QueuedTask>`, given the time it is `now`
+    /// Create a `Next<Scheduled>`, given the time it is `now`
     fn create_next_task(
         &self,
         now: MonotonicTime,
-        builder: impl FnOnce() -> QueuedTask,
-    ) -> Next<QueuedTask> {
+        builder: impl FnOnce() -> Scheduled,
+    ) -> Next<Scheduled> {
         match self {
             Self::Idle => Next::None,
             Self::Pending => Next::Now(builder()),
@@ -355,11 +354,11 @@ impl TaskStates {
         now: MonotonicTime,
         config: &AssociationConfig,
         events_to_scan: EventClasses,
-    ) -> (Next<QueuedTask>, Option<MonotonicTime>) {
+    ) -> (Next<Scheduled>, Option<MonotonicTime>) {
         if self.clear_restart_iin.is_active() {
             return (
                 self.clear_restart_iin
-                    .create_next_task(now, || AutoTask::ClearRestartBit.wrap().into()),
+                    .create_next_task(now, || Scheduled::Auto(AutoTask::ClearRestartBit)),
                 None,
             );
         }
@@ -367,9 +366,7 @@ impl TaskStates {
         if config.disable_unsol_classes.any() && self.disable_unsolicited.is_active() {
             return (
                 self.disable_unsolicited.create_next_task(now, || {
-                    AutoTask::DisableUnsolicited(config.disable_unsol_classes)
-                        .wrap()
-                        .into()
+                    Scheduled::Auto(AutoTask::DisableUnsolicited(config.disable_unsol_classes))
                 }),
                 None,
             );
@@ -387,9 +384,7 @@ impl TaskStates {
         if config.startup_integrity_classes.any() && self.integrity_scan.is_active() {
             return (
                 self.integrity_scan.create_next_task(now, || {
-                    ReadTask::StartupIntegrity(config.startup_integrity_classes)
-                        .wrap()
-                        .into()
+                    Scheduled::StartupIntegrity(config.startup_integrity_classes)
                 }),
                 None,
             );
@@ -403,9 +398,7 @@ impl TaskStates {
         if config.enable_unsol_classes.any() && self.enabled_unsolicited.is_active() {
             return (
                 self.enabled_unsolicited.create_next_task(now, || {
-                    AutoTask::EnableUnsolicited(config.enable_unsol_classes)
-                        .wrap()
-                        .into()
+                    Scheduled::Auto(AutoTask::EnableUnsolicited(config.enable_unsol_classes))
                 }),
                 retry,
             );
@@ -414,7 +407,7 @@ impl TaskStates {
         if events_to_scan.any() {
             return (
                 self.event_scan
-                    .create_next_task(now, || ReadTask::EventScan(events_to_scan).wrap().into()),
+                    .create_next_task(now, || Scheduled::EventScan(events_to_scan)),
                 retry,
             );
         }
@@ -427,11 +420,11 @@ impl TaskStates {
         &self,
         now: MonotonicTime,
         config: &AssociationConfig,
-    ) -> Option<QueuedTask> {
+    ) -> Option<Scheduled> {
         let procedure = config.auto_time_sync?;
         match self
             .time_sync
-            .create_next_task(now, || PendingTimeSync::auto(procedure).into())
+            .create_next_task(now, || Scheduled::TimeSync(procedure))
         {
             Next::Now(task) => Some(task),
             Next::NotBefore(_) | Next::None => None,
@@ -467,48 +460,42 @@ impl LastUnsolFragment {
     }
 }
 
-/// The callbacks the user gives an association, which travel together from the API to the
-/// association that invokes them
-pub(crate) struct AssociationCallbacks {
-    read: Box<dyn ReadHandler>,
-    handler: Box<dyn AssociationHandler>,
-    info: Box<dyn AssociationInformation>,
+/// A task the schedule chose, before its association builds it
+///
+/// The schedule's policy and timers don't depend on the application: they choose one of these,
+/// and only building the task does.
+enum Scheduled {
+    Auto(AutoTask),
+    StartupIntegrity(Classes),
+    EventScan(EventClasses),
+    TimeSync(TimeSyncProcedure),
+    Poll(Poll),
+    LinkStatus,
 }
 
-impl AssociationCallbacks {
-    pub(crate) fn new(
-        read: Box<dyn ReadHandler>,
-        handler: Box<dyn AssociationHandler>,
-        info: Box<dyn AssociationInformation>,
-    ) -> Self {
-        Self {
-            read,
-            handler,
-            info,
+impl Scheduled {
+    fn into_task<A: MasterApplication>(self) -> QueuedTask<A> {
+        match self {
+            Self::Auto(task) => task.wrap().into(),
+            Self::StartupIntegrity(classes) => ReadTask::StartupIntegrity(classes).wrap().into(),
+            Self::EventScan(classes) => ReadTask::EventScan(classes).wrap().into(),
+            Self::TimeSync(procedure) => PendingTimeSync::auto(procedure).into(),
+            Self::Poll(poll) => ReadTask::PeriodicPoll(poll).wrap().into(),
+            Self::LinkStatus => Task::LinkStatus(Promise::null()).into(),
         }
-    }
-
-    /// Pass a response's measurements to the read handler, returning what was delivered
-    async fn extract(
-        &mut self,
-        read_type: ReadType,
-        header: ResponseHeader,
-        objects: ProcessableResponse<'_>,
-    ) -> Delivered {
-        extract_measurements(read_type, header, objects, self.read.as_mut()).await
     }
 }
 
 /// A logical connection between a master and an outstation
 /// as defined by the DNP3 standard. A master manages requests
 /// and responses for multiple associations (i.e. multi-drop).
-pub(crate) struct Association<C: MasterClock> {
+pub(crate) struct Association<A: MasterApplication, C: MasterClock> {
     address: FragmentAddr,
     seq: Sequence,
     last_unsol_frag: Option<LastUnsolFragment>,
-    request_queue: VecDeque<QueuedTask>,
+    request_queue: VecDeque<QueuedTask<A>>,
     auto_tasks: TaskStates,
-    callbacks: AssociationCallbacks,
+    app: A,
     config: AssociationConfig,
     polls: PollMap,
     next_link_status_deadline: Option<MonotonicTime>,
@@ -518,13 +505,8 @@ pub(crate) struct Association<C: MasterClock> {
     clock: C,
 }
 
-impl<C: MasterClock> Association<C> {
-    pub(crate) fn new(
-        address: FragmentAddr,
-        config: AssociationConfig,
-        callbacks: AssociationCallbacks,
-        clock: C,
-    ) -> Self {
+impl<A: MasterApplication, C: MasterClock> Association<A, C> {
+    pub(crate) fn new(address: FragmentAddr, config: AssociationConfig, app: A, clock: C) -> Self {
         let now = clock.now();
         Self {
             address,
@@ -532,7 +514,7 @@ impl<C: MasterClock> Association<C> {
             last_unsol_frag: None,
             request_queue: VecDeque::new(),
             auto_tasks: TaskStates::new(),
-            callbacks,
+            app,
             config,
             polls: PollMap::new(),
             next_link_status_deadline: config.keep_alive.map(|period| period.deadline(now)),
@@ -552,7 +534,7 @@ impl<C: MasterClock> Association<C> {
         self.polls.add(request, period, self.clock.now())
     }
 
-    pub(crate) fn process_message(&mut self, msg: AssociationMsgType, is_connected: bool) {
+    pub(crate) fn process_message(&mut self, msg: AssociationMsgType<A>, is_connected: bool) {
         match msg {
             AssociationMsgType::QueueTask(task) => {
                 if is_connected {
@@ -603,8 +585,10 @@ impl<C: MasterClock> Association<C> {
         self.last_unsol_frag = None;
     }
 
+    /// The time to synchronize the outstation to: the system time now, as the application has it
     pub(crate) fn get_system_time(&self) -> Option<Timestamp> {
-        self.callbacks.handler.get_current_time()
+        self.app
+            .current_time(Timestamp::try_from_system_time(SystemTime::now()))
     }
 
     pub(crate) fn complete_poll(&mut self, run: &Poll) {
@@ -750,9 +734,8 @@ impl<C: MasterClock> Association<C> {
             // Ignore repeat
             if self.last_unsol_frag == Some(new_frag) {
                 tracing::warn!("ignoring duplicate unsolicited response");
-                self.callbacks
-                    .info
-                    .unsolicited_response(true, new_frag.header.control.seq);
+                self.app
+                    .on_unsolicited_response(true, new_frag.header.control.seq);
                 return true; // still want to send confirmation if requested
             }
 
@@ -768,13 +751,16 @@ impl<C: MasterClock> Association<C> {
 
             self.last_unsol_frag = Some(new_frag);
 
-            self.callbacks
-                .extract(ReadType::Unsolicited, response.header, objects)
-                .await;
+            extract_measurements(
+                ReadType::Unsolicited,
+                response.header,
+                objects,
+                &mut self.app,
+            )
+            .await;
 
-            self.callbacks
-                .info
-                .unsolicited_response(false, new_frag.header.control.seq);
+            self.app
+                .on_unsolicited_response(false, new_frag.header.control.seq);
 
             true
         } else {
@@ -791,7 +777,7 @@ impl<C: MasterClock> Association<C> {
         header: ResponseHeader,
         objects: ProcessableResponse<'_>,
     ) -> Delivered {
-        self.callbacks.extract(read_type, header, objects).await
+        extract_measurements(read_type, header, objects, &mut self.app).await
     }
 
     pub(crate) fn notify_task_start(
@@ -800,7 +786,7 @@ impl<C: MasterClock> Association<C> {
         fc: FunctionCode,
         seq: Sequence,
     ) {
-        self.callbacks.info.task_start(task_type, fc, seq)
+        self.app.on_task_start(task_type, fc, seq)
     }
 
     pub(crate) fn notify_task_success(
@@ -809,14 +795,14 @@ impl<C: MasterClock> Association<C> {
         fc: FunctionCode,
         seq: Sequence,
     ) {
-        self.callbacks.info.task_success(task_type, fc, seq);
+        self.app.on_task_success(task_type, fc, seq);
     }
 
     pub(crate) fn notify_task_fail(&mut self, task_type: TaskType, err: TaskErrorKind) {
-        self.callbacks.info.task_fail(task_type, err.into());
+        self.app.on_task_fail(task_type, err.into());
     }
 
-    pub(crate) fn priority_task(&mut self) -> Option<Task> {
+    pub(crate) fn priority_task(&mut self) -> Option<Task<A>> {
         while let Some(task) = self.request_queue.pop_front() {
             if let Some(task) = self.start_task(task) {
                 return Some(task);
@@ -826,12 +812,20 @@ impl<C: MasterClock> Association<C> {
         None
     }
 
-    fn next_task(&mut self, now: MonotonicTime) -> Next<Task> {
+    fn next_task(&mut self, now: MonotonicTime) -> Next<Task<A>> {
         loop {
-            match self.get_next_task(now) {
+            let scheduled = next_scheduled(
+                now,
+                &self.auto_tasks,
+                &self.config,
+                self.events_to_scan(),
+                &self.polls,
+                self.next_link_status_deadline,
+            );
+            match scheduled {
                 Next::Now(task) => {
                     // Check if execution can still happen
-                    if let Some(task) = self.start_task(task) {
+                    if let Some(task) = self.start_task(task.into_task()) {
                         return Next::Now(task);
                     }
                 }
@@ -840,55 +834,66 @@ impl<C: MasterClock> Association<C> {
             }
         }
     }
+}
 
-    fn next_link_status_task(&self, now: MonotonicTime) -> Next<QueuedTask> {
-        match self.next_link_status_deadline {
-            None => Next::None,
-            Some(next) => {
-                if now >= next {
-                    Next::Now(Task::LinkStatus(Promise::null()).into())
-                } else {
-                    Next::NotBefore(next)
+/// The task an association runs next, given its schedule: its automatic tasks, then its polls,
+/// then its link status request
+fn next_scheduled(
+    now: MonotonicTime,
+    auto_tasks: &TaskStates,
+    config: &AssociationConfig,
+    events_to_scan: EventClasses,
+    polls: &PollMap,
+    link_status_deadline: Option<MonotonicTime>,
+) -> Next<Scheduled> {
+    let (next, time_sync_retry) = auto_tasks.next(now, config, events_to_scan);
+    // the automatic tasks must complete before polls and link status requests
+    let next = match next {
+        Next::None => next_poll_or_keep_alive(now, polls, link_status_deadline),
+        next => next,
+    };
+    // a failed time sync waiting for its retry doesn't hold up the rest of the association
+    match time_sync_retry {
+        Some(retry) => next.or_not_before(retry),
+        None => next,
+    }
+}
+
+fn next_poll_or_keep_alive(
+    now: MonotonicTime,
+    polls: &PollMap,
+    link_status_deadline: Option<MonotonicTime>,
+) -> Next<Scheduled> {
+    match polls.next(now) {
+        Next::Now(poll) => {
+            // always prioritize polls over link status requests
+            Next::Now(Scheduled::Poll(poll))
+        }
+        Next::NotBefore(next_poll) => {
+            match next_link_status_task(now, link_status_deadline) {
+                Next::None => Next::NotBefore(next_poll),
+                Next::Now(x) => Next::Now(x),
+                Next::NotBefore(next_link_status) => {
+                    // return the earlier one
+                    Next::NotBefore(next_poll.min(next_link_status))
                 }
             }
         }
-    }
-
-    fn get_next_task(&self, now: MonotonicTime) -> Next<QueuedTask> {
-        let (next, time_sync_retry) =
-            self.auto_tasks
-                .next(now, &self.config, self.events_to_scan());
-        // the automatic tasks must complete before polls and link status requests
-        let next = match next {
-            Next::None => self.next_poll_or_keep_alive(now),
-            next => next,
-        };
-        // a failed time sync waiting for its retry doesn't hold up the rest of the association
-        match time_sync_retry {
-            Some(retry) => next.or_not_before(retry),
-            None => next,
+        Next::None => {
+            // if there are no polls we just defer to the link status
+            next_link_status_task(now, link_status_deadline)
         }
     }
+}
 
-    fn next_poll_or_keep_alive(&self, now: MonotonicTime) -> Next<QueuedTask> {
-        match self.polls.next(now) {
-            Next::Now(poll) => {
-                // always prioritize polls over link status requests
-                Next::Now(ReadTask::PeriodicPoll(poll).wrap().into())
-            }
-            Next::NotBefore(next_poll) => {
-                match self.next_link_status_task(now) {
-                    Next::None => Next::NotBefore(next_poll),
-                    Next::Now(x) => Next::Now(x),
-                    Next::NotBefore(next_link_status) => {
-                        // return the earlier one
-                        Next::NotBefore(next_poll.min(next_link_status))
-                    }
-                }
-            }
-            Next::None => {
-                // if there are no polls we just defer to the link status
-                self.next_link_status_task(now)
+fn next_link_status_task(now: MonotonicTime, deadline: Option<MonotonicTime>) -> Next<Scheduled> {
+    match deadline {
+        None => Next::None,
+        Some(next) => {
+            if now >= next {
+                Next::Now(Scheduled::LinkStatus)
+            } else {
+                Next::NotBefore(next)
             }
         }
     }
@@ -912,12 +917,12 @@ impl<T> Next<T> {
 }
 
 /// A master's clock, which it shares with its associations
-pub(crate) trait MasterClock: MonotonicClock + Copy + Send {}
+pub(crate) trait MasterClock: MonotonicClock + Copy {}
 
-impl<C: MonotonicClock + Copy + Send> MasterClock for C {}
+impl<C: MonotonicClock + Copy> MasterClock for C {}
 
-pub(crate) struct AssociationMap<C: MasterClock> {
-    map: BTreeMap<EndpointAddress, Association<C>>,
+pub(crate) struct AssociationMap<A: MasterApplication, C: MasterClock> {
+    map: BTreeMap<EndpointAddress, Association<A, C>>,
     priority: VecDeque<EndpointAddress>,
     /// the master's one clock: each association gets a copy, so all of them share its epoch
     clock: C,
@@ -928,13 +933,13 @@ pub(crate) struct NoAssociation {
     pub(crate) address: EndpointAddress,
 }
 
-impl AssociationMap<TokioClock> {
+impl<A: MasterApplication> AssociationMap<A, TokioClock> {
     pub(crate) fn new() -> Self {
         Self::with_clock(TokioClock::new())
     }
 }
 
-impl<C: MasterClock> AssociationMap<C> {
+impl<A: MasterApplication, C: MasterClock> AssociationMap<A, C> {
     pub(crate) fn with_clock(clock: C) -> Self {
         Self {
             map: BTreeMap::new(),
@@ -959,9 +964,9 @@ impl<C: MasterClock> AssociationMap<C> {
         &mut self,
         address: FragmentAddr,
         config: AssociationConfig,
-        callbacks: AssociationCallbacks,
+        app: A,
     ) -> Result<(), AssociationErrorKind> {
-        let association = Association::new(address, config, callbacks, self.clock);
+        let association = Association::new(address, config, app, self.clock);
         self.insert(association).map(|_| ())
     }
 
@@ -970,10 +975,10 @@ impl<C: MasterClock> AssociationMap<C> {
         &mut self,
         address: FragmentAddr,
         config: AssociationConfig,
-        callbacks: AssociationCallbacks,
+        app: A,
         polls: impl IntoIterator<Item = (ReadRequest, Duration)>,
     ) -> Result<(), AssociationErrorKind> {
-        let association = Association::new(address, config, callbacks, self.clock);
+        let association = Association::new(address, config, app, self.clock);
         let association = self.insert(association)?;
         for (request, period) in polls {
             association.add_poll(request, period);
@@ -984,8 +989,8 @@ impl<C: MasterClock> AssociationMap<C> {
     /// Insert an association built on this map's clock
     fn insert(
         &mut self,
-        session: Association<C>,
-    ) -> Result<&mut Association<C>, AssociationErrorKind> {
+        session: Association<A, C>,
+    ) -> Result<&mut Association<A, C>, AssociationErrorKind> {
         let address = session.address.link;
         match self.map.entry(address) {
             Entry::Occupied(_) => Err(AssociationErrorKind::DuplicateAddress(address)),
@@ -1006,14 +1011,14 @@ impl<C: MasterClock> AssociationMap<C> {
     pub(crate) fn get_mut(
         &mut self,
         address: EndpointAddress,
-    ) -> Result<&mut Association<C>, NoAssociation> {
+    ) -> Result<&mut Association<A, C>, NoAssociation> {
         match self.map.get_mut(&address) {
             Some(x) => Ok(x),
             None => Err(NoAssociation { address }),
         }
     }
 
-    pub(crate) fn next_task(&mut self) -> Next<AssociationTask> {
+    pub(crate) fn next_task(&mut self) -> Next<AssociationTask<A>> {
         // Check for priority task
         for (index, address) in self.priority.iter().enumerate() {
             if let Some(association) = self.map.get_mut(address) {
@@ -1087,7 +1092,7 @@ mod retry_tests {
         }
     }
 
-    fn unreachable_task() -> QueuedTask {
+    fn unreachable_task() -> Scheduled {
         panic!("the task isn't due")
     }
 }

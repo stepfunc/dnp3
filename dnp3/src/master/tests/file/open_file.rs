@@ -12,7 +12,7 @@ use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorKind;
 use crate::master::file::FileErrorKind;
 use crate::master::tasks::file::REQUEST_ID;
-use crate::master::tests::harness::{create_association, AssocInfoEvent, TestHarness};
+use crate::master::tests::harness::{create_association, AssocInfoEvent, TestApp, TestHarness};
 use crate::master::{
     AssociationHandle, AuthKey, FileError, FileHandle, FileMode, OpenFile, TaskType,
 };
@@ -155,7 +155,7 @@ fn expect_failure(harness: &mut TestHarness) {
 }
 
 fn spawn_open_task(
-    association: AssociationHandle,
+    association: AssociationHandle<TestApp>,
 ) -> tokio::task::JoinHandle<Result<OpenFile, FileError>> {
     tokio::spawn({
         async move {

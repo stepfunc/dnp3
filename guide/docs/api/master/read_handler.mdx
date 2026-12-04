@@ -11,6 +11,12 @@ import TabItem from '@theme/TabItem';
 The `ReadHandler` interface receives measurement values from the outstation. Each association has one, which you supply
 when you create it.
 
+:::note
+In Rust, the association's application is its `ReadHandler`, and a read with its own handler takes a value of the
+application's `RequestReader` type (`read_with`). `begin_fragment` and `end_fragment` can be `async`: the master awaits
+each one before it goes on, and does nothing else meanwhile.
+:::
+
 ## Where values come from
 
 Everything the association reads goes to its `ReadHandler`, except a read you send with your own handler:
@@ -23,7 +29,7 @@ flowchart LR
     reads[One-time reads] --> assoc
     subgraph own [A read with its own handler]
         direction LR
-        custom_read[read_with_handler] --> custom[The ReadHandler you pass]
+        custom_read[readWithHandler] --> custom[The ReadHandler you pass]
     end
 ```
 
@@ -34,7 +40,7 @@ The `begin_fragment` and `end_fragment` callbacks receive a read type that tells
 | `Unsolicited` | Unsolicited responses |
 | `StartupIntegrity` | The integrity scans the master runs on its own: at startup, after the outstation restarts, and after an event buffer overflow |
 | `PeriodicPoll` | Your [polls](./association_polls.mdx), and the automatic event scans |
-| `SinglePoll` | [One-time reads](./association_polls.mdx#one-time-reads), including `read_with_handler` |
+| `SinglePoll` | [One-time reads](./association_polls.mdx#one-time-reads), including `readWithHandler` |
 
 See [Scheduling](./scheduling.mdx) for when the master runs integrity and event scans on its own.
 

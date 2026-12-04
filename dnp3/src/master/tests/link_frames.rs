@@ -21,15 +21,13 @@ use crate::link::{EndpointAddress, LinkErrorMode};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorKind;
 use crate::master::session::task::MasterTask;
-use crate::master::test_fixtures::null;
 use crate::master::tests::harness::requests::{empty_response, unsol_null, unsol_with_data};
 use crate::master::tests::harness::{
-    barrier, AssocInfoEvent, AssocInfoEventQueue, AssociationInformationEventHandler, ReadEvent,
-    ReadEventHandler,
+    barrier, AssocInfoEvent, AssocInfoEventQueue, ReadEvent, TestApp,
 };
 use crate::master::{
-    AssociationHandle, AssociationInformation, Classes, MasterChannel, MasterChannelConfig,
-    MasterConfig, ReadRequest, ReadType, TaskError, TaskType,
+    AssociationHandle, Classes, MasterChannel, MasterChannelConfig, MasterConfig, ReadRequest,
+    ReadType, TaskError, TaskType,
 };
 use crate::phys::PhysLayer;
 use crate::util::lifecycle::{Enabled, RunError};
@@ -79,23 +77,24 @@ pub(super) fn app_data(frame: &[u8]) -> &[u8] {
 
 struct Harness {
     task: JoinHandle<RunError>,
-    master: MasterChannel,
-    association: AssociationHandle,
+    master: MasterChannel<TestApp>,
+    association: AssociationHandle<TestApp>,
     io: sfio_tokio_mock_io::Handle,
 }
 
 impl Harness {
     async fn new() -> Self {
-        Self::create(null()).await
+        Self::create(TestApp::new()).await
     }
 
     /// A harness whose association reports its tasks to the returned queue
     async fn reporting() -> (Self, AssocInfoEventQueue) {
-        let (info, events) = AssociationInformationEventHandler::pair();
-        (Self::create(Box::new(info)).await, events)
+        let app = TestApp::new();
+        let events = app.assoc_events();
+        (Self::create(app).await, events)
     }
 
-    async fn create(info: Box<dyn AssociationInformation>) -> Self {
+    async fn create(app: TestApp) -> Self {
         let (io, handle) = sfio_tokio_mock_io::mock();
         let mut io = PhysLayer::mock(io);
         let (master, rx) = MasterChannel::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
@@ -112,7 +111,7 @@ impl Harness {
         );
         let task = tokio::spawn(async move { task.run(&mut io).await });
         let association = master
-            .add_association(OUTSTATION, config(), null(), null(), info)
+            .add_association(OUTSTATION, config(), app)
             .await
             .unwrap();
         Self {
@@ -155,7 +154,10 @@ const KINDS: [Kind; 3] = [Kind::Read, Kind::NonRead, Kind::LinkStatus];
 
 impl Kind {
     /// Start the task, which completes with the outcome and the time it completed
-    fn spawn(self, association: AssociationHandle) -> JoinHandle<(Result<(), TaskError>, Instant)> {
+    fn spawn(
+        self,
+        association: AssociationHandle<TestApp>,
+    ) -> JoinHandle<(Result<(), TaskError>, Instant)> {
         tokio::spawn(async move {
             let result = match self {
                 Kind::Read => {
@@ -512,18 +514,12 @@ async fn malformed_fragments_from_other_outstations_do_not_extend_the_response_d
 async fn link_status_request_processes_responses_from_another_outstation_and_keeps_waiting() {
     watchdog(async {
         let mut harness = Harness::new().await;
-        let read_handler = ReadEventHandler::new();
-        let mut read_events = read_handler.events();
-        let (info, mut info_events) = AssociationInformationEventHandler::pair();
+        let app = TestApp::new();
+        let mut read_events = app.read_events();
+        let mut info_events = app.assoc_events();
         harness
             .master
-            .add_association(
-                OTHER,
-                config(),
-                Box::new(read_handler),
-                null(),
-                Box::new(info),
-            )
+            .add_association(OTHER, config(), app)
             .await
             .unwrap();
         let (_, task) = start_link_status(&mut harness).await;

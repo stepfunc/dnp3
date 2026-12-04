@@ -17,7 +17,8 @@ object MasterExtractModule extends Module {
     "use crate::app::measurement::Time;".eol ++
     "use crate::app::parse::traits::Index;".eol ++
     "use crate::app::{QualifierCode, Variation};".eol ++
-    "use crate::master::{HeaderInfo, ReadHandler};".eol ++
+    "use crate::master::HeaderInfo;".eol ++
+    "use crate::master::read_handler::MeasurementHandler;".eol ++
     space ++
     RangedVariationModule.extractionImpl ++
     space ++

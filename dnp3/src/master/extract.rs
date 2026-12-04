@@ -11,31 +11,31 @@ use crate::app::parse::parser::{HeaderCollection, ObjectHeader};
 use crate::app::variations::*;
 use crate::app::{ObjectParseError, ResponseHeader};
 use crate::master::error::TaskErrorKind;
+use crate::master::read_handler::MeasurementHandler;
 use crate::master::{HeaderInfo, ReadHandler, ReadType};
 use crate::util::skipped::Skipped;
 
 #[rustfmt::skip]
 mod generated;
 
-/// Extract measurements from a processable response, sinking them into
-/// something that implements `MeasurementHandler`
-pub(crate) async fn extract_measurements(
+/// Pass the measurements of a processable response to a handler, between its fragment callbacks
+pub(crate) async fn extract_measurements<H: ReadHandler>(
     read_type: ReadType,
     header: ResponseHeader,
     objects: ProcessableResponse<'_>,
-    handler: &mut dyn ReadHandler,
+    handler: &mut H,
 ) -> Delivered {
-    handler.begin_fragment(read_type, header).get().await;
+    handler.begin_fragment(read_type, header).await;
     let delivered = extract_measurements_inner(objects, handler);
-    handler.end_fragment(read_type, header).get().await;
+    handler.end_fragment(read_type, header).await;
     delivered
 }
 
-/// Extract measurements from a processable response, sinking them into
-/// something that implements `MeasurementHandler`
+/// Extract measurements from a processable response, sinking them into a
+/// [`MeasurementHandler`], through which one copy serves every handler type
 pub(crate) fn extract_measurements_inner(
     objects: ProcessableResponse<'_>,
-    handler: &mut dyn ReadHandler,
+    handler: &mut dyn MeasurementHandler,
 ) -> Delivered {
     let mut delivered = Delivered::default();
     let mut cto = None;
@@ -154,12 +154,12 @@ pub(crate) enum Extracted {
 
 /// Pass the values of one header to the handler, given the common time of occurrence
 /// of the headers before it
-pub(crate) fn extract_header<H: ReadHandler + ?Sized>(
+pub(crate) fn extract_header<H: MeasurementHandler + ?Sized>(
     header: &ObjectHeader,
     cto: Option<Time>,
     handler: &mut H,
 ) -> Extracted {
-    fn extract_g50v1<H: ReadHandler + ?Sized>(
+    fn extract_g50v1<H: MeasurementHandler + ?Sized>(
         seq: &CountSequence<Group50Var1>,
         header: &ObjectHeader,
         handler: &mut H,

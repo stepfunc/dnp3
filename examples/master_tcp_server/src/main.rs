@@ -7,6 +7,7 @@
 //! Example of running a master as a TCP server
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 
 use tokio_stream::StreamExt;
 use tokio_util::codec::{FramedRead, LinesCodec};
@@ -30,7 +31,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let (_server, task) = server.bind().await?;
     tokio::spawn(task.run(ConnectionHandler {
-        channels: Default::default(),
+        associations: Default::default(),
     }));
     // ANCHOR_END: create_master_tcp_server
 
@@ -45,38 +46,45 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// The association of each outstation's session, by the outstation's link address. A session
+/// that replaces another from the same address drops the old one's handle, which ends it.
+type Associations = Arc<Mutex<HashMap<u16, AssociationHandle<NullApplication>>>>;
+
 struct ConnectionHandler {
-    channels: HashMap<u16, MasterChannel>,
+    associations: Associations,
 }
 
-impl ConnectionHandler {
-    // ANCHOR: start_channel
-    async fn setup_channel(
-        channel: &mut MasterChannel,
-        source: u16,
-    ) -> Result<AssociationHandle, Box<dyn std::error::Error>> {
-        let assoc = channel
-            .add_association(
-                EndpointAddress::try_new(source)?,
-                AssociationConfig::default(),
-                Box::new(NullReadHandler),
-                Box::new(NullAssociationHandler),
-                Box::new(NullAssociationInformation),
-            )
-            .await?;
-        channel.enable().await?;
-        Ok(assoc)
-    }
-    // ANCHOR_END: start_channel
+// ANCHOR: start_channel
+async fn setup_channel(
+    channel: MasterChannel<NullApplication>,
+    source: u16,
+) -> Result<AssociationHandle<NullApplication>, Box<dyn std::error::Error>> {
+    let association = channel
+        .add_association(
+            EndpointAddress::try_new(source)?,
+            AssociationConfig::default(),
+            NullApplication,
+        )
+        .await?;
+    channel.enable().await?;
+    Ok(association)
 }
+// ANCHOR_END: start_channel
 
 // ANCHOR: connection_handler
 impl dnp3::tcp::ConnectionHandler for ConnectionHandler {
+    type Application = NullApplication;
+
     async fn accept(&mut self, _: SocketAddr) -> Result<AcceptAction, Reject> {
         Ok(AcceptAction::GetLinkIdentity)
     }
 
-    async fn start(&mut self, _: MasterChannel, _: SocketAddr) {
+    fn start(
+        &mut self,
+        _: MasterChannel<NullApplication>,
+        _: AcceptedSession<NullApplication>,
+        _: SocketAddr,
+    ) {
         // only sessions with a link identity are accepted
     }
 
@@ -93,46 +101,39 @@ impl dnp3::tcp::ConnectionHandler for ConnectionHandler {
         Ok(AcceptConfig::new(config))
     }
 
-    async fn start_with_link_id(
+    fn start_with_link_id(
         &mut self,
-        mut channel: MasterChannel,
+        channel: MasterChannel<NullApplication>,
+        session: AcceptedSession<NullApplication>,
         _addr: SocketAddr,
         source: u16,
         destination: u16,
     ) {
         tracing::info!("start with source = {source} dest = {destination}");
 
-        match Self::setup_channel(&mut channel, source).await {
-            Ok(_) => {
-                self.channels.insert(source, channel);
+        // the session runs first: setting up its channel waits for it
+        tokio::spawn(session.run());
+        let associations = self.associations.clone();
+        tokio::spawn(async move {
+            match setup_channel(channel, source).await {
+                Ok(association) => {
+                    associations.lock().unwrap().insert(source, association);
+                }
+                Err(err) => {
+                    tracing::warn!("channel setup failed: {err}");
+                }
             }
-            Err(err) => {
-                tracing::warn!("channel setup failed: {err}");
-            }
-        }
+        });
     }
 }
 // ANCHOR_END: connection_handler
 
-/// read handler that does nothing
-#[derive(Copy, Clone)]
-pub struct NullReadHandler;
+/// An application that ignores every callback
+struct NullApplication;
 
-impl NullReadHandler {
-    /// create a boxed instance of the NullReadHandler
-    pub fn boxed() -> Box<dyn ReadHandler> {
-        Box::new(Self {})
-    }
+impl ReadHandler for NullApplication {}
+
+impl MasterApplication for NullApplication {
+    type RequestReader = NoReader;
+    type FileReader = NoReader;
 }
-
-impl ReadHandler for NullReadHandler {}
-
-#[derive(Copy, Clone)]
-struct NullAssociationHandler;
-
-impl AssociationHandler for NullAssociationHandler {}
-
-#[derive(Copy, Clone)]
-struct NullAssociationInformation;
-
-impl AssociationInformation for NullAssociationInformation {}

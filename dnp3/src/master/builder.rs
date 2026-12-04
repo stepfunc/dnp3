@@ -7,12 +7,11 @@
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::net::SocketAddr;
-use std::pin::Pin;
 use std::time::Duration;
 
 use tracing::Instrument;
 
-use super::association::{AssociationCallbacks, AssociationMap};
+use super::association::AssociationMap;
 use super::error::AssociationErrorKind;
 use super::handler::UdpMasterChannel;
 use super::handler::{AssociationHandle, Channel, MasterChannel, MasterChannelConfig};
@@ -20,9 +19,7 @@ use super::messages::Message;
 use super::poll::PollHandle;
 use super::request::ReadRequest;
 use super::session::task::MasterTask as InnerMasterTask;
-use super::{
-    AssociationConfig, AssociationError, AssociationHandler, AssociationInformation, ReadHandler,
-};
+use super::{AssociationConfig, AssociationError, MasterApplication};
 use crate::link::reader::LinkModes;
 use crate::link::{EndpointAddress, LinkErrorMode};
 use crate::phys::PhysAddr;
@@ -42,15 +39,17 @@ use crate::util::lifecycle::Enabled;
 /// Add associations and their polls, then give the builder a transport to get a [`MasterTask`].
 /// Requests made through the channel before the task runs wait for it.
 ///
+/// Every association of the master has an application of type `A`.
+///
 /// The master shuts down once the channel and every handle made from it, including association
 /// and poll handles, have been dropped, so keep at least one of them for as long as the master
 /// should run.
-pub struct MasterBuilder {
-    channel: Channel,
-    setup: Setup,
+pub struct MasterBuilder<A: MasterApplication> {
+    channel: Channel<A>,
+    setup: Setup<A>,
 }
 
-impl std::fmt::Debug for MasterBuilder {
+impl<A: MasterApplication> std::fmt::Debug for MasterBuilder<A> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MasterBuilder")
             .field("config", &self.setup.config)
@@ -61,12 +60,12 @@ impl std::fmt::Debug for MasterBuilder {
 /// Builds a master on a UDP channel
 ///
 /// Like [`MasterBuilder`], except that each association also names the outstation's UDP address.
-pub struct UdpMasterBuilder {
-    channel: Channel,
-    setup: Setup,
+pub struct UdpMasterBuilder<A: MasterApplication> {
+    channel: Channel<A>,
+    setup: Setup<A>,
 }
 
-impl std::fmt::Debug for UdpMasterBuilder {
+impl<A: MasterApplication> std::fmt::Debug for UdpMasterBuilder<A> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("UdpMasterBuilder")
             .field("config", &self.setup.config)
@@ -80,12 +79,12 @@ impl std::fmt::Debug for UdpMasterBuilder {
 /// borrows the builder; [`into_handle`](Self::into_handle) releases it. Dropping it keeps the
 /// association; the master still shuts down once its channel and every handle are dropped.
 #[must_use = "the association is added either way; call .into_handle() to keep a handle to it"]
-pub struct AssociationBuilder<'a> {
-    handle: AssociationHandle,
-    association: &'a mut PendingAssociation,
+pub struct AssociationBuilder<'a, A: MasterApplication> {
+    handle: AssociationHandle<A>,
+    association: &'a mut PendingAssociation<A>,
 }
 
-impl std::fmt::Debug for AssociationBuilder<'_> {
+impl<A: MasterApplication> std::fmt::Debug for AssociationBuilder<'_, A> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AssociationBuilder")
             .field("address", &self.handle.address())
@@ -98,12 +97,12 @@ impl std::fmt::Debug for AssociationBuilder<'_> {
 /// [`run`](Self::run) returns the future to spawn. Dropping the task without running it shuts the
 /// master down: requests waiting for it fail with [`Shutdown`](crate::app::Shutdown).
 #[must_use = "a MasterTask does nothing unless you call .run()"]
-pub struct MasterTask {
-    setup: Setup,
+pub struct MasterTask<A: MasterApplication> {
+    setup: Setup<A>,
     transport: Transport,
 }
 
-impl std::fmt::Debug for MasterTask {
+impl<A: MasterApplication> std::fmt::Debug for MasterTask<A> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MasterTask")
             .field("config", &self.setup.config)
@@ -112,20 +111,20 @@ impl std::fmt::Debug for MasterTask {
 }
 
 /// What a master builder gathers before it has a transport
-struct Setup {
-    rx: RequestReceiver<Message>,
+struct Setup<A: MasterApplication> {
+    rx: RequestReceiver<Message<A>>,
     config: MasterChannelConfig,
     enabled: Enabled,
     /// in the order they were added, which the master keeps
-    associations: Vec<PendingAssociation>,
+    associations: Vec<PendingAssociation<A>>,
     addresses: BTreeSet<EndpointAddress>,
 }
 
 /// An association added before the master runs, which the master creates when it starts
-struct PendingAssociation {
+struct PendingAssociation<A: MasterApplication> {
     address: FragmentAddr,
     config: AssociationConfig,
-    callbacks: AssociationCallbacks,
+    app: A,
     polls: Vec<PendingPoll>,
     /// the id of the next poll: the master numbers an association's polls from 0 as they're added
     next_poll_id: u64,
@@ -147,11 +146,11 @@ enum Transport {
     Udp(UdpEndpoint),
 }
 
-impl MasterBuilder {
+impl<A: MasterApplication> MasterBuilder<A> {
     /// Create a builder and the channel that controls its master
     ///
     /// The master starts disabled unless [`enable`](Self::enable) is called.
-    pub fn new(config: MasterChannelConfig) -> (Self, MasterChannel) {
+    pub fn new(config: MasterChannelConfig) -> (Self, MasterChannel<A>) {
         let (channel, rx) = MasterChannel::create(config.request_queue_size);
         let builder = Self {
             channel: channel.inner().clone(),
@@ -165,51 +164,48 @@ impl MasterBuilder {
         self.setup.enabled = Enabled::Yes;
     }
 
-    /// Add an association, and return a builder for its polls
+    /// Add an association, whose application `app` receives its measurements and events, and
+    /// return a builder for its polls
     ///
     /// Fails if the master already has an association with `address`.
     pub fn add_association(
         &mut self,
         address: EndpointAddress,
         config: AssociationConfig,
-        read_handler: Box<dyn ReadHandler>,
-        association_handler: Box<dyn AssociationHandler>,
-        association_information: Box<dyn AssociationInformation>,
-    ) -> Result<AssociationBuilder<'_>, AssociationError> {
+        app: A,
+    ) -> Result<AssociationBuilder<'_, A>, AssociationError> {
         let address = FragmentAddr {
             link: address,
             phys: PhysAddr::None,
         };
-        let callbacks =
-            AssociationCallbacks::new(read_handler, association_handler, association_information);
         self.setup
-            .add_association(&self.channel, address, config, callbacks)
+            .add_association(&self.channel, address, config, app)
     }
 
     /// A master that connects over TCP, or TLS if the client has a TLS configuration
-    pub fn tcp_client(self, client: TcpClient) -> MasterTask {
+    pub fn tcp_client(self, client: TcpClient) -> MasterTask<A> {
         self.setup.into_task(Transport::Tcp(client))
     }
 
     /// A master on a serial port, opened when the task runs
     #[cfg(feature = "serial")]
-    pub fn serial(self, port: crate::serial::SerialPort) -> MasterTask {
+    pub fn serial(self, port: crate::serial::SerialPort) -> MasterTask<A> {
         self.setup.into_task(Transport::Serial(port, None))
     }
 
     /// A master on a serial port that is already open
     #[cfg(feature = "serial")]
-    pub fn open_serial(self, port: crate::serial::OpenSerialPort) -> MasterTask {
+    pub fn open_serial(self, port: crate::serial::OpenSerialPort) -> MasterTask<A> {
         self.setup
             .into_task(Transport::Serial(port.port, Some(port.stream)))
     }
 }
 
-impl UdpMasterBuilder {
+impl<A: MasterApplication> UdpMasterBuilder<A> {
     /// Create a builder and the channel that controls its master
     ///
     /// The master starts disabled unless [`enable`](Self::enable) is called.
-    pub fn new(config: MasterChannelConfig) -> (Self, UdpMasterChannel) {
+    pub fn new(config: MasterChannelConfig) -> (Self, UdpMasterChannel<A>) {
         let (channel, rx) = UdpMasterChannel::create(config.request_queue_size);
         let builder = Self {
             channel: channel.inner().clone(),
@@ -223,7 +219,8 @@ impl UdpMasterBuilder {
         self.setup.enabled = Enabled::Yes;
     }
 
-    /// Add an association with the outstation at `destination`, and return a builder for its polls
+    /// Add an association with the outstation at `destination`, whose application `app` receives
+    /// its measurements and events, and return a builder for its polls
     ///
     /// Fails if the master already has an association with `address`.
     pub fn add_association(
@@ -231,62 +228,56 @@ impl UdpMasterBuilder {
         address: EndpointAddress,
         destination: SocketAddr,
         config: AssociationConfig,
-        read_handler: Box<dyn ReadHandler>,
-        association_handler: Box<dyn AssociationHandler>,
-        association_information: Box<dyn AssociationInformation>,
-    ) -> Result<AssociationBuilder<'_>, AssociationError> {
+        app: A,
+    ) -> Result<AssociationBuilder<'_, A>, AssociationError> {
         let address = FragmentAddr {
             link: address,
             phys: PhysAddr::Udp(destination),
         };
-        let callbacks =
-            AssociationCallbacks::new(read_handler, association_handler, association_information);
         self.setup
-            .add_association(&self.channel, address, config, callbacks)
+            .add_association(&self.channel, address, config, app)
     }
 
     /// A master on a UDP socket
-    pub fn udp(self, endpoint: UdpEndpoint) -> MasterTask {
+    pub fn udp(self, endpoint: UdpEndpoint) -> MasterTask<A> {
         self.setup.into_task(Transport::Udp(endpoint))
     }
 }
 
-impl AssociationBuilder<'_> {
+impl<A: MasterApplication> AssociationBuilder<'_, A> {
     /// Add a periodic poll, whose timer starts when the master runs. A `period` under 1 ms is
     /// treated as 1 ms.
     ///
     /// Requests made through the returned handle wait for the master to run.
-    pub fn add_poll(&mut self, request: ReadRequest, period: Duration) -> PollHandle {
+    pub fn add_poll(&mut self, request: ReadRequest, period: Duration) -> PollHandle<A> {
         let id = self.association.add_poll(request, period);
         PollHandle::new(self.handle.clone(), id)
     }
 
     /// The handle to the association, releasing the builder's borrow
-    pub fn into_handle(self) -> AssociationHandle {
+    pub fn into_handle(self) -> AssociationHandle<A> {
         self.handle
     }
 }
 
-impl MasterTask {
+impl<A: MasterApplication> MasterTask<A> {
     /// The future that runs the master
     ///
     /// When it is first polled, it creates the associations added to the builder and starts their
     /// timers, such as those of their polls. It completes when the master is shut down with
     /// [`MasterChannel::shutdown`], or when the channel and every handle made from it have been
     /// dropped.
-    pub fn run(self) -> impl Future<Output = ()> + Send + 'static {
-        // boxed so that the crate that polls it, which may not be this one, reaches the session
-        // through a vtable instead of compiling it again
-        let future: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
-            let task = self.setup.into_inner(self.transport.link_modes());
-            self.transport.run(Session::new(task)).await;
-        });
-        future
+    ///
+    /// The future is `Send` when the application, its readers and the futures their methods return
+    /// are, so `tokio::spawn(task.run())` works for an ordinary application; one holding `!Send`
+    /// state runs on a local executor instead.
+    pub fn run(self) -> impl Future<Output = ()> {
+        self.transport.run(self.setup)
     }
 }
 
-impl Setup {
-    fn new(config: MasterChannelConfig, rx: RequestReceiver<Message>) -> Self {
+impl<A: MasterApplication> Setup<A> {
+    fn new(config: MasterChannelConfig, rx: RequestReceiver<Message<A>>) -> Self {
         Self {
             rx,
             config,
@@ -298,11 +289,11 @@ impl Setup {
 
     fn add_association(
         &mut self,
-        channel: &Channel,
+        channel: &Channel<A>,
         address: FragmentAddr,
         config: AssociationConfig,
-        callbacks: AssociationCallbacks,
-    ) -> Result<AssociationBuilder<'_>, AssociationError> {
+        app: A,
+    ) -> Result<AssociationBuilder<'_, A>, AssociationError> {
         if !self.addresses.insert(address.link) {
             return Err(AssociationErrorKind::DuplicateAddress(address.link).into());
         }
@@ -311,14 +302,14 @@ impl Setup {
             association: self.associations.push_mut(PendingAssociation {
                 address,
                 config,
-                callbacks,
+                app,
                 polls: Vec::new(),
                 next_poll_id: 0,
             }),
         })
     }
 
-    fn into_task(self, transport: Transport) -> MasterTask {
+    fn into_task(self, transport: Transport) -> MasterTask<A> {
         MasterTask {
             setup: self,
             transport,
@@ -326,7 +317,7 @@ impl Setup {
     }
 
     /// The master task, with the pending associations and their polls created now
-    fn into_inner(self, link_modes: LinkModes) -> InnerMasterTask {
+    fn into_inner(self, link_modes: LinkModes) -> InnerMasterTask<A> {
         let mut associations = AssociationMap::new();
         for pending in self.associations {
             let polls = pending.polls.into_iter().map(|x| (x.request, x.period));
@@ -334,7 +325,7 @@ impl Setup {
             if let Err(err) = associations.register_with_polls(
                 pending.address,
                 pending.config,
-                pending.callbacks,
+                pending.app,
                 polls,
             ) {
                 tracing::error!("association not added: {err}");
@@ -350,7 +341,7 @@ impl Setup {
     }
 }
 
-impl PendingAssociation {
+impl<A: MasterApplication> PendingAssociation<A> {
     /// Add a poll, returning the id the master gives it when it creates the association
     fn add_poll(&mut self, request: ReadRequest, period: Duration) -> u64 {
         let id = self.next_poll_id;
@@ -373,7 +364,8 @@ impl Transport {
         }
     }
 
-    async fn run(self, session: Session<crate::master::session::task::MasterTask>) {
+    async fn run<A: MasterApplication>(self, setup: Setup<A>) {
+        let session = Session::new(setup.into_inner(self.link_modes()));
         match self {
             Self::Tcp(client) => {
                 let name = client.handler.endpoint_span_name();
@@ -412,8 +404,8 @@ mod tests {
     use crate::app::{FunctionCode, Listener, MaybeAsync, Sequence, Shutdown};
     use crate::master::messages::{AssociationMsgType, Message};
     use crate::master::poll::PollMsg;
-    use crate::master::test_fixtures::null;
-    use crate::master::{Classes, TaskType};
+    use crate::master::test_fixtures::{null, NullHandler};
+    use crate::master::{Classes, NoReader, ReadHandler, TaskType};
     use crate::tcp::{ClientConnectionHandler, ClientState, EndpointList};
     use crate::util::test_support::watchdog;
     use std::marker::PhantomData;
@@ -475,10 +467,10 @@ mod tests {
     }
 
     fn add_stream_association(
-        builder: &mut MasterBuilder,
+        builder: &mut MasterBuilder<NullHandler>,
         address: EndpointAddress,
-    ) -> Result<AssociationBuilder<'_>, AssociationError> {
-        builder.add_association(address, AssociationConfig::quiet(), null(), null(), null())
+    ) -> Result<AssociationBuilder<'_, NullHandler>, AssociationError> {
+        builder.add_association(address, AssociationConfig::quiet(), null())
     }
 
     #[tokio::test]
@@ -524,7 +516,7 @@ mod tests {
 
     #[tokio::test]
     async fn enabled_tcp_task_does_not_report_disabled() {
-        let (mut builder, channel) = MasterBuilder::new(config());
+        let (mut builder, channel) = MasterBuilder::<NullHandler>::new(config());
         builder.enable();
         let (listener, mut states) = channel_listener();
         let task =
@@ -539,7 +531,7 @@ mod tests {
 
     #[tokio::test]
     async fn disabled_tcp_task_reports_disabled() {
-        let (builder, channel) = MasterBuilder::new(config());
+        let (builder, channel) = MasterBuilder::<NullHandler>::new(config());
         let (listener, mut states) = channel_listener();
         let task =
             builder.tcp_client(TcpClient::with_handler(NeverConnect::create()).listener(listener));
@@ -557,8 +549,13 @@ mod tests {
         starts: UnboundedSender<(EndpointAddress, TaskType)>,
     }
 
-    impl AssociationInformation for TaskStarts {
-        fn task_start(&mut self, task_type: TaskType, _: FunctionCode, _: Sequence) {
+    impl ReadHandler for TaskStarts {}
+
+    impl MasterApplication for TaskStarts {
+        type RequestReader = NoReader;
+        type FileReader = NoReader;
+
+        fn on_task_start(&mut self, task_type: TaskType, _: FunctionCode, _: Sequence) {
             self.starts.send((self.address, task_type)).unwrap();
         }
     }
@@ -566,25 +563,23 @@ mod tests {
     fn reporting(
         address: EndpointAddress,
         starts: &UnboundedSender<(EndpointAddress, TaskType)>,
-    ) -> Box<dyn AssociationInformation> {
-        Box::new(TaskStarts {
+    ) -> TaskStarts {
+        TaskStarts {
             address,
             starts: starts.clone(),
-        })
+        }
     }
 
     /// Add an association whose information reports its task starts on `starts`
     fn add_reporting<'a>(
-        builder: &'a mut MasterBuilder,
+        builder: &'a mut MasterBuilder<TaskStarts>,
         address: EndpointAddress,
         starts: &UnboundedSender<(EndpointAddress, TaskType)>,
-    ) -> AssociationBuilder<'a> {
+    ) -> AssociationBuilder<'a, TaskStarts> {
         builder
             .add_association(
                 address,
                 AssociationConfig::quiet(),
-                null(),
-                null(),
                 reporting(address, starts),
             )
             .unwrap()
@@ -613,7 +608,7 @@ mod tests {
     async fn associations_added_before_the_run_get_their_handlers_and_polls() {
         watchdog(async {
             let (listener, client) = silent_peer().await;
-            let (mut builder, channel) = MasterBuilder::new(config());
+            let (mut builder, channel) = MasterBuilder::<TaskStarts>::new(config());
             builder.enable();
             let (tx, mut starts) = unbounded_channel();
             let mut first = add_reporting(&mut builder, endpoint(2048), &tx);
@@ -645,8 +640,6 @@ mod tests {
                 .add_association(
                     endpoint(4096),
                     AssociationConfig::quiet(),
-                    null(),
-                    null(),
                     reporting(endpoint(4096), &tx),
                 )
                 .await
@@ -670,14 +663,14 @@ mod tests {
     async fn associations_added_before_the_run_start_in_the_order_added() {
         watchdog(async {
             let (listener, client) = silent_peer().await;
-            let (mut builder, _channel) = MasterBuilder::new(config());
+            let (mut builder, _channel) = MasterBuilder::<TaskStarts>::new(config());
             builder.enable();
             let (tx, mut starts) = unbounded_channel();
             for address in [endpoint(2048), endpoint(1024)] {
                 let config =
                     AssociationConfig::quiet().startup_integrity_classes(Classes::class0());
                 let _association = builder
-                    .add_association(address, config, null(), null(), reporting(address, &tx))
+                    .add_association(address, config, reporting(address, &tx))
                     .unwrap();
             }
             tokio::spawn(builder.tcp_client(client).run());
@@ -697,7 +690,7 @@ mod tests {
     async fn polls_added_before_the_run_keep_the_ids_of_their_handles() {
         watchdog(async {
             let (listener, client) = silent_peer().await;
-            let (mut builder, _channel) = MasterBuilder::new(config());
+            let (mut builder, _channel) = MasterBuilder::<TaskStarts>::new(config());
             builder.enable();
             let (tx, mut starts) = unbounded_channel();
             let mut association = add_reporting(&mut builder, endpoint(1024), &tx);
@@ -730,7 +723,7 @@ mod tests {
     async fn the_timers_of_polls_added_before_the_run_start_when_it_runs() {
         watchdog(async {
             let (listener, client) = silent_peer().await;
-            let (mut builder, _channel) = MasterBuilder::new(config());
+            let (mut builder, _channel) = MasterBuilder::<TaskStarts>::new(config());
             builder.enable();
             let (tx, mut starts) = unbounded_channel();
             let mut association = add_reporting(&mut builder, endpoint(1024), &tx);
@@ -757,7 +750,8 @@ mod tests {
     async fn requests_made_before_the_run_are_served_once_it_runs() {
         watchdog(async {
             let level: crate::decode::DecodeLevel = crate::decode::AppDecodeLevel::Header.into();
-            let (builder, channel) = MasterBuilder::new(config().decode_level(level));
+            let (builder, channel) =
+                MasterBuilder::<NullHandler>::new(config().decode_level(level));
             let answer = tokio::spawn({
                 let channel = channel.clone();
                 async move { channel.get_decode_level().await }
@@ -776,7 +770,7 @@ mod tests {
     #[tokio::test]
     async fn dropping_a_task_that_never_ran_fails_the_requests_waiting_for_it() {
         watchdog(async {
-            let (builder, channel) = MasterBuilder::new(config());
+            let (builder, channel) = MasterBuilder::<NullHandler>::new(config());
             let answer = tokio::spawn({
                 let channel = channel.clone();
                 async move { channel.get_decode_level().await }

@@ -24,7 +24,9 @@ use crate::master::error::{
 use crate::master::file::BlockNumber;
 use crate::master::file::{FileError, FileErrorKind};
 use crate::master::Channel;
-use crate::master::{AssociationHandle, MasterChannel, PollHandle, UdpMasterChannel};
+use crate::master::{
+    AssociationHandle, MasterApplication, MasterChannel, PollHandle, UdpMasterChannel,
+};
 use crate::outstation::database::{AttrDefError, AttrDefErrorKind};
 
 /// Construct a [`Shutdown`] value for FFI promise drop handlers.
@@ -33,10 +35,21 @@ pub fn shutdown() -> Shutdown {
 }
 
 /// The queue to a master task, which both kinds of channel share
-#[derive(Clone, Debug)]
-pub struct Requests(pub(crate) Channel);
+pub struct Requests<A: MasterApplication>(pub(crate) Channel<A>);
 
-impl Requests {
+impl<A: MasterApplication> Clone for Requests<A> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<A: MasterApplication> std::fmt::Debug for Requests<A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Requests").field(&self.0).finish()
+    }
+}
+
+impl<A: MasterApplication> Requests<A> {
     /// Shut the master down
     pub fn shutdown(&self) {
         self.0.shutdown();
@@ -63,31 +76,34 @@ impl Requests {
     }
 }
 
-impl From<&MasterChannel> for Requests {
-    fn from(channel: &MasterChannel) -> Self {
+impl<A: MasterApplication> From<&MasterChannel<A>> for Requests<A> {
+    fn from(channel: &MasterChannel<A>) -> Self {
         Self(channel.inner().clone())
     }
 }
 
-impl From<&UdpMasterChannel> for Requests {
-    fn from(channel: &UdpMasterChannel) -> Self {
+impl<A: MasterApplication> From<&UdpMasterChannel<A>> for Requests<A> {
+    fn from(channel: &UdpMasterChannel<A>) -> Self {
         Self(channel.inner().clone())
     }
 }
 
 /// A handle to the association with `address` on the master `requests` reach, which the bindings
 /// identify by address
-pub fn association(address: EndpointAddress, requests: &Requests) -> AssociationHandle {
+pub fn association<A: MasterApplication>(
+    address: EndpointAddress,
+    requests: &Requests<A>,
+) -> AssociationHandle<A> {
     AssociationHandle::new(address, requests.0.clone())
 }
 
 /// A handle to the poll with `id` on `association`, which the bindings identify by id
-pub fn poll(association: AssociationHandle, id: u64) -> PollHandle {
+pub fn poll<A: MasterApplication>(association: AssociationHandle<A>, id: u64) -> PollHandle<A> {
     PollHandle::new(association, id)
 }
 
 /// The id by which the bindings identify `poll`
-pub fn poll_id(poll: &PollHandle) -> u64 {
+pub fn poll_id<A: MasterApplication>(poll: &PollHandle<A>) -> u64 {
     poll.id
 }
 

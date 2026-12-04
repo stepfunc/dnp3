@@ -194,7 +194,7 @@ object PrefixedVariationModule extends Module {
     }
 
     bracket("impl<'a, I> PrefixedVariation<'a, I> where I : Index") {
-      bracket("pub(crate) fn extract_measurements_to<H: ReadHandler + ?Sized>(&self, cto: Option<Time>, handler: &mut H) -> bool") {
+      bracket("pub(crate) fn extract_measurements_to<H: MeasurementHandler + ?Sized>(&self, cto: Option<Time>, handler: &mut H) -> bool") {
         bracket("match self") {
           variations.flatMap(extractMatcher).iterator
         }

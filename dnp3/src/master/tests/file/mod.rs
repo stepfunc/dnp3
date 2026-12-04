@@ -10,7 +10,7 @@ use scursor::WriteCursor;
 
 use crate::app::format::free_format::FreeFormat;
 use crate::app::format::write::HeaderWriter;
-use crate::app::{FileStatus, FunctionCode, Group70Var4, Group70Var5, MaybeAsync};
+use crate::app::{FileStatus, FunctionCode, Group70Var4, Group70Var5};
 use crate::master::{FileAction, FileError, FileReader};
 
 mod auth_file;
@@ -66,8 +66,8 @@ impl FileReader for RecordingReader {
         self.record(ReaderEvent::Opened(size))
     }
 
-    fn block_received(&mut self, block_num: u32, data: &[u8]) -> MaybeAsync<FileAction> {
-        MaybeAsync::ready(self.record(ReaderEvent::Block(block_num, data.to_vec())))
+    async fn block_received(&mut self, block_num: u32, data: &[u8]) -> FileAction {
+        self.record(ReaderEvent::Block(block_num, data.to_vec()))
     }
 
     fn aborted(&mut self, err: FileError) {

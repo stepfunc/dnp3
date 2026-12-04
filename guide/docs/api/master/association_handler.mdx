@@ -16,6 +16,11 @@ succeeded.
 
 Either way, the time comes from your [AssociationHandler](#associationhandler).
 
+:::note
+In Rust, the time comes from `MasterApplication::current_time`, which receives the system time and returns the time
+to send. The bindings keep the separate `AssociationHandler` interface this page describes.
+:::
+
 ## Choosing a procedure
 
 | Procedure | Use it for |
@@ -50,11 +55,12 @@ values={[
 <TabItem value="Rust">
 
 ```rust
-{{#include ../examples/master/src/main.rs:association_handler}}
+{{#include ../examples/master/src/main.rs:master_application}}
 ```
 
 :::note
-In Rust, `get_current_time` returns the system time by default, so the example doesn't implement it.
+In Rust, `current_time` returns the system time it's given by default, so the example doesn't implement it. Override it
+to return another time, or `None` when you don't have a trustworthy one.
 :::
 
 </TabItem>

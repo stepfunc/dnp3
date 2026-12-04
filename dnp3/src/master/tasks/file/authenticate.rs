@@ -10,6 +10,7 @@ use crate::app::FunctionCode;
 use crate::master::error::TaskErrorKind;
 use crate::master::file::FileErrorKind;
 use crate::master::tasks::{NonReadTask, OneShot, OneShotRequest};
+use crate::master::MasterApplication;
 use crate::master::{AuthKey, FileCredentials, TaskType};
 
 pub(crate) struct AuthFileRequest {
@@ -36,7 +37,7 @@ impl OneShotRequest for AuthFileRequest {
         super::parse_auth_response(response.objects?.get_only_header()?)
     }
 
-    fn wrap(task: OneShot<Self>) -> NonReadTask {
+    fn wrap<A: MasterApplication>(task: OneShot<Self>) -> NonReadTask<A> {
         NonReadTask::AuthFile(task)
     }
 }

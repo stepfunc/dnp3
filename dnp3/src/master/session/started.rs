@@ -13,7 +13,7 @@ use crate::master::error::{TaskError, TaskErrorKind};
 use crate::master::promise::Promise;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
 use crate::master::tasks::{NonReadDone, NonReadStep, NonReadTask, ReadTask, SolicitedTask};
-use crate::master::TaskType;
+use crate::master::{MasterApplication, TaskType};
 use crate::transport::FragmentAddr;
 
 /// A task the scheduler started
@@ -34,11 +34,11 @@ pub(super) struct TaskMeta {
 impl TaskMeta {
     /// Start a task, telling the association's information callback, before its first request
     /// takes a sequence
-    pub(super) fn start<C: MasterClock>(
+    pub(super) fn start<A: MasterApplication, C: MasterClock>(
         dest: FragmentAddr,
         task_type: TaskType,
         function: FunctionCode,
-        associations: &mut AssociationMap<C>,
+        associations: &mut AssociationMap<A, C>,
     ) -> Self {
         if let Ok(assoc) = associations.get_mut(dest.link) {
             assoc.notify_task_start(task_type, function, assoc.seq());
@@ -57,9 +57,9 @@ impl TaskMeta {
     /// Tell the association's information callback how the task ended. On success, with the
     /// function it started with and the sequence of its last request, or for a read, of its last
     /// fragment
-    fn notify_end<C: MasterClock>(
+    fn notify_end<A: MasterApplication, C: MasterClock>(
         self,
-        association: &mut Association<C>,
+        association: &mut Association<A, C>,
         result: Result<Sequence, TaskErrorKind>,
     ) {
         match result {
@@ -69,10 +69,10 @@ impl TaskMeta {
     }
 }
 
-impl Started<SolicitedTask> {
+impl<A: MasterApplication> Started<SolicitedTask<A>> {
     pub(super) fn fail<C: MasterClock>(
         self,
-        associations: &mut AssociationMap<C>,
+        associations: &mut AssociationMap<A, C>,
         err: TaskErrorKind,
     ) {
         let Self { task, meta } = self;
@@ -83,11 +83,11 @@ impl Started<SolicitedTask> {
     }
 }
 
-impl Started<ReadTask> {
+impl<A: MasterApplication> Started<ReadTask<A>> {
     /// Complete a read whose last fragment arrived, with the sequence of that fragment
     pub(super) fn complete<C: MasterClock>(
         self,
-        associations: &mut AssociationMap<C>,
+        associations: &mut AssociationMap<A, C>,
         outcome: &ReadOutcome,
         seq: Sequence,
     ) {
@@ -105,7 +105,7 @@ impl Started<ReadTask> {
 
     pub(super) fn fail<C: MasterClock>(
         self,
-        associations: &mut AssociationMap<C>,
+        associations: &mut AssociationMap<A, C>,
         err: TaskErrorKind,
     ) {
         match associations.get_mut(self.meta.dest.link) {
@@ -118,10 +118,10 @@ impl Started<ReadTask> {
     }
 }
 
-impl Started<NonReadTask> {
+impl<A: MasterApplication> Started<NonReadTask<A>> {
     pub(super) fn fail<C: MasterClock>(
         self,
-        associations: &mut AssociationMap<C>,
+        associations: &mut AssociationMap<A, C>,
         err: TaskErrorKind,
     ) {
         match associations.get_mut(self.meta.dest.link) {
@@ -134,11 +134,11 @@ impl Started<NonReadTask> {
     }
 }
 
-impl Started<NonReadDone> {
+impl<A: MasterApplication> Started<NonReadDone<A>> {
     /// Complete a non-read task that is done, whose last request had this sequence
     pub(super) fn complete<C: MasterClock>(
         self,
-        associations: &mut AssociationMap<C>,
+        associations: &mut AssociationMap<A, C>,
         seq: Sequence,
     ) {
         match associations.get_mut(self.meta.dest.link) {
@@ -151,11 +151,11 @@ impl Started<NonReadDone> {
     }
 }
 
-impl Started<NonReadStep> {
+impl<A: MasterApplication> Started<NonReadStep<A>> {
     /// Fail a task that has another request to send, or that is done, replacing its outcome
     pub(super) fn fail<C: MasterClock>(
         self,
-        associations: &mut AssociationMap<C>,
+        associations: &mut AssociationMap<A, C>,
         err: TaskErrorKind,
     ) {
         let task = match self.task {
@@ -172,9 +172,9 @@ impl Started<NonReadStep> {
 
 impl Started<CommandNoAckTask> {
     /// Complete a command once it's written, with the sequence of its request
-    pub(super) fn complete<C: MasterClock>(
+    pub(super) fn complete<A: MasterApplication, C: MasterClock>(
         self,
-        associations: &mut AssociationMap<C>,
+        associations: &mut AssociationMap<A, C>,
         seq: Sequence,
     ) {
         self.task.complete();
@@ -183,9 +183,9 @@ impl Started<CommandNoAckTask> {
         }
     }
 
-    pub(super) fn fail<C: MasterClock>(
+    pub(super) fn fail<A: MasterApplication, C: MasterClock>(
         self,
-        associations: &mut AssociationMap<C>,
+        associations: &mut AssociationMap<A, C>,
         err: TaskErrorKind,
     ) {
         self.task.on_task_error(err);

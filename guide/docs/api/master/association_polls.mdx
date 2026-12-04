@@ -92,7 +92,8 @@ Call `read` to read once. It completes when the outstation's whole response has 
 association's `ReadHandler`. In Rust it's a method of the `AssociationHandle`; in the bindings it's a `MasterChannel` method
 that takes the association id.
 
-To send one read's values somewhere else, call `read_with_handler` (`readWithHandler` in the bindings) with a `ReadHandler`
-of your own. That read's values go to the handler you pass instead of the association's.
+To send one read's values somewhere else, call `readWithHandler` (`read_with` in Rust) with a `ReadHandler` of your own.
+That read's values go to the handler you pass instead of the association's. In Rust, it's a value of the application's
+`RequestReader` type.
 
 The [device attributes example](./attributes.mdx#reading-attributes) is a one-time read.

@@ -4,11 +4,13 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::fmt::Debug;
+use std::future::Future;
+
 use crate::app::file::{FileStatus, FileType, Permissions};
 use crate::app::parse::parser::SingleHeaderError;
-use crate::app::{MaybeAsync, ObjectParseError, Shutdown, Timestamp};
+use crate::app::{ObjectParseError, Shutdown, Timestamp};
 use crate::master::error::{TaskError, TaskErrorKind};
-use std::fmt::Debug;
 
 /// Credentials for obtaining a file authorization token from the outstation
 #[derive(Clone)]
@@ -320,7 +322,9 @@ impl FileAction {
 }
 
 /// Callbacks for reading a file
-pub trait FileReader: Send + Sync + 'static {
+///
+/// The reader is told how the read ends exactly once: [`Self::completed`] or [`Self::aborted`].
+pub trait FileReader {
     /// Called when the file is successfully opened
     ///
     /// May optionally abort the operation
@@ -328,9 +332,12 @@ pub trait FileReader: Send + Sync + 'static {
 
     /// Called when the next block is received
     ///
-    /// Returning ['FileAction::Abort'] will abort the transfer. This allows the application abort
+    /// Returning [`FileAction::Abort`] will abort the transfer. This allows the application abort
     /// on internal errors like being or by user request.
-    fn block_received(&mut self, block_num: u32, data: &[u8]) -> MaybeAsync<FileAction>;
+    ///
+    /// It can be written as an `async fn`. The master awaits it before it requests the next
+    /// block, and waits for nothing else meanwhile.
+    fn block_received(&mut self, block_num: u32, data: &[u8]) -> impl Future<Output = FileAction>;
 
     /// Called when the transfer is aborted before completion due to an error or user request
     ///

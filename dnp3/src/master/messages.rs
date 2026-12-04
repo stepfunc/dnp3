@@ -7,31 +7,30 @@
 use crate::app::Shutdown;
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
-use crate::master::association::AssociationCallbacks;
 use crate::master::error::{AssociationError, PollErrorKind, TaskErrorKind};
 use crate::master::poll::PollMsg;
 use crate::master::promise::Promise;
 use crate::master::tasks::QueuedTask;
-use crate::master::AssociationConfig;
+use crate::master::{AssociationConfig, MasterApplication};
 use crate::transport::FragmentAddr;
 use crate::util::lifecycle::Enabled;
 
 /// Messages sent from the handles to the master task via an mpsc.
-pub(crate) enum Message {
+pub(crate) enum Message<A: MasterApplication> {
     /// Message to send to the master
-    Master(MasterMsg),
+    Master(MasterMsg<A>),
     /// Message to send to an association
-    Association(AssociationMsg),
+    Association(AssociationMsg<A>),
 }
 
-pub(crate) enum MasterMsg {
+pub(crate) enum MasterMsg<A: MasterApplication> {
     /// enable or disable communication
     EnableCommunication(Enabled),
     /// Add an association to the master
     AddAssociation(
         FragmentAddr,
         AssociationConfig,
-        AssociationCallbacks,
+        A,
         Promise<Result<(), AssociationError>>,
     ),
     /// Remove an association from the master
@@ -42,25 +41,25 @@ pub(crate) enum MasterMsg {
     GetDecodeLevel(Promise<Result<DecodeLevel, Shutdown>>),
 }
 
-pub(crate) struct AssociationMsg {
+pub(crate) struct AssociationMsg<A: MasterApplication> {
     pub(crate) address: EndpointAddress,
-    pub(crate) details: AssociationMsgType,
+    pub(crate) details: AssociationMsgType<A>,
 }
 
-pub(crate) enum AssociationMsgType {
+pub(crate) enum AssociationMsgType<A: MasterApplication> {
     /// Queue an I/O task for execution later
-    QueueTask(QueuedTask),
+    QueueTask(QueuedTask<A>),
     /// Modify polls
     Poll(PollMsg),
 }
 
-impl AssociationMsg {
+impl<A: MasterApplication> AssociationMsg<A> {
     pub(crate) fn on_association_failure(self) {
         self.details.on_association_failure(self.address);
     }
 }
 
-impl AssociationMsgType {
+impl<A: MasterApplication> AssociationMsgType<A> {
     pub(crate) fn on_association_failure(self, address: EndpointAddress) {
         match self {
             AssociationMsgType::QueueTask(task) => {
