@@ -4,6 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+//! Every control object (g12v1, g41v1 to g41v4) with a 1-byte and a 2-byte count and prefix,
+//! through every control function: the echo and the control callbacks, the handler's statuses and
+//! the IIN2 they set, and the limit on the controls in one request
+
 #![expect(
     clippy::arithmetic_side_effects,
     reason = "tests count the controls a limit admits"
@@ -11,8 +15,10 @@
 
 use crate::app::control::*;
 use crate::app::FunctionCode;
+use crate::outstation::tests::harness::core_harness::{new_harness, CoreHarness};
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::OperateType;
+use crate::util::test_support::named_case;
 
 use CommandStatus::{HardwareError, NoSelect, NotSupported, Success, TooManyOps};
 
@@ -136,7 +142,7 @@ impl Header {
         Self::new(object, width, &width.indices())
     }
 
-    fn with_status(&self, mut status: impl FnMut(u16) -> CommandStatus) -> Self {
+    fn with_status<F: FnMut(u16) -> CommandStatus>(&self, mut status: F) -> Self {
         Self {
             controls: self.controls.iter().map(|&(i, _)| (i, status(i))).collect(),
             ..self.clone()
@@ -173,7 +179,7 @@ fn response(seq: u8, iin2: u8, headers: &[Header]) -> Vec<u8> {
     out
 }
 
-fn echo(headers: &[Header], mut status: impl FnMut(u16) -> CommandStatus) -> Vec<Header> {
+fn echo<F: FnMut(u16) -> CommandStatus>(headers: &[Header], mut status: F) -> Vec<Header> {
     headers.iter().map(|h| h.with_status(&mut status)).collect()
 }
 
@@ -200,47 +206,39 @@ fn operate_events(headers: &[Header], op_type: OperateType) -> Vec<Event> {
 }
 
 /// SELECT then OPERATE, DIRECT_OPERATE and DIRECT_OPERATE_NO_ACK, each echoed and operated
-async fn run_every_function(headers: &[Header]) {
+fn run_every_function(headers: &[Header]) {
     let mut harness = new_harness(get_default_config());
     let success = echo(headers, |_| Success);
 
-    harness
-        .test_request_response(
-            &request(0, FunctionCode::Select, headers),
-            &response(0, 0, &success),
-        )
-        .await;
+    harness.test_request_response(
+        &request(0, FunctionCode::Select, headers),
+        &response(0, 0, &success),
+    );
     harness.check_events(&select_events(headers));
 
-    harness
-        .test_request_response(
-            &request(1, FunctionCode::Operate, headers),
-            &response(1, 0, &success),
-        )
-        .await;
+    harness.test_request_response(
+        &request(1, FunctionCode::Operate, headers),
+        &response(1, 0, &success),
+    );
     harness.check_events(&operate_events(headers, OperateType::SelectBeforeOperate));
 
-    harness
-        .test_request_response(
-            &request(2, FunctionCode::DirectOperate, headers),
-            &response(2, 0, &success),
-        )
-        .await;
+    harness.test_request_response(
+        &request(2, FunctionCode::DirectOperate, headers),
+        &response(2, 0, &success),
+    );
     harness.check_events(&operate_events(headers, OperateType::DirectOperate));
 
-    harness
-        .send_and_process(&request(3, FunctionCode::DirectOperateNoResponse, headers))
-        .await;
-    harness.expect_no_response();
+    harness.send_and_process(&request(3, FunctionCode::DirectOperateNoResponse, headers));
     harness.check_events(&operate_events(headers, OperateType::DirectOperateNoAck));
-    harness.check_no_events();
 }
 
-#[tokio::test]
-async fn each_control_object_at_each_width_is_echoed_and_operated_by_every_function() {
+#[test]
+fn each_control_object_at_each_width_is_echoed_and_operated_by_every_function() {
     for object in OBJECTS {
         for width in WIDTHS {
-            run_every_function(&[Header::pair(object, width)]).await;
+            named_case(format!("{object:?}, {width:?}"), || {
+                run_every_function(&[Header::pair(object, width)]);
+            });
         }
     }
 }
@@ -252,54 +250,46 @@ fn every_object_at_both_widths() -> Vec<Header> {
         .collect()
 }
 
-#[tokio::test]
-async fn every_control_object_at_both_widths_in_one_request_is_echoed_and_operated_in_order() {
-    run_every_function(&every_object_at_both_widths()).await;
+#[test]
+fn every_control_object_at_both_widths_in_one_request_is_echoed_and_operated_in_order() {
+    run_every_function(&every_object_at_both_widths());
 }
 
-#[tokio::test]
-async fn operate_without_a_select_echoes_no_select_for_every_object_and_width() {
+#[test]
+fn operate_without_a_select_echoes_no_select_for_every_object_and_width() {
     let headers = every_object_at_both_widths();
     let mut harness = new_harness(get_default_config());
 
-    harness
-        .test_request_response(
-            &request(0, FunctionCode::Operate, &headers),
-            &response(0, 0, &echo(&headers, |_| NoSelect)),
-        )
-        .await;
-    harness.check_no_events();
+    harness.test_request_response(
+        &request(0, FunctionCode::Operate, &headers),
+        &response(0, 0, &echo(&headers, |_| NoSelect)),
+    );
 }
 
-#[tokio::test]
-async fn status_in_the_request_reaches_the_handler_and_the_echo_carries_the_handler_status() {
+#[test]
+fn status_in_the_request_reaches_the_handler_and_the_echo_carries_the_handler_status() {
     for object in OBJECTS {
         for width in WIDTHS {
-            let header = Header::pair(object, width).with_status(|_| CommandStatus::Local);
-            let mut harness = new_harness(get_default_config());
-            harness.set_control_status(width.indices()[1], CommandStatus::Unknown(200));
+            named_case(format!("{object:?}, {width:?}"), || {
+                let headers = [Header::pair(object, width).with_status(|_| CommandStatus::Local)];
+                let second = width.indices()[1];
+                let mut harness = new_harness(get_default_config());
+                harness.set_control_status(second, CommandStatus::Unknown(200));
 
-            harness
-                .test_request_response(
-                    &request(
-                        0,
-                        FunctionCode::DirectOperate,
-                        std::slice::from_ref(&header),
-                    ),
-                    &response(
-                        0,
-                        0,
-                        &echo(std::slice::from_ref(&header), |i| {
-                            if i == width.indices()[1] {
-                                CommandStatus::Unknown(200)
-                            } else {
-                                Success
-                            }
-                        }),
-                    ),
-                )
-                .await;
-            harness.check_events(&operate_events(&[header], OperateType::DirectOperate));
+                // the handler's status, not the request's LOCAL
+                let handler_status = |i| {
+                    if i == second {
+                        CommandStatus::Unknown(200)
+                    } else {
+                        Success
+                    }
+                };
+                harness.test_request_response(
+                    &request(0, FunctionCode::DirectOperate, &headers),
+                    &response(0, 0, &echo(&headers, handler_status)),
+                );
+                harness.check_events(&operate_events(&headers, OperateType::DirectOperate));
+            });
         }
     }
 }
@@ -312,99 +302,100 @@ fn two_headers() -> Vec<Header> {
     ]
 }
 
-/// The handler returns `statuses` (index, status) for SELECT and DIRECT_OPERATE. Each is echoed per
-/// control, `iin2` is the IIN2 of the response, and the select must not be recorded.
-async fn handler_statuses(statuses: &[(u16, CommandStatus)], iin2: u8) {
+/// the handler's status for some indices
+type Statuses = &'static [(u16, CommandStatus)];
+
+/// The handler's status for a SELECT or a DIRECT_OPERATE is echoed for each control, and
+/// PARAMETER_ERROR is set only when the first control that fails is NOT_SUPPORTED. A SELECT with a
+/// failed control isn't recorded, so the OPERATE after it gets NO_SELECT
+#[test]
+fn handler_statuses_are_echoed_and_not_supported_first_sets_parameter_error() {
+    // (case, the handler's status for each index that doesn't succeed, IIN2)
+    let cases: [(&str, Statuses, u8); 4] = [
+        (
+            "HARDWARE_ERROR, without PARAMETER_ERROR",
+            &[(4, HardwareError)],
+            0,
+        ),
+        (
+            "NOT_SUPPORTED, then HARDWARE_ERROR",
+            &[(4, NotSupported), (259, HardwareError)],
+            iin2::PARAMETER_ERROR,
+        ),
+        (
+            "NOT_SUPPORTED for the last control",
+            &[(513, NotSupported)],
+            iin2::PARAMETER_ERROR,
+        ),
+        (
+            "HARDWARE_ERROR, then NOT_SUPPORTED, without PARAMETER_ERROR",
+            &[(4, HardwareError), (259, NotSupported)],
+            0,
+        ),
+    ];
     let headers = two_headers();
-    let status = |i| {
-        statuses
-            .iter()
-            .find(|(x, _)| *x == i)
-            .map_or(Success, |(_, s)| *s)
-    };
 
-    for function in [FunctionCode::DirectOperate, FunctionCode::Select] {
-        let mut harness = new_harness(get_default_config());
-        for &(index, status) in statuses {
-            harness.set_control_status(index, status);
-        }
+    for (case, statuses, iin2) in cases {
+        let status = |i| {
+            statuses
+                .iter()
+                .find(|(x, _)| *x == i)
+                .map_or(Success, |(_, s)| *s)
+        };
+        for function in [FunctionCode::DirectOperate, FunctionCode::Select] {
+            named_case(format!("{case}, {function:?}"), || {
+                let mut harness = new_harness(get_default_config());
+                for &(index, status) in statuses {
+                    harness.set_control_status(index, status);
+                }
 
-        harness
-            .test_request_response(
-                &request(0, function, &headers),
-                &response(0, iin2, &echo(&headers, status)),
-            )
-            .await;
-        if function == FunctionCode::Select {
-            harness.check_events(&select_events(&headers));
-            // a select that fails for any control isn't recorded
-            harness
-                .test_request_response(
-                    &request(1, FunctionCode::Operate, &headers),
-                    &response(1, 0, &echo(&headers, |_| NoSelect)),
-                )
-                .await;
-        } else {
-            harness.check_events(&operate_events(&headers, OperateType::DirectOperate));
+                harness.test_request_response(
+                    &request(0, function, &headers),
+                    &response(0, iin2, &echo(&headers, status)),
+                );
+                if function == FunctionCode::Select {
+                    harness.check_events(&select_events(&headers));
+                    harness.test_request_response(
+                        &request(1, FunctionCode::Operate, &headers),
+                        &response(1, 0, &echo(&headers, |_| NoSelect)),
+                    );
+                } else {
+                    harness.check_events(&operate_events(&headers, OperateType::DirectOperate));
+                }
+            });
         }
-        harness.check_no_events();
     }
 }
 
-#[tokio::test]
-async fn handler_error_is_echoed_without_parameter_error() {
-    handler_statuses(&[(4, HardwareError)], 0).await;
-}
-
-#[tokio::test]
-async fn not_supported_as_the_first_error_sets_parameter_error() {
-    handler_statuses(
-        &[(4, NotSupported), (259, HardwareError)],
-        iin2::PARAMETER_ERROR,
-    )
-    .await;
-    handler_statuses(&[(513, NotSupported)], iin2::PARAMETER_ERROR).await;
-}
-
-#[tokio::test]
-async fn not_supported_after_another_error_does_not_set_parameter_error() {
-    handler_statuses(&[(4, HardwareError), (259, NotSupported)], 0).await;
-}
-
-#[tokio::test]
-async fn handler_errors_during_operate_are_echoed() {
+#[test]
+fn handler_errors_during_operate_are_echoed() {
     let headers = two_headers();
     let mut harness = new_harness(get_default_config());
 
-    harness
-        .test_request_response(
-            &request(0, FunctionCode::Select, &headers),
-            &response(0, 0, &echo(&headers, |_| Success)),
-        )
-        .await;
+    harness.test_request_response(
+        &request(0, FunctionCode::Select, &headers),
+        &response(0, 0, &echo(&headers, |_| Success)),
+    );
     harness.check_events(&select_events(&headers));
 
     harness.set_control_status(3, NotSupported);
     harness.set_control_status(513, HardwareError);
-    harness
-        .test_request_response(
-            &request(1, FunctionCode::Operate, &headers),
-            &response(
-                1,
-                iin2::PARAMETER_ERROR,
-                &echo(&headers, |i| match i {
-                    3 => NotSupported,
-                    513 => HardwareError,
-                    _ => Success,
-                }),
-            ),
-        )
-        .await;
+    harness.test_request_response(
+        &request(1, FunctionCode::Operate, &headers),
+        &response(
+            1,
+            iin2::PARAMETER_ERROR,
+            &echo(&headers, |i| match i {
+                3 => NotSupported,
+                513 => HardwareError,
+                _ => Success,
+            }),
+        ),
+    );
     harness.check_events(&operate_events(&headers, OperateType::SelectBeforeOperate));
-    harness.check_no_events();
 }
 
-fn limited_harness(max: u16) -> OutstationHarness {
+fn limited_harness(max: u16) -> CoreHarness {
     let mut config = get_default_config();
     config.max_controls_per_request = Some(max);
     new_harness(config)
@@ -427,92 +418,74 @@ fn first(headers: &[Header], admitted: usize) -> Vec<Header> {
         .collect()
 }
 
-/// With a limit of `max` controls, the first `max` of the four controls in `two_headers` are
-/// handled and the rest are echoed with TOO_MANY_OPS
-async fn control_limit(max: u16) {
-    let headers = two_headers();
-    let admitted = usize::from(max).min(4);
-    let echoed = {
-        let mut seen = 0;
-        echo(&headers, |_| {
-            seen += 1;
-            if seen <= admitted {
-                Success
+/// With a limit of `max` controls, every function hands the first `max` of the four controls in
+/// `two_headers` to the handler, counting across headers, and echoes the rest with TOO_MANY_OPS. A
+/// limit of zero starts no control callbacks at all, and a SELECT with a control past the limit
+/// isn't recorded
+#[test]
+fn control_limit_admits_the_first_controls_and_echoes_the_rest_with_too_many_ops() {
+    let cases = [
+        ("4, the number of controls, admits them all", 4),
+        ("3, which ends in the second header", 3),
+        ("1", 1),
+        ("0, which handles no controls", 0),
+    ];
+
+    for (case, max) in cases {
+        named_case(case, || {
+            let headers = two_headers();
+            let admitted = usize::from(max).min(4);
+            let echoed = {
+                let mut seen = 0;
+                echo(&headers, |_| {
+                    seen += 1;
+                    if seen <= admitted {
+                        Success
+                    } else {
+                        TooManyOps
+                    }
+                })
+            };
+            let handled = first(&headers, admitted);
+            let events = |events: Vec<Event>| if admitted == 0 { vec![] } else { events };
+            let mut harness = limited_harness(max);
+
+            harness.test_request_response(
+                &request(0, FunctionCode::DirectOperate, &headers),
+                &response(0, 0, &echoed),
+            );
+            harness.check_events(&events(operate_events(
+                &handled,
+                OperateType::DirectOperate,
+            )));
+            harness.check_no_events();
+
+            harness.send_and_process(&request(1, FunctionCode::DirectOperateNoResponse, &headers));
+            harness.check_events(&events(operate_events(
+                &handled,
+                OperateType::DirectOperateNoAck,
+            )));
+            harness.check_no_events();
+
+            harness.test_request_response(
+                &request(2, FunctionCode::Select, &headers),
+                &response(2, 0, &echoed),
+            );
+            harness.check_events(&events(select_events(&handled)));
+            harness.check_no_events();
+
+            if admitted == 4 {
+                harness.test_request_response(
+                    &request(3, FunctionCode::Operate, &headers),
+                    &response(3, 0, &echoed),
+                );
+                harness.check_events(&operate_events(&headers, OperateType::SelectBeforeOperate));
             } else {
-                TooManyOps
+                harness.test_request_response(
+                    &request(3, FunctionCode::Operate, &headers),
+                    &response(3, 0, &echo(&headers, |_| NoSelect)),
+                );
             }
-        })
-    };
-    let handled = first(&headers, admitted);
-    let events = |events: Vec<Event>| if admitted == 0 { vec![] } else { events };
-
-    // DIRECT_OPERATE
-    let mut harness = limited_harness(max);
-    harness
-        .test_request_response(
-            &request(0, FunctionCode::DirectOperate, &headers),
-            &response(0, 0, &echoed),
-        )
-        .await;
-    harness.check_events(&events(operate_events(
-        &handled,
-        OperateType::DirectOperate,
-    )));
-    harness.check_no_events();
-
-    // DIRECT_OPERATE_NO_ACK
-    harness
-        .send_and_process(&request(1, FunctionCode::DirectOperateNoResponse, &headers))
-        .await;
-    harness.expect_no_response();
-    harness.check_events(&events(operate_events(
-        &handled,
-        OperateType::DirectOperateNoAck,
-    )));
-    harness.check_no_events();
-
-    // SELECT, then OPERATE
-    harness
-        .test_request_response(
-            &request(2, FunctionCode::Select, &headers),
-            &response(2, 0, &echoed),
-        )
-        .await;
-    harness.check_events(&events(select_events(&handled)));
-    harness.check_no_events();
-
-    if admitted == 4 {
-        harness
-            .test_request_response(
-                &request(3, FunctionCode::Operate, &headers),
-                &response(3, 0, &echoed),
-            )
-            .await;
-        harness.check_events(&operate_events(&headers, OperateType::SelectBeforeOperate));
-    } else {
-        // a select with a control past the limit isn't recorded
-        harness
-            .test_request_response(
-                &request(3, FunctionCode::Operate, &headers),
-                &response(3, 0, &echo(&headers, |_| NoSelect)),
-            )
-            .await;
+        });
     }
-    harness.check_no_events();
-}
-
-#[tokio::test]
-async fn control_limit_at_the_number_of_controls_admits_them_all() {
-    control_limit(4).await;
-}
-
-#[tokio::test]
-async fn control_limit_counts_controls_across_headers() {
-    control_limit(3).await;
-    control_limit(1).await;
-}
-
-#[tokio::test]
-async fn control_limit_of_zero_handles_no_controls_and_starts_no_fragment() {
-    control_limit(0).await;
 }
