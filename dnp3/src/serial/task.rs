@@ -14,66 +14,62 @@ use crate::link::error::LinkError;
 use crate::phys::PhysLayer;
 use crate::serial::{PortState, SerialPort, SerialSettings};
 use crate::session::connection::{run_connection, Connection, OpenError};
-use crate::session::Session;
+use crate::session::{RoleSession, Session};
+use crate::util::shutdown::ShutdownListener;
 
-pub(crate) struct SerialTask {
+pub(crate) struct SerialTask<S: RoleSession> {
+    session: Session<S>,
+    port: SerialLink,
+}
+
+/// The port and its retry state, which don't depend on the session, so they're compiled once
+struct SerialLink {
     path: String,
     serial_settings: SerialSettings,
     /// a port opened before the task ran, used for the first session
     held: Option<SerialStream>,
     back_off: ExponentialBackOff,
-    session: Session,
     listener: Box<dyn Listener<PortState>>,
 }
 
-impl SerialTask {
+impl<S: RoleSession> SerialTask<S> {
     /// A task running `session` over `port`, starting with `held` if it was opened already
-    pub(crate) fn new(port: SerialPort, held: Option<SerialStream>, session: Session) -> Self {
+    pub(crate) fn new(port: SerialPort, held: Option<SerialStream>, session: Session<S>) -> Self {
         Self {
-            path: port.path,
-            serial_settings: port.settings,
-            held,
-            back_off: ExponentialBackOff::new(port.retry),
             session,
-            listener: port.listener,
+            port: SerialLink {
+                path: port.path,
+                serial_settings: port.settings,
+                held,
+                back_off: ExponentialBackOff::new(port.retry),
+                listener: port.listener,
+            },
         }
     }
 
     pub(crate) async fn run(mut self) {
         run_connection(&mut self).await;
-        let Self {
-            session,
-            mut listener,
-            held,
-            ..
-        } = self;
+        let Self { session, port } = self;
+        let SerialLink {
+            mut listener, held, ..
+        } = port;
         // a port opened before the task ran, and never used, is closed before the listener hears
         // of the shutdown
         drop(held);
         session.finish().await;
         listener.update(PortState::Shutdown).get().await;
     }
+}
 
-    async fn wait(&mut self, err: impl Display + Send) -> Duration {
+impl SerialLink {
+    async fn wait(&mut self, err: impl Display) -> Duration {
         let delay = self.back_off.on_failure();
         tracing::warn!("{} - waiting {} ms to re-open port", err, delay.as_millis());
         self.listener.update(PortState::Wait(delay)).get().await;
         delay
     }
-}
 
-impl Connection for SerialTask {
-    type Peer = ();
-
-    fn session(&mut self) -> &mut Session {
-        &mut self.session
-    }
-
-    async fn disabled(&mut self) {
-        self.listener.update(PortState::Disabled).get().await;
-    }
-
-    async fn open(&mut self) -> Result<(PhysLayer, ()), OpenError> {
+    async fn open(&mut self, shutdown: &ShutdownListener) -> Result<PhysLayer, OpenError> {
         let result = match self.held.take() {
             Some(stream) => Ok(stream),
             // opening is synchronous and can't be interrupted, so the flag is checked around it
@@ -81,20 +77,38 @@ impl Connection for SerialTask {
         };
         match result {
             // a shutdown requested during the open isn't a failure to report and retry
-            Err(_) if self.session.is_shutdown() => Err(OpenError::Shutdown),
+            Err(_) if shutdown.is_shutdown() => Err(OpenError::Shutdown),
             Err(err) => Err(OpenError::Retry(self.wait(err).await)),
             Ok(serial) => {
                 self.back_off.on_success();
                 tracing::info!("serial port open");
                 // a shutdown its callback requests is seen once the session runs
                 self.listener.update(PortState::Open).get().await;
-                Ok((PhysLayer::serial(serial), ()))
+                Ok(PhysLayer::serial(serial))
             }
         }
+    }
+}
+
+impl<S: RoleSession> Connection for SerialTask<S> {
+    type Role = S;
+    type Peer = ();
+
+    fn session(&mut self) -> &mut Session<S> {
+        &mut self.session
+    }
+
+    async fn disabled(&mut self) {
+        self.port.listener.update(PortState::Disabled).get().await;
+    }
+
+    async fn open(&mut self) -> Result<(PhysLayer, ()), OpenError> {
+        let shutdown = self.session.shutdown_listener();
+        Ok((self.port.open(&shutdown).await?, ()))
     }
 
     async fn failed(&mut self, _: (), err: LinkError) -> Duration {
         // we wait here to prevent any kind of rapid retry scenario if the port opens and then immediately fails
-        self.wait(err).await
+        self.port.wait(err).await
     }
 }

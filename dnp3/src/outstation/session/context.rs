@@ -12,34 +12,30 @@ use crate::app::Timeout;
 use crate::link::EndpointAddress;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::DatabaseHandle;
-use crate::outstation::traits::{ControlHandler, OutstationApplication, OutstationInformation};
+use crate::outstation::traits::OutstationApplication;
 use crate::phys::PhysAddr;
 use crate::transport::FragmentAddr;
 use crate::util::clock::MonotonicClock;
 
 /// Protocol state, database handle, handlers, and clock owned by [`super::core::OutstationCore`]
 /// separately from its active [`super::phase::Phase`] and response [`super::response::Slots`].
-pub(super) struct SessionContext<C: MonotonicClock> {
+pub(super) struct SessionContext<A: OutstationApplication, C: MonotonicClock> {
     pub(super) config: SessionConfig,
     pub(super) parse_options: ParseOptions,
     pub(super) destination: FragmentAddr,
     pub(super) state: SessionState,
     pub(super) keep_alive: KeepAlive,
     pub(super) db: DatabaseHandle,
-    pub(super) application: Box<dyn OutstationApplication>,
-    pub(super) info: Box<dyn OutstationInformation>,
-    pub(super) control_handler: Box<dyn ControlHandler>,
+    pub(super) application: A,
     pub(super) clock: C,
 }
 
-impl<C: MonotonicClock> SessionContext<C> {
+impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
     pub(super) fn new(
         config: &OutstationConfig,
         phys_addr: PhysAddr,
         db: DatabaseHandle,
-        application: Box<dyn OutstationApplication>,
-        information: Box<dyn OutstationInformation>,
-        control_handler: Box<dyn ControlHandler>,
+        application: A,
         clock: C,
     ) -> Self {
         let session_config = SessionConfig::from(config);
@@ -57,8 +53,6 @@ impl<C: MonotonicClock> SessionContext<C> {
             keep_alive: KeepAlive::new(config.keep_alive, now),
             db,
             application,
-            info: information,
-            control_handler,
             clock,
         }
     }
@@ -76,10 +70,12 @@ impl<C: MonotonicClock> SessionContext<C> {
     /// database lock, while `event_cleared` runs inside it.
     pub(super) async fn clear_written_events(&mut self) {
         self.application.begin_confirm();
-        let state = self
-            .db
-            .with_database(|db| db.inner.clear_written_events(self.application.as_mut()));
-        self.application.end_confirm(state).get().await;
+        let application = &mut self.application;
+        let state = self.db.with_database_silent(|db| {
+            db.inner
+                .clear_written_events(&mut |id| application.event_cleared(id))
+        });
+        self.application.end_confirm(state).await;
     }
 }
 

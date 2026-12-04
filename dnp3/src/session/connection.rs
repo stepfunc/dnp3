@@ -10,7 +10,7 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::time::Duration;
 
-use super::Session;
+use super::{RoleSession, Session};
 use crate::link::error::LinkError;
 use crate::phys::PhysLayer;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
@@ -19,24 +19,26 @@ use crate::util::lifecycle::{Enabled, RunError, StopReason};
 /// it, and retries when either fails
 ///
 /// Each method reports its event to the channel's listener, if it has one.
-pub(crate) trait Connection: Send {
+pub(crate) trait Connection {
+    /// The master or outstation session the channel runs
+    type Role: RoleSession;
+
     /// What the channel remembers about an open physical layer until it closes
-    type Peer: Send;
+    type Peer;
 
     /// Keep the physical layer open until the wait after a failed session ends
     const CLOSE_AFTER_RETRY_WAIT: bool = true;
 
-    fn session(&mut self) -> &mut Session;
+    fn session(&mut self) -> &mut Session<Self::Role>;
 
     /// The session is disabled
-    fn disabled(&mut self) -> impl Future<Output = ()> + Send;
+    fn disabled(&mut self) -> impl Future<Output = ()>;
 
     /// Open the physical layer, or fail with the delay before trying again or with shutdown
-    fn open(&mut self) -> impl Future<Output = Result<(PhysLayer, Self::Peer), OpenError>> + Send;
+    fn open(&mut self) -> impl Future<Output = Result<(PhysLayer, Self::Peer), OpenError>>;
 
     /// The session failed, returning the delay before opening again, which can be zero
-    fn failed(&mut self, peer: Self::Peer, err: LinkError)
-        -> impl Future<Output = Duration> + Send;
+    fn failed(&mut self, peer: Self::Peer, err: LinkError) -> impl Future<Output = Duration>;
 }
 
 /// Why [`Connection::open`] didn't open the physical layer

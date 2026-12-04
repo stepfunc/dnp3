@@ -295,11 +295,13 @@ fn spawn_outstation(
     information: ffi::OutstationInformation,
     control_handler: ffi::ControlHandler,
 ) -> Result<*mut Outstation, ffi::ParamError> {
-    runtime.spawn(task.run(
-        Box::new(application),
-        Box::new(information),
-        Box::new(control_handler),
-    ))?;
+    let application = adapters::Application::new(
+        application,
+        information,
+        control_handler,
+        handle.get_database_handle(),
+    );
+    runtime.spawn(task.run(application))?;
     Ok(Box::into_raw(Box::new(Outstation {
         handle,
         runtime: runtime.clone(),

@@ -4,6 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::future::Future;
+
 use crate::app::control::*;
 use crate::app::gen::prefixed::PrefixedVariation;
 use crate::app::parse::count::CountSequence;
@@ -11,67 +13,60 @@ use crate::app::parse::parser::{HeaderCollection, HeaderIterator, ObjectHeader};
 use crate::app::parse::prefix::Prefix;
 use crate::app::parse::traits::Index;
 use crate::app::{QualifierCode, Variation};
-use crate::outstation::control::control_type::ControlType;
+use crate::outstation::control::control_type::{AnyControl, ControlType};
 use crate::outstation::control::prefix::PrefixWriter;
-use crate::outstation::database::DatabaseHandle;
-use crate::outstation::traits::{ControlHandler, OperateType};
+use crate::outstation::database::SilentDatabase;
+use crate::outstation::traits::{OperateType, OutstationApplication};
 
 use scursor::{WriteCursor, WriteError};
 
-pub(crate) struct ControlTransaction<'a> {
+/// The controls of one request: calls `begin_controls` before the first control reaches the
+/// application, and `end_controls` from [`Self::finish`] if one did
+pub(crate) struct ControlTransaction<'a, A: OutstationApplication> {
     started: bool,
-    handler: &'a mut dyn ControlHandler,
+    application: &'a mut A,
+    database: SilentDatabase<'a>,
 }
 
-impl<'a> ControlTransaction<'a> {
-    pub(crate) async fn execute<F, R>(
-        handler: &'a mut dyn ControlHandler,
-        database: &mut DatabaseHandle,
-        func: F,
-    ) -> R
-    where
-        F: FnOnce(&mut Self, &mut DatabaseHandle) -> R,
-    {
-        let mut tx = ControlTransaction {
+impl<'a, A: OutstationApplication> ControlTransaction<'a, A> {
+    pub(crate) fn new(application: &'a mut A, database: SilentDatabase<'a>) -> Self {
+        Self {
             started: false,
-            handler,
-        };
-
-        let ret = func(&mut tx, database);
-
-        if tx.started {
-            tx.handler.end_fragment(database).get().await
+            application,
+            database,
         }
-
-        ret
     }
 
-    fn start(&mut self) {
+    pub(crate) async fn finish(mut self) {
+        if self.started {
+            self.application.end_controls(&mut self.database).await
+        }
+    }
+
+    /// Pass one control to the application
+    async fn call(&mut self, mode: ControlMode, control: AnyControl, index: u16) -> CommandStatus {
         if !self.started {
             self.started = true;
-            self.handler.begin_fragment();
+            self.application.begin_controls();
         }
-    }
-
-    fn select<V: ControlType>(
-        &mut self,
-        control: V,
-        index: u16,
-        database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        self.start();
-        control.select(self.handler, index, database)
-    }
-
-    fn operate<V: ControlType>(
-        &mut self,
-        control: V,
-        index: u16,
-        op_type: OperateType,
-        database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        self.start();
-        control.operate(self.handler, index, op_type, database)
+        let app = &mut *self.application;
+        let db = &mut self.database;
+        match mode {
+            ControlMode::Select => match control {
+                AnyControl::Crob(c) => app.select_crob(c, index, db).await,
+                AnyControl::AnalogI32(c) => app.select_analog_output_i32(c, index, db).await,
+                AnyControl::AnalogI16(c) => app.select_analog_output_i16(c, index, db).await,
+                AnyControl::AnalogF32(c) => app.select_analog_output_f32(c, index, db).await,
+                AnyControl::AnalogF64(c) => app.select_analog_output_f64(c, index, db).await,
+            },
+            ControlMode::Operate(op) => match control {
+                AnyControl::Crob(c) => app.operate_crob(c, index, op, db).await,
+                AnyControl::AnalogI32(c) => app.operate_analog_output_i32(c, index, op, db).await,
+                AnyControl::AnalogI16(c) => app.operate_analog_output_i16(c, index, op, db).await,
+                AnyControl::AnalogF32(c) => app.operate_analog_output_f32(c, index, op, db).await,
+                AnyControl::AnalogF64(c) => app.operate_analog_output_f64(c, index, op, db).await,
+            },
+        }
     }
 }
 
@@ -94,7 +89,7 @@ impl ControlLimit {
     }
 }
 
-/// How the handler executes each control
+/// How the application executes each control
 #[derive(Copy, Clone)]
 pub(crate) enum ControlMode {
     Select,
@@ -155,6 +150,16 @@ impl<'a, I: Index> ControlObjects<'a, I> {
             Self::Group41Var4(seq) => visitor.visit(seq),
         }
     }
+
+    async fn visit_async<T: AsyncControlVisitor>(&self, visitor: &mut T) -> T::Output {
+        match self {
+            Self::Group12Var1(seq) => visitor.visit(seq).await,
+            Self::Group41Var1(seq) => visitor.visit(seq).await,
+            Self::Group41Var2(seq) => visitor.visit(seq).await,
+            Self::Group41Var3(seq) => visitor.visit(seq).await,
+            Self::Group41Var4(seq) => visitor.visit(seq).await,
+        }
+    }
 }
 
 impl ControlHeader<'_> {
@@ -162,6 +167,13 @@ impl ControlHeader<'_> {
         match self {
             Self::OneByte(objects) => objects.visit(visitor),
             Self::TwoByte(objects) => objects.visit(visitor),
+        }
+    }
+
+    async fn visit_async<T: AsyncControlVisitor>(&self, visitor: &mut T) -> T::Output {
+        match self {
+            Self::OneByte(objects) => objects.visit_async(visitor).await,
+            Self::TwoByte(objects) => objects.visit_async(visitor).await,
         }
     }
 }
@@ -223,12 +235,11 @@ impl<'a> ControlCollection<'a> {
 
     /// Execute every control within the limit and echo each with its status, returning the first
     /// error
-    pub(crate) fn execute_with_response(
+    pub(crate) async fn execute_with_response<A: OutstationApplication>(
         &self,
-        cursor: &mut WriteCursor,
+        cursor: &mut WriteCursor<'_>,
         mode: ControlMode,
-        transaction: &mut ControlTransaction,
-        database: &mut DatabaseHandle,
+        transaction: &mut ControlTransaction<'_, A>,
         limit: ControlLimit,
     ) -> Result<CommandStatus, WriteError> {
         let mut respond = Respond {
@@ -236,31 +247,28 @@ impl<'a> ControlCollection<'a> {
             executor: Executor {
                 mode,
                 transaction,
-                database,
                 limit,
             },
         };
         let mut status = CommandStatus::Success;
         for header in self.iter() {
-            status = status.first_error(header.visit(&mut respond)?);
+            status = status.first_error(header.visit_async(&mut respond).await?);
         }
         Ok(status)
     }
 
-    pub(crate) fn operate_no_ack(
+    pub(crate) async fn operate_no_ack<A: OutstationApplication>(
         &self,
-        transaction: &mut ControlTransaction,
-        database: &mut DatabaseHandle,
+        transaction: &mut ControlTransaction<'_, A>,
         limit: ControlLimit,
     ) {
         let mut executor = Executor {
             mode: ControlMode::Operate(OperateType::DirectOperateNoAck),
             transaction,
-            database,
             limit,
         };
         for header in self.iter() {
-            header.visit(&mut executor);
+            header.visit_async(&mut executor).await;
         }
     }
 }
@@ -292,6 +300,16 @@ trait ControlVisitor {
     ) -> Self::Output;
 }
 
+/// [`ControlVisitor`] for a visitor that calls the application, so it awaits
+trait AsyncControlVisitor {
+    type Output;
+
+    fn visit<I: Index, V: ControlType>(
+        &mut self,
+        seq: &CountSequence<Prefix<I, V>>,
+    ) -> impl Future<Output = Self::Output>;
+}
+
 /// Echoes each control with a fixed status
 struct Echo<'c, 'w> {
     cursor: &'c mut WriteCursor<'w>,
@@ -313,16 +331,15 @@ impl ControlVisitor for Echo<'_, '_> {
     }
 }
 
-/// Executes each control on the handler while the limit admits it
-struct Executor<'t, 'a, 'd> {
+/// Executes each control on the application while the limit admits it
+struct Executor<'t, 'a, A: OutstationApplication> {
     mode: ControlMode,
-    transaction: &'t mut ControlTransaction<'a>,
-    database: &'d mut DatabaseHandle,
+    transaction: &'t mut ControlTransaction<'a, A>,
     limit: ControlLimit,
 }
 
-impl Executor<'_, '_, '_> {
-    fn execute<V: ControlType>(&mut self, control: V, index: u16) -> CommandStatus {
+impl<A: OutstationApplication> Executor<'_, '_, A> {
+    async fn execute<V: ControlType>(&mut self, control: V, index: u16) -> CommandStatus {
         if !self.limit.admit() {
             return CommandStatus::TooManyOps;
         }
@@ -331,46 +348,42 @@ impl Executor<'_, '_, '_> {
             return CommandStatus::NotSupported;
         }
 
-        match self.mode {
-            ControlMode::Select => self.transaction.select(control, index, self.database),
-            ControlMode::Operate(op_type) => {
-                self.transaction
-                    .operate(control, index, op_type, self.database)
-            }
-        }
+        self.transaction
+            .call(self.mode, control.into_any(), index)
+            .await
     }
 }
 
-impl ControlVisitor for Executor<'_, '_, '_> {
+impl<A: OutstationApplication> AsyncControlVisitor for Executor<'_, '_, A> {
     type Output = ();
 
-    fn visit<I: Index, V: ControlType>(
-        &mut self,
-        seq: &CountSequence<Prefix<I, V>>,
-    ) -> Self::Output {
+    async fn visit<I: Index, V: ControlType>(&mut self, seq: &CountSequence<'_, Prefix<I, V>>) {
         for item in seq.iter() {
-            self.execute(item.value, item.index.widen_to_u16());
+            self.execute(item.value, item.index.widen_to_u16()).await;
         }
     }
 }
 
 /// Executes each control and echoes it with the status of its execution
-struct Respond<'c, 'w, 't, 'a, 'd> {
+struct Respond<'c, 'w, 't, 'a, A: OutstationApplication> {
     cursor: &'c mut WriteCursor<'w>,
-    executor: Executor<'t, 'a, 'd>,
+    executor: Executor<'t, 'a, A>,
 }
 
-impl ControlVisitor for Respond<'_, '_, '_, '_, '_> {
+impl<A: OutstationApplication> AsyncControlVisitor for Respond<'_, '_, '_, '_, A> {
     type Output = Result<CommandStatus, WriteError>;
 
-    fn visit<I: Index, V: ControlType>(
+    async fn visit<I: Index, V: ControlType>(
         &mut self,
-        seq: &CountSequence<Prefix<I, V>>,
+        seq: &CountSequence<'_, Prefix<I, V>>,
     ) -> Self::Output {
         let mut writer = PrefixWriter::new();
         let mut ret = CommandStatus::Success;
         for item in seq.iter() {
-            let status = self.executor.execute(item.value, item.index.widen_to_u16());
+            let status = self
+                .executor
+                .execute(item.value, item.index.widen_to_u16())
+                .await;
             writer.write(self.cursor, item.value.with_status(status), item.index)?;
             ret = ret.first_error(status);
         }

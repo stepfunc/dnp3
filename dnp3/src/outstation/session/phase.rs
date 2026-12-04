@@ -13,6 +13,7 @@ use super::state::{
 use crate::app::{FunctionCode, ResponseHeader, Sequence};
 use crate::decode::AppDecodeLevel;
 use crate::outstation::traits::BroadcastAction;
+use crate::outstation::traits::OutstationApplication;
 use crate::transport::{FragmentAddr, Outbound, TransportData};
 use crate::util::clock::{MonotonicClock, MonotonicTime};
 
@@ -48,10 +49,10 @@ impl Phase {
     /// token is held, until [`Self::sent`] commits the post-send phase. If the token is dropped
     /// instead, the next `poll` offers the transmission again, unless an input or
     /// [`Self::reset`] discards it first.
-    pub(super) fn poll<'a, C: MonotonicClock>(
+    pub(super) fn poll<'a, A: OutstationApplication, C: MonotonicClock>(
         &mut self,
         slots: &'a mut Slots,
-        ctx: &mut SessionContext<C>,
+        ctx: &mut SessionContext<A, C>,
     ) -> PollOutcome<'a> {
         let waiting = match self.begin(slots, ctx).on_poll(slots, ctx) {
             Active::Waiting(waiting) => waiting,
@@ -73,10 +74,10 @@ impl Phase {
 
     /// Process one incoming fragment or link-layer message, leaving `self` in [`State::InFlight`]
     /// while awaiting callbacks.
-    pub(super) async fn input<C: MonotonicClock>(
+    pub(super) async fn input<A: OutstationApplication, C: MonotonicClock>(
         &mut self,
         slots: &mut Slots,
-        ctx: &mut SessionContext<C>,
+        ctx: &mut SessionContext<A, C>,
         input: TransportData<'_>,
         app_decode_level: AppDecodeLevel,
     ) {
@@ -90,7 +91,10 @@ impl Phase {
 
     /// Commit the post-send transition once the transmission [`Self::poll`] returned finishes
     /// writing. The transmit token's borrow keeps the phase staged until then.
-    pub(super) fn sent<C: MonotonicClock>(&mut self, ctx: &mut SessionContext<C>) {
+    pub(super) fn sent<A: OutstationApplication, C: MonotonicClock>(
+        &mut self,
+        ctx: &mut SessionContext<A, C>,
+    ) {
         if let State::Staged(staged) = self.state {
             self.state = State::Waiting(staged.on_sent(ctx));
         }
@@ -98,10 +102,10 @@ impl Phase {
 
     /// Take the active phase out, leaving [`State::InFlight`] in place. If a previous `input` was
     /// dropped while in flight, reset per-connection state and the database before proceeding.
-    fn begin<C: MonotonicClock>(
+    fn begin<A: OutstationApplication, C: MonotonicClock>(
         &mut self,
         slots: &mut Slots,
-        ctx: &mut SessionContext<C>,
+        ctx: &mut SessionContext<A, C>,
     ) -> Active {
         match std::mem::replace(&mut self.state, State::InFlight) {
             State::Waiting(waiting) => Active::Waiting(waiting),
@@ -168,21 +172,24 @@ impl StagedState {
     }
 
     /// Commit the post-send transition once this transmission finishes writing.
-    fn on_sent<C: MonotonicClock>(self, ctx: &mut SessionContext<C>) -> Waiting {
+    fn on_sent<A: OutstationApplication, C: MonotonicClock>(
+        self,
+        ctx: &mut SessionContext<A, C>,
+    ) -> Waiting {
         let confirm_deadline = || ctx.clock.deadline(ctx.config.confirm_timeout.into());
         match self {
             Self::Idle(IdleTx::Solicited(SolTx {
                 awaits: Some(series),
                 ..
             })) => {
-                ctx.info.enter_solicited_confirm_wait(series.ecsn);
+                ctx.application.on_solicited_confirm_wait(series.ecsn);
                 Waiting::SolConfirmWait(SolConfirmWait {
                     series,
                     deadline: confirm_deadline(),
                 })
             }
             Self::Idle(IdleTx::Unsolicited { seq, kind }) => {
-                ctx.info.enter_unsolicited_confirm_wait(seq);
+                ctx.application.on_unsolicited_confirm_wait(seq);
                 Waiting::UnsolConfirmWait(UnsolConfirmWait {
                     seq,
                     deadline: confirm_deadline(),
@@ -255,7 +262,11 @@ enum Active {
 
 impl Active {
     /// Drive timers and outbound staging, leaving any already-staged transmission intact.
-    fn on_poll<C: MonotonicClock>(self, slots: &mut Slots, ctx: &mut SessionContext<C>) -> Self {
+    fn on_poll<A: OutstationApplication, C: MonotonicClock>(
+        self,
+        slots: &mut Slots,
+        ctx: &mut SessionContext<A, C>,
+    ) -> Self {
         let waiting = match self {
             Self::Staged(staged) => return Self::Staged(staged),
             Self::Waiting(waiting) => waiting,
@@ -266,7 +277,8 @@ impl Active {
                 if !ctx.clock.has_reached(wait.deadline) {
                     return Self::sol_wait(wait);
                 }
-                ctx.info.solicited_confirm_timeout(wait.series.ecsn);
+                ctx.application
+                    .on_solicited_confirm_timeout(wait.series.ecsn);
                 tracing::warn!("confirm timeout");
                 ctx.db.reset();
                 Self::idle_poll(slots, ctx)
@@ -284,10 +296,10 @@ impl Active {
     }
 
     /// Process one incoming fragment or link-layer message, dropping any previously staged tx.
-    async fn on_input<C: MonotonicClock>(
+    async fn on_input<A: OutstationApplication, C: MonotonicClock>(
         self,
         slots: &mut Slots,
-        ctx: &mut SessionContext<C>,
+        ctx: &mut SessionContext<A, C>,
         intake: Intake<'_>,
     ) -> Self {
         let waiting = match self {
@@ -303,7 +315,10 @@ impl Active {
         }
     }
 
-    fn idle_poll<C: MonotonicClock>(slots: &mut Slots, ctx: &mut SessionContext<C>) -> Self {
+    fn idle_poll<A: OutstationApplication, C: MonotonicClock>(
+        slots: &mut Slots,
+        ctx: &mut SessionContext<A, C>,
+    ) -> Self {
         // Priority order in Idle: deferred READ -> keep-alive -> unsolicited.
         // Keep-alive runs before unsolicited so an unconfirmed NULL unsolicited loop cannot starve
         // link status requests between confirm waits.
@@ -322,21 +337,23 @@ impl Active {
         Self::idle()
     }
 
-    fn unsol_confirm_timeout<C: MonotonicClock>(
+    fn unsol_confirm_timeout<A: OutstationApplication, C: MonotonicClock>(
         wait: UnsolConfirmWait,
         slots: &mut Slots,
-        ctx: &mut SessionContext<C>,
+        ctx: &mut SessionContext<A, C>,
     ) -> Self {
         match wait.kind {
             UnsolicitedWaitKind::Null => {
-                ctx.info.unsolicited_confirm_timeout(wait.seq, false);
+                ctx.application
+                    .on_unsolicited_confirm_timeout(wait.seq, false);
                 ctx.db.reset();
                 ctx.state.unsolicited = UnsolicitedState::NullRequired;
                 Self::idle_poll(slots, ctx)
             }
             UnsolicitedWaitKind::Events { mut retries } => {
                 let retry = !ctx.state.deferred_read.is_set() && retries.decrement();
-                ctx.info.unsolicited_confirm_timeout(wait.seq, retry);
+                ctx.application
+                    .on_unsolicited_confirm_timeout(wait.seq, retry);
                 if retry {
                     let wait = UnsolConfirmWait {
                         kind: UnsolicitedWaitKind::Events { retries },
@@ -354,20 +371,20 @@ impl Active {
         }
     }
 
-    async fn idle_input<C: MonotonicClock>(
+    async fn idle_input<A: OutstationApplication, C: MonotonicClock>(
         slots: &mut Slots,
-        ctx: &mut SessionContext<C>,
+        ctx: &mut SessionContext<A, C>,
         intake: Intake<'_>,
     ) -> Self {
         match intake {
             Intake::UnknownFunction(from, seq) => {
-                // Unknown function is not a valid request, so `process_request_from_idle` is not
+                // Unknown function is not a valid request, so `on_request_from_idle` is not
                 // called.
                 ctx.stage_unknown_function(&mut slots.transient, seq);
                 Self::stage_idle(IdleTx::Transient(from))
             }
             Intake::Confirm(_, header) => {
-                ctx.info.process_request_from_idle(header);
+                ctx.application.on_request_from_idle(header);
                 let kind = if header.control.uns {
                     "unsolicited"
                 } else {
@@ -380,7 +397,7 @@ impl Active {
                 Self::idle()
             }
             Intake::Request(received) => {
-                ctx.info.process_request_from_idle(received.header);
+                ctx.application.on_request_from_idle(received.header);
                 match ctx.accept_request(&mut slots.sol, received).await {
                     Answer::Respond(sol) => Self::stage_idle(IdleTx::Solicited(sol)),
                     Answer::Silent | Answer::Broadcast(_) => Self::idle(),
@@ -389,22 +406,23 @@ impl Active {
         }
     }
 
-    async fn sol_wait_input<C: MonotonicClock>(
+    async fn sol_wait_input<A: OutstationApplication, C: MonotonicClock>(
         wait: SolConfirmWait,
         slots: &mut Slots,
-        ctx: &mut SessionContext<C>,
+        ctx: &mut SessionContext<A, C>,
         intake: Intake<'_>,
     ) -> Self {
         match intake {
             Intake::Confirm(from, header) => {
                 let seq = header.control.seq;
                 if header.control.uns {
-                    ctx.info.unexpected_confirm(true, seq);
+                    ctx.application.on_unexpected_confirm(true, seq);
                     tracing::warn!("ignoring unsolicited confirm with seq: {}", seq.value());
                     return Self::sol_wait(wait);
                 }
                 if seq != wait.series.ecsn {
-                    ctx.info.wrong_solicited_confirm_seq(wait.series.ecsn, seq);
+                    ctx.application
+                        .on_wrong_solicited_confirm_seq(wait.series.ecsn, seq);
                     tracing::warn!(
                         "ignoring confirm with wrong sequence number: {}",
                         seq.value()
@@ -412,7 +430,7 @@ impl Active {
                     return Self::sol_wait(wait);
                 }
 
-                ctx.info.solicited_confirm_received(wait.series.ecsn);
+                ctx.application.on_solicited_confirmed(wait.series.ecsn);
                 ctx.state.broadcast.confirmed(ResponseKind::Solicited);
                 ctx.clear_written_events().await;
 
@@ -441,7 +459,7 @@ impl Active {
                 Self::stage_sol(wait, received.info.addr)
             }
             intake @ (Intake::UnknownFunction(..) | Intake::Request(_)) => {
-                ctx.info.solicited_confirm_wait_new_request();
+                ctx.application.on_solicited_confirm_wait_new_request();
                 tracing::info!("aborting solicited response due to new request");
                 ctx.db.reset();
                 Self::idle_input(slots, ctx, intake).await
@@ -449,10 +467,10 @@ impl Active {
         }
     }
 
-    async fn unsol_wait_input<C: MonotonicClock>(
+    async fn unsol_wait_input<A: OutstationApplication, C: MonotonicClock>(
         mut wait: UnsolConfirmWait,
         slots: &mut Slots,
-        ctx: &mut SessionContext<C>,
+        ctx: &mut SessionContext<A, C>,
         intake: Intake<'_>,
     ) -> Self {
         match intake {
@@ -469,7 +487,7 @@ impl Active {
                 if header.control.uns {
                     if seq == wait.seq {
                         ctx.state.broadcast.confirmed(ResponseKind::Unsolicited);
-                        ctx.info.unsolicited_confirmed(seq);
+                        ctx.application.on_unsolicited_confirmed(seq);
                         if matches!(wait.kind, UnsolicitedWaitKind::Events { .. }) {
                             ctx.clear_written_events().await;
                         }
@@ -590,7 +608,10 @@ impl Waiting {
     }
 
     /// Next timer deadline relevant while waiting.
-    fn deadline<C: MonotonicClock>(&self, ctx: &SessionContext<C>) -> Option<MonotonicTime> {
+    fn deadline<A: OutstationApplication, C: MonotonicClock>(
+        &self,
+        ctx: &SessionContext<A, C>,
+    ) -> Option<MonotonicTime> {
         match *self {
             Self::SolConfirmWait(wait) => Some(wait.deadline),
             Self::UnsolConfirmWait(wait) => Some(wait.deadline),

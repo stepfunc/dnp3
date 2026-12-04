@@ -24,8 +24,7 @@ use crate::app::{Listener, MaybeAsync};
 use crate::link::EndpointAddress;
 use crate::outstation::database::{DatabaseConfig, EventBufferConfig};
 use crate::outstation::{
-    DefaultControlHandler, OutstationApplication, OutstationBuilder, OutstationConfig,
-    OutstationInformation, OutstationTask,
+    OutstationApplication, OutstationBuilder, OutstationConfig, OutstationTask,
 };
 
 /// request link status from outstation 1024 to master 1, and the master's reply
@@ -52,10 +51,6 @@ pub(crate) const NULL_UNSOLICITED_HEADER: [u8; 10] =
 pub(crate) struct NullApplication;
 impl OutstationApplication for NullApplication {}
 
-/// Outstation information that ignores every notification
-pub(crate) struct NullInformation;
-impl OutstationInformation for NullInformation {}
-
 /// The configuration of outstation `outstation` answering master `master`, with unsolicited
 /// responses on: the null unsolicited response is the first thing a running session sends
 pub(crate) fn outstation_config(outstation: u16, master: u16) -> OutstationConfig {
@@ -73,11 +68,7 @@ pub(crate) fn outstation_builder(config: OutstationConfig) -> OutstationBuilder 
 
 /// Spawn `task` with handlers that do nothing
 pub(crate) fn spawn_null_outstation(task: OutstationTask) {
-    tokio::spawn(task.run(
-        Box::new(NullApplication),
-        Box::new(NullInformation),
-        DefaultControlHandler::create(),
-    ));
+    tokio::spawn(task.run(NullApplication));
 }
 
 /// The self-signed certificates in `certs/self_signed`: the client (master, or outstation client)

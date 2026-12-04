@@ -4,14 +4,16 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::future::{ready, Future};
+use std::ops::{BitOr, BitOrAssign};
+
 use crate::app::attr::Attribute;
 use crate::app::variations::Group50Var2;
 use crate::app::RequestHeader;
 use crate::app::Sequence;
 use crate::app::{control::*, Timestamp};
-use crate::app::{FunctionCode, Iin, Iin1, Iin2, MaybeAsync};
-use crate::outstation::database::{DatabaseHandle, EventClass};
-use std::ops::{BitOr, BitOrAssign};
+use crate::app::{FunctionCode, Iin, Iin1, Iin2};
+use crate::outstation::database::{DatabaseAccess, EventClass};
 
 /// Application-controlled IIN bits
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
@@ -140,8 +142,68 @@ pub struct BufferState {
     pub types: TypeCount,
 }
 
-/// dynamic information required by the outstation from the user application
-pub trait OutstationApplication: Sync + Send + 'static {
+/// The outstation's callbacks into the application
+///
+/// Every method has a default, so an application implements only what it supports: a read-only
+/// device is `impl OutstationApplication for Meter {}`, which refuses controls, restarts, freezes,
+/// time writes and every change the master requests.
+///
+/// Methods that return `impl Future` can be written as `async fn`. The outstation awaits each one
+/// before it goes on, and the whole session waits with it: while a callback is pending, the
+/// outstation doesn't read from the link, so link status requests and confirms go unanswered, and
+/// its confirm, unsolicited retry and keep-alive timers are only checked afterwards. The other
+/// methods run synchronously, some inside the database lock or a timer.
+///
+/// # Application decisions
+///
+/// [`Self::get_processing_delay_ms`], [`Self::get_application_iin`],
+/// [`Self::write_absolute_time`], [`Self::cold_restart`], [`Self::warm_restart`] and
+/// [`Self::freeze_counter`].
+///
+/// # Saving changes
+///
+/// The master can write analog dead-bands, assign event classes and write device attributes. The
+/// outstation applies each change to its database itself and reports it, so the application can
+/// save it: [`Self::support_write_analog_dead_bands`] and its batch, [`Self::support_assign_class`]
+/// and its batch, and [`Self::write_device_attr`].
+///
+/// # Controls
+///
+/// One select and one operate method per control object, each answering
+/// [`CommandStatus::NotSupported`] by default:
+///
+/// | Object | Methods |
+/// |--------|---------|
+/// | g12v1 (CROB) | [`Self::select_crob`], [`Self::operate_crob`] |
+/// | g41v1 (32-bit analog output) | [`Self::select_analog_output_i32`], [`Self::operate_analog_output_i32`] |
+/// | g41v2 (16-bit analog output) | [`Self::select_analog_output_i16`], [`Self::operate_analog_output_i16`] |
+/// | g41v3 (single-precision analog output) | [`Self::select_analog_output_f32`], [`Self::operate_analog_output_f32`] |
+/// | g41v4 (double-precision analog output) | [`Self::select_analog_output_f64`], [`Self::operate_analog_output_f64`] |
+///
+/// The controls of a request are called in request order, between one [`Self::begin_controls`]
+/// and one [`Self::end_controls`]; a request where no control reaches the application calls
+/// neither. Return [`CommandStatus::NotSupported`] for an index that doesn't exist: when it's the
+/// first control in the request that fails, the response also sets IIN2.2 (parameter error). The
+/// outstation answers a g41v3 or g41v4 control whose value is NaN or infinite with
+/// [`CommandStatus::NotSupported`] itself, without calling the application.
+///
+/// The outstation finishes a request before it shuts down, is disabled, or switches to a new
+/// connection, so the controls of a request run to [`Self::end_controls`] unless the future
+/// running the outstation is dropped. Dropping it mid-request can leave the controls called so
+/// far applied, with the rest of the request and [`Self::end_controls`] never called. And a request
+/// in progress when a TCP connection is replaced gets its response on neither connection: a master
+/// that sends it again on the new connection has it executed again, since repeated requests are
+/// recognized per connection.
+///
+/// # Event confirmation
+///
+/// [`Self::begin_confirm`], [`Self::event_cleared`] and [`Self::end_confirm`].
+///
+/// # Diagnostics
+///
+/// The `on_` methods report what the outstation does, for statistics or health monitoring. The
+/// outstation doesn't rely on them.
+pub trait OutstationApplication {
     /// The value returned by this method is used in conjunction with the `Delay Measurement`
     /// function code and returned in a g52v2 time delay object as part of a non-LAN time
     /// synchronization procedure.
@@ -154,20 +216,23 @@ pub trait OutstationApplication: Sync + Send + 'static {
         0
     }
 
+    /// Returns the application-controlled IIN bits
+    fn get_application_iin(&self) -> ApplicationIin {
+        ApplicationIin::default()
+    }
+
     /// Handle a write of the absolute time.
     ///
-    /// This is used during time synchronization procedures.
+    /// This is used during time synchronization procedures. The default refuses it.
     #[expect(
         unused_variables,
         reason = "the default implementation ignores its arguments"
     )]
-    fn write_absolute_time(&mut self, time: Timestamp) -> Result<(), RequestError> {
-        Err(RequestError::NotSupported)
-    }
-
-    /// Returns the application-controlled IIN bits
-    fn get_application_iin(&self) -> ApplicationIin {
-        ApplicationIin::default()
+    fn write_absolute_time(
+        &mut self,
+        time: Timestamp,
+    ) -> impl Future<Output = Result<(), RequestError>> {
+        ready(Err(RequestError::NotSupported))
     }
 
     /// Request that the outstation perform a cold restart
@@ -179,8 +244,8 @@ pub trait OutstationApplication: Sync + Send + 'static {
     ///
     /// The outstation will not automatically restart. It is the responsibility of the user
     /// application to handle this request and take the appropriate action.
-    fn cold_restart(&mut self) -> Option<RestartDelay> {
-        None
+    fn cold_restart(&mut self) -> impl Future<Output = Option<RestartDelay>> {
+        ready(None)
     }
 
     /// Request that the outstation perform a warm restart
@@ -192,11 +257,13 @@ pub trait OutstationApplication: Sync + Send + 'static {
     ///
     /// The outstation will not automatically restart. It is the responsibility of the user
     /// application to handle this request and take the appropriate action.
-    fn warm_restart(&mut self) -> Option<RestartDelay> {
-        None
+    fn warm_restart(&mut self) -> impl Future<Output = Option<RestartDelay>> {
+        ready(None)
     }
 
     /// Perform a counter freeze operation
+    ///
+    /// The default refuses it.
     #[expect(
         unused_variables,
         reason = "the default implementation ignores its arguments"
@@ -205,9 +272,9 @@ pub trait OutstationApplication: Sync + Send + 'static {
         &mut self,
         indices: FreezeIndices,
         freeze_type: FreezeType,
-        database: &mut DatabaseHandle,
-    ) -> Result<(), RequestError> {
-        Err(RequestError::NotSupported)
+        database: &mut impl DatabaseAccess,
+    ) -> impl Future<Output = Result<(), RequestError>> {
+        ready(Err(RequestError::NotSupported))
     }
 
     /// Controls outstation support for writing group 34, analog input dead-bands
@@ -247,8 +314,8 @@ pub trait OutstationApplication: Sync + Send + 'static {
     ///
     /// Multiple dead-bands changes can be accumulated in calls to [`Self::write_analog_dead_band`] and
     /// then be processed as a batch in this method.
-    fn end_write_analog_dead_bands(&mut self) -> MaybeAsync<()> {
-        MaybeAsync::ready(())
+    fn end_write_analog_dead_bands(&mut self) -> impl Future<Output = ()> {
+        ready(())
     }
 
     /// Whether the outstation processes ASSIGN_CLASS requests, which change the class of the
@@ -289,8 +356,8 @@ pub trait OutstationApplication: Sync + Send + 'static {
     }
 
     /// Called after the point headers of an accepted ASSIGN_CLASS request are reported
-    fn end_assign_class(&mut self) -> MaybeAsync<()> {
-        MaybeAsync::ready(())
+    fn end_assign_class(&mut self) -> impl Future<Output = ()> {
+        ready(())
     }
 
     /// Called in response to a WRITE request containing a group 0 object to store
@@ -310,8 +377,174 @@ pub trait OutstationApplication: Sync + Send + 'static {
         unused_variables,
         reason = "the default implementation ignores its arguments"
     )]
-    fn write_device_attr(&mut self, attr: Attribute) -> MaybeAsync<bool> {
-        MaybeAsync::ready(false)
+    fn write_device_attr(&mut self, attr: Attribute) -> impl Future<Output = bool> {
+        ready(false)
+    }
+
+    /// Called before the first control of a request reaches the application
+    fn begin_controls(&mut self) {}
+
+    /// Select a CROB (g12v1) but do not operate it
+    ///
+    /// Implementors can think of this as asking whether the control is supported. Most
+    /// implementations should not alter the database here.
+    #[expect(
+        unused_variables,
+        reason = "the default implementation ignores its arguments"
+    )]
+    fn select_crob(
+        &mut self,
+        control: Group12Var1,
+        index: u16,
+        database: &mut impl DatabaseAccess,
+    ) -> impl Future<Output = CommandStatus> {
+        ready(CommandStatus::NotSupported)
+    }
+
+    /// Operate a CROB (g12v1)
+    ///
+    /// `op_type` says how the master requested the operation; most implementations behave the
+    /// same regardless.
+    #[expect(
+        unused_variables,
+        reason = "the default implementation ignores its arguments"
+    )]
+    fn operate_crob(
+        &mut self,
+        control: Group12Var1,
+        index: u16,
+        op_type: OperateType,
+        database: &mut impl DatabaseAccess,
+    ) -> impl Future<Output = CommandStatus> {
+        ready(CommandStatus::NotSupported)
+    }
+
+    /// Select a 32-bit analog output (g41v1) but do not operate it
+    #[expect(
+        unused_variables,
+        reason = "the default implementation ignores its arguments"
+    )]
+    fn select_analog_output_i32(
+        &mut self,
+        control: Group41Var1,
+        index: u16,
+        database: &mut impl DatabaseAccess,
+    ) -> impl Future<Output = CommandStatus> {
+        ready(CommandStatus::NotSupported)
+    }
+
+    /// Operate a 32-bit analog output (g41v1)
+    #[expect(
+        unused_variables,
+        reason = "the default implementation ignores its arguments"
+    )]
+    fn operate_analog_output_i32(
+        &mut self,
+        control: Group41Var1,
+        index: u16,
+        op_type: OperateType,
+        database: &mut impl DatabaseAccess,
+    ) -> impl Future<Output = CommandStatus> {
+        ready(CommandStatus::NotSupported)
+    }
+
+    /// Select a 16-bit analog output (g41v2) but do not operate it
+    #[expect(
+        unused_variables,
+        reason = "the default implementation ignores its arguments"
+    )]
+    fn select_analog_output_i16(
+        &mut self,
+        control: Group41Var2,
+        index: u16,
+        database: &mut impl DatabaseAccess,
+    ) -> impl Future<Output = CommandStatus> {
+        ready(CommandStatus::NotSupported)
+    }
+
+    /// Operate a 16-bit analog output (g41v2)
+    #[expect(
+        unused_variables,
+        reason = "the default implementation ignores its arguments"
+    )]
+    fn operate_analog_output_i16(
+        &mut self,
+        control: Group41Var2,
+        index: u16,
+        op_type: OperateType,
+        database: &mut impl DatabaseAccess,
+    ) -> impl Future<Output = CommandStatus> {
+        ready(CommandStatus::NotSupported)
+    }
+
+    /// Select a single-precision analog output (g41v3) but do not operate it
+    #[expect(
+        unused_variables,
+        reason = "the default implementation ignores its arguments"
+    )]
+    fn select_analog_output_f32(
+        &mut self,
+        control: Group41Var3,
+        index: u16,
+        database: &mut impl DatabaseAccess,
+    ) -> impl Future<Output = CommandStatus> {
+        ready(CommandStatus::NotSupported)
+    }
+
+    /// Operate a single-precision analog output (g41v3)
+    #[expect(
+        unused_variables,
+        reason = "the default implementation ignores its arguments"
+    )]
+    fn operate_analog_output_f32(
+        &mut self,
+        control: Group41Var3,
+        index: u16,
+        op_type: OperateType,
+        database: &mut impl DatabaseAccess,
+    ) -> impl Future<Output = CommandStatus> {
+        ready(CommandStatus::NotSupported)
+    }
+
+    /// Select a double-precision analog output (g41v4) but do not operate it
+    #[expect(
+        unused_variables,
+        reason = "the default implementation ignores its arguments"
+    )]
+    fn select_analog_output_f64(
+        &mut self,
+        control: Group41Var4,
+        index: u16,
+        database: &mut impl DatabaseAccess,
+    ) -> impl Future<Output = CommandStatus> {
+        ready(CommandStatus::NotSupported)
+    }
+
+    /// Operate a double-precision analog output (g41v4)
+    #[expect(
+        unused_variables,
+        reason = "the default implementation ignores its arguments"
+    )]
+    fn operate_analog_output_f64(
+        &mut self,
+        control: Group41Var4,
+        index: u16,
+        op_type: OperateType,
+        database: &mut impl DatabaseAccess,
+    ) -> impl Future<Output = CommandStatus> {
+        ready(CommandStatus::NotSupported)
+    }
+
+    /// Called after the last control of a request that reached the application
+    ///
+    /// Changes accumulated in the control callbacks can be applied to the database here in one
+    /// access, instead of one per control.
+    #[expect(
+        unused_variables,
+        reason = "the default implementation ignores its arguments"
+    )]
+    fn end_controls(&mut self, database: &mut impl DatabaseAccess) -> impl Future<Output = ()> {
+        ready(())
     }
 
     /// Called when a CONFIRM is received to a response or unsolicited response, but before any
@@ -335,9 +568,86 @@ pub trait OutstationApplication: Sync + Send + 'static {
         unused_variables,
         reason = "the default implementation ignores its arguments"
     )]
-    fn end_confirm(&mut self, state: BufferState) -> MaybeAsync<()> {
-        MaybeAsync::ready(())
+    fn end_confirm(&mut self, state: BufferState) -> impl Future<Output = ()> {
+        ready(())
     }
+
+    /// A request was processed from the idle state
+    #[expect(
+        unused_variables,
+        reason = "the default implementation ignores its arguments"
+    )]
+    fn on_request_from_idle(&mut self, header: RequestHeader) {}
+
+    /// A broadcast request was received
+    #[expect(
+        unused_variables,
+        reason = "the default implementation ignores its arguments"
+    )]
+    fn on_broadcast(&mut self, function: FunctionCode, action: BroadcastAction) {}
+
+    /// The outstation began waiting for a solicited confirm
+    #[expect(
+        unused_variables,
+        reason = "the default implementation ignores its arguments"
+    )]
+    fn on_solicited_confirm_wait(&mut self, ecsn: Sequence) {}
+
+    /// No solicited confirm arrived before the timeout
+    #[expect(
+        unused_variables,
+        reason = "the default implementation ignores its arguments"
+    )]
+    fn on_solicited_confirm_timeout(&mut self, ecsn: Sequence) {}
+
+    /// The expected solicited confirm arrived
+    #[expect(
+        unused_variables,
+        reason = "the default implementation ignores its arguments"
+    )]
+    fn on_solicited_confirmed(&mut self, ecsn: Sequence) {}
+
+    /// A new request arrived while the outstation waited for a solicited confirm, ending the
+    /// response series
+    fn on_solicited_confirm_wait_new_request(&mut self) {}
+
+    /// A solicited confirm with the wrong sequence number arrived
+    #[expect(
+        unused_variables,
+        reason = "the default implementation ignores its arguments"
+    )]
+    fn on_wrong_solicited_confirm_seq(&mut self, ecsn: Sequence, seq: Sequence) {}
+
+    /// A confirm arrived when the outstation wasn't waiting for one
+    #[expect(
+        unused_variables,
+        reason = "the default implementation ignores its arguments"
+    )]
+    fn on_unexpected_confirm(&mut self, unsolicited: bool, seq: Sequence) {}
+
+    /// The outstation began waiting for an unsolicited confirm
+    #[expect(
+        unused_variables,
+        reason = "the default implementation ignores its arguments"
+    )]
+    fn on_unsolicited_confirm_wait(&mut self, ecsn: Sequence) {}
+
+    /// No unsolicited confirm arrived before the timeout
+    #[expect(
+        unused_variables,
+        reason = "the default implementation ignores its arguments"
+    )]
+    fn on_unsolicited_confirm_timeout(&mut self, ecsn: Sequence, retry: bool) {}
+
+    /// The master confirmed an unsolicited response
+    #[expect(
+        unused_variables,
+        reason = "the default implementation ignores its arguments"
+    )]
+    fn on_unsolicited_confirmed(&mut self, ecsn: Sequence) {}
+
+    /// The master cleared the restart IIN bit
+    fn on_restart_iin_cleared(&mut self) {}
 }
 
 /// enumeration describing how the outstation processed a broadcast request
@@ -353,36 +663,6 @@ pub enum BroadcastAction {
     UnsupportedFunction(FunctionCode),
 }
 
-/// Informational callbacks that the outstation doesn't rely on to function,
-/// but may be useful to certain applications to assess the health of the communication
-/// or to count statistics
-pub trait OutstationInformation: Sync + Send + 'static {
-    /// called when a request is processed from the IDLE state
-    fn process_request_from_idle(&mut self, _header: RequestHeader) {}
-    /// called when a broadcast request is received by the outstation
-    fn broadcast_received(&mut self, _function: FunctionCode, _action: BroadcastAction) {}
-    /// outstation has begun waiting for a solicited confirm
-    fn enter_solicited_confirm_wait(&mut self, _ecsn: Sequence) {}
-    /// failed to receive a solicited confirm before the timeout occurred
-    fn solicited_confirm_timeout(&mut self, _ecsn: Sequence) {}
-    /// received the expected confirm
-    fn solicited_confirm_received(&mut self, _ecsn: Sequence) {}
-    /// received a new request while waiting for a solicited confirm, aborting the response series
-    fn solicited_confirm_wait_new_request(&mut self) {}
-    /// received a solicited confirm with the wrong sequence number
-    fn wrong_solicited_confirm_seq(&mut self, _ecsn: Sequence, _seq: Sequence) {}
-    /// received a confirm when not expecting one
-    fn unexpected_confirm(&mut self, _unsolicited: bool, _seq: Sequence) {}
-    /// outstation has begun waiting for an unsolicited confirm
-    fn enter_unsolicited_confirm_wait(&mut self, _ecsn: Sequence) {}
-    /// failed to receive an unsolicited confirm before the timeout occurred
-    fn unsolicited_confirm_timeout(&mut self, _ecsn: Sequence, _retry: bool) {}
-    /// master confirmed and unsolicited message
-    fn unsolicited_confirmed(&mut self, _ecsn: Sequence) {}
-    /// master cleared the restart IIN bit
-    fn clear_restart_iin(&mut self) {}
-}
-
 /// enumeration describing how the master requested the control operation
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum OperateType {
@@ -392,55 +672,6 @@ pub enum OperateType {
     DirectOperate,
     /// operate the control via a DirectOperateNoAck request
     DirectOperateNoAck,
-}
-
-/// select, operate, direct operate, or direct operate no-ack a control point
-///
-/// Return [`CommandStatus::NotSupported`] for an index that doesn't exist. When it's the first
-/// control in the request that fails, the response also sets IIN2.2 (parameter error).
-///
-/// The outstation answers a g41v3 or g41v4 control whose value is NaN or infinite with
-/// [`CommandStatus::NotSupported`] itself, without calling this trait.
-pub trait ControlSupport<T> {
-    /// Select a control point but do not operate. Implementors can think of
-    /// this function asking "is this control supported"?
-    ///
-    /// Most implementations should not alter the database in this method. It
-    /// is only provided in the event that some event counters reflected via the API
-    /// get updated on SELECT, but this would be highly abnormal.
-    ///
-    /// arguments:
-    ///
-    /// * `control` value of the control
-    /// * `index` index of the control
-    /// * `database` reference to the database
-    ///
-    /// returns:
-    ///
-    /// `CommandStatus` enumeration returning either `CommandStatus::Success` if the operation is
-    /// supported, or an error variant otherwise.
-    fn select(&mut self, control: T, index: u16, database: &mut DatabaseHandle) -> CommandStatus;
-
-    /// Operate a control point
-    ///
-    /// arguments:
-    ///
-    /// * `control` value of the control
-    /// * `op_type` enumeration describing how the master requested the control operation. Most implementations
-    ///   should just ignore this argument as the behavior is the same regardless.
-    /// * `index` index of the control
-    /// * `database` reference to the database
-    ///
-    /// returns:
-    ///
-    /// `CommandStatus` enumeration returning either `CommandStatus::Success` if the operation was accepted.
-    fn operate(
-        &mut self,
-        control: T,
-        index: u16,
-        op_type: OperateType,
-        database: &mut DatabaseHandle,
-    ) -> CommandStatus;
 }
 
 /// A type of static point whose events an ASSIGN_CLASS request assigns to a class
@@ -543,164 +774,13 @@ pub enum FreezeType {
     FreezeAtTime(FreezeInterval),
 }
 
-/// callbacks for handling controls
-pub trait ControlHandler:
-    ControlSupport<Group12Var1>
-    + ControlSupport<Group41Var1>
-    + ControlSupport<Group41Var2>
-    + ControlSupport<Group41Var3>
-    + ControlSupport<Group41Var4>
-    + Sync
-    + Send
-    + 'static
-{
-    /// called before any controls are processed
-    fn begin_fragment(&mut self) {}
-
-    /// called after all controls have been processed
-    ///
-    /// The database handle may be used to process any changes accumulated in response
-    /// to controls using a single lock/unlock cycle as opposed to doing it in every callback.
-    ///
-    /// note: This operation may be asynchronous if required
-    fn end_fragment(&mut self, _database: &mut DatabaseHandle) -> MaybeAsync<()> {
-        MaybeAsync::ready(())
-    }
-}
-
-/// Struct with a default implementation of [ControlHandler]
-/// that returns that same `CommandStatus` for every operation.
-#[derive(Copy, Clone, Debug)]
-pub struct DefaultControlHandler {
-    status: CommandStatus,
-}
-
-impl DefaultControlHandler {
-    /// create a boxed implementation of [ControlHandler] that
-    /// returns [NotSupported](crate::app::control::CommandStatus::NotSupported) for every request.
-    pub fn create() -> Box<dyn ControlHandler> {
-        Self::with_status(CommandStatus::NotSupported)
-    }
-
-    /// create a boxed implementation of [ControlHandler] that
-    /// returns the specified CommandStatus.
-    pub fn with_status(status: CommandStatus) -> Box<dyn ControlHandler> {
-        Box::new(DefaultControlHandler { status })
-    }
-}
-
-impl ControlHandler for DefaultControlHandler {}
-
-impl ControlSupport<Group12Var1> for DefaultControlHandler {
-    fn select(
-        &mut self,
-        _control: Group12Var1,
-        _index: u16,
-        _database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        self.status
-    }
-
-    fn operate(
-        &mut self,
-        _control: Group12Var1,
-        _index: u16,
-        _op_type: OperateType,
-        _database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        self.status
-    }
-}
-
-impl ControlSupport<Group41Var1> for DefaultControlHandler {
-    fn select(
-        &mut self,
-        _control: Group41Var1,
-        _index: u16,
-        _database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        self.status
-    }
-
-    fn operate(
-        &mut self,
-        _control: Group41Var1,
-        _index: u16,
-        _op_type: OperateType,
-        _database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        self.status
-    }
-}
-
-impl ControlSupport<Group41Var2> for DefaultControlHandler {
-    fn select(
-        &mut self,
-        _control: Group41Var2,
-        _index: u16,
-        _database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        self.status
-    }
-
-    fn operate(
-        &mut self,
-        _control: Group41Var2,
-        _index: u16,
-        _op_type: OperateType,
-        _database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        self.status
-    }
-}
-
-impl ControlSupport<Group41Var3> for DefaultControlHandler {
-    fn select(
-        &mut self,
-        _control: Group41Var3,
-        _index: u16,
-        _database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        self.status
-    }
-
-    fn operate(
-        &mut self,
-        _control: Group41Var3,
-        _index: u16,
-        _op_type: OperateType,
-        _database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        self.status
-    }
-}
-
-impl ControlSupport<Group41Var4> for DefaultControlHandler {
-    fn select(
-        &mut self,
-        _control: Group41Var4,
-        _index: u16,
-        _database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        self.status
-    }
-
-    fn operate(
-        &mut self,
-        _control: Group41Var4,
-        _index: u16,
-        _op_type: OperateType,
-        _database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        self.status
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::attr::{AttrSet, AttrValue};
-    use crate::outstation::database::{ClassZeroConfig, DatabaseConfig, EventBufferConfig};
+    use crate::outstation::database::{
+        ClassZeroConfig, DatabaseConfig, DatabaseHandle, EventBufferConfig,
+    };
 
     fn database() -> DatabaseHandle {
         DatabaseHandle::new(
@@ -718,21 +798,19 @@ mod tests {
     #[tokio::test]
     async fn default_application_answers() {
         let mut app = Defaults;
+        let mut db = database();
 
         assert_eq!(app.get_processing_delay_ms(), 0);
         assert_eq!(
-            app.write_absolute_time(Timestamp::new(0)),
+            app.write_absolute_time(Timestamp::new(0)).await,
             Err(RequestError::NotSupported)
         );
         assert_eq!(app.get_application_iin(), ApplicationIin::default());
-        assert_eq!(app.cold_restart(), None);
-        assert_eq!(app.warm_restart(), None);
+        assert_eq!(app.cold_restart().await, None);
+        assert_eq!(app.warm_restart().await, None);
         assert_eq!(
-            app.freeze_counter(
-                FreezeIndices::All,
-                FreezeType::ImmediateFreeze,
-                &mut database()
-            ),
+            app.freeze_counter(FreezeIndices::All, FreezeType::ImmediateFreeze, &mut db)
+                .await,
             Err(RequestError::NotSupported)
         );
         assert!(!app.support_write_analog_dead_bands());
@@ -742,41 +820,30 @@ mod tests {
             variation: 240,
             value: AttrValue::VisibleString("name"),
         };
-        assert!(!app.write_device_attr(attr).get().await);
-    }
+        assert!(!app.write_device_attr(attr).await);
 
-    /// what the handler returns to select and operate, for each control type
-    fn statuses(handler: &mut dyn ControlHandler) -> [CommandStatus; 10] {
-        fn both<T: Copy, H: ControlSupport<T> + ?Sized>(
-            handler: &mut H,
-            control: T,
-            database: &mut DatabaseHandle,
-        ) -> [CommandStatus; 2] {
-            [
-                handler.select(control, 7, database),
-                handler.operate(control, 7, OperateType::DirectOperate, database),
-            ]
-        }
-
-        let mut database = database();
-        let db = &mut database;
-        let [a, b] = both(handler, Group12Var1::from_op_type(OpType::LatchOn), db);
-        let [c, d] = both(handler, Group41Var1::new(1), db);
-        let [e, f] = both(handler, Group41Var2::new(2), db);
-        let [g, h] = both(handler, Group41Var3::new(3.0), db);
-        let [i, j] = both(handler, Group41Var4::new(4.0), db);
-        [a, b, c, d, e, f, g, h, i, j]
-    }
-
-    #[test]
-    fn default_control_handler_returns_its_status_for_every_control() {
-        assert_eq!(
-            statuses(DefaultControlHandler::create().as_mut()),
-            [CommandStatus::NotSupported; 10]
-        );
-        assert_eq!(
-            statuses(DefaultControlHandler::with_status(CommandStatus::HardwareError).as_mut()),
-            [CommandStatus::HardwareError; 10]
-        );
+        let crob = Group12Var1::from_op_type(OpType::LatchOn);
+        let op = OperateType::DirectOperate;
+        let statuses = [
+            app.select_crob(crob, 0, &mut db).await,
+            app.operate_crob(crob, 0, op, &mut db).await,
+            app.select_analog_output_i32(Group41Var1::new(1), 0, &mut db)
+                .await,
+            app.operate_analog_output_i32(Group41Var1::new(1), 0, op, &mut db)
+                .await,
+            app.select_analog_output_i16(Group41Var2::new(2), 0, &mut db)
+                .await,
+            app.operate_analog_output_i16(Group41Var2::new(2), 0, op, &mut db)
+                .await,
+            app.select_analog_output_f32(Group41Var3::new(3.0), 0, &mut db)
+                .await,
+            app.operate_analog_output_f32(Group41Var3::new(3.0), 0, op, &mut db)
+                .await,
+            app.select_analog_output_f64(Group41Var4::new(4.0), 0, &mut db)
+                .await,
+            app.operate_analog_output_f64(Group41Var4::new(4.0), 0, op, &mut db)
+                .await,
+        ];
+        assert_eq!(statuses, [CommandStatus::NotSupported; 10]);
     }
 }

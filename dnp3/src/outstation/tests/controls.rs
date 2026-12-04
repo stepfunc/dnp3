@@ -16,6 +16,7 @@ use crate::app::{BufferSize, FunctionCode};
 use crate::link::header::BroadcastConfirmMode;
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::{BroadcastAction, OperateType};
+use crate::util::test_support::watchdog;
 
 // select, seq == 0, g41v2 - count == 1, index == 7, value = 513, status == SUCCESS,
 const SELECT_SEQ0_G41V2: &[u8] = &[0xC0, 0x03, 41, 2, 0x17, 0x01, 0x07, 0x01, 0x02, 0x00];
@@ -151,6 +152,52 @@ async fn select_can_time_out() {
         .await;
 
     harness.check_no_events();
+}
+
+const RESPONSE_SEQ1_G41V2_SUCCESS: &[u8] = &[
+    0xC1, 0x81, 0x80, 0x00, 41, 2, 0x17, 0x1, 0x07, 0x01, 0x02, 0x00,
+];
+
+/// The selection is timed from when the application answers the SELECT, not from when it arrived
+#[tokio::test(start_paused = true)]
+async fn select_timeout_starts_when_a_slow_select_completes() {
+    watchdog(async {
+        let mut harness = new_harness(get_default_config());
+        let select_timeout = Duration::from(get_default_config().select_timeout);
+        harness.application_data.lock().unwrap().control_delay = Some(select_timeout * 2);
+
+        harness
+            .test_request_response(SELECT_SEQ0_G41V2, RESPONSE_SEQ0_G41V2_SUCCESS)
+            .await;
+        harness.check_events(&selected());
+
+        harness.application_data.lock().unwrap().control_delay = None;
+        harness
+            .test_request_response(OPERATE_SEQ1_G41V2, RESPONSE_SEQ1_G41V2_SUCCESS)
+            .await;
+        harness.check_events(&operated(OperateType::SelectBeforeOperate));
+    })
+    .await;
+}
+
+/// The repeat of a DIRECT_OPERATE that arrives while the application is still operating waits for
+/// it, then gets the same response without operating again
+#[tokio::test(start_paused = true)]
+async fn repeated_direct_operate_during_a_slow_operate_operates_once() {
+    watchdog(async {
+        let mut harness = new_harness(get_default_config());
+        harness.application_data.lock().unwrap().control_delay = Some(Duration::from_secs(1));
+
+        harness.send_and_process(DIRECT_OPERATE_SEQ0_G41V2).await;
+        harness.queue_request(DIRECT_OPERATE_SEQ0_G41V2);
+        harness.expect_response(RESPONSE_SEQ0_G41V2_SUCCESS).await;
+        harness.expect_read().await;
+        harness.expect_response(RESPONSE_SEQ0_G41V2_SUCCESS).await;
+
+        harness.check_events(&operated(OperateType::DirectOperate));
+        harness.check_no_events();
+    })
+    .await;
 }
 
 // an echo of this many g41v2 controls (8 + 4 * 61 bytes) exactly fills the response buffer

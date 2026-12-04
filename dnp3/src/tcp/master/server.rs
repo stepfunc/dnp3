@@ -419,7 +419,7 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
 /// The master of one accepted connection
 struct SessionTask {
     phys: PhysLayer,
-    session: Session,
+    session: Session<crate::master::session::task::MasterTask>,
 }
 
 // Creating and spawning the session outside the generic `AcceptTask` keeps the session future
@@ -459,7 +459,7 @@ impl SessionTask {
 
         let task = Self {
             phys,
-            session: Session::master(task),
+            session: Session::new(task),
         };
         Some((task, channel))
     }

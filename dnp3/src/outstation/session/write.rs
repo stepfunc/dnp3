@@ -15,9 +15,10 @@ use crate::app::parse::traits::{FixedSizeVariation, Index};
 use crate::app::variations::{Group34Var1, Group34Var2, Group34Var3, Group50Var1, Group50Var3};
 use crate::app::{FunctionCode, Iin, Iin2, ResponseHeader, Sequence};
 use crate::outstation::target::{DeadBands, Selector, WriteHeader, WriteTarget};
+use crate::outstation::traits::OutstationApplication;
 use crate::util::clock::MonotonicClock;
 
-impl<C: MonotonicClock> SessionContext<C> {
+impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
     pub(super) async fn handle_write(
         &mut self,
         seq: Sequence,
@@ -47,9 +48,9 @@ impl<C: MonotonicClock> SessionContext<C> {
         let deadband_iin = match header {
             WriteHeader::Attr(attr) => return self.handle_write_attr(attr).await,
             WriteHeader::Iin(bits) => return self.handle_write_iin(bits),
-            WriteHeader::AbsoluteTime(seq) => return self.handle_write_abs_time(seq),
+            WriteHeader::AbsoluteTime(seq) => return self.handle_write_abs_time(seq).await,
             WriteHeader::LastRecordedTime(seq) => {
-                return self.handle_write_at_last_recorded_time(seq);
+                return self.handle_write_at_last_recorded_time(seq).await;
             }
             WriteHeader::DeadBands16(items) => self.apply_write_dead_bands(items),
             WriteHeader::DeadBands32(items) => self.apply_write_dead_bands(items),
@@ -58,7 +59,7 @@ impl<C: MonotonicClock> SessionContext<C> {
 
         match deadband_iin {
             Some(iin2) => {
-                self.application.end_write_analog_dead_bands().get().await;
+                self.application.end_write_analog_dead_bands().await;
                 iin2
             }
             None => Iin2::OBJECT_UNKNOWN,
@@ -69,21 +70,21 @@ impl<C: MonotonicClock> SessionContext<C> {
         // First validate that attribute can be written.
         if let Err(err) = self
             .db
-            .with_database(|db| db.inner.get_attr_map().can_write(attr))
+            .with_database_silent(|db| db.inner.get_attr_map().can_write(attr))
         {
             tracing::warn!("Unable to WRITE attribute: {err}");
             return err.into();
         }
 
         // Next, ask the application to validate and persist the value (outside DB lock).
-        if !self.application.write_device_attr(attr).get().await {
+        if !self.application.write_device_attr(attr).await {
             return Iin2::PARAMETER_ERROR;
         }
 
         // This can't fail today: nothing removes an attribute or changes its type once defined.
         if let Err(err) = self
             .db
-            .with_database(|db| db.inner.get_attr_map().write(attr))
+            .with_database_silent(|db| db.inner.get_attr_map().write(attr))
         {
             tracing::error!("Unable to store the WRITE of an attribute: {err}");
             return Iin2::PARAMETER_ERROR;
@@ -101,7 +102,7 @@ impl<C: MonotonicClock> SessionContext<C> {
                     iin2 |= Iin2::PARAMETER_ERROR;
                 } else {
                     self.state.restart_iin_asserted = false;
-                    self.info.clear_restart_iin();
+                    self.application.on_restart_iin_cleared();
                 }
             } else {
                 tracing::warn!("ignoring write of IIN index {} to value {}", index, value);
@@ -111,9 +112,9 @@ impl<C: MonotonicClock> SessionContext<C> {
         iin2
     }
 
-    fn handle_write_abs_time(&mut self, seq: CountSequence<Group50Var1>) -> Iin2 {
+    async fn handle_write_abs_time(&mut self, seq: CountSequence<'_, Group50Var1>) -> Iin2 {
         if let Some(value) = seq.single() {
-            match self.application.write_absolute_time(value.time) {
+            match self.application.write_absolute_time(value.time).await {
                 Err(err) => err.into(),
                 Ok(()) => Iin2::default(),
             }
@@ -123,7 +124,10 @@ impl<C: MonotonicClock> SessionContext<C> {
         }
     }
 
-    fn handle_write_at_last_recorded_time(&mut self, seq: CountSequence<Group50Var3>) -> Iin2 {
+    async fn handle_write_at_last_recorded_time(
+        &mut self,
+        seq: CountSequence<'_, Group50Var3>,
+    ) -> Iin2 {
         let now = self.clock.now();
         let value = if let Some(value) = seq.single() {
             value
@@ -154,7 +158,7 @@ impl<C: MonotonicClock> SessionContext<C> {
         };
 
         self.state.last_recorded_time = None;
-        match self.application.write_absolute_time(timestamp) {
+        match self.application.write_absolute_time(timestamp).await {
             Err(err) => err.into(),
             Ok(()) => Iin2::default(),
         }
@@ -170,7 +174,7 @@ impl<C: MonotonicClock> SessionContext<C> {
 
         self.application.begin_write_analog_dead_bands();
 
-        let iin = self.db.with_database(|db| {
+        let iin = self.db.with_database_silent(|db| {
             let mut iin2 = Iin2::default();
             for (index, deadband) in items.by_ref() {
                 match db.inner.set_analog_deadband(index, deadband) {

@@ -9,7 +9,7 @@ An outstation needs three things:
 
 1. **Configuration**: its DNP3 address, the master's address, its event buffer sizes and how it behaves.
 2. **Your interfaces**: the callbacks the outstation uses to ask your application for what only it knows, such as
-   `OutstationApplication` and `ControlHandler`.
+   `OutstationApplication` and `ControlHandler`. In Rust, one `OutstationApplication` holds all of them.
 3. **A transport**: a TCP or TLS server that hosts one or more outstations, a TCP or TLS client, a serial port, or UDP.
 
 Creating the outstation on its transport gives you an `Outstation`. That's the handle your application keeps for as long

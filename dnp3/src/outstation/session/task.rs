@@ -10,17 +10,19 @@ use std::pin::pin;
 
 use tracing::Instrument;
 
-use super::core::{Output, OutstationCore, Transmit};
+use super::core::{Output, OutstationCore};
 use super::state::ConfirmWaitInfo;
 use crate::decode::DecodeLevel;
 use crate::link::reader::LinkModes;
 use crate::link::{EndpointAddress, LinkRole};
 use crate::outstation::config::*;
 use crate::outstation::database::{Database, DatabaseHandle};
-use crate::outstation::traits::{ControlHandler, OutstationApplication, OutstationInformation};
+use crate::outstation::traits::OutstationApplication;
 use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer};
-use crate::transport::{RealTransport, Transport, TransportData, TransportRead, TransportWriter};
+use crate::transport::{
+    Outbound, RealTransport, Transport, TransportData, TransportRead, TransportWriter,
+};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::{MonotonicTime, TokioClock};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
@@ -28,8 +30,8 @@ use crate::util::shutdown::ShutdownListener;
 
 /// Thin Tokio driver wiring [`OutstationCore`] and a [`Transport`] to a [`PhysLayer`] and
 /// [`DatabaseHandle`].
-pub(crate) struct OutstationTask<T: Transport = RealTransport> {
-    core: OutstationCore<TokioClock>,
+pub(crate) struct OutstationTask<A: OutstationApplication, T: Transport = RealTransport> {
+    core: OutstationCore<A, TokioClock>,
     driver: Driver<T>,
 }
 
@@ -61,16 +63,14 @@ impl OutstationSetup {
     }
 }
 
-impl<T: Transport> OutstationTask<T> {
+impl<A: OutstationApplication, T: Transport> OutstationTask<A, T> {
     /// The session of `setup`, over a transport with `link_modes`
     pub(crate) fn with_transport(
         initial_state: Enabled,
         link_modes: LinkModes,
         phys_addr: PhysAddr,
         setup: OutstationSetup,
-        application: Box<dyn OutstationApplication>,
-        information: Box<dyn OutstationInformation>,
-        control_handler: Box<dyn ControlHandler>,
+        application: A,
     ) -> Self {
         let OutstationSetup {
             config,
@@ -87,15 +87,7 @@ impl<T: Transport> OutstationTask<T> {
             config.rx_buffer_size.value(),
         );
         let clock = TokioClock::new();
-        let core = OutstationCore::new(
-            &config,
-            phys_addr,
-            database.clone(),
-            application,
-            information,
-            control_handler,
-            clock,
-        );
+        let core = OutstationCore::new(&config, phys_addr, database.clone(), application, clock);
         Self {
             core,
             driver: Driver {
@@ -178,7 +170,7 @@ impl<T: Transport> OutstationTask<T> {
 }
 
 #[cfg(test)]
-impl OutstationTask<crate::transport::mock::MockTransport> {
+impl<A: OutstationApplication> OutstationTask<A, crate::transport::mock::MockTransport> {
     pub(crate) fn set_rx_frame_info(&mut self, info: crate::link::header::FrameInfo) {
         self.driver.reader.set_rx_frame_info(info);
     }
@@ -218,19 +210,20 @@ struct Driver<T: Transport> {
 impl<T: Transport> Driver<T> {
     /// Poll the core, write what it stages or wait, and hand it any input, unless `cancel`
     /// resolves first
-    async fn step<R>(
+    async fn step<A: OutstationApplication, R>(
         &mut self,
         io: &mut PhysLayer,
-        core: &mut OutstationCore<TokioClock>,
+        core: &mut OutstationCore<A, TokioClock>,
         cancel: impl Future<Output = R>,
     ) -> Result<ControlFlow<R>, RunError> {
-        let span = confirm_wait_span(core);
+        let span = confirm_wait_span(core.confirm_wait_info());
         async {
             let app_level = self.control.decode_level.application;
             let io_step = async {
                 match core.poll() {
                     Output::Transmit(tx) => {
-                        self.transmit(io, tx).await?;
+                        self.write(io, tx.outbound()).await?;
+                        tx.sent();
                         Ok(None)
                     }
                     Output::Wait(deadline) => self.wait(io, deadline).await,
@@ -255,22 +248,18 @@ impl<T: Transport> Driver<T> {
         .await
     }
 
-    async fn transmit(
-        &mut self,
-        io: &mut PhysLayer,
-        tx: Transmit<'_, TokioClock>,
-    ) -> Result<(), RunError> {
+    /// Write what the core staged; the caller commits it with `sent` once this succeeds
+    async fn write(&mut self, io: &mut PhysLayer, outbound: Outbound<'_>) -> Result<(), RunError> {
         let level = self.control.decode_level;
         // a write can block on a peer that stops reading. Biased, so a shutdown or disable already
         // requested writes nothing
         let write_result = tokio::select! {
             biased;
             stop = self.control.wait_for_stop() => return Err(stop.into()),
-            res = self.writer.write_outbound(io, level, tx.outbound()) => res,
+            res = self.writer.write_outbound(io, level, outbound) => res,
         };
 
         write_result?;
-        tx.sent();
         Ok(())
     }
 
@@ -307,8 +296,8 @@ impl<T: Transport> Driver<T> {
 }
 
 /// The span for a step, naming the confirm the outstation awaits, if any
-fn confirm_wait_span(core: &OutstationCore<TokioClock>) -> tracing::Span {
-    match core.confirm_wait_info() {
+fn confirm_wait_span(info: Option<ConfirmWaitInfo>) -> tracing::Span {
+    match info {
         Some(ConfirmWaitInfo::Solicited(ecsn)) => {
             tracing::info_span!("SolConfirmWait", "ecsn" = ecsn.value())
         }

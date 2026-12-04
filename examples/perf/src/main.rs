@@ -118,11 +118,21 @@ async fn run(args: Cli) {
     }
 }
 
-struct NullOutstationApplication;
-impl OutstationApplication for NullOutstationApplication {}
+/// Accepts every CROB without touching the database, so that DIRECT_OPERATE times the success
+/// path and generates no events
+struct PerfOutstationApplication;
 
-struct NullOutstationInformation;
-impl OutstationInformation for NullOutstationInformation {}
+impl OutstationApplication for PerfOutstationApplication {
+    async fn operate_crob(
+        &mut self,
+        _control: Group12Var1,
+        _index: u16,
+        _op_type: OperateType,
+        _database: &mut impl DatabaseAccess,
+    ) -> CommandStatus {
+        CommandStatus::Success
+    }
+}
 
 #[derive(Copy, Clone)]
 struct TestConfig {
@@ -223,8 +233,8 @@ struct Pair {
     _master: MasterChannel,
     // used to send commands
     assoc: AssociationHandle,
-    // count of matching measurements received
-    rx: tokio::sync::mpsc::Receiver<usize>,
+    // what each received fragment delivered
+    rx: tokio::sync::mpsc::Receiver<Delivered>,
     // used to update the database
     outstation: OutstationHandle,
 }
@@ -241,11 +251,19 @@ impl Pair {
     }
 
     async fn wait_for_null_unsolicited(&mut self) {
-        assert_eq!(self.rx.recv().await.unwrap(), 0);
+        assert_eq!(self.rx.recv().await.unwrap(), Delivered::Values(0));
     }
 
+    /// Wait until the whole batch arrives, which may take several fragments
     async fn wait_for_update(&mut self) {
-        assert_eq!(self.rx.recv().await.unwrap(), self.values.len());
+        let mut received = 0;
+        while received < self.values.len() {
+            match self.rx.recv().await.unwrap() {
+                Delivered::Values(count) => received += count,
+                Delivered::Mismatch => panic!("received an unexpected measurement"),
+            }
+        }
+        assert_eq!(received, self.values.len());
     }
 
     async fn spawn(config: TestConfig) -> Self {
@@ -269,7 +287,10 @@ impl Pair {
             LinkErrorMode::Close,
         );
 
-        let database = DatabaseConfig::new(EventBufferConfig::all_types(100));
+        // room for two whole batches of events of one type: the next batch can be written before the
+        // master confirms the previous one
+        let capacity = u16::try_from(config.num_values.saturating_mul(2)).unwrap_or(u16::MAX);
+        let database = DatabaseConfig::new(EventBufferConfig::all_types(capacity));
         let builder = OutstationBuilder::new(Self::get_outstation_config(), database)
             .database(|db| {
                 for i in 0..=config.max_index {
@@ -300,13 +321,7 @@ impl Pair {
         let (outstation, task) = server
             .add_outstation(builder, AddressFilter::Any, NullListener::create())
             .unwrap();
-        tokio::spawn(task.run(
-            Box::new(NullOutstationApplication),
-            Box::new(NullOutstationInformation),
-            // accept every control without touching the database, so that DIRECT_OPERATE
-            // times the success path and generates no events
-            DefaultControlHandler::with_status(CommandStatus::Success),
-        ));
+        tokio::spawn(task.run(PerfOutstationApplication));
 
         let (server_handle, task) = server.bind().await.unwrap();
         tokio::spawn(task.run());
@@ -321,7 +336,7 @@ impl Pair {
         MasterChannel,
         AssociationHandle,
         Measurements,
-        tokio::sync::mpsc::Receiver<usize>,
+        tokio::sync::mpsc::Receiver<Delivered>,
     ) {
         let measurements = Measurements::new(config.max_index, config.num_values);
         let (tx, rx) = tokio::sync::mpsc::channel(16);
@@ -330,6 +345,7 @@ impl Pair {
             MasterBuilder::new(Self::get_master_config(config.master_level));
         let handler = TestHandler {
             count: 0,
+            mismatch: false,
             measurements: measurements.clone().forever(),
             tx,
         };
@@ -378,23 +394,48 @@ impl Pair {
     }
 }
 
+/// What one fragment delivered
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Delivered {
+    /// this many measurements, each the expected one
+    Values(usize),
+    /// a measurement that wasn't the expected one
+    Mismatch,
+}
+
 struct TestHandler {
     count: usize,
+    mismatch: bool,
     measurements: CyclicMeasurementIterator,
-    tx: tokio::sync::mpsc::Sender<usize>,
+    tx: tokio::sync::mpsc::Sender<Delivered>,
+}
+
+impl TestHandler {
+    fn check(&mut self, actual: Measurement) {
+        if self.measurements.expect(actual) {
+            self.count += 1;
+        } else {
+            self.mismatch = true;
+        }
+    }
 }
 
 impl ReadHandler for TestHandler {
     fn begin_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) -> MaybeAsync<()> {
         self.count = 0;
+        self.mismatch = false;
         MaybeAsync::ready(())
     }
 
     fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) -> MaybeAsync<()> {
         let sender = self.tx.clone();
-        let count = self.count;
+        let delivered = if self.mismatch {
+            Delivered::Mismatch
+        } else {
+            Delivered::Values(self.count)
+        };
         MaybeAsync::asynchronous(async move {
-            let _ = sender.send(count).await;
+            let _ = sender.send(delivered).await;
         })
     }
 
@@ -404,9 +445,7 @@ impl ReadHandler for TestHandler {
         iter: &mut dyn Iterator<Item = (BinaryInput, u16)>,
     ) {
         for (v, i) in iter {
-            if self.measurements.expect(Measurement::Binary(v, i)) {
-                self.count += 1;
-            }
+            self.check(Measurement::Binary(v, i));
         }
     }
 
@@ -432,9 +471,7 @@ impl ReadHandler for TestHandler {
         iter: &mut dyn Iterator<Item = (Counter, u16)>,
     ) {
         for (v, i) in iter {
-            if self.measurements.expect(Measurement::Counter(v, i)) {
-                self.count += 1;
-            }
+            self.check(Measurement::Counter(v, i));
         }
     }
 
@@ -452,9 +489,7 @@ impl ReadHandler for TestHandler {
         iter: &mut dyn Iterator<Item = (AnalogInput, u16)>,
     ) {
         for (v, i) in iter {
-            if self.measurements.expect(Measurement::Analog(v, i)) {
-                self.count += 1;
-            }
+            self.check(Measurement::Analog(v, i));
         }
     }
 

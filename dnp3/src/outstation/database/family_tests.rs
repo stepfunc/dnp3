@@ -25,7 +25,7 @@ use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, Iin2};
 use crate::outstation::database::*;
 use crate::outstation::tests::harness::empty_buffer_state;
-use crate::outstation::{BufferState, ClassCount, OutstationApplication, TypeCount};
+use crate::outstation::{BufferState, ClassCount, TypeCount};
 
 /// the index of the point in most tests
 const INDEX: u16 = 3;
@@ -1151,21 +1151,10 @@ fn octet_strings_detect_any_change_in_their_bytes() {
 
 // ---------- event buffer limits and counts ----------
 
-#[derive(Default)]
-struct Confirms {
-    cleared: Vec<u64>,
-}
-
-impl OutstationApplication for Confirms {
-    fn event_cleared(&mut self, id: u64) {
-        self.cleared.push(id);
-    }
-}
-
 fn confirm(handle: &mut DatabaseHandle) -> (Vec<u64>, BufferState) {
-    let mut app = Confirms::default();
-    let state = handle.transaction(|db| db.inner.clear_written_events(&mut app));
-    (app.cleared, state)
+    let mut cleared = Vec::new();
+    let state = handle.transaction(|db| db.inner.clear_written_events(&mut |id| cleared.push(id)));
+    (cleared, state)
 }
 
 #[test]

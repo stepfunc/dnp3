@@ -14,8 +14,8 @@ use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{Database, DatabaseConfig, EventBufferConfig};
 use crate::outstation::session::task::{OutstationSetup, OutstationTask};
 use crate::outstation::tests::harness::{
-    event_handlers, ApplicationData, ControlStatuses, Event, EventReceiver, MockControlHandler,
-    MockOutstationApplication, MockOutstationInformation,
+    event_handlers, ApplicationData, ControlStatuses, Event, EventReceiver,
+    MockOutstationApplication,
 };
 use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer};
@@ -55,7 +55,7 @@ pub(crate) fn default_database() -> DatabaseConfig {
 /// rather than a runtime panic.
 pub(crate) type OutstationHarness = Harness<Connected>;
 
-type MockOutstationTask = OutstationTask<MockTransport>;
+type MockOutstationTask = OutstationTask<MockOutstationApplication, MockTransport>;
 
 type Session = JoinHandle<(MockOutstationTask, RunError)>;
 
@@ -145,7 +145,7 @@ impl<S> Harness<S> {
         self.control_statuses.lock().unwrap().insert(index, status);
     }
 
-    /// Report each `process_request_from_idle` call from now on as [`Event::RequestFromIdle`]
+    /// Report each `on_request_from_idle` call from now on as [`Event::RequestFromIdle`]
     pub(crate) fn record_requests_from_idle(&self) {
         self.requests_from_idle.store(true, Ordering::Relaxed);
     }
@@ -207,6 +207,19 @@ impl Harness<Connected> {
 
     pub(crate) fn expect_no_response(&mut self) {
         assert_eq!(self.state.io.pop_event(), None);
+    }
+
+    /// Make `request` available to read without waiting for the outstation to read it
+    pub(crate) fn queue_request(&mut self, request: &[u8]) {
+        self.state.io.read(request);
+    }
+
+    /// Wait for the outstation to read what was queued
+    pub(crate) async fn expect_read(&mut self) {
+        assert_eq!(
+            self.state.io.next_event().await,
+            sfio_tokio_mock_io::Event::Read
+        );
     }
 
     pub(crate) async fn send_and_process(&mut self, request: &[u8]) {
@@ -292,9 +305,7 @@ fn new_harness_impl(
 ) -> OutstationHarness {
     let (sender, receiver) = event_handlers();
 
-    let (data, application) = MockOutstationApplication::create(sender.clone());
-    let control_statuses = ControlStatuses::default();
-    let (requests_from_idle, information) = MockOutstationInformation::create(sender.clone());
+    let (settings, application) = MockOutstationApplication::create(sender.clone());
 
     let master_address = config.master_address;
     let decode_level: DecodeLevel = AppDecodeLevel::ObjectValues.into();
@@ -305,8 +316,6 @@ fn new_harness_impl(
         PhysAddr::None,
         setup,
         application,
-        information,
-        MockControlHandler::create(sender.clone(), control_statuses.clone()),
     );
 
     task.set_rx_frame_info(FrameInfo::new(
@@ -322,9 +331,9 @@ fn new_harness_impl(
         handle,
         state: spawn_session(task),
         events: receiver,
-        application_data: data,
-        control_statuses,
+        application_data: settings.data,
+        control_statuses: settings.statuses,
         frame_info,
-        requests_from_idle,
+        requests_from_idle: settings.requests_from_idle,
     }
 }

@@ -11,33 +11,31 @@
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::pin::pin;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
 use crate::app::attr::{AttrProp, AttrSet, Attribute, OwnedAttrValue, OwnedAttribute, StringAttr};
-use crate::app::control::CommandStatus;
+use crate::app::control::{CommandStatus, Group12Var1};
 use crate::app::measurement::{BinaryInput, Flags, Time};
-use crate::app::{
-    BufferSize, FunctionCode, MaybeAsync, RequestHeader, Sequence, Timeout, Timestamp,
-};
+use crate::app::{BufferSize, FunctionCode, RequestHeader, Sequence, Timeout, Timestamp};
 use crate::decode::{AppDecodeLevel, DecodeLevel};
 use crate::link::header::BroadcastConfirmMode;
 use crate::link::reader::LinkModes;
 use crate::link::EndpointAddress;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{
-    Add, AnalogInputConfig, BinaryInputConfig, CounterConfig, Database, DatabaseConfig,
-    DatabaseHandle, EventBinaryInputVariation, EventBufferConfig, EventClass, Update,
-    UpdateOptions,
+    Add, AnalogInputConfig, BinaryInputConfig, CounterConfig, Database, DatabaseAccess,
+    DatabaseConfig, DatabaseHandle, EventBinaryInputVariation, EventBufferConfig, EventClass,
+    Update, UpdateOptions,
 };
 use crate::outstation::session::core::{Output, OutstationCore, Transmit};
 use crate::outstation::session::state::ConfirmWaitInfo;
 use crate::outstation::session::task::{OutstationSetup, OutstationTask};
 use crate::outstation::traits::{
-    ApplicationIin, BroadcastAction, BufferState, ControlHandler, ControlSupport,
-    DefaultControlHandler, FreezeIndices, FreezeType, OperateType, OutstationApplication,
-    OutstationInformation, PointIndices, PointType, RequestError, RestartDelay,
+    ApplicationIin, BroadcastAction, BufferState, FreezeIndices, FreezeType, OperateType,
+    OutstationApplication, PointIndices, PointType, RequestError, RestartDelay,
 };
 use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer};
@@ -47,7 +45,7 @@ use crate::transport::{
 };
 use crate::util::clock::{MonotonicClock, MonotonicTime};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
-use crate::util::test_support::{poll_once, watchdog, NullApplication, NullInformation};
+use crate::util::test_support::{poll_once, watchdog, NullApplication};
 
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(10);
 const MASTER: EndpointAddress = EndpointAddress::raw(1);
@@ -110,7 +108,7 @@ fn new_db_with(events: EventBufferConfig) -> DatabaseHandle {
 }
 
 fn add_class_1_binary_event(db: &mut DatabaseHandle) {
-    db.with_database(|db| {
+    db.with_database_silent(|db| {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
         db.update(
             0,
@@ -135,15 +133,15 @@ impl RecordingInfo {
     }
 }
 
-impl OutstationInformation for RecordingInfo {
-    fn process_request_from_idle(&mut self, header: RequestHeader) {
+impl OutstationApplication for RecordingInfo {
+    fn on_request_from_idle(&mut self, header: RequestHeader) {
         self.0.lock().unwrap().push(InfoEvent::RequestFromIdle(
             header.function,
             header.control.seq.value(),
         ));
     }
 
-    fn enter_solicited_confirm_wait(&mut self, ecsn: Sequence) {
+    fn on_solicited_confirm_wait(&mut self, ecsn: Sequence) {
         self.0
             .lock()
             .unwrap()
@@ -152,12 +150,17 @@ impl OutstationInformation for RecordingInfo {
 }
 
 /// Drives a `handle_input` future that resolves in a single poll without a Tokio runtime.
-fn run_sync_input(core: &mut OutstationCore<&TestClock>, input: TransportData<'_>) {
+fn run_sync_input<A: OutstationApplication>(
+    core: &mut OutstationCore<A, &TestClock>,
+    input: TransportData<'_>,
+) {
     let fut = pin!(core.handle_input(input, AppDecodeLevel::Nothing));
     assert!(matches!(poll_once(fut), Poll::Ready(())));
 }
 
-fn send_expect_fragment(core: &mut OutstationCore<&TestClock>) -> Vec<u8> {
+fn send_expect_fragment<A: OutstationApplication>(
+    core: &mut OutstationCore<A, &TestClock>,
+) -> Vec<u8> {
     match core.poll() {
         Output::Transmit(tx) => {
             let bytes = match tx.outbound() {
@@ -175,7 +178,7 @@ fn send_expect_fragment(core: &mut OutstationCore<&TestClock>) -> Vec<u8> {
 }
 
 /// The fragment a `Transmit` offers, which must be a response to the master
-fn outbound_fragment(tx: &Transmit<'_, &TestClock>) -> Vec<u8> {
+fn outbound_fragment<A: OutstationApplication>(tx: &Transmit<'_, A, &TestClock>) -> Vec<u8> {
     match tx.outbound() {
         Outbound::Fragment { destination, bytes } => {
             assert_eq!(destination.link, MASTER);
@@ -196,15 +199,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
     let mut db = new_db();
     add_class_1_binary_event(&mut db);
 
-    let mut core = OutstationCore::new(
-        &config,
-        PhysAddr::None,
-        db.clone(),
-        Box::new(NullApplication),
-        Box::new(info.clone()),
-        DefaultControlHandler::create(),
-        &clock,
-    );
+    let mut core = OutstationCore::new(&config, PhysAddr::None, db.clone(), info.clone(), &clock);
 
     assert!(matches!(core.poll(), Output::Wait(None)));
 
@@ -256,7 +251,7 @@ fn multi_fragment_continuation_updates_confirm_wait_and_survives_noop_input() {
     config.solicited_buffer_size = BufferSize::min();
 
     let db = new_db_with(EventBufferConfig::all_types(40));
-    db.with_database(|db| {
+    db.with_database_silent(|db| {
         db.add(
             0,
             Some(EventClass::Class1),
@@ -274,15 +269,7 @@ fn multi_fragment_continuation_updates_confirm_wait_and_survives_noop_input() {
         }
     });
 
-    let mut core = OutstationCore::new(
-        &config,
-        PhysAddr::None,
-        db,
-        Box::new(NullApplication),
-        Box::new(NullInformation),
-        DefaultControlHandler::create(),
-        &clock,
-    );
+    let mut core = OutstationCore::new(&config, PhysAddr::None, db, NullApplication, &clock);
 
     // READ class 1 (seq 0) spans two fragments because 35 g2v2 events exceed 249 bytes.
     let read_class_1 = [0xC0, 0x01, 60, 2, 0x06];
@@ -334,21 +321,13 @@ fn static_final_continuation_fragment_does_not_hold_confirm_wait() {
     config.solicited_buffer_size = BufferSize::min();
 
     let db = new_db();
-    db.with_database(|db| {
+    db.with_database_silent(|db| {
         for idx in 0..60u16 {
             db.add(idx, None, AnalogInputConfig::default());
         }
     });
 
-    let mut core = OutstationCore::new(
-        &config,
-        PhysAddr::None,
-        db,
-        Box::new(NullApplication),
-        Box::new(NullInformation),
-        DefaultControlHandler::create(),
-        &clock,
-    );
+    let mut core = OutstationCore::new(&config, PhysAddr::None, db, NullApplication, &clock);
 
     // READ class 0 (60 g30v1 points = 300 bytes) spans two static-only fragments.
     run_sync_input(&mut core, input_fragment(&[0xC0, 0x01, 60, 1, 0x06]));
@@ -368,8 +347,8 @@ fn static_final_continuation_fragment_does_not_hold_confirm_wait() {
 struct PendingAttrApp;
 
 impl OutstationApplication for PendingAttrApp {
-    fn write_device_attr(&mut self, _attr: Attribute) -> MaybeAsync<bool> {
-        MaybeAsync::asynchronous(std::future::pending())
+    async fn write_device_attr(&mut self, _attr: Attribute<'_>) -> bool {
+        std::future::pending().await
     }
 }
 
@@ -387,7 +366,7 @@ fn dropped_in_flight_handle_input_resets_core_and_db_on_next_poll_and_input() {
         config.unsolicited = true;
         let mut db = new_db();
         add_class_1_binary_event(&mut db);
-        db.with_database(|db| {
+        db.with_database_silent(|db| {
             db.define_attr(
                 AttrProp::writable(),
                 OwnedAttribute::new(
@@ -399,15 +378,8 @@ fn dropped_in_flight_handle_input_resets_core_and_db_on_next_poll_and_input() {
             .unwrap();
         });
 
-        let mut core = OutstationCore::new(
-            &config,
-            PhysAddr::None,
-            db.clone(),
-            Box::new(PendingAttrApp),
-            Box::new(NullInformation),
-            DefaultControlHandler::create(),
-            &clock,
-        );
+        let mut core =
+            OutstationCore::new(&config, PhysAddr::None, db.clone(), PendingAttrApp, &clock);
 
         // Complete NULL unsolicited, enable Class 1 unsolicited, and enter UnsolConfirmWait(1)
         // with the Class 1 event in the Written state (`!unwritten_classes.class1`).
@@ -492,7 +464,7 @@ impl OutstationApplication for ReentrantCallbacks {
         0
     }
 
-    fn write_absolute_time(&mut self, _time: Timestamp) -> Result<(), RequestError> {
+    async fn write_absolute_time(&mut self, _time: Timestamp) -> Result<(), RequestError> {
         self.touch_db("write_absolute_time");
         Ok(())
     }
@@ -502,21 +474,21 @@ impl OutstationApplication for ReentrantCallbacks {
         ApplicationIin::default()
     }
 
-    fn cold_restart(&mut self) -> Option<RestartDelay> {
+    async fn cold_restart(&mut self) -> Option<RestartDelay> {
         self.touch_db("cold_restart");
         Some(RestartDelay::Milliseconds(10))
     }
 
-    fn warm_restart(&mut self) -> Option<RestartDelay> {
+    async fn warm_restart(&mut self) -> Option<RestartDelay> {
         self.touch_db("warm_restart");
         Some(RestartDelay::Milliseconds(10))
     }
 
-    fn freeze_counter(
+    async fn freeze_counter(
         &mut self,
         _indices: FreezeIndices,
         _freeze_type: FreezeType,
-        _database: &mut DatabaseHandle,
+        _database: &mut impl DatabaseAccess,
     ) -> Result<(), RequestError> {
         self.touch_db("freeze_counter");
         Ok(())
@@ -536,9 +508,8 @@ impl OutstationApplication for ReentrantCallbacks {
         self.called.lock().unwrap().insert("write_analog_dead_band");
     }
 
-    fn end_write_analog_dead_bands(&mut self) -> MaybeAsync<()> {
+    async fn end_write_analog_dead_bands(&mut self) {
         self.touch_db("end_write_analog_dead_bands");
-        MaybeAsync::ready(())
     }
 
     fn support_assign_class(&mut self) -> bool {
@@ -559,14 +530,13 @@ impl OutstationApplication for ReentrantCallbacks {
         self.touch_db("assign_class");
     }
 
-    fn end_assign_class(&mut self) -> MaybeAsync<()> {
+    async fn end_assign_class(&mut self) {
         self.touch_db("end_assign_class");
-        MaybeAsync::ready(())
     }
 
-    fn write_device_attr(&mut self, _attr: Attribute) -> MaybeAsync<bool> {
+    async fn write_device_attr(&mut self, _attr: Attribute<'_>) -> bool {
         self.touch_db("write_device_attr");
-        MaybeAsync::ready(true)
+        true
     }
 
     fn begin_confirm(&mut self) {
@@ -578,97 +548,89 @@ impl OutstationApplication for ReentrantCallbacks {
         self.called.lock().unwrap().insert("event_cleared");
     }
 
-    fn end_confirm(&mut self, _state: BufferState) -> MaybeAsync<()> {
+    async fn end_confirm(&mut self, _state: BufferState) {
         self.touch_db("end_confirm");
-        MaybeAsync::ready(())
-    }
-}
-
-impl OutstationInformation for ReentrantCallbacks {
-    fn process_request_from_idle(&mut self, _header: RequestHeader) {
-        self.touch_db("process_request_from_idle");
     }
 
-    fn broadcast_received(&mut self, _function: FunctionCode, _action: BroadcastAction) {
-        self.touch_db("broadcast_received");
+    fn on_request_from_idle(&mut self, _header: RequestHeader) {
+        self.touch_db("on_request_from_idle");
     }
 
-    fn enter_solicited_confirm_wait(&mut self, _ecsn: Sequence) {
-        self.touch_db("enter_solicited_confirm_wait");
+    fn on_broadcast(&mut self, _function: FunctionCode, _action: BroadcastAction) {
+        self.touch_db("on_broadcast");
     }
 
-    fn solicited_confirm_timeout(&mut self, _ecsn: Sequence) {
-        self.touch_db("solicited_confirm_timeout");
+    fn on_solicited_confirm_wait(&mut self, _ecsn: Sequence) {
+        self.touch_db("on_solicited_confirm_wait");
     }
 
-    fn solicited_confirm_received(&mut self, _ecsn: Sequence) {
-        self.touch_db("solicited_confirm_received");
+    fn on_solicited_confirm_timeout(&mut self, _ecsn: Sequence) {
+        self.touch_db("on_solicited_confirm_timeout");
     }
 
-    fn solicited_confirm_wait_new_request(&mut self) {
-        self.touch_db("solicited_confirm_wait_new_request");
+    fn on_solicited_confirmed(&mut self, _ecsn: Sequence) {
+        self.touch_db("on_solicited_confirmed");
     }
 
-    fn wrong_solicited_confirm_seq(&mut self, _ecsn: Sequence, _seq: Sequence) {
-        self.touch_db("wrong_solicited_confirm_seq");
+    fn on_solicited_confirm_wait_new_request(&mut self) {
+        self.touch_db("on_solicited_confirm_wait_new_request");
     }
 
-    fn unexpected_confirm(&mut self, _unsolicited: bool, _seq: Sequence) {
-        self.touch_db("unexpected_confirm");
+    fn on_wrong_solicited_confirm_seq(&mut self, _ecsn: Sequence, _seq: Sequence) {
+        self.touch_db("on_wrong_solicited_confirm_seq");
     }
 
-    fn enter_unsolicited_confirm_wait(&mut self, _ecsn: Sequence) {
-        self.touch_db("enter_unsolicited_confirm_wait");
+    fn on_unexpected_confirm(&mut self, _unsolicited: bool, _seq: Sequence) {
+        self.touch_db("on_unexpected_confirm");
     }
 
-    fn unsolicited_confirm_timeout(&mut self, _ecsn: Sequence, _retry: bool) {
-        self.touch_db("unsolicited_confirm_timeout");
+    fn on_unsolicited_confirm_wait(&mut self, _ecsn: Sequence) {
+        self.touch_db("on_unsolicited_confirm_wait");
     }
 
-    fn unsolicited_confirmed(&mut self, _ecsn: Sequence) {
-        self.touch_db("unsolicited_confirmed");
+    fn on_unsolicited_confirm_timeout(&mut self, _ecsn: Sequence, _retry: bool) {
+        self.touch_db("on_unsolicited_confirm_timeout");
     }
 
-    fn clear_restart_iin(&mut self) {
-        self.touch_db("clear_restart_iin");
-    }
-}
-
-impl ControlHandler for ReentrantCallbacks {
-    fn begin_fragment(&mut self) {
-        self.touch_db("control_begin_fragment");
+    fn on_unsolicited_confirmed(&mut self, _ecsn: Sequence) {
+        self.touch_db("on_unsolicited_confirmed");
     }
 
-    fn end_fragment(&mut self, _database: &mut DatabaseHandle) -> MaybeAsync<()> {
-        self.touch_db("control_end_fragment");
-        MaybeAsync::ready(())
+    fn on_restart_iin_cleared(&mut self) {
+        self.touch_db("on_restart_iin_cleared");
     }
-}
 
-impl<T> ControlSupport<T> for ReentrantCallbacks {
-    fn select(
+    fn begin_controls(&mut self) {
+        self.touch_db("begin_controls");
+    }
+
+    async fn select_crob(
         &mut self,
-        _control: T,
+        _control: Group12Var1,
         _index: u16,
-        _database: &mut DatabaseHandle,
+        _database: &mut impl DatabaseAccess,
     ) -> CommandStatus {
-        self.touch_db("control_select");
+        self.touch_db("select_crob");
         CommandStatus::Success
     }
 
-    fn operate(
+    async fn operate_crob(
         &mut self,
-        _control: T,
+        _control: Group12Var1,
         _index: u16,
         _op_type: OperateType,
-        _database: &mut DatabaseHandle,
+        _database: &mut impl DatabaseAccess,
     ) -> CommandStatus {
-        self.touch_db("control_operate");
+        self.touch_db("operate_crob");
         CommandStatus::Success
+    }
+
+    async fn end_controls(&mut self, _database: &mut impl DatabaseAccess) {
+        self.touch_db("end_controls");
     }
 }
 
-fn exchange_ok(core: &mut OutstationCore<&TestClock>, req: &[u8]) {
+fn exchange_ok<A: OutstationApplication>(core: &mut OutstationCore<A, &TestClock>, req: &[u8]) {
     run_sync_input(core, input_fragment(req));
     let resp = send_expect_fragment(core);
     assert!(
@@ -686,7 +648,7 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
     config.confirm_timeout = Timeout::from_secs(2).unwrap();
 
     let db = new_db();
-    db.with_database(|db| {
+    db.with_database_silent(|db| {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
         db.add(0, Some(EventClass::Class1), CounterConfig::default());
         db.add(0, Some(EventClass::Class1), AnalogInputConfig::default());
@@ -703,15 +665,7 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
 
     let called = Arc::new(Mutex::new(BTreeSet::new()));
     let callbacks = ReentrantCallbacks::new(db.clone(), called.clone());
-    let mut core = OutstationCore::new(
-        &config,
-        PhysAddr::None,
-        db.clone(),
-        Box::new(callbacks.clone()),
-        Box::new(callbacks.clone()),
-        Box::new(callbacks),
-        &clock,
-    );
+    let mut core = OutstationCore::new(&config, PhysAddr::None, db.clone(), callbacks, &clock);
 
     // 1. NULL unsolicited -> timeout -> second NULL -> confirm.
     assert_eq!(send_expect_fragment(&mut core)[1], 0x82);
@@ -812,22 +766,22 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
         "begin_confirm",
         "event_cleared",
         "end_confirm",
-        "process_request_from_idle",
-        "broadcast_received",
-        "enter_solicited_confirm_wait",
-        "solicited_confirm_timeout",
-        "solicited_confirm_received",
-        "solicited_confirm_wait_new_request",
-        "wrong_solicited_confirm_seq",
-        "unexpected_confirm",
-        "enter_unsolicited_confirm_wait",
-        "unsolicited_confirm_timeout",
-        "unsolicited_confirmed",
-        "clear_restart_iin",
-        "control_begin_fragment",
-        "control_select",
-        "control_operate",
-        "control_end_fragment",
+        "on_request_from_idle",
+        "on_broadcast",
+        "on_solicited_confirm_wait",
+        "on_solicited_confirm_timeout",
+        "on_solicited_confirmed",
+        "on_solicited_confirm_wait_new_request",
+        "on_wrong_solicited_confirm_seq",
+        "on_unexpected_confirm",
+        "on_unsolicited_confirm_wait",
+        "on_unsolicited_confirm_timeout",
+        "on_unsolicited_confirmed",
+        "on_restart_iin_cleared",
+        "begin_controls",
+        "select_crob",
+        "operate_crob",
+        "end_controls",
     ]
     .into_iter()
     .collect();
@@ -838,7 +792,7 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
 // ---------- OutstationTask stalled-write cancellation tests ----------
 
 fn new_stalled_write_task() -> (
-    OutstationTask,
+    OutstationTask<NullApplication>,
     OutstationHandle,
     PhysLayer,
     tokio::io::DuplexStream,
@@ -854,9 +808,7 @@ fn new_stalled_write_task() -> (
         LinkModes::test(),
         PhysAddr::None,
         setup,
-        Box::new(NullApplication),
-        Box::new(NullInformation),
-        DefaultControlHandler::create(),
+        NullApplication,
     );
 
     // Duplex buffer smaller than a 17-byte NULL unsolicited link frame so the write stalls.
@@ -923,4 +875,128 @@ async fn stalled_write_is_cancelled_immediately_by_shutdown_and_disable() {
         })
         .await;
     }
+}
+
+// ---------- generic application ----------
+
+/// Records each CROB select, and never finishes an operate
+#[derive(Clone, Default)]
+struct StuckOperate {
+    selects: Rc<Cell<usize>>,
+}
+
+impl OutstationApplication for StuckOperate {
+    async fn select_crob(
+        &mut self,
+        _control: Group12Var1,
+        _index: u16,
+        _database: &mut impl DatabaseAccess,
+    ) -> CommandStatus {
+        self.selects.set(self.selects.get().saturating_add(1));
+        CommandStatus::Success
+    }
+
+    async fn operate_crob(
+        &mut self,
+        _control: Group12Var1,
+        _index: u16,
+        _op_type: OperateType,
+        _database: &mut impl DatabaseAccess,
+    ) -> CommandStatus {
+        std::future::pending().await
+    }
+}
+
+/// a CROB at index 0
+const CROB: [u8; 16] = [12, 1, 0x17, 1, 0, 0x03, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+fn control_request(seq: u8, function: FunctionCode) -> Vec<u8> {
+    let mut request = vec![0xC0 | seq, function.as_u8()];
+    request.extend_from_slice(&CROB);
+    request
+}
+
+// catches a core that keeps the repeat history when an operate is abandoned: the repeated SELECT
+// would then be taken for a repeat, which gets no answer since the stored response is gone, and
+// would never reach the application
+#[test]
+fn input_dropped_during_an_operate_clears_the_repeat_history() {
+    let clock = TestClock::new();
+    let app = StuckOperate::default();
+    let mut core = OutstationCore::new(
+        &base_config(),
+        PhysAddr::None,
+        new_db(),
+        app.clone(),
+        &clock,
+    );
+
+    let select = control_request(0, FunctionCode::Select);
+    run_sync_input(&mut core, input_fragment(&select));
+    assert_eq!(
+        send_expect_fragment(&mut core)[..4],
+        [0xC0, 0x81, 0x80, 0x00]
+    );
+    assert_eq!(app.selects.get(), 1);
+
+    {
+        let operate = control_request(1, FunctionCode::Operate);
+        let fut = pin!(core.handle_input(input_fragment(&operate), AppDecodeLevel::Nothing));
+        assert!(poll_once(fut).is_pending());
+    }
+
+    run_sync_input(&mut core, input_fragment(&select));
+    assert_eq!(app.selects.get(), 2);
+}
+
+/// Neither `Send` nor `'static`: the core holds it without requiring either
+struct LocalApplication<'a> {
+    restarts: Rc<Cell<usize>>,
+    log: &'a mut Vec<&'static str>,
+}
+
+impl OutstationApplication for LocalApplication<'_> {
+    async fn cold_restart(&mut self) -> Option<RestartDelay> {
+        self.restarts.set(self.restarts.get().saturating_add(1));
+        self.log.push("cold restart");
+        Some(RestartDelay::Seconds(1))
+    }
+}
+
+// a build check: a `Send` or `'static` bound left on the core or on the application's futures
+// stops this from compiling
+#[test]
+fn core_runs_a_borrowed_application_that_is_not_send() {
+    let clock = TestClock::new();
+    let mut log = Vec::new();
+    let restarts = Rc::new(Cell::new(0));
+    {
+        let app = LocalApplication {
+            restarts: restarts.clone(),
+            log: &mut log,
+        };
+        let mut core = OutstationCore::new(&base_config(), PhysAddr::None, new_db(), app, &clock);
+        run_sync_input(&mut core, input_fragment(&[0xC0, 0x0D]));
+    }
+    assert_eq!(restarts.get(), 1);
+    assert_eq!(log, ["cold restart"]);
+}
+
+/// The most the future of `handle_input` may take for an application whose callbacks are ready at
+/// once, as the bindings' are: room for growth, but not for a buffer held across an await
+const HANDLE_INPUT_FUTURE_BUDGET: usize = 2048;
+
+#[test]
+fn handle_input_future_fits_its_budget() {
+    let clock = TestClock::new();
+    let mut core = OutstationCore::new(
+        &base_config(),
+        PhysAddr::None,
+        new_db(),
+        NullApplication,
+        &clock,
+    );
+    let fut = core.handle_input(input_fragment(&[0xC0, 0x01]), AppDecodeLevel::Nothing);
+    let size = std::mem::size_of_val(&fut);
+    assert!(size <= HANDLE_INPUT_FUTURE_BUDGET, "{size} bytes");
 }

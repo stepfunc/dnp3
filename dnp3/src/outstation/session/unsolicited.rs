@@ -8,9 +8,10 @@ use super::context::SessionContext;
 use super::response::ResponseSlot;
 use super::state::{RetryCounter, UnsolicitedState, UnsolicitedWaitKind};
 use crate::app::{ControlField, Iin, ResponseFunction, ResponseHeader, Sequence};
+use crate::outstation::traits::OutstationApplication;
 use crate::util::clock::{MonotonicClock, MonotonicTime};
 
-impl<C: MonotonicClock> SessionContext<C> {
+impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
     pub(super) fn new_unsolicited_retry_deadline(&self) -> MonotonicTime {
         self.clock.deadline(self.config.unsolicited_retry_delay)
     }

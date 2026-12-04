@@ -10,21 +10,30 @@ use crate::app::{ExponentialBackOff, RetryStrategy};
 use crate::link::error::LinkError;
 use crate::phys::PhysLayer;
 use crate::session::connection::{run_connection, Connection, OpenError};
-use crate::session::Session;
+use crate::session::{RoleSession, Session};
 use crate::udp::factory::UdpFactory;
+use crate::util::shutdown::ShutdownListener;
 
-pub(crate) struct UdpTask {
-    session: Session,
+pub(crate) struct UdpTask<S: RoleSession> {
+    session: Session<S>,
+    socket: UdpLink,
+}
+
+/// The socket factory and its retry state, which don't depend on the session, so they're compiled
+/// once
+struct UdpLink {
     factory: UdpFactory,
     back_off: ExponentialBackOff,
 }
 
-impl UdpTask {
-    pub(crate) fn new(session: Session, factory: UdpFactory, retry: RetryStrategy) -> Self {
+impl<S: RoleSession> UdpTask<S> {
+    pub(crate) fn new(session: Session<S>, factory: UdpFactory, retry: RetryStrategy) -> Self {
         Self {
             session,
-            factory,
-            back_off: ExponentialBackOff::new(retry),
+            socket: UdpLink {
+                factory,
+                back_off: ExponentialBackOff::new(retry),
+            },
         }
     }
 
@@ -34,19 +43,8 @@ impl UdpTask {
     }
 }
 
-impl Connection for UdpTask {
-    type Peer = ();
-
-    const CLOSE_AFTER_RETRY_WAIT: bool = false;
-
-    fn session(&mut self) -> &mut Session {
-        &mut self.session
-    }
-
-    async fn disabled(&mut self) {}
-
-    async fn open(&mut self) -> Result<(PhysLayer, ()), OpenError> {
-        let mut shutdown = self.session.shutdown_listener();
+impl UdpLink {
+    async fn open(&mut self, mut shutdown: ShutdownListener) -> Result<PhysLayer, OpenError> {
         // biased, so a shutdown wins over an open that is ready
         let result = tokio::select! {
             biased;
@@ -56,7 +54,7 @@ impl Connection for UdpTask {
         match result {
             Ok(phys) => {
                 self.back_off.on_success();
-                Ok((phys, ()))
+                Ok(phys)
             }
             Err(err) => {
                 tracing::error!("{err}");
@@ -64,9 +62,27 @@ impl Connection for UdpTask {
             }
         }
     }
+}
+
+impl<S: RoleSession> Connection for UdpTask<S> {
+    type Role = S;
+    type Peer = ();
+
+    const CLOSE_AFTER_RETRY_WAIT: bool = false;
+
+    fn session(&mut self) -> &mut Session<S> {
+        &mut self.session
+    }
+
+    async fn disabled(&mut self) {}
+
+    async fn open(&mut self) -> Result<(PhysLayer, ()), OpenError> {
+        let shutdown = self.session.shutdown_listener();
+        Ok((self.socket.open(shutdown).await?, ()))
+    }
 
     async fn failed(&mut self, _: (), err: LinkError) -> Duration {
         tracing::warn!("{err}");
-        self.back_off.on_failure()
+        self.socket.back_off.on_failure()
     }
 }

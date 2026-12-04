@@ -11,6 +11,7 @@ use super::phase::SolTx;
 use super::state::ResponseKind;
 use crate::app::*;
 use crate::outstation::config::OutstationConfig;
+use crate::outstation::traits::OutstationApplication;
 use crate::transport::FragmentAddr;
 use crate::util::clock::MonotonicClock;
 
@@ -128,6 +129,25 @@ impl ResponseSlot {
         (result, Staged { slot: self })
     }
 
+    /// [`Self::build`] for a writer that awaits between objects, such as one that calls the
+    /// application for each control it echoes
+    pub(super) async fn build_async<R>(
+        &mut self,
+        write: impl AsyncFnOnce(&mut WriteCursor<'_>) -> Result<R, WriteError>,
+    ) -> (Result<R, WriteError>, Staged<'_>) {
+        self.header = None;
+        self.len = ResponseHeader::LENGTH;
+        let mut cursor = WriteCursor::new(&mut self.bytes);
+        let result = match cursor.skip(ResponseHeader::LENGTH) {
+            Ok(()) => write(&mut cursor).await,
+            Err(err) => Err(err),
+        };
+        if result.is_ok() {
+            self.len = cursor.position().max(ResponseHeader::LENGTH);
+        }
+        (result, Staged { slot: self })
+    }
+
     fn write_objects<R>(
         &mut self,
         write: impl FnOnce(&mut WriteCursor) -> Result<R, WriteError>,
@@ -165,7 +185,7 @@ impl ResponseSlot {
     }
 }
 
-impl<C: MonotonicClock> SessionContext<C> {
+impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
     pub(super) fn publish_solicited(&mut self, to: FragmentAddr, response: Prepared<'_>) -> SolTx {
         let header = self.publish(response, ResponseKind::Solicited);
         SolTx::new(to, header)

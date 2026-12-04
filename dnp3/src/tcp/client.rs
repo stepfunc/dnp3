@@ -6,14 +6,16 @@
 
 use crate::app::Listener;
 use crate::link::error::LinkError;
+use crate::link::EndpointAddress;
 use crate::phys::PhysLayer;
 use crate::session::connection::{run_connection, Connection, OpenError};
-use crate::session::Session;
+use crate::session::{RoleSession, Session};
 use crate::tcp::no_delay::configure_no_delay;
 use crate::tcp::{
     ClientConnectionHandler, ClientState, ConnectionInfo, EndpointInner, PostConnectionHandler,
     TcpClient,
 };
+use crate::util::shutdown::ShutdownListener;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,67 +36,80 @@ fn connect(
     socket.connect(addr)
 }
 
-pub(crate) struct ClientTask {
-    session: Session,
+pub(crate) struct ClientTask<S: RoleSession> {
+    session: Session<S>,
+    link: ClientLink,
+}
+
+/// Everything about connecting that doesn't depend on the session, so it's compiled once
+struct ClientLink {
     connect_handler: Box<dyn ClientConnectionHandler>,
     post_connection: PostConnectionHandler,
     no_delay: bool,
     listener: Box<dyn Listener<ClientState>>,
 }
 
-impl ClientTask {
+/// A connection the handler's endpoint accepted
+struct Connected {
+    phys: PhysLayer,
+    addr: SocketAddr,
+    hostname: Option<Arc<String>>,
+    /// the master address the handler set for this connection, if any
+    master_address: Option<EndpointAddress>,
+}
+
+impl<S: RoleSession> ClientTask<S> {
     /// A task running `session` over connections that `client` makes; the session already has the
     /// client's link error mode
-    pub(crate) fn new(session: Session, client: TcpClient) -> Self {
+    pub(crate) fn new(session: Session<S>, client: TcpClient) -> Self {
         Self {
-            connect_handler: client.handler,
-            post_connection: client.post_connection,
-            no_delay: client.no_delay,
             session,
-            listener: client.listener,
+            link: ClientLink {
+                connect_handler: client.handler,
+                post_connection: client.post_connection,
+                no_delay: client.no_delay,
+                listener: client.listener,
+            },
         }
     }
 
     pub(crate) async fn run(mut self) {
         run_connection(&mut self).await;
-        let Self {
-            session,
-            mut listener,
-            ..
-        } = self;
+        let Self { session, mut link } = self;
         session.finish().await;
-        listener.update(ClientState::Shutdown).get().await;
+        link.listener.update(ClientState::Shutdown).get().await;
     }
+}
 
-    async fn connect(&mut self) -> Result<(PhysLayer, SocketAddr, Option<Arc<String>>), OpenError> {
+impl ClientLink {
+    async fn connect(&mut self, mut shutdown: ShutdownListener) -> Result<Connected, OpenError> {
         // cancels resolving, connecting and any TLS handshake; the handler's callbacks are
         // synchronous, so none is interrupted, and a cancelled connect is not a failed one
-        let mut shutdown = self.session.shutdown_listener();
+        let is_shutdown = shutdown.clone();
         tokio::select! {
             biased;
             _ = shutdown.wait() => Err(OpenError::Shutdown),
-            res = self.connect_loop() => res,
+            res = self.connect_loop(&is_shutdown) => res,
         }
     }
 
-    async fn connect_loop(
-        &mut self,
-    ) -> Result<(PhysLayer, SocketAddr, Option<Arc<String>>), OpenError> {
+    async fn connect_loop(&mut self, shutdown: &ShutdownListener) -> Result<Connected, OpenError> {
         loop {
             // the handler can keep supplying endpoints that fail without waiting
-            if self.session.is_shutdown() {
+            if shutdown.is_shutdown() {
                 return Err(OpenError::Shutdown);
             }
             let conn_info = self.connect_handler.next().map_err(OpenError::Retry)?;
-            let settings = conn_info.settings;
+            let master_address = conn_info.settings.master_address;
             if let Some((phys, addr, hostname)) = self.connect_to_endpoint(conn_info).await {
-                if let Some(master_address) = settings.master_address {
-                    self.session.change_master_address(master_address);
-                }
-
                 self.connect_handler
                     .connected(addr, hostname.as_ref().map(|x| x.as_str()));
-                return Ok((phys, addr, hostname));
+                return Ok(Connected {
+                    phys,
+                    addr,
+                    hostname,
+                    master_address,
+                });
             }
         }
     }
@@ -215,24 +230,40 @@ impl ClientTask {
     }
 }
 
-impl Connection for ClientTask {
+impl<S: RoleSession> Connection for ClientTask<S> {
+    type Role = S;
     type Peer = (SocketAddr, Option<Arc<String>>);
 
-    fn session(&mut self) -> &mut Session {
+    fn session(&mut self) -> &mut Session<S> {
         &mut self.session
     }
 
     async fn disabled(&mut self) {
-        self.listener.update(ClientState::Disabled).get().await;
+        self.link.listener.update(ClientState::Disabled).get().await;
     }
 
     async fn open(&mut self) -> Result<(PhysLayer, Self::Peer), OpenError> {
+        let shutdown = self.session.shutdown_listener();
+        let connected = self.link.open(shutdown).await?;
+        if let Some(address) = connected.master_address {
+            self.session.change_master_address(address);
+        }
+        Ok((connected.phys, (connected.addr, connected.hostname)))
+    }
+
+    async fn failed(&mut self, peer: Self::Peer, err: LinkError) -> Duration {
+        self.link.failed(peer, err).await
+    }
+}
+
+impl ClientLink {
+    async fn open(&mut self, shutdown: ShutdownListener) -> Result<Connected, OpenError> {
         self.listener.update(ClientState::Connecting).get().await;
 
-        match self.connect().await {
-            Ok((phys, addr, hostname)) => {
+        match self.connect(shutdown).await {
+            Ok(connected) => {
                 self.listener.update(ClientState::Connected).get().await;
-                Ok((phys, (addr, hostname)))
+                Ok(connected)
             }
             Err(OpenError::Shutdown) => Err(OpenError::Shutdown),
             Err(OpenError::Retry(delay)) => {
@@ -246,7 +277,11 @@ impl Connection for ClientTask {
         }
     }
 
-    async fn failed(&mut self, (addr, hostname): Self::Peer, err: LinkError) -> Duration {
+    async fn failed(
+        &mut self,
+        (addr, hostname): (SocketAddr, Option<Arc<String>>),
+        err: LinkError,
+    ) -> Duration {
         tracing::warn!("connection to {addr} failed: {err}");
         let hostname = hostname.as_ref().map(|x| x.as_str());
         let reconnect_delay = self.connect_handler.disconnected(addr, hostname);
@@ -275,6 +310,15 @@ mod tests {
     use crate::util::lifecycle::Enabled;
     use crate::util::test_support::{watchdog, Timeline};
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+
+    /// Connect as `task` does when it opens, without the session around it
+    async fn connect_task<S: RoleSession>(
+        task: &mut ClientTask<S>,
+    ) -> Result<(PhysLayer, SocketAddr, Option<Arc<String>>), OpenError> {
+        let shutdown = task.session.shutdown_listener();
+        let connected = task.link.connect(shutdown).await?;
+        Ok((connected.phys, connected.addr, connected.hostname))
+    }
 
     /// a hostname the test resolver answers with the addresses after the prefix, separated by
     /// commas, so a test controls the resolution without DNS
@@ -361,7 +405,11 @@ mod tests {
     fn client_task(
         addr: SocketAddr,
         post_connection: PostConnectionHandler,
-    ) -> (ClientTask, UnboundedReceiver<Event>, MasterChannel) {
+    ) -> (
+        ClientTask<MasterTask>,
+        UnboundedReceiver<Event>,
+        MasterChannel,
+    ) {
         client_task_with(
             vec![ConnectionInfo::new(Endpoint::address(addr))],
             post_connection,
@@ -372,7 +420,11 @@ mod tests {
     fn client_task_with(
         attempts: Vec<ConnectionInfo>,
         post_connection: PostConnectionHandler,
-    ) -> (ClientTask, UnboundedReceiver<Event>, MasterChannel) {
+    ) -> (
+        ClientTask<MasterTask>,
+        UnboundedReceiver<Event>,
+        MasterChannel,
+    ) {
         client_task_listening(attempts, post_connection, NullListener::create())
     }
 
@@ -382,7 +434,11 @@ mod tests {
         attempts: Vec<ConnectionInfo>,
         post_connection: PostConnectionHandler,
         listener: Box<dyn Listener<ClientState>>,
-    ) -> (ClientTask, UnboundedReceiver<Event>, MasterChannel) {
+    ) -> (
+        ClientTask<MasterTask>,
+        UnboundedReceiver<Event>,
+        MasterChannel,
+    ) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let handler = RecordingHandler {
             attempts: attempts.into(),
@@ -397,11 +453,11 @@ mod tests {
     }
 
     /// a disabled master session, with the channel that keeps it from shutting down
-    fn master_session() -> (Session, MasterChannel) {
+    fn master_session() -> (Session<MasterTask>, MasterChannel) {
         let config = MasterChannelConfig::new(MasterConfig::new(EndpointAddress::raw(1)));
         let (channel, messages) = MasterChannel::create(config.request_queue_size);
         let task = MasterTask::new(Enabled::No, LinkModes::test(), config, messages);
-        (Session::master(task), channel)
+        (Session::new(task), channel)
     }
 
     // catches a connection whose TCP_NODELAY ignores the client's setting
@@ -418,7 +474,7 @@ mod tests {
                 let (session, _channel) = master_session();
                 let mut task = ClientTask::new(session, client);
                 let socket = TcpSocket::new_v4().unwrap();
-                let phys = task.connect_socket(socket, addr, None).await.unwrap();
+                let phys = task.link.connect_socket(socket, addr, None).await.unwrap();
                 let crate::phys::PhysIo::Tcp(stream) = phys.io() else {
                     panic!("not a TCP stream");
                 };
@@ -461,7 +517,7 @@ mod tests {
                 tokio::task::yield_now().await;
                 channel.shutdown();
             };
-            let (result, ()) = tokio::join!(task.connect(), shutdown);
+            let (result, ()) = tokio::join!(connect_task(&mut task), shutdown);
             assert_eq!(result.err(), Some(OpenError::Shutdown));
             assert_eq!(events(&mut rx), [Event::Connecting(BLACK_HOLE, None)]);
         })
@@ -474,7 +530,7 @@ mod tests {
         let (mut task, mut rx, _channel) = client_task(addr, PostConnectionHandler::Tcp);
 
         assert_eq!(
-            task.connect().await.err(),
+            connect_task(&mut task).await.err(),
             Some(OpenError::Retry(Duration::from_secs(60)))
         );
         assert_eq!(
@@ -493,7 +549,10 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let (mut task, mut rx, _channel) = client_task(addr, PostConnectionHandler::Tcp);
 
-        assert_eq!(task.connect().await.ok().map(|(_, x, _)| x), Some(addr));
+        assert_eq!(
+            connect_task(&mut task).await.ok().map(|(_, x, _)| x),
+            Some(addr)
+        );
         assert_eq!(
             events(&mut rx),
             [Event::Connecting(addr, None), Event::Connected(addr, None)]
@@ -517,7 +576,7 @@ mod tests {
         let (mut task, mut rx, _channel) = client_task(addr, PostConnectionHandler::Tls(config));
 
         assert_eq!(
-            task.connect().await.err(),
+            connect_task(&mut task).await.err(),
             Some(OpenError::Retry(Duration::from_secs(60)))
         );
         server.await.unwrap();
@@ -546,7 +605,10 @@ mod tests {
                 client_task_with(attempts, PostConnectionHandler::Tcp);
 
             let start = tokio::time::Instant::now();
-            assert_eq!(connected_to(task.connect().await), Ok((addr, None)));
+            assert_eq!(
+                connected_to(connect_task(&mut task).await),
+                Ok((addr, None))
+            );
             assert_eq!(start.elapsed(), Duration::from_secs(3));
             assert_eq!(
                 events(&mut rx),
@@ -572,7 +634,7 @@ mod tests {
                 client_task_with(vec![hostname(&host)], PostConnectionHandler::Tcp);
 
             assert_eq!(
-                connected_to(task.connect().await),
+                connected_to(connect_task(&mut task).await),
                 Ok((addr, Some(host.clone())))
             );
             let host = Some(host);
@@ -620,7 +682,7 @@ mod tests {
                 client_task_with(vec![hostname(&host)], PostConnectionHandler::Tcp);
 
             assert_eq!(
-                connected_to(task.connect().await),
+                connected_to(connect_task(&mut task).await),
                 Ok((addr, Some(host.clone())))
             );
             let host = Some(host);
@@ -657,7 +719,7 @@ mod tests {
                 client_task_with(vec![hostname("no-port")], PostConnectionHandler::Tcp);
 
             assert_eq!(
-                connected_to(task.connect().await),
+                connected_to(connect_task(&mut task).await),
                 Err(OpenError::Retry(Duration::from_secs(60)))
             );
             assert_eq!(
@@ -683,7 +745,10 @@ mod tests {
             let (mut task, mut rx, _channel) =
                 client_task_with(attempts, PostConnectionHandler::Tcp);
 
-            assert_eq!(connected_to(task.connect().await), Ok((addr, None)));
+            assert_eq!(
+                connected_to(connect_task(&mut task).await),
+                Ok((addr, None))
+            );
             assert_eq!(
                 events(&mut rx),
                 [Event::Connecting(addr, None), Event::Connected(addr, None)]
@@ -704,7 +769,10 @@ mod tests {
             let (mut task, mut rx, _channel) =
                 client_task_with(attempts, PostConnectionHandler::Tcp);
 
-            assert_eq!(connected_to(task.connect().await), Ok((addr, None)));
+            assert_eq!(
+                connected_to(connect_task(&mut task).await),
+                Ok((addr, None))
+            );
             assert_eq!(
                 events(&mut rx),
                 [Event::Connecting(addr, None), Event::Connected(addr, None)]
@@ -752,7 +820,10 @@ mod tests {
             let (mut task, mut rx, _channel) =
                 client_task_with(vec![info], PostConnectionHandler::Tcp);
 
-            assert_eq!(connected_to(task.connect().await), Ok((addr, None)));
+            assert_eq!(
+                connected_to(connect_task(&mut task).await),
+                Ok((addr, None))
+            );
             let (_stream, peer) = listener.accept().await.unwrap();
             assert_eq!(peer.ip(), local);
             assert_eq!(

@@ -673,7 +673,7 @@ impl DatabaseHandle {
     where
         F: FnMut(&mut Database) -> R,
     {
-        let ret = self.with_database(func);
+        let ret = self.with_database_silent(func);
         self.notify.notify_one();
         ret
     }
@@ -685,7 +685,7 @@ impl DatabaseHandle {
         clippy::expect_used,
         reason = "the mutex is only poisoned by an earlier panic while it was held"
     )]
-    pub(crate) fn with_database<R>(&self, func: impl FnOnce(&mut Database) -> R) -> R {
+    pub(crate) fn with_database_silent<R>(&self, func: impl FnOnce(&mut Database) -> R) -> R {
         func(&mut self.inner.lock().expect("database mutex poisoned"))
     }
 
@@ -720,7 +720,7 @@ impl DatabaseHandle {
     }
 
     pub(crate) fn get_events_info(&self) -> EventsInfo {
-        self.with_database(|db| EventsInfo {
+        self.with_database_silent(|db| EventsInfo {
             unwritten_classes: db.inner.unwritten_classes(),
             is_overflown: db.inner.is_overflown(),
         })
@@ -728,7 +728,7 @@ impl DatabaseHandle {
 
     pub(crate) fn select(&mut self, headers: &HeaderCollection) -> Iin2 {
         let mut headers = ReadHeaders::new(headers);
-        let selected = self.with_database(|db| {
+        let selected = self.with_database_silent(|db| {
             db.inner
                 .select_read::<Tracing>(headers.by_ref().map(|(header, _read_with)| header))
         });
@@ -736,7 +736,7 @@ impl DatabaseHandle {
     }
 
     pub(crate) fn write_response_headers(&mut self, cursor: &mut WriteCursor) -> ResponseInfo {
-        self.with_database(|db| db.inner.write_response_headers::<Tracing>(cursor))
+        self.with_database_silent(|db| db.inner.write_response_headers::<Tracing>(cursor))
     }
 
     pub(crate) fn write_unsolicited(
@@ -744,7 +744,7 @@ impl DatabaseHandle {
         classes: EventClasses,
         cursor: &mut WriteCursor,
     ) -> usize {
-        self.with_database(|db| {
+        self.with_database_silent(|db| {
             let count = db.inner.select_unsolicited(classes);
             if count == 0 {
                 return 0;
@@ -754,7 +754,54 @@ impl DatabaseHandle {
     }
 
     pub(crate) fn reset(&mut self) {
-        self.with_database(|db| db.inner.reset())
+        self.with_database_silent(|db| db.inner.reset())
+    }
+}
+
+/// Access to an outstation's database from a callback, a transaction, or user code
+///
+/// Callbacks that change the database, such as
+/// [`OutstationApplication::operate_crob`](crate::outstation::OutstationApplication::operate_crob),
+/// receive it as `&mut impl DatabaseAccess`, so a helper written against this trait works there,
+/// inside [`DatabaseHandle::transaction`] (through [`Database`]'s implementation), and on a
+/// [`DatabaseHandle`].
+pub trait DatabaseAccess {
+    /// Run `func` with exclusive access to the database
+    ///
+    /// The closure can't await, so no lock is held across an await.
+    fn with_database<R>(&mut self, func: impl FnOnce(&mut Database) -> R) -> R;
+}
+
+impl DatabaseAccess for Database {
+    fn with_database<R>(&mut self, func: impl FnOnce(&mut Database) -> R) -> R {
+        func(self)
+    }
+}
+
+/// Like [`DatabaseHandle::transaction`]: the outstation is told the database changed
+impl DatabaseAccess for DatabaseHandle {
+    fn with_database<R>(&mut self, func: impl FnOnce(&mut Database) -> R) -> R {
+        let ret = self.with_database_silent(func);
+        self.notify.notify_one();
+        ret
+    }
+}
+
+/// The database access the session lends to a callback: it doesn't notify, since the session
+/// looks for changes after every callback anyway
+pub(crate) struct SilentDatabase<'a> {
+    handle: &'a DatabaseHandle,
+}
+
+impl<'a> SilentDatabase<'a> {
+    pub(crate) fn new(handle: &'a DatabaseHandle) -> Self {
+        Self { handle }
+    }
+}
+
+impl DatabaseAccess for SilentDatabase<'_> {
+    fn with_database<R>(&mut self, func: impl FnOnce(&mut Database) -> R) -> R {
+        self.handle.with_database_silent(func)
     }
 }
 
@@ -1298,11 +1345,36 @@ mod test {
         assert!(matches!(poll_once(wait.as_mut()), Poll::Pending));
 
         // Non-notifying `with_database` must NOT wake `wait_for_change`.
-        handle.with_database(|_| {});
+        handle.with_database_silent(|_| {});
         assert!(matches!(poll_once(wait.as_mut()), Poll::Pending));
 
         // Public `DatabaseHandle::transaction` DOES wake `wait_for_change`.
         handle.transaction(|_| {});
+        assert!(matches!(poll_once(wait.as_mut()), Poll::Ready(())));
+    }
+
+    // catches the access lent to callbacks waking the session, or the handle's `DatabaseAccess`
+    // not waking it, so an update through a helper on the handle would sit unreported
+    #[test]
+    fn only_the_handles_database_access_notifies_unsolicited_waiters() {
+        use std::pin::pin;
+        use std::task::Poll;
+
+        use crate::util::test_support::poll_once;
+
+        let mut handle = DatabaseHandle::new(
+            DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
+            ClassZeroConfig::default(),
+            EventBufferConfig::all_types(5),
+        );
+        let waiter_handle = handle.clone();
+        let mut wait = pin!(waiter_handle.wait_for_change());
+        assert!(matches!(poll_once(wait.as_mut()), Poll::Pending));
+
+        SilentDatabase::new(&waiter_handle).with_database(|_| {});
+        assert!(matches!(poll_once(wait.as_mut()), Poll::Pending));
+
+        DatabaseAccess::with_database(&mut handle, |_| {});
         assert!(matches!(poll_once(wait.as_mut()), Poll::Ready(())));
     }
 }

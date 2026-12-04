@@ -628,7 +628,7 @@ mod tests {
         let mut phys = PhysLayer::udp(layer);
         let (_channel, rx) =
             crate::master::UdpMasterChannel::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
-        let mut session = Session::master(MasterTask::new(
+        let mut session = Session::new(MasterTask::new(
             Enabled::Yes,
             LinkModes::datagram(LinkErrorMode::Discard),
             MasterChannelConfig::new(crate::master::MasterConfig::new(EndpointAddress::raw(1))),

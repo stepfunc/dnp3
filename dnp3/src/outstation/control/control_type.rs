@@ -4,52 +4,50 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::control::CommandStatus;
+use crate::app::control::{Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4};
 use crate::app::CommandObject;
-use crate::outstation::database::DatabaseHandle;
-use crate::outstation::traits::{ControlHandler, ControlSupport, OperateType};
 
-/// A command object that the control handler accepts
+/// A control object the outstation passes to the application
 pub(crate) trait ControlType: CommandObject {
-    /// select a control on a handler
-    fn select(
-        self,
-        handler: &mut dyn ControlHandler,
-        index: u16,
-        database: &mut DatabaseHandle,
-    ) -> CommandStatus;
-
-    /// operate a control on a handler
-    fn operate(
-        self,
-        handler: &mut dyn ControlHandler,
-        index: u16,
-        op_type: OperateType,
-        database: &mut DatabaseHandle,
-    ) -> CommandStatus;
+    fn into_any(self) -> AnyControl;
 }
 
-impl<V> ControlType for V
-where
-    V: CommandObject,
-    dyn ControlHandler: ControlSupport<V>,
-{
-    fn select(
-        self,
-        handler: &mut dyn ControlHandler,
-        index: u16,
-        database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        ControlSupport::<V>::select(handler, self, index, database)
-    }
+/// Any control object, so the code that calls the application is written once for every type
+#[derive(Copy, Clone)]
+pub(crate) enum AnyControl {
+    Crob(Group12Var1),
+    AnalogI32(Group41Var1),
+    AnalogI16(Group41Var2),
+    AnalogF32(Group41Var3),
+    AnalogF64(Group41Var4),
+}
 
-    fn operate(
-        self,
-        handler: &mut dyn ControlHandler,
-        index: u16,
-        op_type: OperateType,
-        database: &mut DatabaseHandle,
-    ) -> CommandStatus {
-        ControlSupport::<V>::operate(handler, self, index, op_type, database)
+impl ControlType for Group12Var1 {
+    fn into_any(self) -> AnyControl {
+        AnyControl::Crob(self)
+    }
+}
+
+impl ControlType for Group41Var1 {
+    fn into_any(self) -> AnyControl {
+        AnyControl::AnalogI32(self)
+    }
+}
+
+impl ControlType for Group41Var2 {
+    fn into_any(self) -> AnyControl {
+        AnyControl::AnalogI16(self)
+    }
+}
+
+impl ControlType for Group41Var3 {
+    fn into_any(self) -> AnyControl {
+        AnyControl::AnalogF32(self)
+    }
+}
+
+impl ControlType for Group41Var4 {
+    fn into_any(self) -> AnyControl {
+        AnyControl::AnalogF64(self)
     }
 }
