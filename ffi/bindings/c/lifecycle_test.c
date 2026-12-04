@@ -25,6 +25,7 @@ typedef struct state_t {
     pthread_mutex_t lock;
     bool connected;
     bool disconnected_after_connect;
+    bool identified;
     bool binary_value;
     bool read_done;
     bool read_succeeded;
@@ -157,6 +158,10 @@ static void accept_by_link_identity(const char *remote_addr, dnp3_accept_handler
 static void accept_identified(const char *remote_addr, uint16_t source, uint16_t destination, dnp3_identified_link_handler_t *acceptor,
                               void *ctx)
 {
+    state_t *state = (state_t *)ctx;
+    lock(state);
+    state->identified = true;
+    unlock(state);
     dnp3_master_channel_config_t *config = NULL;
     dnp3_master_channel_config_create(MASTER_ADDRESS, &config);
     dnp3_identified_link_handler_accept(acceptor, DNP3_LINK_ERROR_MODE_CLOSE, config);
@@ -273,10 +278,11 @@ static void *get_decode_level(void *ctx)
 // ---- setup ----
 
 // an outstation with no events and the test's points, not yet started; the caller destroys it
-static dnp3_outstation_builder_t *create_builder(void)
+static dnp3_outstation_builder_t *create_builder(bool unsolicited)
 {
     dnp3_outstation_config_t *config = NULL;
     dnp3_outstation_config_create(OUTSTATION_ADDRESS, MASTER_ADDRESS, &config);
+    dnp3_outstation_config_set_unsolicited(config, unsolicited);
     dnp3_database_config_t *database = dnp3_database_config_create(dnp3_event_buffer_config_no_events());
     dnp3_outstation_builder_t *builder = NULL;
     dnp3_outstation_builder_create(config, database, &builder);
@@ -304,7 +310,7 @@ static dnp3_param_error_t create_outstation_server(dnp3_runtime_t *runtime, cons
     dnp3_control_handler_t control_handler = {0};
     dnp3_connection_state_listener_t listener = {0};
     dnp3_address_filter_t *filter = dnp3_address_filter_any();
-    dnp3_outstation_builder_t *builder = create_builder();
+    dnp3_outstation_builder_t *builder = create_builder(false);
     err = dnp3_outstation_server_start_outstation(*server, builder, filter, listener, application, information, control_handler,
                                                   outstation);
     dnp3_outstation_builder_destroy(builder);
@@ -376,11 +382,13 @@ static dnp3_runtime_t *create_runtime(void)
 // ---- tests ----
 
 // connects an outstation to a master server with the given handler, and waits for the server to
-// close the connection
+// close the connection. The outstation's null unsolicited response is the frame a server that
+// identifies the link reads; such a server must identify the outstation before closing.
 static bool server_closes_the_connection(dnp3_connection_handler_t handler, const char *endpoint)
 {
     state_t state;
     init_state(&state);
+    handler.ctx = &state;
     dnp3_runtime_t *runtime = create_runtime();
     dnp3_master_server_t *server = NULL;
     dnp3_outstation_t *outstation = NULL;
@@ -400,7 +408,7 @@ static bool server_closes_the_connection(dnp3_connection_handler_t handler, cons
     if (ok) {
         dnp3_endpoint_list_t *endpoints = dnp3_endpoint_list_create(endpoint);
         dnp3_tcp_client_t *client = NULL;
-        dnp3_outstation_builder_t *builder = create_builder();
+        dnp3_outstation_builder_t *builder = create_builder(true);
         dnp3_outstation_application_t application = {0};
         dnp3_outstation_information_t information = {0};
         dnp3_control_handler_t control_handler = {0};
@@ -419,6 +427,11 @@ static bool server_closes_the_connection(dnp3_connection_handler_t handler, cons
     ok = ok && check_param(dnp3_outstation_enable(outstation), DNP3_PARAM_ERROR_OK, "enable the outstation") &&
          wait_for(&state, &is_connected, "the outstation to connect") &&
          wait_for(&state, &is_disconnected_after_connect, "the server to close the connection");
+    if (handler.accept_with_link_id) {
+        lock(&state);
+        ok = ok && check(state.identified, "the server identifies the outstation before closing");
+        unlock(&state);
+    }
 
     dnp3_outstation_destroy(outstation);
     dnp3_master_server_destroy(server);

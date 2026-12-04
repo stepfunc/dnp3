@@ -208,7 +208,9 @@ pub enum AcceptAction {
     /// Request that server attempt to identify the outstation by reading a link-layer header from the physical
     /// layer within a timeout.
     ///
-    /// This header is typically the beginning of an unsolicited fragment from the outstation.
+    /// This header is typically the beginning of an unsolicited fragment from the outstation. An
+    /// outstation built with this library sends one when it connects only if unsolicited responses
+    /// are turned on, which they aren't by default.
     GetLinkIdentity,
     /// Accept the connection, providing configuration information needed to create a [`MasterChannel`]
     Accept(AcceptConfig),

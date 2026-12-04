@@ -53,6 +53,10 @@ impl AssociationConfig {
         16
     }
 
+    const fn default_keep_alive() -> Option<Period> {
+        Some(Period::saturating(Duration::from_secs(60)))
+    }
+
     /// A configuration with no startup integrity poll, no unsolicited setup and no automatic
     /// scans, so tests see only the requests they make
     #[cfg(test)]
@@ -129,7 +133,7 @@ impl AssociationConfig {
         }
     }
 
-    /// Keep-alive period (default: `None`)
+    /// Keep-alive period (default: 60 seconds)
     ///
     /// When no bytes are received for this period, a `REQUEST_LINK_STATUS` request is sent.
     /// `None` disables keep-alives.
@@ -179,7 +183,7 @@ impl Default for AssociationConfig {
             startup_integrity_classes: Classes::all(),
             auto_time_sync: None,
             auto_tasks_retry_strategy: RetryStrategy::default(),
-            keep_alive: None,
+            keep_alive: Self::default_keep_alive(),
             auto_integrity_scan_on_buffer_overflow: true,
             event_scan_on_events_available: EventClasses::none(),
             max_queued_user_requests: Self::default_max_queued_user_requests(),
