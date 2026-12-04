@@ -104,10 +104,6 @@ pub(crate) fn new_harness_for_broadcast(
 
 /// A harness whose mock application `setup` configures before the outstation starts, so that what
 /// the outstation sends at startup already reflects it
-#[expect(
-    dead_code,
-    reason = "the IIN suite, still on the Tokio runner, sets the application IIN this way"
-)]
 pub(crate) fn new_harness_with_application<F: FnOnce(&mut ApplicationData)>(
     config: OutstationConfig,
     setup: F,

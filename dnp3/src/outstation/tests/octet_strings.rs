@@ -4,144 +4,121 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+//! Octet strings share a header only with strings of the same length, which is the header's
+//! variation: static values (g110) and events (g111)
+
 use crate::app::measurement::OctetString;
-use crate::outstation::database::EventClass::{Class1, Class2};
-use crate::outstation::database::{Add, OctetStringConfig, Update, UpdateOptions};
+use crate::outstation::database::{
+    Add, Database, EventClass, OctetStringConfig, Update, UpdateOptions,
+};
+use crate::outstation::tests::harness::core_harness::new_harness;
 use crate::outstation::tests::harness::*;
+use crate::util::test_support::named_case;
 
-#[tokio::test]
-async fn objects_of_same_length_are_encoded_in_a_single_header() {
-    let mut harness = new_harness(get_default_config());
+/// READ g110v0, every static octet string
+const READ_STATIC: &[u8] = &[0xC0, 0x01, 110, 0, 0x06];
 
-    harness.handle.transaction(|db| {
-        db.add(0, Some(Class1), OctetStringConfig::default());
-        db.add(1, Some(Class1), OctetStringConfig::default());
-        db.add(2, Some(Class1), OctetStringConfig::default());
-    });
+/// READ class 2
+const READ_CLASS_2: &[u8] = &[0xC0, 0x01, 60, 3, 0x06];
 
-    // respond with a single header with 3 group 110 var 1, indices 0 to 2 all containing value [0x00]
-    let response = [0xC0, 0x81, 0x80, 0x00, 110, 1, 1, 0, 0, 2, 0, 0, 0, 0];
-
-    harness
-        .test_request_response(&[0xC0, 0x01, 110, 0, 0x06], &response)
-        .await;
-
-    harness.check_no_events();
+/// octet strings at indices 0, 1, ..., in `class`, each updated to its value
+fn add_strings(db: &mut Database, class: Option<EventClass>, values: &[&[u8]]) {
+    for (index, value) in (0..).zip(values) {
+        db.add(index, class, OctetStringConfig::default());
+        db.update(
+            index,
+            &OctetString::new(value).unwrap(),
+            UpdateOptions::default(),
+        );
+    }
 }
 
-#[tokio::test]
-async fn can_transmit_zero_length_octet_string() {
-    let mut harness = new_harness(get_default_config());
+/// three octet strings that were never updated, whose value is one zero byte
+fn three_never_updated(db: &mut Database) {
+    for index in 0..3 {
+        db.add(index, None, OctetStringConfig::default());
+    }
+}
 
-    harness.handle.transaction(|db| {
-        for i in 0..3 {
-            db.add(i, Some(Class1), OctetStringConfig::default());
-            db.update(
-                i,
-                &OctetString::new(&[]).unwrap(),
-                UpdateOptions::no_event(),
+fn three_empty(db: &mut Database) {
+    add_strings(db, None, &[&[], &[], &[]]);
+}
+
+fn lengths_one_two_and_three(db: &mut Database) {
+    add_strings(db, None, &[&[0xAA], &[0xAA, 0xBB], &[0xAA, 0xBB, 0xCC]]);
+}
+
+/// what a test adds to the database
+type Points = fn(&mut Database);
+
+/// the values of two octet strings
+type TwoValues = [&'static [u8]; 2];
+
+#[test]
+fn static_strings_share_a_header_only_with_strings_of_the_same_length() {
+    // (case, the points, the response's objects)
+    let cases: [(&str, Points, &[u8]); 3] = [
+        (
+            "the same length, in one g110v1 header",
+            three_never_updated,
+            &[110, 1, 0x01, 0, 0, 2, 0, 0x00, 0x00, 0x00],
+        ),
+        (
+            "zero length, in one g110v0 header without values",
+            three_empty,
+            &[110, 0, 0x01, 0, 0, 2, 0],
+        ),
+        (
+            "different lengths, in a header each",
+            lengths_one_two_and_three,
+            &[
+                110, 1, 0x01, 0, 0, 0, 0, 0xAA, //
+                110, 2, 0x01, 1, 0, 1, 0, 0xAA, 0xBB, //
+                110, 3, 0x01, 2, 0, 2, 0, 0xAA, 0xBB, 0xCC,
+            ],
+        ),
+    ];
+
+    for (case, points, objects) in cases {
+        named_case(case, || {
+            let mut harness = new_harness(get_default_config());
+            harness.transaction(points);
+
+            harness
+                .test_request_response(READ_STATIC, &with_objects(empty_response(0, 0), objects));
+        });
+    }
+}
+
+#[test]
+fn events_share_a_header_only_with_events_of_the_same_length() {
+    // (case, the values of class 2 strings 0 and 1, the response's objects)
+    let cases: [(&str, TwoValues, &[u8]); 2] = [
+        (
+            "the same length, in one g111v1 header",
+            [&[0xAA], &[0xBB]],
+            &[111, 1, 0x28, 2, 0, 0, 0, 0xAA, 1, 0, 0xBB],
+        ),
+        (
+            "different lengths, in a header each",
+            [&[0xAA], &[0xAA, 0xBB]],
+            &[
+                111, 1, 0x28, 1, 0, 0, 0, 0xAA, //
+                111, 2, 0x28, 1, 0, 1, 0, 0xAA, 0xBB,
+            ],
+        ),
+    ];
+
+    for (case, values, objects) in cases {
+        named_case(case, || {
+            let mut harness = new_harness(get_default_config());
+            harness.transaction(|db| add_strings(db, Some(EventClass::Class2), &values));
+
+            harness.test_request_response(
+                READ_CLASS_2,
+                &with_objects(solicited(0, true, iin1::RESTART, 0), objects),
             );
-        }
-    });
-
-    harness
-        .test_request_response(
-            &[0xC0, 0x01, 110, 0, 0x06],
-            // respond with a single header with 3 group 110 var 0, indices 0 to 2 all containing value []
-            &[0xC0, 0x81, 0x80, 0x00, 110, 0, 1, 0, 0, 2, 0],
-        )
-        .await;
-
-    harness.check_no_events();
-}
-
-#[tokio::test]
-async fn objects_of_different_lengths_are_encoded_in_individual_headers() {
-    let mut harness = new_harness(get_default_config());
-
-    let value0 = OctetString::new(&[0xAA]).unwrap();
-    let value1 = OctetString::new(&[0xAA, 0xBB]).unwrap();
-    let value2 = OctetString::new(&[0xAA, 0xBB, 0xCC]).unwrap();
-
-    harness.handle.transaction(|db| {
-        db.add(0, None, OctetStringConfig::default());
-        db.add(1, None, OctetStringConfig::default());
-        db.add(2, None, OctetStringConfig::default());
-
-        db.update(0, &value0, UpdateOptions::default());
-        db.update(1, &value1, UpdateOptions::default());
-        db.update(2, &value2, UpdateOptions::default());
-    });
-
-    // respond with 3 different headers
-    let response = [
-        0xC0, 0x81, 0x80, 0x00, // header #1
-        110, 1, 1, 0, 0, 0, 0, 0xAA, // header #2
-        110, 2, 1, 1, 0, 1, 0, 0xAA, 0xBB, // header #3
-        110, 3, 1, 2, 0, 2, 0, 0xAA, 0xBB, 0xCC,
-    ];
-
-    harness
-        .test_request_response(&[0xC0, 0x01, 110, 0, 0x06], &response)
-        .await;
-
-    harness.check_no_events();
-}
-
-#[tokio::test]
-async fn events_with_same_length_are_encoded_in_the_same_header() {
-    let mut harness = new_harness(get_default_config());
-
-    let value0 = OctetString::new(&[0xAA]).unwrap();
-    let value1 = OctetString::new(&[0xBB]).unwrap();
-
-    harness.handle.transaction(|db| {
-        db.add(0, Some(Class2), OctetStringConfig::default());
-        db.add(1, Some(Class2), OctetStringConfig::default());
-
-        db.update(0, &value0, UpdateOptions::default());
-        db.update(1, &value1, UpdateOptions::default());
-    });
-
-    // respond with 3 different headers requesting confirmation
-    let response = [
-        0xE0, 0x81, 0x80, 0x00, // single header w/ two values
-        111, 1, 0x28, 2, 0, 0, 0, 0xAA, 1, 0, 0xBB,
-    ];
-
-    harness
-        // read class 2 events
-        .test_request_response(&[0xC0, 0x01, 60, 3, 0x06], &response)
-        .await;
-
-    harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
-}
-
-#[tokio::test]
-async fn events_with_different_lengths_use_different_headers() {
-    let mut harness = new_harness(get_default_config());
-
-    let value0 = OctetString::new(&[0xAA]).unwrap();
-    let value1 = OctetString::new(&[0xAA, 0xBB]).unwrap();
-
-    harness.handle.transaction(|db| {
-        db.add(0, Some(Class2), OctetStringConfig::default());
-        db.add(1, Some(Class2), OctetStringConfig::default());
-
-        db.update(0, &value0, UpdateOptions::default());
-        db.update(1, &value1, UpdateOptions::default());
-    });
-
-    // respond with 3 different headers requesting confirmation
-    let response = [
-        0xE0, 0x81, 0x80, 0x00, 111, 1, 0x28, 1, 0, 0, 0, 0xAA, // header #1
-        111, 2, 0x28, 1, 0, 1, 0, 0xAA, 0xBB, // header #2
-    ];
-
-    harness
-        // read class 2 events
-        .test_request_response(&[0xC0, 0x01, 60, 3, 0x06], &response)
-        .await;
-
-    harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
+            harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
+        });
+    }
 }
