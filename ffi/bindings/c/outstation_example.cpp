@@ -406,6 +406,8 @@ OutstationConfig get_outstation_config()
 {
     // ANCHOR: outstation_config
     OutstationConfig config(OUTSTATION_ADDRESS, MASTER_ADDRESS);
+    // unsolicited responses are off by default
+    config.set_unsolicited(true);
     // ANCHOR_END: outstation_config
     return config;
 }
@@ -532,6 +534,8 @@ public:
     }
 
     void end_write_analog_dead_bands() override { std::cout << "end writing analog dead-bands: save them here" << std::endl; }
+
+    bool support_assign_class() override { return true; }
 
     void begin_assign_class() override { std::cout << "begin assigning classes" << std::endl; }
 

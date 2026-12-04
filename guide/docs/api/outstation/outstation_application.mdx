@@ -163,13 +163,14 @@ that doesn't save them returns to its configured values when it restarts.
 | Setting | Callbacks | Notes |
 |---------|-----------|-------|
 | Analog input deadbands | `beginWriteAnalogDeadBands`, one call per deadband, `endWriteAnalogDeadBands` | Rejected unless `supportWriteAnalogDeadBands` returns true |
-| Event classes | `beginAssignClass`, one call per point header, `endAssignClass` | Processed unless `supportAssignClass` returns false |
-| Device attributes | One call per attribute written | Only for attributes you define as writable |
+| Event classes | `beginAssignClass`, one call per point header, `endAssignClass` | Rejected unless `supportAssignClass` returns true |
+| Device attributes | One call per attribute written | Rejected unless the callback returns true |
 
 Save each batch in its end callback. A new event class applies only to events created afterwards.
 
-An attribute write callback can reject a value, for example one out of range, by returning false. The outstation itself
-rejects writes to attributes that aren't defined or writable, or whose type doesn't match.
+An attribute write callback is called only for attributes you define as writable. It accepts the value by returning
+true, or rejects it, for example when it's out of range, by returning false. The outstation itself rejects writes to
+attributes that aren't defined or writable, or whose type doesn't match.
 
 The example outstations log each batch where a device would save it:
 

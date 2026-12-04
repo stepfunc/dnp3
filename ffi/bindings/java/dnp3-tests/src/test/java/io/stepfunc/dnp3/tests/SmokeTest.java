@@ -14,6 +14,7 @@ import io.stepfunc.dnp3.*;
 import io.stepfunc.dnp3.Runtime;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import org.joou.UByte;
 import org.joou.UShort;
@@ -322,6 +323,22 @@ class SmokeTest {
       assertEquals(ubyte(1), control.value.count);
       assertEquals(uint(1000), control.value.onTime);
       assertEquals(uint(2000), control.value.offTime);
+
+      // the outstation application doesn't override supportAssignClass, so ASSIGN_CLASS is refused
+      Request assignClass = new Request();
+      assignClass.addAllObjects(Variation.GROUP60_VAR2);
+      assignClass.addAllObjects(Variation.GROUP1_VAR0);
+      ExecutionException refused =
+          assertThrows(
+              ExecutionException.class,
+              () ->
+                  channel
+                      .sendAndExpectEmptyResponse(
+                          association, FunctionCode.ASSIGN_CLASS, assignClass)
+                      .toCompletableFuture()
+                      .get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+      assertEquals(
+          EmptyResponseError.IIN_ERROR, ((EmptyResponseException) refused.getCause()).error);
 
       channel.shutdown();
       server.shutdown();

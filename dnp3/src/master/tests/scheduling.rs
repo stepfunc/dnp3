@@ -621,6 +621,21 @@ async fn keep_alive_requests_link_status_after_the_link_is_silent_for_the_timeou
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_default_keep_alive_requests_link_status_after_60_seconds() {
+    watchdog(async {
+        let mut harness = Harness::new();
+        let config = AssociationConfig {
+            keep_alive: AssociationConfig::default().keep_alive,
+            ..quiet(1)
+        };
+        harness.add(A, config).await;
+
+        assert_eq!(harness.next().await, (secs(60), Sent::LinkStatus(A)));
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn responses_and_link_layer_messages_from_the_outstation_restart_the_keep_alive_period() {
     watchdog(async {
         let mut harness = Harness::new();

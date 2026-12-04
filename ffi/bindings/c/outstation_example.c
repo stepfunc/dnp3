@@ -487,6 +487,8 @@ dnp3_outstation_config_t *get_outstation_config(void)
         MASTER_ADDRESS,
         &config
     );
+    // unsolicited responses are off by default
+    dnp3_outstation_config_set_unsolicited(config, true);
     // ANCHOR_END: outstation_config
     return config;
 }
@@ -629,6 +631,8 @@ void write_analog_dead_band(uint16_t index, double dead_band, void *context)
 
 void end_write_analog_dead_bands(void *context) { printf("end writing analog dead-bands: save them here\n"); }
 
+bool support_assign_class(void *context) { return true; }
+
 void begin_assign_class(void *context) { printf("begin assigning classes\n"); }
 
 void assign_class_all(dnp3_point_type_t point_type, dnp3_event_class_t point_class, void *context)
@@ -672,6 +676,7 @@ dnp3_outstation_application_t get_outstation_application(void)
         .begin_write_analog_dead_bands = &begin_write_analog_dead_bands,
         .write_analog_dead_band = &write_analog_dead_band,
         .end_write_analog_dead_bands = &end_write_analog_dead_bands,
+        .support_assign_class = &support_assign_class,
         .begin_assign_class = &begin_assign_class,
         .assign_class_all = &assign_class_all,
         .assign_class_range = &assign_class_range,

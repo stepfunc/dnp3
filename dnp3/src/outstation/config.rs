@@ -67,8 +67,8 @@ impl OutstationConfig {
             confirm_timeout: Timeout::default(),
             select_timeout: Timeout::default(),
             self_address: false,
-            broadcast: true,
-            unsolicited: true,
+            broadcast: false,
+            unsolicited: false,
             respond_to_any_master: false,
             max_unsolicited_retries: None,
             unsolicited_retry_delay: Self::DEFAULT_UNSOLICITED_RETRY_DELAY,
@@ -135,7 +135,7 @@ impl OutstationConfig {
         }
     }
 
-    /// Process valid broadcast requests (default: `true`)
+    /// Process valid broadcast requests (default: `false`)
     #[must_use]
     pub fn broadcast(self, value: bool) -> Self {
         Self {
@@ -145,7 +145,7 @@ impl OutstationConfig {
     }
 
     /// Process ENABLE/DISABLE UNSOLICITED requests and produce unsolicited responses
-    /// (default: `true`)
+    /// (default: `false`)
     ///
     /// When disabled, the outstation answers ENABLE/DISABLE UNSOLICITED requests with IIN2.0
     /// (NO_FUNC_CODE_SUPPORT).

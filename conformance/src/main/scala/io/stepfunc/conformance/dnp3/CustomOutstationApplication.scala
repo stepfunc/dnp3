@@ -42,6 +42,9 @@ class CustomOutstationApplication extends OutstationApplication {
     true
   }
 
+  // the library refuses ASSIGN_CLASS unless the application opts in
+  override def supportAssignClass: Boolean = true
+
   override def assignClassAll(pointType: PointType, pointClass: EventClass): Unit =
     onAssignClass(pointType, None, pointClass)
 

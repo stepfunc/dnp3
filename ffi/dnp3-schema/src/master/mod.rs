@@ -834,7 +834,7 @@ fn define_association_config(
         "Delays",
         doc("Set the delays between retries of failed automatic tasks"),
     )?;
-    let set_keep_alive = setter(lib, "set_keep_alive", DurationType::Milliseconds.into(), "Period, zero turns keep-alives off", doc("Set the period of inactivity before a REQUEST_LINK_STATUS is sent to the outstation (default: off)").details("There is no maximum."))?;
+    let set_keep_alive = setter(lib, "set_keep_alive", DurationType::Milliseconds.into(), "Period, zero turns keep-alives off", doc("Set the period of inactivity before a REQUEST_LINK_STATUS is sent to the outstation (default: 60 seconds)").details("There is no maximum."))?;
     let set_auto_integrity_scan_on_buffer_overflow = setter(
         lib,
         "set_auto_integrity_scan_on_buffer_overflow",

@@ -33,8 +33,7 @@ use crate::util::clock::{MonotonicClock, MonotonicTime, TokioClock};
 
 /// Configuration for a master association
 ///
-/// Start from [`AssociationConfig::default`] or [`AssociationConfig::quiet`] and change it with the
-/// setters.
+/// Start from [`AssociationConfig::default`] and change it with the setters.
 #[derive(Debug, Copy, Clone)]
 pub struct AssociationConfig {
     pub(crate) response_timeout: Timeout,
@@ -52,6 +51,10 @@ pub struct AssociationConfig {
 impl AssociationConfig {
     const fn default_max_queued_user_requests() -> usize {
         16
+    }
+
+    const fn default_keep_alive() -> Option<Period> {
+        Some(Period::saturating(Duration::from_secs(60)))
     }
 
     /// A configuration with no startup integrity poll, no unsolicited setup and no automatic
@@ -130,7 +133,7 @@ impl AssociationConfig {
         }
     }
 
-    /// Keep-alive period (default: `None`)
+    /// Keep-alive period (default: 60 seconds)
     ///
     /// When no bytes are received for this period, a `REQUEST_LINK_STATUS` request is sent.
     /// `None` disables keep-alives.
@@ -180,7 +183,7 @@ impl Default for AssociationConfig {
             startup_integrity_classes: Classes::all(),
             auto_time_sync: None,
             auto_tasks_retry_strategy: RetryStrategy::default(),
-            keep_alive: None,
+            keep_alive: Self::default_keep_alive(),
             auto_integrity_scan_on_buffer_overflow: true,
             event_scan_on_events_available: EventClasses::none(),
             max_queued_user_requests: Self::default_max_queued_user_requests(),

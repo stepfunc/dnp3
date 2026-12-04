@@ -223,6 +223,8 @@ public class OutstationExample {
             ushort(OUTSTATION_ADDRESS),
             // master address
             ushort(MASTER_ADDRESS));
+    // unsolicited responses are off by default
+    config.setUnsolicited(true);
     // ANCHOR_END: outstation_config
     return config;
   }
@@ -478,6 +480,11 @@ class ExampleOutstationApplication implements OutstationApplication {
   @Override
   public void endWriteAnalogDeadBands() {
     System.out.println("end writing analog dead-bands: save them here");
+  }
+
+  @Override
+  public boolean supportAssignClass() {
+    return true;
   }
 
   @Override

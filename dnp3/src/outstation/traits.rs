@@ -253,7 +253,7 @@ pub trait OutstationApplication: Sync + Send + 'static {
 
     /// Whether the outstation processes ASSIGN_CLASS requests, which change the class of the
     /// events that points generate. Returning false answers them with IIN2.0
-    /// NO_FUNC_CODE_SUPPORT.
+    /// NO_FUNC_CODE_SUPPORT. The default returns false.
     ///
     /// The outstation applies an accepted request to its database itself, and only to events
     /// generated afterwards: buffered events keep their class. It then reports the request with
@@ -261,7 +261,7 @@ pub trait OutstationApplication: Sync + Send + 'static {
     /// point header in request order, and a single call to [`Self::end_assign_class`]. A request
     /// with any error changes nothing and makes none of these calls.
     fn support_assign_class(&mut self) -> bool {
-        true
+        false
     }
 
     /// Called before the point headers of an accepted ASSIGN_CLASS request are reported
@@ -302,14 +302,16 @@ pub trait OutstationApplication: Sync + Send + 'static {
     /// defined type. Writes to undefined or read-only attributes are rejected with IIN2.1 OBJECT_UNKNOWN,
     /// and writes to an undefined set or with the wrong type with IIN2.2 PARAMETER_ERROR, within the library.
     ///
-    /// This method may validate the value and reject the write by returning false. If the method
-    /// returns true, then the in memory copy of the attribute will be modified.
+    /// This method may validate the value and reject the write by returning false, which answers
+    /// it with IIN2.2 PARAMETER_ERROR. If the method returns true, then the in memory copy of the
+    /// attribute will be modified. The default returns false, so writable attributes need an
+    /// implementation that accepts them.
     #[expect(
         unused_variables,
         reason = "the default implementation ignores its arguments"
     )]
     fn write_device_attr(&mut self, attr: Attribute) -> MaybeAsync<bool> {
-        MaybeAsync::ready(true)
+        MaybeAsync::ready(false)
     }
 
     /// Called when a CONFIRM is received to a response or unsolicited response, but before any
@@ -734,12 +736,13 @@ mod tests {
             Err(RequestError::NotSupported)
         );
         assert!(!app.support_write_analog_dead_bands());
+        assert!(!app.support_assign_class());
         let attr = Attribute {
             set: AttrSet::Default,
             variation: 240,
             value: AttrValue::VisibleString("name"),
         };
-        assert!(app.write_device_attr(attr).get().await);
+        assert!(!app.write_device_attr(attr).get().await);
     }
 
     /// what the handler returns to select and operate, for each control type

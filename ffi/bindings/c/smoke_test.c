@@ -43,6 +43,8 @@ typedef struct state_t {
     double analog_value;
     result_t read_result;
     result_t command_result;
+    result_t assign_result;
+    dnp3_empty_response_error_t assign_error;
     bool control_received;
     uint16_t control_index;
     dnp3_op_type_t control_op_type;
@@ -113,6 +115,7 @@ static bool wait_for(state_t *state, bool (*condition)(const state_t *), const c
 static bool is_connected(const state_t *state) { return state->connected; }
 static bool read_done(const state_t *state) { return state->read_result != RESULT_PENDING; }
 static bool command_done(const state_t *state) { return state->command_result != RESULT_PENDING; }
+static bool assign_done(const state_t *state) { return state->assign_result != RESULT_PENDING; }
 
 static bool check(bool condition, const char *what)
 {
@@ -232,6 +235,23 @@ static void on_command_failure(dnp3_command_error_t error, void *ctx)
     unlock(state);
 }
 
+static void on_assign_complete(dnp3_nothing_t nothing, void *ctx)
+{
+    state_t *state = (state_t *)ctx;
+    lock(state);
+    state->assign_result = RESULT_SUCCESS;
+    unlock(state);
+}
+
+static void on_assign_failure(dnp3_empty_response_error_t error, void *ctx)
+{
+    state_t *state = (state_t *)ctx;
+    lock(state);
+    state->assign_result = RESULT_FAILURE;
+    state->assign_error = error;
+    unlock(state);
+}
+
 // ---- test ----
 
 static bool start_outstation(dnp3_runtime_t *runtime, state_t *state, dnp3_outstation_server_t **server,
@@ -309,7 +329,6 @@ static bool start_master(dnp3_runtime_t *runtime, state_t *state, dnp3_master_ch
         return false;
     }
 
-    // no startup integrity poll or unsolicited setup, so only the test's own requests are made
     dnp3_association_config_t *config = dnp3_association_config_create();
     // no startup integrity poll or unsolicited setup, so only the test's own requests are made
     dnp3_association_config_set_disable_unsol_classes(config, dnp3_event_classes_none());
@@ -383,9 +402,35 @@ static bool direct_operate(dnp3_master_channel_t *channel, dnp3_association_id_t
     return ok;
 }
 
+// the outstation application leaves support_assign_class unset, so the request is refused
+static bool assign_class_is_refused(dnp3_master_channel_t *channel, dnp3_association_id_t association, state_t *state)
+{
+    dnp3_empty_response_callback_t callback = {
+        .on_complete = &on_assign_complete,
+        .on_failure = &on_assign_failure,
+        .ctx = state,
+    };
+    dnp3_request_t *request = dnp3_request_create();
+    // binary input events to class 1
+    dnp3_request_add_all_objects(request, DNP3_VARIATION_GROUP60_VAR2);
+    dnp3_request_add_all_objects(request, DNP3_VARIATION_GROUP1_VAR0);
+    dnp3_param_error_t err =
+        dnp3_master_channel_send_and_expect_empty_response(channel, association, DNP3_FUNCTION_CODE_ASSIGN_CLASS, request, callback);
+    dnp3_request_destroy(request);
+    if (!check_param(err, "start the assign class") || !wait_for(state, &assign_done, "the assign class")) {
+        return false;
+    }
+
+    lock(state);
+    bool ok = check(state->assign_result == RESULT_FAILURE && state->assign_error == DNP3_EMPTY_RESPONSE_ERROR_IIN_ERROR,
+                    "the assign class is refused with an IIN error");
+    unlock(state);
+    return ok;
+}
+
 int main(void)
 {
-    state_t state = {.read_result = RESULT_PENDING, .command_result = RESULT_PENDING};
+    state_t state = {.read_result = RESULT_PENDING, .command_result = RESULT_PENDING, .assign_result = RESULT_PENDING};
 #ifdef _WIN32
     InitializeCriticalSection(&state.lock);
 #else
@@ -406,7 +451,7 @@ int main(void)
 
     bool ok = start_outstation(runtime, &state, &server, &outstation) && start_master(runtime, &state, &channel, &association) &&
               wait_for(&state, &is_connected, "the master to connect") && read_class0(channel, association, &state) &&
-              direct_operate(channel, association, &state);
+              direct_operate(channel, association, &state) && assign_class_is_refused(channel, association, &state);
 
     // the destroy functions accept NULL
     dnp3_master_channel_destroy(channel);

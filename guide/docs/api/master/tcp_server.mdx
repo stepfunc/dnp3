@@ -99,6 +99,9 @@ You accept or reject the connection the same way, and the server then calls `sta
 new channel processes it. `LinkIdConfig` sets how long the server waits for the frame, after which it closes the
 connection, and how many connections can wait at once.
 
+The outstation must send a frame within that time. An outstation built with this library sends one at once only if
+unsolicited responses are turned on, which they aren't by default.
+
 <Tabs
 groupId="language"
 defaultValue="Rust"
