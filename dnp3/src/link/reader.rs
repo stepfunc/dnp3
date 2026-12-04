@@ -11,7 +11,7 @@ use crate::link::display::LinkDisplay;
 use crate::link::error::{LinkError, LogicError};
 use crate::link::header::Header;
 use crate::link::parser::{FramePayload, Parser};
-use crate::link::{LinkErrorMode, LinkReadMode};
+use crate::link::{LinkConfig, LinkReadMode};
 use crate::phys::{PhysAddr, PhysLayer};
 
 use crate::link;
@@ -42,45 +42,6 @@ const fn read_buffer_size(read_mode: LinkReadMode, fragment_size: usize) -> usiz
     match read_mode {
         LinkReadMode::Datagram => read_size,
         LinkReadMode::Stream => read_size.saturating_add(MAX_INCOMPLETE_FRAME),
-    }
-}
-
-/// Combines the error and read modes
-#[derive(Copy, Clone, Debug)]
-pub(crate) struct LinkModes {
-    pub(crate) error_mode: LinkErrorMode,
-    pub(crate) read_mode: LinkReadMode,
-}
-
-impl LinkModes {
-    pub(crate) const fn stream(error_mode: LinkErrorMode) -> Self {
-        Self {
-            error_mode,
-            read_mode: LinkReadMode::Stream,
-        }
-    }
-
-    pub(crate) const fn datagram(error_mode: LinkErrorMode) -> Self {
-        Self {
-            error_mode,
-            read_mode: LinkReadMode::Datagram,
-        }
-    }
-
-    #[cfg(feature = "serial")]
-    pub(crate) const fn serial() -> Self {
-        Self {
-            error_mode: LinkErrorMode::Discard,
-            read_mode: LinkReadMode::Stream,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn test() -> Self {
-        Self {
-            error_mode: LinkErrorMode::Close,
-            read_mode: LinkReadMode::Stream,
-        }
     }
 }
 
@@ -166,14 +127,14 @@ impl ReadBuffer {
 }
 
 impl Reader {
-    pub(crate) fn new(link_modes: LinkModes, max_fragment_size: usize) -> Self {
-        let buffer_size = read_buffer_size(link_modes.read_mode, max_fragment_size);
+    pub(crate) fn new(link_config: LinkConfig, max_fragment_size: usize) -> Self {
+        let buffer_size = read_buffer_size(link_config.read_mode, max_fragment_size);
 
         Self {
-            read_mode: link_modes.read_mode,
-            parser: Parser::new(link_modes.error_mode),
+            read_mode: link_config.read_mode,
+            parser: Parser::new(link_config.error_mode),
             buffer: ReadBuffer::new(buffer_size),
-            addr: PhysAddr::None,
+            addr: PhysAddr::NONE,
         }
     }
 
@@ -186,7 +147,7 @@ impl Reader {
 
     pub(crate) fn reset(&mut self) {
         self.buffer.reset();
-        self.addr = PhysAddr::None;
+        self.addr = PhysAddr::NONE;
     }
 
     /**
@@ -304,6 +265,7 @@ mod tests {
     use crate::link::test_data::{
         TestFrame, ACK, CONFIRM_USER_DATA, MULTI_BLOCK_USER_DATA, RESET_LINK, UNCONFIRMED_USER_DATA,
     };
+    use crate::link::LinkErrorMode;
     use crate::phys::udp::UdpLayer;
 
     #[test]
@@ -329,7 +291,7 @@ mod tests {
 
     async fn sender() -> (tokio::net::UdpSocket, PhysAddr) {
         let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let addr = PhysAddr::Udp(socket.local_addr().unwrap());
+        let addr = PhysAddr::from(socket.local_addr().unwrap());
         (socket, addr)
     }
 
@@ -342,7 +304,7 @@ mod tests {
     }
 
     fn datagram_reader() -> Reader {
-        Reader::new(LinkModes::datagram(LinkErrorMode::Discard), 2048)
+        Reader::new(LinkConfig::datagram(LinkErrorMode::Discard), 2048)
     }
 
     /// The read of a datagram larger than the buffer returns the bytes that fit on most platforms,
@@ -467,7 +429,7 @@ mod tests {
     }
 
     /// the frames read from `chunks`, and the error that stopped the reader, if any
-    fn receive(modes: LinkModes, chunks: &[&[u8]]) -> (Vec<Frame>, Option<LinkError>) {
+    fn receive(modes: LinkConfig, chunks: &[&[u8]]) -> (Vec<Frame>, Option<LinkError>) {
         let mut reader = Reader::new(modes, 2048);
         let mut payload = FramePayload::new();
         let mut frames = Vec::new();
@@ -561,7 +523,7 @@ mod tests {
             let input = surround(&corrupt);
             for chunks in chunkings(&input) {
                 assert_eq!(
-                    receive(LinkModes::stream(LinkErrorMode::Discard), &chunks),
+                    receive(LinkConfig::stream(LinkErrorMode::Discard), &chunks),
                     (expected.clone(), None),
                     "corrupt input {corrupt:02X?} read as {chunks:02X?}"
                 );
@@ -579,7 +541,7 @@ mod tests {
         for (corrupt, _) in corruptions() {
             let input = surround(&corrupt);
             assert_eq!(
-                receive(LinkModes::datagram(LinkErrorMode::Discard), &[&input]),
+                receive(LinkConfig::datagram(LinkErrorMode::Discard), &[&input]),
                 (expected.clone(), None),
                 "corrupt input {corrupt:02X?}"
             );
@@ -592,7 +554,7 @@ mod tests {
             let input = surround(&corrupt);
             for chunks in chunkings(&input) {
                 assert_eq!(
-                    receive(LinkModes::stream(LinkErrorMode::Close), &chunks),
+                    receive(LinkConfig::stream(LinkErrorMode::Close), &chunks),
                     (vec![frame(&RESET_LINK)], Some(LinkError::BadFrame(error))),
                     "corrupt input {corrupt:02X?} read as {chunks:02X?}"
                 );
@@ -602,7 +564,7 @@ mod tests {
 
     #[test]
     fn discard_mode_holds_frames_after_a_truncated_frame_until_its_length_arrives() {
-        let mut reader = Reader::new(LinkModes::stream(LinkErrorMode::Discard), 2048);
+        let mut reader = Reader::new(LinkConfig::stream(LinkErrorMode::Discard), 2048);
         let mut payload = FramePayload::new();
         let mut frames = Vec::new();
 
@@ -626,7 +588,7 @@ mod tests {
         let input = [RESET_LINK.bytes, &ACK.bytes[..4]].concat();
         let mut payload = FramePayload::new();
 
-        let mut reader = Reader::new(LinkModes::datagram(LinkErrorMode::Discard), 2048);
+        let mut reader = Reader::new(LinkConfig::datagram(LinkErrorMode::Discard), 2048);
         load(&mut reader, &input).unwrap();
         assert_eq!(
             reader.step(&mut payload),
@@ -639,7 +601,7 @@ mod tests {
         assert_eq!(reader.step(&mut payload), Ok(Step::PartialDatagram(6)));
         assert_eq!(reader.step(&mut payload), Ok(Step::NeedData));
 
-        let mut reader = Reader::new(LinkModes::stream(LinkErrorMode::Discard), 2048);
+        let mut reader = Reader::new(LinkConfig::stream(LinkErrorMode::Discard), 2048);
         load(&mut reader, &input).unwrap();
         assert_eq!(
             reader.step(&mut payload),
@@ -666,7 +628,7 @@ mod tests {
     /// a UDP stream reader for the smallest fragment size, which one frame carries
     fn udp_stream_reader() -> Reader {
         Reader::new(
-            LinkModes::stream(LinkErrorMode::Discard),
+            LinkConfig::stream(LinkErrorMode::Discard),
             link::constant::MAX_APP_BYTES_PER_FRAME,
         )
     }
@@ -763,7 +725,7 @@ mod tests {
     /// The frames a stream reader for `fragment_size` reads from `input` when every read fills
     /// its buffer, and whether a read found the buffer full with part of a frame unread
     fn receive_filling_the_buffer(
-        modes: LinkModes,
+        modes: LinkConfig,
         fragment_size: usize,
         input: &[u8],
     ) -> (Vec<Frame>, bool) {
@@ -816,7 +778,7 @@ mod tests {
             // the smallest buffer: one frame's read after the longest incomplete frame
             assert_eq!(
                 receive_filling_the_buffer(
-                    LinkModes::stream(mode),
+                    LinkConfig::stream(mode),
                     link::constant::MAX_APP_BYTES_PER_FRAME,
                     &input,
                 ),
@@ -1021,7 +983,7 @@ mod tests {
         /// The frames a stream reader reads from `input` when each read returns at most the next
         /// of `reads` bytes, cycling through them, and the error that stopped it, if any
         fn receive_in_reads(
-            modes: LinkModes,
+            modes: LinkConfig,
             fragment_size: usize,
             input: &[u8],
             reads: &[usize],
@@ -1064,7 +1026,7 @@ mod tests {
             let input = [&corrupt, RESET_LINK.bytes].concat();
             for chunks in chunkings(&input) {
                 assert_eq!(
-                    receive(LinkModes::stream(LinkErrorMode::Discard), &chunks),
+                    receive(LinkConfig::stream(LinkErrorMode::Discard), &chunks),
                     (vec![frame(&ACK), frame(&RESET_LINK)], None),
                     "read as {chunks:02X?}"
                 );
@@ -1096,7 +1058,7 @@ mod tests {
 
                 for mode in [LinkErrorMode::Discard, LinkErrorMode::Close] {
                     let received =
-                        receive_in_reads(LinkModes::stream(mode), fragment_size, &input, &reads);
+                        receive_in_reads(LinkConfig::stream(mode), fragment_size, &input, &reads);
                     prop_assert_eq!(&received, &scan(mode, &input), "{:?}", mode);
                     match (corrupted, mode) {
                         (None, _) => {

@@ -7,8 +7,7 @@
 use std::net::SocketAddr;
 
 use crate::app::RetryStrategy;
-use crate::link::reader::LinkModes;
-use crate::link::{LinkErrorMode, LinkReadMode};
+use crate::link::{LinkConfig, LinkErrorMode, LinkReadMode};
 use crate::udp::factory::UdpFactory;
 use crate::udp::UdpSocketMode;
 
@@ -73,10 +72,10 @@ impl OutstationUdpConfig {
         }
     }
 
-    pub(crate) fn link_modes(&self) -> LinkModes {
+    pub(crate) fn link_config(&self) -> LinkConfig {
         match self.read_mode {
-            LinkReadMode::Stream => LinkModes::stream(LinkErrorMode::Discard),
-            LinkReadMode::Datagram => LinkModes::datagram(LinkErrorMode::Discard),
+            LinkReadMode::Stream => LinkConfig::stream(LinkErrorMode::Discard),
+            LinkReadMode::Datagram => LinkConfig::datagram(LinkErrorMode::Discard),
         }
     }
 }

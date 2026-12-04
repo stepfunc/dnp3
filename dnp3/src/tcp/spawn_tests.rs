@@ -80,7 +80,7 @@ async fn read<const N: usize>(phys: &mut PhysLayer) -> [u8; N] {
 }
 
 async fn exchange(phys: &mut PhysLayer, request: &[u8], expected: &[u8]) {
-    phys.write(request, PhysAddr::None, PhysDecodeLevel::Nothing)
+    phys.write(request, PhysAddr::NONE, PhysDecodeLevel::Nothing)
         .await
         .unwrap();
     assert_eq!(read::<10>(phys).await, expected);
@@ -285,7 +285,7 @@ async fn outstation_tcp_client_uses_the_master_address_its_connection_handler_se
             request(NEW_MASTER, &CLASS_0_READ_SEQ_2),
         ]
         .concat();
-        phys.write(&requests, PhysAddr::None, PhysDecodeLevel::Nothing)
+        phys.write(&requests, PhysAddr::NONE, PhysDecodeLevel::Nothing)
             .await
             .unwrap();
         let response = read::<17>(&mut phys).await;

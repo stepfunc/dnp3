@@ -18,8 +18,7 @@ use crate::app::measurement::{
 use crate::app::{BufferSize, FunctionCode, ResponseHeader, Sequence, Timeout, Timestamp};
 use crate::decode::AppDecodeLevel;
 use crate::link::header::{FrameInfo, FrameType};
-use crate::link::reader::LinkModes;
-use crate::link::{EndpointAddress, LinkErrorMode};
+use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode};
 use crate::master::association::{AssociationConfig, AssociationMap};
 use crate::master::session::task::MasterTask;
 use crate::master::test_fixtures::SYSTEM_TIME;
@@ -129,7 +128,7 @@ async fn create(
     let mut task = MasterTask::<TestApp, MockTransport>::with_transport(
         Enabled::Yes,
         AssociationMap::new(),
-        LinkModes::stream(LinkErrorMode::Discard),
+        LinkConfig::stream(LinkErrorMode::Discard),
         task_config,
         rx,
     );
@@ -138,7 +137,7 @@ async fn create(
         outstation_address,
         None,
         FrameType::Data,
-        PhysAddr::None,
+        PhysAddr::NONE,
     ));
 
     let rx_info = task.rx_frame_info();
@@ -552,7 +551,7 @@ impl TestHarness {
             source,
             None,
             FrameType::Data,
-            PhysAddr::None,
+            PhysAddr::NONE,
         ));
     }
 

@@ -9,7 +9,7 @@ use std::future::Future;
 use tracing::Instrument;
 
 use crate::decode::DecodeLevel;
-use crate::link::reader::LinkModes;
+use crate::link::LinkConfig;
 use crate::outstation::database::{Database, DatabaseConfig};
 use crate::outstation::session::task::{OutstationSetup, OutstationTask as Session};
 use crate::outstation::{OutstationApplication, OutstationConfig, OutstationHandle};
@@ -158,8 +158,8 @@ impl Transport {
                 } else {
                     tracing::info_span!("dnp3-outstation-tcp-client", "endpoint" = ?name)
                 };
-                let link_modes = LinkModes::stream(client.link_error_mode);
-                let session = session(Enabled::No, link_modes, PhysAddr::None, setup, application);
+                let link_config = LinkConfig::stream(client.link_error_mode);
+                let session = session(Enabled::No, link_config, PhysAddr::NONE, setup, application);
                 ClientTask::new(AnySession::new(session), client)
                     .run()
                     .instrument(span)
@@ -170,8 +170,8 @@ impl Transport {
                 let span = tracing::info_span!("dnp3-outstation-serial", "port" = ?port.path);
                 let session = session(
                     Enabled::Yes,
-                    LinkModes::serial(),
-                    PhysAddr::None,
+                    LinkConfig::serial(),
+                    PhysAddr::NONE,
                     setup,
                     application,
                 );
@@ -182,8 +182,8 @@ impl Transport {
             }
             Self::Udp(config) => {
                 let span = tracing::info_span!("dnp3-outstation-udp", "endpoint" = ?config.local);
-                let phys = PhysAddr::Udp(config.remote);
-                let session = session(Enabled::Yes, config.link_modes(), phys, setup, application);
+                let phys = PhysAddr::from(config.remote);
+                let session = session(Enabled::Yes, config.link_config(), phys, setup, application);
                 UdpTask::new(AnySession::new(session), config.factory(), config.retry)
                     .run()
                     .instrument(span)
@@ -191,8 +191,14 @@ impl Transport {
             }
             Self::Server(route) => {
                 let span = route.span(setup.config.outstation_address.raw_value());
-                let link_modes = route.link_modes;
-                let session = session(Enabled::Yes, link_modes, PhysAddr::None, setup, application);
+                let link_config = route.link_config;
+                let session = session(
+                    Enabled::Yes,
+                    link_config,
+                    PhysAddr::NONE,
+                    setup,
+                    application,
+                );
                 route.into_adapter(session).run().instrument(span).await
             }
         }
@@ -201,12 +207,12 @@ impl Transport {
 
 fn session<A: OutstationApplication>(
     enabled: Enabled,
-    link_modes: LinkModes,
+    link_config: LinkConfig,
     phys: PhysAddr,
     setup: OutstationSetup,
     application: A,
 ) -> Session<A> {
-    Session::with_transport(enabled, link_modes, phys, setup, application)
+    Session::with_transport(enabled, link_config, phys, setup, application)
 }
 
 #[cfg(test)]

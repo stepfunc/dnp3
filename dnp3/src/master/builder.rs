@@ -20,8 +20,7 @@ use super::poll::PollHandle;
 use super::request::ReadRequest;
 use super::session::task::MasterTask as InnerMasterTask;
 use super::{AssociationConfig, AssociationError, MasterApplication};
-use crate::link::reader::LinkModes;
-use crate::link::{EndpointAddress, LinkErrorMode};
+use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode};
 use crate::phys::PhysAddr;
 use crate::session::Session;
 use crate::tcp::client::ClientTask;
@@ -176,7 +175,7 @@ impl<A: MasterApplication> MasterBuilder<A> {
     ) -> Result<AssociationBuilder<'_, A>, AssociationError> {
         let address = FragmentAddr {
             link: address,
-            phys: PhysAddr::None,
+            phys: PhysAddr::NONE,
         };
         self.setup
             .add_association(&self.channel, address, config, app)
@@ -232,7 +231,7 @@ impl<A: MasterApplication> UdpMasterBuilder<A> {
     ) -> Result<AssociationBuilder<'_, A>, AssociationError> {
         let address = FragmentAddr {
             link: address,
-            phys: PhysAddr::Udp(destination),
+            phys: PhysAddr::from(destination),
         };
         self.setup
             .add_association(&self.channel, address, config, app)
@@ -317,7 +316,7 @@ impl<A: MasterApplication> Setup<A> {
     }
 
     /// The master task, with the pending associations and their polls created now
-    fn into_inner(self, link_modes: LinkModes) -> InnerMasterTask<A> {
+    fn into_inner(self, link_config: LinkConfig) -> InnerMasterTask<A> {
         let mut associations = AssociationMap::new();
         for pending in self.associations {
             let polls = pending.polls.into_iter().map(|x| (x.request, x.period));
@@ -334,7 +333,7 @@ impl<A: MasterApplication> Setup<A> {
         InnerMasterTask::with_associations(
             self.enabled,
             associations,
-            link_modes,
+            link_config,
             self.config,
             self.rx,
         )
@@ -352,12 +351,12 @@ impl<A: MasterApplication> PendingAssociation<A> {
 }
 
 impl Transport {
-    fn link_modes(&self) -> LinkModes {
+    fn link_config(&self) -> LinkConfig {
         match self {
-            Self::Tcp(client) => LinkModes::stream(client.link_error_mode),
+            Self::Tcp(client) => LinkConfig::stream(client.link_error_mode),
             #[cfg(feature = "serial")]
-            Self::Serial(..) => LinkModes::serial(),
-            Self::Udp(endpoint) => LinkModes {
+            Self::Serial(..) => LinkConfig::serial(),
+            Self::Udp(endpoint) => LinkConfig {
                 error_mode: LinkErrorMode::Discard,
                 read_mode: endpoint.read_mode,
             },
@@ -365,7 +364,7 @@ impl Transport {
     }
 
     async fn run<A: MasterApplication>(self, setup: Setup<A>) {
-        let session = Session::new(setup.into_inner(self.link_modes()));
+        let session = Session::new(setup.into_inner(self.link_config()));
         match self {
             Self::Tcp(client) => {
                 let name = client.handler.endpoint_span_name();

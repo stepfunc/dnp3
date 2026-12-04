@@ -10,7 +10,7 @@ use crate::app::variations::*;
 use crate::outstation::database::config::*;
 use crate::outstation::database::variations::*;
 use crate::util::bit::bits::{BIT_6, BIT_7};
-use crate::util::float::{f64_to_f32, f64_to_u16, f64_to_u32};
+use crate::util::float::{f64_to_f32, round_to_u16, round_to_u32};
 
 /// A measurement written as one bit of a packed variation
 pub(crate) trait ToBit {
@@ -208,7 +208,7 @@ impl StaticVariation<f64> for AnalogInputDeadBandVariation {
 impl ToVariation<Group34Var1> for f64 {
     fn to_variation(&self) -> Group34Var1 {
         Group34Var1 {
-            value: f64_to_u16(self.round()),
+            value: round_to_u16(*self),
         }
     }
 }
@@ -216,7 +216,7 @@ impl ToVariation<Group34Var1> for f64 {
 impl ToVariation<Group34Var2> for f64 {
     fn to_variation(&self) -> Group34Var2 {
         Group34Var2 {
-            value: f64_to_u32(self.round()),
+            value: round_to_u32(*self),
         }
     }
 }

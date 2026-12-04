@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 use tracing::Instrument;
 
 use crate::app::{Listener, Shutdown};
-use crate::link::reader::LinkModes;
+use crate::link::LinkConfig;
 use crate::outstation::session::task::OutstationTask;
 use crate::outstation::{ConnectionState, OutstationApplication};
 use crate::phys::PhysLayer;
@@ -35,7 +35,7 @@ impl NewSession {
 pub(crate) struct ServerRoute {
     inbox: SessionInbox,
     listener: Box<dyn Listener<ConnectionState>>,
-    pub(crate) link_modes: LinkModes,
+    pub(crate) link_config: LinkConfig,
     /// the server's address, if it's known before the server binds
     listen: Option<SocketAddr>,
 }
@@ -44,14 +44,14 @@ impl ServerRoute {
     /// A route, and the sender through which the server hands it connections
     pub(crate) fn create(
         listener: Box<dyn Listener<ConnectionState>>,
-        link_modes: LinkModes,
+        link_config: LinkConfig,
         listen: Option<SocketAddr>,
     ) -> (Self, SessionOffer) {
         let (offer, inbox) = session_slot();
         let route = Self {
             inbox,
             listener,
-            link_modes,
+            link_config,
             listen,
         };
         (route, offer)

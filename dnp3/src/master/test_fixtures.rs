@@ -6,13 +6,15 @@
 
 //! Applications and associations shared by the master's tests
 
+use std::time::Duration;
+
 use crate::app::Timestamp;
 use crate::link::EndpointAddress;
 use crate::master::association::{Association, AssociationConfig};
 use crate::master::{MasterApplication, NoReader, ReadHandler};
 use crate::phys::PhysAddr;
 use crate::transport::FragmentAddr;
-use crate::util::clock::TokioClock;
+use crate::util::clock::{MonotonicTime, Now};
 
 /// An application that ignores every callback
 pub(crate) struct NullHandler;
@@ -35,15 +37,20 @@ pub(crate) const SYSTEM_TIME: Timestamp = Timestamp::new(1_700_000_000_000);
 pub(crate) fn fragment_addr(link: EndpointAddress) -> FragmentAddr {
     FragmentAddr {
         link,
-        phys: PhysAddr::None,
+        phys: PhysAddr::NONE,
     }
 }
 
-/// An association with the outstation at `link`, whose application is `app`
+/// An association with the outstation at `link`, whose application is `app`, created at its
+/// clock's epoch
 pub(crate) fn association<A: MasterApplication>(
     link: EndpointAddress,
     config: AssociationConfig,
     app: A,
-) -> Association<A, TokioClock> {
-    Association::new(fragment_addr(link), config, app, TokioClock::new())
+) -> Association<A> {
+    let epoch = Now {
+        monotonic: MonotonicTime::from_elapsed(Duration::ZERO),
+        wall: None,
+    };
+    Association::new(fragment_addr(link), config, app, epoch)
 }

@@ -52,8 +52,8 @@ impl UdpType {
             Self::Bound(x) => x
                 .recv_from(buffer)
                 .await
-                .map(|(x, s)| (x, PhysAddr::Udp(s))),
-            Self::Connected(x) => x.recv(buffer).await.map(|x| (x, PhysAddr::None)),
+                .map(|(x, s)| (x, PhysAddr::from(s))),
+            Self::Connected(x) => x.recv(buffer).await.map(|x| (x, PhysAddr::NONE)),
             #[cfg(test)]
             Self::Scripted(x) => x.read(buffer).await,
         }
@@ -83,12 +83,9 @@ impl UdpType {
 }
 
 fn destination(addr: PhysAddr) -> Result<SocketAddr, std::io::Error> {
-    match addr {
-        PhysAddr::None => Err(std::io::Error::other(
-            "No destination specified for un-connected UDP socket",
-        )),
-        PhysAddr::Udp(x) => Ok(x),
-    }
+    addr.socket_addr().ok_or_else(|| {
+        std::io::Error::other("No destination specified for un-connected UDP socket")
+    })
 }
 
 impl UdpLayer {
@@ -101,7 +98,10 @@ impl UdpLayer {
                 // an empty datagram is a valid zero-length read, not the end of a stream
                 Ok((0, _)) => tracing::debug!("Discarded empty UDP datagram"),
                 // a bound socket can't send a reply to port 0
-                Ok((_, PhysAddr::Udp(source))) if source.port() == 0 => {
+                Ok((_, source))
+                    if let Some(source) = source.socket_addr()
+                        && source.port() == 0 =>
+                {
                     tracing::debug!("Discarded UDP datagram from port 0 of {}", source.ip())
                 }
                 Ok((count, source)) => {
@@ -300,8 +300,8 @@ mod scripted {
                 *dest = *src;
             }
             let source = match self.connected {
-                None => PhysAddr::Udp(source),
-                Some(_) => PhysAddr::None,
+                None => PhysAddr::from(source),
+                Some(_) => PhysAddr::NONE,
             };
             Ok((count, source))
         }
@@ -330,8 +330,7 @@ mod tests {
     use super::scripted::{Datagram, Fault};
     use super::*;
     use crate::decode::PhysDecodeLevel;
-    use crate::link::reader::LinkModes;
-    use crate::link::{EndpointAddress, LinkErrorMode};
+    use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode};
     use crate::master::session::task::MasterTask;
     use crate::master::MasterChannelConfig;
     use crate::phys::PhysLayer;
@@ -417,7 +416,7 @@ mod tests {
 
     /// Write from a socket connected to the peer
     async fn connected_write(send_errors: &[ErrorKind]) -> WriteOutcome {
-        write_with(Some(peer()), &faults(send_errors), PhysAddr::None).await
+        write_with(Some(peer()), &faults(send_errors), PhysAddr::NONE).await
     }
 
     async fn write_with(
@@ -442,7 +441,7 @@ mod tests {
     async fn write_loses_a_datagram_its_destination_can_not_receive() {
         for kind in destination_errors() {
             assert_eq!(
-                (kind, scripted_write(&[kind], PhysAddr::Udp(peer())).await),
+                (kind, scripted_write(&[kind], PhysAddr::from(peer())).await),
                 (kind, WriteOutcome::new(Ok(()), (1, 0), &[]))
             );
         }
@@ -452,7 +451,7 @@ mod tests {
     async fn write_fails_on_a_socket_error() {
         for kind in socket_errors() {
             assert_eq!(
-                (kind, scripted_write(&[kind], PhysAddr::Udp(peer())).await),
+                (kind, scripted_write(&[kind], PhysAddr::from(peer())).await),
                 (kind, WriteOutcome::new(Err(kind), (1, 0), &[]))
             );
         }
@@ -462,7 +461,7 @@ mod tests {
     async fn write_retries_once_after_an_icmp_error() {
         for kind in [ErrorKind::ConnectionReset, ErrorKind::ConnectionRefused] {
             assert_eq!(
-                (kind, scripted_write(&[kind], PhysAddr::Udp(peer())).await),
+                (kind, scripted_write(&[kind], PhysAddr::from(peer())).await),
                 (kind, WriteOutcome::new(Ok(()), (2, 0), &[1, 2, 3]))
             );
         }
@@ -473,7 +472,7 @@ mod tests {
         for kind in destination_errors() {
             let errors = [ErrorKind::ConnectionReset, kind];
             assert_eq!(
-                (kind, scripted_write(&errors, PhysAddr::Udp(peer())).await),
+                (kind, scripted_write(&errors, PhysAddr::from(peer())).await),
                 (kind, WriteOutcome::new(Ok(()), (2, 0), &[]))
             );
         }
@@ -484,7 +483,7 @@ mod tests {
         for kind in socket_errors() {
             let errors = [ErrorKind::ConnectionReset, kind];
             assert_eq!(
-                (kind, scripted_write(&errors, PhysAddr::Udp(peer())).await),
+                (kind, scripted_write(&errors, PhysAddr::from(peer())).await),
                 (kind, WriteOutcome::new(Err(kind), (2, 0), &[]))
             );
         }
@@ -494,7 +493,7 @@ mod tests {
     async fn write_loses_a_datagram_after_a_second_icmp_error() {
         let errors = [ErrorKind::ConnectionReset; 3];
         assert_eq!(
-            scripted_write(&errors, PhysAddr::Udp(peer())).await,
+            scripted_write(&errors, PhysAddr::from(peer())).await,
             WriteOutcome::new(Ok(()), (2, 1), &[])
         );
     }
@@ -502,7 +501,7 @@ mod tests {
     #[tokio::test]
     async fn write_without_a_destination_fails_on_a_bound_socket() {
         assert_eq!(
-            scripted_write(&[], PhysAddr::None).await,
+            scripted_write(&[], PhysAddr::NONE).await,
             WriteOutcome::new(Err(ErrorKind::Other), (0, 0), &[])
         );
     }
@@ -538,7 +537,7 @@ mod tests {
     #[tokio::test]
     async fn write_treats_wsaenetreset_as_an_icmp_error_only_on_windows() {
         for connected in [None, Some(peer())] {
-            let addr = PhysAddr::Udp(peer());
+            let addr = PhysAddr::from(peer());
             let once = write_with(connected, &[Fault::Os(WSAENETRESET)], addr).await;
             let thrice = write_with(connected, &[Fault::Os(WSAENETRESET); 3], addr).await;
             let expected = if WINDOWS {
@@ -580,7 +579,7 @@ mod tests {
     /// The datagram after the error on Windows, and the error elsewhere
     fn skipped_only_on_windows(code: i32) -> ReadOutcome {
         if WINDOWS {
-            Ok((Some(vec![2]), PhysAddr::Udp(peer())))
+            Ok((Some(vec![2]), PhysAddr::from(peer())))
         } else {
             Err(Some(code))
         }
@@ -617,7 +616,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             (buffer.get(..count), source),
-            (Some([2].as_slice()), PhysAddr::Udp(peer()))
+            (Some([2].as_slice()), PhysAddr::from(peer()))
         );
     }
 
@@ -631,7 +630,7 @@ mod tests {
         >::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
         let mut session = Session::new(MasterTask::new(
             Enabled::Yes,
-            LinkModes::datagram(LinkErrorMode::Discard),
+            LinkConfig::datagram(LinkErrorMode::Discard),
             MasterChannelConfig::new(crate::master::MasterConfig::new(EndpointAddress::raw(1))),
             rx,
         ));
@@ -662,7 +661,10 @@ mod tests {
         let address = socket.local_addr().unwrap();
         let mut layer = UdpLayer::bound(socket);
         layer
-            .write_all(&[1], PhysAddr::Udp("127.0.0.1:0".parse().unwrap()))
+            .write_all(
+                &[1],
+                PhysAddr::from("127.0.0.1:0".parse::<SocketAddr>().unwrap()),
+            )
             .await
             .unwrap();
 
@@ -677,7 +679,7 @@ mod tests {
             (buffer.get(..count), source),
             (
                 Some([2].as_slice()),
-                PhysAddr::Udp(remote.local_addr().unwrap())
+                PhysAddr::from(remote.local_addr().unwrap())
             )
         );
     }
@@ -708,7 +710,7 @@ mod tests {
     #[tokio::test]
     async fn read_ignores_a_refused_datagram() {
         let (mut layer, _) = connected_to_closed_port().await;
-        layer.write_all(&[1], PhysAddr::None).await.unwrap();
+        layer.write_all(&[1], PhysAddr::NONE).await.unwrap();
 
         let mut buffer = [0; 16];
         let result =
@@ -719,10 +721,10 @@ mod tests {
     #[tokio::test]
     async fn write_after_a_refused_datagram_is_sent() {
         let (mut layer, address) = connected_to_closed_port().await;
-        layer.write_all(&[1], PhysAddr::None).await.unwrap();
+        layer.write_all(&[1], PhysAddr::NONE).await.unwrap();
         // the probe above saw its error by now, so this one has arrived too
         let remote = tokio::net::UdpSocket::bind(address).await.unwrap();
-        layer.write_all(&[2], PhysAddr::None).await.unwrap();
+        layer.write_all(&[2], PhysAddr::NONE).await.unwrap();
 
         let mut buffer = [0; 16];
         let count = tokio::time::timeout(Duration::from_secs(1), remote.recv(&mut buffer))
@@ -751,6 +753,6 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(buffer.get(..count), Some([1].as_slice()));
-        assert_eq!(source, PhysAddr::Udp(remote.local_addr().unwrap()));
+        assert_eq!(source, PhysAddr::from(remote.local_addr().unwrap()));
     }
 }

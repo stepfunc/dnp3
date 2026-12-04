@@ -43,8 +43,7 @@ use tokio::time::Instant;
 
 use crate::app::{BufferSize, FunctionCode, Iin, Iin1, Iin2, Period, Sequence, Timeout, Variation};
 use crate::decode::DecodeLevel;
-use crate::link::reader::LinkModes;
-use crate::link::{EndpointAddress, LinkErrorMode};
+use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode};
 use crate::master::association::AssociationConfig;
 use crate::master::session::task::MasterTask;
 use crate::master::test_fixtures::{null, NullHandler};
@@ -144,7 +143,7 @@ impl Harness {
         let (channel, rx) = MasterChannel::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
         let mut task = MasterTask::new(
             Enabled::Yes,
-            LinkModes::stream(LinkErrorMode::Discard),
+            LinkConfig::stream(LinkErrorMode::Discard),
             MasterChannelConfig::new(
                 MasterConfig::new(MASTER)
                     .tx_buffer_size(BufferSize::min())

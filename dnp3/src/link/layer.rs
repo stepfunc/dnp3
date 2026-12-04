@@ -13,8 +13,7 @@ use crate::link::header::{
     AnyAddress, BroadcastConfirmMode, ControlField, FrameInfo, FrameType, Header,
 };
 use crate::link::parser::FramePayload;
-use crate::link::reader::LinkModes;
-use crate::link::{EndpointAddress, LinkRole};
+use crate::link::{EndpointAddress, LinkConfig, LinkRole};
 use crate::phys::{PhysAddr, PhysLayer};
 
 /// The secondary station state, owned by the peer that last reset the link
@@ -110,7 +109,7 @@ impl Reply {
 
 impl Layer {
     pub(crate) fn new(
-        link_modes: LinkModes,
+        link_config: LinkConfig,
         max_rx_fragment_size: usize,
         role: LinkRole,
         local_address: EndpointAddress,
@@ -119,7 +118,7 @@ impl Layer {
             role,
             local_address,
             secondary_state: SecondaryState::NotReset,
-            reader: super::reader::Reader::new(link_modes, max_rx_fragment_size),
+            reader: super::reader::Reader::new(link_config, max_rx_fragment_size),
         }
     }
 
@@ -365,12 +364,12 @@ mod test {
     ];
 
     fn master() -> Layer {
-        Layer::new(LinkModes::test(), 2048, LinkRole::Master, MASTER)
+        Layer::new(LinkConfig::test(), 2048, LinkRole::Master, MASTER)
     }
 
     fn outstation(self_address: bool) -> Layer {
         Layer::new(
-            LinkModes::test(),
+            LinkConfig::test(),
             2048,
             LinkRole::Outstation { self_address },
             OUTSTATION,
@@ -393,7 +392,7 @@ mod test {
     }
 
     fn process(layer: &mut Layer, header: Header) -> Processed {
-        let (info, reply) = layer.process_header(header, PhysAddr::None, |_| {});
+        let (info, reply) = layer.process_header(header, PhysAddr::NONE, |_| {});
         let reply = reply.map(|reply| {
             let header = layer.get_header(reply);
             Layer::format_reply(header).to_vec()
@@ -402,11 +401,11 @@ mod test {
     }
 
     fn data_from(source: EndpointAddress, broadcast: Option<BroadcastConfirmMode>) -> FrameInfo {
-        FrameInfo::new(source, broadcast, FrameType::Data, PhysAddr::None)
+        FrameInfo::new(source, broadcast, FrameType::Data, PhysAddr::NONE)
     }
 
     fn link_status_request_from(source: EndpointAddress) -> FrameInfo {
-        FrameInfo::new(source, None, FrameType::LinkStatusRequest, PhysAddr::None)
+        FrameInfo::new(source, None, FrameType::LinkStatusRequest, PhysAddr::NONE)
     }
 
     #[test]
@@ -559,7 +558,7 @@ mod test {
                     fcv: needs_fcv(func),
                     destination: Destination::Local,
                     source: peer.wrap(),
-                    addr: PhysAddr::None,
+                    addr: PhysAddr::NONE,
                 }
             }
 
@@ -887,8 +886,8 @@ mod test {
 
         fn phys_addr() -> impl Strategy<Value = PhysAddr> {
             prop_oneof![
-                Just(PhysAddr::None),
-                Just(PhysAddr::Udp(SocketAddr::from((
+                Just(PhysAddr::NONE),
+                Just(PhysAddr::from(SocketAddr::from((
                     Ipv4Addr::LOCALHOST,
                     20000
                 )))),
@@ -931,7 +930,7 @@ mod test {
 
         /// Run `ops` through a layer with `role`, checking each frame's outcome against the model
         fn check(role: LinkRole, ops: impl IntoIterator<Item = Op>) -> Result<(), TestCaseError> {
-            let mut layer = Layer::new(LinkModes::test(), 2048, role, local(role));
+            let mut layer = Layer::new(LinkConfig::test(), 2048, role, local(role));
             let mut model = Model::NotReset;
             for (step, op) in ops.into_iter().enumerate() {
                 match op {
@@ -1162,12 +1161,12 @@ mod test {
             let [a, b, _] = PEERS;
             let mut model = Model::NotReset;
             for source in [a, b] {
-                let expected = model.step(role, reset_from(role, source), PhysAddr::None);
+                let expected = model.step(role, reset_from(role, source), PhysAddr::NONE);
                 assert_eq!(expected.reply, Some((source, Function::SecAck)));
             }
 
             // `a` reset the link earlier, but `b` owns it now
-            let expected = model.step(role, confirmed_from(role, a, true), PhysAddr::None);
+            let expected = model.step(role, confirmed_from(role, a, true), PhysAddr::NONE);
             let delivered = Outcome {
                 info: Some(data_from(a, None)),
                 reply: Some((a, Function::SecAck)),
@@ -1181,13 +1180,13 @@ mod test {
             }));
 
             // the owner's repeat is acked but not delivered again
-            let expected = model.step(role, confirmed_from(role, b, true), PhysAddr::None);
+            let expected = model.step(role, confirmed_from(role, b, true), PhysAddr::NONE);
             assert!(expected.accepts(&Outcome {
                 info: Some(data_from(b, None)),
                 reply: Some((b, Function::SecAck)),
                 ignored: Vec::new(),
             }));
-            let expected = model.step(role, confirmed_from(role, b, true), PhysAddr::None);
+            let expected = model.step(role, confirmed_from(role, b, true), PhysAddr::NONE);
             assert!(!expected.accepts(&Outcome {
                 info: Some(data_from(b, None)),
                 reply: Some((b, Function::SecAck)),
@@ -1203,7 +1202,7 @@ mod test {
             let mut header = reset_from(role, a);
             header.control.fcv = true;
             header.destination = OTHER.wrap();
-            let expected = model.step(role, header, PhysAddr::None);
+            let expected = model.step(role, header, PhysAddr::NONE);
             for reason in [Ignored::ResetWithFcv, Ignored::OtherDestination(OTHER)] {
                 assert!(expected.accepts(&Outcome {
                     info: None,

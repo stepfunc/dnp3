@@ -10,8 +10,7 @@ use std::net::SocketAddr;
 use tracing::Instrument;
 
 use crate::app::{Listener, Shutdown};
-use crate::link::reader::LinkModes;
-use crate::link::LinkErrorMode;
+use crate::link::{LinkConfig, LinkErrorMode};
 use crate::outstation::builder::Transport;
 use crate::outstation::{ConnectionState, OutstationBuilder, OutstationHandle, OutstationTask};
 use crate::phys::{PhysLayer, Socket};
@@ -51,7 +50,7 @@ impl OutstationInfo {
 /// [`ServerTask`] it returns. Each outstation runs its own [`OutstationTask`].
 pub struct Server {
     tcp: TcpServer,
-    link_modes: LinkModes,
+    link_config: LinkConfig,
     router: Router,
 }
 
@@ -117,7 +116,7 @@ impl Server {
         let no_delay = server.no_delay;
         Self {
             tcp: server,
-            link_modes: LinkModes::stream(link_error_mode),
+            link_config: LinkConfig::stream(link_error_mode),
             router: Router {
                 connection_id: 0,
                 no_delay,
@@ -153,7 +152,7 @@ impl Server {
         {
             return Err(FilterError);
         }
-        let (route, sender) = ServerRoute::create(listener, self.link_modes, self.tcp.address());
+        let (route, sender) = ServerRoute::create(listener, self.link_config, self.tcp.address());
         let (handle, task) = builder.into_task(Transport::Server(route));
         self.router.outstations.push(OutstationInfo {
             filter,

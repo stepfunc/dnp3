@@ -17,8 +17,7 @@ use tracing::Instrument;
 use crate::app::{Shutdown, Timeout};
 use crate::decode::PhysDecodeLevel;
 use crate::link;
-use crate::link::reader::LinkModes;
-use crate::link::LinkErrorMode;
+use crate::link::{LinkConfig, LinkErrorMode};
 use crate::master::session::task::MasterTask;
 use crate::master::{MasterApplication, MasterChannel, MasterChannelConfig};
 use crate::phys::{PhysLayer, Socket};
@@ -548,7 +547,7 @@ impl<A: MasterApplication> SessionTask<A> {
         let (channel, rx) = MasterChannel::create(accept.config.request_queue_size);
         let mut task = MasterTask::new(
             Enabled::No,
-            LinkModes::stream(accept.link_error_mode),
+            LinkConfig::stream(accept.link_error_mode),
             accept.config,
             rx,
         );

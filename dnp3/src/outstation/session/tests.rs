@@ -22,8 +22,7 @@ use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::{BufferSize, FunctionCode, RequestHeader, Sequence, Timeout, Timestamp};
 use crate::decode::{AppDecodeLevel, DecodeLevel};
 use crate::link::header::BroadcastConfirmMode;
-use crate::link::reader::LinkModes;
-use crate::link::EndpointAddress;
+use crate::link::{EndpointAddress, LinkConfig};
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{
     Add, AnalogInputConfig, BinaryInputConfig, CounterConfig, Database, DatabaseAccess,
@@ -68,12 +67,17 @@ impl MonotonicClock for TestClock {
     fn now(&self) -> MonotonicTime {
         self.0.get()
     }
+
+    // the outstation never reads the wall time
+    fn wall_time(&self) -> Option<Timestamp> {
+        None
+    }
 }
 
 fn frag_addr() -> FragmentAddr {
     FragmentAddr {
         link: MASTER,
-        phys: PhysAddr::None,
+        phys: PhysAddr::NONE,
     }
 }
 
@@ -199,7 +203,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
     let mut db = new_db();
     add_class_1_binary_event(&mut db);
 
-    let mut core = OutstationCore::new(&config, PhysAddr::None, db.clone(), info.clone(), &clock);
+    let mut core = OutstationCore::new(&config, PhysAddr::NONE, db.clone(), info.clone(), &clock);
 
     assert!(matches!(core.poll(), Output::Wait(None)));
 
@@ -269,7 +273,7 @@ fn multi_fragment_continuation_updates_confirm_wait_and_survives_noop_input() {
         }
     });
 
-    let mut core = OutstationCore::new(&config, PhysAddr::None, db, NullApplication, &clock);
+    let mut core = OutstationCore::new(&config, PhysAddr::NONE, db, NullApplication, &clock);
 
     // READ class 1 (seq 0) spans two fragments because 35 g2v2 events exceed 249 bytes.
     let read_class_1 = [0xC0, 0x01, 60, 2, 0x06];
@@ -327,7 +331,7 @@ fn static_final_continuation_fragment_does_not_hold_confirm_wait() {
         }
     });
 
-    let mut core = OutstationCore::new(&config, PhysAddr::None, db, NullApplication, &clock);
+    let mut core = OutstationCore::new(&config, PhysAddr::NONE, db, NullApplication, &clock);
 
     // READ class 0 (60 g30v1 points = 300 bytes) spans two static-only fragments.
     run_sync_input(&mut core, input_fragment(&[0xC0, 0x01, 60, 1, 0x06]));
@@ -379,7 +383,7 @@ fn dropped_in_flight_handle_input_resets_core_and_db_on_next_poll_and_input() {
         });
 
         let mut core =
-            OutstationCore::new(&config, PhysAddr::None, db.clone(), PendingAttrApp, &clock);
+            OutstationCore::new(&config, PhysAddr::NONE, db.clone(), PendingAttrApp, &clock);
 
         // Complete NULL unsolicited, enable Class 1 unsolicited, and enter UnsolConfirmWait(1)
         // with the Class 1 event in the Written state (`!unwritten_classes.class1`).
@@ -665,7 +669,7 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
 
     let called = Arc::new(Mutex::new(BTreeSet::new()));
     let callbacks = ReentrantCallbacks::new(db.clone(), called.clone());
-    let mut core = OutstationCore::new(&config, PhysAddr::None, db.clone(), callbacks, &clock);
+    let mut core = OutstationCore::new(&config, PhysAddr::NONE, db.clone(), callbacks, &clock);
 
     // 1. NULL unsolicited -> timeout -> second NULL -> confirm.
     assert_eq!(send_expect_fragment(&mut core)[1], 0x82);
@@ -805,8 +809,8 @@ fn new_stalled_write_task() -> (
 
     let task = OutstationTask::with_transport(
         Enabled::Yes,
-        LinkModes::test(),
-        PhysAddr::None,
+        LinkConfig::test(),
+        PhysAddr::NONE,
         setup,
         NullApplication,
     );
@@ -925,7 +929,7 @@ fn input_dropped_during_an_operate_clears_the_repeat_history() {
     let app = StuckOperate::default();
     let mut core = OutstationCore::new(
         &base_config(),
-        PhysAddr::None,
+        PhysAddr::NONE,
         new_db(),
         app.clone(),
         &clock,
@@ -975,7 +979,7 @@ fn core_runs_a_borrowed_application_that_is_not_send() {
             restarts: restarts.clone(),
             log: &mut log,
         };
-        let mut core = OutstationCore::new(&base_config(), PhysAddr::None, new_db(), app, &clock);
+        let mut core = OutstationCore::new(&base_config(), PhysAddr::NONE, new_db(), app, &clock);
         run_sync_input(&mut core, input_fragment(&[0xC0, 0x0D]));
     }
     assert_eq!(restarts.get(), 1);
@@ -991,7 +995,7 @@ fn handle_input_future_fits_its_budget() {
     let clock = TestClock::new();
     let mut core = OutstationCore::new(
         &base_config(),
-        PhysAddr::None,
+        PhysAddr::NONE,
         new_db(),
         NullApplication,
         &clock,

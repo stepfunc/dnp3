@@ -363,7 +363,7 @@ impl<A: MasterApplication> MasterChannel<A> {
     ) -> Result<AssociationHandle<A>, AssociationError> {
         let address = FragmentAddr {
             link: address,
-            phys: PhysAddr::None,
+            phys: PhysAddr::NONE,
         };
         self.inner.add_association(address, config, app).await
     }
@@ -427,7 +427,7 @@ impl<A: MasterApplication> UdpMasterChannel<A> {
     ) -> Result<AssociationHandle<A>, AssociationError> {
         let address = FragmentAddr {
             link: address,
-            phys: PhysAddr::Udp(destination),
+            phys: PhysAddr::from(destination),
         };
         self.inner.add_association(address, config, app).await
     }

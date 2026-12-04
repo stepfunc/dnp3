@@ -66,7 +66,7 @@ use crate::master::error::{TaskError, TaskErrorKind};
 use crate::master::request::ReadRequest;
 use crate::master::session::read::ReadOutcome;
 use crate::master::tasks::read::SingleReadTask;
-use crate::master::tasks::{NonReadStep, NonReadTask, SolicitedTask};
+use crate::master::tasks::{NonReadDone, NonReadStep, NonReadTask, SolicitedTask};
 use crate::master::test_fixtures::fragment_addr;
 use crate::master::{NoReader, ReadHandler};
 use crate::util::test_support::run_paused;
@@ -778,15 +778,19 @@ impl System {
         self.polls.push(Vec::new());
     }
 
-    fn association(&mut self, index: usize) -> &mut Association<Clock, TokioClock> {
+    fn association(&mut self, index: usize) -> &mut Association<Clock> {
         self.map.get_mut(self.addresses[index]).ok().unwrap()
     }
 
     fn queue_request(&mut self, index: usize) {
         let (promise, reply) = Promise::one_shot();
         let task = SingleReadTask::new(ReadRequest::new().add_classes(Classes::all()), promise);
-        self.association(index)
-            .process_message(AssociationMsgType::QueueTask(Task::from(task).into()), true);
+        let now = Now::read(self.map.clock());
+        self.association(index).process_message(
+            now,
+            AssociationMsgType::QueueTask(Task::from(task).into()),
+            true,
+        );
         self.requests.push(reply);
     }
 
@@ -830,6 +834,7 @@ impl System {
         task: AssociationTask<Clock>,
         outcome: &Outcome,
     ) -> Result<(), TestCaseError> {
+        let now = Now::read(self.map.clock());
         let Ok(association) = self.map.get_mut(task.dest.link) else {
             task.details
                 .on_task_error(TaskErrorKind::NoSuchAssociation(task.dest.link));
@@ -837,13 +842,18 @@ impl System {
         };
         let answer = match outcome {
             Outcome::Timeout => {
-                fail_running(association, task.details, TaskErrorKind::ResponseTimeout);
+                fail_running(
+                    association,
+                    now,
+                    task.details,
+                    TaskErrorKind::ResponseTimeout,
+                );
                 return Ok(());
             }
             Outcome::Answer(answer) => answer,
         };
 
-        association.on_link_activity();
+        association.on_link_activity(now);
         let iin = answer.iin.iin();
         match task.details {
             Task::LinkStatus(promise) => promise.complete(Ok(())),
@@ -859,16 +869,18 @@ impl System {
                     },
                 );
                 match outcome.result(&read) {
-                    Ok(()) => {
-                        association.complete_read(read, outcome.events_without_request_errors())
-                    }
-                    Err(err) => association.fail_read(read, err),
+                    Ok(()) => association.complete_read(
+                        now,
+                        read,
+                        outcome.events_without_request_errors(),
+                    ),
+                    Err(err) => association.fail_read(now, read, err),
                 }
             }
             Task::Solicited(SolicitedTask::NonRead(task)) => {
                 association.process_iin(iin);
                 if iin.has_bad_request_error() {
-                    association.fail_non_read(task, TaskErrorKind::RejectedByIin2(iin));
+                    association.fail_non_read(now, task, TaskErrorKind::RejectedByIin2(iin));
                 } else {
                     let mut buffer = [0; 4];
                     let mut cursor = WriteCursor::new(&mut buffer);
@@ -883,12 +895,22 @@ impl System {
                         .unwrap()
                         .to_response()
                         .unwrap();
-                    let step = association.handle_non_read_response(task, response).await;
+                    // the session's dispatch for the tasks here, which need no callback
+                    let step = match task {
+                        NonReadTask::Auto(task) => {
+                            let result = task.check_response(response);
+                            NonReadStep::Done(NonReadDone::Auto(task, result))
+                        }
+                        NonReadTask::TimeSync(task) => {
+                            association.respond_time_sync(now, task, response)
+                        }
+                        _ => return Err(TestCaseError::fail("a task needs a callback")),
+                    };
                     // every automatic task and the time sync procedure used here take one request
                     let NonReadStep::Done(done) = step else {
                         return Err(TestCaseError::fail("a task took a second request"));
                     };
-                    let _: Result<(), TaskErrorKind> = association.complete_non_read(done);
+                    let _: Result<(), TaskErrorKind> = association.complete_non_read(now, done);
                 }
             }
             Task::NoResponse(task) => task.on_task_error(TaskErrorKind::ResponseTimeout),
@@ -899,13 +921,14 @@ impl System {
 
 /// Fail a task that ran, the way the session does for its kind
 fn fail_running(
-    association: &mut Association<Clock, TokioClock>,
+    association: &mut Association<Clock>,
+    now: Now,
     task: Task<Clock>,
     err: TaskErrorKind,
 ) {
     match task {
-        Task::Solicited(SolicitedTask::Read(task)) => association.fail_read(task, err),
-        Task::Solicited(SolicitedTask::NonRead(task)) => association.fail_non_read(task, err),
+        Task::Solicited(SolicitedTask::Read(task)) => association.fail_read(now, task, err),
+        Task::Solicited(SolicitedTask::NonRead(task)) => association.fail_non_read(now, task, err),
         task => task.on_task_error(err),
     }
 }
@@ -917,7 +940,7 @@ async fn apply(
     mut running: Option<&mut Running>,
     event: Event,
 ) {
-    let now = system.map.clock().now();
+    let now = Now::read(system.map.clock());
     match event {
         Event::Advance(delay) => tokio::time::advance(delay).await,
         Event::Request(n) => {
@@ -929,7 +952,7 @@ async fn apply(
         Event::Unsolicited(n, iin) => {
             if let Some(index) = model.live(n) {
                 if let Some(association) = model.association(index) {
-                    association.received(now);
+                    association.received(now.monotonic);
                     association.observe_iin(iin);
                 }
                 if let Some(running) = running.as_deref_mut() {
@@ -938,7 +961,7 @@ async fn apply(
                     }
                 }
                 let association = system.association(index);
-                association.on_link_activity();
+                association.on_link_activity(now);
                 association.process_iin(iin.iin());
             }
         }
@@ -948,13 +971,13 @@ async fn apply(
                     let period = period.max(Period::MIN);
                     association.polls.push(Some(ModelPoll {
                         period,
-                        next: now.saturating_add(period),
+                        next: now.monotonic.saturating_add(period),
                     }));
                 }
                 let id = system.association(index).polls.add(
                     ReadRequest::new().add_classes(Classes::all()),
                     period,
-                    now,
+                    now.monotonic,
                 );
                 system.polls[index].push(id);
             }
@@ -970,7 +993,7 @@ async fn apply(
             if let Some(Some(model_poll)) =
                 model.association(index).and_then(|x| x.polls.get_mut(poll))
             {
-                model_poll.next = now;
+                model_poll.next = now.monotonic;
                 if let Some(running) = running {
                     if running.assoc == index && running.work == Work::Poll(poll) {
                         running.poll_demanded = true;
@@ -978,9 +1001,11 @@ async fn apply(
                 }
             }
             let id = system.polls[index][poll];
-            system
-                .association(index)
-                .process_message(AssociationMsgType::Poll(PollMsg::Demand(id)), true);
+            system.association(index).process_message(
+                now,
+                AssociationMsgType::Poll(PollMsg::Demand(id)),
+                true,
+            );
         }
         Event::RemovePoll(n, poll) => {
             let Some(index) = model.live(n) else {
@@ -994,9 +1019,11 @@ async fn apply(
                 association.polls[poll] = None;
             }
             let id = system.polls[index][poll];
-            system
-                .association(index)
-                .process_message(AssociationMsgType::Poll(PollMsg::RemovePoll(id)), true);
+            system.association(index).process_message(
+                now,
+                AssociationMsgType::Poll(PollMsg::RemovePoll(id)),
+                true,
+            );
         }
     }
 }
