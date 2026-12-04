@@ -13,7 +13,6 @@ use std::time::Duration;
 use crate::app::measurement::*;
 use crate::app::FunctionCode;
 use crate::outstation::database::*;
-use crate::outstation::tests::harness::core_harness::new_harness;
 use crate::outstation::tests::harness::*;
 use crate::outstation::{PointIndices, PointType};
 use crate::util::test_support::named_case;

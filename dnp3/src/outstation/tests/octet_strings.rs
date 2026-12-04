@@ -11,7 +11,6 @@ use crate::app::measurement::OctetString;
 use crate::outstation::database::{
     Add, Database, EventClass, OctetStringConfig, Update, UpdateOptions,
 };
-use crate::outstation::tests::harness::core_harness::new_harness;
 use crate::outstation::tests::harness::*;
 use crate::util::test_support::named_case;
 

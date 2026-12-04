@@ -17,7 +17,6 @@ use crate::app::parse::header_identity_tests::accepted_headers;
 use crate::app::parse::options::ParseOptions;
 use crate::app::{FunctionCode, Iin2, QualifierCode, Timestamp, Variation};
 use crate::outstation::database::{Add, AnalogInputConfig};
-use crate::outstation::tests::harness::core_harness::{new_harness, CoreHarness};
 use crate::outstation::tests::harness::*;
 use crate::outstation::{FreezeIndices, FreezeInterval, FreezeType};
 

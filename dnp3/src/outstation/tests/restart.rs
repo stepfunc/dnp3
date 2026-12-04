@@ -7,7 +7,6 @@
 //! COLD_RESTART and WARM_RESTART, answered with the delay the application returns, and the WRITE
 //! of the restart IIN, which may only clear it
 
-use crate::outstation::tests::harness::core_harness::new_harness;
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::RestartDelay;
 use crate::util::test_support::named_case;

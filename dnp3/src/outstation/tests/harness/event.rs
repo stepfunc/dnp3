@@ -118,10 +118,6 @@ pub(crate) fn event_handlers() -> (EventSender, EventReceiver) {
 }
 
 impl EventReceiver {
-    pub(crate) async fn next(&mut self) -> Event {
-        self.rx.recv().await.unwrap()
-    }
-
     pub(crate) fn poll(&mut self) -> Option<Event> {
         self.rx.try_recv().ok()
     }

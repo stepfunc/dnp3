@@ -57,7 +57,6 @@ use crate::app::control::{
 };
 use crate::app::{FunctionCode, Timeout};
 use crate::outstation::config::OutstationConfig;
-use crate::outstation::tests::harness::core_harness::{new_harness, CoreHarness};
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::OperateType;
 

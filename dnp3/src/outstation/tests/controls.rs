@@ -12,7 +12,6 @@ use crate::app::{BufferSize, FunctionCode};
 use crate::decode::DecodeLevel;
 use crate::link::header::BroadcastConfirmMode;
 use crate::outstation::config::OutstationConfig;
-use crate::outstation::tests::harness::core_harness::{new_harness, new_harness_for_broadcast};
 use crate::outstation::tests::harness::link::{from_master, LinkHarness, MASTER};
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::{BroadcastAction, OperateType};

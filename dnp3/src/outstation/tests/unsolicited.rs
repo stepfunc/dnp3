@@ -18,7 +18,6 @@ use crate::app::{BufferSize, FunctionCode, Timestamp};
 use crate::link::header::BroadcastConfirmMode;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::*;
-use crate::outstation::tests::harness::core_harness::{new_harness, new_harness_with, CoreHarness};
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::BroadcastAction;
 use crate::outstation::PointType;

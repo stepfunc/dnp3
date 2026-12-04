@@ -9,7 +9,6 @@
 
 use crate::app::parse::header_identity_tests::DATALESS_COUNT_VARIATIONS;
 use crate::app::Timestamp;
-use crate::outstation::tests::harness::core_harness::{new_harness, new_harness_with_application};
 use crate::outstation::tests::harness::*;
 use crate::outstation::{ApplicationIin, RequestError};
 use crate::util::test_support::named_case;

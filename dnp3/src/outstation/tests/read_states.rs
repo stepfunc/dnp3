@@ -12,7 +12,6 @@ use crate::app::*;
 use crate::decode::DecodeLevel;
 use crate::master::EventClasses;
 use crate::outstation::database::*;
-use crate::outstation::tests::harness::core_harness::new_harness;
 use crate::outstation::tests::harness::link::{from_master, LinkHarness, MASTER};
 use crate::outstation::tests::harness::*;
 use crate::outstation::ClassCount;

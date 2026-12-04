@@ -87,8 +87,6 @@ pub(crate) mod iin1 {
     pub(crate) const CLASS_1: u8 = 0x02;
     /// IIN1.2, class 2 events
     pub(crate) const CLASS_2: u8 = 0x04;
-    /// IIN1.3, class 3 events
-    pub(crate) const CLASS_3: u8 = 0x08;
     /// IIN1.4, the outstation needs the time
     pub(crate) const NEED_TIME: u8 = 0x10;
     /// IIN1.5, some points are under local control

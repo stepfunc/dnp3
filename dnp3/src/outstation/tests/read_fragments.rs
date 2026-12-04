@@ -19,7 +19,6 @@ use crate::app::attr::*;
 use crate::app::measurement::*;
 use crate::app::BufferSize;
 use crate::outstation::database::*;
-use crate::outstation::tests::harness::core_harness::{new_harness_with, CoreHarness};
 use crate::outstation::tests::harness::*;
 use crate::outstation::{BufferState, PointType};
 use crate::util::test_support::named_case;

@@ -46,7 +46,7 @@ use crate::transport::{Fragment, FragmentAddr, FragmentInfo, Outbound, Transport
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::test_support::{poll_once, WallClockBound};
 
-/// the application decode level of the Tokio runner, whose suites this harness takes over
+/// the application decode level the core logs requests and responses at, the most detailed
 const DECODE_LEVEL: AppDecodeLevel = AppDecodeLevel::ObjectValues;
 
 /// How many times a step may poll the core, or its input future, at one instant of the test clock

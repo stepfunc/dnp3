@@ -7,7 +7,6 @@
 use crate::app::attr::*;
 use crate::app::{BufferSize, Timestamp};
 use crate::outstation::database::Database;
-use crate::outstation::tests::harness::core_harness::{new_harness, CoreHarness};
 use crate::outstation::tests::harness::*;
 use crate::util::test_support::named_case;
 

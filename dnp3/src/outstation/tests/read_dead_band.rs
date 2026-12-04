@@ -8,7 +8,6 @@
 //! saturation of the integer variations, and the IIN of ranges with points that aren't installed
 
 use crate::outstation::database::{Add, AnalogDeadband, AnalogInputConfig, Database, EventClass};
-use crate::outstation::tests::harness::core_harness::new_harness;
 use crate::outstation::tests::harness::*;
 use crate::util::test_support::named_case;
 

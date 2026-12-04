@@ -120,7 +120,6 @@ use crate::outstation::database::{
     Add, AnalogInputConfig, CounterConfig, Database, DatabaseConfig, EventBufferConfig, EventClass,
     Update, UpdateInfo, UpdateOptions,
 };
-use crate::outstation::tests::harness::core_harness::{new_harness_with, CoreHarness};
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::BroadcastAction;
 use crate::outstation::{BufferState, ClassCount, TypeCount};

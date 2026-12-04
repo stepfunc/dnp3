@@ -10,37 +10,35 @@ use std::time::Duration;
 
 use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::Period;
+use crate::link::EndpointAddress;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{
-    Add, BinaryInputConfig, Database, EventClass, Update, UpdateOptions,
-};
-use crate::outstation::tests::harness::{
-    empty_response, null_unsolicited, unsolicited_confirm, Event, OutstationHarness,
-    ENABLE_UNSOLICITED_SEQ_0,
+    Add, BinaryInputConfig, Database, DatabaseConfig, EventBufferConfig, EventClass, Update,
+    UpdateOptions,
 };
 use crate::outstation::{BufferState, ClassCount, PointType, TypeCount};
 
-/// expect the null unsolicited response sent at startup and confirm it
-pub(crate) async fn confirm_null_unsolicited(harness: &mut OutstationHarness) {
-    harness.expect_response(&null_unsolicited(0)).await;
-    harness.check_events(&[Event::EnterUnsolicitedConfirmWait(0)]);
-    harness.send_and_process(&unsolicited_confirm(0)).await;
-    harness.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
+/// The library's default configuration of the harness outstation
+pub(crate) fn get_library_default_config() -> OutstationConfig {
+    OutstationConfig::new(
+        EndpointAddress::try_new(10).unwrap(),
+        EndpointAddress::try_new(1).unwrap(),
+    )
 }
 
-/// enable unsolicited responses for classes 1, 2 and 3, answered with the restart IIN
-pub(crate) async fn enable_unsolicited(harness: &mut OutstationHarness) {
-    harness
-        .test_request_response(ENABLE_UNSOLICITED_SEQ_0, &empty_response(0, 0))
-        .await;
+/// The harness configuration: the library's defaults with broadcast processing on
+pub(crate) fn get_default_config() -> OutstationConfig {
+    get_library_default_config().broadcast(true)
 }
 
-/// run the outstation for `duration` of paused time and check that it sends nothing and makes no
-/// callbacks
-pub(crate) async fn expect_silence(harness: &mut OutstationHarness, duration: Duration) {
-    tokio::time::sleep(duration).await;
-    harness.expect_no_response();
-    harness.check_no_events();
+/// The harness configuration with unsolicited responses on
+pub(crate) fn get_default_unsolicited_config() -> OutstationConfig {
+    get_default_config().unsolicited(true)
+}
+
+/// The database of the harness unless a test gives its own
+pub(crate) fn default_database() -> DatabaseConfig {
+    DatabaseConfig::new(EventBufferConfig::all_types(5))
 }
 
 /// `config` without link status requests, which would break silences and the model's timeline

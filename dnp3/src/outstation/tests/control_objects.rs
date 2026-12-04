@@ -15,7 +15,6 @@
 
 use crate::app::control::*;
 use crate::app::FunctionCode;
-use crate::outstation::tests::harness::core_harness::{new_harness, CoreHarness};
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::OperateType;
 use crate::util::test_support::named_case;

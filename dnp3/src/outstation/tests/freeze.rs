@@ -8,7 +8,6 @@
 //! are answered, and the IIN of a freeze that the request or the application rejects
 
 use crate::app::{FunctionCode, Timestamp};
-use crate::outstation::tests::harness::core_harness::new_harness;
 use crate::outstation::tests::harness::*;
 use crate::outstation::{FreezeIndices, FreezeInterval, FreezeType, RequestError};
 use crate::util::test_support::named_case;

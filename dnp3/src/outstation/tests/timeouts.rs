@@ -17,7 +17,6 @@ use crate::outstation::config::OutstationConfig;
 use crate::outstation::traits::OperateType;
 use crate::util::test_support::watchdog;
 
-use super::harness::core_harness::new_harness;
 use super::harness::link::{from_master, LinkHarness, MASTER};
 use super::harness::*;
 

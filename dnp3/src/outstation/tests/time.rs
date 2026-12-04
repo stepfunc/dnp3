@@ -10,7 +10,6 @@
 use std::time::Duration;
 
 use crate::app::Timestamp;
-use crate::outstation::tests::harness::core_harness::{new_harness, CoreHarness};
 use crate::outstation::tests::harness::*;
 use crate::outstation::RequestError;
 use crate::util::test_support::named_case;

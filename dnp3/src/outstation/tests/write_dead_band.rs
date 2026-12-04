@@ -8,7 +8,6 @@
 //! which a READ of g34 shows, and the values rejected with PARAMETER_ERROR
 
 use crate::outstation::database::{Add, AnalogDeadband, AnalogInputConfig, EventClass};
-use crate::outstation::tests::harness::core_harness::{new_harness, CoreHarness};
 use crate::outstation::tests::harness::*;
 use crate::util::test_support::named_case;
 
