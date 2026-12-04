@@ -8,16 +8,14 @@
 //! accepted request, and the class of the events points generate afterwards, which the class IIN
 //! bits of later responses show (buffered events report their class there until written)
 
+use std::time::Duration;
+
 use crate::app::measurement::*;
 use crate::outstation::database::*;
+use crate::outstation::tests::harness::core_harness::new_harness;
 use crate::outstation::tests::harness::*;
 use crate::outstation::{PointIndices, PointType};
-use crate::util::test_support::watchdog;
-
-/// IIN1 of a response with the restart bit and these class bits
-const RESTART: u8 = 0x80;
-const CLASS_1: u8 = 0x02;
-const CLASS_2: u8 = 0x04;
+use crate::util::test_support::named_case;
 
 /// g60v2 (class 1)
 const CLASS_1_HEADER: &[u8] = &[60, 2, 6];
@@ -43,8 +41,13 @@ fn read_class_3(seq: u8) -> Vec<u8> {
     vec![0xC0 | seq, 0x01, 60, 4, 6]
 }
 
-fn response(seq: u8, iin1: u8, iin2: u8) -> [u8; 4] {
-    [0xC0 | seq, 0x81, iin1, iin2]
+/// the callbacks of a request that assigns every binary input to `class`
+fn assigned_all_binary_inputs(class: Option<EventClass>) -> [Event; 3] {
+    [
+        Event::BeginAssignClass,
+        Event::AssignClass(PointType::BinaryInput, PointIndices::All, class),
+        Event::EndAssignClass,
+    ]
 }
 
 /// `count` binary inputs in class 1
@@ -68,256 +71,215 @@ fn change(index: u16, value: bool) -> impl FnMut(&mut Database) {
     }
 }
 
-#[tokio::test]
-async fn an_accepted_request_is_reported_in_order() {
-    watchdog(async {
-        let mut harness = new_harness(get_default_config());
-        harness.handle.database.transaction(binary_inputs(4));
-        let request = assign_class(
-            0,
-            &[
-                CLASS_2_HEADER,
-                &binary_range(1, 2),
-                NO_EVENTS_HEADER,
-                ALL_BINARY,
-            ],
-        );
-        harness
-            .test_request_response(&request, &response(0, RESTART, 0))
-            .await;
-        harness.check_events(&[
-            Event::BeginAssignClass,
-            Event::AssignClass(
-                PointType::BinaryInput,
-                PointIndices::Range(1, 2),
-                Some(EventClass::Class2),
-            ),
-            Event::AssignClass(PointType::BinaryInput, PointIndices::All, None),
-            Event::EndAssignClass,
-        ]);
-    })
-    .await;
+#[test]
+fn an_accepted_request_is_reported_in_order() {
+    let mut harness = new_harness(get_default_config());
+    harness.transaction(binary_inputs(4));
+    let request = assign_class(
+        0,
+        &[
+            CLASS_2_HEADER,
+            &binary_range(1, 2),
+            NO_EVENTS_HEADER,
+            ALL_BINARY,
+        ],
+    );
+    harness.test_request_response(&request, &empty_response(0, 0));
+    harness.check_events(&[
+        Event::BeginAssignClass,
+        Event::AssignClass(
+            PointType::BinaryInput,
+            PointIndices::Range(1, 2),
+            Some(EventClass::Class2),
+        ),
+        Event::AssignClass(PointType::BinaryInput, PointIndices::All, None),
+        Event::EndAssignClass,
+    ]);
 }
 
-#[tokio::test]
-async fn buffered_events_keep_their_class_and_later_ones_take_the_new_one() {
-    watchdog(async {
-        let mut harness = new_harness(get_default_config());
-        harness.handle.database.transaction(binary_inputs(1));
-        harness.handle.database.transaction(change(0, true));
+#[test]
+fn buffered_events_keep_their_class_and_later_ones_take_the_new_one() {
+    let mut harness = new_harness(get_default_config());
+    harness.transaction(binary_inputs(1));
+    harness.transaction(change(0, true));
 
-        let request = assign_class(0, &[CLASS_2_HEADER, ALL_BINARY]);
-        harness
-            .test_request_response(&request, &response(0, RESTART | CLASS_1, 0))
-            .await;
-        harness.drain_events();
+    let request = assign_class(0, &[CLASS_2_HEADER, ALL_BINARY]);
+    harness.test_request_response(
+        &request,
+        &solicited(0, false, iin1::RESTART | iin1::CLASS_1, 0),
+    );
+    harness.check_events(&assigned_all_binary_inputs(Some(EventClass::Class2)));
 
-        harness.handle.database.transaction(change(0, false));
-        harness
-            .test_request_response(
-                &read_class_3(1),
-                &response(1, RESTART | CLASS_1 | CLASS_2, 0),
-            )
-            .await;
-    })
-    .await;
+    harness.transaction(change(0, false));
+    harness.test_request_response(
+        &read_class_3(1),
+        &solicited(1, false, iin1::RESTART | iin1::CLASS_1 | iin1::CLASS_2, 0),
+    );
 }
 
-#[tokio::test]
-async fn points_assigned_to_no_class_generate_no_events() {
-    watchdog(async {
-        let mut harness = new_harness(get_default_config());
-        harness.handle.database.transaction(binary_inputs(1));
-        let request = assign_class(0, &[NO_EVENTS_HEADER, ALL_BINARY]);
-        harness
-            .test_request_response(&request, &response(0, RESTART, 0))
-            .await;
+#[test]
+fn points_assigned_to_no_class_generate_no_events() {
+    let mut harness = new_harness(get_default_config());
+    harness.transaction(binary_inputs(1));
+    let request = assign_class(0, &[NO_EVENTS_HEADER, ALL_BINARY]);
+    harness.test_request_response(&request, &empty_response(0, 0));
+    harness.check_events(&assigned_all_binary_inputs(None));
 
-        harness.handle.database.transaction(change(0, true));
-        harness
-            .test_request_response(&read_class_3(1), &response(1, RESTART, 0))
-            .await;
-    })
-    .await;
+    harness.transaction(change(0, true));
+    harness.test_request_response(&read_class_3(1), &empty_response(1, 0));
 }
 
-#[tokio::test]
-async fn a_rejected_request_changes_nothing_and_is_not_reported() {
-    watchdog(async {
-        let mut harness = new_harness(get_default_config());
-        harness.handle.database.transaction(binary_inputs(4));
-        // the first header is valid, but the range of the second isn't fully installed
-        let request = assign_class(
-            0,
-            &[CLASS_2_HEADER, &binary_range(0, 1), &binary_range(2, 9)],
-        );
-        harness
-            .test_request_response(&request, &response(0, RESTART, 0x04))
-            .await;
-        harness.check_no_events();
+#[test]
+fn a_rejected_request_changes_nothing_and_is_not_reported() {
+    let mut harness = new_harness(get_default_config());
+    harness.transaction(binary_inputs(4));
+    // the first header is valid, but the range of the second isn't fully installed
+    let request = assign_class(
+        0,
+        &[CLASS_2_HEADER, &binary_range(0, 1), &binary_range(2, 9)],
+    );
+    harness.test_request_response(&request, &empty_response(0, iin2::PARAMETER_ERROR));
 
-        // binary input 0 is still in class 1
-        harness.handle.database.transaction(change(0, true));
-        harness
-            .test_request_response(&read_class_3(1), &response(1, RESTART | CLASS_1, 0))
-            .await;
-    })
-    .await;
+    // binary input 0 is still in class 1
+    harness.transaction(change(0, true));
+    harness.test_request_response(
+        &read_class_3(1),
+        &solicited(1, false, iin1::RESTART | iin1::CLASS_1, 0),
+    );
 }
 
-#[tokio::test]
-async fn request_errors_are_reported_with_iin2() {
-    watchdog(async {
-        let mut harness = new_harness(get_default_config());
-        harness.handle.database.transaction(binary_inputs(1));
-        let cases: [(&[&[u8]], u8); 4] = [
-            // no object headers
-            (&[], 0x04),
-            // points before any class header: no class, which isn't supported
-            (&[ALL_BINARY, CLASS_1_HEADER], 0x04),
-            // a type without points
-            (&[CLASS_1_HEADER, &[20, 0, 6]], 0x02),
-            // an event group
-            (&[CLASS_1_HEADER, &[2, 0, 6]], 0x02),
-        ];
-        for (seq, (headers, iin2)) in (0u8..).zip(cases) {
-            harness
-                .test_request_response(&assign_class(seq, headers), &response(seq, RESTART, iin2))
-                .await;
-        }
-        harness.check_no_events();
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn a_request_that_fails_to_parse_after_valid_headers_changes_nothing() {
-    watchdog(async {
-        let mut harness = new_harness(get_default_config());
-        harness.handle.database.transaction(binary_inputs(1));
-        // group 200 doesn't exist
-        let request = assign_class(0, &[CLASS_2_HEADER, ALL_BINARY, &[200, 0, 6]]);
-        harness
-            .test_request_response(&request, &response(0, RESTART, 0x02))
-            .await;
-        harness.check_no_events();
-
-        harness.handle.database.transaction(change(0, true));
-        harness
-            .test_request_response(&read_class_3(1), &response(1, RESTART | CLASS_1, 0))
-            .await;
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn an_application_without_support_answers_no_function_code_support() {
-    watchdog(async {
-        let mut harness = new_harness(get_default_config());
-        harness.handle.database.transaction(binary_inputs(1));
-        harness
-            .application_data
-            .lock()
-            .unwrap()
-            .support_assign_class = false;
-        let request = assign_class(0, &[CLASS_2_HEADER, ALL_BINARY]);
-        harness
-            .test_request_response(&request, &response(0, RESTART, 0x01))
-            .await;
-        harness.check_no_events();
-
-        // binary input 0 is still in class 1
-        harness.handle.database.transaction(change(0, true));
-        harness
-            .test_request_response(&read_class_3(1), &response(1, RESTART | CLASS_1, 0))
-            .await;
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn a_repeated_request_is_answered_again_without_being_applied_again() {
-    watchdog(async {
-        let mut harness = new_harness(get_default_config());
-        harness.handle.database.transaction(binary_inputs(1));
-        let request = assign_class(0, &[CLASS_2_HEADER, ALL_BINARY]);
-        harness
-            .test_request_response(&request, &response(0, RESTART, 0))
-            .await;
-        harness.drain_events();
-
-        // binary input 0 is added again in class 1, which a repeated request doesn't change
-        harness.handle.database.transaction(|db| {
-            Remove::<BinaryInput>::remove(db, 0);
+#[test]
+fn request_errors_are_reported_with_iin2() {
+    let mut harness = new_harness(get_default_config());
+    harness.transaction(binary_inputs(1));
+    let cases: [(&str, &[&[u8]], u8); 4] = [
+        ("no object headers", &[], iin2::PARAMETER_ERROR),
+        (
+            "points before any class header: no class, which isn't supported",
+            &[ALL_BINARY, CLASS_1_HEADER],
+            iin2::PARAMETER_ERROR,
+        ),
+        (
+            "a type without points",
+            &[CLASS_1_HEADER, &[20, 0, 6]],
+            iin2::OBJECT_UNKNOWN,
+        ),
+        (
+            "an event group",
+            &[CLASS_1_HEADER, &[2, 0, 6]],
+            iin2::OBJECT_UNKNOWN,
+        ),
+    ];
+    for (seq, (case, headers, iin2)) in (0u8..).zip(cases) {
+        named_case(case, || {
+            harness.test_request_response(&assign_class(seq, headers), &empty_response(seq, iin2));
         });
-        harness.handle.database.transaction(binary_inputs(1));
-        harness
-            .test_request_response(&request, &response(0, RESTART, 0))
-            .await;
-        harness.check_no_events();
-
-        harness.handle.database.transaction(change(0, true));
-        harness
-            .test_request_response(&read_class_3(1), &response(1, RESTART | CLASS_1, 0))
-            .await;
-    })
-    .await;
+    }
 }
 
-#[tokio::test]
-async fn assignments_are_charged_against_the_work_budget() {
-    watchdog(async {
-        // 1000 points allow 8000 visits, and each all objects header costs 1001: 7 fit, 8 don't
-        let mut harness = new_harness(get_default_config());
-        harness.handle.database.transaction(binary_inputs(1000));
+#[test]
+fn a_request_that_fails_to_parse_after_valid_headers_changes_nothing() {
+    let mut harness = new_harness(get_default_config());
+    harness.transaction(binary_inputs(1));
+    // group 200 doesn't exist
+    let request = assign_class(0, &[CLASS_2_HEADER, ALL_BINARY, &[200, 0, 6]]);
+    harness.test_request_response(&request, &empty_response(0, iin2::OBJECT_UNKNOWN));
 
-        let seven = assign_class(0, &[CLASS_2_HEADER, &ALL_BINARY.repeat(7)]);
-        harness
-            .test_request_response(&seven, &response(0, RESTART, 0))
-            .await;
-        assert_eq!(harness.drain_events().len(), 9);
-
-        let eight = assign_class(1, &[CLASS_1_HEADER, &ALL_BINARY.repeat(8)]);
-        harness
-            .test_request_response(&eight, &response(1, RESTART, 0x04))
-            .await;
-        harness.check_no_events();
-    })
-    .await;
+    harness.transaction(change(0, true));
+    harness.test_request_response(
+        &read_class_3(1),
+        &solicited(1, false, iin1::RESTART | iin1::CLASS_1, 0),
+    );
 }
 
-#[tokio::test]
-async fn an_assignment_during_an_unsolicited_confirm_wait_leaves_that_response_alone() {
-    watchdog(async {
-        let mut harness = new_harness(get_default_unsolicited_config());
-        confirm_null_unsolicited(&mut harness).await;
-        // unsolicited responses for class 1 only
-        harness
-            .test_request_response(&[0xC0, 0x14, 60, 2, 6], &empty_response(0, 0))
-            .await;
-        harness.handle.database.transaction(add_binary_event);
-        // binary input 0's class 1 event, waiting for its confirm
-        let unsolicited = [
-            0xF1, 0x82, 0x80, 0x00, 0x02, 0x01, 0x28, 0x01, 0x00, 0x00, 0x00, 0x81,
-        ];
-        harness.expect_response(&unsolicited).await;
+#[test]
+fn an_application_without_support_answers_no_function_code_support() {
+    let mut harness = new_harness(get_default_config());
+    harness.transaction(binary_inputs(1));
+    harness
+        .application_data
+        .lock()
+        .unwrap()
+        .support_assign_class = false;
+    let request = assign_class(0, &[CLASS_2_HEADER, ALL_BINARY]);
+    harness.test_request_response(&request, &empty_response(0, iin2::NO_FUNC_CODE_SUPPORT));
 
-        // answered right away, and the unconfirmed response is retried unchanged
-        let request = assign_class(1, &[CLASS_2_HEADER, ALL_BINARY]);
-        harness
-            .test_request_response(&request, &response(1, RESTART, 0))
-            .await;
-        tokio::time::pause();
-        harness.expect_response(&unsolicited).await;
-        harness.send_and_process(&unsolicited_confirm(1)).await;
-        harness.drain_events();
+    // binary input 0 is still in class 1
+    harness.transaction(change(0, true));
+    harness.test_request_response(
+        &read_class_3(1),
+        &solicited(1, false, iin1::RESTART | iin1::CLASS_1, 0),
+    );
+}
 
-        // the next event is in class 2, which unsolicited responses don't report
-        harness.handle.database.transaction(change(0, false));
-        expect_silence(&mut harness, std::time::Duration::from_secs(10)).await;
-        harness
-            .test_request_response(&read_class_3(2), &response(2, RESTART | CLASS_2, 0))
-            .await;
-    })
-    .await;
+#[test]
+fn a_repeated_request_is_answered_again_without_being_applied_again() {
+    let mut harness = new_harness(get_default_config());
+    harness.transaction(binary_inputs(1));
+    let request = assign_class(0, &[CLASS_2_HEADER, ALL_BINARY]);
+    harness.test_request_response(&request, &empty_response(0, 0));
+    harness.check_events(&assigned_all_binary_inputs(Some(EventClass::Class2)));
+
+    // binary input 0 is added again in class 1, which a repeated request doesn't change
+    harness.transaction(|db| {
+        Remove::<BinaryInput>::remove(db, 0);
+    });
+    harness.transaction(binary_inputs(1));
+    harness.test_request_response(&request, &empty_response(0, 0));
+
+    harness.transaction(change(0, true));
+    harness.test_request_response(
+        &read_class_3(1),
+        &solicited(1, false, iin1::RESTART | iin1::CLASS_1, 0),
+    );
+}
+
+#[test]
+fn assignments_are_charged_against_the_work_budget() {
+    // 1000 points allow 8000 visits, and each all objects header costs 1001: 7 fit, 8 don't
+    let mut harness = new_harness(get_default_config());
+    harness.transaction(binary_inputs(1000));
+
+    let seven = assign_class(0, &[CLASS_2_HEADER, &ALL_BINARY.repeat(7)]);
+    harness.test_request_response(&seven, &empty_response(0, 0));
+    assert_eq!(harness.drain_events().len(), 9);
+
+    let eight = assign_class(1, &[CLASS_1_HEADER, &ALL_BINARY.repeat(8)]);
+    harness.test_request_response(&eight, &empty_response(1, iin2::PARAMETER_ERROR));
+}
+
+#[test]
+fn an_assignment_during_an_unsolicited_confirm_wait_leaves_that_response_alone() {
+    let mut harness = new_harness(get_default_unsolicited_config());
+    harness.confirm_null_unsolicited();
+    // unsolicited responses for class 1 only
+    harness.test_request_response(&[0xC0, 0x14, 60, 2, 6], &empty_response(0, 0));
+    harness.transaction(add_binary_event);
+    // binary input 0's class 1 event, waiting for its confirm
+    let unsolicited = unsolicited(1, iin1::RESTART, &g2v1_events(0..1));
+    harness.expect_response(&unsolicited);
+    harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
+
+    // answered right away, and the unconfirmed response is retried unchanged
+    let request = assign_class(1, &[CLASS_2_HEADER, ALL_BINARY]);
+    harness.test_request_response(&request, &empty_response(1, 0));
+    harness.check_events(&assigned_all_binary_inputs(Some(EventClass::Class2)));
+    harness.advance_to_next_deadline();
+    harness.expect_response(&unsolicited);
+    harness.check_events(&[Event::UnsolicitedConfirmTimeout(1, true)]);
+    harness.send_and_process(&unsolicited_confirm(1));
+    harness.check_events(&[
+        Event::UnsolicitedConfirmReceived(1),
+        Event::BeginConfirm,
+        Event::Cleared(0),
+        Event::EndConfirm(empty_buffer_state()),
+    ]);
+
+    // the next event is in class 2, which unsolicited responses don't report
+    harness.transaction(change(0, false));
+    harness.expect_silence(Duration::from_secs(10));
+    harness.test_request_response(
+        &read_class_3(2),
+        &solicited(2, false, iin1::RESTART | iin1::CLASS_2, 0),
+    );
 }

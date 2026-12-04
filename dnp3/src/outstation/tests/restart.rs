@@ -4,106 +4,73 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+//! COLD_RESTART and WARM_RESTART, answered with the delay the application returns, and the WRITE
+//! of the restart IIN, which may only clear it
+
+use crate::outstation::tests::harness::core_harness::new_harness;
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::RestartDelay;
-use crate::util::test_support::watchdog;
+use crate::util::test_support::named_case;
 
-const CLEAR_RESTART_IIN: &[u8] = &[0xC0, 0x02, 80, 1, 0x00, 7, 7, 0x00];
+/// WRITE of g80v1 index 7 (IIN1.7) with `value`
+const fn write_restart_iin(seq: u8, value: u8) -> [u8; 8] {
+    [0xC0 | seq, 0x02, 80, 1, 0x00, 7, 7, value]
+}
+
 const COLD_RESTART: &[u8] = &[0xC0, 13];
 const WARM_RESTART: &[u8] = &[0xC0, 14];
-const RESPONSE_TIME_DELAY_FINE: &[u8] =
-    &[0xC0, 0x81, 0x80, 0x00, 0x34, 0x02, 0x07, 0x01, 0xFE, 0xCA];
-const RESPONSE_TIME_DELAY_COARSE: &[u8] =
-    &[0xC0, 0x81, 0x80, 0x00, 0x34, 0x01, 0x07, 0x01, 0xFE, 0xCA];
 
-#[tokio::test]
-async fn can_clear_the_restart_iin_bit() {
+/// g52v1 (coarse, seconds) and g52v2 (fine, milliseconds) with a count of 1 and the delay 0xCAFE
+const DELAY_COARSE: &[u8] = &[0x34, 0x01, 0x07, 0x01, 0xFE, 0xCA];
+const DELAY_FINE: &[u8] = &[0x34, 0x02, 0x07, 0x01, 0xFE, 0xCA];
+
+#[test]
+fn can_clear_the_restart_iin_bit() {
     let mut harness = new_harness(get_default_config());
-    harness
-        .test_request_response(CLEAR_RESTART_IIN, &solicited(0, false, 0, 0))
-        .await;
-    harness.check_events(&[Event::ClearRestartIIN])
+    harness.test_request_response(&write_restart_iin(0, 0), &solicited(0, false, 0, 0));
+    harness.check_events(&[Event::ClearRestartIIN]);
 }
 
-#[tokio::test]
-async fn handles_cold_restart_when_not_supported() {
-    let mut harness = new_harness(get_default_config());
-    harness
-        .test_request_response(COLD_RESTART, &empty_response(0, iin2::NO_FUNC_CODE_SUPPORT))
-        .await;
-    harness.check_events(&[Event::ColdRestart(None)])
+/// catches the two restarts swapped, a delay sent in the other variation or byte order, and a
+/// restart the application doesn't support answered without IIN2.0
+#[test]
+fn restarts_are_answered_with_the_delay_the_application_returns() {
+    type Restart = fn(Option<RestartDelay>) -> Event;
+    // (restart, request, its callback)
+    let restarts: [(&str, &[u8], Restart); 2] = [
+        ("cold", COLD_RESTART, Event::ColdRestart),
+        ("warm", WARM_RESTART, Event::WarmRestart),
+    ];
+    // (the application's delay, the response's objects and IIN2)
+    let delays: [(Option<RestartDelay>, &[u8], u8); 3] = [
+        (None, &[], iin2::NO_FUNC_CODE_SUPPORT),
+        (Some(RestartDelay::Milliseconds(0xCAFE)), DELAY_FINE, 0),
+        (Some(RestartDelay::Seconds(0xCAFE)), DELAY_COARSE, 0),
+    ];
+
+    for (restart, request, callback) in restarts {
+        for (delay, objects, iin2) in delays {
+            named_case(format!("{restart} restart, delay {delay:?}"), || {
+                let mut harness = new_harness(get_default_config());
+                harness.application_data.lock().unwrap().restart_delay = delay;
+                harness.test_request_response(
+                    request,
+                    &with_objects(empty_response(0, iin2), objects),
+                );
+                harness.check_events(&[callback(delay)]);
+            });
+        }
+    }
 }
 
-#[tokio::test]
-async fn handles_cold_restart_when_supported_via_time_delay_fine() {
+#[test]
+fn write_of_the_restart_iin_to_one_sets_parameter_error_and_keeps_it_set() {
     let mut harness = new_harness(get_default_config());
-    harness.application_data.lock().unwrap().restart_delay =
-        Some(RestartDelay::Milliseconds(0xCAFE));
-    harness
-        .test_request_response(COLD_RESTART, RESPONSE_TIME_DELAY_FINE)
-        .await;
-    harness.check_events(&[Event::ColdRestart(Some(RestartDelay::Milliseconds(0xCAFE)))])
-}
 
-#[tokio::test]
-async fn handles_cold_restart_when_supported_via_time_delay_coarse() {
-    let mut harness = new_harness(get_default_config());
-    harness.application_data.lock().unwrap().restart_delay = Some(RestartDelay::Seconds(0xCAFE));
-    harness
-        .test_request_response(COLD_RESTART, RESPONSE_TIME_DELAY_COARSE)
-        .await;
-    harness.check_events(&[Event::ColdRestart(Some(RestartDelay::Seconds(0xCAFE)))])
-}
-
-#[tokio::test]
-async fn handles_warm_restart_when_not_supported() {
-    let mut harness = new_harness(get_default_config());
-    harness
-        .test_request_response(WARM_RESTART, &empty_response(0, iin2::NO_FUNC_CODE_SUPPORT))
-        .await;
-    harness.check_events(&[Event::WarmRestart(None)])
-}
-
-#[tokio::test]
-async fn handles_warm_restart_when_supported_via_time_delay_fine() {
-    let mut harness = new_harness(get_default_config());
-    harness.application_data.lock().unwrap().restart_delay =
-        Some(RestartDelay::Milliseconds(0xCAFE));
-    harness
-        .test_request_response(WARM_RESTART, RESPONSE_TIME_DELAY_FINE)
-        .await;
-    harness.check_events(&[Event::WarmRestart(Some(RestartDelay::Milliseconds(0xCAFE)))])
-}
-
-#[tokio::test]
-async fn handles_warm_restart_when_supported_via_time_delay_coarse() {
-    let mut harness = new_harness(get_default_config());
-    harness.application_data.lock().unwrap().restart_delay = Some(RestartDelay::Seconds(0xCAFE));
-    harness
-        .test_request_response(WARM_RESTART, RESPONSE_TIME_DELAY_COARSE)
-        .await;
-    harness.check_events(&[Event::WarmRestart(Some(RestartDelay::Seconds(0xCAFE)))])
-}
-
-#[tokio::test(start_paused = true)]
-async fn write_of_the_restart_iin_to_one_sets_parameter_error_and_keeps_it_set() {
-    watchdog(async {
-        let mut harness = new_harness(get_default_config());
-
-        // g80v1, start/stop 7 to 7, value 1
-        harness
-            .test_request_response(
-                &[0xC0, 0x02, 80, 1, 0x00, 7, 7, 0x01],
-                &[0xC0, 0x81, 0x80, 0x04],
-            )
-            .await;
-        harness.check_no_events();
-
-        // IIN1.7 is still set in the next response
-        harness
-            .test_request_response(&read_class_0(1), &[0xC1, 0x81, 0x80, 0x00])
-            .await;
-        harness.check_no_events();
-    })
-    .await;
+    harness.test_request_response(
+        &write_restart_iin(0, 1),
+        &empty_response(0, iin2::PARAMETER_ERROR),
+    );
+    // IIN1.7 is still set in the next response
+    harness.test_request_response(&read_class_0(1), &empty_response(1, 0));
 }

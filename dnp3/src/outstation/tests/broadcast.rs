@@ -11,32 +11,14 @@
 
 use crate::app::{FunctionCode, Timestamp};
 use crate::link::header::BroadcastConfirmMode;
+use crate::outstation::tests::harness::core_harness::new_harness;
+use crate::outstation::tests::harness::*;
 use crate::outstation::traits::BroadcastAction;
 use crate::outstation::{FreezeIndices, FreezeInterval, FreezeType};
-use crate::util::test_support::watchdog;
-
-use super::harness::*;
-
-/// send `request` to the broadcast address that doesn't require a confirm
-async fn send_broadcast(harness: &mut OutstationHarness, request: &[u8]) {
-    harness.set_broadcast(Some(BroadcastConfirmMode::NotRequired));
-    harness.send_and_process(request).await;
-    harness.set_broadcast(None);
-}
-
-/// The response to a RECORD_CURRENT_TIME with `seq` has IIN1.0 and `iin1`. It's the next thing the
-/// outstation sends, so the broadcast before it got no response.
-async fn expect_broadcast_iin(harness: &mut OutstationHarness, seq: u8, iin1: u8) {
-    harness
-        .test_request_response(
-            &record_current_time(seq),
-            &solicited(seq, false, iin1::BROADCAST | iin1, 0),
-        )
-        .await;
-    harness.check_no_events();
-}
+use crate::util::test_support::named_case;
 
 struct Case {
+    name: &'static str,
     broadcast: bool,
     request: &'static [u8],
     /// the callbacks, ending with `broadcast_received`
@@ -50,8 +32,8 @@ const fn processed(function: FunctionCode) -> Event {
 }
 
 const CASES: &[Case] = &[
-    // WRITE of the absolute time
     Case {
+        name: "WRITE of the absolute time",
         broadcast: true,
         request: &[
             0xC0, 0x02, 50, 1, 0x07, 1, 0xC0, 0x24, 0x0E, 0xDA, 0x77, 0x01,
@@ -62,15 +44,15 @@ const CASES: &[Case] = &[
         ],
         iin1: iin1::RESTART,
     },
-    // WRITE of IIN1.7 = 0, which clears the restart IIN
     Case {
+        name: "WRITE of IIN1.7 = 0, which clears the restart IIN",
         broadcast: true,
         request: &[0xC0, 0x02, 80, 1, 0x00, 7, 7, 0x00],
         events: &[Event::ClearRestartIIN, processed(FunctionCode::Write)],
         iin1: 0,
     },
-    // IMMEDIATE_FREEZE_NR of all counters
     Case {
+        name: "IMMEDIATE_FREEZE_NR of all counters",
         broadcast: true,
         request: &[0xC0, 0x08, 20, 0, 0x06],
         events: &[
@@ -79,8 +61,8 @@ const CASES: &[Case] = &[
         ],
         iin1: iin1::RESTART,
     },
-    // FREEZE_CLEAR_NR of counters 0 to 10
     Case {
+        name: "FREEZE_CLEAR_NR of counters 0 to 10",
         broadcast: true,
         request: &[0xC0, 0x0A, 20, 0, 0x00, 0, 10],
         events: &[
@@ -89,8 +71,8 @@ const CASES: &[Case] = &[
         ],
         iin1: iin1::RESTART,
     },
-    // FREEZE_AT_TIME_NR of all counters
     Case {
+        name: "FREEZE_AT_TIME_NR of all counters",
         broadcast: true,
         request: &[
             0xC0, 0x0C, 50, 2, 0x07, 1, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0xAA, 0xBB, 0xCC, 0xDD,
@@ -108,8 +90,8 @@ const CASES: &[Case] = &[
         ],
         iin1: iin1::RESTART,
     },
-    // IMMEDIATE_FREEZE_NR whose object header is cut short
     Case {
+        name: "IMMEDIATE_FREEZE_NR whose object header is cut short",
         broadcast: true,
         request: &[0xC0, 0x08, 20, 0],
         events: &[Event::BroadcastReceived(
@@ -118,8 +100,8 @@ const CASES: &[Case] = &[
         )],
         iin1: iin1::RESTART,
     },
-    // IMMEDIATE_FREEZE_NR of all counters, with broadcast support disabled
     Case {
+        name: "IMMEDIATE_FREEZE_NR of all counters, with broadcast support disabled",
         broadcast: false,
         request: &[0xC0, 0x08, 20, 0, 0x06],
         events: &[Event::BroadcastReceived(
@@ -130,20 +112,23 @@ const CASES: &[Case] = &[
     },
 ];
 
-#[tokio::test]
-async fn broadcast_requests_have_their_effect_without_a_response() {
-    watchdog(async {
-        for case in CASES {
+#[test]
+fn broadcast_requests_have_their_effect_without_a_response() {
+    for case in CASES {
+        named_case(case.name, || {
             let mut config = get_default_config();
             config.broadcast = case.broadcast;
             let mut harness = new_harness(config);
 
-            send_broadcast(&mut harness, case.request).await;
+            harness.send_broadcast(BroadcastConfirmMode::NotRequired, case.request);
             harness.check_events(case.events);
-            harness.check_no_events();
 
-            expect_broadcast_iin(&mut harness, 1, case.iin1).await;
-        }
-    })
-    .await;
+            // the next thing the outstation sends is this response, with IIN1.0, so the broadcast
+            // got no response
+            harness.test_request_response(
+                &record_current_time(1),
+                &solicited(1, false, iin1::BROADCAST | case.iin1, 0),
+            );
+        });
+    }
 }

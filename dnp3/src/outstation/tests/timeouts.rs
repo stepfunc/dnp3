@@ -6,11 +6,12 @@
 
 //! Each timer runs for its own configured duration: the select timeout, and no keep-alive at all
 //! when it is disabled. The session model's fixed cases pin the confirm timeout and the unsolicited
-//! retry delay. Advancing the core harness's clock passes through every deadline on the way
+//! retry delay. `request_intake.rs` checks that advancing the core harness's clock stops at every
+//! deadline on the way
 
 use std::time::Duration;
 
-use crate::app::{FunctionCode, Period, Timeout};
+use crate::app::{FunctionCode, Timeout};
 use crate::decode::DecodeLevel;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::traits::OperateType;
@@ -102,37 +103,4 @@ async fn outstation_without_keep_alive_sends_an_unsolicited_response_after_a_lon
         harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
     })
     .await;
-}
-
-const KEEP_ALIVE_PERIOD: Duration = Duration::from_secs(7);
-
-// catches an `advance` that moves the clock straight to its target: the outstation would see one
-// confirm timeout instead of two, and send one retry before the link status request
-#[test]
-fn advancing_past_several_deadlines_stops_at_each() {
-    let mut config = get_default_unsolicited_config();
-    config.keep_alive = Some(Period::saturating(KEEP_ALIVE_PERIOD));
-    let mut harness = new_harness(config);
-    harness.expect_response(&null_unsolicited(0));
-    harness.check_events(&[Event::EnterUnsolicitedConfirmWait(0)]);
-
-    // a confirm of the wrong sequence postpones the link status request to 11 seconds, so
-    // it's sent after the confirm wait that ends at 15, not the one that ends at 10. The
-    // response is sent again at 5, 10 and 15 seconds
-    harness.advance(Duration::from_secs(4));
-    harness.send_and_process(&unsolicited_confirm(1));
-    harness.advance(Duration::from_secs(11));
-
-    harness.expect_response(&null_unsolicited(1));
-    harness.expect_response(&null_unsolicited(2));
-    harness.expect_link_status_request();
-    harness.expect_response(&null_unsolicited(3));
-    harness.check_events(&[
-        Event::UnsolicitedConfirmTimeout(0, false),
-        Event::EnterUnsolicitedConfirmWait(1),
-        Event::UnsolicitedConfirmTimeout(1, false),
-        Event::EnterUnsolicitedConfirmWait(2),
-        Event::UnsolicitedConfirmTimeout(2, false),
-        Event::EnterUnsolicitedConfirmWait(3),
-    ]);
 }

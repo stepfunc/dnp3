@@ -339,11 +339,6 @@ impl CoreHarness {
     }
 
     /// Run the core for `duration` and check that it sends nothing and makes no callbacks
-    #[expect(
-        dead_code,
-        reason = "the ASSIGN_CLASS, request intake and unsolicited suites, still on the Tokio \
-                  runner, wait in silence"
-    )]
     pub(crate) fn expect_silence(&mut self, duration: Duration) {
         self.advance(duration);
         self.expect_no_response();
@@ -408,10 +403,6 @@ impl CoreHarness {
     }
 
     /// Report each `on_request_from_idle` call from now on as [`Event::RequestFromIdle`]
-    #[expect(
-        dead_code,
-        reason = "the request intake suite, still on the Tokio runner, records these"
-    )]
     pub(crate) fn record_requests_from_idle(&self) {
         self.requests_from_idle.store(true, Ordering::Relaxed);
     }

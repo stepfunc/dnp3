@@ -9,19 +9,18 @@
 
 use std::time::Duration;
 
-use tokio::time::Instant;
-
 use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::{FunctionCode, Period};
 use crate::link::header::BroadcastConfirmMode;
 use crate::outstation::config::OutstationConfig;
-use crate::outstation::database::{Add, BinaryInputConfig, EventClass, Update, UpdateOptions};
+use crate::outstation::database::{
+    Add, BinaryInputConfig, Database, EventClass, Update, UpdateOptions,
+};
+use crate::outstation::tests::harness::core_harness::{new_harness, CoreHarness};
+use crate::outstation::tests::harness::*;
 use crate::outstation::traits::{BroadcastAction, OperateType};
 use crate::outstation::BufferState;
-use crate::transport::mock::writer::LINK_STATUS_REQUEST;
-use crate::util::test_support::watchdog;
-
-use super::harness::*;
+use crate::util::test_support::named_case;
 
 const fn unknown_function(seq: u8) -> [u8; 2] {
     [0xC0 | seq, 0x70]
@@ -34,92 +33,76 @@ const fn malformed(seq: u8) -> [u8; 3] {
 
 /// the echo of a g41v2 request at index 7 with `status`
 fn control_response(con: bool, seq: u8, iin1: u8, status: u8) -> Vec<u8> {
-    with_objects(
-        solicited(seq, con, iin1, 0),
-        &[41, 2, 0x17, 0x01, 0x07, 0x01, 0x02, status],
-    )
+    with_objects(solicited(seq, con, iin1, 0), &g41v2_object(7, status))
 }
 
 /// READ class 1 with sequence 0 and one binary event, whose response waits for a confirm
-async fn enter_solicited_confirm_wait(harness: &mut OutstationHarness) {
-    harness.handle.database.transaction(add_binary_event);
+fn enter_solicited_confirm_wait(harness: &mut CoreHarness) {
+    harness.transaction(add_binary_event);
     let expected = class_1_event_response(0, iin1::RESTART);
-    harness
-        .test_request_response(&read_class_1(0), &expected)
-        .await;
+    harness.test_request_response(&read_class_1(0), &expected);
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
 }
 
 /// the null unsolicited response at startup, which is never confirmed in these tests
-async fn enter_unsolicited_confirm_wait(harness: &mut OutstationHarness) {
-    harness.expect_response(&null_unsolicited(0)).await;
+fn enter_unsolicited_confirm_wait(harness: &mut CoreHarness) {
+    harness.expect_response(&null_unsolicited(0));
     harness.check_events(&[Event::EnterUnsolicitedConfirmWait(0)]);
 }
 
 /// a broadcast RECORD_CURRENT_TIME, which gets no response
-async fn broadcast(harness: &mut OutstationHarness, mode: BroadcastConfirmMode, seq: u8) {
-    harness.set_broadcast(Some(mode));
-    harness.send_and_process(&record_current_time(seq)).await;
-    harness.set_broadcast(None);
+fn broadcast(harness: &mut CoreHarness, mode: BroadcastConfirmMode, seq: u8) {
+    harness.send_broadcast(mode, &record_current_time(seq));
 }
 
 const BROADCAST_PROCESSED: Event =
     Event::BroadcastReceived(FunctionCode::RecordCurrentTime, BroadcastAction::Processed);
 
-/// the confirm of a solicited response, after which the response's events are deleted
-async fn confirm_solicited(harness: &mut OutstationHarness, seq: u8) {
-    harness.send_and_process(&confirm(seq)).await;
-    harness.check_events(&[Event::SolicitedConfirmReceived(seq), Event::BeginConfirm]);
-    assert!(matches!(harness.next_event().await, Event::EndConfirm(_)));
+/// the confirm of a solicited response without events
+fn confirm_solicited(harness: &mut CoreHarness, seq: u8) {
+    harness.send_and_process(&confirm(seq));
+    harness.check_events(&[
+        Event::SolicitedConfirmReceived(seq),
+        Event::BeginConfirm,
+        Event::EndConfirm(empty_buffer_state()),
+    ]);
 }
 
 /// a request that changes nothing, answered with the IIN the outstation has now
-async fn probe(harness: &mut OutstationHarness, seq: u8, iin1: u8) {
-    harness
-        .test_request_response(&record_current_time(seq), &solicited(seq, false, iin1, 0))
-        .await;
-    harness.check_no_events();
+fn probe(harness: &mut CoreHarness, seq: u8, iin1: u8) {
+    harness.test_request_response(&record_current_time(seq), &solicited(seq, false, iin1, 0));
 }
 
 // ---------- repeats and malformed requests ----------
 
 /// the malformed request replaces the last request, so the request before it is new again
-#[tokio::test]
-async fn malformed_request_in_idle_replaces_the_repeat_history() {
+#[test]
+fn malformed_request_in_idle_replaces_the_repeat_history() {
     let mut harness = new_harness(get_default_config());
 
     let direct_operate = g41v2_control(FunctionCode::DirectOperate, 3, 7);
     let direct_operate_response = control_response(false, 3, iin1::RESTART, 0);
     for _ in 0..2 {
-        harness
-            .test_request_response(&direct_operate, &direct_operate_response)
-            .await;
+        harness.test_request_response(&direct_operate, &direct_operate_response);
         harness.check_events(&operated(OperateType::DirectOperate));
 
         let malformed_response = empty_response(4, iin2::PARAMETER_ERROR);
-        harness
-            .test_request_response(&malformed(4), &malformed_response)
-            .await;
-        harness
-            .test_request_response(&malformed(4), &malformed_response)
-            .await;
-        harness.check_no_events();
+        harness.test_request_response(&malformed(4), &malformed_response);
+        harness.test_request_response(&malformed(4), &malformed_response);
     }
 }
 
 /// a mandatory broadcast makes every response ask for a confirm, so the solicited confirm wait
 /// follows non-read requests
-#[tokio::test]
-async fn malformed_request_in_the_solicited_confirm_wait_ends_it_and_replaces_the_repeat_history() {
+#[test]
+fn malformed_request_in_the_solicited_confirm_wait_ends_it_and_replaces_the_repeat_history() {
     let mut harness = new_harness(get_default_config());
-    broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0).await;
+    broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0);
     harness.check_events(&[BROADCAST_PROCESSED]);
 
     let direct_operate = g41v2_control(FunctionCode::DirectOperate, 3, 7);
     let direct_operate_response = control_response(true, 3, iin1::RESTART | iin1::BROADCAST, 0);
-    harness
-        .test_request_response(&direct_operate, &direct_operate_response)
-        .await;
+    harness.test_request_response(&direct_operate, &direct_operate_response);
     harness.check_events(&operated(OperateType::DirectOperate));
     harness.check_events(&[Event::EnterSolicitedConfirmWait(3)]);
 
@@ -129,361 +112,307 @@ async fn malformed_request_in_the_solicited_confirm_wait_ends_it_and_replaces_th
         iin1::RESTART | iin1::BROADCAST,
         iin2::PARAMETER_ERROR,
     );
-    harness
-        .test_request_response(&malformed(4), &malformed_response)
-        .await;
+    harness.test_request_response(&malformed(4), &malformed_response);
     harness.check_events(&[
         Event::SolicitedConfirmWaitNewRequest,
         Event::EnterSolicitedConfirmWait(4),
     ]);
 
     // the repeat ends the wait and waits again for the same response
-    harness
-        .test_request_response(&malformed(4), &malformed_response)
-        .await;
+    harness.test_request_response(&malformed(4), &malformed_response);
     harness.check_events(&[
         Event::SolicitedConfirmWaitNewRequest,
         Event::EnterSolicitedConfirmWait(4),
     ]);
 
     // the DIRECT_OPERATE isn't a repeat any more
-    harness
-        .test_request_response(&direct_operate, &direct_operate_response)
-        .await;
+    harness.test_request_response(&direct_operate, &direct_operate_response);
     harness.check_events(&[Event::SolicitedConfirmWaitNewRequest]);
     harness.check_events(&operated(OperateType::DirectOperate));
     harness.check_events(&[Event::EnterSolicitedConfirmWait(3)]);
 
-    confirm_solicited(&mut harness, 3).await;
-    probe(&mut harness, 5, iin1::RESTART).await;
+    confirm_solicited(&mut harness, 3);
+    probe(&mut harness, 5, iin1::RESTART);
 }
 
 /// the stored octets, not the IIN the outstation has now
-#[tokio::test]
-async fn repeated_non_read_in_the_unsolicited_confirm_wait_gets_the_stored_octets() {
+#[test]
+fn repeated_non_read_in_the_unsolicited_confirm_wait_gets_the_stored_octets() {
     let mut harness = new_harness(get_default_unsolicited_config());
-    enter_unsolicited_confirm_wait(&mut harness).await;
+    enter_unsolicited_confirm_wait(&mut harness);
 
     let direct_operate = g41v2_control(FunctionCode::DirectOperate, 0, 7);
     let direct_operate_response = control_response(false, 0, iin1::RESTART, 0);
-    harness
-        .test_request_response(&direct_operate, &direct_operate_response)
-        .await;
+    harness.test_request_response(&direct_operate, &direct_operate_response);
     harness.check_events(&operated(OperateType::DirectOperate));
 
-    harness.handle.database.transaction(add_binary_event);
+    harness.transaction(add_binary_event);
 
-    harness
-        .test_request_response(&direct_operate, &direct_operate_response)
-        .await;
-    harness.check_no_events();
+    harness.test_request_response(&direct_operate, &direct_operate_response);
 
-    probe(&mut harness, 1, iin1::RESTART | iin1::CLASS_1).await;
+    probe(&mut harness, 1, iin1::RESTART | iin1::CLASS_1);
 }
 
-#[tokio::test]
-async fn unknown_function_in_the_unsolicited_confirm_wait_keeps_the_repeat_history() {
+#[test]
+fn unknown_function_in_the_unsolicited_confirm_wait_keeps_the_repeat_history() {
     let mut harness = new_harness(get_default_unsolicited_config());
-    enter_unsolicited_confirm_wait(&mut harness).await;
+    enter_unsolicited_confirm_wait(&mut harness);
 
     let direct_operate = g41v2_control(FunctionCode::DirectOperate, 0, 7);
     let direct_operate_response = control_response(false, 0, iin1::RESTART, 0);
-    harness
-        .test_request_response(&direct_operate, &direct_operate_response)
-        .await;
+    harness.test_request_response(&direct_operate, &direct_operate_response);
     harness.check_events(&operated(OperateType::DirectOperate));
 
-    harness
-        .test_request_response(
-            &unknown_function(1),
-            &empty_response(1, iin2::NO_FUNC_CODE_SUPPORT),
-        )
-        .await;
+    harness.test_request_response(
+        &unknown_function(1),
+        &empty_response(1, iin2::NO_FUNC_CODE_SUPPORT),
+    );
 
-    harness
-        .test_request_response(&direct_operate, &direct_operate_response)
-        .await;
-    harness.check_no_events();
+    // a repeat, so not operated again
+    harness.test_request_response(&direct_operate, &direct_operate_response);
 }
 
 /// The IIN2.0 reply carries the mandatory broadcast's CON, but the outstation doesn't wait for its
 /// confirm, and the request isn't the last request
-#[tokio::test]
-async fn unknown_function_in_the_solicited_confirm_wait_ends_it_and_keeps_the_repeat_history() {
+#[test]
+fn unknown_function_in_the_solicited_confirm_wait_ends_it_and_keeps_the_repeat_history() {
     let mut harness = new_harness(get_default_config());
-    broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0).await;
+    broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0);
     harness.check_events(&[BROADCAST_PROCESSED]);
 
     let direct_operate = g41v2_control(FunctionCode::DirectOperate, 0, 7);
     let direct_operate_response = control_response(true, 0, iin1::RESTART | iin1::BROADCAST, 0);
-    harness
-        .test_request_response(&direct_operate, &direct_operate_response)
-        .await;
+    harness.test_request_response(&direct_operate, &direct_operate_response);
     harness.check_events(&operated(OperateType::DirectOperate));
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
 
-    harness
-        .test_request_response(
-            &unknown_function(1),
-            &solicited(
-                1,
-                true,
-                iin1::RESTART | iin1::BROADCAST,
-                iin2::NO_FUNC_CODE_SUPPORT,
-            ),
-        )
-        .await;
+    harness.test_request_response(
+        &unknown_function(1),
+        &solicited(
+            1,
+            true,
+            iin1::RESTART | iin1::BROADCAST,
+            iin2::NO_FUNC_CODE_SUPPORT,
+        ),
+    );
     harness.check_events(&[Event::SolicitedConfirmWaitNewRequest]);
 
     // idle ignores the confirm of the IIN2.0 reply
-    harness.send_and_process(&confirm(1)).await;
+    harness.send_and_process(&confirm(1));
     harness.expect_no_response();
     harness.check_no_events();
 
-    harness
-        .test_request_response(&direct_operate, &direct_operate_response)
-        .await;
+    harness.test_request_response(&direct_operate, &direct_operate_response);
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
 
-    confirm_solicited(&mut harness, 0).await;
-    probe(&mut harness, 2, iin1::RESTART).await;
+    confirm_solicited(&mut harness, 0);
+    probe(&mut harness, 2, iin1::RESTART);
 }
 
-#[tokio::test]
-async fn repeated_non_read_in_the_solicited_confirm_wait_ends_it_and_waits_again() {
+#[test]
+fn repeated_non_read_in_the_solicited_confirm_wait_ends_it_and_waits_again() {
     let mut harness = new_harness(get_default_config());
-    broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0).await;
+    broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0);
     harness.check_events(&[BROADCAST_PROCESSED]);
 
     let direct_operate = g41v2_control(FunctionCode::DirectOperate, 0, 7);
     let direct_operate_response = control_response(true, 0, iin1::RESTART | iin1::BROADCAST, 0);
-    harness
-        .test_request_response(&direct_operate, &direct_operate_response)
-        .await;
+    harness.test_request_response(&direct_operate, &direct_operate_response);
     harness.check_events(&operated(OperateType::DirectOperate));
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
 
-    harness
-        .test_request_response(&direct_operate, &direct_operate_response)
-        .await;
+    harness.test_request_response(&direct_operate, &direct_operate_response);
     harness.check_events(&[
         Event::SolicitedConfirmWaitNewRequest,
         Event::EnterSolicitedConfirmWait(0),
     ]);
 
-    confirm_solicited(&mut harness, 0).await;
-    probe(&mut harness, 1, iin1::RESTART).await;
+    confirm_solicited(&mut harness, 0);
+    probe(&mut harness, 1, iin1::RESTART);
 }
 
 // ---------- broadcasts ----------
 // mandatory broadcasts reported by the requests the session property doesn't model
 
-#[tokio::test]
-async fn unknown_function_reply_in_idle_reports_a_mandatory_broadcast_without_waiting_for_its_confirm(
-) {
+#[test]
+fn unknown_function_reply_in_idle_reports_a_mandatory_broadcast_without_waiting_for_its_confirm() {
     let mut harness = new_harness(get_default_config());
-    broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0).await;
+    broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0);
     harness.check_events(&[BROADCAST_PROCESSED]);
 
-    harness
-        .test_request_response(
-            &unknown_function(1),
-            &solicited(
-                1,
-                true,
-                iin1::RESTART | iin1::BROADCAST,
-                iin2::NO_FUNC_CODE_SUPPORT,
-            ),
-        )
-        .await;
-    harness.check_no_events();
+    harness.test_request_response(
+        &unknown_function(1),
+        &solicited(
+            1,
+            true,
+            iin1::RESTART | iin1::BROADCAST,
+            iin2::NO_FUNC_CODE_SUPPORT,
+        ),
+    );
 
     // idle ignores the confirm, so the broadcast is still reported
-    harness.send_and_process(&confirm(1)).await;
+    harness.send_and_process(&confirm(1));
     harness.expect_no_response();
     harness.check_no_events();
 
-    harness
-        .test_request_response(
-            &record_current_time(2),
-            &solicited(2, true, iin1::RESTART | iin1::BROADCAST, 0),
-        )
-        .await;
+    harness.test_request_response(
+        &record_current_time(2),
+        &solicited(2, true, iin1::RESTART | iin1::BROADCAST, 0),
+    );
     harness.check_events(&[Event::EnterSolicitedConfirmWait(2)]);
-    confirm_solicited(&mut harness, 2).await;
-    probe(&mut harness, 3, iin1::RESTART).await;
+    confirm_solicited(&mut harness, 2);
+    probe(&mut harness, 3, iin1::RESTART);
 }
 
-#[tokio::test]
-async fn malformed_request_in_idle_reports_a_mandatory_broadcast_and_waits_for_its_confirm() {
+#[test]
+fn malformed_request_in_idle_reports_a_mandatory_broadcast_and_waits_for_its_confirm() {
     let mut harness = new_harness(get_default_config());
-    broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0).await;
+    broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0);
     harness.check_events(&[BROADCAST_PROCESSED]);
 
-    harness
-        .test_request_response(
-            &malformed(1),
-            &solicited(
-                1,
-                true,
-                iin1::RESTART | iin1::BROADCAST,
-                iin2::PARAMETER_ERROR,
-            ),
-        )
-        .await;
+    harness.test_request_response(
+        &malformed(1),
+        &solicited(
+            1,
+            true,
+            iin1::RESTART | iin1::BROADCAST,
+            iin2::PARAMETER_ERROR,
+        ),
+    );
     harness.check_events(&[Event::EnterSolicitedConfirmWait(1)]);
-    confirm_solicited(&mut harness, 1).await;
-    probe(&mut harness, 2, iin1::RESTART).await;
+    confirm_solicited(&mut harness, 1);
+    probe(&mut harness, 2, iin1::RESTART);
 }
 
 /// the confirm of the response that reported the broadcast clears it
-#[tokio::test]
-async fn malformed_request_in_the_unsolicited_confirm_wait_reports_a_mandatory_broadcast() {
+#[test]
+fn malformed_request_in_the_unsolicited_confirm_wait_reports_a_mandatory_broadcast() {
     let mut harness = new_harness(get_default_unsolicited_config());
-    enter_unsolicited_confirm_wait(&mut harness).await;
-    broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0).await;
+    enter_unsolicited_confirm_wait(&mut harness);
+    broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0);
     harness.check_events(&[BROADCAST_PROCESSED]);
 
-    harness
-        .test_request_response(
-            &malformed(1),
-            &solicited(
-                1,
-                true,
-                iin1::RESTART | iin1::BROADCAST,
-                iin2::PARAMETER_ERROR,
-            ),
-        )
-        .await;
-    harness.check_no_events();
+    harness.test_request_response(
+        &malformed(1),
+        &solicited(
+            1,
+            true,
+            iin1::RESTART | iin1::BROADCAST,
+            iin2::PARAMETER_ERROR,
+        ),
+    );
 
-    harness.send_and_process(&confirm(1)).await;
+    harness.send_and_process(&confirm(1));
     harness.expect_no_response();
     harness.check_no_events();
 
-    probe(&mut harness, 2, iin1::RESTART).await;
+    probe(&mut harness, 2, iin1::RESTART);
 }
 
 // ---------- confirms ----------
 
-#[tokio::test]
-async fn confirms_in_idle_are_ignored_and_keep_the_repeat_history() {
+#[test]
+fn confirms_in_idle_are_ignored_and_keep_the_repeat_history() {
     let mut harness = new_harness(get_default_config());
 
     let direct_operate = g41v2_control(FunctionCode::DirectOperate, 0, 7);
     let direct_operate_response = control_response(false, 0, iin1::RESTART, 0);
-    harness
-        .test_request_response(&direct_operate, &direct_operate_response)
-        .await;
+    harness.test_request_response(&direct_operate, &direct_operate_response);
     harness.check_events(&operated(OperateType::DirectOperate));
 
     for request in [confirm(0), unsolicited_confirm(0), confirm(1)] {
-        harness.send_and_process(&request).await;
+        harness.send_and_process(&request);
         harness.expect_no_response();
         harness.check_no_events();
     }
 
-    harness
-        .test_request_response(&direct_operate, &direct_operate_response)
-        .await;
-    harness.check_no_events();
+    // a repeat, so not operated again
+    harness.test_request_response(&direct_operate, &direct_operate_response);
 }
 
 /// The IIN2.0 reply reports a mandatory broadcast during the unsolicited confirm wait, but it
 /// isn't the response to a valid request, so its confirm doesn't clear the broadcast
-#[tokio::test]
-async fn solicited_confirm_of_an_unknown_function_reply_in_the_unsolicited_confirm_wait_does_not_clear_a_reported_broadcast(
+#[test]
+fn solicited_confirm_of_an_unknown_function_reply_in_the_unsolicited_confirm_wait_does_not_clear_a_reported_broadcast(
 ) {
     let mut harness = new_harness(get_default_unsolicited_config());
-    enter_unsolicited_confirm_wait(&mut harness).await;
-    broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0).await;
+    enter_unsolicited_confirm_wait(&mut harness);
+    broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0);
     harness.check_events(&[BROADCAST_PROCESSED]);
 
-    harness
-        .test_request_response(
-            &unknown_function(1),
-            &solicited(
-                1,
-                true,
-                iin1::RESTART | iin1::BROADCAST,
-                iin2::NO_FUNC_CODE_SUPPORT,
-            ),
-        )
-        .await;
+    harness.test_request_response(
+        &unknown_function(1),
+        &solicited(
+            1,
+            true,
+            iin1::RESTART | iin1::BROADCAST,
+            iin2::NO_FUNC_CODE_SUPPORT,
+        ),
+    );
 
-    harness.send_and_process(&confirm(1)).await;
+    harness.send_and_process(&confirm(1));
     harness.expect_no_response();
     harness.check_no_events();
 
     // still reported, and the confirm of the response that reports it now clears it
-    harness
-        .test_request_response(
-            &record_current_time(2),
-            &solicited(2, true, iin1::RESTART | iin1::BROADCAST, 0),
-        )
-        .await;
-    harness.send_and_process(&confirm(2)).await;
+    harness.test_request_response(
+        &record_current_time(2),
+        &solicited(2, true, iin1::RESTART | iin1::BROADCAST, 0),
+    );
+    harness.send_and_process(&confirm(2));
     harness.expect_no_response();
     harness.check_no_events();
 
-    probe(&mut harness, 3, iin1::RESTART).await;
+    probe(&mut harness, 3, iin1::RESTART);
 }
 
 // ---------- SELECT and OPERATE ----------
 
 /// a SELECT whose response asks for a confirm, because of a mandatory broadcast
-async fn select_in_the_solicited_confirm_wait(harness: &mut OutstationHarness) {
-    broadcast(harness, BroadcastConfirmMode::Mandatory, 0).await;
+fn select_in_the_solicited_confirm_wait(harness: &mut CoreHarness) {
+    broadcast(harness, BroadcastConfirmMode::Mandatory, 0);
     harness.check_events(&[BROADCAST_PROCESSED]);
-    harness
-        .test_request_response(
-            &g41v2_control(FunctionCode::Select, 0, 7),
-            &control_response(true, 0, iin1::RESTART | iin1::BROADCAST, 0),
-        )
-        .await;
+    harness.test_request_response(
+        &g41v2_control(FunctionCode::Select, 0, 7),
+        &control_response(true, 0, iin1::RESTART | iin1::BROADCAST, 0),
+    );
     harness.check_events(&selected());
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
 }
 
-#[tokio::test]
-async fn operate_in_the_solicited_confirm_wait_uses_the_selection() {
+#[test]
+fn operate_in_the_solicited_confirm_wait_uses_the_selection() {
     let mut harness = new_harness(get_default_config());
-    select_in_the_solicited_confirm_wait(&mut harness).await;
+    select_in_the_solicited_confirm_wait(&mut harness);
 
-    harness
-        .test_request_response(
-            &g41v2_control(FunctionCode::Operate, 1, 7),
-            &control_response(true, 1, iin1::RESTART | iin1::BROADCAST, 0),
-        )
-        .await;
+    harness.test_request_response(
+        &g41v2_control(FunctionCode::Operate, 1, 7),
+        &control_response(true, 1, iin1::RESTART | iin1::BROADCAST, 0),
+    );
     harness.check_events(&[Event::SolicitedConfirmWaitNewRequest]);
     harness.check_events(&operated(OperateType::SelectBeforeOperate));
     harness.check_events(&[Event::EnterSolicitedConfirmWait(1)]);
-    confirm_solicited(&mut harness, 1).await;
+    confirm_solicited(&mut harness, 1);
 }
 
-#[tokio::test]
-async fn select_retry_in_the_solicited_confirm_wait_keeps_the_selection() {
+#[test]
+fn select_retry_in_the_solicited_confirm_wait_keeps_the_selection() {
     let mut harness = new_harness(get_default_config());
-    select_in_the_solicited_confirm_wait(&mut harness).await;
+    select_in_the_solicited_confirm_wait(&mut harness);
 
-    harness
-        .test_request_response(
-            &g41v2_control(FunctionCode::Select, 0, 7),
-            &control_response(true, 0, iin1::RESTART | iin1::BROADCAST, 0),
-        )
-        .await;
+    harness.test_request_response(
+        &g41v2_control(FunctionCode::Select, 0, 7),
+        &control_response(true, 0, iin1::RESTART | iin1::BROADCAST, 0),
+    );
     harness.check_events(&[
         Event::SolicitedConfirmWaitNewRequest,
         Event::EnterSolicitedConfirmWait(0),
     ]);
 
-    harness
-        .test_request_response(
-            &g41v2_control(FunctionCode::Operate, 1, 7),
-            &control_response(true, 1, iin1::RESTART | iin1::BROADCAST, 0),
-        )
-        .await;
+    harness.test_request_response(
+        &g41v2_control(FunctionCode::Operate, 1, 7),
+        &control_response(true, 1, iin1::RESTART | iin1::BROADCAST, 0),
+    );
     harness.check_events(&[Event::SolicitedConfirmWaitNewRequest]);
     harness.check_events(&operated(OperateType::SelectBeforeOperate));
     harness.check_events(&[Event::EnterSolicitedConfirmWait(1)]);
@@ -491,40 +420,33 @@ async fn select_retry_in_the_solicited_confirm_wait_keeps_the_selection() {
 
 /// Table 4-9: a SELECT with the selection's sequence number but other objects is discarded, so it
 /// doesn't end the confirm wait either
-#[tokio::test]
-async fn discarded_select_in_the_solicited_confirm_wait_continues_the_wait_and_keeps_the_selection()
-{
+#[test]
+fn discarded_select_in_the_solicited_confirm_wait_continues_the_wait_and_keeps_the_selection() {
     let mut harness = new_harness(get_default_config());
-    select_in_the_solicited_confirm_wait(&mut harness).await;
+    select_in_the_solicited_confirm_wait(&mut harness);
 
-    harness
-        .send_and_process(&g41v2_control(FunctionCode::Select, 0, 8))
-        .await;
+    harness.send_and_process(&g41v2_control(FunctionCode::Select, 0, 8));
     harness.expect_no_response();
     harness.check_no_events();
 
-    confirm_solicited(&mut harness, 0).await;
+    confirm_solicited(&mut harness, 0);
 
-    harness
-        .test_request_response(
-            &g41v2_control(FunctionCode::Operate, 1, 7),
-            &control_response(false, 1, iin1::RESTART, 0),
-        )
-        .await;
+    harness.test_request_response(
+        &g41v2_control(FunctionCode::Operate, 1, 7),
+        &control_response(false, 1, iin1::RESTART, 0),
+    );
     harness.check_events(&operated(OperateType::SelectBeforeOperate));
 }
 
-#[tokio::test]
-async fn discarded_select_and_confirms_in_the_unsolicited_confirm_wait_keep_the_selection() {
+#[test]
+fn discarded_select_and_confirms_in_the_unsolicited_confirm_wait_keep_the_selection() {
     let mut harness = new_harness(get_default_unsolicited_config());
-    enter_unsolicited_confirm_wait(&mut harness).await;
+    enter_unsolicited_confirm_wait(&mut harness);
 
-    harness
-        .test_request_response(
-            &g41v2_control(FunctionCode::Select, 0, 7),
-            &control_response(false, 0, iin1::RESTART, 0),
-        )
-        .await;
+    harness.test_request_response(
+        &g41v2_control(FunctionCode::Select, 0, 7),
+        &control_response(false, 0, iin1::RESTART, 0),
+    );
     harness.check_events(&selected());
 
     for request in [
@@ -532,255 +454,227 @@ async fn discarded_select_and_confirms_in_the_unsolicited_confirm_wait_keep_the_
         confirm(0).to_vec(),
         unsolicited_confirm(5).to_vec(),
     ] {
-        harness.send_and_process(&request).await;
+        harness.send_and_process(&request);
         harness.expect_no_response();
         harness.check_no_events();
     }
 
-    harness
-        .test_request_response(
-            &g41v2_control(FunctionCode::Operate, 1, 7),
-            &control_response(false, 1, iin1::RESTART, 0),
-        )
-        .await;
+    harness.test_request_response(
+        &g41v2_control(FunctionCode::Operate, 1, 7),
+        &control_response(false, 1, iin1::RESTART, 0),
+    );
     harness.check_events(&operated(OperateType::SelectBeforeOperate));
 }
 
 // ---------- READs during the confirm waits ----------
 
 /// Table 6-1 row 25: only the last READ is answered
-#[tokio::test]
-async fn read_in_the_unsolicited_confirm_wait_replaces_the_deferred_read() {
+#[test]
+fn read_in_the_unsolicited_confirm_wait_replaces_the_deferred_read() {
     let mut harness = new_harness(get_default_unsolicited_config());
-    enter_unsolicited_confirm_wait(&mut harness).await;
+    enter_unsolicited_confirm_wait(&mut harness);
 
     for seq in [1, 2] {
-        harness.send_and_process(&read_class_0(seq)).await;
+        harness.send_and_process(&read_class_0(seq));
         harness.expect_no_response();
     }
 
-    harness.send_and_process(&unsolicited_confirm(0)).await;
+    harness.send_and_process(&unsolicited_confirm(0));
     harness.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
-    harness.expect_response(&empty_response(2, 0)).await;
-    probe(&mut harness, 3, iin1::RESTART).await;
+    harness.expect_response(&empty_response(2, 0));
+    probe(&mut harness, 3, iin1::RESTART);
 }
 
 /// Table 6-1 rows 26-29: a request that isn't a READ discards the deferred READ
-#[tokio::test]
-async fn requests_in_the_unsolicited_confirm_wait_discard_the_deferred_read() {
+#[test]
+fn requests_in_the_unsolicited_confirm_wait_discard_the_deferred_read() {
     let direct_operate = g41v2_control(FunctionCode::DirectOperate, 0, 7);
-    let cases: [(&[u8], Vec<u8>); 4] = [
+    // (case, the request, its response)
+    let cases: [(&str, &[u8], Vec<u8>); 4] = [
         (
+            "DELAY_MEASURE",
             &delay_measure(2),
-            vec![
-                0xC2,
-                0x81,
-                iin1::RESTART,
-                0x00,
-                0x34,
-                0x02,
-                0x07,
-                0x01,
-                0x00,
-                0x00,
-            ],
+            with_objects(empty_response(2, 0), &[0x34, 0x02, 0x07, 0x01, 0x00, 0x00]),
         ),
         (
+            "malformed",
             &malformed(2),
             empty_response(2, iin2::PARAMETER_ERROR).to_vec(),
         ),
         (
+            "unknown function",
             &unknown_function(2),
             empty_response(2, iin2::NO_FUNC_CODE_SUPPORT).to_vec(),
         ),
-        // the repeat of the DIRECT_OPERATE
         (
+            "the repeat of the DIRECT_OPERATE",
             &direct_operate,
             control_response(false, 0, iin1::RESTART, 0),
         ),
     ];
 
-    for (request, expected) in cases {
-        let mut harness = new_harness(get_default_unsolicited_config());
-        enter_unsolicited_confirm_wait(&mut harness).await;
+    for (case, request, expected) in cases {
+        named_case(case, || {
+            let mut harness = new_harness(get_default_unsolicited_config());
+            enter_unsolicited_confirm_wait(&mut harness);
 
-        harness
-            .test_request_response(
+            harness.test_request_response(
                 &direct_operate,
                 &control_response(false, 0, iin1::RESTART, 0),
-            )
-            .await;
-        harness.check_events(&operated(OperateType::DirectOperate));
+            );
+            harness.check_events(&operated(OperateType::DirectOperate));
 
-        harness.send_and_process(&read_class_0(1)).await;
-        harness.expect_no_response();
+            harness.send_and_process(&read_class_0(1));
+            harness.expect_no_response();
 
-        harness.test_request_response(request, &expected).await;
-        harness.check_no_events();
+            harness.test_request_response(request, &expected);
 
-        harness.send_and_process(&unsolicited_confirm(0)).await;
-        harness.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
-        probe(&mut harness, 3, iin1::RESTART).await;
+            // the confirm that ends the wait answers no READ
+            harness.send_and_process(&unsolicited_confirm(0));
+            harness.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
+            probe(&mut harness, 3, iin1::RESTART);
+        });
     }
 }
 
-#[tokio::test]
-async fn disable_unsolicited_in_the_unsolicited_confirm_wait_is_the_last_request() {
-    watchdog(async {
-        let mut harness = new_harness(get_default_unsolicited_config());
-        enter_unsolicited_confirm_wait(&mut harness).await;
+#[test]
+fn disable_unsolicited_in_the_unsolicited_confirm_wait_is_the_last_request() {
+    let mut harness = new_harness(get_default_unsolicited_config());
+    enter_unsolicited_confirm_wait(&mut harness);
 
-        harness.send_and_process(&read_class_0(1)).await;
-        harness.expect_no_response();
+    harness.send_and_process(&read_class_0(1));
+    harness.expect_no_response();
 
-        let disable = disable_unsolicited(2, [true; 3]);
-        harness
-            .test_request_response(&disable, &empty_response(2, 0))
-            .await;
+    let disable = disable_unsolicited(2, [true; 3]);
+    harness.test_request_response(&disable, &empty_response(2, 0));
 
-        // the wait goes on, and the repeat gets the same response
-        harness
-            .test_request_response(&disable, &empty_response(2, 0))
-            .await;
-        harness.check_no_events();
+    // the wait goes on, and the repeat gets the same response
+    harness.test_request_response(&disable, &empty_response(2, 0));
 
-        // and the deferred READ is gone
-        harness.send_and_process(&unsolicited_confirm(0)).await;
-        harness.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
-        probe(&mut harness, 3, iin1::RESTART).await;
-    })
-    .await;
+    // and the deferred READ is gone
+    harness.send_and_process(&unsolicited_confirm(0));
+    harness.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
+    probe(&mut harness, 3, iin1::RESTART);
 }
 
 // ---------- on_request_from_idle ----------
 
 /// requests and confirms in idle are reported, but not a request with an unknown function code
-#[tokio::test]
-async fn requests_and_confirms_in_idle_are_reported_to_the_information_callback() {
-    // an empty response is none
-    let cases: [(&[u8], Vec<u8>, Option<Event>); 6] = [
+#[test]
+fn requests_and_confirms_in_idle_are_reported_to_the_information_callback() {
+    /// (case, the request, its response or nothing, its callbacks)
+    type Row<'a> = (&'a str, &'a [u8], &'a [u8], &'a [Event]);
+    let cases: [Row; 6] = [
         (
+            "READ",
             &read_class_0(0),
-            empty_response(0, 0).to_vec(),
-            Some(from_idle(FunctionCode::Read, false, 0)),
+            &empty_response(0, 0),
+            &[from_idle(FunctionCode::Read, false, 0)],
         ),
         (
+            "RECORD_CURRENT_TIME",
             &record_current_time(0),
-            empty_response(0, 0).to_vec(),
-            Some(from_idle(FunctionCode::RecordCurrentTime, false, 0)),
+            &empty_response(0, 0),
+            &[from_idle(FunctionCode::RecordCurrentTime, false, 0)],
         ),
         (
+            "malformed READ",
             &malformed(0),
-            empty_response(0, iin2::PARAMETER_ERROR).to_vec(),
-            Some(from_idle(FunctionCode::Read, false, 0)),
+            &empty_response(0, iin2::PARAMETER_ERROR),
+            &[from_idle(FunctionCode::Read, false, 0)],
         ),
         (
+            "solicited confirm",
             &confirm(0),
-            Vec::new(),
-            Some(from_idle(FunctionCode::Confirm, false, 0)),
+            &[],
+            &[from_idle(FunctionCode::Confirm, false, 0)],
         ),
         (
+            "unsolicited confirm",
             &unsolicited_confirm(0),
-            Vec::new(),
-            Some(from_idle(FunctionCode::Confirm, true, 0)),
+            &[],
+            &[from_idle(FunctionCode::Confirm, true, 0)],
         ),
         (
+            "unknown function",
             &unknown_function(0),
-            empty_response(0, iin2::NO_FUNC_CODE_SUPPORT).to_vec(),
-            None,
+            &empty_response(0, iin2::NO_FUNC_CODE_SUPPORT),
+            &[],
         ),
     ];
 
-    for (request, expected, event) in cases {
-        let mut harness = new_harness(get_default_config());
-        harness.record_requests_from_idle();
-        if expected.is_empty() {
-            harness.send_and_process(request).await;
-            harness.expect_no_response();
-        } else {
-            harness.test_request_response(request, &expected).await;
-        }
-        if let Some(event) = event {
-            harness.check_events(&[event]);
-        }
-        harness.check_no_events();
+    for (case, request, response, events) in cases {
+        named_case(case, || {
+            let mut harness = new_harness(get_default_config());
+            harness.record_requests_from_idle();
+            harness.send_and_process(request);
+            if !response.is_empty() {
+                harness.expect_response(response);
+            }
+            harness.check_events(events);
+        });
     }
 }
 
-#[tokio::test]
-async fn discarded_select_in_idle_is_not_reported_to_the_information_callback() {
+#[test]
+fn discarded_select_in_idle_is_not_reported_to_the_information_callback() {
     let mut harness = new_harness(get_default_config());
     harness.record_requests_from_idle();
 
-    harness
-        .test_request_response(
-            &g41v2_control(FunctionCode::Select, 0, 7),
-            &control_response(false, 0, iin1::RESTART, 0),
-        )
-        .await;
+    harness.test_request_response(
+        &g41v2_control(FunctionCode::Select, 0, 7),
+        &control_response(false, 0, iin1::RESTART, 0),
+    );
     harness.check_events(&[from_idle(FunctionCode::Select, false, 0)]);
     harness.check_events(&selected());
 
-    harness
-        .send_and_process(&g41v2_control(FunctionCode::Select, 0, 8))
-        .await;
-    harness.expect_no_response();
-    harness.check_no_events();
+    // discarded: no response and no callback
+    harness.send_and_process(&g41v2_control(FunctionCode::Select, 0, 8));
 }
 
 /// the request that ends the solicited confirm wait is reported once the session is back in idle
-#[tokio::test]
-async fn request_retained_from_the_solicited_confirm_wait_is_reported_to_the_information_callback()
-{
+#[test]
+fn request_retained_from_the_solicited_confirm_wait_is_reported_to_the_information_callback() {
     let mut harness = new_harness(get_default_config());
     harness.record_requests_from_idle();
 
-    harness.handle.database.transaction(add_binary_event);
+    harness.transaction(add_binary_event);
     let expected = class_1_event_response(0, iin1::RESTART);
-    harness
-        .test_request_response(&read_class_1(0), &expected)
-        .await;
+    harness.test_request_response(&read_class_1(0), &expected);
     harness.check_events(&[
         from_idle(FunctionCode::Read, false, 0),
         Event::EnterSolicitedConfirmWait(0),
     ]);
 
-    harness
-        .test_request_response(
-            &record_current_time(1),
-            &solicited(1, false, iin1::RESTART | iin1::CLASS_1, 0),
-        )
-        .await;
+    harness.test_request_response(
+        &record_current_time(1),
+        &solicited(1, false, iin1::RESTART | iin1::CLASS_1, 0),
+    );
     harness.check_events(&[
         Event::SolicitedConfirmWaitNewRequest,
         from_idle(FunctionCode::RecordCurrentTime, false, 1),
     ]);
-    harness.check_no_events();
 }
 
 /// neither the requests in the unsolicited confirm wait nor the deferred READ are reported
-#[tokio::test]
-async fn requests_in_the_unsolicited_confirm_wait_are_not_reported_to_the_information_callback() {
+#[test]
+fn requests_in_the_unsolicited_confirm_wait_are_not_reported_to_the_information_callback() {
     let mut harness = new_harness(get_default_unsolicited_config());
     harness.record_requests_from_idle();
-    enter_unsolicited_confirm_wait(&mut harness).await;
+    enter_unsolicited_confirm_wait(&mut harness);
 
-    harness
-        .test_request_response(&record_current_time(1), &empty_response(1, 0))
-        .await;
-    harness.send_and_process(&read_class_0(2)).await;
+    harness.test_request_response(&record_current_time(1), &empty_response(1, 0));
+    harness.send_and_process(&read_class_0(2));
     harness.expect_no_response();
-    harness.send_and_process(&confirm(1)).await;
+    harness.send_and_process(&confirm(1));
     harness.check_no_events();
 
-    harness.send_and_process(&unsolicited_confirm(0)).await;
+    harness.send_and_process(&unsolicited_confirm(0));
     harness.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
-    harness.expect_response(&empty_response(2, 0)).await;
+    harness.expect_response(&empty_response(2, 0));
     harness.check_no_events();
 
-    harness
-        .test_request_response(&record_current_time(3), &empty_response(3, 0))
-        .await;
+    harness.test_request_response(&record_current_time(3), &empty_response(3, 0));
     harness.check_events(&[from_idle(FunctionCode::RecordCurrentTime, false, 3)]);
 }
 
@@ -789,81 +683,112 @@ async fn requests_in_the_unsolicited_confirm_wait_are_not_reported_to_the_inform
 const KEEP_ALIVE_PERIOD: Duration = Duration::from_secs(7);
 const ACTIVITY_AT: Duration = Duration::from_secs(4);
 
-fn keep_alive<F: FnOnce() -> OutstationConfig>(config: F) -> OutstationConfig {
-    let mut config = config();
+fn keep_alive(mut config: OutstationConfig) -> OutstationConfig {
     config.keep_alive = Some(Period::saturating(KEEP_ALIVE_PERIOD));
     config
 }
 
-#[tokio::test(start_paused = true)]
-async fn requests_in_idle_postpone_the_link_status_request() {
-    for (request, expected) in [
-        (confirm(0), None),
-        (record_current_time(0), Some(empty_response(0, 0))),
-    ] {
-        let start = Instant::now();
-        let mut harness = new_harness(keep_alive(get_default_config));
-        tokio::time::advance(ACTIVITY_AT).await;
-        harness.send_and_process(&request).await;
-        if let Some(expected) = expected {
-            harness.expect_response(&expected).await;
-        }
-        harness.expect_response(LINK_STATUS_REQUEST).await;
-        assert_eq!(start.elapsed(), ACTIVITY_AT + KEEP_ALIVE_PERIOD);
+/// catches a link status request due a keep-alive period after the start, not after the request
+#[test]
+fn requests_in_idle_postpone_the_link_status_request() {
+    // (case, the request, its response or nothing)
+    let cases: [(&str, &[u8], &[u8]); 2] = [
+        ("confirm", &confirm(0), &[]),
+        (
+            "RECORD_CURRENT_TIME",
+            &record_current_time(0),
+            &empty_response(0, 0),
+        ),
+    ];
+    for (case, request, response) in cases {
+        named_case(case, || {
+            let mut harness = new_harness(keep_alive(get_default_config()));
+            harness.advance(ACTIVITY_AT);
+            harness.send_and_process(request);
+            if !response.is_empty() {
+                harness.expect_response(response);
+            }
+
+            harness.advance_to_next_deadline();
+            harness.expect_link_status_request();
+            assert_eq!(harness.elapsed(), ACTIVITY_AT + KEEP_ALIVE_PERIOD);
+        });
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn fragments_in_the_solicited_confirm_wait_postpone_the_link_status_request() {
-    for (request, event) in [
-        // not a valid request
-        (vec![0xC1], None),
+#[test]
+fn fragments_in_the_solicited_confirm_wait_postpone_the_link_status_request() {
+    // (case, the fragment, its callback if any)
+    let cases: [(&str, &[u8], Option<Event>); 3] = [
+        ("not a valid request", &[0xC1], None),
         (
-            confirm(1).to_vec(),
+            "confirm of another sequence number",
+            &confirm(1),
             Some(Event::WrongSolicitedConfirmSeq(0, 1)),
         ),
         (
-            unsolicited_confirm(0).to_vec(),
+            "unsolicited confirm",
+            &unsolicited_confirm(0),
             Some(Event::UnexpectedConfirm(true, 0)),
         ),
-    ] {
-        let start = Instant::now();
-        let mut harness = new_harness(keep_alive(get_default_config));
-        enter_solicited_confirm_wait(&mut harness).await;
-        tokio::time::advance(ACTIVITY_AT).await;
-        harness.send_and_process(&request).await;
-        if let Some(event) = event {
-            harness.check_events(&[event]);
-        }
-        harness
-            .wait_for_events(&[Event::SolicitedConfirmTimeout(0)])
-            .await;
-        harness.expect_response(LINK_STATUS_REQUEST).await;
-        assert_eq!(start.elapsed(), ACTIVITY_AT + KEEP_ALIVE_PERIOD);
+    ];
+    for (case, fragment, event) in cases {
+        named_case(case, || {
+            let mut harness = new_harness(keep_alive(get_default_config()));
+            enter_solicited_confirm_wait(&mut harness);
+            harness.advance(ACTIVITY_AT);
+            harness.send_and_process(fragment);
+            if let Some(event) = event {
+                harness.check_events(&[event]);
+            }
+
+            harness.advance_to_next_deadline();
+            harness.check_events(&[Event::SolicitedConfirmTimeout(0)]);
+            harness.advance_to_next_deadline();
+            harness.expect_link_status_request();
+            assert_eq!(harness.elapsed(), ACTIVITY_AT + KEEP_ALIVE_PERIOD);
+        });
     }
 }
 
-/// The null unsolicited response is sent again every 5 seconds, and the link status request
-/// is only checked between the waits
-#[tokio::test(start_paused = true)]
-async fn requests_in_the_unsolicited_confirm_wait_postpone_the_link_status_request() {
-    let requests: [&[u8]; 3] = [
-        &unsolicited_confirm(1),
-        &confirm(0),
-        // too short for a request header, so it gets no response
-        &[0xC0],
+/// The null unsolicited response is sent again at 5, 10 and 15 seconds, and the link status
+/// request is only checked between the waits: due at 11 seconds, it's sent after the wait that
+/// ends at 15, not the one that ends at 10. Also catches an `advance` that moves the clock straight
+/// to its target: the outstation would see one confirm timeout instead of three, and send one retry
+/// before the link status request
+#[test]
+fn requests_in_the_unsolicited_confirm_wait_postpone_the_link_status_request() {
+    // (case, the fragment, which gets no response and no callback)
+    let cases: [(&str, &[u8]); 3] = [
+        (
+            "unsolicited confirm of another sequence number",
+            &unsolicited_confirm(1),
+        ),
+        ("solicited confirm", &confirm(0)),
+        ("too short for a request header", &[0xC0]),
     ];
-    for request in requests {
-        let mut harness = new_harness(keep_alive(get_default_unsolicited_config));
-        harness.expect_response(&null_unsolicited(0)).await;
+    for (case, fragment) in cases {
+        named_case(case, || {
+            let mut harness = new_harness(keep_alive(get_default_unsolicited_config()));
+            enter_unsolicited_confirm_wait(&mut harness);
 
-        tokio::time::advance(ACTIVITY_AT).await;
-        harness.send_and_process(request).await;
+            harness.advance(ACTIVITY_AT);
+            harness.send_and_process(fragment);
+            harness.advance(Duration::from_secs(11));
 
-        // due at 11 seconds, so after the wait that ends at 15, not the one that ends at 10
-        harness.expect_response(&null_unsolicited(1)).await;
-        harness.expect_response(&null_unsolicited(2)).await;
-        harness.expect_response(LINK_STATUS_REQUEST).await;
+            harness.expect_response(&null_unsolicited(1));
+            harness.expect_response(&null_unsolicited(2));
+            harness.expect_link_status_request();
+            harness.expect_response(&null_unsolicited(3));
+            harness.check_events(&[
+                Event::UnsolicitedConfirmTimeout(0, false),
+                Event::EnterUnsolicitedConfirmWait(1),
+                Event::UnsolicitedConfirmTimeout(1, false),
+                Event::EnterUnsolicitedConfirmWait(2),
+                Event::UnsolicitedConfirmTimeout(2, false),
+                Event::EnterUnsolicitedConfirmWait(3),
+            ]);
+        });
     }
 }
 
@@ -875,19 +800,17 @@ const fn read_class_3(seq: u8) -> [u8; 5] {
 }
 
 /// a class 2 event at binary input `index`
-fn add_class_2_event(harness: &mut OutstationHarness, index: u16) {
-    harness.handle.database.transaction(|db| {
-        db.add(
-            index,
-            Some(EventClass::Class2),
-            BinaryInputConfig::default(),
-        );
-        db.update(
-            index,
-            &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
-            UpdateOptions::default(),
-        );
-    });
+fn add_class_2_event(db: &mut Database, index: u16) {
+    db.add(
+        index,
+        Some(EventClass::Class2),
+        BinaryInputConfig::default(),
+    );
+    db.update(
+        index,
+        &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
+        UpdateOptions::default(),
+    );
 }
 
 /// a buffer with one class 2 binary input event
@@ -911,25 +834,23 @@ fn class_2_unsolicited(iin1: u8) -> Vec<u8> {
 /// Unsolicited responses enabled for class 2 only, and a READ of a class 1 event whose response
 /// waits for its confirm (sequence 1). A class 2 event then makes an unsolicited response due.
 /// Requests from idle are recorded from here on
-async fn solicited_confirm_wait_with_unsolicited_due(harness: &mut OutstationHarness) {
-    confirm_null_unsolicited(harness).await;
-    harness
-        .test_request_response(ENABLE_UNSOLICITED_CLASS_2_SEQ_0, &empty_response(0, 0))
-        .await;
-    harness.handle.database.transaction(add_binary_event);
-    harness
-        .test_request_response(&read_class_1(1), &class_1_event_response(1, iin1::RESTART))
-        .await;
+fn solicited_confirm_wait_with_unsolicited_due() -> CoreHarness {
+    let mut harness = new_harness(without_keep_alive(get_default_unsolicited_config()));
+    harness.confirm_null_unsolicited();
+    harness.test_request_response(ENABLE_UNSOLICITED_CLASS_2_SEQ_0, &empty_response(0, 0));
+    harness.transaction(add_binary_event);
+    harness.test_request_response(&read_class_1(1), &class_1_event_response(1, iin1::RESTART));
     harness.check_events(&[Event::EnterSolicitedConfirmWait(1)]);
 
-    add_class_2_event(harness, 1);
+    harness.transaction(|db| add_class_2_event(db, 1));
     harness.record_requests_from_idle();
+    harness
 }
 
 /// the master confirms the unsolicited response with the class 2 event, while the class 1 event
 /// is still pending
-async fn confirm_class_2_unsolicited(harness: &mut OutstationHarness) {
-    harness.send_and_process(&unsolicited_confirm(1)).await;
+fn confirm_class_2_unsolicited(harness: &mut CoreHarness) {
+    harness.send_and_process(&unsolicited_confirm(1));
     harness.check_events(&[
         Event::UnsolicitedConfirmReceived(1),
         Event::BeginConfirm,
@@ -941,274 +862,224 @@ async fn confirm_class_2_unsolicited(harness: &mut OutstationHarness) {
 /// longer than the confirm timeout and the unsolicited retry delay
 const SILENCE: Duration = Duration::from_secs(60);
 
-/// The sequence numbers of a new request in the solicited confirm wait for the response to the
-/// READ with sequence 1: the next one (Table 6-1 row 15), and the same one with other contents
-/// (row 18). The other tests use the next one
-const NEW_REQUEST_SEQS: [u8; 2] = [2, 1];
+/// A request with the next sequence number (Table 6-1 row 15), or with the same one but other
+/// contents (row 18), ends the wait for the READ's confirm and is answered, as a request from idle,
+/// before the due unsolicited response. A request with an unknown function code isn't reported as
+/// a request from idle
+#[test]
+fn new_request_in_the_solicited_confirm_wait_is_answered_before_a_due_unsolicited_response() {
+    struct Case {
+        name: &'static str,
+        request: Vec<u8>,
+        seq: u8,
+        iin2: u8,
+        /// the function reported as a request from idle, if any
+        reported: Option<FunctionCode>,
+    }
+    let cases = [
+        Case {
+            name: "READ, next sequence number",
+            request: read_class_3(2).to_vec(),
+            seq: 2,
+            iin2: 0,
+            reported: Some(FunctionCode::Read),
+        },
+        Case {
+            name: "READ, same sequence number",
+            request: read_class_3(1).to_vec(),
+            seq: 1,
+            iin2: 0,
+            reported: Some(FunctionCode::Read),
+        },
+        Case {
+            name: "RECORD_CURRENT_TIME, next sequence number",
+            request: record_current_time(2).to_vec(),
+            seq: 2,
+            iin2: 0,
+            reported: Some(FunctionCode::RecordCurrentTime),
+        },
+        Case {
+            name: "RECORD_CURRENT_TIME, same sequence number",
+            request: record_current_time(1).to_vec(),
+            seq: 1,
+            iin2: 0,
+            reported: Some(FunctionCode::RecordCurrentTime),
+        },
+        Case {
+            name: "unknown function",
+            request: unknown_function(2).to_vec(),
+            seq: 2,
+            iin2: iin2::NO_FUNC_CODE_SUPPORT,
+            reported: None,
+        },
+        Case {
+            name: "malformed READ",
+            request: malformed(2).to_vec(),
+            seq: 2,
+            iin2: iin2::PARAMETER_ERROR,
+            reported: Some(FunctionCode::Read),
+        },
+    ];
 
-#[tokio::test(start_paused = true)]
-async fn read_in_the_solicited_confirm_wait_is_answered_before_a_due_unsolicited_response() {
-    watchdog(async {
-        for seq in NEW_REQUEST_SEQS {
-            let mut harness = new_harness(without_keep_alive(get_default_unsolicited_config()));
-            solicited_confirm_wait_with_unsolicited_due(&mut harness).await;
+    for Case {
+        name,
+        request,
+        seq,
+        iin2,
+        reported,
+    } in cases
+    {
+        named_case(name, || {
+            let mut harness = solicited_confirm_wait_with_unsolicited_due();
 
-            harness
-                .test_request_response(
-                    &read_class_3(seq),
-                    &solicited(seq, false, iin1::RESTART | iin1::CLASS_1 | iin1::CLASS_2, 0),
-                )
-                .await;
-            harness
-                .expect_response(&class_2_unsolicited(iin1::RESTART | iin1::CLASS_1))
-                .await;
-            harness.check_events(&[
-                Event::SolicitedConfirmWaitNewRequest,
-                from_idle(FunctionCode::Read, false, seq),
-                Event::EnterUnsolicitedConfirmWait(1),
-            ]);
+            harness.test_request_response(
+                &request,
+                &solicited(
+                    seq,
+                    false,
+                    iin1::RESTART | iin1::CLASS_1 | iin1::CLASS_2,
+                    iin2,
+                ),
+            );
+            harness.expect_response(&class_2_unsolicited(iin1::RESTART | iin1::CLASS_1));
+            harness.check_events(&[Event::SolicitedConfirmWaitNewRequest]);
+            if let Some(function) = reported {
+                harness.check_events(&[from_idle(function, false, seq)]);
+            }
+            harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
 
-            confirm_class_2_unsolicited(&mut harness).await;
-            expect_silence(&mut harness, SILENCE).await;
-        }
-    })
-    .await;
+            confirm_class_2_unsolicited(&mut harness);
+            harness.expect_silence(SILENCE);
+        });
+    }
 }
 
-#[tokio::test(start_paused = true)]
-async fn non_read_in_the_solicited_confirm_wait_is_answered_before_a_due_unsolicited_response() {
-    watchdog(async {
-        for seq in NEW_REQUEST_SEQS {
-            let mut harness = new_harness(without_keep_alive(get_default_unsolicited_config()));
-            solicited_confirm_wait_with_unsolicited_due(&mut harness).await;
-
-            harness
-                .test_request_response(
-                    &record_current_time(seq),
-                    &solicited(seq, false, iin1::RESTART | iin1::CLASS_1 | iin1::CLASS_2, 0),
-                )
-                .await;
-            harness
-                .expect_response(&class_2_unsolicited(iin1::RESTART | iin1::CLASS_1))
-                .await;
-            harness.check_events(&[
-                Event::SolicitedConfirmWaitNewRequest,
-                from_idle(FunctionCode::RecordCurrentTime, false, seq),
-                Event::EnterUnsolicitedConfirmWait(1),
-            ]);
-
-            confirm_class_2_unsolicited(&mut harness).await;
-            expect_silence(&mut harness, SILENCE).await;
-        }
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn disable_unsolicited_in_the_solicited_confirm_wait_is_processed_before_a_due_unsolicited_response(
+#[test]
+fn disable_unsolicited_in_the_solicited_confirm_wait_is_processed_before_a_due_unsolicited_response(
 ) {
-    watchdog(async {
-        let mut harness = new_harness(without_keep_alive(get_default_unsolicited_config()));
-        solicited_confirm_wait_with_unsolicited_due(&mut harness).await;
+    let mut harness = solicited_confirm_wait_with_unsolicited_due();
 
-        harness
-            .test_request_response(
-                &disable_unsolicited(2, [false, true, false]),
-                &solicited(2, false, iin1::RESTART | iin1::CLASS_1 | iin1::CLASS_2, 0),
-            )
-            .await;
-        harness.check_events(&[
-            Event::SolicitedConfirmWaitNewRequest,
-            from_idle(FunctionCode::DisableUnsolicited, false, 2),
-        ]);
+    harness.test_request_response(
+        &disable_unsolicited(2, [false, true, false]),
+        &solicited(2, false, iin1::RESTART | iin1::CLASS_1 | iin1::CLASS_2, 0),
+    );
+    harness.check_events(&[
+        Event::SolicitedConfirmWaitNewRequest,
+        from_idle(FunctionCode::DisableUnsolicited, false, 2),
+    ]);
 
-        // the class 2 event is never reported unsolicited
-        expect_silence(&mut harness, SILENCE).await;
-        harness
-            .test_request_response(
-                &record_current_time(3),
-                &solicited(3, false, iin1::RESTART | iin1::CLASS_1 | iin1::CLASS_2, 0),
-            )
-            .await;
-        harness.check_events(&[from_idle(FunctionCode::RecordCurrentTime, false, 3)]);
-    })
-    .await;
+    // the class 2 event is never reported unsolicited
+    harness.expect_silence(SILENCE);
+    harness.test_request_response(
+        &record_current_time(3),
+        &solicited(3, false, iin1::RESTART | iin1::CLASS_1 | iin1::CLASS_2, 0),
+    );
+    harness.check_events(&[from_idle(FunctionCode::RecordCurrentTime, false, 3)]);
 }
 
 /// Two READs in a row, each answered with the class 1 event and waiting for its confirm. The
 /// unsolicited response follows once the last wait ends
-#[tokio::test(start_paused = true)]
-async fn reads_in_the_solicited_confirm_wait_are_answered_before_a_due_unsolicited_response() {
-    watchdog(async {
-        let mut harness = new_harness(without_keep_alive(get_default_unsolicited_config()));
-        solicited_confirm_wait_with_unsolicited_due(&mut harness).await;
+#[test]
+fn reads_in_the_solicited_confirm_wait_are_answered_before_a_due_unsolicited_response() {
+    let mut harness = solicited_confirm_wait_with_unsolicited_due();
 
-        for seq in [2, 3] {
-            harness
-                .test_request_response(
-                    &read_class_1(seq),
-                    &class_1_event_response(seq, iin1::RESTART | iin1::CLASS_2),
-                )
-                .await;
-            harness.check_events(&[
-                Event::SolicitedConfirmWaitNewRequest,
-                from_idle(FunctionCode::Read, false, seq),
-                Event::EnterSolicitedConfirmWait(seq),
-            ]);
-        }
-
-        harness.send_and_process(&confirm(3)).await;
-        harness
-            .expect_response(&class_2_unsolicited(iin1::RESTART))
-            .await;
-        harness.check_events(&[
-            Event::SolicitedConfirmReceived(3),
-            Event::BeginConfirm,
-            Event::Cleared(0),
-            Event::EndConfirm(class_2_binary()),
-            Event::EnterUnsolicitedConfirmWait(1),
-        ]);
-
-        harness.send_and_process(&unsolicited_confirm(1)).await;
-        harness.check_events(&[
-            Event::UnsolicitedConfirmReceived(1),
-            Event::BeginConfirm,
-            Event::Cleared(1),
-            Event::EndConfirm(empty_buffer_state()),
-        ]);
-        expect_silence(&mut harness, SILENCE).await;
-    })
-    .await;
-}
-
-/// A request with an unknown function code, which isn't reported as a request from idle, and a
-/// malformed READ
-#[tokio::test(start_paused = true)]
-async fn invalid_requests_in_the_solicited_confirm_wait_are_answered_before_a_due_unsolicited_response(
-) {
-    watchdog(async {
-        let cases: [(&[u8], u8, Option<Event>); 2] = [
-            (&unknown_function(2), iin2::NO_FUNC_CODE_SUPPORT, None),
-            (
-                &malformed(2),
-                iin2::PARAMETER_ERROR,
-                Some(from_idle(FunctionCode::Read, false, 2)),
-            ),
-        ];
-        for (request, iin2, from_idle) in cases {
-            let mut harness = new_harness(without_keep_alive(get_default_unsolicited_config()));
-            solicited_confirm_wait_with_unsolicited_due(&mut harness).await;
-
-            harness
-                .test_request_response(
-                    request,
-                    &solicited(
-                        2,
-                        false,
-                        iin1::RESTART | iin1::CLASS_1 | iin1::CLASS_2,
-                        iin2,
-                    ),
-                )
-                .await;
-            harness
-                .expect_response(&class_2_unsolicited(iin1::RESTART | iin1::CLASS_1))
-                .await;
-            harness.check_events(&[Event::SolicitedConfirmWaitNewRequest]);
-            if let Some(event) = from_idle {
-                harness.check_events(&[event]);
-            }
-            harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
-
-            confirm_class_2_unsolicited(&mut harness).await;
-            expect_silence(&mut harness, SILENCE).await;
-        }
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn broadcast_disable_unsolicited_in_the_solicited_confirm_wait_is_processed_before_a_due_unsolicited_response(
-) {
-    watchdog(async {
-        let mut harness = new_harness(without_keep_alive(get_default_unsolicited_config()));
-        solicited_confirm_wait_with_unsolicited_due(&mut harness).await;
-
-        harness.set_broadcast(Some(BroadcastConfirmMode::NotRequired));
-        harness
-            .send_and_process(&disable_unsolicited(2, [false, true, false]))
-            .await;
-        harness.set_broadcast(None);
+    for seq in [2, 3] {
+        harness.test_request_response(
+            &read_class_1(seq),
+            &class_1_event_response(seq, iin1::RESTART | iin1::CLASS_2),
+        );
         harness.check_events(&[
             Event::SolicitedConfirmWaitNewRequest,
-            from_idle(FunctionCode::DisableUnsolicited, false, 2),
-            Event::BroadcastReceived(FunctionCode::DisableUnsolicited, BroadcastAction::Processed),
+            from_idle(FunctionCode::Read, false, seq),
+            Event::EnterSolicitedConfirmWait(seq),
         ]);
+    }
 
-        // the class 2 event is never reported unsolicited
-        expect_silence(&mut harness, SILENCE).await;
-        harness
-            .test_request_response(
-                &record_current_time(3),
-                &solicited(
-                    3,
-                    false,
-                    iin1::RESTART | iin1::BROADCAST | iin1::CLASS_1 | iin1::CLASS_2,
-                    0,
-                ),
-            )
-            .await;
-        harness.check_events(&[from_idle(FunctionCode::RecordCurrentTime, false, 3)]);
-    })
-    .await;
+    harness.send_and_process(&confirm(3));
+    harness.expect_response(&class_2_unsolicited(iin1::RESTART));
+    harness.check_events(&[
+        Event::SolicitedConfirmReceived(3),
+        Event::BeginConfirm,
+        Event::Cleared(0),
+        Event::EndConfirm(class_2_binary()),
+        Event::EnterUnsolicitedConfirmWait(1),
+    ]);
+
+    harness.send_and_process(&unsolicited_confirm(1));
+    harness.check_events(&[
+        Event::UnsolicitedConfirmReceived(1),
+        Event::BeginConfirm,
+        Event::Cleared(1),
+        Event::EndConfirm(empty_buffer_state()),
+    ]);
+    harness.expect_silence(SILENCE);
+}
+
+#[test]
+fn broadcast_disable_unsolicited_in_the_solicited_confirm_wait_is_processed_before_a_due_unsolicited_response(
+) {
+    let mut harness = solicited_confirm_wait_with_unsolicited_due();
+
+    harness.send_broadcast(
+        BroadcastConfirmMode::NotRequired,
+        &disable_unsolicited(2, [false, true, false]),
+    );
+    harness.check_events(&[
+        Event::SolicitedConfirmWaitNewRequest,
+        from_idle(FunctionCode::DisableUnsolicited, false, 2),
+        Event::BroadcastReceived(FunctionCode::DisableUnsolicited, BroadcastAction::Processed),
+    ]);
+
+    // the class 2 event is never reported unsolicited
+    harness.expect_silence(SILENCE);
+    harness.test_request_response(
+        &record_current_time(3),
+        &solicited(
+            3,
+            false,
+            iin1::RESTART | iin1::BROADCAST | iin1::CLASS_1 | iin1::CLASS_2,
+            0,
+        ),
+    );
+    harness.check_events(&[from_idle(FunctionCode::RecordCurrentTime, false, 3)]);
 }
 
 /// The solicited confirm wait of a deferred READ ends, and the session returns to idle, where it
 /// answers the new request before the due unsolicited response
-#[tokio::test(start_paused = true)]
-async fn request_in_the_solicited_confirm_wait_of_a_deferred_read_is_answered_before_a_due_unsolicited_response(
+#[test]
+fn request_in_the_solicited_confirm_wait_of_a_deferred_read_is_answered_before_a_due_unsolicited_response(
 ) {
-    watchdog(async {
-        let mut harness = new_harness(without_keep_alive(get_default_unsolicited_config()));
-        confirm_null_unsolicited(&mut harness).await;
-        harness
-            .test_request_response(ENABLE_UNSOLICITED_CLASS_2_SEQ_0, &empty_response(0, 0))
-            .await;
-        harness.handle.database.transaction(add_binary_event);
-        add_class_2_event(&mut harness, 1);
-        harness
-            .expect_response(&class_2_unsolicited(iin1::RESTART | iin1::CLASS_1))
-            .await;
-        harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
+    let mut harness = new_harness(without_keep_alive(get_default_unsolicited_config()));
+    harness.confirm_null_unsolicited();
+    harness.test_request_response(ENABLE_UNSOLICITED_CLASS_2_SEQ_0, &empty_response(0, 0));
+    harness.transaction(|db| {
+        add_binary_event(db);
+        add_class_2_event(db, 1);
+    });
+    harness.expect_response(&class_2_unsolicited(iin1::RESTART | iin1::CLASS_1));
+    harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
 
-        harness.send_and_process(&read_class_1(1)).await;
-        harness.expect_no_response();
-        confirm_class_2_unsolicited(&mut harness).await;
-        harness
-            .expect_response(&class_1_event_response(1, iin1::RESTART))
-            .await;
-        harness.check_events(&[Event::EnterSolicitedConfirmWait(1)]);
+    harness.send_and_process(&read_class_1(1));
+    harness.expect_no_response();
+    confirm_class_2_unsolicited(&mut harness);
+    harness.expect_response(&class_1_event_response(1, iin1::RESTART));
+    harness.check_events(&[Event::EnterSolicitedConfirmWait(1)]);
 
-        add_class_2_event(&mut harness, 2);
-        harness.record_requests_from_idle();
+    harness.transaction(|db| add_class_2_event(db, 2));
+    harness.record_requests_from_idle();
 
-        harness
-            .test_request_response(
-                &record_current_time(2),
-                &solicited(2, false, iin1::RESTART | iin1::CLASS_1 | iin1::CLASS_2, 0),
-            )
-            .await;
-        harness
-            .expect_response(&unsolicited(
-                2,
-                iin1::RESTART | iin1::CLASS_1,
-                &g2v1_events(2..3),
-            ))
-            .await;
-        harness.check_events(&[
-            Event::SolicitedConfirmWaitNewRequest,
-            from_idle(FunctionCode::RecordCurrentTime, false, 2),
-            Event::EnterUnsolicitedConfirmWait(2),
-        ]);
-    })
-    .await;
+    harness.test_request_response(
+        &record_current_time(2),
+        &solicited(2, false, iin1::RESTART | iin1::CLASS_1 | iin1::CLASS_2, 0),
+    );
+    harness.expect_response(&unsolicited(
+        2,
+        iin1::RESTART | iin1::CLASS_1,
+        &g2v1_events(2..3),
+    ));
+    harness.check_events(&[
+        Event::SolicitedConfirmWaitNewRequest,
+        from_idle(FunctionCode::RecordCurrentTime, false, 2),
+        Event::EnterUnsolicitedConfirmWait(2),
+    ]);
 }
