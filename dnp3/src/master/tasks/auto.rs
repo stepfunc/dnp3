@@ -78,9 +78,9 @@ impl AutoTask {
 
 impl<A: MasterApplication> Association<A> {
     /// Update the schedule with the outcome of an automatic task
-    pub(crate) fn complete_auto_task(
+    pub(crate) fn complete_auto_task<C: MonotonicClock>(
         &mut self,
-        clock: &impl MonotonicClock,
+        clock: &C,
         task: &AutoTask,
         result: Result<(), TaskErrorKind>,
     ) {

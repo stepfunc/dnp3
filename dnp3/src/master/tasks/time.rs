@@ -165,9 +165,9 @@ impl TimeSyncTask {
 impl<A: MasterApplication> Association<A> {
     /// Start a time synchronization, or report an error and return `None` if the system time
     /// isn't available
-    pub(crate) fn start_time_sync(
+    pub(crate) fn start_time_sync<C: MonotonicClock>(
         &mut self,
-        clock: &impl MonotonicClock,
+        clock: &C,
         task: PendingTimeSync,
     ) -> Option<TimeSyncTask> {
         let state = match task.procedure {
@@ -199,9 +199,9 @@ impl<A: MasterApplication> Association<A> {
 
     /// Handle the response to a time synchronization, returning it if it has another request to
     /// send, or its outcome
-    pub(crate) fn respond_time_sync(
+    pub(crate) fn respond_time_sync<C: MonotonicClock>(
         &mut self,
-        clock: &impl MonotonicClock,
+        clock: &C,
         mut task: TimeSyncTask,
         response: Response<'_>,
     ) -> NonReadStep<A> {
@@ -214,9 +214,9 @@ impl<A: MasterApplication> Association<A> {
     }
 
     /// Report the outcome of a time synchronization that ran
-    pub(crate) fn complete_time_sync(
+    pub(crate) fn complete_time_sync<C: MonotonicClock>(
         &mut self,
-        clock: &impl MonotonicClock,
+        clock: &C,
         task: TimeSyncTask,
         result: Result<(), TimeSyncErrorKind>,
     ) {
@@ -224,9 +224,9 @@ impl<A: MasterApplication> Association<A> {
     }
 
     /// The time to write to the outstation, from the response to the delay measurement
-    fn handle_delay_measure(
+    fn handle_delay_measure<C: MonotonicClock>(
         &mut self,
-        clock: &impl MonotonicClock,
+        clock: &C,
         request_tx: MonotonicTime,
         response: Response,
     ) -> Result<Timestamp, TimeSyncErrorKind> {
@@ -286,9 +286,9 @@ impl<A: MasterApplication> Association<A> {
     }
 
     /// Advance the time synchronization with the response to its last request
-    fn time_sync_step(
+    fn time_sync_step<C: MonotonicClock>(
         &mut self,
-        clock: &impl MonotonicClock,
+        clock: &C,
         task: &mut TimeSyncTask,
         response: Response<'_>,
     ) -> Result<Step<()>, TimeSyncErrorKind> {
@@ -311,9 +311,9 @@ impl<A: MasterApplication> Association<A> {
     }
 
     /// Report the outcome to the user, or for an automatic time synchronization, to the schedule
-    fn complete_time_sync_requester(
+    fn complete_time_sync_requester<C: MonotonicClock>(
         &mut self,
-        clock: &impl MonotonicClock,
+        clock: &C,
         requester: Requester,
         result: Result<(), TimeSyncErrorKind>,
     ) {
@@ -378,6 +378,8 @@ mod tests {
     struct TestClock {
         monotonic: TokioClock,
         wall_times: Cell<VecDeque<Timestamp>>,
+        /// how many times the wall time was read
+        wall_reads: Cell<u32>,
     }
 
     impl MonotonicClock for TestClock {
@@ -386,6 +388,7 @@ mod tests {
         }
 
         fn wall_time(&self) -> Option<Timestamp> {
+            self.wall_reads.set(self.wall_reads.get().saturating_add(1));
             let mut times = self.wall_times.take();
             let next = times.pop_front();
             self.wall_times.set(times);
@@ -411,8 +414,21 @@ mod tests {
                 clock: TestClock {
                     monotonic: TokioClock::new(),
                     wall_times: Cell::new(wall_times.iter().copied().collect()),
+                    wall_reads: Cell::new(0),
                 },
             }
+        }
+
+        /// Give the clock another wall time, after those it has
+        fn add_wall_time(&self, time: Timestamp) {
+            let mut times = self.clock.wall_times.take();
+            times.push_back(time);
+            self.clock.wall_times.set(times);
+        }
+
+        /// How many times the clock's wall time was read
+        fn wall_reads(&self) -> u32 {
+            self.clock.wall_reads.get()
         }
 
         fn start_time_sync(&mut self, task: PendingTimeSync) -> Option<TimeSyncTask> {
@@ -749,16 +765,17 @@ mod tests {
             );
         }
 
-        // catches a time sync that reads the clock's wall time once and reuses it, or that gives
-        // the application a time that isn't the clock's
+        // catches a time sync that reads the clock's wall time once and reuses it, reads it ahead
+        // of time, or gives the application a time that isn't the clock's
         #[tokio::test(start_paused = true)]
         async fn writes_the_wall_time_read_after_the_delay_measurement() {
-            let mut association =
-                TestAssociation::new(null(), &[FIRST_WALL_TIME, SECOND_WALL_TIME]);
+            let mut association = TestAssociation::new(null(), &[FIRST_WALL_TIME]);
             let (promise, mut rx) = Promise::one_shot();
             let task = PendingTimeSync::user(TimeSyncProcedure::NonLan, promise);
 
             let task = check_measure_delay_request(task, &mut association);
+            assert_eq!(association.wall_reads(), 1);
+            association.add_wall_time(SECOND_WALL_TIME);
             tokio::time::advance(Duration::from_millis(TOTAL_DELAY_MS.into())).await;
             let task = send_measure_delay_response(task, &mut association)
                 .await
@@ -778,6 +795,7 @@ mod tests {
             let task = PendingTimeSync::user(TimeSyncProcedure::NonLan, promise);
 
             let task = check_measure_delay_request(task, &mut association);
+            assert_eq!(association.wall_reads(), 1);
             tokio::time::advance(Duration::from_millis(TOTAL_DELAY_MS.into())).await;
             assert_eq!(
                 send_measure_delay_response(task, &mut association)

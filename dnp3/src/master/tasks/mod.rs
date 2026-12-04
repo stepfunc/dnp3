@@ -596,9 +596,9 @@ impl<A: MasterApplication> Association<A> {
     /// Perform any operation needed before sending and check that the task should still be sent
     ///
     /// Returning `None` means starting failed and the failure has already been reported.
-    pub(crate) fn start_task(
+    pub(crate) fn start_task<C: MonotonicClock>(
         &mut self,
-        clock: &impl MonotonicClock,
+        clock: &C,
         task: QueuedTask<A>,
     ) -> Option<Task<A>> {
         match task {
@@ -626,9 +626,9 @@ impl<A: MasterApplication> Association<A> {
     }
 
     /// Complete a read, given whether it returned events without an IIN2 request error
-    pub(crate) fn complete_read(
+    pub(crate) fn complete_read<C: MonotonicClock>(
         &mut self,
-        clock: &impl MonotonicClock,
+        clock: &C,
         task: ReadTask<A>,
         events_without_request_errors: bool,
     ) {
@@ -641,9 +641,9 @@ impl<A: MasterApplication> Association<A> {
     }
 
     /// Fail a read that ran: an automatic read reschedules, a user read reports to its requester
-    pub(crate) fn fail_read(
+    pub(crate) fn fail_read<C: MonotonicClock>(
         &mut self,
-        clock: &impl MonotonicClock,
+        clock: &C,
         task: ReadTask<A>,
         err: TaskErrorKind,
     ) {
@@ -658,9 +658,9 @@ impl<A: MasterApplication> Association<A> {
 
     /// Fail a non-read task that ran: an automatic task or time synchronization updates the
     /// schedule, any other task reports to its requester
-    pub(crate) fn fail_non_read(
+    pub(crate) fn fail_non_read<C: MonotonicClock>(
         &mut self,
-        clock: &impl MonotonicClock,
+        clock: &C,
         task: NonReadTask<A>,
         err: TaskErrorKind,
     ) {
@@ -673,9 +673,9 @@ impl<A: MasterApplication> Association<A> {
 
     /// Complete a non-read task that is done: an automatic task or time synchronization updates the
     /// schedule, any other task reports to its requester. Returns the outcome as the session sees it
-    pub(crate) fn complete_non_read(
+    pub(crate) fn complete_non_read<C: MonotonicClock>(
         &mut self,
-        clock: &impl MonotonicClock,
+        clock: &C,
         done: NonReadDone<A>,
     ) -> Result<(), TaskErrorKind> {
         match done {
@@ -706,9 +706,9 @@ impl<A: MasterApplication> Association<A> {
 
     /// Handle the response to a non-read task, without completing it. A response with IIN2 bits
     /// that reject the request fails the task
-    pub(crate) async fn handle_non_read_response(
+    pub(crate) async fn handle_non_read_response<C: MonotonicClock>(
         &mut self,
-        clock: &impl MonotonicClock,
+        clock: &C,
         task: NonReadTask<A>,
         response: Response<'_>,
     ) -> NonReadStep<A> {

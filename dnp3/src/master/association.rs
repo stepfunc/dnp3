@@ -531,9 +531,9 @@ impl<A: MasterApplication> Association<A> {
         self.polls.add(request, period, now)
     }
 
-    pub(crate) fn process_message(
+    pub(crate) fn process_message<C: MonotonicClock>(
         &mut self,
-        clock: &impl MonotonicClock,
+        clock: &C,
         msg: AssociationMsgType<A>,
         is_connected: bool,
     ) {
@@ -555,7 +555,7 @@ impl<A: MasterApplication> Association<A> {
         }
     }
 
-    fn process_poll_message(&mut self, clock: &impl MonotonicClock, msg: PollMsg) {
+    fn process_poll_message<C: MonotonicClock>(&mut self, clock: &C, msg: PollMsg) {
         match msg {
             PollMsg::AddPoll(request, period, callback) => {
                 callback.complete(Ok(self.add_poll(clock.now(), request, period)));
@@ -589,11 +589,11 @@ impl<A: MasterApplication> Association<A> {
 
     /// The time to synchronize the outstation to: the clock's wall time now, as the application
     /// has it
-    pub(crate) fn get_system_time(&self, clock: &impl MonotonicClock) -> Option<Timestamp> {
+    pub(crate) fn get_system_time<C: MonotonicClock>(&self, clock: &C) -> Option<Timestamp> {
         self.app.current_time(clock.wall_time())
     }
 
-    pub(crate) fn complete_poll(&mut self, clock: &impl MonotonicClock, run: &Poll) {
+    pub(crate) fn complete_poll<C: MonotonicClock>(&mut self, clock: &C, run: &Poll) {
         self.polls.complete(run, clock.now())
     }
 
@@ -662,7 +662,7 @@ impl<A: MasterApplication> Association<A> {
         }
     }
 
-    pub(crate) fn on_integrity_scan_failure(&mut self, clock: &impl MonotonicClock) {
+    pub(crate) fn on_integrity_scan_failure<C: MonotonicClock>(&mut self, clock: &C) {
         self.auto_tasks
             .integrity_scan
             .failure(self.config.auto_tasks_retry_strategy, clock.now());
@@ -685,7 +685,7 @@ impl<A: MasterApplication> Association<A> {
         }
     }
 
-    pub(crate) fn on_event_scan_failure(&mut self, clock: &impl MonotonicClock) {
+    pub(crate) fn on_event_scan_failure<C: MonotonicClock>(&mut self, clock: &C) {
         self.auto_tasks
             .event_scan
             .failure(self.config.auto_tasks_retry_strategy, clock.now());
@@ -695,7 +695,7 @@ impl<A: MasterApplication> Association<A> {
         self.auto_tasks.on_success(task);
     }
 
-    pub(crate) fn on_auto_task_failure(&mut self, clock: &impl MonotonicClock, task: &AutoTask) {
+    pub(crate) fn on_auto_task_failure<C: MonotonicClock>(&mut self, clock: &C, task: &AutoTask) {
         self.auto_tasks
             .state_mut(task)
             .failure(self.config.auto_tasks_retry_strategy, clock.now());
@@ -705,9 +705,9 @@ impl<A: MasterApplication> Association<A> {
         self.auto_tasks.time_sync.done();
     }
 
-    pub(crate) fn on_time_sync_failure(
+    pub(crate) fn on_time_sync_failure<C: MonotonicClock>(
         &mut self,
-        clock: &impl MonotonicClock,
+        clock: &C,
         err: TimeSyncErrorKind,
     ) {
         tracing::warn!("auto time sync failed: {err}");
@@ -716,7 +716,7 @@ impl<A: MasterApplication> Association<A> {
             .failure(self.config.auto_tasks_retry_strategy, clock.now());
     }
 
-    pub(crate) fn on_link_activity(&mut self, clock: &impl MonotonicClock) {
+    pub(crate) fn on_link_activity<C: MonotonicClock>(&mut self, clock: &C) {
         self.next_link_status_deadline = self
             .config
             .keep_alive
@@ -808,7 +808,7 @@ impl<A: MasterApplication> Association<A> {
         self.app.on_task_fail(task_type, err.into());
     }
 
-    pub(crate) fn priority_task(&mut self, clock: &impl MonotonicClock) -> Option<Task<A>> {
+    pub(crate) fn priority_task<C: MonotonicClock>(&mut self, clock: &C) -> Option<Task<A>> {
         while let Some(task) = self.request_queue.pop_front() {
             if let Some(task) = self.start_task(clock, task) {
                 return Some(task);
@@ -818,7 +818,7 @@ impl<A: MasterApplication> Association<A> {
         None
     }
 
-    fn next_task(&mut self, clock: &impl MonotonicClock, now: MonotonicTime) -> Next<Task<A>> {
+    fn next_task<C: MonotonicClock>(&mut self, clock: &C, now: MonotonicTime) -> Next<Task<A>> {
         loop {
             let scheduled = next_scheduled(
                 now,
@@ -967,7 +967,8 @@ impl<A: MasterApplication, C: MonotonicClock> AssociationMap<A, C> {
         config: AssociationConfig,
         app: A,
     ) -> Result<(), AssociationErrorKind> {
-        self.insert(Association::new(address, config, app, self.clock.now()))
+        let association = Association::new(address, config, app, self.clock.now());
+        self.insert(association).map(|_| ())
     }
 
     /// Add an association with `polls`, which it numbers from 0 in order
@@ -978,22 +979,25 @@ impl<A: MasterApplication, C: MonotonicClock> AssociationMap<A, C> {
         app: A,
         polls: impl IntoIterator<Item = (ReadRequest, Duration)>,
     ) -> Result<(), AssociationErrorKind> {
-        let mut association = Association::new(address, config, app, self.clock.now());
+        let association = Association::new(address, config, app, self.clock.now());
+        let (association, clock) = self.insert(association)?;
         for (request, period) in polls {
-            association.add_poll(self.clock.now(), request, period);
+            association.add_poll(clock.now(), request, period);
         }
-        self.insert(association)
+        Ok(())
     }
 
-    /// Insert an association built on this map's clock
-    fn insert(&mut self, session: Association<A>) -> Result<(), AssociationErrorKind> {
+    /// Insert an association built on this map's clock, returning it with the clock it borrows
+    fn insert(
+        &mut self,
+        session: Association<A>,
+    ) -> Result<(&mut Association<A>, &C), AssociationErrorKind> {
         let address = session.address.link;
         match self.map.entry(address) {
             Entry::Occupied(_) => Err(AssociationErrorKind::DuplicateAddress(address)),
             Entry::Vacant(entry) => {
                 self.priority.push_back(address);
-                entry.insert(session);
-                Ok(())
+                Ok((entry.insert(session), &self.clock))
             }
         }
     }
