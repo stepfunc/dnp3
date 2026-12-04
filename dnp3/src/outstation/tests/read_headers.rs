@@ -60,9 +60,7 @@ fn read_selects_its_supported_headers_and_reports_the_unsupported_ones() {
 /// the others, by the time it's answered
 #[test]
 fn deferred_read_selects_its_supported_headers_and_reports_the_unsupported_ones() {
-    let mut harness = new_harness(get_default_unsolicited_config());
-    harness.confirm_null_unsolicited();
-    harness.enable_unsolicited();
+    let mut harness = new_unsolicited_harness(get_default_unsolicited_config(), default_database());
     harness.transaction(add_binary_inputs_with_events);
     harness.expect_response(&unsolicited(1, iin1::RESTART, &g2v1_events(0..2)));
     harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);

@@ -658,13 +658,10 @@ fn unsynchronized_g4v2_event_whose_cto_does_not_fit_starts_the_next_fragment() {
 fn enabled_unsolicited_harness(size: usize) -> CoreHarness {
     let mut config = get_default_unsolicited_config();
     config.unsolicited_buffer_size = BufferSize::new(size).unwrap();
-    let mut harness = new_harness_with(
+    new_unsolicited_harness(
         config,
         DatabaseConfig::new(EventBufferConfig::all_types(100)),
-    );
-    harness.confirm_null_unsolicited();
-    harness.enable_unsolicited();
-    harness
+    )
 }
 
 #[test]

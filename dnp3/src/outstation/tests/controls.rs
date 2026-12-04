@@ -40,10 +40,12 @@ fn performs_direct_operate_no_ack() {
 
 #[test]
 fn performs_direct_operate_no_ack_via_broadcast() {
-    let mut harness =
-        new_harness_for_broadcast(get_default_config(), BroadcastConfirmMode::Mandatory);
+    let mut harness = new_harness(get_default_config());
 
-    harness.send_and_process(&g41v2_control(FunctionCode::DirectOperateNoResponse, 0, 7));
+    harness.send_broadcast(
+        BroadcastConfirmMode::Mandatory,
+        &g41v2_control(FunctionCode::DirectOperateNoResponse, 0, 7),
+    );
 
     harness.check_events(&operated(OperateType::DirectOperateNoAck));
     harness.check_events(&[Event::BroadcastReceived(
@@ -54,12 +56,12 @@ fn performs_direct_operate_no_ack_via_broadcast() {
 
 #[test]
 fn broadcast_is_ignored_by_default() {
-    let mut harness = new_harness_for_broadcast(
-        get_library_default_config(),
-        BroadcastConfirmMode::Mandatory,
-    );
+    let mut harness = new_harness(get_library_default_config());
 
-    harness.send_and_process(&g41v2_control(FunctionCode::DirectOperateNoResponse, 0, 7));
+    harness.send_broadcast(
+        BroadcastConfirmMode::Mandatory,
+        &g41v2_control(FunctionCode::DirectOperateNoResponse, 0, 7),
+    );
 
     harness.check_events(&[Event::BroadcastReceived(
         FunctionCode::DirectOperateNoResponse,

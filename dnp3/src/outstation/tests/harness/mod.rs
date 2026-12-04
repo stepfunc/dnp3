@@ -11,7 +11,7 @@ pub(crate) use flows::*;
 
 /// the synchronous harness over the outstation core
 pub(crate) use crate::outstation::session::core_harness::{
-    new_harness, new_harness_for_broadcast, new_harness_with, new_harness_with_application,
+    new_harness, new_harness_with, new_harness_with_application, new_unsolicited_harness,
     CoreHarness,
 };
 

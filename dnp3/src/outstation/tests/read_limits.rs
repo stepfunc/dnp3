@@ -7,7 +7,7 @@
 //! The limits on what one READ selects, on a READ answered at once and on one the unsolicited
 //! confirm wait defers: the header limit, the static selections of a class 0 header, the attribute
 //! selections and the visit budget. Past a limit the outstation answers what it selected with
-//! PARAMETER_ERROR
+//! PARAMETER_ERROR. A deferred READ that selects nothing is still answered, with its error
 
 #![expect(
     clippy::arithmetic_side_effects,
@@ -154,12 +154,10 @@ fn add_binary_inputs_from(db: &mut Database, start: u16, count: u16) {
 /// event unconfirmed in an unsolicited response; then add `points`, send `request`, which the
 /// unsolicited confirm wait defers, and expect `response` once the wait times out
 fn check_deferred_read(limit: Option<u16>, points: Points, request: &[u8], response: &[u8]) {
-    let mut harness = new_harness_with(
+    let mut harness = new_unsolicited_harness(
         get_default_unsolicited_config(),
         database_with_max_read_selection(limit),
     );
-    harness.confirm_null_unsolicited();
-    harness.enable_unsolicited();
     harness.send_unsolicited_event();
     harness.transaction(points);
 
@@ -243,15 +241,40 @@ fn deferred_read_is_held_to_the_header_limit() {
     }
 }
 
+/// A deferred READ that selects nothing is still answered, with the error its selection found:
+/// catches a deferred READ dropped when it queued no header, and a selection error reported as
+/// another
 #[test]
-fn deferred_read_past_the_visit_budget_is_rejected_when_selected() {
-    // 1001 binary inputs allow 8008 visits: 9 g1v0 headers that each visit every point exceed it
-    check_deferred_read(
-        None,
-        |db| add_binary_inputs_from(db, 1, 1000),
-        &read_request(&[0x01, 0x00, 0x06], 9),
-        &solicited(0, false, PENDING, iin2::PARAMETER_ERROR),
-    );
+fn deferred_read_that_selects_nothing_is_answered_with_its_error() {
+    // (case, the points added, the request and the IIN2 of the response)
+    let cases: [(&str, Points, Vec<u8>, u8); 3] = [
+        (
+            // 1001 binary inputs allow 8008 visits: 9 g1v0 headers that each visit every point
+            // exceed it
+            "past the visit budget",
+            |db| add_binary_inputs_from(db, 1, 1000),
+            read_request(&[0x01, 0x00, 0x06], 9),
+            iin2::PARAMETER_ERROR,
+        ),
+        (
+            "g13v1 only, which isn't supported",
+            |_| {},
+            read_request(&[0x0D, 0x01, 0x06], 1),
+            iin2::OBJECT_UNKNOWN,
+        ),
+        (
+            "g3v0 with no double-bit inputs",
+            |_| {},
+            read_request(&[0x03, 0x00, 0x06], 1),
+            iin2::OBJECT_UNKNOWN,
+        ),
+    ];
+
+    for (case, points, request, iin2) in cases {
+        named_case(case, || {
+            check_deferred_read(None, points, &request, &solicited(0, false, PENDING, iin2));
+        });
+    }
 }
 
 /// g0v248 (device serial number), set 0, visible string "S"

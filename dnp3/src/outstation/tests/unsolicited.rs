@@ -82,38 +82,36 @@ fn unsolicited_responses_report_only_the_enabled_classes() {
     }
 }
 
-/// the sequence number of an unsolicited response of g32v1 events, how many events it carries,
-/// and whether its IIN reports class 1 events it doesn't carry
-fn g32v1_fragment(bytes: &[u8]) -> (u8, u64, bool) {
+/// the sequence number of an unsolicited response of g32v1 events, the point indices of the
+/// events it carries, and whether its IIN reports class 1 events it doesn't carry
+fn g32v1_fragment(bytes: &[u8]) -> (u8, Vec<u64>, bool) {
     let response = ParsedFragment::parse(ParseOptions::default(), bytes)
         .unwrap()
         .to_response()
         .unwrap();
-    let count = match response.objects.unwrap().get_only_header().unwrap() {
+    let indices = match response.objects.unwrap().get_only_header().unwrap() {
         ObjectHeader::CountAndPrefix16(_, PrefixedVariation::Group32Var1(seq)) => {
-            seq.iter().count()
+            seq.iter().map(|prefix| u64::from(prefix.index)).collect()
         }
         x => panic!("Unexpected header: {x:?}"),
     };
     (
         response.header.control.seq.value(),
-        u64::try_from(count).unwrap(),
+        indices,
         response.header.iin.iin1.get_class_1_events(),
     )
 }
 
-/// The events go out in a series of minimum fragments, and the confirm of each fragment clears
-/// the events it carried, in order: catches an event cleared twice, skipped, or cleared by the
-/// confirm of another fragment
+/// The events go out in a series of minimum fragments, each carrying the next events in order, and
+/// the confirm of each fragment clears the events it carried, in order: catches an event sent or
+/// cleared twice, skipped, or cleared by the confirm of another fragment
 #[test]
 fn events_of_one_update_are_sent_in_a_series_and_cleared_by_the_confirm_of_each_fragment() {
     const EVENTS: u16 = 1000;
     let mut config = get_default_unsolicited_config();
     config.unsolicited_buffer_size = BufferSize::min();
     let events = EventBufferConfig::all_types(5).max_analog(EVENTS + 1);
-    let mut harness = new_harness_with(config, DatabaseConfig::new(events));
-    harness.confirm_null_unsolicited();
-    harness.enable_unsolicited();
+    let mut harness = new_unsolicited_harness(config, DatabaseConfig::new(events));
 
     harness.transaction(|db| {
         for i in 0..EVENTS {
@@ -146,10 +144,12 @@ fn events_of_one_update_are_sent_in_a_series_and_cleared_by_the_confirm_of_each_
     let mut fragments = 0;
     let mut more = true;
     while more {
-        let (seq, count, more_events) = g32v1_fragment(&harness.expect_write());
+        let (seq, indices, more_events) = g32v1_fragment(&harness.expect_write());
         harness.check_events(&[Event::EnterUnsolicitedConfirmWait(seq)]);
 
-        let next = cleared + count;
+        // each point has one event, and the events were created in the order of the indices
+        let next = cleared + u64::try_from(indices.len()).unwrap();
+        assert_eq!(indices, (cleared..next).collect::<Vec<_>>());
         let remaining = usize::try_from(total - next).unwrap();
         harness.confirm_unsolicited(
             seq,
@@ -173,9 +173,7 @@ fn events_of_one_update_are_sent_in_a_series_and_cleared_by_the_confirm_of_each_
 fn overflow_in_the_unsolicited_confirm_wait_is_reported_until_a_confirm_leaves_room() {
     let config = get_default_unsolicited_config();
     let database = DatabaseConfig::new(EventBufferConfig::all_types(1));
-    let mut harness = new_harness_with(config, database);
-    harness.confirm_null_unsolicited();
-    harness.enable_unsolicited();
+    let mut harness = new_unsolicited_harness(config, database);
 
     fn generate_overflow(database: &mut Database) {
         database.update(
@@ -233,9 +231,7 @@ fn overflow_in_the_unsolicited_confirm_wait_is_reported_until_a_confirm_leaves_r
 
 #[test]
 fn malformed_request_during_unsolicited_confirm_wait_leaves_the_unsolicited_response() {
-    let mut harness = new_harness(get_default_unsolicited_config());
-    harness.confirm_null_unsolicited();
-    harness.enable_unsolicited();
+    let mut harness = new_unsolicited_harness(get_default_unsolicited_config(), default_database());
     let unsolicited = harness.send_unsolicited_event();
 
     // read, seq == 1, g1v2 with a 1-byte start/stop qualifier but no start or stop
@@ -291,9 +287,7 @@ fn read_after_an_unsolicited_build_that_wrote_nothing_reports_only_what_it_selec
 /// the unsolicited response's retries, at the time the response set
 #[test]
 fn broadcast_disable_unsolicited_with_bad_object_headers_leaves_the_retries() {
-    let mut harness = new_harness(get_default_unsolicited_config());
-    harness.confirm_null_unsolicited();
-    harness.enable_unsolicited();
+    let mut harness = new_unsolicited_harness(get_default_unsolicited_config(), default_database());
     // the response with the event is sent at time zero
     let unsolicited = harness.send_unsolicited_event();
 

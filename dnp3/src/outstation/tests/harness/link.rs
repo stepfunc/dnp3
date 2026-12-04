@@ -105,13 +105,20 @@ impl LinkHarness {
         }
     }
 
-    /// Drop the connection with a reset, and expect the session to end with that error. The task
-    /// it returns, with its database, can run over a new connection with [`Self::reconnect`]
+    /// Drop the connection with a reset, and expect the session to end with that error, having
+    /// written nothing the test didn't examine. The task it returns, with its database, can run
+    /// over a new connection with [`Self::reconnect`]
     pub(crate) async fn drop_link(&mut self) -> LinkTask {
         let reset = std::io::ErrorKind::ConnectionReset;
         self.io.read_error(reset);
         let (task, err) = (&mut self.session).await.expect("the session panicked");
         assert_eq!(err, RunError::Io(IoFault::from(reset)));
+        // the mock reports the read error it returned as a write error
+        assert_eq!(
+            self.io.pop_event(),
+            Some(sfio_tokio_mock_io::Event::WriteErr)
+        );
+        assert_eq!(self.io.pop_event(), None);
         task
     }
 

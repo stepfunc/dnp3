@@ -193,9 +193,14 @@ pub(crate) fn g41v2_control(function: FunctionCode, seq: u8, index: u8) -> Vec<u
     )
 }
 
+/// the response with `iin1`, and CON if `con`, to a g41v2 control at index 7, with `status`
+pub(crate) fn control_response(con: bool, seq: u8, iin1: u8, status: u8) -> Vec<u8> {
+    with_objects(solicited(seq, con, iin1, 0), &g41v2_object(7, status))
+}
+
 /// the response with the restart IIN to a g41v2 control at index 7, with `status`
 pub(crate) fn g41v2_response(seq: u8, status: u8) -> Vec<u8> {
-    with_objects(empty_response(seq, 0), &g41v2_object(7, status))
+    control_response(false, seq, iin1::RESTART, status)
 }
 
 /// a response header and a g2v1 header leave room for this many 3-byte events in a minimum

@@ -29,11 +29,6 @@ const fn malformed(seq: u8) -> [u8; 3] {
     [0xC0 | seq, 0x01, 60]
 }
 
-/// the echo of a g41v2 request at index 7 with `status`
-fn control_response(con: bool, seq: u8, iin1: u8, status: u8) -> Vec<u8> {
-    with_objects(solicited(seq, con, iin1, 0), &g41v2_object(7, status))
-}
-
 /// READ class 1 with sequence 0 and one binary event, whose response waits for a confirm
 fn enter_solicited_confirm_wait(harness: &mut CoreHarness) {
     harness.transaction(add_binary_event);
@@ -617,9 +612,7 @@ fn operate(harness: &mut CoreHarness, seq: u8, status: u8) {
 /// the selection (#501)
 #[test]
 fn unsolicited_confirm_between_select_and_operate_keeps_the_selection() {
-    let mut harness = new_harness(get_default_unsolicited_config());
-    harness.confirm_null_unsolicited();
-    harness.enable_unsolicited();
+    let mut harness = new_unsolicited_harness(get_default_unsolicited_config(), default_database());
 
     select(&mut harness, 1);
     harness.send_unsolicited_event();
@@ -631,9 +624,7 @@ fn unsolicited_confirm_between_select_and_operate_keeps_the_selection() {
 
 #[test]
 fn select_retry_in_the_unsolicited_confirm_wait_keeps_the_selection() {
-    let mut harness = new_harness(get_default_unsolicited_config());
-    harness.confirm_null_unsolicited();
-    harness.enable_unsolicited();
+    let mut harness = new_unsolicited_harness(get_default_unsolicited_config(), default_database());
     harness.send_unsolicited_event();
 
     select(&mut harness, 1);
@@ -653,9 +644,7 @@ fn select_retry_in_the_unsolicited_confirm_wait_keeps_the_selection() {
 #[test]
 fn select_retry_after_a_deferred_read_in_the_unsolicited_confirm_wait_does_not_restore_the_selection(
 ) {
-    let mut harness = new_harness(get_default_unsolicited_config());
-    harness.confirm_null_unsolicited();
-    harness.enable_unsolicited();
+    let mut harness = new_unsolicited_harness(get_default_unsolicited_config(), default_database());
 
     select(&mut harness, 1);
     harness.send_unsolicited_event();
@@ -749,9 +738,7 @@ fn requests_in_the_unsolicited_confirm_wait_discard_the_deferred_read() {
 /// deferred READ dropped once no class is enabled
 #[test]
 fn read_after_disable_unsolicited_in_the_unsolicited_confirm_wait_is_answered_at_its_timeout() {
-    let mut harness = new_harness(get_default_unsolicited_config());
-    harness.confirm_null_unsolicited();
-    harness.enable_unsolicited();
+    let mut harness = new_unsolicited_harness(get_default_unsolicited_config(), default_database());
     harness.send_unsolicited_event();
 
     harness.test_request_response(&disable_unsolicited(0, [true; 3]), &empty_response(0, 0));

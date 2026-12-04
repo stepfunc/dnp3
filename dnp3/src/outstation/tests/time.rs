@@ -61,28 +61,36 @@ fn non_lan_procedure_reports_the_processing_delay_and_writes_the_absolute_time()
 }
 
 /// The time written is the recorded time plus the time elapsed since RECORD_CURRENT_TIME, with a
-/// 1-byte or 2-byte count
+/// 1-byte or 2-byte count, and not the processing delay DELAY_MEASURE reports
 #[test]
 fn lan_procedure_adds_the_time_elapsed_since_record_current_time() {
+    // (case, the WRITE, the time elapsed before it, the processing delay and the time written)
     let cases = [
         (
-            "1-byte count",
+            "1-byte count, 1,234 ms later",
             write_last_recorded_time(1, 1, RECORDED_TIME),
+            Duration::from_millis(1234),
+            0,
+            1_001_234,
         ),
         (
-            "2-byte count",
+            "2-byte count, at once, with a processing delay",
             write_time(1, 3, &[0x08, 1, 0], 1, RECORDED_TIME),
+            Duration::ZERO,
+            0xCAFE,
+            RECORDED_TIME,
         ),
     ];
 
-    for (case, write) in cases {
+    for (case, write, elapsed, processing_delay, written) in cases {
         named_case(case, || {
             let mut harness = new_harness(get_default_config());
+            harness.application_data.lock().unwrap().processing_delay = processing_delay;
 
-            record_and_wait(&mut harness, 0, Duration::from_millis(1234));
+            record_and_wait(&mut harness, 0, elapsed);
             harness.test_request_response(&write, &empty_response(1, 0));
 
-            harness.check_events(&[Event::WriteAbsoluteTime(Timestamp::new(1_001_234))]);
+            harness.check_events(&[Event::WriteAbsoluteTime(Timestamp::new(written))]);
         });
     }
 }
