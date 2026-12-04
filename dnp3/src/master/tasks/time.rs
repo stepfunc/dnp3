@@ -420,6 +420,14 @@ mod tests {
         (task, system_time, association, rx)
     }
 
+    // catches a default that ignores the time it's given, such as one that reads the clock itself
+    #[test]
+    fn the_default_current_time_is_the_time_it_is_given() {
+        let time = Timestamp::new(1234);
+        assert_eq!(null().current_time(None), None);
+        assert_eq!(null().current_time(Some(time)), Some(time));
+    }
+
     // catches a master that gives the application no time, or a time other than the system's, or
     // a default `current_time` that doesn't return the time it's given
     #[test]

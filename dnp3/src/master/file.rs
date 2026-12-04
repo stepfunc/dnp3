@@ -336,7 +336,9 @@ pub trait FileReader {
     /// on internal errors like being or by user request.
     ///
     /// It can be written as an `async fn`. The master awaits it before it requests the next
-    /// block, and waits for nothing else meanwhile.
+    /// block, and waits for nothing else meanwhile. Don't await a request on the same master
+    /// from it: the master reads its request queue only after the callback completes, so such a
+    /// request never completes.
     fn block_received(&mut self, block_num: u32, data: &[u8]) -> impl Future<Output = FileAction>;
 
     /// Called when the transfer is aborted before completion due to an error or user request

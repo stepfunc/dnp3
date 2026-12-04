@@ -174,16 +174,16 @@ impl dnp3::tcp::ConnectionHandler for ffi::ConnectionHandler {
         session: AcceptedSession<Application>,
         addr: SocketAddr,
     ) {
-        // the session runs before the binding gets its channel, so the binding can set it up
-        // from the callback
-        tokio::spawn(session.run());
-        // without a callback to take ownership, dropping the channel here releases it
+        // without a callback to take the channel, the session is dropped unrun, which closes
+        // the connection
         if self.start.is_none() {
             return;
         }
         let Some((addr, channel)) = binding_channel(channel, addr) else {
             return;
         };
+        // the session runs before the binding gets its channel, so the binding can set it up
+        tokio::spawn(session.run());
         Self::start(self, &addr, channel);
     }
 
@@ -210,14 +210,14 @@ impl dnp3::tcp::ConnectionHandler for ffi::ConnectionHandler {
         source: u16,
         destination: u16,
     ) {
-        tokio::spawn(session.run());
-        // without a callback to take ownership, dropping the channel here releases it
+        // as in `start`
         if self.start_with_link_id.is_none() {
             return;
         }
         let Some((addr, channel)) = binding_channel(channel, addr) else {
             return;
         };
+        tokio::spawn(session.run());
         Self::start_with_link_id(self, &addr, source, destination, channel);
     }
 }

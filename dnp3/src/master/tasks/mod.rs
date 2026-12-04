@@ -615,7 +615,7 @@ impl<A: MasterApplication, C: MasterClock> Association<A, C> {
             ReadTask::SingleRead(SingleReadTask {
                 custom_handler: Some(reader),
                 ..
-            }) => extract_measurements(read_type, header, objects, reader).await,
+            }) => extract_measurements(read_type, header, objects, reader.as_mut()).await,
             _ => self.handle_read_response(read_type, header, objects).await,
         }
     }

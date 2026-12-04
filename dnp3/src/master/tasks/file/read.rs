@@ -12,45 +12,13 @@ use crate::master::file::{BlockNumber, FileErrorKind};
 use crate::master::tasks::file::directory::DirectoryReader;
 use crate::master::tasks::{NonReadTask, ResponseTask, SolicitedTask, Step, Task};
 use crate::master::TaskType;
-use crate::master::{
-    FileAction, FileError, FileMode, FileReadConfig, FileReader, MasterApplication,
-};
+use crate::master::{FileAction, FileMode, FileReadConfig, FileReader, MasterApplication};
 
 /// Who receives the file: the user's reader, or a directory read's own
 enum Reader<F> {
-    User(F),
+    User(Box<F>),
     /// boxed, so a task holding a reader of the user's isn't as large as a directory read's
     Directory(Box<DirectoryReader>),
-}
-
-impl<F: FileReader> FileReader for Reader<F> {
-    fn opened(&mut self, size: u32) -> FileAction {
-        match self {
-            Self::User(x) => x.opened(size),
-            Self::Directory(x) => x.opened(size),
-        }
-    }
-
-    async fn block_received(&mut self, block_num: u32, data: &[u8]) -> FileAction {
-        match self {
-            Self::User(x) => x.block_received(block_num, data).await,
-            Self::Directory(x) => x.block_received(block_num, data).await,
-        }
-    }
-
-    fn aborted(&mut self, err: FileError) {
-        match self {
-            Self::User(x) => x.aborted(err),
-            Self::Directory(x) => x.aborted(err),
-        }
-    }
-
-    fn completed(&mut self) {
-        match self {
-            Self::User(x) => x.completed(),
-            Self::Directory(x) => x.completed(),
-        }
-    }
 }
 
 /// The read's reader, until it is told how the read ended
@@ -62,7 +30,7 @@ impl<F: FileReader> FileReaderType<F> {
     /// The user's reader
     pub(crate) fn user(reader: F) -> Self {
         Self {
-            inner: Some(Reader::User(reader)),
+            inner: Some(Reader::User(Box::new(reader))),
         }
     }
 
@@ -75,27 +43,36 @@ impl<F: FileReader> FileReaderType<F> {
 
     fn opened(&mut self, size: u32) -> FileAction {
         match self.inner.as_mut() {
-            Some(x) => x.opened(size),
+            Some(Reader::User(x)) => x.opened(size),
+            Some(Reader::Directory(_)) => FileAction::Continue,
             None => FileAction::Abort,
         }
     }
 
     async fn block_received(&mut self, block_num: u32, data: &[u8]) -> FileAction {
         match self.inner.as_mut() {
-            Some(x) => x.block_received(block_num, data).await,
+            Some(Reader::User(x)) => x.block_received(block_num, data).await,
+            Some(Reader::Directory(x)) => {
+                x.append(data);
+                FileAction::Continue
+            }
             None => FileAction::Abort,
         }
     }
 
     fn aborted(&mut self, err: FileErrorKind) {
-        if let Some(mut x) = self.inner.take() {
-            x.aborted(err.into());
+        match self.inner.take() {
+            Some(Reader::User(mut x)) => x.aborted(err.into()),
+            Some(Reader::Directory(x)) => x.aborted(err.into()),
+            None => {}
         }
     }
 
     fn completed(&mut self) {
-        if let Some(mut x) = self.inner.take() {
-            x.completed();
+        match self.inner.take() {
+            Some(Reader::User(mut x)) => x.completed(),
+            Some(Reader::Directory(x)) => x.completed(),
+            None => {}
         }
     }
 }

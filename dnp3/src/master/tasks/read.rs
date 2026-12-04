@@ -14,7 +14,7 @@ use crate::master::MasterApplication;
 /// A read the user requested, whose measurements go to its own reader if it has one
 pub(crate) struct SingleReadTask<R> {
     request: ReadRequest,
-    pub(crate) custom_handler: Option<R>,
+    pub(crate) custom_handler: Option<Box<R>>,
     promise: Promise<Result<(), TaskError>>,
 }
 
@@ -40,7 +40,7 @@ impl<R> SingleReadTask<R> {
     ) -> Self {
         Self {
             request,
-            custom_handler: Some(custom_handler),
+            custom_handler: Some(Box::new(custom_handler)),
             promise,
         }
     }

@@ -28,22 +28,8 @@ pub(crate) fn null() -> NullHandler {
     NullHandler
 }
 
-/// The system time [`FixedTime`] reports
+/// A fixed system time, which tests can report instead of the clock's
 pub(crate) const SYSTEM_TIME: Timestamp = Timestamp::new(1_700_000_000_000);
-
-/// An application that ignores every callback and always has the time [`SYSTEM_TIME`]
-pub(crate) struct FixedTime;
-
-impl ReadHandler for FixedTime {}
-
-impl MasterApplication for FixedTime {
-    type RequestReader = NoReader;
-    type FileReader = NoReader;
-
-    fn current_time(&self, _clock_time: Option<Timestamp>) -> Option<Timestamp> {
-        Some(SYSTEM_TIME)
-    }
-}
 
 /// The address of the outstation at `link`, with no physical address
 pub(crate) fn fragment_addr(link: EndpointAddress) -> FragmentAddr {

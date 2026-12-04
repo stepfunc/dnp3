@@ -188,7 +188,7 @@ object RangedVariationModule extends Module {
     }
     
     bracket("impl<'a> RangedVariation<'a>") {
-        bracket("pub(crate) fn extract_measurements_to<H: MeasurementHandler + ?Sized>(&self, qualifier: QualifierCode, handler: &mut H) -> bool") {
+        bracket("pub(crate) fn extract_measurements_to<H: ReadHandler + ?Sized>(&self, qualifier: QualifierCode, handler: &mut H) -> bool") {
           bracket("match self") {
             variations.flatMap(getExtractMatcher).iterator
           }

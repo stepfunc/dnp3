@@ -31,7 +31,7 @@ to send. The bindings keep the separate `AssociationHandler` interface this page
 
 ## AssociationHandler
 
-`AssociationHandler` supplies the time the master sends. Its only method, `getCurrentTime` (`get_current_time` in Rust),
+`AssociationHandler` supplies the time the master sends. Its only method, `getCurrentTime`,
 returns the current UTC time.
 
 Typically you return the system time, synchronized by NTP. You can use another clock, for example in a data concentrator

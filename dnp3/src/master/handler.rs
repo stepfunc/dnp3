@@ -262,8 +262,13 @@ impl<A: MasterApplication> Channel<A> {
         app: A,
     ) -> Result<AssociationHandle<A>, AssociationError> {
         let (promise, rx) = Promise::one_shot();
-        self.send_master_message(MasterMsg::AddAssociation(address, config, app, promise))
-            .await?;
+        self.send_master_message(MasterMsg::AddAssociation(
+            address,
+            config,
+            Box::new(app),
+            promise,
+        ))
+        .await?;
         self.sender
             .reply(rx)
             .await
@@ -819,8 +824,7 @@ pub trait MasterApplication: ReadHandler {
     /// The time to synchronize the outstation to, given the system time when the master needs it
     ///
     /// `clock_time` is the system time, or `None` if it can't be represented as a timestamp. The
-    /// default returns it unchanged. Returning `None` fails the time synchronization with
-    /// `SystemTimeNotAvailable`.
+    /// default returns it unchanged. Returning `None` fails the time synchronization.
     fn current_time(&self, clock_time: Option<Timestamp>) -> Option<Timestamp> {
         clock_time
     }

@@ -241,27 +241,24 @@ impl ReadHandler for ReadEventHandler {
     fn handle_binary_input(
         &mut self,
         _info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (BinaryInput, u16)>,
+        _iter: &mut dyn Iterator<Item = (BinaryInput, u16)>,
     ) {
-        iter.for_each(drop);
         self.push(ReadEvent::BinaryInput);
     }
 
     fn handle_double_bit_binary_input(
         &mut self,
         _info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (DoubleBitBinaryInput, u16)>,
+        _iter: &mut dyn Iterator<Item = (DoubleBitBinaryInput, u16)>,
     ) {
-        iter.for_each(drop);
         self.push(ReadEvent::DoubleBitBinaryInput);
     }
 
     fn handle_analog_input(
         &mut self,
         _info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (AnalogInput, u16)>,
+        _iter: &mut dyn Iterator<Item = (AnalogInput, u16)>,
     ) {
-        iter.for_each(drop);
         self.push(ReadEvent::AnalogInput);
     }
 

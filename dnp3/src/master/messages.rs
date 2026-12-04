@@ -30,7 +30,7 @@ pub(crate) enum MasterMsg<A: MasterApplication> {
     AddAssociation(
         FragmentAddr,
         AssociationConfig,
-        A,
+        Box<A>,
         Promise<Result<(), AssociationError>>,
     ),
     /// Remove an association from the master

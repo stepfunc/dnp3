@@ -18,6 +18,9 @@ use crate::master::{FileAction, FileError, FileReader};
 /// `impl Future` and can be written as `async fn`: the master awaits each one before it goes on,
 /// and waits for nothing else meanwhile, so it doesn't read from the link or check its timers
 /// until the callback completes. The `handle_` methods run synchronously.
+///
+/// The fragment methods are `where Self: Sized` (an implementation doesn't repeat the clause), which
+/// keeps the trait dyn-compatible.
 #[expect(
     unused_variables,
     reason = "the default implementations ignore their arguments"
@@ -27,11 +30,17 @@ pub trait ReadHandler {
     ///
     /// `read_type` provides information about what triggered the call, e.g. response vs unsolicited
     /// `header` provides the full response header
+    ///
+    /// Don't await a request on the same master from it: the master awaits the callback before it
+    /// reads its request queue again, so such a request never completes.
     fn begin_fragment(
         &mut self,
         read_type: ReadType,
         header: ResponseHeader,
-    ) -> impl Future<Output = ()> {
+    ) -> impl Future<Output = ()>
+    where
+        Self: Sized,
+    {
         ready(())
     }
 
@@ -41,12 +50,16 @@ pub trait ReadHandler {
     /// `header` provides the full response header
     ///
     /// A typical use of an `async fn` here is to publish the fragment's values to an async
-    /// channel.
+    /// channel. Don't await a request on the same master from it: the master awaits the callback
+    /// before it reads its request queue again, so such a request never completes.
     fn end_fragment(
         &mut self,
         read_type: ReadType,
         header: ResponseHeader,
-    ) -> impl Future<Output = ()> {
+    ) -> impl Future<Output = ()>
+    where
+        Self: Sized,
+    {
         ready(())
     }
 
@@ -166,186 +179,6 @@ pub trait ReadHandler {
     fn handle_abs_time(&mut self, info: HeaderInfo, time: Timestamp) {}
 }
 
-/// The synchronous methods of a [`ReadHandler`], which measurement extraction calls
-///
-/// Unlike [`ReadHandler`], whose fragment methods return futures, this trait is dyn-compatible, so
-/// one copy of the generated extraction serves the association's handler and every request reader.
-pub(crate) trait MeasurementHandler {
-    fn handle_binary_input(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (BinaryInput, u16)>,
-    );
-    fn handle_double_bit_binary_input(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (DoubleBitBinaryInput, u16)>,
-    );
-    fn handle_binary_output_status(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (BinaryOutputStatus, u16)>,
-    );
-    fn handle_counter(&mut self, info: HeaderInfo, iter: &mut dyn Iterator<Item = (Counter, u16)>);
-    fn handle_frozen_counter(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (FrozenCounter, u16)>,
-    );
-    fn handle_analog_input(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (AnalogInput, u16)>,
-    );
-    fn handle_frozen_analog_input(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (FrozenAnalogInput, u16)>,
-    );
-    fn handle_analog_input_dead_band(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (AnalogInputDeadBand, u16)>,
-    );
-    fn handle_analog_output_status(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (AnalogOutputStatus, u16)>,
-    );
-    fn handle_analog_output_command_event(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (AnalogOutputCommandEvent, u16)>,
-    );
-    fn handle_binary_output_command_event(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (BinaryOutputCommandEvent, u16)>,
-    );
-    fn handle_unsigned_integer(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (UnsignedInteger, u16)>,
-    );
-    fn handle_octet_string<'a>(
-        &mut self,
-        info: HeaderInfo,
-        iter: &'a mut dyn Iterator<Item = (&'a [u8], u16)>,
-    );
-    fn handle_device_attribute(&mut self, info: HeaderInfo, attr: AnyAttribute);
-    fn handle_abs_time(&mut self, info: HeaderInfo, time: Timestamp);
-}
-
-impl<H: ReadHandler> MeasurementHandler for H {
-    fn handle_binary_input(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (BinaryInput, u16)>,
-    ) {
-        ReadHandler::handle_binary_input(self, info, iter)
-    }
-
-    fn handle_double_bit_binary_input(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (DoubleBitBinaryInput, u16)>,
-    ) {
-        ReadHandler::handle_double_bit_binary_input(self, info, iter)
-    }
-
-    fn handle_binary_output_status(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (BinaryOutputStatus, u16)>,
-    ) {
-        ReadHandler::handle_binary_output_status(self, info, iter)
-    }
-
-    fn handle_counter(&mut self, info: HeaderInfo, iter: &mut dyn Iterator<Item = (Counter, u16)>) {
-        ReadHandler::handle_counter(self, info, iter)
-    }
-
-    fn handle_frozen_counter(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (FrozenCounter, u16)>,
-    ) {
-        ReadHandler::handle_frozen_counter(self, info, iter)
-    }
-
-    fn handle_analog_input(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (AnalogInput, u16)>,
-    ) {
-        ReadHandler::handle_analog_input(self, info, iter)
-    }
-
-    fn handle_frozen_analog_input(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (FrozenAnalogInput, u16)>,
-    ) {
-        ReadHandler::handle_frozen_analog_input(self, info, iter)
-    }
-
-    fn handle_analog_input_dead_band(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (AnalogInputDeadBand, u16)>,
-    ) {
-        ReadHandler::handle_analog_input_dead_band(self, info, iter)
-    }
-
-    fn handle_analog_output_status(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (AnalogOutputStatus, u16)>,
-    ) {
-        ReadHandler::handle_analog_output_status(self, info, iter)
-    }
-
-    fn handle_analog_output_command_event(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (AnalogOutputCommandEvent, u16)>,
-    ) {
-        ReadHandler::handle_analog_output_command_event(self, info, iter)
-    }
-
-    fn handle_binary_output_command_event(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (BinaryOutputCommandEvent, u16)>,
-    ) {
-        ReadHandler::handle_binary_output_command_event(self, info, iter)
-    }
-
-    fn handle_unsigned_integer(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (UnsignedInteger, u16)>,
-    ) {
-        ReadHandler::handle_unsigned_integer(self, info, iter)
-    }
-
-    fn handle_octet_string<'a>(
-        &mut self,
-        info: HeaderInfo,
-        iter: &'a mut dyn Iterator<Item = (&'a [u8], u16)>,
-    ) {
-        ReadHandler::handle_octet_string(self, info, iter)
-    }
-
-    fn handle_device_attribute(&mut self, info: HeaderInfo, attr: AnyAttribute) {
-        ReadHandler::handle_device_attribute(self, info, attr)
-    }
-
-    fn handle_abs_time(&mut self, info: HeaderInfo, time: Timestamp) {
-        ReadHandler::handle_abs_time(self, info, time)
-    }
-}
-
 /// The reader of an application that has none
 ///
 /// Name it as [`MasterApplication::RequestReader`](crate::master::MasterApplication::RequestReader)
@@ -384,7 +217,7 @@ impl FileReader for NoReader {
 }
 
 /// Returns false for an attribute whose type doesn't match the one its variation defines
-pub(crate) fn handle_attribute<H: MeasurementHandler + ?Sized>(
+pub(crate) fn handle_attribute<H: ReadHandler + ?Sized>(
     var: Variation,
     qualifier: QualifierCode,
     attr: &Attribute,

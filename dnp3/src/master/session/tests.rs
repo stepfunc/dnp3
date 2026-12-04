@@ -7,6 +7,7 @@
 //! Checks of the master core driven directly, without the Tokio driver
 
 use std::cell::Cell;
+use std::future::Future;
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::Poll;
@@ -19,14 +20,14 @@ use crate::app::format::free_format::FreeFormat;
 use crate::app::format::write::HeaderWriter;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
-use crate::app::{BufferSize, FileStatus, Group70Var4, Group70Var5};
+use crate::app::{BufferSize, FileStatus, Group70Var4, Group70Var5, ResponseHeader};
 use crate::link::EndpointAddress;
 use crate::master::association::{AssociationConfig, AssociationMap, MasterClock};
 use crate::master::build_task;
 use crate::master::messages::AssociationMsgType;
-use crate::master::test_fixtures::{fragment_addr, null, NullHandler};
+use crate::master::test_fixtures::fragment_addr;
 use crate::master::{
-    FileAction, FileError, FileReadConfig, FileReader, MasterApplication, NoReader, ReadHandler,
+    FileAction, FileError, FileReadConfig, FileReader, MasterApplication, ReadHandler, ReadType,
 };
 use crate::transport::TransportResponse;
 use crate::util::clock::{MonotonicClock, MonotonicTime};
@@ -121,6 +122,14 @@ struct LocalReader<'a> {
     data: &'a mut Vec<u8>,
 }
 
+impl ReadHandler for LocalReader<'_> {
+    async fn begin_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) {
+        let blocks = self.blocks.clone();
+        std::future::ready(()).await;
+        drop(blocks);
+    }
+}
+
 impl FileReader for LocalReader<'_> {
     fn opened(&mut self, _size: u32) -> FileAction {
         FileAction::Continue
@@ -139,29 +148,51 @@ impl FileReader for LocalReader<'_> {
     fn completed(&mut self) {}
 }
 
-/// An application whose file reader is a [`LocalReader`]
-struct LocalApplication<'a>(std::marker::PhantomData<&'a ()>);
+/// Neither `Send` nor `'static`, holds `!Send` state across an await, and reads with
+/// [`LocalReader`]s
+struct LocalApplication<'a> {
+    fragments: Rc<Cell<usize>>,
+    log: &'a mut Vec<ReadType>,
+}
 
-impl ReadHandler for LocalApplication<'_> {}
+impl ReadHandler for LocalApplication<'_> {
+    async fn end_fragment(&mut self, read_type: ReadType, _header: ResponseHeader) {
+        let fragments = self.fragments.clone();
+        std::future::ready(()).await;
+        fragments.set(fragments.get().saturating_add(1));
+        self.log.push(read_type);
+    }
+}
 
 impl<'a> MasterApplication for LocalApplication<'a> {
-    type RequestReader = NoReader;
+    type RequestReader = LocalReader<'a>;
     type FileReader = LocalReader<'a>;
 }
 
-// a build check: a `Send` or `'static` bound left on the core, on the application, or on a
-// response task's future stops this from compiling
+/// An unsolicited response with sequence `seq` and no objects
+fn null_unsolicited(seq: u8) -> Vec<u8> {
+    vec![0xD0 | seq, 0x82, 0x00, 0x00]
+}
+
+// a build check: a `Send` or `'static` bound left on the core, on the application or its readers,
+// or on the futures of their callbacks or of a response task stops this from compiling
 #[test]
-fn core_runs_a_borrowed_reader_that_is_not_send() {
+fn core_runs_a_borrowed_application_and_reader_that_are_not_send() {
     let clock = TestClock::new();
     let blocks = Rc::new(Cell::new(0));
+    let fragments = Rc::new(Cell::new(0));
     let mut data = Vec::new();
+    let mut log = Vec::new();
     {
         let reader = LocalReader {
             blocks: blocks.clone(),
             data: &mut data,
         };
-        let mut core = core(LocalApplication(std::marker::PhantomData), &clock);
+        let app = LocalApplication {
+            fragments: fragments.clone(),
+            log: &mut log,
+        };
+        let mut core = core(app, &clock);
         let task =
             build_task::read_file("f.txt".to_string(), FileReadConfig::default(), reader, None);
         let Ok(association) = core.associations().get_mut(OUTSTATION) else {
@@ -174,20 +205,58 @@ fn core_runs_a_borrowed_reader_that_is_not_send() {
         receive(&mut running, &open_response(0));
         send(&mut running);
         receive(&mut running, &last_block_response(1));
+        // the unsolicited response reaches the application while the read waits for its CLOSE
+        send(&mut running);
+        receive(&mut running, &null_unsolicited(0));
     }
     assert_eq!(blocks.get(), 1);
     assert_eq!(data, b"abc");
+    assert_eq!(fragments.get(), 1);
+    assert_eq!(log, [ReadType::Unsolicited]);
+}
+
+/// A reader that holds a large value, so a task that holds it inline is large
+struct LargeReader([u8; 256]);
+
+impl ReadHandler for LargeReader {}
+
+impl FileReader for LargeReader {
+    fn opened(&mut self, _size: u32) -> FileAction {
+        FileAction::Continue
+    }
+
+    fn block_received(
+        &mut self,
+        _block_num: u32,
+        _data: &[u8],
+    ) -> impl Future<Output = FileAction> {
+        std::future::ready(FileAction::Continue)
+    }
+
+    fn aborted(&mut self, _err: FileError) {}
+
+    fn completed(&mut self) {}
+}
+
+/// An application whose readers are [`LargeReader`]s, and whose callbacks are ready at once
+struct LargeReaders;
+
+impl ReadHandler for LargeReaders {}
+
+impl MasterApplication for LargeReaders {
+    type RequestReader = LargeReader;
+    type FileReader = LargeReader;
 }
 
 /// The most the future of `handle_input` may take for an application whose callbacks are ready at
-/// once, as the bindings' are: what it took before the application became a type parameter, with
-/// room for a little growth, but not for a buffer held across an await
+/// once, as the bindings' are: what it took before the application became a type parameter. The
+/// readers' size doesn't count, so a large one can't make every input's future larger
 const HANDLE_INPUT_FUTURE_BUDGET: usize = 2672;
 
 #[test]
 fn handle_input_future_fits_its_budget() {
     let clock = TestClock::new();
-    let mut core: MasterCore<NullHandler, _> = core(null(), &clock);
+    let mut core = core(LargeReaders, &clock);
     let (mut running, _span) = core.schedule();
     let fragment = open_response(0);
     let response = ParsedFragment::parse(ParseOptions::default(), &fragment)

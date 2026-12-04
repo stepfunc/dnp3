@@ -31,7 +31,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let (_server, task) = server.bind().await?;
     tokio::spawn(task.run(ConnectionHandler {
-        associations: Default::default(),
+        sessions: Default::default(),
+        starts: 0,
     }));
     // ANCHOR_END: create_master_tcp_server
 
@@ -46,12 +47,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// The association of each outstation's session, by the outstation's link address. A session
-/// that replaces another from the same address drops the old one's handle, which ends it.
-type Associations = Arc<Mutex<HashMap<u16, AssociationHandle<NullApplication>>>>;
+/// The latest session of each outstation, by its link address
+struct Session {
+    /// which start it was, to tell it from a session it replaced
+    start: u64,
+    /// set once the session's channel is set up
+    association: Option<AssociationHandle<NullApplication>>,
+}
+
+/// A session that replaces another from the same address drops the old one's handle, which ends it
+type Sessions = Arc<Mutex<HashMap<u16, Session>>>;
 
 struct ConnectionHandler {
-    associations: Associations,
+    sessions: Sessions,
+    /// how many sessions have started
+    starts: u64,
 }
 
 // ANCHOR: start_channel
@@ -111,13 +121,29 @@ impl dnp3::tcp::ConnectionHandler for ConnectionHandler {
     ) {
         tracing::info!("start with source = {source} dest = {destination}");
 
+        // recorded here, in the order sessions start, since their setups can finish in any order
+        self.starts += 1;
+        let start = self.starts;
+        self.sessions.lock().unwrap().insert(
+            source,
+            Session {
+                start,
+                association: None,
+            },
+        );
+
         // the session runs first: setting up its channel waits for it
         tokio::spawn(session.run());
-        let associations = self.associations.clone();
+        let sessions = self.sessions.clone();
         tokio::spawn(async move {
             match setup_channel(channel, source).await {
                 Ok(association) => {
-                    associations.lock().unwrap().insert(source, association);
+                    // a session that a newer one replaced while it was set up is dropped
+                    if let Some(latest) = sessions.lock().unwrap().get_mut(&source) {
+                        if latest.start == start {
+                            latest.association = Some(association);
+                        }
+                    }
                 }
                 Err(err) => {
                     tracing::warn!("channel setup failed: {err}");

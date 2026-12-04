@@ -18,7 +18,7 @@ mod builder;
 pub(crate) mod error;
 pub(crate) mod file;
 mod handler;
-pub(crate) mod read_handler;
+mod read_handler;
 mod request;
 
 pub(crate) mod build_task;

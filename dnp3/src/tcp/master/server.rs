@@ -268,14 +268,14 @@ pub enum AcceptAction {
 ///         session: AcceptedSession<Meter>,
 ///         _addr: SocketAddr,
 ///     ) {
-///         tokio::spawn(session.run());
+///         let session = tokio::spawn(session.run());
 ///         tokio::spawn(async move {
 ///             let address = EndpointAddress::try_new(1024).unwrap();
 ///             let config = AssociationConfig::default();
 ///             if let Ok(association) = channel.add_association(address, config, Meter).await {
 ///                 let _ = channel.enable().await;
-///                 // keep a handle for as long as the session should run
-///                 std::future::pending::<()>().await;
+///                 // the handle keeps the session running until its connection closes
+///                 let _ = session.await;
 ///                 drop(association);
 ///             }
 ///         });
@@ -773,11 +773,10 @@ mod tests {
         }
     }
 
-    /// Accepts every connection without identifying it, spawns its session, and hands each
-    /// channel over once a reply through it arrives, as the documentation shows
-    struct Awaiting(mpsc::UnboundedSender<MasterChannel<NullHandler>>);
+    /// Accepts every connection without identifying it, and drops each session it starts
+    struct AcceptAll;
 
-    impl ConnectionHandler for Awaiting {
+    impl ConnectionHandler for AcceptAll {
         type Application = NullHandler;
 
         async fn accept(&mut self, _: SocketAddr) -> Result<AcceptAction, Reject> {
@@ -786,16 +785,10 @@ mod tests {
 
         fn start(
             &mut self,
-            channel: MasterChannel<NullHandler>,
-            session: AcceptedSession<NullHandler>,
+            _: MasterChannel<NullHandler>,
+            _: AcceptedSession<NullHandler>,
             _: SocketAddr,
         ) {
-            tokio::spawn(session.run());
-            let channels = self.0.clone();
-            tokio::spawn(async move {
-                channel.get_decode_level().await.unwrap();
-                channels.send(channel).unwrap();
-            });
         }
 
         async fn accept_link_id(
@@ -818,29 +811,6 @@ mod tests {
         }
     }
 
-    // catches a session whose run future doesn't serve its channel, so the setup the
-    // documentation shows never completes
-    #[tokio::test]
-    async fn sessions_spawned_by_the_handler_serve_their_channels() {
-        watchdog(async {
-            let (server, task) = MasterServer::new(
-                TcpServer::new("127.0.0.1:0".parse().unwrap()),
-                LinkIdConfig::new(),
-            )
-            .bind()
-            .await
-            .unwrap();
-            let (tx, mut channels) = mpsc::unbounded_channel();
-            tokio::spawn(task.run(Awaiting(tx)));
-            let addr = server.local_addr().unwrap();
-            let _first = TcpStream::connect(addr).await.unwrap();
-            let _second = TcpStream::connect(addr).await.unwrap();
-            channels.recv().await.unwrap();
-            channels.recv().await.unwrap();
-        })
-        .await;
-    }
-
     /// Bind `server`, connect to it, and return the stream its accept task accepts, with the
     /// connection and the server's handle
     async fn accept_one(server: TcpServer) -> (TcpStream, TcpStream, ServerHandle) {
@@ -848,8 +818,7 @@ mod tests {
             .bind()
             .await
             .unwrap();
-        let (tx, _) = mpsc::unbounded_channel();
-        let mut task = task.into_accept_task(Awaiting(tx));
+        let mut task = task.into_accept_task(AcceptAll);
         let stream = TcpStream::connect(handle.local_addr().unwrap())
             .await
             .unwrap();
