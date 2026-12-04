@@ -5,30 +5,37 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use crate::app::format::write::HeaderWriter;
 use crate::app::{Period, Shutdown};
+use crate::link::EndpointAddress;
 use crate::master::association::Next;
-use crate::master::error::{PollError, PollErrorKind, TaskErrorKind};
-use crate::master::handler::AssociationHandle;
-use crate::master::request::ReadRequest;
-use crate::master::MasterApplication;
-
-use crate::master::completion::Complete;
+use crate::master::error::{PollError, TaskErrorKind};
+use crate::master::handler::Channel;
 use crate::master::promise::Promise;
+use crate::master::request::{PollRequest, ReadRequest};
+use crate::master::MasterApplication;
 use crate::util::clock::MonotonicTime;
 
-/// Periodic poll representation
-#[derive(Clone)]
-pub(crate) struct Poll {
-    /// Unique ID of the poll
-    pub(crate) id: u64,
+/// The id of a poll: its association, and the serial the master gives the poll when it's added
+///
+/// Serials come from one sequence for the whole master, so an id doesn't name a poll of another
+/// association, or a poll added after its association was removed and added again. The sequence
+/// wraps after 2^64 polls.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PollId {
+    pub(crate) address: EndpointAddress,
+    pub(crate) serial: u64,
+}
+
+/// A periodic poll of an association
+struct Poll {
     /// Read request to perform
-    request: ReadRequest,
+    request: PollRequest,
     /// Period to wait between two polls
     period: Period,
-    /// Next instant to send the request, `None` past the end of time or once disabled
+    /// Next instant to send the request: `None` until the master starts, past the end of time, or
+    /// once disabled
     next: Option<MonotonicTime>,
     /// How many times the poll was demanded, so a run can tell if it was demanded meanwhile
     demands: u64,
@@ -39,8 +46,25 @@ pub(crate) struct Poll {
 /// A run of a poll: which poll, and how many times it was demanded when the run started
 #[derive(Copy, Clone)]
 pub(crate) struct PollRun {
-    pub(crate) id: u64,
+    pub(crate) serial: u64,
     demands: u64,
+}
+
+/// A poll that's due: its run, and the request the run sends
+pub(crate) struct ActivePoll {
+    run: PollRun,
+    request: PollRequest,
+}
+
+impl ActivePoll {
+    /// This run of the poll
+    pub(crate) fn run(&self) -> PollRun {
+        self.run
+    }
+
+    pub(crate) fn format(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+        self.request.format(writer)
+    }
 }
 
 /// The time one period after `now`, or `None` past the end of time
@@ -48,38 +72,53 @@ fn after(period: Period, now: MonotonicTime) -> Option<MonotonicTime> {
     now.checked_add(period.into())
 }
 
-/// Map of all the polls of an association
+/// Map of all the polls of an association, by serial
 pub(crate) struct PollMap {
-    id: u64,
     polls: BTreeMap<u64, Poll>,
 }
 
 impl PollMap {
     pub(crate) fn new() -> Self {
         Self {
-            id: 0,
             polls: BTreeMap::new(),
         }
     }
 
+    /// Add a poll whose first run is one period after `now`, or, if the master hasn't started, one
+    /// period after it does
     pub(crate) fn add(
         &mut self,
-        request: ReadRequest,
-        period: Duration,
-        now: MonotonicTime,
-    ) -> u64 {
-        let id = self.id;
-        self.id = self.id.wrapping_add(1);
-        self.polls.insert(id, Poll::new(id, request, period, now));
-        id
+        serial: u64,
+        request: PollRequest,
+        period: Period,
+        now: Option<MonotonicTime>,
+    ) {
+        let poll = Poll {
+            request,
+            period,
+            next: now.and_then(|now| after(period, now)),
+            demands: 0,
+            disabled: false,
+        };
+        self.polls.insert(serial, poll);
     }
 
-    pub(crate) fn remove(&mut self, id: u64) -> bool {
-        self.polls.remove(&id).is_some()
+    /// Start the timers of the polls added before the master started at `now`. A poll demanded
+    /// meanwhile stays due.
+    pub(crate) fn start(&mut self, now: MonotonicTime) {
+        for poll in self.polls.values_mut() {
+            if poll.next.is_none() && !poll.disabled {
+                poll.next = after(poll.period, now);
+            }
+        }
     }
 
-    pub(crate) fn demand(&mut self, id: u64, now: MonotonicTime) -> bool {
-        if let Some(poll) = self.polls.get_mut(&id) {
+    pub(crate) fn remove(&mut self, serial: u64) -> bool {
+        self.polls.remove(&serial).is_some()
+    }
+
+    pub(crate) fn demand(&mut self, serial: u64, now: MonotonicTime) -> bool {
+        if let Some(poll) = self.polls.get_mut(&serial) {
             poll.demand(now);
             true
         } else {
@@ -90,7 +129,7 @@ impl PollMap {
     /// Schedule the poll after `run` completes: one period later, or at once if it was demanded
     /// while it ran
     pub(crate) fn complete(&mut self, run: PollRun, now: MonotonicTime) {
-        if let Some(x) = self.polls.get_mut(&run.id) {
+        if let Some(x) = self.polls.get_mut(&run.serial) {
             if x.demands == run.demands {
                 x.reset_next(now)
             }
@@ -100,20 +139,27 @@ impl PollMap {
     /// Disable the poll of `run`, whose request can't be formatted: it stays until it's removed,
     /// but never runs again
     pub(crate) fn disable(&mut self, run: PollRun) {
-        if let Some(x) = self.polls.get_mut(&run.id) {
+        if let Some(x) = self.polls.get_mut(&run.serial) {
             x.disable();
         }
     }
 
-    pub(crate) fn next(&self, now: MonotonicTime) -> Next<Poll> {
+    /// The poll due at `now`, sharing its request, or when the next one is
+    pub(crate) fn next(&self, now: MonotonicTime) -> Next<ActivePoll> {
         let mut earliest: Option<MonotonicTime> = None;
 
-        for poll in self.polls.values() {
+        for (serial, poll) in &self.polls {
             if poll.is_ready(now) {
-                return Next::Now(poll.clone());
+                return Next::Now(ActivePoll {
+                    run: PollRun {
+                        serial: *serial,
+                        demands: poll.demands,
+                    },
+                    request: poll.request.clone(),
+                });
             }
 
-            if let Some(x) = poll.next() {
+            if let Some(x) = poll.next {
                 earliest = Some(earliest.map_or(x, |e| e.min(x)));
             }
         }
@@ -126,31 +172,7 @@ impl PollMap {
 }
 
 impl Poll {
-    pub(crate) fn new(id: u64, request: ReadRequest, period: Duration, now: MonotonicTime) -> Self {
-        let period = Period::saturating(period);
-        Self {
-            id,
-            request,
-            period,
-            next: after(period, now),
-            demands: 0,
-            disabled: false,
-        }
-    }
-
-    /// This run of the poll
-    pub(crate) fn run(&self) -> PollRun {
-        PollRun {
-            id: self.id,
-            demands: self.demands,
-        }
-    }
-
-    pub(crate) fn format(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
-        self.request.format(writer)
-    }
-
-    pub(crate) fn demand(&mut self, now: MonotonicTime) {
+    fn demand(&mut self, now: MonotonicTime) {
         if self.disabled {
             return;
         }
@@ -163,37 +185,28 @@ impl Poll {
         self.next = None;
     }
 
-    pub(crate) fn reset_next(&mut self, now: MonotonicTime) {
+    fn reset_next(&mut self, now: MonotonicTime) {
         self.next = after(self.period, now)
     }
 
-    pub(crate) fn is_ready(&self, now: MonotonicTime) -> bool {
+    fn is_ready(&self, now: MonotonicTime) -> bool {
         if let Some(next) = self.next {
             return next <= now;
         }
         false
     }
-
-    pub(crate) fn next(&self) -> Option<MonotonicTime> {
-        self.next
-    }
 }
 
 pub(crate) enum PollMsg {
     /// replies with the id of the new poll
-    AddPoll(ReadRequest, Duration, Promise<Result<u64, PollError>>),
-    RemovePoll(u64),
-    Demand(u64),
-}
-
-impl PollMsg {
-    pub(crate) fn on_error(self, err: PollErrorKind) {
-        match self {
-            PollMsg::AddPoll(_, _, callback) => callback.complete(Err(err.into())),
-            PollMsg::RemovePoll(_) => {}
-            PollMsg::Demand(_) => {}
-        }
-    }
+    Add(
+        EndpointAddress,
+        ReadRequest,
+        Period,
+        Promise<Result<PollId, PollError>>,
+    ),
+    Remove(PollId),
+    Demand(PollId),
 }
 
 /// Handle to a poll bound to a master association
@@ -202,15 +215,15 @@ impl PollMsg {
 /// keeps the master running while it exists.
 #[must_use = "dropping the handle leaves the poll running, but the master shuts down once its channel and every handle to it are dropped"]
 pub struct PollHandle<A: MasterApplication> {
-    association: AssociationHandle<A>,
-    pub(crate) id: u64,
+    channel: Channel<A>,
+    pub(crate) id: PollId,
 }
 
 // written out, since a derive would require `A: Clone`
 impl<A: MasterApplication> Clone for PollHandle<A> {
     fn clone(&self) -> Self {
         Self {
-            association: self.association.clone(),
+            channel: self.channel.clone(),
             id: self.id,
         }
     }
@@ -225,23 +238,23 @@ impl<A: MasterApplication> std::fmt::Debug for PollHandle<A> {
 }
 
 impl<A: MasterApplication> PollHandle<A> {
-    pub(crate) fn new(association: AssociationHandle<A>, id: u64) -> Self {
-        Self { association, id }
+    pub(crate) fn new(channel: Channel<A>, id: PollId) -> Self {
+        Self { channel, id }
     }
 
     /// Flag the poll for immediate execution prior to its period elapsing
     ///
     /// If the poll is running, it runs again as soon as that run completes.
     pub async fn demand(&self) -> Result<(), Shutdown> {
-        self.association
+        self.channel
             .send_poll_message(PollMsg::Demand(self.id))
             .await
     }
 
     /// Remove the poll from the association
     pub async fn remove(self) -> Result<(), Shutdown> {
-        self.association
-            .send_poll_message(PollMsg::RemovePoll(self.id))
+        self.channel
+            .send_poll_message(PollMsg::Remove(self.id))
             .await
     }
 }

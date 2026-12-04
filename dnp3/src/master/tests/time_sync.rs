@@ -22,8 +22,9 @@ use crate::app::{
 };
 use crate::decode::DecodeLevel;
 use crate::link::{LinkConfig, LinkErrorMode};
-use crate::master::association::{AssociationConfig, AssociationMap};
+use crate::master::association::AssociationConfig;
 use crate::master::error::{TaskErrorKind, TimeSyncErrorKind};
+use crate::master::session::core::MasterCore;
 use crate::master::session::task::MasterTask;
 use crate::master::test_fixtures::{fragment_addr, SYSTEM_TIME};
 use crate::master::tests::harness::AssocInfoEvent;
@@ -828,26 +829,26 @@ async fn time_syncs_that_keep_failing_to_start_do_not_hold_up_handle_requests() 
             .auto_time_sync(Some(TimeSyncProcedure::Lan))
             .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
         let clock = TokioClock::new();
-        let mut associations = AssociationMap::new();
+        let channel_config = MasterChannelConfig::new(MasterConfig::new(MASTER))
+            .decode_level(DecodeLevel::nothing());
+        let mut core = MasterCore::new(channel_config.master.tx_buffer_size);
         for address in [OUTSTATION, OTHER] {
             let app = SlowFailures { slow: slow.clone() };
-            associations
-                .register(fragment_addr(address), config, app, Now::read(&clock))
+            core.add_association(fragment_addr(address), config, app, Now::read(&clock))
                 .unwrap();
-            associations
+            core.associations()
                 .get_mut(address)
                 .ok()
                 .unwrap()
                 .on_need_time_observed();
         }
         let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
-        let mut task = MasterTask::with_associations(
+        let mut task: MasterTask<_> = MasterTask::with_transport(
             Enabled::Yes,
             clock,
-            associations,
+            core,
             LinkConfig::stream(LinkErrorMode::Discard),
-            MasterChannelConfig::new(MasterConfig::new(MASTER))
-                .decode_level(DecodeLevel::nothing()),
+            channel_config,
             rx,
         );
         let (io, _io_handle) = sfio_tokio_mock_io::mock();

@@ -223,6 +223,7 @@ pub(crate) fn define(
         .doc(
             doc("Add a periodic poll to an association")
                 .details("Each result of the poll will be sent to the {interface:read_handler} of the association.")
+                .details("Fails with {enum:param_error.invalid_poll_request} if the request doesn't fit in the master's transmit buffer or names an undefined variation.")
         )?
         .build()?;
 
@@ -710,7 +711,7 @@ fn define_poll_id(lib: &mut LibraryBuilder) -> BackTraced<UniversalStructHandle>
         .add(
             "id",
             Primitive::U64,
-            "Unique poll id assigned by the association",
+            "Unique poll id assigned by the master",
         )?
         .doc("Poll identifier")?
         .end_fields()?

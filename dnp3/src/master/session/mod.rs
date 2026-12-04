@@ -12,7 +12,7 @@
 //! for handle messages, the deadline and the transport, and passes each fragment to it, in the
 //! tracing span of the task in progress.
 
-mod core;
+pub(crate) mod core;
 mod phase;
 pub(crate) mod read;
 mod started;

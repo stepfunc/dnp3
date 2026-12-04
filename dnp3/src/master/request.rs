@@ -4,9 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::attr::{AttrSet, OwnedAttribute};
-use std::ops::BitAnd;
+use std::ops::{BitAnd, Deref};
+use std::sync::Arc;
 
+use crate::app::attr::{AttrSet, OwnedAttribute};
 use crate::app::control::CommandStatus;
 use crate::app::format::write::HeaderWriter;
 use crate::app::gen::prefixed::PrefixedVariation;
@@ -279,15 +280,21 @@ pub struct ReadRequest {
     inner: ReadInner,
 }
 
-/// Single headers and class scans don't allocate, since polls clone their request every period
+/// Single headers and class scans are stored inline. Several headers are kept in `H`: a `Vec`
+/// while a request is built, shared once a poll's request is frozen
 #[derive(Clone, Debug, Default)]
-enum ReadInner {
+enum ReadInner<H = Vec<ReadHeader>> {
     #[default]
     Empty,
     Single(ReadHeader),
     ClassScan(Classes),
-    Multiple(Vec<ReadHeader>),
+    Multiple(H),
 }
+
+/// The READ of a poll, frozen when the poll is added. A request with several headers shares them,
+/// so a run of the poll copies a reference to them instead of allocating.
+#[derive(Clone, Debug)]
+pub(crate) struct PollRequest(ReadInner<Arc<[ReadHeader]>>);
 
 impl ReadRequest {
     /// Construct a request with no headers
@@ -347,23 +354,7 @@ impl ReadRequest {
     }
 
     pub(crate) fn format(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
-        match &self.inner {
-            ReadInner::Empty => {}
-            ReadInner::Single(header) => {
-                header.validate()?;
-                header.format(writer)?;
-            }
-            ReadInner::ClassScan(classes) => classes.write(writer)?,
-            ReadInner::Multiple(headers) => {
-                for header in headers {
-                    header.validate()?;
-                }
-                for header in headers {
-                    header.format(writer)?;
-                }
-            }
-        }
-        Ok(())
+        self.inner.format(writer)
     }
 
     fn add(self, header: ReadHeader) -> Self {
@@ -376,6 +367,51 @@ impl ReadRequest {
             }
         };
         Self { inner }
+    }
+}
+
+impl PollRequest {
+    pub(crate) fn format(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+        self.0.format(writer)
+    }
+}
+
+/// A request built with class scans, such as `Classes::none()`, can hold no header or one in the
+/// form for several: frozen, it holds them inline, as one built otherwise does
+impl From<ReadRequest> for PollRequest {
+    fn from(request: ReadRequest) -> Self {
+        Self(match request.inner {
+            ReadInner::Empty => ReadInner::Empty,
+            ReadInner::Single(header) => ReadInner::Single(header),
+            ReadInner::ClassScan(classes) => ReadInner::ClassScan(classes),
+            ReadInner::Multiple(headers) => match headers.as_slice() {
+                [] => ReadInner::Empty,
+                [header] => ReadInner::Single(*header),
+                _ => ReadInner::Multiple(Arc::from(headers)),
+            },
+        })
+    }
+}
+
+impl<H: Deref<Target = [ReadHeader]>> ReadInner<H> {
+    fn format(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+        match self {
+            ReadInner::Empty => {}
+            ReadInner::Single(header) => {
+                header.validate()?;
+                header.format(writer)?;
+            }
+            ReadInner::ClassScan(classes) => classes.write(writer)?,
+            ReadInner::Multiple(headers) => {
+                for header in headers.iter() {
+                    header.validate()?;
+                }
+                for header in headers.iter() {
+                    header.format(writer)?;
+                }
+            }
+        }
+        Ok(())
     }
 }
 

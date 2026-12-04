@@ -31,7 +31,9 @@ A `ReadRequest` holds only what a READ can carry. Requests that freeze or write 
 ## Polls
 
 Add a poll to an association with the request and the period. You usually add polls before calling
-`MasterChannel.enable()`, though you can add or remove them at any time.
+`MasterChannel.enable()`, though you can add or remove them at any time. A poll whose request doesn't fit in the
+master's transmit buffer or names an undefined variation isn't added: in Rust `add_poll` returns an error, and the
+bindings report `InvalidPollRequest`.
 
 <Tabs
 groupId="language"
@@ -81,7 +83,8 @@ values={[
 </TabItem>
 </Tabs>
 
-In Rust, `add_poll` returns a `PollHandle`: call `demand()` on it to make the poll due at once, or `remove()` to remove it.
+In Rust, `add_poll` returns a `Result` with a `PollHandle`: call `demand()` on it to make the poll due at once, or
+`remove()` to remove it.
 The bindings return a poll id that you pass to `MasterChannel.demandPoll()` and `MasterChannel.removePoll()`.
 
 See [Scheduling](./scheduling.mdx) for when polls run and how they share the channel with other requests.

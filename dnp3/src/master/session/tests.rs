@@ -25,15 +25,15 @@ use crate::app::gen::count::CountVariation;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
 use crate::app::{
-    BufferSize, FileStatus, FunctionCode, Group70Var4, Group70Var5, ResponseHeader, RetryStrategy,
-    Sequence, Timeout, Timestamp, Variation,
+    BufferSize, FileStatus, FunctionCode, Group70Var4, Group70Var5, Period, ResponseHeader,
+    RetryStrategy, Sequence, Timeout, Timestamp, Variation,
 };
 use crate::link::EndpointAddress;
-use crate::master::association::{AssociationConfig, AssociationMap};
+use crate::master::association::AssociationConfig;
 use crate::master::build_task;
 use crate::master::completion::Completions;
-use crate::master::error::{BadEncoding, TaskErrorKind, TimeSyncError};
-use crate::master::poll::PollMsg;
+use crate::master::error::{BadEncoding, PollErrorKind, TaskErrorKind, TimeSyncError};
+use crate::master::poll::PollId;
 use crate::master::promise::{Promise, PromiseFamily};
 use crate::master::request::{
     Classes, CommandBuilder, CommandSupport, ReadRequest, TimeSyncProcedure,
@@ -109,16 +109,16 @@ fn core<A: MasterApplication>(app: A) -> MasterCore<A, PromiseFamily> {
     core_with(app, AssociationConfig::quiet())
 }
 
-/// A core with one association with `config`, whose application is `app`
+/// A core started at [`START`] with one association with `config`, whose application is `app`
 fn core_with<A: MasterApplication, S: Completions>(
     app: A,
     config: AssociationConfig,
 ) -> MasterCore<A, S> {
-    let mut associations = AssociationMap::new();
-    associations
-        .register(fragment_addr(OUTSTATION), config, app, START)
+    let mut core = MasterCore::new(BufferSize::min());
+    core.start(START);
+    core.add_association(fragment_addr(OUTSTATION), config, app, START)
         .unwrap();
-    MasterCore::new(BufferSize::min(), associations)
+    core
 }
 
 /// Queue a user request on the core's association
@@ -745,26 +745,23 @@ impl MasterApplication for SlowReads<'_> {
 }
 
 /// A core with one quiet association, whose application is `app`, and its `polls`
-fn core_with_polls<A: MasterApplication, P: IntoIterator<Item = (ReadRequest, Duration)>>(
+fn core_with_polls<A: MasterApplication, P: IntoIterator<Item = (ReadRequest, Period)>>(
     app: A,
     polls: P,
 ) -> MasterCore<A, PromiseFamily> {
-    let mut associations = AssociationMap::new();
-    associations
-        .register_with_polls(
-            fragment_addr(OUTSTATION),
-            AssociationConfig::quiet(),
-            app,
-            polls,
-            START,
-        )
-        .unwrap();
-    MasterCore::new(BufferSize::min(), associations)
+    let mut core = core(app);
+    for (request, period) in polls {
+        core.add_poll(OUTSTATION, request, period, START).unwrap();
+    }
+    core
 }
 
 /// A class 0 read every `period`
-fn class0_poll(period: Duration) -> (ReadRequest, Duration) {
-    (ReadRequest::new().add_classes(Classes::class0()), period)
+fn class0_poll(period: Duration) -> (ReadRequest, Period) {
+    (
+        ReadRequest::new().add_classes(Classes::class0()),
+        Period::saturating(period),
+    )
 }
 
 /// Run a ten-second class 0 poll whose read callbacks take five seconds, answering it with
@@ -862,31 +859,75 @@ fn too_large_to_format() -> ReadRequest {
     })
 }
 
-/// Demand the poll with `id` of the core's association at `now`
-fn demand_poll<A: MasterApplication>(core: &mut MasterCore<A, PromiseFamily>, id: u64, now: Now) {
-    let Ok(association) = core.associations().get_mut(OUTSTATION) else {
-        panic!("no association");
-    };
-    association.process_poll_message(now, PollMsg::Demand(id));
+/// The start or failure of a task, as the application is told
+#[derive(Debug, PartialEq)]
+enum TaskEvent {
+    Start(TaskType, FunctionCode, Sequence),
+    Fail(TaskType, TaskError),
+}
+
+/// An application that records the starts and failures of its tasks
+struct TaskEvents<'a> {
+    events: &'a Cell<Vec<TaskEvent>>,
+}
+
+impl TaskEvents<'_> {
+    fn push(&self, event: TaskEvent) {
+        let mut events = self.events.take();
+        events.push(event);
+        self.events.set(events);
+    }
+}
+
+impl ReadHandler for TaskEvents<'_> {}
+
+impl MasterApplication for TaskEvents<'_> {
+    type RequestReader = NoReader;
+    type FileReader = NoReader;
+
+    fn on_task_start(&mut self, task_type: TaskType, function: FunctionCode, seq: Sequence) {
+        self.push(TaskEvent::Start(task_type, function, seq));
+    }
+
+    fn on_task_fail(&mut self, task_type: TaskType, error: TaskError) {
+        self.push(TaskEvent::Fail(task_type, error));
+    }
 }
 
 // catches a poll whose request can't be formatted that runs again, after a period or on demand:
-// it would fail each time
+// it would fail each time, and one that fails without telling the application that the task it
+// started ended. The core refuses such a poll when it's added, so this one is added to the
+// association map, which doesn't check
 #[test]
 fn a_periodic_poll_that_cannot_be_formatted_never_runs_again() {
     let _bound = WallClockBound::new();
     let failed = after(Duration::from_secs(1));
     let period = Duration::from_secs(10);
-    let mut core = core_with_polls(
-        null(),
-        [
-            (too_large_to_format(), Duration::from_secs(1)),
-            class0_poll(period),
-        ],
-    );
+    let events = Cell::new(Vec::new());
+    let mut core = core(TaskEvents { events: &events });
+    let unformattable = core
+        .associations()
+        .add_poll(
+            OUTSTATION,
+            too_large_to_format().into(),
+            Period::saturating(Duration::from_secs(1)),
+            START,
+        )
+        .ok()
+        .unwrap();
+    let (request, other_period) = class0_poll(period);
+    core.add_poll(OUTSTATION, request, other_period, START)
+        .unwrap();
 
     assert_eq!(poll(&mut core, failed), Polled::Repoll);
-    demand_poll(&mut core, 0, failed);
+    assert_eq!(
+        events.take(),
+        [
+            TaskEvent::Start(TaskType::PeriodicPoll, FunctionCode::Read, Sequence::new(0)),
+            TaskEvent::Fail(TaskType::PeriodicPoll, TaskErrorKind::WriteError.into()),
+        ]
+    );
+    core.demand_poll(unformattable, failed).unwrap();
     assert_eq!(
         poll(&mut core, failed),
         Polled::Wait(Some(after(period).monotonic))
@@ -917,28 +958,28 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
     let time_sync = AssociationConfig::quiet()
         .auto_time_sync(Some(TimeSyncProcedure::Lan))
         .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
-    let mut associations = AssociationMap::<_, TestCompletions>::new();
+    let mut core = MasterCore::<_, TestCompletions>::new(BufferSize::min());
+    core.start(START);
     for address in [1, 2] {
         let address = EndpointAddress::raw(address);
-        associations
-            .register(fragment_addr(address), time_sync, app(), START)
+        core.add_association(fragment_addr(address), time_sync, app(), START)
             .unwrap();
-        associations
+        core.associations()
             .get_mut(address)
             .ok()
             .unwrap()
             .on_need_time_observed();
     }
-    associations
-        .register_with_polls(
-            fragment_addr(EndpointAddress::raw(3)),
-            AssociationConfig::quiet(),
-            app(),
-            [class0_poll(retry)],
-            START,
-        )
-        .unwrap();
-    let mut core = MasterCore::new(BufferSize::min(), associations);
+    let polled = EndpointAddress::raw(3);
+    core.add_association(
+        fragment_addr(polled),
+        AssociationConfig::quiet(),
+        app(),
+        START,
+    )
+    .unwrap();
+    let (request, period) = class0_poll(retry);
+    core.add_poll(polled, request, period, START).unwrap();
 
     assert_eq!(poll(&mut core, clock.now()), Polled::Repoll);
     assert_eq!(poll(&mut core, clock.now()), Polled::Repoll);
@@ -1385,4 +1426,140 @@ fn queued_requests_fail_in_order_when_the_session_ends_without_task_callbacks() 
             Event::Completed("second", false)
         ]
     );
+}
+
+/// Add a class 0 poll every ten seconds to the association with `address`
+fn add_class0_poll<A: MasterApplication, S: Completions>(
+    core: &mut MasterCore<A, S>,
+    address: EndpointAddress,
+) -> PollId {
+    let (request, period) = class0_poll(Duration::from_secs(10));
+    core.add_poll(address, request, period, START).unwrap()
+}
+
+// catches poll serials numbered per association: the stale id of a poll of the removed
+// association would name the poll of the association added again with its address
+#[test]
+fn a_poll_of_a_removed_association_is_not_found_once_its_address_is_added_again() {
+    let _bound = WallClockBound::new();
+    let mut core = core(null());
+    let stale = add_class0_poll(&mut core, OUTSTATION);
+    core.associations().remove(OUTSTATION);
+    core.add_association(
+        fragment_addr(OUTSTATION),
+        AssociationConfig::quiet(),
+        null(),
+        START,
+    )
+    .unwrap();
+    let current = add_class0_poll(&mut core, OUTSTATION);
+
+    assert_eq!(
+        core.demand_poll(stale, START),
+        Err(PollErrorKind::NoSuchPoll(stale))
+    );
+    assert_eq!(
+        core.remove_poll(stale),
+        Err(PollErrorKind::NoSuchPoll(stale))
+    );
+    // the current poll was neither demanded nor removed
+    assert_eq!(
+        poll(&mut core, START),
+        Polled::Wait(Some(after(Duration::from_secs(10)).monotonic))
+    );
+    assert_eq!(core.remove_poll(current), Ok(()));
+}
+
+// catches a poll found by its serial alone, or by serials numbered per association: the id of one
+// association's poll, paired with another association, would demand a poll
+#[test]
+fn a_poll_id_paired_with_another_association_is_not_found() {
+    let _bound = WallClockBound::new();
+    let mut core = core(null());
+    let other = EndpointAddress::raw(2048);
+    core.add_association(
+        fragment_addr(other),
+        AssociationConfig::quiet(),
+        null(),
+        START,
+    )
+    .unwrap();
+    let id = add_class0_poll(&mut core, OUTSTATION);
+    add_class0_poll(&mut core, other);
+    let wrong = PollId {
+        address: other,
+        serial: id.serial,
+    };
+
+    assert_eq!(
+        core.demand_poll(wrong, START),
+        Err(PollErrorKind::NoSuchPoll(wrong))
+    );
+    assert_eq!(
+        poll(&mut core, START),
+        Polled::Wait(Some(after(Duration::from_secs(10)).monotonic))
+    );
+}
+
+// catches a start that starts the timer of every poll, including one demanded before: it would
+// wait a period after the start instead of running at once
+#[test]
+fn a_poll_demanded_before_the_master_starts_runs_when_it_starts() {
+    let _bound = WallClockBound::new();
+    let mut core = MasterCore::<_, TestCompletions>::new(BufferSize::min());
+    core.add_association(
+        fragment_addr(OUTSTATION),
+        AssociationConfig::quiet(),
+        null(),
+        START,
+    )
+    .unwrap();
+    let id = add_class0_poll(&mut core, OUTSTATION);
+    core.demand_poll(id, START).unwrap();
+
+    let started = after(Duration::from_secs(5));
+    core.start(started);
+    assert_eq!(poll(&mut core, started), Polled::Transmit);
+}
+
+/// The request staged at `now`, left staged
+fn staged<A: MasterApplication, S: Completions>(core: &mut MasterCore<A, S>, now: Now) -> Vec<u8> {
+    let Output::Transmit(tx) = core.poll(now) else {
+        panic!("nothing to transmit");
+    };
+    let Outbound::Fragment { bytes, .. } = tx.outbound() else {
+        panic!("not a fragment");
+    };
+    bytes.to_vec()
+}
+
+/// A read with two headers, which a poll shares rather than holding inline
+fn two_headers() -> ReadRequest {
+    ReadRequest::new()
+        .add_all_objects(Variation::Group1Var2)
+        .add_all_objects(Variation::Group30Var1)
+}
+
+// catches a staged poll run formatted again from its poll, or left in the transmit buffer: once its
+// poll is removed, and adding another formats that one's request into the buffer to check it, the
+// run would send another request, or none
+#[test]
+fn a_staged_poll_run_offered_again_after_its_poll_is_removed_sends_the_same_request() {
+    let _bound = WallClockBound::new();
+    let mut core = core(null());
+    let id = core
+        .add_poll(
+            OUTSTATION,
+            two_headers(),
+            Period::saturating(Duration::from_secs(10)),
+            START,
+        )
+        .unwrap();
+    let due = after(Duration::from_secs(10));
+    let first = staged(&mut core, due);
+
+    core.remove_poll(id).unwrap();
+    let (request, period) = class0_poll(Duration::from_secs(1));
+    core.add_poll(OUTSTATION, request, period, due).unwrap();
+    assert_eq!(staged(&mut core, due), first);
 }

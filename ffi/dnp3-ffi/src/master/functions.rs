@@ -545,7 +545,7 @@ pub(crate) unsafe fn master_channel_remove_poll(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let endpoint = EndpointAddress::try_new(poll.association_id)?;
 
-    let poll = dnp3::ffi::poll(dnp3::ffi::association(endpoint, &channel.handle), poll.id);
+    let poll = dnp3::ffi::poll(endpoint, poll.id, &channel.handle);
 
     channel.runtime.block_on(poll.remove())??;
 
@@ -559,7 +559,7 @@ pub(crate) unsafe fn master_channel_demand_poll(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let endpoint = EndpointAddress::try_new(poll.association_id)?;
 
-    let poll = dnp3::ffi::poll(dnp3::ffi::association(endpoint, &channel.handle), poll.id);
+    let poll = dnp3::ffi::poll(endpoint, poll.id, &channel.handle);
 
     channel.runtime.block_on(poll.demand())??;
 
@@ -1175,6 +1175,9 @@ impl From<PollError> for ffi::ParamError {
         match PollErrorClass::from(error) {
             PollErrorClass::Shutdown => Self::AlreadyShutdown,
             PollErrorClass::NoSuchAssociation => Self::AssociationDoesNotExist,
+            PollErrorClass::InvalidRequest => Self::InvalidPollRequest,
+            // demanding or removing a poll reports only that the request was queued
+            PollErrorClass::NoSuchPoll => Self::AssociationDoesNotExist,
         }
     }
 }

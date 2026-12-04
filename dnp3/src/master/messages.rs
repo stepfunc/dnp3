@@ -7,7 +7,7 @@
 use crate::app::Shutdown;
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
-use crate::master::error::{AssociationError, PollErrorKind, TaskErrorKind};
+use crate::master::error::{AssociationError, TaskErrorKind};
 use crate::master::poll::PollMsg;
 use crate::master::promise::{Promise, PromiseFamily};
 use crate::master::tasks::QueuedTask;
@@ -21,6 +21,8 @@ pub(crate) enum Message<A: MasterApplication> {
     Master(MasterMsg<A>),
     /// Message to send to an association
     Association(AssociationMsg<A>),
+    /// Add, demand or remove a poll
+    Poll(PollMsg),
 }
 
 pub(crate) enum MasterMsg<A: MasterApplication> {
@@ -49,8 +51,6 @@ pub(crate) struct AssociationMsg<A: MasterApplication> {
 pub(crate) enum AssociationMsgType<A: MasterApplication> {
     /// Queue an I/O task for execution later
     QueueTask(QueuedTask<A, PromiseFamily>),
-    /// Modify polls
-    Poll(PollMsg),
 }
 
 impl<A: MasterApplication> AssociationMsg<A> {
@@ -64,9 +64,6 @@ impl<A: MasterApplication> AssociationMsgType<A> {
         match self {
             AssociationMsgType::QueueTask(task) => {
                 task.on_task_error(TaskErrorKind::NoSuchAssociation(address));
-            }
-            AssociationMsgType::Poll(msg) => {
-                msg.on_error(PollErrorKind::NoSuchAssociation(address));
             }
         }
     }

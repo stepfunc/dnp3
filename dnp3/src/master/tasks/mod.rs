@@ -17,8 +17,8 @@ use crate::master::error::{
 };
 use crate::master::extract::{extract_measurements, Delivered, ProcessableResponse};
 use crate::master::file::{FileError, FileErrorKind};
-use crate::master::poll::{Poll, PollRun};
-use crate::master::request::{Classes, EventClasses};
+use crate::master::poll::{ActivePoll, PollRun};
+use crate::master::request::{Classes, EventClasses, ReadRequest};
 use crate::master::tasks::auto::AutoTask;
 use crate::master::tasks::command::CommandTask;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
@@ -167,7 +167,7 @@ pub(crate) trait RequestWriter {
 
 pub(crate) enum ReadTask<A: MasterApplication, S: Completions> {
     /// Periodic polls that are configured when creating associations
-    PeriodicPoll(Poll),
+    PeriodicPoll(ActivePoll),
     /// Integrity poll that occurs during startup, or after outstation restarts
     StartupIntegrity(Classes),
     /// Event scan when IIN bit is detected
@@ -498,6 +498,17 @@ impl<A: MasterApplication, S: Completions> RequestWriter for ReadTask<A, S> {
     }
 }
 
+// the master formats a poll's READ when the poll is added, to check that it can be
+impl RequestWriter for ReadRequest {
+    fn function(&self) -> FunctionCode {
+        FunctionCode::Read
+    }
+
+    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+        self.format(writer)
+    }
+}
+
 impl<A: MasterApplication, S: Completions> RequestWriter for NonReadTask<A, S> {
     fn function(&self) -> FunctionCode {
         self.identity().1
@@ -589,7 +600,9 @@ impl<A: MasterApplication, S: Completions> ReadTask<A, S> {
             ReadTask::StartupIntegrity(_) => {
                 tracing::warn!("startup integrity scan failed: {cause}")
             }
-            ReadTask::PeriodicPoll(poll) => tracing::warn!("poll {} failed: {cause}", poll.id),
+            ReadTask::PeriodicPoll(poll) => {
+                tracing::warn!("poll {} failed: {cause}", poll.run().serial)
+            }
             ReadTask::EventScan(_) => tracing::warn!("automatic event scan failed: {cause}"),
             ReadTask::SingleRead(_) => tracing::warn!("read failed: {cause}"),
         }
@@ -768,20 +781,35 @@ mod test {
     use std::time::Duration;
 
     use super::*;
-    use crate::app::ObjectParseError;
+    use crate::app::{ObjectParseError, Period};
+    use crate::master::association::Next;
+    use crate::master::poll::PollMap;
     use crate::master::request::ReadRequest;
     use crate::master::test_fixtures::{NullHandler, TestCompletions, TestSink};
     use crate::util::clock::MonotonicTime;
 
+    /// A run of a class 1, 2 and 3 poll
+    fn active_poll() -> ActivePoll {
+        let now = MonotonicTime::from_elapsed(Duration::ZERO);
+        let mut polls = PollMap::new();
+        let request = ReadRequest::new().add_classes(Classes::class123());
+        polls.add(
+            0,
+            request.into(),
+            Period::saturating(Duration::from_secs(1)),
+            None,
+        );
+        polls.demand(0, now);
+        let Next::Now(poll) = polls.next(now) else {
+            panic!("the poll isn't due");
+        };
+        poll
+    }
+
     fn read_tasks() -> [ReadTask<NullHandler, TestCompletions>; 4] {
         [
             ReadTask::StartupIntegrity(Classes::all()),
-            ReadTask::PeriodicPoll(Poll::new(
-                0,
-                ReadRequest::new().add_classes(Classes::class123()),
-                Duration::from_secs(1),
-                MonotonicTime::from_elapsed(Duration::ZERO),
-            )),
+            ReadTask::PeriodicPoll(active_poll()),
             ReadTask::EventScan(EventClasses::all()),
             ReadTask::SingleRead(SingleReadTask::new(
                 ReadRequest::new().add_classes(Classes::all()),

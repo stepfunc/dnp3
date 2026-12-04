@@ -45,6 +45,7 @@ use crate::app::{BufferSize, FunctionCode, Iin, Iin1, Iin2, Period, Sequence, Ti
 use crate::decode::DecodeLevel;
 use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode};
 use crate::master::association::AssociationConfig;
+use crate::master::error::{PollErrorKind, TaskErrorKind};
 use crate::master::session::task::MasterTask;
 use crate::master::test_fixtures::{null, NullHandler};
 use crate::master::tests::harness::requests::{
@@ -415,22 +416,30 @@ async fn a_failed_poll_runs_again_one_period_after_it_fails() {
     .await;
 }
 
+// catches a poll whose request doesn't fit in the transmit buffer that's added anyway, failing
+// each time it runs, a check that leaves out the control and function bytes, and a rejected poll
+// that takes an id or a sequence number
 #[tokio::test(start_paused = true)]
-async fn a_poll_with_no_period_that_cannot_be_sent_does_not_hold_up_other_requests() {
+async fn a_poll_whose_request_does_not_fit_is_not_added() {
     watchdog(async {
         let mut harness = Harness::new();
-        let a = harness.add(A, quiet(1)).await;
-        // more object headers than fit in the transmit buffer: its run fails before anything is
-        // written
-        let too_large = (0..100).fold(ReadRequest::new(), |request, _| {
-            request.add_one_byte_range(Variation::Group1Var2, 0, 1)
-        });
-        let _poll = a.add_poll(too_large, Duration::ZERO).await.unwrap();
+        let mut a = harness.add(A, quiet(1)).await;
+        // 49 headers of 5 bytes and one of 3: 248 bytes, which fit in the 249-byte transmit buffer
+        // only without the control and function bytes
+        let too_large = (0..49)
+            .fold(ReadRequest::new(), |request, _| {
+                request.add_one_byte_range(Variation::Group1Var2, 0, 1)
+            })
+            .add_all_objects(Variation::Group1Var2);
+        assert_eq!(
+            a.add_poll(too_large, Duration::ZERO).await.err(),
+            Some(PollErrorKind::InvalidRequest(TaskErrorKind::WriteError).into())
+        );
 
-        let user_read = spawn_read(&a, class(1));
-        assert_eq!(harness.next().await.1, read(A, class(1)));
-        harness.respond().await;
-        assert_eq!(user_read.await.unwrap(), Ok(()));
+        let poll = add_poll(&mut a, class(1), secs(10)).await;
+        assert_eq!(poll.id.serial, 0);
+        assert_eq!(harness.next().await, (secs(10), read(A, class(1))));
+        assert_eq!(harness.last, Some((A, Sequence::new(0))));
     })
     .await;
 }

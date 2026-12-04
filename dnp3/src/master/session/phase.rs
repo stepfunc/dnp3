@@ -581,7 +581,7 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
 }
 
 /// Format a request with `seq` into `tx`, returning its length
-fn format<T: RequestWriter>(
+pub(super) fn format<T: RequestWriter>(
     tx: &mut Buffer,
     seq: Sequence,
     request: &T,

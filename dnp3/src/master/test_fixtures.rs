@@ -44,8 +44,8 @@ pub(crate) fn fragment_addr(link: EndpointAddress) -> FragmentAddr {
     }
 }
 
-/// An association with the outstation at `link`, whose application is `app`, created at its
-/// clock's epoch
+/// An association with the outstation at `link`, whose application is `app`, whose timers start
+/// at its clock's epoch
 pub(crate) fn association<A: MasterApplication, S: Completions>(
     link: EndpointAddress,
     config: AssociationConfig,
@@ -55,7 +55,9 @@ pub(crate) fn association<A: MasterApplication, S: Completions>(
         monotonic: MonotonicTime::from_elapsed(Duration::ZERO),
         wall: None,
     };
-    Association::new(fragment_addr(link), config, app, epoch)
+    let mut association = Association::new(fragment_addr(link), config, app);
+    association.start(epoch);
+    association
 }
 
 /// Completions for tests that drive the master without Tokio: each result goes to a closure the

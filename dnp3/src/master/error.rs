@@ -11,6 +11,7 @@ use crate::app::{Iin, ObjectParseError, ParseErrorCause, Shutdown, Variation};
 use crate::link::error::LinkFault;
 use crate::link::EndpointAddress;
 use crate::master::association::NoAssociation;
+use crate::master::poll::PollId;
 use crate::transport::TransportResponseError;
 use crate::util::end::{EndReason, IoFault};
 
@@ -122,6 +123,9 @@ fn response_content(cause: ParseErrorCause) -> &'static str {
 }
 
 /// Errors that can occur when adding/modifying polls
+///
+/// Adding a poll fails if the master has shut down, if the association doesn't exist, or if the
+/// poll's READ request doesn't fit in the master's transmit buffer or names an undefined variation.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct PollError(pub(crate) PollErrorKind);
@@ -134,6 +138,13 @@ pub(crate) enum PollErrorKind {
     /// no association with the specified address exists
     #[error("no association with address: {0}")]
     NoSuchAssociation(EndpointAddress),
+    /// the poll's READ request can't be formatted: it doesn't fit in the transmit buffer, or
+    /// names an undefined variation
+    #[error("invalid poll request: {0}")]
+    InvalidRequest(TaskErrorKind),
+    /// the association has no poll with this id: it was removed, or belongs to another association
+    #[error("association {} has no poll {}", .0.address, .0.serial)]
+    NoSuchPoll(PollId),
 }
 
 /// Errors that can occur when verifying the response to a command request
