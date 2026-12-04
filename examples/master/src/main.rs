@@ -303,7 +303,7 @@ fn spawn_stream_master(
         ExampleApplication,
     )?;
     // ANCHOR_END: association_create
-    let poll = add_event_poll(&mut association)?;
+    let poll = add_event_poll(&mut association);
     let association = association.into_handle();
     // ANCHOR: spawn_master
     // communicate as soon as the master runs
@@ -327,7 +327,7 @@ fn spawn_udp_master(
         get_association_config(),
         ExampleApplication,
     )?;
-    let poll = add_event_poll(&mut association)?;
+    let poll = add_event_poll(&mut association);
     let association = association.into_handle();
     builder.enable();
     let task = builder.udp(UdpEndpoint::new(local_endpoint));
@@ -338,14 +338,13 @@ fn spawn_udp_master(
 
 fn add_event_poll(
     association: &mut AssociationBuilder<'_, ExampleApplication>,
-) -> Result<PollHandle<ExampleApplication>, PollError> {
+) -> PollHandle<ExampleApplication> {
     // ANCHOR: add_poll
-    let poll = association.add_poll(
+    association.add_poll(
         ReadRequest::new().add_classes(Classes::class123()),
         Duration::from_secs(5),
-    )?;
+    )
     // ANCHOR_END: add_poll
-    Ok(poll)
 }
 
 fn create_tcp_client(endpoint: SocketAddr) -> TcpClient {

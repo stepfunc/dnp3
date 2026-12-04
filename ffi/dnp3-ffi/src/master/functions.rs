@@ -1175,7 +1175,6 @@ impl From<PollError> for ffi::ParamError {
         match PollErrorClass::from(error) {
             PollErrorClass::Shutdown => Self::AlreadyShutdown,
             PollErrorClass::NoSuchAssociation => Self::AssociationDoesNotExist,
-            PollErrorClass::InvalidRequest => Self::InvalidPollRequest,
             // demanding or removing a poll reports only that the request was queued
             PollErrorClass::NoSuchPoll => Self::AssociationDoesNotExist,
         }

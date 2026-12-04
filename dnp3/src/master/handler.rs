@@ -448,8 +448,8 @@ impl<A: MasterApplication> AssociationHandle<A> {
     /// * `period` defines how often the READ operation is performed; a period under 1 ms is
     ///   treated as 1 ms
     ///
-    /// Fails without adding the poll if its request doesn't fit in the master's transmit buffer or
-    /// names an undefined variation.
+    /// A poll whose request doesn't fit in the master's transmit buffer fails the first time it runs
+    /// and is never run again.
     pub async fn add_poll(
         &self,
         request: ReadRequest,

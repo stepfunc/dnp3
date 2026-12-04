@@ -296,8 +296,6 @@ pub enum PollErrorClass {
     Shutdown,
     /// Target association does not exist.
     NoSuchAssociation,
-    /// The poll's READ doesn't fit in the transmit buffer or names an undefined variation.
-    InvalidRequest,
     /// The association has no poll with this id.
     NoSuchPoll,
 }
@@ -307,7 +305,6 @@ impl From<PollError> for PollErrorClass {
         match err.0 {
             PollErrorKind::Shutdown => Self::Shutdown,
             PollErrorKind::NoSuchAssociation(_) => Self::NoSuchAssociation,
-            PollErrorKind::InvalidRequest(_) => Self::InvalidRequest,
             PollErrorKind::NoSuchPoll(_) => Self::NoSuchPoll,
         }
     }

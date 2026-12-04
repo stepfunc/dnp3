@@ -1541,6 +1541,29 @@ async fn reading_group0_var0_sends_nothing() {
             Err(err)
         );
         harness.assert_no_events();
+
+        let poll = harness
+            .association
+            .add_poll(
+                ReadRequest::new().add_all_objects(g0v0),
+                Duration::from_secs(3600),
+            )
+            .await
+            .unwrap();
+        harness.assoc_events.pop();
+        poll.demand().await.unwrap();
+        harness.expect_idle_for(Duration::from_secs(1)).await;
+        assert_eq!(
+            harness.assoc_events.pop(),
+            [
+                AssocInfoEvent::TaskStart(
+                    TaskType::PeriodicPoll,
+                    FunctionCode::Read,
+                    Sequence::new(2)
+                ),
+                AssocInfoEvent::TaskFailure(TaskType::PeriodicPoll, err),
+            ]
+        );
     })
     .await;
 }

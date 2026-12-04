@@ -10,13 +10,13 @@ use std::time::Duration;
 
 use tracing::Instrument;
 
-use super::error::PollError;
+use super::association::AssociationEntry;
 use super::handler::UdpMasterChannel;
 use super::handler::{AssociationHandle, Channel, MasterChannel, MasterChannelConfig};
 use super::messages::Message;
 use super::poll::PollHandle;
 use super::promise::PromiseFamily;
-use super::request::ReadRequest;
+use super::request::{PollRequest, ReadRequest};
 use super::session::core::MasterCore;
 use super::session::task::MasterTask as InnerMasterTask;
 use super::{AssociationConfig, AssociationError, MasterApplication};
@@ -82,7 +82,7 @@ impl<A: MasterApplication> std::fmt::Debug for UdpMasterBuilder<A> {
 #[must_use = "the association is added either way; call .into_handle() to keep a handle to it"]
 pub struct AssociationBuilder<'a, A: MasterApplication> {
     handle: AssociationHandle<A>,
-    setup: &'a mut Setup<A>,
+    entry: AssociationEntry<'a, A, PromiseFamily>,
 }
 
 impl<A: MasterApplication> std::fmt::Debug for AssociationBuilder<'_, A> {
@@ -239,21 +239,16 @@ impl<A: MasterApplication> AssociationBuilder<'_, A> {
     /// Add a periodic poll, whose timer starts when the master runs. A `period` under 1 ms is
     /// treated as 1 ms.
     ///
-    /// Fails without adding the poll if its request doesn't fit in the master's transmit buffer or
-    /// names an undefined variation.
+    /// A poll whose request doesn't fit in the master's transmit buffer fails the first time it runs
+    /// and is never run again.
     ///
     /// Requests made through the returned handle wait for the master to run.
-    pub fn add_poll(
-        &mut self,
-        request: ReadRequest,
-        period: Duration,
-    ) -> Result<PollHandle<A>, PollError> {
-        let address = self.handle.address();
-        let id =
-            self.setup
-                .core
-                .add_poll(address, request, Period::saturating(period), BEFORE_RUN)?;
-        Ok(self.handle.poll(id))
+    pub fn add_poll(&mut self, request: ReadRequest, period: Duration) -> PollHandle<A> {
+        let request = PollRequest::from(request);
+        let id = self
+            .entry
+            .add_poll(request, Period::saturating(period), BEFORE_RUN);
+        self.handle.poll(id)
     }
 
     /// The handle to the association, releasing the builder's borrow
@@ -296,11 +291,12 @@ impl<A: MasterApplication> Setup<A> {
         config: AssociationConfig,
         app: A,
     ) -> Result<AssociationBuilder<'_, A>, AssociationError> {
-        self.core
+        let entry = self
+            .core
             .add_association(address, config, app, BEFORE_RUN)?;
         Ok(AssociationBuilder {
             handle: AssociationHandle::new(address.link, channel.clone()),
-            setup: self,
+            entry,
         })
     }
 
@@ -377,9 +373,7 @@ impl PhysLayerKind {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::Variation;
     use crate::app::{FunctionCode, Listener, MaybeAsync, Sequence, Shutdown};
-    use crate::master::error::{BadEncoding, PollErrorKind, TaskErrorKind};
     use crate::master::messages::Message;
     use crate::master::poll::{PollId, PollMsg};
     use crate::master::test_fixtures::{null, NullHandler};
@@ -457,12 +451,10 @@ mod tests {
         let address = endpoint(1024);
 
         let mut association = add_stream_association(&mut builder, address).unwrap();
-        let poll = association
-            .add_poll(
-                ReadRequest::new().add_classes(crate::master::Classes::all()),
-                Duration::from_secs(5),
-            )
-            .unwrap();
+        let poll = association.add_poll(
+            ReadRequest::new().add_classes(crate::master::Classes::all()),
+            Duration::from_secs(5),
+        );
         let handle = association.into_handle();
 
         assert_eq!(handle.address(), address);
@@ -482,9 +474,7 @@ mod tests {
         let mut ids = Vec::new();
         for address in [endpoint(2048), endpoint(1024)] {
             let mut association = add_stream_association(&mut builder, address).unwrap();
-            let poll = association
-                .add_poll(class0(), Duration::from_secs(10))
-                .unwrap();
+            let poll = association.add_poll(class0(), Duration::from_secs(10));
             ids.push(poll.id);
         }
 
@@ -501,37 +491,6 @@ mod tests {
                 }
             ]
         );
-    }
-
-    // catches a poll added without checking that its request can be formatted, which fails each
-    // time it runs, and a rejected poll that takes a serial
-    #[test]
-    fn a_poll_whose_request_cannot_be_formatted_is_not_added_before_the_run() {
-        let (mut builder, _channel) = MasterBuilder::new(config());
-        let mut association = add_stream_association(&mut builder, endpoint(1024)).unwrap();
-        // more object headers than fit in the transmit buffer
-        let too_large = (0..1000).fold(ReadRequest::new(), |request, _| {
-            request.add_all_objects(Variation::Group30Var1)
-        });
-        let undefined = ReadRequest::new().add_all_objects(Variation::Group0(0));
-
-        assert_eq!(
-            association
-                .add_poll(too_large, Duration::from_secs(10))
-                .err(),
-            Some(PollErrorKind::InvalidRequest(TaskErrorKind::WriteError).into())
-        );
-        let undefined_variation = BadEncoding::UndefinedVariation(Variation::Group0(0));
-        assert_eq!(
-            association
-                .add_poll(undefined, Duration::from_secs(10))
-                .err(),
-            Some(PollErrorKind::InvalidRequest(undefined_variation.into()).into())
-        );
-        let poll = association
-            .add_poll(class0(), Duration::from_secs(10))
-            .unwrap();
-        assert_eq!(poll.id.serial, 0);
     }
 
     #[test]
@@ -646,11 +605,9 @@ mod tests {
             builder.enable();
             let (tx, mut starts) = unbounded_channel();
             let mut first = add_reporting(&mut builder, endpoint(2048), &tx);
-            let first_poll = first.add_poll(class0(), Duration::from_secs(3600)).unwrap();
+            let first_poll = first.add_poll(class0(), Duration::from_secs(3600));
             let mut second = add_reporting(&mut builder, endpoint(1024), &tx);
-            let other_poll = second
-                .add_poll(class0(), Duration::from_secs(3600))
-                .unwrap();
+            let other_poll = second.add_poll(class0(), Duration::from_secs(3600));
             let second = second.into_handle();
 
             tokio::spawn(builder.tcp_client(client).run());
@@ -730,12 +687,8 @@ mod tests {
             builder.enable();
             let (tx, mut starts) = unbounded_channel();
             let mut association = add_reporting(&mut builder, endpoint(1024), &tx);
-            let hourly = association
-                .add_poll(class0(), Duration::from_secs(3600))
-                .unwrap();
-            let frequent = association
-                .add_poll(class0(), Duration::from_secs(10))
-                .unwrap();
+            let hourly = association.add_poll(class0(), Duration::from_secs(3600));
+            let frequent = association.add_poll(class0(), Duration::from_secs(10));
             tokio::spawn(builder.tcp_client(client).run());
             let _stream = listener.accept().await.unwrap();
 
@@ -767,9 +720,7 @@ mod tests {
             builder.enable();
             let (tx, mut starts) = unbounded_channel();
             let mut association = add_reporting(&mut builder, endpoint(1024), &tx);
-            let _poll = association
-                .add_poll(class0(), Duration::from_secs(10))
-                .unwrap();
+            let _poll = association.add_poll(class0(), Duration::from_secs(10));
             tokio::time::sleep(Duration::from_secs(60)).await;
 
             let run = builder.tcp_client(client).run();

@@ -902,6 +902,30 @@ pub(crate) struct AssociationMap<A: MasterApplication, S: Completions> {
     next_poll_serial: u64,
 }
 
+/// An association of the map, with what adding a poll to it takes, so adding one can't fail
+pub(crate) struct AssociationEntry<'a, A: MasterApplication, S: Completions> {
+    association: &'a mut Association<A, S>,
+    /// the map's serial of the next poll added to any association
+    next_poll_serial: &'a mut u64,
+    /// whether the master started, so a poll's timer starts when it's added
+    started: bool,
+}
+
+impl<A: MasterApplication, S: Completions> AssociationEntry<'_, A, S> {
+    /// Add a poll `now`, whose timer starts then if the master has started, without checking that
+    /// its request can be formatted: one that can't is disabled the first time it runs
+    pub(crate) fn add_poll(&mut self, request: PollRequest, period: Period, now: Now) -> PollId {
+        let serial = *self.next_poll_serial;
+        *self.next_poll_serial = serial.wrapping_add(1);
+        let now = self.started.then_some(now.monotonic);
+        self.association.polls.add(serial, request, period, now);
+        PollId {
+            address: self.association.address.link,
+            serial,
+        }
+    }
+}
+
 /// What a task leaves for the master's next entry to do at that entry's time, because the
 /// application's callbacks ran since the time the master has: the next run of a periodic poll
 /// counts from after its read's callbacks, and the retry of an automatic time sync from after
@@ -998,24 +1022,24 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         }
     }
 
-    /// Add an association `now`, whose timers start then if the master has started
+    /// Add an association `now`, whose timers start then if the master has started, returning it
+    /// so polls can be added to it without looking it up
     pub(crate) fn register(
         &mut self,
         address: FragmentAddr,
         config: AssociationConfig,
         app: A,
         now: Now,
-    ) -> Result<(), AssociationErrorKind> {
-        let started = self.started;
-        let association = self.insert(Association::new(address, config, app))?;
-        if started {
-            association.start(now);
+    ) -> Result<AssociationEntry<'_, A, S>, AssociationErrorKind> {
+        let entry = self.insert(Association::new(address, config, app))?;
+        if entry.started {
+            entry.association.start(now);
         }
-        Ok(())
+        Ok(entry)
     }
 
     /// Add a poll to the association with `address` `now`, whose timer starts then if the master
-    /// has started, without checking that its request can be formatted
+    /// has started
     pub(crate) fn add_poll(
         &mut self,
         address: EndpointAddress,
@@ -1023,13 +1047,16 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         period: Period,
         now: Now,
     ) -> Result<PollId, NoAssociation> {
-        let now = self.started.then_some(now.monotonic);
-        let serial = self.next_poll_serial;
-        self.get_mut(address)?
-            .polls
-            .add(serial, request, period, now);
-        self.next_poll_serial = serial.wrapping_add(1);
-        Ok(PollId { address, serial })
+        let association = self
+            .map
+            .get_mut(&address)
+            .ok_or(NoAssociation { address })?;
+        let mut entry = AssociationEntry {
+            association,
+            next_poll_serial: &mut self.next_poll_serial,
+            started: self.started,
+        };
+        Ok(entry.add_poll(request, period, now))
     }
 
     /// Run the poll with `id` at `now`, or once the master starts if it hasn't
@@ -1059,13 +1086,17 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     fn insert(
         &mut self,
         session: Association<A, S>,
-    ) -> Result<&mut Association<A, S>, AssociationErrorKind> {
+    ) -> Result<AssociationEntry<'_, A, S>, AssociationErrorKind> {
         let address = session.address.link;
         match self.map.entry(address) {
             Entry::Occupied(_) => Err(AssociationErrorKind::DuplicateAddress(address)),
             Entry::Vacant(entry) => {
                 self.priority.push_back(address);
-                Ok(entry.insert(session))
+                Ok(AssociationEntry {
+                    association: entry.insert(session),
+                    next_poll_serial: &mut self.next_poll_serial,
+                    started: self.started,
+                })
             }
         }
     }

@@ -347,6 +347,7 @@ impl<A: MasterApplication> TaskControl<A> {
             MasterMsg::AddAssociation(address, config, app, promise) => {
                 promise.complete(
                     core.add_association(address, config, *app, now)
+                        .map(|_| ())
                         .map_err(Into::into),
                 );
             }

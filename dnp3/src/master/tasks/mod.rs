@@ -18,7 +18,7 @@ use crate::master::error::{
 use crate::master::extract::{extract_measurements, Delivered, ProcessableResponse};
 use crate::master::file::{FileError, FileErrorKind};
 use crate::master::poll::{ActivePoll, PollRun};
-use crate::master::request::{Classes, EventClasses, ReadRequest};
+use crate::master::request::{Classes, EventClasses};
 use crate::master::tasks::auto::AutoTask;
 use crate::master::tasks::command::CommandTask;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
@@ -495,17 +495,6 @@ impl<A: MasterApplication, S: Completions> RequestWriter for ReadTask<A, S> {
             ReadTask::SingleRead(req) => req.format(writer)?,
         }
         Ok(())
-    }
-}
-
-// the master formats a poll's READ when the poll is added, to check that it can be
-impl RequestWriter for ReadRequest {
-    fn function(&self) -> FunctionCode {
-        FunctionCode::Read
-    }
-
-    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
-        self.format(writer)
     }
 }
 

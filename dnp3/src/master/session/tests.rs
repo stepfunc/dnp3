@@ -896,8 +896,7 @@ impl MasterApplication for TaskEvents<'_> {
 
 // catches a poll whose request can't be formatted that runs again, after a period or on demand:
 // it would fail each time, and one that fails without telling the application that the task it
-// started ended. The core refuses such a poll when it's added, so this one is added to the
-// association map, which doesn't check
+// started ended
 #[test]
 fn a_periodic_poll_that_cannot_be_formatted_never_runs_again() {
     let _bound = WallClockBound::new();
@@ -906,14 +905,12 @@ fn a_periodic_poll_that_cannot_be_formatted_never_runs_again() {
     let events = Cell::new(Vec::new());
     let mut core = core(TaskEvents { events: &events });
     let unformattable = core
-        .associations()
         .add_poll(
             OUTSTATION,
-            too_large_to_format().into(),
+            too_large_to_format(),
             Period::saturating(Duration::from_secs(1)),
             START,
         )
-        .ok()
         .unwrap();
     let (request, other_period) = class0_poll(period);
     core.add_poll(OUTSTATION, request, other_period, START)
@@ -1540,9 +1537,8 @@ fn two_headers() -> ReadRequest {
         .add_all_objects(Variation::Group30Var1)
 }
 
-// catches a staged poll run formatted again from its poll, or left in the transmit buffer: once its
-// poll is removed, and adding another formats that one's request into the buffer to check it, the
-// run would send another request, or none
+// catches a staged poll run formatted again from its poll, which it would no longer find once the
+// poll is removed: offered again, the run would send no request
 #[test]
 fn a_staged_poll_run_offered_again_after_its_poll_is_removed_sends_the_same_request() {
     let _bound = WallClockBound::new();
@@ -1559,7 +1555,5 @@ fn a_staged_poll_run_offered_again_after_its_poll_is_removed_sends_the_same_requ
     let first = staged(&mut core, due);
 
     core.remove_poll(id).unwrap();
-    let (request, period) = class0_poll(Duration::from_secs(1));
-    core.add_poll(OUTSTATION, request, period, due).unwrap();
     assert_eq!(staged(&mut core, due), first);
 }

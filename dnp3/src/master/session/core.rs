@@ -6,10 +6,10 @@
 
 use std::future::Future;
 
-use super::phase::{format, Phase, PollOutcome};
-use crate::app::{BufferSize, Period, Sequence};
+use super::phase::{Phase, PollOutcome};
+use crate::app::{BufferSize, Period};
 use crate::link::EndpointAddress;
-use crate::master::association::{AssociationConfig, AssociationMap};
+use crate::master::association::{AssociationConfig, AssociationEntry, AssociationMap};
 use crate::master::completion::Completions;
 use crate::master::error::{AssociationErrorKind, PollErrorKind};
 use crate::master::poll::PollId;
@@ -52,21 +52,20 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         self.associations.start(now);
     }
 
-    /// Add an association at `now`, unless the master has one with its address
+    /// Add an association at `now`, unless the master has one with its address, returning it so
+    /// polls can be added to it
     pub(crate) fn add_association(
         &mut self,
         address: FragmentAddr,
         config: AssociationConfig,
         app: A,
         now: Now,
-    ) -> Result<(), AssociationErrorKind> {
+    ) -> Result<AssociationEntry<'_, A, S>, AssociationErrorKind> {
         self.associations.register(address, config, app, now)
     }
 
-    /// Add a poll to the association with `address` at `now`, once its READ is shown to format
-    /// into the transmit buffer: formatting it later can't fail
-    ///
-    /// The check consumes no sequence number and reports nothing to the application.
+    /// Add a poll to the association with `address` at `now`. A poll whose READ can't be formatted
+    /// is disabled the first time it runs.
     pub(crate) fn add_poll(
         &mut self,
         address: EndpointAddress,
@@ -74,11 +73,6 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         period: Period,
         now: Now,
     ) -> Result<PollId, PollErrorKind> {
-        self.associations.get_mut(address)?;
-        // a staged transmission is formatted again by the next poll, so the buffer is free here
-        format(&mut self.tx, Sequence::default(), &request)
-            .map_err(PollErrorKind::InvalidRequest)?;
-        // frozen only once it's checked, so a request that's rejected isn't copied
         let request = PollRequest::from(request);
         Ok(self.associations.add_poll(address, request, period, now)?)
     }

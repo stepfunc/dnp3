@@ -129,10 +129,6 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
             "too_many_requests",
             "The channel's request queue is full, so the request wasn't made; retry once earlier requests complete",
         )?
-        .add_error(
-            "invalid_poll_request",
-            "The poll's read request doesn't fit in the master's transmit buffer or names an undefined variation",
-        )?
         .doc("Error type used throughout the library")?
         .build()?;
 
