@@ -13,6 +13,8 @@ use super::state::ConfirmWaitInfo;
 use crate::decode::AppDecodeLevel;
 use crate::link::EndpointAddress;
 use crate::outstation::config::OutstationConfig;
+#[cfg(test)]
+use crate::outstation::database::Database;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
 use crate::phys::PhysAddr;
@@ -66,6 +68,13 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
         self.phase.reset();
         self.slots.clear();
         self.ctx.reset();
+    }
+
+    /// Run `func` with the database, without telling anyone it changed: the core sees the change
+    /// at its next `poll`
+    #[cfg(test)]
+    pub(super) fn transaction<R, F: FnOnce(&mut Database) -> R>(&mut self, func: F) -> R {
+        self.ctx.db.with_database(func)
     }
 
     /// Active confirm-wait tracing span metadata, if the core is waiting for a confirm.

@@ -17,6 +17,8 @@ mod broadcast;
 mod context;
 mod control;
 mod core;
+#[cfg(test)]
+pub(crate) mod core_harness;
 pub(crate) mod deferred;
 mod non_read;
 mod phase;

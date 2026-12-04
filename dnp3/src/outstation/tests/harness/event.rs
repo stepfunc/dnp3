@@ -125,6 +125,27 @@ impl EventReceiver {
     pub(crate) fn poll(&mut self) -> Option<Event> {
         self.rx.try_recv().ok()
     }
+
+    /// The next event already reported, which there must be
+    pub(crate) fn next_event(&mut self) -> Event {
+        self.poll().expect("an event")
+    }
+
+    /// The next events already reported are `expected`, in order
+    pub(crate) fn check_events(&mut self, expected: &[Event]) {
+        for event in expected {
+            assert_eq!(self.poll(), Some(*event));
+        }
+    }
+
+    pub(crate) fn check_no_events(&mut self) {
+        assert_eq!(self.poll(), None);
+    }
+
+    /// Every event already reported
+    pub(crate) fn drain_events(&mut self) -> Vec<Event> {
+        std::iter::from_fn(|| self.poll()).collect()
+    }
 }
 
 impl EventSender {

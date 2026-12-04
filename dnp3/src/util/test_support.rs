@@ -5,12 +5,15 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! Test support shared across the crate: the configuration every property runs with
-//! ([`proptest_config`]), the wall-clock watchdog and the paused runtime, polling a future once,
+//! ([`proptest_config`]), the wall-clock watchdog and the paused runtime, the wall-clock bound of a
+//! synchronous test ([`WallClockBound`]), table rows that name themselves when they fail
+//! ([`named_case`]), polling a future once,
 //! link frames, outstation and TLS configurations, and timelines of the states a listener reports
 
-use std::fmt::Debug;
+use std::fmt::{Debug, Display};
 use std::future::Future;
 use std::io::Write;
+use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -225,6 +228,59 @@ pub(crate) async fn watchdog<T>(test: impl Future<Output = T>) -> T {
     }
 }
 
+/// Aborts the process unless it is dropped within [`WATCHDOG`] of wall-clock time
+///
+/// A synchronous test can't be interrupted to fail, so a test stuck in a call that never returns
+/// is ended by aborting. A fixture that owns one bounds the test for as long as the fixture lives;
+/// the test's own panics fail it as usual, since unwinding drops the bound.
+pub(crate) struct WallClockBound {
+    _finished: Finished,
+}
+
+impl WallClockBound {
+    pub(crate) fn new() -> Self {
+        let name = std::thread::current()
+            .name()
+            .unwrap_or("<unnamed>")
+            .to_owned();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let settled = Arc::new(AtomicBool::new(false));
+        let finished = Finished {
+            settled: settled.clone(),
+            _wake: done_tx,
+        };
+        std::thread::spawn(move || {
+            use std::sync::mpsc::RecvTimeoutError;
+            if let Err(RecvTimeoutError::Timeout) = done_rx.recv_timeout(WATCHDOG) {
+                // the test may finish as the wait expires, so only abort if it hasn't settled first
+                if settled.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                // the test harness captures eprintln!, and the capture is lost when aborting
+                drop(writeln!(
+                    std::io::stderr(),
+                    "test {name} didn't finish within {WATCHDOG:?} of wall-clock time; aborting"
+                ));
+                std::process::abort();
+            }
+        });
+        Self {
+            _finished: finished,
+        }
+    }
+}
+
+/// Run one row of a table-driven test, naming the row if it fails
+///
+/// The panic hook has already reported the failure and where it happened, so this only adds which
+/// row it was.
+pub(crate) fn named_case<N: Display, T, F: FnOnce() -> T>(name: N, row: F) -> T {
+    match std::panic::catch_unwind(AssertUnwindSafe(row)) {
+        Ok(output) => output,
+        Err(_) => panic!("case {name} failed"),
+    }
+}
+
 /// Run a test on a current-thread runtime with the clock paused, under a [`watchdog`]
 pub(crate) fn run_paused<T>(test: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
@@ -235,8 +291,8 @@ pub(crate) fn run_paused<T>(test: impl Future<Output = T>) -> T {
         .block_on(watchdog(test))
 }
 
-/// Settles a [`watchdog`] when the test finishes, panics or is dropped, so the watchdog thread
-/// can't abort the process afterwards, then wakes the thread by dropping the sender
+/// Settles a [`watchdog`] or a [`WallClockBound`] when the test finishes, panics or is dropped, so
+/// its thread can't abort the process afterwards, then wakes the thread by dropping the sender
 struct Finished {
     settled: Arc<AtomicBool>,
     _wake: std::sync::mpsc::Sender<()>,

@@ -5,8 +5,11 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use crate::app::attr::Attribute;
@@ -19,6 +22,7 @@ use crate::outstation::traits::{
     ApplicationIin, BroadcastAction, OperateType, OutstationApplication, RequestError, RestartDelay,
 };
 use crate::outstation::{BufferState, FreezeIndices, FreezeType, PointIndices, PointType};
+use crate::util::clock::MonotonicTime;
 
 /// The status the application returns to a control at each index, `Success` when absent
 pub(crate) type ControlStatuses = Arc<Mutex<HashMap<u16, CommandStatus>>>;
@@ -47,6 +51,9 @@ pub(crate) struct ApplicationData {
     pub(crate) support_assign_class: bool,
     /// how long each select, operate and `end_controls` takes before it answers
     pub(crate) control_delay: Option<Duration>,
+    /// the clock of the synchronous core harness, which a control delay advances; without one,
+    /// as on a Tokio driver, a control delay sleeps
+    pub(crate) test_clock: Option<MonotonicTime>,
     /// the answers to the next freezes, in order; `Ok` once they run out
     pub(crate) freeze_results: VecDeque<Result<(), RequestError>>,
 }
@@ -62,6 +69,7 @@ impl ApplicationData {
             defer_attr_writes: false,
             support_assign_class: true,
             control_delay: None,
+            test_clock: None,
             freeze_results: VecDeque::new(),
         }
     }
@@ -118,10 +126,18 @@ impl MockOutstationApplication {
     }
 
     async fn control_delay(&self) {
-        let delay = self.data().control_delay;
-        if let Some(delay) = delay {
-            tokio::time::sleep(delay).await;
-        }
+        let delay = {
+            let mut data = self.data();
+            let Some(delay) = data.control_delay else {
+                return;
+            };
+            if let Some(now) = data.test_clock.as_mut() {
+                *now = now.saturating_add(delay);
+                return;
+            }
+            delay
+        };
+        tokio::time::sleep(delay).await;
     }
 }
 
@@ -213,7 +229,7 @@ impl OutstationApplication for MockOutstationApplication {
             (data.accept_attr_writes, data.defer_attr_writes)
         };
         if defer {
-            tokio::task::yield_now().await;
+            PendingOnce(false).await;
         }
         accept
     }
@@ -390,5 +406,22 @@ impl OutstationApplication for MockOutstationApplication {
     fn on_unsolicited_confirmed(&mut self, ecsn: Sequence) {
         self.events
             .send(Event::UnsolicitedConfirmReceived(ecsn.value()))
+    }
+}
+
+/// A future that is pending when first polled and ready when polled again
+struct PendingOnce(bool);
+
+impl Future for PendingOnce {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.0 {
+            return Poll::Ready(());
+        }
+        self.0 = true;
+        // a Tokio driver polls again only once woken
+        cx.waker().wake_by_ref();
+        Poll::Pending
     }
 }

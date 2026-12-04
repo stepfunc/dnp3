@@ -113,16 +113,7 @@ impl<S> Harness<S> {
     }
 
     pub(crate) fn check_events(&mut self, expected: &[Event]) {
-        for event in expected {
-            match self.events.poll() {
-                Some(next) => {
-                    if next != *event {
-                        panic!("Expected {event:?} but next event is {next:?}")
-                    }
-                }
-                None => panic!("Expected {event:?} but no event ready"),
-            }
-        }
+        self.events.check_events(expected);
     }
 
     pub(crate) fn poll_event(&mut self) -> Option<Event> {
@@ -131,13 +122,11 @@ impl<S> Harness<S> {
 
     /// Every event already reported, without waiting for more
     pub(crate) fn drain_events(&mut self) -> Vec<Event> {
-        std::iter::from_fn(|| self.events.poll()).collect()
+        self.events.drain_events()
     }
 
     pub(crate) fn check_no_events(&mut self) {
-        if let Some(x) = self.events.poll() {
-            panic!("expected no events, but next event is: {x:?}")
-        }
+        self.events.check_no_events();
     }
 
     /// Make the control handler return `status` for every control at `index`
