@@ -30,6 +30,7 @@ use crate::udp::factory::UdpFactory;
 use crate::udp::task::UdpTask;
 use crate::udp::UdpEndpoint;
 use crate::util::channel::RequestReceiver;
+use crate::util::clock::{Now, TokioClock};
 use crate::util::lifecycle::Enabled;
 
 /// Builds a master on a stream-based channel (TCP, TLS or serial)
@@ -315,8 +316,11 @@ impl<A: MasterApplication> Setup<A> {
         }
     }
 
-    /// The master task, with the pending associations and their polls created now
+    /// The master task, with the pending associations and their polls created now, on the clock
+    /// the task goes on reading
     fn into_inner(self, link_config: LinkConfig) -> InnerMasterTask<A> {
+        let clock = TokioClock::new();
+        let now = Now::read(&clock);
         let mut associations = AssociationMap::new();
         for pending in self.associations {
             let polls = pending.polls.into_iter().map(|x| (x.request, x.period));
@@ -326,12 +330,14 @@ impl<A: MasterApplication> Setup<A> {
                 pending.config,
                 pending.app,
                 polls,
+                now,
             ) {
                 tracing::error!("association not added: {err}");
             }
         }
         InnerMasterTask::with_associations(
             self.enabled,
+            clock,
             associations,
             link_config,
             self.config,

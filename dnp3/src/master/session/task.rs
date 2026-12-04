@@ -4,9 +4,11 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::convert::Infallible;
+
 use tracing::Instrument;
 
-use super::core::{MasterCore, Output, Running, Transmit};
+use super::core::{MasterCore, Output, Transmit};
 use crate::decode::DecodeLevel;
 use crate::link::error::LinkFault;
 use crate::link::LinkConfig;
@@ -16,7 +18,7 @@ use crate::master::{MasterApplication, MasterChannelConfig};
 use crate::phys::PhysLayer;
 use crate::transport::{RealTransport, Transport, TransportReader, TransportWriter};
 use crate::util::channel::RequestReceiver;
-use crate::util::clock::{MonotonicClock, MonotonicTime, Now, TokioClock};
+use crate::util::clock::{MonotonicTime, Now, TokioClock};
 use crate::util::end::EndReason;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::shutdown::ShutdownListener;
@@ -24,7 +26,7 @@ use crate::util::shutdown::ShutdownListener;
 /// Thin Tokio driver wiring [`MasterCore`] and a [`Transport`] to a [`PhysLayer`] and the
 /// handles' messages.
 pub(crate) struct MasterTask<A: MasterApplication, T: Transport = RealTransport> {
-    core: MasterCore<A, TokioClock>,
+    core: MasterCore<A>,
     driver: Driver<A, T>,
 }
 
@@ -37,6 +39,7 @@ impl<A: MasterApplication> MasterTask<A> {
     ) -> Self {
         Self::with_associations(
             initial_state,
+            TokioClock::new(),
             AssociationMap::new(),
             link_config,
             config,
@@ -44,14 +47,16 @@ impl<A: MasterApplication> MasterTask<A> {
         )
     }
 
+    /// A master with `associations`, created at times read from `clock`, which it goes on reading
     pub(crate) fn with_associations(
         enabled: Enabled,
-        associations: AssociationMap<A, TokioClock>,
+        clock: TokioClock,
+        associations: AssociationMap<A>,
         link_config: LinkConfig,
         config: MasterChannelConfig,
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
-        Self::with_transport(enabled, associations, link_config, config, messages)
+        Self::with_transport(enabled, clock, associations, link_config, config, messages)
     }
 
     pub(crate) fn seed_link(&mut self, seed_data: &[u8]) -> Result<(), LinkFault> {
@@ -71,14 +76,15 @@ impl<A: MasterApplication> MasterTask<A, crate::transport::mock::MockTransport> 
 }
 
 impl<A: MasterApplication, T: Transport> MasterTask<A, T> {
+    /// A master with `associations`, created at times read from `clock`, which it goes on reading
     pub(crate) fn with_transport(
         enabled: Enabled,
-        associations: AssociationMap<A, TokioClock>,
+        clock: TokioClock,
+        associations: AssociationMap<A>,
         link_config: LinkConfig,
         config: MasterChannelConfig,
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
-        let clock = *associations.clock();
         let (mut reader, writer) = crate::transport::create_transport_layer(
             link_config,
             crate::link::LinkRole::Master,
@@ -105,26 +111,30 @@ impl<A: MasterApplication, T: Transport> MasterTask<A, T> {
         self.driver.control.enabled
     }
 
-    /// Run the master until an error or shutdown occurs, then reset the transport, and the
-    /// associations unless it was shut down, which [`Self::finish`] completes.
+    /// Run the master until an error or shutdown occurs, then fail the task in progress with it
+    /// and reset the transport, and the associations unless it was shut down, which
+    /// [`Self::finish`] completes.
     ///
-    /// Dropping this future drops the active task without notifying its association, so its
+    /// Dropping this future drops the task in progress without notifying its association, so its
     /// requester sees what a dropped promise or file reader reports, and resets the transport as
     /// returning from it does.
     pub(crate) async fn run(&mut self, io: &mut PhysLayer) -> RunError {
-        let mut driver = std::mem::DropGuard::new(&mut self.driver, Driver::reset);
-        loop {
-            if let Err(err) = driver.step(io, &mut self.core).await {
-                return err;
-            }
-        }
+        let mut task = std::mem::DropGuard::new(self, Self::abandon);
+        let Self { core, driver } = &mut **task;
+        driver.run(io, core).await
+    }
+
+    /// Drop the task in progress without reporting it, and reset the transport
+    fn abandon(&mut self) {
+        self.core.abandon();
+        self.driver.reset();
     }
 
     /// Process received master messages while there is no session
     pub(crate) async fn process_next_message(&mut self) -> Result<(), StopReason> {
         self.driver
             .control
-            .next_message(self.core.associations(), false)
+            .next_message(self.core.associations(), self.driver.clock, false)
             .await
     }
 
@@ -160,24 +170,36 @@ struct Driver<A: MasterApplication, T: Transport> {
 }
 
 impl<A: MasterApplication, T: Transport> Driver<A, T> {
-    /// Schedule work and run it, resetting the associations if it fails
-    async fn step(
+    /// Run the core until an error or shutdown, then end the session with it
+    async fn run(&mut self, io: &mut PhysLayer, core: &mut MasterCore<A>) -> RunError {
+        let Err(err) = self.run_steps(io, core).await;
+        self.end(core, err)
+    }
+
+    async fn run_steps(
         &mut self,
         io: &mut PhysLayer,
-        core: &mut MasterCore<A, TokioClock>,
-    ) -> Result<(), RunError> {
-        // a write or a wait sees a shutdown, but a task can fail without either (a poll that
-        // can't be formatted), and one that is due again each time would never reach them
-        self.check_shutdown()?;
-        if let Err(err) = self.run_work(io, core).await {
-            // a failing task's callbacks can request shutdown: report it instead of the link
-            // error, so the connection doesn't retry, and leave the reset to `finish`, which
-            // drains the queue first
+        core: &mut MasterCore<A>,
+    ) -> Result<Infallible, RunError> {
+        loop {
+            // a write or a wait sees a shutdown, but a task can end without either (a poll that
+            // can't be formatted), and one that is due again each time would never reach them
             self.check_shutdown()?;
-            core.reset(err.into());
-            return Err(err);
+            self.step(io, core).await?;
         }
-        Ok(())
+    }
+
+    /// Fail the task in progress with `err`, then the queued work, unless the task's callbacks
+    /// requested shutdown: then report it instead, so the connection doesn't retry, and leave the
+    /// queued work to `finish`, which drains the handle queue first
+    fn end(&mut self, core: &mut MasterCore<A>, err: RunError) -> RunError {
+        let now = self.now();
+        core.span().in_scope(|| core.fail(err.into(), now));
+        if let Err(shutdown) = self.check_shutdown() {
+            return shutdown;
+        }
+        core.reset(err.into());
+        err
     }
 
     fn check_shutdown(&self) -> Result<(), RunError> {
@@ -187,49 +209,33 @@ impl<A: MasterApplication, T: Transport> Driver<A, T> {
         Ok(())
     }
 
-    /// Run the next task until it ends, or idle once, failing the task if the session ends with it
-    async fn run_work(
-        &mut self,
-        io: &mut PhysLayer,
-        core: &mut MasterCore<A, TokioClock>,
-    ) -> Result<(), RunError> {
-        let (mut running, span) = core.schedule();
-        async {
-            let result = self.drive(io, &mut running).await;
-            if let Err(err) = result {
-                running.fail(err.into());
-            }
-            result
-        }
-        .instrument(span)
-        .await
+    /// The time to pass the core
+    fn now(&self) -> Now {
+        Now::read(&self.clock)
     }
 
-    async fn drive(
-        &mut self,
-        io: &mut PhysLayer,
-        running: &mut Running<'_, A, TokioClock>,
-    ) -> Result<(), RunError> {
-        loop {
-            match running.poll() {
-                Output::Transmit(tx) => self.transmit(io, tx).await?,
-                Output::Wait(deadline) => self.wait(io, deadline, running).await?,
-                Output::Schedule => return Ok(()),
+    /// Poll the core, and write what it stages or wait, in the span of its task
+    async fn step(&mut self, io: &mut PhysLayer, core: &mut MasterCore<A>) -> Result<(), RunError> {
+        match core.poll(self.now()) {
+            Output::Transmit(tx) => {
+                let span = tx.span();
+                self.transmit(io, tx).instrument(span).await
             }
+            Output::Wait(deadline) => {
+                let span = core.span();
+                self.wait(io, deadline, core).instrument(span).await
+            }
+            Output::Repoll => Ok(()),
         }
     }
 
-    async fn transmit(
-        &mut self,
-        io: &mut PhysLayer,
-        tx: Transmit<'_, A, TokioClock>,
-    ) -> Result<(), RunError> {
+    async fn transmit(&mut self, io: &mut PhysLayer, tx: Transmit<'_, A>) -> Result<(), RunError> {
         let write = self
             .writer
             .write_outbound(io, self.control.decode_level, tx.outbound());
         // a write can block on a peer that stops reading. Unlike the outstation's, it can't process
-        // other handle messages: the fragment borrows the running task, and with it the
-        // associations they update. Biased, so a shutdown already requested writes nothing
+        // other handle messages: the fragment borrows the core, and with it the associations they
+        // update. Biased, so a shutdown already requested writes nothing
         tokio::select! {
             biased;
             _ = self.control.messages.wait_for_shutdown() => {
@@ -237,7 +243,7 @@ impl<A: MasterApplication, T: Transport> Driver<A, T> {
             }
             res = write => res?,
         }
-        tx.sent();
+        tx.sent(self.now());
         Ok(())
     }
 
@@ -247,13 +253,13 @@ impl<A: MasterApplication, T: Transport> Driver<A, T> {
         &mut self,
         io: &mut PhysLayer,
         deadline: Option<MonotonicTime>,
-        running: &mut Running<'_, A, TokioClock>,
+        core: &mut MasterCore<A>,
     ) -> Result<(), RunError> {
         let level = self.control.decode_level;
         // biased, so a handle message, and with it a shutdown, wins over input or a deadline
         tokio::select! {
             biased;
-            res = self.control.next_message(running.associations(), true) => {
+            res = self.control.next_message(core.associations(), self.clock, true) => {
                 res?;
                 return Ok(());
             }
@@ -261,7 +267,7 @@ impl<A: MasterApplication, T: Transport> Driver<A, T> {
             res = self.reader.read(io, level) => res?,
         }
         if let Some(input) = self.reader.pop_response(level.application) {
-            running.handle_input(input).await;
+            core.handle_input(input, Now::read(&self.clock)).await;
         }
         Ok(())
     }
@@ -281,22 +287,24 @@ struct TaskControl<A: MasterApplication> {
 }
 
 impl<A: MasterApplication> TaskControl<A> {
-    /// Receive and process the next handle message. While connected, a master message that leaves
-    /// communication disabled stops the session
-    async fn next_message<C: MonotonicClock>(
+    /// Receive and process the next handle message, at the time it's received on `clock`. While
+    /// connected, a master message that leaves communication disabled stops the session
+    async fn next_message(
         &mut self,
-        associations: &mut AssociationMap<A, C>,
+        associations: &mut AssociationMap<A>,
+        clock: TokioClock,
         is_connected: bool,
     ) -> Result<(), StopReason> {
-        match self.messages.receive().await? {
+        let message = self.messages.receive().await?;
+        let now = Now::read(&clock);
+        match message {
             Message::Master(msg) => {
-                self.process_master_message(msg, associations);
+                self.process_master_message(msg, associations, now);
                 if is_connected && self.enabled != Enabled::Yes {
                     return Err(StopReason::Disable);
                 }
             }
             Message::Association(msg) => {
-                let now = Now::read(associations.clock());
                 if let Ok(association) = associations.get_mut(msg.address) {
                     association.process_message(now, msg.details, is_connected);
                 } else {
@@ -307,10 +315,11 @@ impl<A: MasterApplication> TaskControl<A> {
         Ok(())
     }
 
-    fn process_master_message<C: MonotonicClock>(
+    fn process_master_message(
         &mut self,
         msg: MasterMsg<A>,
-        associations: &mut AssociationMap<A, C>,
+        associations: &mut AssociationMap<A>,
+        now: Now,
     ) {
         match msg {
             MasterMsg::EnableCommunication(enabled) => {
@@ -323,7 +332,7 @@ impl<A: MasterApplication> TaskControl<A> {
             MasterMsg::AddAssociation(address, config, app, promise) => {
                 promise.complete(
                     associations
-                        .register(address, config, *app)
+                        .register(address, config, *app, now)
                         .map_err(Into::into),
                 );
             }

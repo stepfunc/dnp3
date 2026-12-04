@@ -16,7 +16,7 @@ use crate::master::error::{
 };
 use crate::master::extract::{extract_measurements, Delivered, ProcessableResponse};
 use crate::master::file::{FileError, FileErrorKind};
-use crate::master::poll::Poll;
+use crate::master::poll::{Poll, PollRun};
 use crate::master::promise::Promise;
 use crate::master::request::{Classes, EventClasses};
 use crate::master::tasks::auto::AutoTask;
@@ -624,19 +624,21 @@ impl<A: MasterApplication> Association<A> {
         }
     }
 
-    /// Complete a read, given whether it returned events without an IIN2 request error
+    /// Complete a read, given whether it returned events without an IIN2 request error. Returns
+    /// the run of a periodic poll, for the caller to schedule its next run with
+    /// [`Self::complete_poll`]
     pub(crate) fn complete_read(
         &mut self,
-        now: Now,
         task: ReadTask<A>,
         events_without_request_errors: bool,
-    ) {
+    ) -> Option<PollRun> {
         match task {
             ReadTask::StartupIntegrity(_) => self.on_integrity_scan_complete(),
-            ReadTask::PeriodicPoll(poll) => self.complete_poll(now, &poll),
+            ReadTask::PeriodicPoll(poll) => return Some(poll.run()),
             ReadTask::EventScan(_) => self.on_event_scan_complete(events_without_request_errors),
             ReadTask::SingleRead(task) => task.on_complete(),
         }
+        None
     }
 
     /// Fail a read that ran: an automatic read reschedules, a user read reports to its requester
@@ -644,7 +646,7 @@ impl<A: MasterApplication> Association<A> {
         task.log_failure(err);
         match task {
             ReadTask::StartupIntegrity(_) => self.on_integrity_scan_failure(now),
-            ReadTask::PeriodicPoll(poll) => self.complete_poll(now, &poll),
+            ReadTask::PeriodicPoll(poll) => self.complete_poll(now, poll.run()),
             ReadTask::EventScan(_) => self.on_event_scan_failure(now),
             ReadTask::SingleRead(task) => task.on_task_error(err),
         }

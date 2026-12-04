@@ -30,6 +30,7 @@ use crate::master::{
     AssociationHandle, CommandBuilder, CommandHeaders, CommandMode, CommandSupport, MasterChannel,
     MasterChannelConfig, MasterConfig, ReadRequest, TaskError, TaskType,
 };
+use crate::util::clock::{Now, TokioClock};
 use crate::util::end::IoFault;
 use crate::util::lifecycle::{Enabled, RunError};
 use crate::util::test_support::watchdog;
@@ -382,14 +383,21 @@ async fn queued_operate_no_ack_fails_when_the_channel_is_disabled() {
 async fn operate_no_ack_fails_without_a_connection() {
     watchdog(async {
         let address = EndpointAddress::try_new(1024).unwrap();
+        let clock = TokioClock::new();
         let mut associations = AssociationMap::new();
         associations
-            .register(fragment_addr(address), AssociationConfig::quiet(), null())
+            .register(
+                fragment_addr(address),
+                AssociationConfig::quiet(),
+                null(),
+                Now::read(&clock),
+            )
             .unwrap();
 
         let (channel, rx) = MasterChannel::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
         let mut task = MasterTask::with_associations(
             Enabled::Yes,
+            clock,
             associations,
             LinkConfig::stream(LinkErrorMode::Discard),
             MasterChannelConfig::new(

@@ -13,7 +13,7 @@ use super::started::{LinkCheck, Started, TaskMeta};
 use crate::app::format::write;
 use crate::app::parse::parser::Response;
 use crate::app::{ControlField, FunctionCode, Sequence, Timeout};
-use crate::master::association::AssociationMap;
+use crate::master::association::{AssociationMap, Next, StartFailed};
 use crate::master::error::TaskErrorKind;
 use crate::master::extract::ProcessableResponse;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
@@ -27,95 +27,123 @@ use crate::transport::{
     TransportResponseError,
 };
 use crate::util::buffer::Buffer;
-use crate::util::clock::{MonotonicClock, MonotonicTime, Now};
+use crate::util::clock::{MonotonicTime, Now};
 
 /// Encapsulated master application-layer phase state machine.
 ///
 /// All phase reads and transitions live in this module.
 pub(super) struct Phase<A: MasterApplication> {
     state: State<A>,
+    /// the span of the task the phase holds, which everything done for it runs in
+    span: tracing::Span,
 }
 
 impl<A: MasterApplication> Phase<A> {
-    /// No task is due: the first poll waits once, until `until` if there is a time
-    pub(super) fn idle(until: Option<MonotonicTime>) -> Self {
+    /// No task: the first poll runs the scheduler
+    pub(super) fn new() -> Self {
         Self {
-            state: State::IdleUntil(until),
+            state: State::ready(),
+            span: tracing::Span::none(),
         }
     }
 
-    /// Start a task the scheduler returned, staging its first request. A task that fails to start
-    /// was reported, and leaves the phase idle
-    pub(super) fn start<C: MonotonicClock>(
-        task: AssociationTask<A>,
-        associations: &mut AssociationMap<A, C>,
-    ) -> Self {
-        Self {
-            state: StagedTx::first(task, associations).map_or_else(State::idle, State::Staged),
-        }
+    /// The span of the task the phase holds, or none
+    pub(super) fn span(&self) -> &tracing::Span {
+        &self.span
+    }
+
+    /// Drop the task the phase holds without reporting it
+    pub(super) fn abandon(&mut self) {
+        *self = Self::new();
     }
 
     /// Fail the task with `err`, wherever the phase holds it
-    pub(super) fn fail<C: MonotonicClock>(
-        self,
-        associations: &mut AssociationMap<A, C>,
-        err: TaskErrorKind,
-    ) {
-        match self.state {
-            State::IdleUntil(_) => {}
+    pub(super) fn fail(&mut self, associations: &mut AssociationMap<A>, err: TaskErrorKind) {
+        match self.take() {
+            State::Finished => {}
             State::Waiting(waiting) => waiting.fail(associations, err),
             State::Staged(staged) => staged.fail(associations, err),
         }
     }
 
-    /// Expire a passed deadline and stage what to transmit, or return to the scheduler once the
-    /// phase is idle.
+    /// Report a task that ended, expire a passed deadline, or start the next task, and stage what
+    /// to transmit. A task that ends here, and a time sync that fails to start, return
+    /// [`PollOutcome::Repoll`] at once.
     ///
     /// A returned [`PollOutcome::Transmit`] leaves its transmission staged while the transmit
     /// token is held, until [`Self::sent`] commits the post-send phase. If the token is dropped
     /// instead, the next `poll` offers the transmission again.
-    pub(super) fn poll<'a, C: MonotonicClock>(
+    pub(super) fn poll<'a>(
         &mut self,
         tx: &'a mut Buffer,
-        associations: &mut AssociationMap<A, C>,
+        associations: &mut AssociationMap<A>,
     ) -> PollOutcome<'a> {
-        match self.take() {
-            State::IdleUntil(until) => PollOutcome::Wait(until),
-            State::Staged(staged) => match staged.outbound(tx) {
-                Ok(outbound) => {
-                    self.state = State::Staged(staged);
-                    PollOutcome::Transmit(outbound)
-                }
-                Err(err) => {
-                    staged.fail(associations, err);
-                    PollOutcome::Schedule
-                }
-            },
+        let staged = match self.take() {
+            State::Finished => {
+                self.span = tracing::Span::none();
+                return PollOutcome::Repoll;
+            }
+            State::Staged(staged) => staged,
             State::Waiting(waiting) => match waiting.deadline() {
-                None => PollOutcome::Schedule,
-                Some(deadline) if associations.clock().has_reached(deadline.at) => {
-                    waiting.fail(associations, deadline.expired());
-                    PollOutcome::Schedule
+                None => match self.start(associations) {
+                    Ok(staged) => staged,
+                    Err(outcome) => return outcome,
+                },
+                Some(deadline) if associations.now().monotonic >= deadline.at => {
+                    self.span
+                        .in_scope(|| waiting.fail(associations, deadline.expired()));
+                    return PollOutcome::Repoll;
                 }
                 Some(deadline) => {
                     self.state = State::Waiting(waiting);
-                    PollOutcome::Wait(Some(deadline.at))
+                    return PollOutcome::Wait(Some(deadline.at));
                 }
             },
+        };
+        let _span = self.span.enter();
+        match staged.outbound(tx) {
+            Ok(outbound) => {
+                self.state = State::Staged(staged);
+                PollOutcome::Transmit(outbound)
+            }
+            Err(err) => {
+                staged.fail(associations, err);
+                PollOutcome::Repoll
+            }
         }
+    }
+
+    /// Run the scheduler, staging the first request of the task it starts in that task's span,
+    /// or return what the driver does instead
+    fn start<'a>(
+        &mut self,
+        associations: &mut AssociationMap<A>,
+    ) -> Result<StagedTx<A>, PollOutcome<'a>> {
+        self.span = tracing::Span::none();
+        let task = match associations.next_task() {
+            Ok(Next::Now(task)) => task,
+            Ok(Next::NotBefore(time)) => return Err(PollOutcome::Wait(Some(time))),
+            Ok(Next::None) => return Err(PollOutcome::Wait(None)),
+            Err(StartFailed) => return Err(PollOutcome::Repoll),
+        };
+        let id = task.details.get_id();
+        self.span = tracing::info_span!("task", "type" = ?id, "dest" = task.dest.link.raw_value());
+        self.span
+            .in_scope(|| StagedTx::first(task, associations))
+            .ok_or(PollOutcome::Repoll)
     }
 
     /// Process one fragment or link-layer message. The phase is idle while it awaits callbacks: if
     /// the future is dropped, the task it holds is dropped with it
-    pub(super) async fn input<C: MonotonicClock>(
+    pub(super) async fn input(
         &mut self,
-        associations: &mut AssociationMap<A, C>,
+        associations: &mut AssociationMap<A>,
         input: TransportResponse<'_>,
     ) {
         credit_link_activity(associations, &input);
         self.state = match self.take() {
-            State::IdleUntil(_) => Waiting::Idle.on_input(associations, input).await,
             State::Waiting(waiting) => waiting.on_input(associations, input).await,
+            State::Finished => Waiting::Idle.on_input(associations, input).await,
             State::Staged(staged) => {
                 tracing::warn!("ignoring input while a transmission is staged");
                 State::Staged(staged)
@@ -125,7 +153,7 @@ impl<A: MasterApplication> Phase<A> {
 
     /// Commit the post-send transition once the transmission [`Self::poll`] returned finishes
     /// writing. The transmit token's borrow keeps the phase staged until then.
-    pub(super) fn sent<C: MonotonicClock>(&mut self, associations: &mut AssociationMap<A, C>) {
+    pub(super) fn sent(&mut self, associations: &mut AssociationMap<A>) {
         self.state = match self.take() {
             State::Staged(staged) => staged.on_sent(associations),
             waiting => waiting,
@@ -134,35 +162,38 @@ impl<A: MasterApplication> Phase<A> {
 
     /// Take the state out, leaving the phase idle until it's put back
     fn take(&mut self) -> State<A> {
-        std::mem::replace(&mut self.state, State::idle())
+        std::mem::replace(&mut self.state, State::ready())
     }
 }
 
-/// Outcome of [`Phase::poll`] for [`super::core::Running`] to wrap into [`super::core::Output`]
+/// Outcome of [`Phase::poll`] for [`super::core::MasterCore`] to wrap into
+/// [`super::core::Output`]
 pub(super) enum PollOutcome<'a> {
-    Schedule,
-    Wait(Option<MonotonicTime>),
     Transmit(Outbound<'a>),
+    Wait(Option<MonotonicTime>),
+    Repoll,
 }
 
 enum State<A: MasterApplication> {
-    /// Idle before the first poll, which waits once until this time if there is one
-    IdleUntil(Option<MonotonicTime>),
+    /// A task ended outside `poll`: the next poll reports it, before the scheduler runs again
+    Finished,
+    /// No transmission staged. Without a task, the next poll runs the scheduler
     Waiting(Waiting<A>),
     Staged(StagedTx<A>),
 }
 
 impl<A: MasterApplication> State<A> {
-    fn idle() -> Self {
+    /// No task
+    fn ready() -> Self {
         Self::Waiting(Waiting::Idle)
     }
 
     /// Transmit `confirm` to `to` if there is one, then continue with `then`
-    fn confirm_then<C: MonotonicClock>(
+    fn confirm_then(
         confirm: Option<ControlField>,
         to: FragmentAddr,
         then: Then<A>,
-        associations: &mut AssociationMap<A, C>,
+        associations: &mut AssociationMap<A>,
     ) -> Self {
         match confirm {
             Some(control) => Self::Staged(StagedTx::Confirm { to, control, then }),
@@ -172,9 +203,9 @@ impl<A: MasterApplication> State<A> {
 }
 
 /// Stage a task's next request, or fail the task if its association is gone
-fn request<A: MasterApplication, C: MonotonicClock>(
+fn request<A: MasterApplication>(
     task: Started<SolicitedTask<A>>,
-    associations: &mut AssociationMap<A, C>,
+    associations: &mut AssociationMap<A>,
 ) -> Option<StagedTx<A>> {
     match next_request(associations, task.meta.dest()) {
         Ok((seq, timeout)) => Some(StagedTx::Request { task, seq, timeout }),
@@ -187,8 +218,8 @@ fn request<A: MasterApplication, C: MonotonicClock>(
 
 /// Consume the association's next sequence for a request to `dest`, returning it with how long to
 /// wait for the response
-fn next_request<A: MasterApplication, C: MonotonicClock>(
-    associations: &mut AssociationMap<A, C>,
+fn next_request<A: MasterApplication>(
+    associations: &mut AssociationMap<A>,
     dest: FragmentAddr,
 ) -> Result<(Sequence, Timeout), TaskErrorKind> {
     let association = associations.get_mut(dest.link)?;
@@ -204,12 +235,9 @@ struct Deadline {
 
 impl Deadline {
     /// The deadline for a response to what was just written
-    fn after_write<A: MasterApplication, C: MonotonicClock>(
-        timeout: Timeout,
-        associations: &AssociationMap<A, C>,
-    ) -> Self {
+    fn after_write(timeout: Timeout, now: Now) -> Self {
         Self {
-            at: timeout.deadline(associations.clock().now()),
+            at: timeout.deadline(now.monotonic),
             timeout,
         }
     }
@@ -248,7 +276,7 @@ impl<A: MasterApplication> Waiting<A> {
         }
     }
 
-    fn fail<C: MonotonicClock>(self, associations: &mut AssociationMap<A, C>, err: TaskErrorKind) {
+    fn fail(self, associations: &mut AssociationMap<A>, err: TaskErrorKind) {
         match self {
             Self::Idle => {}
             Self::AwaitFirst { task, .. } => task.fail(associations, err),
@@ -257,9 +285,9 @@ impl<A: MasterApplication> Waiting<A> {
         }
     }
 
-    async fn on_input<C: MonotonicClock>(
+    async fn on_input(
         self,
-        associations: &mut AssociationMap<A, C>,
+        associations: &mut AssociationMap<A>,
         input: TransportResponse<'_>,
     ) -> State<A> {
         match input {
@@ -271,9 +299,9 @@ impl<A: MasterApplication> Waiting<A> {
         }
     }
 
-    async fn on_response<C: MonotonicClock>(
+    async fn on_response(
         self,
-        associations: &mut AssociationMap<A, C>,
+        associations: &mut AssociationMap<A>,
         source: FragmentAddr,
         response: Response<'_>,
     ) -> State<A> {
@@ -289,7 +317,7 @@ impl<A: MasterApplication> Waiting<A> {
             }
             Self::Idle => {
                 warn_unexpected(response);
-                State::idle()
+                State::ready()
             }
             Self::AwaitFirst { task, seq, .. }
                 if is_response_to(task.meta.dest(), seq, source, response) =>
@@ -313,7 +341,7 @@ impl<A: MasterApplication> Waiting<A> {
                     && msg.message == LinkLayerMessageType::LinkStatusResponse =>
             {
                 check.complete();
-                State::idle()
+                State::Finished
             }
             waiting => State::Waiting(waiting),
         }
@@ -321,24 +349,24 @@ impl<A: MasterApplication> Waiting<A> {
 
     /// A malformed fragment from the awaited outstation fails the task. One from another source,
     /// or one while idle, is dropped
-    fn on_malformed<C: MonotonicClock>(
+    fn on_malformed(
         self,
-        associations: &mut AssociationMap<A, C>,
+        associations: &mut AssociationMap<A>,
         source: FragmentAddr,
         err: TransportResponseError,
     ) -> State<A> {
         match self {
             Self::AwaitFirst { task, .. } if fails_task(source, task.meta.dest()) => {
                 task.fail(associations, err.into());
-                State::idle()
+                State::Finished
             }
             Self::Assembly { read, .. } if fails_task(source, read.read.meta.dest()) => {
                 read.read.fail(associations, err.into());
-                State::idle()
+                State::Finished
             }
             Self::AwaitLinkStatus { check, .. } if fails_task(source, check.dest) => {
                 check.fail(TaskErrorKind::UnexpectedResponseHeaders);
-                State::idle()
+                State::Finished
             }
             waiting => State::Waiting(waiting),
         }
@@ -348,10 +376,10 @@ impl<A: MasterApplication> Waiting<A> {
 impl LinkCheck {
     /// Any fragment from the outstation being checked fails the check, once it's processed and any
     /// confirm it needs is written. One from another outstation leaves the wait as it was
-    async fn on_fragment<A: MasterApplication, C: MonotonicClock>(
+    async fn on_fragment<A: MasterApplication>(
         self,
         deadline: Deadline,
-        associations: &mut AssociationMap<A, C>,
+        associations: &mut AssociationMap<A>,
         source: FragmentAddr,
         response: Response<'_>,
     ) -> State<A> {
@@ -375,10 +403,10 @@ impl LinkCheck {
 
 impl<A: MasterApplication> Started<SolicitedTask<A>> {
     /// Handle the first response to the task's request with sequence `seq`
-    async fn on_first_response<C: MonotonicClock>(
+    async fn on_first_response(
         self,
         seq: Sequence,
-        associations: &mut AssociationMap<A, C>,
+        associations: &mut AssociationMap<A>,
         response: Response<'_>,
     ) -> State<A> {
         let Started { task, meta } = self;
@@ -428,10 +456,7 @@ enum StagedTx<A: MasterApplication> {
 impl<A: MasterApplication> StagedTx<A> {
     /// The first transmission of a task the scheduler returned. Returns nothing if the task failed
     /// to start, which was reported
-    fn first<C: MonotonicClock>(
-        task: AssociationTask<A>,
-        associations: &mut AssociationMap<A, C>,
-    ) -> Option<Self> {
+    fn first(task: AssociationTask<A>, associations: &mut AssociationMap<A>) -> Option<Self> {
         let AssociationTask { dest, details } = task;
         match details {
             Task::Solicited(task) => Self::start_solicited(dest, task, associations),
@@ -442,10 +467,10 @@ impl<A: MasterApplication> StagedTx<A> {
         }
     }
 
-    fn start_solicited<C: MonotonicClock>(
+    fn start_solicited(
         dest: FragmentAddr,
         task: SolicitedTask<A>,
-        associations: &mut AssociationMap<A, C>,
+        associations: &mut AssociationMap<A>,
     ) -> Option<Self> {
         let (task_type, function) = task.identity();
         let meta = TaskMeta::start(dest, task_type, function, associations);
@@ -453,10 +478,10 @@ impl<A: MasterApplication> StagedTx<A> {
     }
 
     /// A command that completes once it's written takes a sequence, and waits for no response
-    fn start_no_response<C: MonotonicClock>(
+    fn start_no_response(
         dest: FragmentAddr,
         task: CommandNoAckTask,
-        associations: &mut AssociationMap<A, C>,
+        associations: &mut AssociationMap<A>,
     ) -> Option<Self> {
         let meta = TaskMeta::start(dest, TaskType::Command, task.function(), associations);
         let task = Started { task, meta };
@@ -470,10 +495,7 @@ impl<A: MasterApplication> StagedTx<A> {
     }
 
     /// A link status request has no application sequence and no task notifications
-    fn start_link_check<C: MonotonicClock>(
-        check: LinkCheck,
-        associations: &mut AssociationMap<A, C>,
-    ) -> Option<Self> {
+    fn start_link_check(check: LinkCheck, associations: &mut AssociationMap<A>) -> Option<Self> {
         match associations.get_mut(check.dest.link) {
             Ok(association) => {
                 tracing::info!("sending link status request (for {})", check.dest.link);
@@ -507,7 +529,7 @@ impl<A: MasterApplication> StagedTx<A> {
         Ok(Outbound::Fragment { destination, bytes })
     }
 
-    fn fail<C: MonotonicClock>(self, associations: &mut AssociationMap<A, C>, err: TaskErrorKind) {
+    fn fail(self, associations: &mut AssociationMap<A>, err: TaskErrorKind) {
         match self {
             Self::Request { task, .. } => task.fail(associations, err),
             Self::NoResponse { task, .. } => task.fail(associations, err),
@@ -517,20 +539,20 @@ impl<A: MasterApplication> StagedTx<A> {
     }
 
     /// Commit the transition once this transmission is written
-    fn on_sent<C: MonotonicClock>(self, associations: &mut AssociationMap<A, C>) -> State<A> {
+    fn on_sent(self, associations: &mut AssociationMap<A>) -> State<A> {
         match self {
             Self::Request { task, seq, timeout } => State::Waiting(Waiting::AwaitFirst {
                 task,
                 seq,
-                deadline: Deadline::after_write(timeout, associations),
+                deadline: Deadline::after_write(timeout, associations.now()),
             }),
             Self::NoResponse { task, seq } => {
                 task.complete(associations, seq);
-                State::idle()
+                State::Finished
             }
             Self::LinkStatus { check, timeout } => State::Waiting(Waiting::AwaitLinkStatus {
                 check,
-                deadline: Deadline::after_write(timeout, associations),
+                deadline: Deadline::after_write(timeout, associations.now()),
             }),
             Self::Confirm { then, .. } => then.proceed(associations),
         }
@@ -565,23 +587,23 @@ enum Then<A: MasterApplication> {
 }
 
 impl<A: MasterApplication> Then<A> {
-    fn proceed<C: MonotonicClock>(self, associations: &mut AssociationMap<A, C>) -> State<A> {
+    fn proceed(self, associations: &mut AssociationMap<A>) -> State<A> {
         match self {
             Self::Wait(waiting) => State::Waiting(waiting),
             Self::Assemble(read) => read.await_next(associations),
             Self::FinishRead(read) => {
                 read.read.complete(associations, &read.outcome, read.seq);
-                State::idle()
+                State::Finished
             }
             Self::NonRead(step, seq) => step.proceed(associations, seq),
             Self::FailLinkCheck(check) => {
                 check.fail(TaskErrorKind::UnexpectedResponseHeaders);
-                State::idle()
+                State::Finished
             }
         }
     }
 
-    fn fail<C: MonotonicClock>(self, associations: &mut AssociationMap<A, C>, err: TaskErrorKind) {
+    fn fail(self, associations: &mut AssociationMap<A>, err: TaskErrorKind) {
         match self {
             Self::Wait(waiting) => waiting.fail(associations, err),
             Self::Assemble(read) | Self::FinishRead(read) => read.read.fail(associations, err),
@@ -593,11 +615,7 @@ impl<A: MasterApplication> Then<A> {
 
 impl<A: MasterApplication> Started<NonReadStep<A>> {
     /// Send the task's next request, or complete it; its last request had sequence `seq`
-    fn proceed<C: MonotonicClock>(
-        self,
-        associations: &mut AssociationMap<A, C>,
-        seq: Sequence,
-    ) -> State<A> {
+    fn proceed(self, associations: &mut AssociationMap<A>, seq: Sequence) -> State<A> {
         let Started { task, meta } = self;
         match task {
             NonReadStep::Next(task) => {
@@ -605,11 +623,11 @@ impl<A: MasterApplication> Started<NonReadStep<A>> {
                     task: SolicitedTask::NonRead(task),
                     meta,
                 };
-                request(task, associations).map_or_else(State::idle, State::Staged)
+                request(task, associations).map_or(State::Finished, State::Staged)
             }
             NonReadStep::Done(task) => {
                 Started { task, meta }.complete(associations, seq);
-                State::idle()
+                State::Finished
             }
         }
     }
@@ -624,15 +642,15 @@ struct ReadProgress<A: MasterApplication> {
 
 impl<A: MasterApplication> ReadProgress<A> {
     /// Process a fragment with the expected sequence; `first` if it answers the request
-    async fn on_fragment<C: MonotonicClock>(
+    async fn on_fragment(
         mut self,
-        associations: &mut AssociationMap<A, C>,
+        associations: &mut AssociationMap<A>,
         response: Response<'_>,
         first: bool,
     ) -> State<A> {
         if let Err(err) = self.process(associations, response, first).await {
             self.read.fail(associations, err);
-            return State::idle();
+            return State::Finished;
         }
         let control = response.header.control;
         let confirm = control.con.then(|| ControlField::request(self.seq));
@@ -645,9 +663,9 @@ impl<A: MasterApplication> ReadProgress<A> {
         State::confirm_then(confirm, dest, then, associations)
     }
 
-    async fn process<C: MonotonicClock>(
+    async fn process(
         &mut self,
-        associations: &mut AssociationMap<A, C>,
+        associations: &mut AssociationMap<A>,
         response: Response<'_>,
         first: bool,
     ) -> Result<(), TaskErrorKind> {
@@ -676,21 +694,18 @@ impl<A: MasterApplication> ReadProgress<A> {
     }
 
     /// Wait for the next fragment, with the next sequence
-    fn await_next<C: MonotonicClock>(
-        mut self,
-        associations: &mut AssociationMap<A, C>,
-    ) -> State<A> {
+    fn await_next(mut self, associations: &mut AssociationMap<A>) -> State<A> {
         match next_request(associations, self.read.meta.dest()) {
             Ok((seq, timeout)) => {
                 self.seq = seq;
                 State::Waiting(Waiting::Assembly {
                     read: self,
-                    deadline: Deadline::after_write(timeout, associations),
+                    deadline: Deadline::after_write(timeout, associations.now()),
                 })
             }
             Err(err) => {
                 self.read.fail(associations, err);
-                State::idle()
+                State::Finished
             }
         }
     }
@@ -698,24 +713,24 @@ impl<A: MasterApplication> ReadProgress<A> {
 
 impl<A: MasterApplication> Started<NonReadTask<A>> {
     /// Handle the response to the task's request with sequence `seq`
-    async fn on_response<C: MonotonicClock>(
+    async fn on_response(
         self,
         seq: Sequence,
-        associations: &mut AssociationMap<A, C>,
+        associations: &mut AssociationMap<A>,
         response: Response<'_>,
     ) -> State<A> {
         if !response.header.control.is_fir_and_fin() {
             self.fail(associations, TaskErrorKind::MultiFragmentResponse);
-            return State::idle();
+            return State::Finished;
         }
 
         // a response for a removed association isn't processed, so it isn't confirmed
-        let now = Now::read(associations.clock());
+        let now = associations.now();
         let association = match associations.get_mut(self.meta.dest().link) {
             Ok(association) => association,
             Err(err) => {
                 self.fail(associations, err.into());
-                return State::idle();
+                return State::Finished;
             }
         };
 
@@ -763,8 +778,8 @@ impl<A: MasterApplication> Started<NonReadTask<A>> {
 }
 
 /// Process an unsolicited response, returning the confirm to send if it needs one
-async fn handle_unsolicited<A: MasterApplication, C: MonotonicClock>(
-    associations: &mut AssociationMap<A, C>,
+async fn handle_unsolicited<A: MasterApplication>(
+    associations: &mut AssociationMap<A>,
     source: FragmentAddr,
     response: Response<'_>,
 ) -> Option<ControlField> {
@@ -836,8 +851,8 @@ fn fails_task(source: FragmentAddr, destination: FragmentAddr) -> bool {
 
 /// Credit link activity to the source of a fragment or link-layer message. A fragment that isn't a
 /// valid response isn't credited
-fn credit_link_activity<A: MasterApplication, C: MonotonicClock>(
-    associations: &mut AssociationMap<A, C>,
+fn credit_link_activity<A: MasterApplication>(
+    associations: &mut AssociationMap<A>,
     input: &TransportResponse<'_>,
 ) {
     let source = match input {
@@ -845,7 +860,7 @@ fn credit_link_activity<A: MasterApplication, C: MonotonicClock>(
         TransportResponse::LinkLayerMessage(msg) => msg.source,
         TransportResponse::Error(..) => return,
     };
-    let now = Now::read(associations.clock());
+    let now = associations.now();
     if let Ok(association) = associations.get_mut(source) {
         association.on_link_activity(now);
     }

@@ -68,6 +68,7 @@ use crate::master::tasks::read::SingleReadTask;
 use crate::master::tasks::{NonReadDone, NonReadStep, NonReadTask, SolicitedTask};
 use crate::master::test_fixtures::fragment_addr;
 use crate::master::{NoReader, ReadHandler};
+use crate::util::clock::{MonotonicClock, TokioClock};
 use crate::util::end::IoFault;
 use crate::util::test_support::run_paused;
 use std::time::Duration;
@@ -732,7 +733,9 @@ enum Op {
 
 /// The associations under test
 struct System {
-    map: AssociationMap<Clock, TokioClock>,
+    map: AssociationMap<Clock>,
+    /// the master's clock, paused
+    clock: TokioClock,
     /// by the order added
     addresses: Vec<EndpointAddress>,
     /// poll ids by association and the order added
@@ -759,6 +762,7 @@ impl System {
     fn new() -> Self {
         Self {
             map: AssociationMap::new(),
+            clock: TokioClock::new(),
             addresses: Vec::new(),
             polls: Vec::new(),
             requests: Vec::new(),
@@ -772,10 +776,26 @@ impl System {
                 fragment_addr(link),
                 config.association_config(),
                 Clock(config.has_clock),
+                self.now(),
             )
             .unwrap();
         self.addresses.push(link);
         self.polls.push(Vec::new());
+    }
+
+    fn now(&self) -> Now {
+        Now::read(&self.clock)
+    }
+
+    /// Scan the schedule as the session does, entering the master again after each time sync
+    /// that fails to start
+    fn next_task(&mut self) -> Next<AssociationTask<Clock>> {
+        loop {
+            self.map.enter(self.now());
+            if let Ok(next) = self.map.next_task() {
+                return next;
+            }
+        }
     }
 
     fn association(&mut self, index: usize) -> &mut Association<Clock> {
@@ -785,7 +805,7 @@ impl System {
     fn queue_request(&mut self, index: usize) {
         let (promise, reply) = Promise::one_shot();
         let task = SingleReadTask::new(ReadRequest::new().add_classes(Classes::all()), promise);
-        let now = Now::read(self.map.clock());
+        let now = self.now();
         self.association(index).process_message(
             now,
             AssociationMsgType::QueueTask(Task::from(task).into()),
@@ -834,7 +854,7 @@ impl System {
         task: AssociationTask<Clock>,
         outcome: &Outcome,
     ) -> Result<(), TestCaseError> {
-        let now = Now::read(self.map.clock());
+        let now = self.now();
         let Ok(association) = self.map.get_mut(task.dest.link) else {
             task.details
                 .on_task_error(TaskErrorKind::NoSuchAssociation(task.dest.link));
@@ -869,11 +889,12 @@ impl System {
                     },
                 );
                 match outcome.result(&read) {
-                    Ok(()) => association.complete_read(
-                        now,
-                        read,
-                        outcome.events_without_request_errors(),
-                    ),
+                    Ok(()) => {
+                        let events = outcome.events_without_request_errors();
+                        if let Some(run) = association.complete_read(read, events) {
+                            association.complete_poll(now, run);
+                        }
+                    }
                     Err(err) => association.fail_read(now, read, err),
                 }
             }
@@ -940,7 +961,7 @@ async fn apply(
     mut running: Option<&mut Running>,
     event: Event,
 ) {
-    let now = Now::read(system.map.clock());
+    let now = system.now();
     match event {
         Event::Advance(delay) => tokio::time::advance(delay).await,
         Event::Request(n) => {
@@ -1044,16 +1065,16 @@ async fn run(case: Case) -> Result<(), TestCaseError> {
 
     for config in &case.associations {
         system.add(config, case.addresses[model.associations.len()]);
-        model.add(*config, system.map.clock().now());
+        model.add(*config, system.clock.now());
     }
 
     for op in &case.ops {
         match op {
             Op::Step(events, outcome) => {
-                let now = system.map.clock().now();
+                let now = system.clock.now();
                 let ready = model.ready(now);
                 let prediction = model.pick(now);
-                let next = system.map.next_task();
+                let next = system.next_task();
                 let observed = system.observe(&next);
                 prop_assert!(
                     prediction.accepts(now, observed),
@@ -1075,7 +1096,7 @@ async fn run(case: Case) -> Result<(), TestCaseError> {
                         for event in events {
                             apply(&mut model, &mut system, Some(&mut running), *event).await;
                         }
-                        let now = system.map.clock().now();
+                        let now = system.clock.now();
                         if let Some(association) = model.association(running.assoc) {
                             association.complete(&running, outcome, now);
                         }
@@ -1099,7 +1120,7 @@ async fn run(case: Case) -> Result<(), TestCaseError> {
             Op::Event(event) => apply(&mut model, &mut system, None, *event).await,
             Op::Sleep => {
                 if let Some(at) = wake.take() {
-                    let now = system.map.clock().now();
+                    let now = system.clock.now();
                     if at > now {
                         tokio::time::advance(at.saturating_duration_since(now)).await;
                     }
@@ -1114,7 +1135,7 @@ async fn run(case: Case) -> Result<(), TestCaseError> {
             Op::AddAssociation(config) => {
                 if let Some(address) = case.addresses.get(model.associations.len()) {
                     system.add(config, *address);
-                    model.add(*config, system.map.clock().now());
+                    model.add(*config, system.clock.now());
                 }
             }
             Op::RemoveAssociation(n) => {

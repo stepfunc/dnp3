@@ -41,8 +41,22 @@ impl Requester {
 }
 
 /// A time synchronization that failed to start because the system time wasn't available. The
-/// application's callbacks were told; [`Association::fail_time_sync_start`] tells its requester
+/// application's callbacks were told; [`Self::fail_requester`] tells its requester
 pub(crate) struct FailedStart(Requester);
+
+impl FailedStart {
+    /// Fail a user's request. Returns true for an automatic time synchronization, which the
+    /// schedule retries with [`Association::retry_time_sync`]
+    pub(crate) fn fail_requester(self) -> bool {
+        match self.0 {
+            Requester::Auto => true,
+            user => {
+                user.fail(TaskErrorKind::SystemTimeNotAvailable);
+                false
+            }
+        }
+    }
+}
 
 /// A time synchronization that hasn't started. Starting it captures the time the first
 /// request is based on.
@@ -197,11 +211,10 @@ impl<A: MasterApplication> Association<A> {
         }
     }
 
-    /// Tell the requester of a time synchronization that failed to start, `now`: the user, or
-    /// for an automatic one, the schedule, which retries it
-    pub(crate) fn fail_time_sync_start(&mut self, now: Now, failed: FailedStart) {
+    /// Retry an automatic time synchronization that failed to start, after a delay from `now`
+    pub(crate) fn retry_time_sync(&mut self, now: Now) {
         let err = TaskErrorKind::SystemTimeNotAvailable;
-        self.complete_time_sync_requester(now, failed.0, Err(err.into()));
+        self.complete_time_sync_requester(now, Requester::Auto, Err(err.into()));
     }
 
     /// Handle the response to a time synchronization, returning it if it has another request to
@@ -671,7 +684,7 @@ mod tests {
             let Err(failed) = association.start_time_sync(START, task) else {
                 panic!("started without the system time");
             };
-            association.fail_time_sync_start(START, failed);
+            assert!(!failed.fail_requester());
             assert_eq!(
                 rx.try_recv().unwrap(),
                 Err(TaskErrorKind::SystemTimeNotAvailable.into())
@@ -832,7 +845,7 @@ mod tests {
             let Err(failed) = association.start_time_sync(START, task) else {
                 panic!("started without the system time");
             };
-            association.fail_time_sync_start(START, failed);
+            assert!(!failed.fail_requester());
             assert_eq!(
                 rx.try_recv().unwrap(),
                 Err(TaskErrorKind::SystemTimeNotAvailable.into())
@@ -946,7 +959,7 @@ mod tests {
             let Err(failed) = association.start_time_sync(START, task) else {
                 panic!("started without the system time");
             };
-            association.fail_time_sync_start(START, failed);
+            assert!(!failed.fail_requester());
             assert_eq!(
                 rx.try_recv().unwrap(),
                 Err(TaskErrorKind::SystemTimeNotAvailable.into())
