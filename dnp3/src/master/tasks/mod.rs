@@ -24,7 +24,7 @@ use crate::master::tasks::command::CommandTask;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
 use crate::master::tasks::read::SingleReadTask;
 use crate::master::tasks::restart::RestartType;
-use crate::master::tasks::time::{PendingTimeSync, TimeSyncTask};
+use crate::master::tasks::time::{FailedStart, PendingTimeSync, TimeSyncTask};
 use crate::master::{MasterApplication, ReadType, TaskType};
 
 use crate::master::tasks::deadbands::DeadBandsRequest;
@@ -273,7 +273,7 @@ impl RequestError for FileErrorKind {
 }
 
 /// Handle a response, returning the task if it has another request to send, or its outcome
-async fn respond<A: MasterApplication, T: ResponseTask>(
+pub(crate) async fn respond<A: MasterApplication, T: ResponseTask>(
     mut task: T,
     response: Response<'_>,
     next: impl FnOnce(T) -> NonReadTask<A>,
@@ -594,11 +594,13 @@ impl<A: MasterApplication> ReadTask<A> {
 
 impl<A: MasterApplication> Association<A> {
     /// Perform any operation needed before sending and check that the task should still be sent
-    ///
-    /// Returning `None` means starting failed and the failure has already been reported.
-    pub(crate) fn start_task(&mut self, now: Now, task: QueuedTask<A>) -> Option<Task<A>> {
+    pub(crate) fn start_task(
+        &mut self,
+        now: Now,
+        task: QueuedTask<A>,
+    ) -> Result<Task<A>, FailedStart> {
         match task {
-            QueuedTask::Ready(task) => Some(task),
+            QueuedTask::Ready(task) => Ok(task),
             QueuedTask::TimeSync(task) => self.start_time_sync(now, task).map(Task::from),
         }
     }
@@ -687,44 +689,6 @@ impl<A: MasterApplication> Association<A> {
                 self.fail_non_read(now, task, err);
                 Err(err)
             }
-        }
-    }
-
-    /// Handle the response to a non-read task, without completing it. A response with IIN2 bits
-    /// that reject the request fails the task
-    pub(crate) async fn handle_non_read_response(
-        &mut self,
-        now: Now,
-        task: NonReadTask<A>,
-        response: Response<'_>,
-    ) -> NonReadStep<A> {
-        use NonReadDone as D;
-        use NonReadTask as T;
-        let iin = response.header.iin;
-        if iin.has_bad_request_error() {
-            return NonReadStep::Done(D::Failed(task, TaskErrorKind::RejectedByIin2(iin)));
-        }
-        match task {
-            T::Auto(task) => {
-                // an automatic task takes one request
-                let result = task.check_response(response);
-                NonReadStep::Done(D::Auto(task, result))
-            }
-            T::TimeSync(task) => self.respond_time_sync(now, task, response),
-            T::Command(task) => respond(task, response, T::Command, D::Command).await,
-            T::Restart(task) => respond(task, response, T::Restart, D::Restart).await,
-            T::DeadBands(task) => respond(task, response, T::DeadBands, D::DeadBands).await,
-            T::EmptyResponseTask(task) => {
-                respond(task, response, T::EmptyResponseTask, D::EmptyResponseTask).await
-            }
-            T::FileRead(task) => respond(task, response, T::FileRead, D::FileRead).await,
-            T::GetFileInfo(task) => respond(task, response, T::GetFileInfo, D::GetFileInfo).await,
-            T::OpenFile(task) => respond(task, response, T::OpenFile, D::OpenFile).await,
-            T::CloseFile(task) => respond(task, response, T::CloseFile, D::CloseFile).await,
-            T::WriteFileBlock(task) => {
-                respond(task, response, T::WriteFileBlock, D::WriteFileBlock).await
-            }
-            T::AuthFile(task) => respond(task, response, T::AuthFile, D::AuthFile).await,
         }
     }
 }

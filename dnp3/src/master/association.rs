@@ -800,36 +800,24 @@ impl<A: MasterApplication> Association<A> {
         self.app.on_task_fail(task_type, err.into());
     }
 
-    pub(crate) fn priority_task(&mut self, now: Now) -> Option<Task<A>> {
-        while let Some(task) = self.request_queue.pop_front() {
-            if let Some(task) = self.start_task(now, task) {
-                return Some(task);
-            }
-        }
-
-        None
+    /// The next request the user queued
+    fn next_request(&mut self) -> Option<QueuedTask<A>> {
+        self.request_queue.pop_front()
     }
 
-    fn next_task(&mut self, now: Now) -> Next<Task<A>> {
-        loop {
-            let scheduled = next_scheduled(
-                now.monotonic,
-                &self.auto_tasks,
-                &self.config,
-                self.events_to_scan(),
-                &self.polls,
-                self.next_link_status_deadline,
-            );
-            match scheduled {
-                Next::Now(task) => {
-                    // Check if execution can still happen
-                    if let Some(task) = self.start_task(now, task.into_task()) {
-                        return Next::Now(task);
-                    }
-                }
-                Next::NotBefore(time) => return Next::NotBefore(time),
-                Next::None => return Next::None,
-            }
+    /// The task the schedule has due `now`, or when the next one is
+    fn next_scheduled(&mut self, now: Now) -> Next<QueuedTask<A>> {
+        match next_scheduled(
+            now.monotonic,
+            &self.auto_tasks,
+            &self.config,
+            self.events_to_scan(),
+            &self.polls,
+            self.next_link_status_deadline,
+        ) {
+            Next::Now(task) => Next::Now(task.into_task()),
+            Next::NotBefore(time) => Next::NotBefore(time),
+            Next::None => Next::None,
         }
     }
 }
@@ -1013,13 +1001,13 @@ impl<A: MasterApplication, C: MonotonicClock> AssociationMap<A, C> {
     }
 
     pub(crate) fn next_task(&mut self) -> Next<AssociationTask<A>> {
-        let now = Now::read(&self.clock);
+        let mut now = Now::read(&self.clock);
 
         // Check for priority task
         for (index, address) in self.priority.iter().enumerate() {
             if let Some(association) = self.map.get_mut(address) {
                 // Check for priority task
-                if let Some(task) = association.priority_task(now) {
+                if let Some(task) = priority_task(association, &self.clock, &mut now) {
                     // just before returning, move this session to last priority
                     if let Some(x) = self.priority.remove(index) {
                         self.priority.push_back(x);
@@ -1036,7 +1024,7 @@ impl<A: MasterApplication, C: MonotonicClock> AssociationMap<A, C> {
 
         for (index, address) in self.priority.iter().enumerate() {
             if let Some(association) = self.map.get_mut(address) {
-                match association.next_task(now) {
+                match scheduled_task(association, &self.clock, &mut now) {
                     Next::Now(task) => {
                         // just before returning, move this session to last priority
                         if let Some(x) = self.priority.remove(index) {
@@ -1055,6 +1043,57 @@ impl<A: MasterApplication, C: MonotonicClock> AssociationMap<A, C> {
         match earliest {
             Some(x) => Next::NotBefore(x),
             None => Next::None,
+        }
+    }
+}
+
+/// The first request the association's user queued that starts
+fn priority_task<A: MasterApplication, C: MonotonicClock>(
+    association: &mut Association<A>,
+    clock: &C,
+    now: &mut Now,
+) -> Option<Task<A>> {
+    while let Some(task) = association.next_request() {
+        if let Some(task) = start_task(association, clock, now, task) {
+            return Some(task);
+        }
+    }
+    None
+}
+
+/// The first task due on the association's schedule that starts, or when the next one is due
+fn scheduled_task<A: MasterApplication, C: MonotonicClock>(
+    association: &mut Association<A>,
+    clock: &C,
+    now: &mut Now,
+) -> Next<Task<A>> {
+    loop {
+        match association.next_scheduled(*now) {
+            Next::Now(task) => {
+                if let Some(task) = start_task(association, clock, now, task) {
+                    return Next::Now(task);
+                }
+            }
+            Next::NotBefore(time) => return Next::NotBefore(time),
+            Next::None => return Next::None,
+        }
+    }
+}
+
+/// Start a task, or report that it failed to start. The failure ran the application's callbacks,
+/// so the clock is read again: its retry, and the rest of the scan, go from after them
+fn start_task<A: MasterApplication, C: MonotonicClock>(
+    association: &mut Association<A>,
+    clock: &C,
+    now: &mut Now,
+    task: QueuedTask<A>,
+) -> Option<Task<A>> {
+    match association.start_task(*now, task) {
+        Ok(task) => Some(task),
+        Err(failed) => {
+            *now = Now::read(clock);
+            association.fail_time_sync_start(*now, failed);
+            None
         }
     }
 }

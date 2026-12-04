@@ -18,7 +18,8 @@ use crate::master::error::TaskErrorKind;
 use crate::master::extract::ProcessableResponse;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
 use crate::master::tasks::{
-    AssociationTask, NonReadStep, NonReadTask, ReadTask, RequestWriter, SolicitedTask, Task,
+    respond, AssociationTask, NonReadDone, NonReadStep, NonReadTask, ReadTask, RequestWriter,
+    SolicitedTask, Task,
 };
 use crate::master::{MasterApplication, TaskType};
 use crate::transport::{
@@ -719,10 +720,40 @@ impl<A: MasterApplication> Started<NonReadTask<A>> {
         };
 
         let Started { task, meta } = self;
-        association.process_iin(response.header.iin);
-        let step = association
-            .handle_non_read_response(now, task, response)
-            .await;
+        let iin = response.header.iin;
+        association.process_iin(iin);
+        // dispatched here, where the time sync's clock reading isn't held across the callbacks the
+        // other tasks await. A response with IIN2 bits that reject the request fails the task
+        use NonReadDone as D;
+        use NonReadTask as T;
+        let step = if iin.has_bad_request_error() {
+            NonReadStep::Done(D::Failed(task, TaskErrorKind::RejectedByIin2(iin)))
+        } else {
+            match task {
+                T::Auto(task) => {
+                    // an automatic task takes one request
+                    let result = task.check_response(response);
+                    NonReadStep::Done(D::Auto(task, result))
+                }
+                T::TimeSync(task) => association.respond_time_sync(now, task, response),
+                T::Command(task) => respond(task, response, T::Command, D::Command).await,
+                T::Restart(task) => respond(task, response, T::Restart, D::Restart).await,
+                T::DeadBands(task) => respond(task, response, T::DeadBands, D::DeadBands).await,
+                T::EmptyResponseTask(task) => {
+                    respond(task, response, T::EmptyResponseTask, D::EmptyResponseTask).await
+                }
+                T::FileRead(task) => respond(task, response, T::FileRead, D::FileRead).await,
+                T::GetFileInfo(task) => {
+                    respond(task, response, T::GetFileInfo, D::GetFileInfo).await
+                }
+                T::OpenFile(task) => respond(task, response, T::OpenFile, D::OpenFile).await,
+                T::CloseFile(task) => respond(task, response, T::CloseFile, D::CloseFile).await,
+                T::WriteFileBlock(task) => {
+                    respond(task, response, T::WriteFileBlock, D::WriteFileBlock).await
+                }
+                T::AuthFile(task) => respond(task, response, T::AuthFile, D::AuthFile).await,
+            }
+        };
 
         let then = Then::NonRead(Started { task: step, meta }, seq);
         let confirm = (response.header.control.con && response.objects.is_ok())

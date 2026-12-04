@@ -66,7 +66,7 @@ use crate::master::error::{TaskError, TaskErrorKind};
 use crate::master::request::ReadRequest;
 use crate::master::session::read::ReadOutcome;
 use crate::master::tasks::read::SingleReadTask;
-use crate::master::tasks::{NonReadStep, NonReadTask, SolicitedTask};
+use crate::master::tasks::{NonReadDone, NonReadStep, NonReadTask, SolicitedTask};
 use crate::master::test_fixtures::fragment_addr;
 use crate::master::{NoReader, ReadHandler};
 use crate::util::test_support::run_paused;
@@ -895,9 +895,17 @@ impl System {
                         .unwrap()
                         .to_response()
                         .unwrap();
-                    let step = association
-                        .handle_non_read_response(now, task, response)
-                        .await;
+                    // the session's dispatch for the tasks here, which need no callback
+                    let step = match task {
+                        NonReadTask::Auto(task) => {
+                            let result = task.check_response(response);
+                            NonReadStep::Done(NonReadDone::Auto(task, result))
+                        }
+                        NonReadTask::TimeSync(task) => {
+                            association.respond_time_sync(now, task, response)
+                        }
+                        _ => return Err(TestCaseError::fail("a task needs a callback")),
+                    };
                     // every automatic task and the time sync procedure used here take one request
                     let NonReadStep::Done(done) = step else {
                         return Err(TestCaseError::fail("a task took a second request"));

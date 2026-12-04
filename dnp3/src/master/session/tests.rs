@@ -23,7 +23,8 @@ use crate::app::gen::count::CountVariation;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
 use crate::app::{
-    BufferSize, FileStatus, FunctionCode, Group70Var4, Group70Var5, ResponseHeader, Timestamp,
+    BufferSize, FileStatus, FunctionCode, Group70Var4, Group70Var5, ResponseHeader, RetryStrategy,
+    Timestamp,
 };
 use crate::link::EndpointAddress;
 use crate::master::association::{AssociationConfig, AssociationMap};
@@ -35,7 +36,8 @@ use crate::master::request::TimeSyncProcedure;
 use crate::master::tasks::QueuedTask;
 use crate::master::test_fixtures::{fragment_addr, null};
 use crate::master::{
-    FileAction, FileError, FileReadConfig, FileReader, MasterApplication, ReadHandler, ReadType,
+    FileAction, FileError, FileReadConfig, FileReader, MasterApplication, NoReader, ReadHandler,
+    ReadType, TaskError, TaskType,
 };
 use crate::transport::{Outbound, TransportResponse};
 use crate::util::clock::{MonotonicClock, MonotonicTime, Now};
@@ -79,9 +81,18 @@ impl MonotonicClock for TestClock {
 
 /// A core with one quiet association, whose application is `app`
 fn core<A: MasterApplication, C: MonotonicClock>(app: A, clock: C) -> MasterCore<A, C> {
+    core_with(app, clock, AssociationConfig::quiet())
+}
+
+/// A core with one association with `config`, whose application is `app`
+fn core_with<A: MasterApplication, C: MonotonicClock>(
+    app: A,
+    clock: C,
+    config: AssociationConfig,
+) -> MasterCore<A, C> {
     let mut associations = AssociationMap::with_clock(clock);
     associations
-        .register(fragment_addr(OUTSTATION), AssociationConfig::quiet(), app)
+        .register(fragment_addr(OUTSTATION), config, app)
         .unwrap();
     MasterCore::new(BufferSize::min(), associations)
 }
@@ -404,7 +415,8 @@ fn non_lan_time_sync_fails_when_the_clock_has_no_wall_time_after_the_delay_measu
     );
 }
 
-// catches a LAN time sync that records the system time instead of the clock's wall time
+// catches a LAN time sync that records the system time instead of the clock's wall time, reads
+// the clock again at the response, or corrects the recorded time for the time since
 #[test]
 fn lan_time_sync_records_the_wall_time_of_the_clock() {
     let clock = TestClock::with_wall_time(Some(FIRST_WALL_TIME));
@@ -416,6 +428,8 @@ fn lan_time_sync_records_the_wall_time_of_the_clock() {
         send_request(&mut running),
         (FunctionCode::RecordCurrentTime, None)
     );
+    clock.advance(Duration::from_millis(200));
+    clock.wall.set(Some(SECOND_WALL_TIME));
     receive(&mut running, &empty_response(0));
     assert_eq!(
         send_request(&mut running),
@@ -435,4 +449,49 @@ fn direct_write_time_sync_writes_the_wall_time_of_the_clock() {
         send_request(&mut running),
         (FunctionCode::Write, Some(FIRST_WALL_TIME))
     );
+}
+
+/// An application that takes `delay` on the master's clock to handle a task's failure
+struct SlowFailures<'a> {
+    clock: &'a TestClock,
+    delay: Duration,
+}
+
+impl ReadHandler for SlowFailures<'_> {}
+
+impl MasterApplication for SlowFailures<'_> {
+    type RequestReader = NoReader;
+    type FileReader = NoReader;
+
+    fn on_task_fail(&mut self, _task_type: TaskType, _error: TaskError) {
+        self.clock.advance(self.delay);
+    }
+}
+
+// catches a time sync that fails to start, and arms its retry from the time read before the
+// application's callbacks rather than after them
+#[test]
+fn a_time_sync_that_fails_to_start_retries_from_after_the_callbacks() {
+    // without a wall time, the time sync fails to start
+    let clock = TestClock::new();
+    let app = SlowFailures {
+        clock: &clock,
+        delay: Duration::from_secs(5),
+    };
+    let retry = Duration::from_secs(1);
+    let config = AssociationConfig::quiet()
+        .auto_time_sync(Some(TimeSyncProcedure::Lan))
+        .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
+    let mut core = core_with(app, &clock, config);
+    let Ok(association) = core.associations().get_mut(OUTSTATION) else {
+        panic!("no association");
+    };
+    association.on_need_time_observed();
+
+    let (mut running, _span) = core.schedule();
+    let Output::Wait(deadline) = running.poll() else {
+        panic!("not waiting");
+    };
+    let after_callbacks = MonotonicTime::from_elapsed(Duration::from_secs(5));
+    assert_eq!(deadline, Some(after_callbacks.saturating_add(retry)));
 }

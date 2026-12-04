@@ -40,6 +40,10 @@ impl Requester {
     }
 }
 
+/// A time synchronization that failed to start because the system time wasn't available. The
+/// application's callbacks were told; [`Association::fail_time_sync_start`] tells its requester
+pub(crate) struct FailedStart(Requester);
+
 /// A time synchronization that hasn't started. Starting it captures the time the first
 /// request is based on.
 pub(crate) struct PendingTimeSync {
@@ -163,13 +167,13 @@ impl TimeSyncTask {
 }
 
 impl<A: MasterApplication> Association<A> {
-    /// Start a time synchronization `now`, or report an error and return `None` if the system
-    /// time isn't available
+    /// Start a time synchronization `now`. If the system time isn't available, the application's
+    /// callbacks are told and it fails to start
     pub(crate) fn start_time_sync(
         &mut self,
         now: Now,
         task: PendingTimeSync,
-    ) -> Option<TimeSyncTask> {
+    ) -> Result<TimeSyncTask, FailedStart> {
         let time = self.get_system_time(now.wall);
         let state = match task.procedure {
             TimeSyncProcedure::NonLan => time.map(|_| State::MeasureDelay(now.monotonic)),
@@ -178,18 +182,26 @@ impl<A: MasterApplication> Association<A> {
         };
 
         match state {
-            Some(state) => Some(TimeSyncTask::new(state, task.requester)),
+            Some(state) => Ok(TimeSyncTask::new(state, task.requester)),
             None => {
-                let err = TaskErrorKind::SystemTimeNotAvailable;
                 if matches!(task.requester, Requester::Auto) {
                     let seq = self.seq();
                     self.notify_task_start(TaskType::TimeSync, task.first_function(), seq);
-                    self.notify_task_fail(TaskType::TimeSync, err);
+                    self.notify_task_fail(
+                        TaskType::TimeSync,
+                        TaskErrorKind::SystemTimeNotAvailable,
+                    );
                 }
-                self.complete_time_sync_requester(now, task.requester, Err(err.into()));
-                None
+                Err(FailedStart(task.requester))
             }
         }
+    }
+
+    /// Tell the requester of a time synchronization that failed to start, `now`: the user, or
+    /// for an automatic one, the schedule, which retries it
+    pub(crate) fn fail_time_sync_start(&mut self, now: Now, failed: FailedStart) {
+        let err = TaskErrorKind::SystemTimeNotAvailable;
+        self.complete_time_sync_requester(now, failed.0, Err(err.into()));
     }
 
     /// Handle the response to a time synchronization, returning it if it has another request to
@@ -404,10 +416,10 @@ mod tests {
             .to_response()
             .unwrap();
 
-        match association
-            .handle_non_read_response(now, task, response)
-            .await
-        {
+        let NonReadTask::TimeSync(task) = task else {
+            panic!("not a time sync");
+        };
+        match association.respond_time_sync(now, task, response) {
             NonReadStep::Next(task) => Ok(Some(task)),
             NonReadStep::Done(done) => association.complete_non_read(now, done).map(|()| None),
         }
@@ -464,6 +476,7 @@ mod tests {
                 },
                 task,
             )
+            .ok()
             .unwrap();
 
         let mut buffer = [0; 20];
@@ -655,7 +668,10 @@ mod tests {
                 non_lan_time_sync_single_time_setup();
             association.get_system_time(None); // Empty the time
 
-            assert!(association.start_time_sync(START, task).is_none());
+            let Err(failed) = association.start_time_sync(START, task) else {
+                panic!("started without the system time");
+            };
+            association.fail_time_sync_start(START, failed);
             assert_eq!(
                 rx.try_recv().unwrap(),
                 Err(TaskErrorKind::SystemTimeNotAvailable.into())
@@ -685,7 +701,11 @@ mod tests {
         ) -> TestTask {
             let mut buffer = [0; 20];
             let mut cursor = WriteCursor::new(&mut buffer);
-            let task = association.start_time_sync(START, task).unwrap().wrap();
+            let task = association
+                .start_time_sync(START, task)
+                .ok()
+                .unwrap()
+                .wrap();
             let mut writer = start_request(
                 ControlField::request(Sequence::default()),
                 task.function(),
@@ -809,7 +829,10 @@ mod tests {
             let (task, _system_time, mut association, mut rx) = lan_time_sync_setup();
             association.get_system_time(None); // Empty the time
 
-            assert!(association.start_time_sync(START, task).is_none());
+            let Err(failed) = association.start_time_sync(START, task) else {
+                panic!("started without the system time");
+            };
+            association.fail_time_sync_start(START, failed);
             assert_eq!(
                 rx.try_recv().unwrap(),
                 Err(TaskErrorKind::SystemTimeNotAvailable.into())
@@ -831,7 +854,11 @@ mod tests {
         ) -> TestTask {
             let mut buffer = [0; 20];
             let mut cursor = WriteCursor::new(&mut buffer);
-            let task = association.start_time_sync(START, task).unwrap().wrap();
+            let task = association
+                .start_time_sync(START, task)
+                .ok()
+                .unwrap()
+                .wrap();
             let mut writer = start_request(
                 ControlField::request(Sequence::default()),
                 task.function(),
@@ -885,7 +912,7 @@ mod tests {
         #[test]
         fn transitions_to_write_absolute_time() {
             let (task, system_time, mut association, _rx) = direct_write_setup();
-            let task = association.start_time_sync(START, task).unwrap();
+            let task = association.start_time_sync(START, task).ok().unwrap();
 
             // Should have transitioned to WriteAbsoluteTime
             assert_eq!(task.function(), FunctionCode::Write);
@@ -916,7 +943,10 @@ mod tests {
             let (task, _system_time, mut association, mut rx) = direct_write_setup();
             association.get_system_time(None); // Empty the time
 
-            assert!(association.start_time_sync(START, task).is_none());
+            let Err(failed) = association.start_time_sync(START, task) else {
+                panic!("started without the system time");
+            };
+            association.fail_time_sync_start(START, failed);
             assert_eq!(
                 rx.try_recv().unwrap(),
                 Err(TaskErrorKind::SystemTimeNotAvailable.into())
