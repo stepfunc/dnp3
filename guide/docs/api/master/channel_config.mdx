@@ -8,8 +8,8 @@ slug: /api/master/channel/config
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-Every `MasterChannel` works the same way once it's created, whatever its transport. This page covers what they share;
-the following pages cover what's specific to each transport.
+Every `MasterChannel` works the same way once it's created, whatever its connection. This page covers what they share;
+the following pages cover what's specific to each kind of connection.
 
 ## Configuration
 
@@ -69,7 +69,7 @@ values={[
 ## Enabling
 
 In Rust, a `MasterBuilder` (a `UdpMasterBuilder` on UDP) creates the master and its channel. Add associations and polls
-to the builder, give it a transport, then spawn the future that the resulting task's `run` returns. The builder's
+to the builder, give it a connection, then spawn the future that the resulting task's `run` returns. The builder's
 `enable` starts the master enabled.
 
 A channel doesn't communicate until you call `enable`, so you can add its associations and polls first. Call `disable`
@@ -117,7 +117,7 @@ port. Serial channels always discard.
 
 A listener reports the state of the channel's connection or port, for example to show it on a status screen:
 
-| Transport | Listener |
-|-----------|----------|
+| Connection | Listener |
+|------------|----------|
 | TCP and TLS clients | `ClientStateListener` |
 | Serial | `PortStateListener` |

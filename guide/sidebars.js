@@ -43,7 +43,7 @@ module.exports = {
                         'api/outstation/application',
                         'api/outstation/outstation_info',
                     ],
-                    Transports: [
+                    Connections: [
                         'api/outstation/tcp_server',
                         'api/outstation/tls_server',
                         'api/outstation/serial_outstation',

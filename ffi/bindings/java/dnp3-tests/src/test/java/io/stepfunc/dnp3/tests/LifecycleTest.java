@@ -282,7 +282,7 @@ class LifecycleTest {
     assertParamError(
         ParamError.RUNTIME_DESTROYED, () -> channel(runtime, UNUSED_ENDPOINT, state -> {}));
 
-    // a start that fails takes nothing: catches a start that consumes its builder or transport
+    // a start that fails takes nothing: catches a start that consumes its builder or connection
     // before it finds the runtime gone
     OutstationBuilder builder = builder(new OutstationConfig(OUTSTATION_ADDRESS, MASTER_ADDRESS));
     TcpClient client = new TcpClient(new EndpointList(UNUSED_ENDPOINT));

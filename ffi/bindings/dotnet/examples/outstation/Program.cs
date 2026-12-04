@@ -29,7 +29,7 @@ class ExampleOutstation
 
     public static int Main(string[] args)
     {
-        // the transport plus an optional endpoint (TCP/TLS), remote endpoint (UDP) or serial port
+        // the connection type plus an optional endpoint (TCP/TLS), remote endpoint (UDP) or serial port
         var argument = args.Length == 2 ? args[1] : null;
         Action<Runtime> run = args.Length < 1 || args.Length > 2 ? null : args[0] switch
         {
@@ -287,7 +287,7 @@ class ExampleOutstation
         // ANCHOR_END: database_init_transaction
     }
 
-    // run the same logic regardless of the transport type
+    // run the same logic regardless of the connection type
     private static void RunOutstation(Outstation outstation)
     {
         var binaryInputValue = false;

@@ -24,7 +24,7 @@ use crate::util::lifecycle::Enabled;
 
 /// Builds an outstation from its configuration and database
 ///
-/// Add the database's points with [`database`](Self::database), then give the builder a transport
+/// Add the database's points with [`database`](Self::database), then give the builder a connection
 /// to get the outstation's [`OutstationHandle`] and the [`OutstationTask`] that runs it, or add it
 /// to a [`Server`](crate::tcp::Server).
 pub struct OutstationBuilder {
@@ -42,7 +42,7 @@ impl std::fmt::Debug for OutstationBuilder {
     }
 }
 
-/// An outstation bound to its transport, not yet running
+/// An outstation bound to its connection, not yet running
 ///
 /// [`run`](Self::run) takes the outstation's application and returns the future to spawn. Dropping
 /// the task without running it shuts the outstation down: requests through its handle fail with
@@ -50,7 +50,7 @@ impl std::fmt::Debug for OutstationBuilder {
 #[must_use = "an OutstationTask does nothing unless you call .run()"]
 pub struct OutstationTask {
     setup: OutstationSetup,
-    transport: Transport,
+    phys: PhysLayerKind,
 }
 
 impl std::fmt::Debug for OutstationTask {
@@ -61,7 +61,7 @@ impl std::fmt::Debug for OutstationTask {
     }
 }
 
-pub(crate) enum Transport {
+pub(crate) enum PhysLayerKind {
     TcpClient(TcpClient),
     #[cfg(feature = "serial")]
     Serial(
@@ -103,13 +103,13 @@ impl OutstationBuilder {
     ///
     /// It starts disabled: call [`OutstationHandle::enable`] to start connecting.
     pub fn tcp_client(self, client: TcpClient) -> (OutstationHandle, OutstationTask) {
-        self.into_task(Transport::TcpClient(client))
+        self.into_task(PhysLayerKind::TcpClient(client))
     }
 
     /// An outstation on a serial port, opened when the task runs and reopened after it fails
     #[cfg(feature = "serial")]
     pub fn serial(self, port: crate::serial::SerialPort) -> (OutstationHandle, OutstationTask) {
-        self.into_task(Transport::Serial(port, None))
+        self.into_task(PhysLayerKind::Serial(port, None))
     }
 
     /// An outstation on a serial port that is already open, reopened by path after it fails
@@ -118,17 +118,17 @@ impl OutstationBuilder {
         self,
         port: crate::serial::OpenSerialPort,
     ) -> (OutstationHandle, OutstationTask) {
-        self.into_task(Transport::Serial(port.port, Some(port.stream)))
+        self.into_task(PhysLayerKind::Serial(port.port, Some(port.stream)))
     }
 
     /// An outstation on a UDP socket
     pub fn udp(self, config: OutstationUdpConfig) -> (OutstationHandle, OutstationTask) {
-        self.into_task(Transport::Udp(config))
+        self.into_task(PhysLayerKind::Udp(config))
     }
 
-    pub(crate) fn into_task(self, transport: Transport) -> (OutstationHandle, OutstationTask) {
+    pub(crate) fn into_task(self, phys: PhysLayerKind) -> (OutstationHandle, OutstationTask) {
         let (setup, handle) = OutstationSetup::new(self.config, self.database, self.decode_level);
-        (handle, OutstationTask { setup, transport })
+        (handle, OutstationTask { setup, phys })
     }
 }
 
@@ -144,11 +144,11 @@ impl OutstationTask {
     /// `tokio::spawn(task.run(app))` works for an ordinary application; one holding `!Send` state
     /// runs on a local executor instead.
     pub fn run<A: OutstationApplication>(self, application: A) -> impl Future<Output = ()> {
-        self.transport.run(self.setup, application)
+        self.phys.run(self.setup, application)
     }
 }
 
-impl Transport {
+impl PhysLayerKind {
     #[expect(
         clippy::manual_async_fn,
         reason = "an async fn's future holds `self` twice, as its argument and as a local"

@@ -15,7 +15,7 @@ use crate::phys::PhysLayer;
 use crate::util::end::EndReason;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 
-/// The transport-specific parts of a channel that opens a physical layer, runs a [`Session`] on
+/// The connection-specific parts of a channel that opens a physical layer, runs a [`Session`] on
 /// it, and retries when either fails
 ///
 /// Each method reports its event to the channel's listener, if it has one.

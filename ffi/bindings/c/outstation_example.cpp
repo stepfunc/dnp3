@@ -272,7 +272,7 @@ OutstationBuilder create_outstation_builder()
     return builder;
 }
 
-// run the same console loop regardless of the transport type
+// run the same console loop regardless of the connection type
 void run_outstation(Outstation &outstation)
 {
     bool binary_input = false;

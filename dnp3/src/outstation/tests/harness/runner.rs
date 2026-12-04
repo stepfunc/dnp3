@@ -251,8 +251,8 @@ impl Harness<Connected> {
 }
 
 impl Harness<Disconnected> {
-    /// Start a new connection reusing the same task + database (as the real
-    /// TCP/serial transports do across reconnects)
+    /// Start a new connection reusing the same task + database (as a real
+    /// outstation does across TCP or serial reconnects)
     pub(crate) fn reconnect(self) -> OutstationHarness {
         Harness {
             handle: self.handle,

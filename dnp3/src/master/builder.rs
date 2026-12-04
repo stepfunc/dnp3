@@ -36,7 +36,7 @@ use crate::util::lifecycle::Enabled;
 /// Builds a master on a stream-based channel (TCP, TLS or serial)
 ///
 /// [`MasterBuilder::new`] returns the builder and the [`MasterChannel`] that controls the master.
-/// Add associations and their polls, then give the builder a transport to get a [`MasterTask`].
+/// Add associations and their polls, then give the builder a connection to get a [`MasterTask`].
 /// Requests made through the channel before the task runs wait for it.
 ///
 /// Every association of the master has an application of type `A`.
@@ -92,14 +92,14 @@ impl<A: MasterApplication> std::fmt::Debug for AssociationBuilder<'_, A> {
     }
 }
 
-/// A master bound to its transport, not yet running
+/// A master bound to its connection, not yet running
 ///
 /// [`run`](Self::run) returns the future to spawn. Dropping the task without running it shuts the
 /// master down: requests waiting for it fail with [`Shutdown`](crate::app::Shutdown).
 #[must_use = "a MasterTask does nothing unless you call .run()"]
 pub struct MasterTask<A: MasterApplication> {
     setup: Setup<A>,
-    transport: Transport,
+    phys: PhysLayerKind,
 }
 
 impl<A: MasterApplication> std::fmt::Debug for MasterTask<A> {
@@ -110,7 +110,7 @@ impl<A: MasterApplication> std::fmt::Debug for MasterTask<A> {
     }
 }
 
-/// What a master builder gathers before it has a transport
+/// What a master builder gathers before it has a connection
 struct Setup<A: MasterApplication> {
     rx: RequestReceiver<Message<A>>,
     config: MasterChannelConfig,
@@ -136,7 +136,7 @@ struct PendingPoll {
     period: Duration,
 }
 
-enum Transport {
+enum PhysLayerKind {
     Tcp(TcpClient),
     #[cfg(feature = "serial")]
     Serial(
@@ -184,20 +184,20 @@ impl<A: MasterApplication> MasterBuilder<A> {
 
     /// A master that connects over TCP, or TLS if the client has a TLS configuration
     pub fn tcp_client(self, client: TcpClient) -> MasterTask<A> {
-        self.setup.into_task(Transport::Tcp(client))
+        self.setup.into_task(PhysLayerKind::Tcp(client))
     }
 
     /// A master on a serial port, opened when the task runs
     #[cfg(feature = "serial")]
     pub fn serial(self, port: crate::serial::SerialPort) -> MasterTask<A> {
-        self.setup.into_task(Transport::Serial(port, None))
+        self.setup.into_task(PhysLayerKind::Serial(port, None))
     }
 
     /// A master on a serial port that is already open
     #[cfg(feature = "serial")]
     pub fn open_serial(self, port: crate::serial::OpenSerialPort) -> MasterTask<A> {
         self.setup
-            .into_task(Transport::Serial(port.port, Some(port.stream)))
+            .into_task(PhysLayerKind::Serial(port.port, Some(port.stream)))
     }
 }
 
@@ -240,7 +240,7 @@ impl<A: MasterApplication> UdpMasterBuilder<A> {
 
     /// A master on a UDP socket
     pub fn udp(self, endpoint: UdpEndpoint) -> MasterTask<A> {
-        self.setup.into_task(Transport::Udp(endpoint))
+        self.setup.into_task(PhysLayerKind::Udp(endpoint))
     }
 }
 
@@ -275,7 +275,7 @@ impl<A: MasterApplication> MasterTask<A> {
     /// are, so `tokio::spawn(task.run())` works for an ordinary application; one holding `!Send`
     /// state runs on a local executor instead.
     pub fn run(self) -> impl Future<Output = ()> {
-        self.transport.run(self.setup)
+        self.phys.run(self.setup)
     }
 }
 
@@ -312,11 +312,8 @@ impl<A: MasterApplication> Setup<A> {
         })
     }
 
-    fn into_task(self, transport: Transport) -> MasterTask<A> {
-        MasterTask {
-            setup: self,
-            transport,
-        }
+    fn into_task(self, phys: PhysLayerKind) -> MasterTask<A> {
+        MasterTask { setup: self, phys }
     }
 
     /// The master task, with the pending associations and their polls, each association created
@@ -359,7 +356,7 @@ impl<A: MasterApplication> PendingAssociation<A> {
     }
 }
 
-impl Transport {
+impl PhysLayerKind {
     fn link_config(&self) -> LinkConfig {
         match self {
             Self::Tcp(client) => LinkConfig::stream(client.link_error_mode),

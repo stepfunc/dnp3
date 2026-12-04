@@ -349,7 +349,7 @@ fn define_outstation_builder(
             )?
             .returns(outstation.declaration(), "The running outstation")?
             .fails_with(shared.error_type.clone())?
-            .doc(docs.details("The builder and the transport are consumed."))?
+            .doc(docs.details("The builder and the connection are consumed."))?
             .build()
     };
 
@@ -641,7 +641,7 @@ fn define_outstation_config(
         .method(set_keep_alive)?
         .method(set_max_controls_per_request)?
         .method(set_parse_zero_length_strings)?
-        .doc(doc("Configuration of an outstation, independent of its database and transport").details("Creating an {class:outstation_builder} copies it, so it can be reused or destroyed afterwards. Not safe to use from more than one thread at a time."))?
+        .doc(doc("Configuration of an outstation, independent of its database and connection").details("Creating an {class:outstation_builder} copies it, so it can be reused or destroyed afterwards. Not safe to use from more than one thread at a time."))?
         .build()?;
 
     Ok(config)
@@ -1430,7 +1430,7 @@ fn define_connection_state_listener(lib: &mut LibraryBuilder) -> BackTraced<Asyn
         .define_enum("connection_state")?
         .push("connected", "Connected to the master")?
         .push("disconnected", "Disconnected from the master")?
-        .doc("Outstation connection state for connection-oriented transports, e.g. TCP")?
+        .doc("Connection state of an outstation on a TCP or TLS server")?
         .build()?;
 
     let listener = lib

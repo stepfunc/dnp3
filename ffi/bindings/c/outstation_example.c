@@ -394,7 +394,7 @@ void outstation_transaction_startup(dnp3_database_t *db, void *context)
 }
 // ANCHOR_END: database_init_transaction
 
-// run the same console loop regardless of the transport type
+// run the same console loop regardless of the connection type
 int run_outstation(dnp3_outstation_t *outstation)
 {
     console_state_t state = {

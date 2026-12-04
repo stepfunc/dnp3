@@ -85,7 +85,7 @@ impl From<RequestError> for Iin2 {
     }
 }
 
-/// Outstation connection state for connection-oriented transports, e.g. TCP
+/// Connection state of an outstation on a TCP or TLS server
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum ConnectionState {
     /// Connected to the master

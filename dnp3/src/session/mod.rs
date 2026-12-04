@@ -22,7 +22,7 @@ use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::shutdown::ShutdownListener;
 use std::time::Duration;
 
-/// What the shared transport code needs from a master or outstation session
+/// What the shared connection code needs from a master or outstation session
 pub(crate) trait RoleSession {
     fn enabled(&self) -> Enabled;
 
@@ -100,9 +100,9 @@ impl<A: OutstationApplication> RoleSession for OutstationTask<A> {
     }
 }
 
-/// A master or outstation session, with the waits the transports share
+/// A master or outstation session, with the waits every connection shares
 ///
-/// Allows for the sharing of transport connectivity code (e.g. TCP/TLS client + serial)
+/// Allows for the sharing of connection code (e.g. TCP/TLS client + serial)
 /// between masters and outstations
 pub(crate) struct Session<S: RoleSession> {
     inner: S,

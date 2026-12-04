@@ -19,7 +19,7 @@ Create a `SerialPort` and start the outstation on it with `OutstationBuilder::st
   * Flow control
 * Optionally, a `RetryStrategy`: how long to wait before retrying the serial port if it cannot be opened or fails because it is removed from the OS (default: 1 second, backing off to 10).
 
-The outstation starts at once and opens the port in the background, retrying as needed. It behaves identically to outstations on other transports.
+The outstation starts at once and opens the port in the background, retrying as needed. It behaves identically to outstations on other connections.
 
 The `LinkErrorMode` is internally set to `Discard` for serial communication channels since serial ports do not provide data integrity.
 

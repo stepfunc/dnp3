@@ -12,7 +12,7 @@ You create outstations using three types of components:
 
 * Static configuration values
 * Callback interfaces
-* Transport-specific configuration (e.g., TCP vs. serial parameters)
+* Connection-specific configuration (e.g., TCP vs. serial parameters)
 
 The following static configuration is required to create an outstation.
 
@@ -75,7 +75,7 @@ values={[
 The event buffers, the class 0 contents and the READ selection limit are part of a `DatabaseConfig`. An
 `OutstationBuilder` takes the `OutstationConfig` and the `DatabaseConfig`, creates the outstation's database, and lets
 you add its points before the outstation starts. The initial decode level is set on the builder. Starting the
-outstation on a transport, or on an `OutstationServer`, consumes the builder.
+outstation on a connection, or on an `OutstationServer`, consumes the builder.
 
 <Tabs
 groupId="language"
@@ -93,7 +93,7 @@ values={[
 {{#include ../examples/outstation/src/main.rs:outstation_builder}}
 ```
 
-The builder's transport method returns the outstation's handle and an `OutstationTask`. Spawn the future its `run`
+Each of the builder's connection methods returns the outstation's handle and an `OutstationTask`. Spawn the future its `run`
 returns, which takes the outstation's handlers:
 
 ```rust

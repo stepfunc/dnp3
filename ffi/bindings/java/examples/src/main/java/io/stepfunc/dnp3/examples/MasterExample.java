@@ -507,7 +507,7 @@ public class MasterExample {
     return (permissions.read ? "r" : "-") + (permissions.write ? "w" : "-") + (permissions.execute ? "x" : "-");
   }
 
-  // the optional argument after the transport, or the default
+  // the optional argument after the connection type, or the default
   private static String argumentOr(String[] args, String defaultValue) {
     return args.length > 1 ? args[1] : defaultValue;
   }
