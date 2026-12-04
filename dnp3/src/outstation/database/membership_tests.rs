@@ -258,7 +258,7 @@ fn check(spec: &Spec) -> Result<(), TestCaseError> {
         analog_output_status: false,
         octet_string: false,
     };
-    let mut handle = DatabaseHandle::new(
+    let handle = DatabaseHandle::new(
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         handle_config,
         EventBufferConfig::all_types(0),
@@ -273,8 +273,8 @@ fn check(spec: &Spec) -> Result<(), TestCaseError> {
     let request = request(&spec.reads);
     let headers = HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &request)
         .map_err(|err| TestCaseError::fail(format!("the READ doesn't parse: {err:?}")))?;
-    handle.reset();
-    handle.select(&headers);
+    handle.with_database_silent(|db| db.reset());
+    handle.with_database_silent(|db| db.select(&headers));
     let mut pending = model.select(&spec.reads);
 
     // every fragment but the last writes at least one object, since any one fits in an empty
@@ -284,7 +284,7 @@ fn check(spec: &Spec) -> Result<(), TestCaseError> {
     let mut between = spec.between.iter();
     for _ in 0..max_fragments {
         let mut cursor = WriteCursor::new(&mut buffer);
-        let info = handle.write_response_headers(&mut cursor);
+        let info = handle.with_database_silent(|db| db.write_response_headers(&mut cursor));
         let (result, recorder) = extract(cursor.written());
         prop_assert!(result.is_ok(), "the fragment doesn't parse");
 

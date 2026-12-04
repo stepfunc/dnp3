@@ -15,7 +15,7 @@ use super::state::ConfirmWaitInfo;
 use crate::decode::DecodeLevel;
 use crate::link::{EndpointAddress, LinkConfig, LinkRole};
 use crate::outstation::config::*;
-use crate::outstation::database::{Database, DatabaseHandle};
+use crate::outstation::database::{DatabaseHandle, DatabaseOwner, SilentDatabase};
 use crate::outstation::traits::OutstationApplication;
 use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer};
@@ -23,14 +23,14 @@ use crate::transport::{
     Outbound, RealTransport, Transport, TransportData, TransportRead, TransportWriter,
 };
 use crate::util::channel::RequestReceiver;
-use crate::util::clock::{MonotonicTime, TokioClock};
+use crate::util::clock::{MonotonicClock, MonotonicTime, Now, TokioClock};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::shutdown::ShutdownListener;
 
 /// Thin Tokio driver wiring [`OutstationCore`] and a [`Transport`] to a [`PhysLayer`] and
 /// [`DatabaseHandle`].
 pub(crate) struct OutstationTask<A: OutstationApplication, T: Transport = RealTransport> {
-    core: OutstationCore<A, TokioClock>,
+    core: OutstationCore<A, SilentDatabase>,
     driver: Driver<T>,
 }
 
@@ -44,13 +44,13 @@ pub(crate) struct OutstationSetup {
 }
 
 impl OutstationSetup {
-    /// The setup of an outstation with `database`, and the handle that controls it
+    /// The setup of an outstation with the database of `database`, and the handle that controls it
     pub(crate) fn new(
         config: OutstationConfig,
-        database: Database,
+        database: DatabaseOwner,
         decode_level: DecodeLevel,
     ) -> (Self, OutstationHandle) {
-        let database = DatabaseHandle::from_database(database);
+        let database = DatabaseHandle::from_owner(database);
         let (handle, messages) = OutstationHandle::create(database.clone());
         let setup = Self {
             config,
@@ -67,7 +67,6 @@ impl<A: OutstationApplication, T: Transport> OutstationTask<A, T> {
     pub(crate) fn with_transport(
         initial_state: Enabled,
         link_config: LinkConfig,
-        phys_addr: PhysAddr,
         setup: OutstationSetup,
         application: A,
     ) -> Self {
@@ -86,7 +85,12 @@ impl<A: OutstationApplication, T: Transport> OutstationTask<A, T> {
             config.rx_buffer_size.value(),
         );
         let clock = TokioClock::new();
-        let core = OutstationCore::new(&config, phys_addr, database.clone(), application, clock);
+        let core = OutstationCore::new(
+            &config,
+            SilentDatabase::new(database.clone()),
+            application,
+            clock.now(),
+        );
         Self {
             core,
             driver: Driver {
@@ -109,6 +113,16 @@ impl<A: OutstationApplication, T: Transport> OutstationTask<A, T> {
 
     pub(crate) fn change_master_address(&mut self, address: EndpointAddress) {
         self.core.change_master_address(address);
+    }
+
+    /// Where unsolicited responses and link status requests go, such as the remote of a UDP socket
+    pub(crate) fn set_destination(&mut self, phys: PhysAddr) {
+        self.core.set_destination(phys);
+    }
+
+    /// The outstation's own link address
+    pub(crate) fn outstation_address(&self) -> EndpointAddress {
+        self.core.outstation_address()
     }
 
     /// True once shutdown is requested, or every handle is dropped
@@ -209,20 +223,21 @@ struct Driver<T: Transport> {
 impl<T: Transport> Driver<T> {
     /// Poll the core, write what it stages or wait, and hand it any input, unless `cancel`
     /// resolves first
-    async fn step<A: OutstationApplication, R>(
+    async fn step<A: OutstationApplication, R, F: Future<Output = R>>(
         &mut self,
         io: &mut PhysLayer,
-        core: &mut OutstationCore<A, TokioClock>,
-        cancel: impl Future<Output = R>,
+        core: &mut OutstationCore<A, SilentDatabase>,
+        cancel: F,
     ) -> Result<ControlFlow<R>, RunError> {
         let span = confirm_wait_span(core.confirm_wait_info());
         async {
             let app_level = self.control.decode_level.application;
+            let clock = self.clock;
             let io_step = async {
-                match core.poll() {
+                match core.poll(now(clock)) {
                     Output::Transmit(tx) => {
                         self.write(io, tx.outbound()).await?;
-                        tx.sent();
+                        tx.sent(now(clock));
                         Ok(None)
                     }
                     Output::Wait(deadline) => self.wait(io, deadline).await,
@@ -238,7 +253,7 @@ impl<T: Transport> Driver<T> {
             if let Some(input) = input {
                 // In-flight `handle_input` runs to completion before switching TCP
                 // connections or shutting down.
-                core.handle_input(input, app_level).await;
+                core.handle_input(input, app_level, now(clock)).await;
             }
 
             Ok(ControlFlow::Continue(()))
@@ -291,6 +306,14 @@ impl<T: Transport> Driver<T> {
     fn reset(&mut self) {
         self.reader.reset();
         self.writer.reset();
+    }
+}
+
+/// The time to pass the core: the outstation never reads the wall time
+fn now(clock: TokioClock) -> Now {
+    Now {
+        monotonic: clock.now(),
+        wall: None,
     }
 }
 

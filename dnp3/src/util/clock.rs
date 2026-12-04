@@ -68,11 +68,6 @@ pub(crate) trait MonotonicClock {
     /// Current monotonic time.
     fn now(&self) -> MonotonicTime;
 
-    /// Compute a monotonic deadline `delay` from now, saturating at [`Duration::MAX`].
-    fn deadline(&self, delay: Duration) -> MonotonicTime {
-        self.now().saturating_add(delay)
-    }
-
     /// Returns `true` once the clock has reached or passed `target` (`now >= target`).
     fn has_reached(&self, target: MonotonicTime) -> bool {
         self.now() >= target
@@ -89,10 +84,6 @@ pub(crate) trait MonotonicClock {
 impl<C: MonotonicClock + ?Sized> MonotonicClock for &C {
     fn now(&self) -> MonotonicTime {
         (**self).now()
-    }
-
-    fn deadline(&self, delay: Duration) -> MonotonicTime {
-        (**self).deadline(delay)
     }
 
     fn has_reached(&self, target: MonotonicTime) -> bool {
@@ -283,12 +274,11 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn monotonic_clock_deadline_and_has_reached() {
+    async fn monotonic_clock_has_reached() {
         let clock = TokioClock::new();
         tokio::time::advance(Duration::from_secs(10)).await;
 
-        let target = clock.deadline(Duration::from_secs(5));
-        assert_eq!(target, MonotonicTime::from_elapsed(Duration::from_secs(15)));
+        let target = MonotonicTime::from_elapsed(Duration::from_secs(15));
         assert!(!clock.has_reached(target));
 
         tokio::time::advance(Duration::from_millis(4_999)).await;
@@ -301,11 +291,5 @@ mod tests {
         // past boundary
         tokio::time::advance(Duration::from_secs(1)).await;
         assert!(clock.has_reached(target));
-
-        // saturation
-        assert_eq!(
-            clock.deadline(Duration::MAX),
-            MonotonicTime::from_elapsed(Duration::MAX)
-        );
     }
 }

@@ -106,10 +106,10 @@ fn read(handle: &mut DatabaseHandle, objects: &[u8]) -> (Iin2, Vec<u8>) {
         objects,
     )
     .unwrap();
-    let iin2 = handle.select(&headers);
+    let iin2 = handle.with_database_silent(|db| db.select(&headers));
     let mut buffer = vec![0u8; 1 << 20];
     let mut cursor = WriteCursor::new(&mut buffer);
-    let info = handle.write_response_headers(&mut cursor);
+    let info = handle.with_database_silent(|db| db.write_response_headers(&mut cursor));
     assert!(info.complete);
     (iin2, cursor.written().to_vec())
 }

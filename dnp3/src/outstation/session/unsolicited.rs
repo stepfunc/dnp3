@@ -8,12 +8,13 @@ use super::context::SessionContext;
 use super::response::ResponseSlot;
 use super::state::{RetryCounter, UnsolicitedState, UnsolicitedWaitKind};
 use crate::app::{ControlField, Iin, ResponseFunction, ResponseHeader, Sequence};
+use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
-use crate::util::clock::{MonotonicClock, MonotonicTime};
+use crate::util::clock::MonotonicTime;
 
-impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
+impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     pub(super) fn new_unsolicited_retry_deadline(&self) -> MonotonicTime {
-        self.clock.deadline(self.config.unsolicited_retry_delay)
+        self.deadline(self.config.unsolicited_retry_delay)
     }
 
     /// Try to publish a NULL or event unsolicited response into `unsol`.
@@ -29,7 +30,7 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
             UnsolicitedState::NullRequired => Some(self.stage_null_unsolicited(unsol)),
             UnsolicitedState::Ready { retry_at } => {
                 if let Some(deadline) = retry_at {
-                    if !self.clock.has_reached(deadline) {
+                    if !self.has_reached(deadline) {
                         return None;
                     }
                     // Retry delay has elapsed; clear it so we don't re-enter with a stale deadline.
@@ -67,7 +68,11 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
         }
 
         let classes = self.state.enabled_unsolicited_classes;
-        let (count, staged) = unsol.build(|cursor| Ok(self.db.write_unsolicited(classes, cursor)));
+        let (count, staged) = unsol.build(|cursor| {
+            Ok(self
+                .db
+                .with_database(|db| db.write_unsolicited(classes, cursor)))
+        });
 
         if count.unwrap_or_default() == 0 {
             return None;

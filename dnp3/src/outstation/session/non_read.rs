@@ -15,14 +15,14 @@ use crate::app::variations::{Group52Var1, Group52Var2};
 use crate::app::{FunctionCode, Iin, Iin2, ResponseHeader, Sequence};
 use crate::outstation::control::select::SelectState;
 use crate::outstation::database::assign::Assignments;
-use crate::outstation::database::{EventClass, SilentDatabase};
+use crate::outstation::database::DatabaseAccess;
+use crate::outstation::database::EventClass;
 use crate::outstation::target::{FreezeTarget, Selector};
 use crate::outstation::traits::OutstationApplication;
 use crate::outstation::traits::{FreezeInterval, FreezeType, RestartDelay};
-use crate::util::clock::MonotonicClock;
 use crate::util::skipped::Skipped;
 
-impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
+impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     pub(super) async fn handle_non_read<'a>(
         &mut self,
         sol: &'a mut ResponseSlot,
@@ -144,7 +144,7 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
     }
 
     pub(super) fn handle_record_current_time(&mut self, seq: Sequence) -> ResponseHeader {
-        self.state.last_recorded_time = Some(self.clock.now());
+        self.state.last_recorded_time = Some(self.now);
         ResponseHeader::solicited(seq, Iin::default())
     }
 
@@ -199,7 +199,7 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
         }
         if let Err(iin2) = self
             .db
-            .with_database_silent(|db| db.inner.assign_classes(&object_headers))
+            .with_database(|db| db.inner.assign_classes(&object_headers))
         {
             return ResponseHeader::solicited(seq, Iin::default() | iin2);
         }
@@ -300,7 +300,7 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
         match selector.select::<FreezeTarget>(header) {
             Ok(indices) => self
                 .application
-                .freeze_counter(indices, freeze_type, &mut SilentDatabase::new(&self.db))
+                .freeze_counter(indices, freeze_type, &mut self.db)
                 .await
                 .map_or_else(|err| err.into(), |_| Iin2::default()),
             Err(err) => err,

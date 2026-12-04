@@ -16,12 +16,12 @@ use crate::app::{
     ResponseHeader, Sequence,
 };
 use crate::decode::AppDecodeLevel;
+use crate::outstation::database::DatabaseAccess;
 use crate::outstation::read_log::Tracing;
 use crate::outstation::traits::OutstationApplication;
 use crate::transport::{FragmentAddr, FragmentInfo, TransportData};
-use crate::util::clock::MonotonicClock;
 
-impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
+impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     /// Filter and classify one incoming fragment or link-layer message. Every accepted fragment or
     /// link-layer message counts as link activity for keep-alive, and every request or unknown
     /// function ends any active control selection (except a retry of the SELECT).
@@ -36,7 +36,7 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
     ) -> Option<Intake<'a>> {
         let fragment = match input {
             TransportData::LinkLayerMessage(_) => {
-                self.keep_alive.on_activity(self.clock.now());
+                self.keep_alive.on_activity(self.now);
                 return None;
             }
             TransportData::Fragment(fragment) => fragment,
@@ -53,7 +53,7 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
             }
         }
 
-        self.keep_alive.on_activity(self.clock.now());
+        self.keep_alive.on_activity(self.now);
 
         let parsed = match crate::transport::parse_fragment(
             self.parse_options,
@@ -129,7 +129,7 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
                 // repeated READ. We deliberately answer it as a new READ instead: the fresh
                 // response carries current values, and events that were never confirmed are still
                 // buffered, so they are reported again.
-                let iin2 = self.db.select(&objects);
+                let iin2 = self.db.with_database(|db| db.select(&objects));
                 let tx = self.publish_read_response(sol, info.addr, true, seq, iin2);
                 self.state.last_valid_request = Some(LastValidRequest::new(seq, hash));
                 Answer::Respond(tx)
@@ -287,11 +287,15 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
         seq: Sequence,
         iin2: Iin2,
     ) -> SolTx {
-        let (result, staged) = sol.build(|cursor| Ok(self.db.write_response_headers(cursor)));
+        let (result, staged) = sol.build(|cursor| {
+            Ok(self
+                .db
+                .with_database(|db| db.write_response_headers(cursor)))
+        });
         let header = match result {
             Ok(info) if !info.complete && !staged.has_objects() => {
                 tracing::error!("unable to make progress writing a READ response");
-                self.db.reset();
+                self.db.with_database(|db| db.reset());
                 ResponseHeader::new(
                     ControlField::response(seq, fir, true, false),
                     ResponseFunction::Response,

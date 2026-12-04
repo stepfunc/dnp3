@@ -8,11 +8,11 @@ use super::context::SessionContext;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, ObjectParseError, RequestHeader};
 use crate::link::header::BroadcastConfirmMode;
+use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
 use crate::outstation::traits::{BroadcastAction, FreezeType};
-use crate::util::clock::MonotonicClock;
 
-impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
+impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     pub(super) async fn process_broadcast(
         &mut self,
         mode: BroadcastConfirmMode,

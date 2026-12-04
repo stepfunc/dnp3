@@ -11,9 +11,9 @@ use super::phase::SolTx;
 use super::state::ResponseKind;
 use crate::app::*;
 use crate::outstation::config::OutstationConfig;
+use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
 use crate::transport::FragmentAddr;
-use crate::util::clock::MonotonicClock;
 
 /// Pre-allocated response buffers owned separately from [`SessionContext`] so response builders
 /// can borrow a slot while calling `&mut self` methods on the context.
@@ -185,7 +185,7 @@ impl ResponseSlot {
     }
 }
 
-impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
+impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     pub(super) fn publish_solicited(&mut self, to: FragmentAddr, response: Prepared<'_>) -> SolTx {
         let header = self.publish(response, ResponseKind::Solicited);
         SolTx::new(to, header)
@@ -219,7 +219,7 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
         self.state.broadcast.report(header, kind);
     }
 
-    fn get_response_iin(&self) -> Iin {
+    fn get_response_iin(&mut self) -> Iin {
         let mut iin = Iin::default();
 
         // Restart IIN bit
@@ -228,7 +228,7 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
         }
 
         // Events available & buffer overflow (short DB lock, released before application callback)
-        let events_info = self.db.get_events_info();
+        let events_info = self.db.with_database(|db| db.get_events_info());
         if events_info.unwritten_classes.class1 {
             iin |= Iin1::CLASS_1_EVENTS;
         }

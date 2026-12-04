@@ -592,6 +592,49 @@ impl Database {
         }
     }
 
+    /// The number of object headers a READ may select, which a deferred READ also holds
+    pub(crate) fn max_read_selection(&self) -> u16 {
+        self.max_read_selection
+    }
+
+    pub(crate) fn get_events_info(&self) -> EventsInfo {
+        EventsInfo {
+            unwritten_classes: self.inner.unwritten_classes(),
+            is_overflown: self.inner.is_overflown(),
+        }
+    }
+
+    /// Select what a READ's headers ask for, returning the IIN2 bits of the headers it can't
+    /// select
+    pub(crate) fn select(&mut self, headers: &HeaderCollection) -> Iin2 {
+        let mut headers = ReadHeaders::new(headers);
+        let selected = self
+            .inner
+            .select_read::<Tracing>(headers.by_ref().map(|(header, _read_with)| header));
+        selected | headers.finish::<Tracing>()
+    }
+
+    pub(crate) fn write_response_headers(&mut self, cursor: &mut WriteCursor) -> ResponseInfo {
+        self.inner.write_response_headers::<Tracing>(cursor)
+    }
+
+    /// Select the unsolicited events of `classes` and write them, returning how many it wrote
+    pub(crate) fn write_unsolicited(
+        &mut self,
+        classes: EventClasses,
+        cursor: &mut WriteCursor,
+    ) -> usize {
+        let count = self.inner.select_unsolicited(classes);
+        if count == 0 {
+            return 0;
+        }
+        self.inner.write_events_only(cursor)
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.inner.reset()
+    }
+
     /// Discard undelivered events of the given classes from the event buffer.
     ///
     /// Only events that are NOT part of an in-flight response/confirm exchange are
@@ -648,12 +691,32 @@ fn warn_output_status_events_outside_class_zero(
     }
 }
 
+/// Owns the outstation's database and lends it: the builder fills it, then a [`DatabaseHandle`]
+/// shares it. Since the database has no public constructor, nothing can replace it by assignment.
+pub(crate) struct DatabaseOwner {
+    db: Database,
+}
+
+impl DatabaseOwner {
+    /// An empty database, configured by `config`
+    pub(crate) fn new(config: DatabaseConfig) -> Self {
+        Self {
+            db: Database::new(config),
+        }
+    }
+}
+
+impl DatabaseAccess for DatabaseOwner {
+    fn with_database<R>(&mut self, func: impl FnOnce(&mut Database) -> R) -> R {
+        func(&mut self.db)
+    }
+}
+
 /// Handle type that can be used to perform transactions on an underlying database
 #[derive(Clone)]
 pub struct DatabaseHandle {
-    inner: Arc<Mutex<Database>>,
+    inner: Arc<Mutex<DatabaseOwner>>,
     notify: Arc<tokio::sync::Notify>,
-    max_read_selection: u16,
 }
 
 impl std::fmt::Debug for DatabaseHandle {
@@ -685,8 +748,14 @@ impl DatabaseHandle {
         clippy::expect_used,
         reason = "the mutex is only poisoned by an earlier panic while it was held"
     )]
-    pub(crate) fn with_database_silent<R>(&self, func: impl FnOnce(&mut Database) -> R) -> R {
-        func(&mut self.inner.lock().expect("database mutex poisoned"))
+    pub(crate) fn with_database_silent<F, R>(&self, func: F) -> R
+    where
+        F: FnOnce(&mut Database) -> R,
+    {
+        self.inner
+            .lock()
+            .expect("database mutex poisoned")
+            .with_database(func)
     }
 
     pub(crate) async fn wait_for_change(&self) {
@@ -699,62 +768,17 @@ impl DatabaseHandle {
         class_zero_config: ClassZeroConfig,
         event_config: EventBufferConfig,
     ) -> Self {
-        Self::from_database(Database::create(
-            max_read_selection,
-            class_zero_config,
-            event_config,
-        ))
+        Self::from_owner(DatabaseOwner {
+            db: Database::create(max_read_selection, class_zero_config, event_config),
+        })
     }
 
-    pub(crate) fn from_database(database: Database) -> Self {
+    /// Share the database of `owner`
+    pub(crate) fn from_owner(owner: DatabaseOwner) -> Self {
         Self {
-            max_read_selection: database.max_read_selection,
-            inner: Arc::new(Mutex::new(database)),
+            inner: Arc::new(Mutex::new(owner)),
             notify: Arc::new(tokio::sync::Notify::new()),
         }
-    }
-
-    /// The number of object headers a READ may select, which a deferred READ also holds
-    pub(crate) fn max_read_selection(&self) -> u16 {
-        self.max_read_selection
-    }
-
-    pub(crate) fn get_events_info(&self) -> EventsInfo {
-        self.with_database_silent(|db| EventsInfo {
-            unwritten_classes: db.inner.unwritten_classes(),
-            is_overflown: db.inner.is_overflown(),
-        })
-    }
-
-    pub(crate) fn select(&mut self, headers: &HeaderCollection) -> Iin2 {
-        let mut headers = ReadHeaders::new(headers);
-        let selected = self.with_database_silent(|db| {
-            db.inner
-                .select_read::<Tracing>(headers.by_ref().map(|(header, _read_with)| header))
-        });
-        selected | headers.finish::<Tracing>()
-    }
-
-    pub(crate) fn write_response_headers(&mut self, cursor: &mut WriteCursor) -> ResponseInfo {
-        self.with_database_silent(|db| db.inner.write_response_headers::<Tracing>(cursor))
-    }
-
-    pub(crate) fn write_unsolicited(
-        &mut self,
-        classes: EventClasses,
-        cursor: &mut WriteCursor,
-    ) -> usize {
-        self.with_database_silent(|db| {
-            let count = db.inner.select_unsolicited(classes);
-            if count == 0 {
-                return 0;
-            }
-            db.inner.write_events_only(cursor)
-        })
-    }
-
-    pub(crate) fn reset(&mut self) {
-        self.with_database_silent(|db| db.inner.reset())
     }
 }
 
@@ -787,21 +811,20 @@ impl DatabaseAccess for DatabaseHandle {
     }
 }
 
-/// The database access the session lends to a callback: it doesn't notify, since the session
-/// looks for changes after every callback anyway
-pub(crate) struct SilentDatabase<'a> {
-    handle: &'a DatabaseHandle,
-}
+/// The database access of the session and of the callbacks it calls: it doesn't notify, so the
+/// session's own accesses never wake it, and the session looks for changes after every callback
+/// anyway
+pub(crate) struct SilentDatabase(DatabaseHandle);
 
-impl<'a> SilentDatabase<'a> {
-    pub(crate) fn new(handle: &'a DatabaseHandle) -> Self {
-        Self { handle }
+impl SilentDatabase {
+    pub(crate) fn new(handle: DatabaseHandle) -> Self {
+        Self(handle)
     }
 }
 
-impl DatabaseAccess for SilentDatabase<'_> {
+impl DatabaseAccess for SilentDatabase {
     fn with_database<R>(&mut self, func: impl FnOnce(&mut Database) -> R) -> R {
-        self.handle.with_database_silent(func)
+        self.0.with_database_silent(func)
     }
 }
 
@@ -1353,8 +1376,9 @@ mod test {
         assert!(matches!(poll_once(wait.as_mut()), Poll::Ready(())));
     }
 
-    // catches the access lent to callbacks waking the session, or the handle's `DatabaseAccess`
-    // not waking it, so an update through a helper on the handle would sit unreported
+    // catches the session's own access, which it also lends to callbacks, waking the session, or
+    // the handle's `DatabaseAccess` not waking it, so an update through a helper on the handle
+    // would sit unreported
     #[test]
     fn only_the_handles_database_access_notifies_unsolicited_waiters() {
         use std::pin::pin;
@@ -1371,7 +1395,7 @@ mod test {
         let mut wait = pin!(waiter_handle.wait_for_change());
         assert!(matches!(poll_once(wait.as_mut()), Poll::Pending));
 
-        SilentDatabase::new(&waiter_handle).with_database(|_| {});
+        SilentDatabase::new(waiter_handle.clone()).with_database(|_| {});
         assert!(matches!(poll_once(wait.as_mut()), Poll::Pending));
 
         DatabaseAccess::with_database(&mut handle, |_| {});

@@ -25,8 +25,8 @@ use crate::link::header::BroadcastConfirmMode;
 use crate::link::{EndpointAddress, LinkConfig};
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{
-    Add, AnalogInputConfig, BinaryInputConfig, CounterConfig, Database, DatabaseAccess,
-    DatabaseConfig, DatabaseHandle, EventBinaryInputVariation, EventBufferConfig, EventClass,
+    Add, AnalogInputConfig, BinaryInputConfig, CounterConfig, DatabaseAccess, DatabaseConfig,
+    DatabaseHandle, DatabaseOwner, EventBinaryInputVariation, EventBufferConfig, EventClass,
     Update, UpdateOptions,
 };
 use crate::outstation::session::core::{Output, OutstationCore, Transmit};
@@ -42,7 +42,7 @@ use crate::transport::{
     Fragment, FragmentAddr, FragmentInfo, LinkLayerMessage, LinkLayerMessageType, Outbound,
     TransportData,
 };
-use crate::util::clock::{MonotonicClock, MonotonicTime};
+use crate::util::clock::{MonotonicTime, Now};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::test_support::{poll_once, watchdog, NullApplication};
 
@@ -61,16 +61,17 @@ impl TestClock {
         self.0.set(next);
         next
     }
-}
 
-impl MonotonicClock for TestClock {
-    fn now(&self) -> MonotonicTime {
+    fn monotonic(&self) -> MonotonicTime {
         self.0.get()
     }
 
     // the outstation never reads the wall time
-    fn wall_time(&self) -> Option<Timestamp> {
-        None
+    fn now(&self) -> Now {
+        Now {
+            monotonic: self.monotonic(),
+            wall: None,
+        }
     }
 }
 
@@ -108,7 +109,7 @@ fn new_db() -> DatabaseHandle {
 }
 
 fn new_db_with(events: EventBufferConfig) -> DatabaseHandle {
-    DatabaseHandle::from_database(Database::new(DatabaseConfig::new(events)))
+    DatabaseHandle::from_owner(DatabaseOwner::new(DatabaseConfig::new(events)))
 }
 
 fn add_class_1_binary_event(db: &mut DatabaseHandle) {
@@ -154,18 +155,20 @@ impl OutstationApplication for RecordingInfo {
 }
 
 /// Drives a `handle_input` future that resolves in a single poll without a Tokio runtime.
-fn run_sync_input<A: OutstationApplication>(
-    core: &mut OutstationCore<A, &TestClock>,
+fn run_sync_input<A: OutstationApplication, D: DatabaseAccess>(
+    core: &mut OutstationCore<A, D>,
+    clock: &TestClock,
     input: TransportData<'_>,
 ) {
-    let fut = pin!(core.handle_input(input, AppDecodeLevel::Nothing));
+    let fut = pin!(core.handle_input(input, AppDecodeLevel::Nothing, clock.now()));
     assert!(matches!(poll_once(fut), Poll::Ready(())));
 }
 
-fn send_expect_fragment<A: OutstationApplication>(
-    core: &mut OutstationCore<A, &TestClock>,
+fn send_expect_fragment<A: OutstationApplication, D: DatabaseAccess>(
+    core: &mut OutstationCore<A, D>,
+    clock: &TestClock,
 ) -> Vec<u8> {
-    match core.poll() {
+    match core.poll(clock.now()) {
         Output::Transmit(tx) => {
             let bytes = match tx.outbound() {
                 Outbound::Fragment { destination, bytes } => {
@@ -174,7 +177,7 @@ fn send_expect_fragment<A: OutstationApplication>(
                 }
                 Outbound::LinkStatusRequest { .. } => panic!("unexpected link status"),
             };
-            tx.sent();
+            tx.sent(clock.now());
             bytes
         }
         Output::Wait(_) => panic!("expected staged fragment"),
@@ -182,7 +185,9 @@ fn send_expect_fragment<A: OutstationApplication>(
 }
 
 /// The fragment a `Transmit` offers, which must be a response to the master
-fn outbound_fragment<A: OutstationApplication>(tx: &Transmit<'_, A, &TestClock>) -> Vec<u8> {
+fn outbound_fragment<A: OutstationApplication, D: DatabaseAccess>(
+    tx: &Transmit<'_, A, D>,
+) -> Vec<u8> {
     match tx.outbound() {
         Outbound::Fragment { destination, bytes } => {
             assert_eq!(destination.link, MASTER);
@@ -203,17 +208,17 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
     let mut db = new_db();
     add_class_1_binary_event(&mut db);
 
-    let mut core = OutstationCore::new(&config, PhysAddr::NONE, db.clone(), info.clone(), &clock);
+    let mut core = OutstationCore::new(&config, db.clone(), info.clone(), clock.monotonic());
 
-    assert!(matches!(core.poll(), Output::Wait(None)));
+    assert!(matches!(core.poll(clock.now()), Output::Wait(None)));
 
     // READ class 1 (g60v2, qualifier 0x06), seq 0 -> stages a response requiring confirm.
     let read_class_1 = [0xC0, 0x01, 60, 2, 0x06];
-    run_sync_input(&mut core, input_fragment(&read_class_1));
+    run_sync_input(&mut core, &clock, input_fragment(&read_class_1));
 
     // Drop `Transmit` without calling `sent` (a write that never completed, without `reset`).
     let first = {
-        let Output::Transmit(tx) = core.poll() else {
+        let Output::Transmit(tx) = core.poll(clock.now()) else {
             panic!("expected staged response");
         };
         outbound_fragment(&tx)
@@ -226,17 +231,21 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
         info.take(),
         vec![InfoEvent::RequestFromIdle(FunctionCode::Read, 0)]
     );
-    assert!(!db.get_events_info().unwritten_classes.class1);
+    assert!(
+        !db.with_database_silent(|db| db.get_events_info())
+            .unwritten_classes
+            .class1
+    );
 
     // The next `poll` offers the same response. Its write completes at `t2`, so `sent` arms the
     // deadline from `t2`.
     clock.advance(Duration::from_secs(1));
-    let Output::Transmit(tx) = core.poll() else {
+    let Output::Transmit(tx) = core.poll(clock.now()) else {
         panic!("expected the staged response again");
     };
     assert_eq!(outbound_fragment(&tx), first);
     let t2 = clock.advance(Duration::from_secs(1));
-    tx.sent();
+    tx.sent(clock.now());
 
     assert_eq!(
         core.confirm_wait_info(),
@@ -245,7 +254,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
     assert_eq!(info.take(), vec![InfoEvent::EnterSolWait(0)]);
 
     let expected_deadline = t2.saturating_add(Duration::from_secs(5));
-    assert!(matches!(core.poll(), Output::Wait(Some(d)) if d == expected_deadline));
+    assert!(matches!(core.poll(clock.now()), Output::Wait(Some(d)) if d == expected_deadline));
 }
 
 #[test]
@@ -273,12 +282,12 @@ fn multi_fragment_continuation_updates_confirm_wait_and_survives_noop_input() {
         }
     });
 
-    let mut core = OutstationCore::new(&config, PhysAddr::NONE, db, NullApplication, &clock);
+    let mut core = OutstationCore::new(&config, db, NullApplication, clock.monotonic());
 
     // READ class 1 (seq 0) spans two fragments because 35 g2v2 events exceed 249 bytes.
     let read_class_1 = [0xC0, 0x01, 60, 2, 0x06];
-    run_sync_input(&mut core, input_fragment(&read_class_1));
-    let frag0 = send_expect_fragment(&mut core);
+    run_sync_input(&mut core, &clock, input_fragment(&read_class_1));
+    let frag0 = send_expect_fragment(&mut core, &clock);
     assert_eq!(&frag0[..4], &[0xA0, 0x81, 0x82, 0x00]); // FIR=1, FIN=0, CON=1, seq=0, CLASS_1
     assert_eq!(
         core.confirm_wait_info(),
@@ -286,7 +295,7 @@ fn multi_fragment_continuation_updates_confirm_wait_and_survives_noop_input() {
     );
 
     // Confirm fragment 0 -> stages continuation fragment 1 (seq 1, FIN=1, CON=1) with updated ecsn.
-    run_sync_input(&mut core, input_fragment(&[0xC0, 0x00]));
+    run_sync_input(&mut core, &clock, input_fragment(&[0xC0, 0x00]));
     assert_eq!(
         core.confirm_wait_info(),
         Some(ConfirmWaitInfo::Solicited(Sequence::new(1)))
@@ -297,20 +306,20 @@ fn multi_fragment_continuation_updates_confirm_wait_and_survives_noop_input() {
         source: MASTER,
         message: LinkLayerMessageType::LinkStatusResponse,
     });
-    run_sync_input(&mut core, link_msg);
-    let frag1 = send_expect_fragment(&mut core);
+    run_sync_input(&mut core, &clock, link_msg);
+    let frag1 = send_expect_fragment(&mut core, &clock);
     assert_eq!(&frag1[..4], &[0x61, 0x81, 0x80, 0x00]); // FIR=0, FIN=1, CON=1, seq=1
 
     // A duplicate Confirm(0) must be ignored (ecsn is already 1), not double-confirming fragment 0.
-    run_sync_input(&mut core, input_fragment(&[0xC0, 0x00]));
+    run_sync_input(&mut core, &clock, input_fragment(&[0xC0, 0x00]));
     assert_eq!(
         core.confirm_wait_info(),
         Some(ConfirmWaitInfo::Solicited(Sequence::new(1)))
     );
 
     // A repeat READ re-stages fragment 1 and keeps ecsn = 1 aligned with the published header.
-    run_sync_input(&mut core, input_fragment(&read_class_1));
-    let resent = send_expect_fragment(&mut core);
+    run_sync_input(&mut core, &clock, input_fragment(&read_class_1));
+    let resent = send_expect_fragment(&mut core, &clock);
     assert_eq!(resent, frag1);
     assert_eq!(
         core.confirm_wait_info(),
@@ -331,21 +340,25 @@ fn static_final_continuation_fragment_does_not_hold_confirm_wait() {
         }
     });
 
-    let mut core = OutstationCore::new(&config, PhysAddr::NONE, db, NullApplication, &clock);
+    let mut core = OutstationCore::new(&config, db, NullApplication, clock.monotonic());
 
     // READ class 0 (60 g30v1 points = 300 bytes) spans two static-only fragments.
-    run_sync_input(&mut core, input_fragment(&[0xC0, 0x01, 60, 1, 0x06]));
-    let frag0 = send_expect_fragment(&mut core);
+    run_sync_input(
+        &mut core,
+        &clock,
+        input_fragment(&[0xC0, 0x01, 60, 1, 0x06]),
+    );
+    let frag0 = send_expect_fragment(&mut core, &clock);
     assert_eq!(&frag0[..4], &[0xA0, 0x81, 0x80, 0x00]); // FIR=1, FIN=0, CON=1, seq=0
 
     // Confirm fragment 0 -> stages final static fragment (FIR=0, FIN=1, CON=0, seq=1) with no wait.
-    run_sync_input(&mut core, input_fragment(&[0xC0, 0x00]));
+    run_sync_input(&mut core, &clock, input_fragment(&[0xC0, 0x00]));
     assert_eq!(core.confirm_wait_info(), None);
 
-    let frag1 = send_expect_fragment(&mut core);
+    let frag1 = send_expect_fragment(&mut core, &clock);
     assert_eq!(&frag1[..4], &[0x41, 0x81, 0x80, 0x00]); // FIR=0, FIN=1, CON=0, seq=1
     assert_eq!(core.confirm_wait_info(), None);
-    assert!(matches!(core.poll(), Output::Wait(None)));
+    assert!(matches!(core.poll(clock.now()), Output::Wait(None)));
 }
 
 struct PendingAttrApp;
@@ -382,40 +395,55 @@ fn dropped_in_flight_handle_input_resets_core_and_db_on_next_poll_and_input() {
             .unwrap();
         });
 
-        let mut core =
-            OutstationCore::new(&config, PhysAddr::NONE, db.clone(), PendingAttrApp, &clock);
+        let mut core = OutstationCore::new(&config, db.clone(), PendingAttrApp, clock.monotonic());
 
         // Complete NULL unsolicited, enable Class 1 unsolicited, and enter UnsolConfirmWait(1)
         // with the Class 1 event in the Written state (`!unwritten_classes.class1`).
-        let null_unsol = send_expect_fragment(&mut core);
+        let null_unsol = send_expect_fragment(&mut core, &clock);
         assert_eq!(null_unsol, [0xF0, 0x82, 0x82, 0x00]);
-        run_sync_input(&mut core, input_fragment(&[0xD0, 0x00]));
+        run_sync_input(&mut core, &clock, input_fragment(&[0xD0, 0x00]));
 
         // ENABLE_UNSOLICITED class 1 (g60v2, qualifier 0x06), seq 0.
-        run_sync_input(&mut core, input_fragment(&[0xC0, 0x14, 60, 2, 0x06]));
-        let enable_resp = send_expect_fragment(&mut core);
+        run_sync_input(
+            &mut core,
+            &clock,
+            input_fragment(&[0xC0, 0x14, 60, 2, 0x06]),
+        );
+        let enable_resp = send_expect_fragment(&mut core, &clock);
         assert_eq!(enable_resp, [0xC0, 0x81, 0x82, 0x00]);
 
         // Unsolicited event response (seq 1) moves the Class 1 event out of unwritten.
-        let event_unsol = send_expect_fragment(&mut core);
+        let event_unsol = send_expect_fragment(&mut core, &clock);
         assert_eq!(&event_unsol[..4], &[0xF1, 0x82, 0x80, 0x00]);
         assert_eq!(
             core.confirm_wait_info(),
             Some(ConfirmWaitInfo::Unsolicited(Sequence::new(1)))
         );
-        assert!(!db.get_events_info().unwritten_classes.class1);
+        assert!(
+            !db.with_database_silent(|db| db.get_events_info())
+                .unwritten_classes
+                .class1
+        );
 
         // Start a WRITE g0v246 ("hi") during UnsolConfirmWait that suspends in `write_device_attr`,
         // then drop the future mid-await.
         let write_attr = [0xC1, 0x02, 0, 246, 0x00, 0x00, 0x00, 0x01, 2, b'h', b'i'];
         {
-            let fut = pin!(core.handle_input(input_fragment(&write_attr), AppDecodeLevel::Nothing));
+            let fut = pin!(core.handle_input(
+                input_fragment(&write_attr),
+                AppDecodeLevel::Nothing,
+                clock.now()
+            ));
             assert!(matches!(poll_once(fut), Poll::Pending));
         }
 
         // Before recovery runs: DB still holds the unconfirmed event as Written (not yet reset),
         // and `phase` is `InFlight` (`confirm_wait_info()` is `None`).
-        assert!(!db.get_events_info().unwritten_classes.class1);
+        assert!(
+            !db.with_database_silent(|db| db.get_events_info())
+                .unwritten_classes
+                .class1
+        );
         assert_eq!(core.confirm_wait_info(), None);
 
         let expected_event_payload = [2, 1, 0x28, 1, 0, 0, 0, 0x81];
@@ -423,15 +451,19 @@ fn dropped_in_flight_handle_input_resets_core_and_db_on_next_poll_and_input() {
             RecoverVia::Poll => {
                 // `poll` recovers, resets DB (restoring the Class 1 event), and stages a fresh
                 // unsolicited response carrying the restored event (seq 2).
-                let recovered_unsol = send_expect_fragment(&mut core);
+                let recovered_unsol = send_expect_fragment(&mut core, &clock);
                 assert_eq!(&recovered_unsol[..4], &[0xF2, 0x82, 0x80, 0x00]);
                 assert_eq!(&recovered_unsol[4..], &expected_event_payload);
             }
             RecoverVia::HandleInput => {
                 // `handle_input` recovers and resets DB before processing the incoming READ class 1,
                 // so the READ reports the restored event.
-                run_sync_input(&mut core, input_fragment(&[0xC2, 0x01, 60, 2, 0x06]));
-                let read_resp = send_expect_fragment(&mut core);
+                run_sync_input(
+                    &mut core,
+                    &clock,
+                    input_fragment(&[0xC2, 0x01, 60, 2, 0x06]),
+                );
+                let read_resp = send_expect_fragment(&mut core, &clock);
                 assert_eq!(&read_resp[..4], &[0xE2, 0x81, 0x80, 0x00]);
                 assert_eq!(&read_resp[4..], &expected_event_payload);
             }
@@ -634,9 +666,13 @@ impl OutstationApplication for ReentrantCallbacks {
     }
 }
 
-fn exchange_ok<A: OutstationApplication>(core: &mut OutstationCore<A, &TestClock>, req: &[u8]) {
-    run_sync_input(core, input_fragment(req));
-    let resp = send_expect_fragment(core);
+fn exchange_ok<A: OutstationApplication, D: DatabaseAccess>(
+    core: &mut OutstationCore<A, D>,
+    clock: &TestClock,
+    req: &[u8],
+) {
+    run_sync_input(core, clock, input_fragment(req));
+    let resp = send_expect_fragment(core, clock);
     assert!(
         resp.len() >= 4 && resp[3] == 0x00,
         "unexpected response or non-zero IIN2: {resp:02X?}"
@@ -669,29 +705,35 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
 
     let called = Arc::new(Mutex::new(BTreeSet::new()));
     let callbacks = ReentrantCallbacks::new(db.clone(), called.clone());
-    let mut core = OutstationCore::new(&config, PhysAddr::NONE, db.clone(), callbacks, &clock);
+    let mut core = OutstationCore::new(&config, db.clone(), callbacks, clock.monotonic());
 
     // 1. NULL unsolicited -> timeout -> second NULL -> confirm.
-    assert_eq!(send_expect_fragment(&mut core)[1], 0x82);
+    assert_eq!(send_expect_fragment(&mut core, &clock)[1], 0x82);
     clock.advance(Duration::from_secs(2));
-    assert_eq!(send_expect_fragment(&mut core)[1], 0x82);
-    run_sync_input(&mut core, input_fragment(&[0xD1, 0x00]));
+    assert_eq!(send_expect_fragment(&mut core, &clock)[1], 0x82);
+    run_sync_input(&mut core, &clock, input_fragment(&[0xD1, 0x00]));
 
     // 2. DELAY_MEASURE, WRITE g50v1, COLD_RESTART, WARM_RESTART, IMMEDIATE_FREEZE.
-    exchange_ok(&mut core, &[0xC0, 0x17]);
+    exchange_ok(&mut core, &clock, &[0xC0, 0x17]);
     exchange_ok(
         &mut core,
+        &clock,
         &[0xC1, 0x02, 50, 1, 0x07, 0x01, 0, 0, 0, 0, 0, 0],
     );
-    exchange_ok(&mut core, &[0xC2, 0x0D]);
-    exchange_ok(&mut core, &[0xC3, 0x0E]);
-    exchange_ok(&mut core, &[0xC4, 0x07, 20, 0, 0x06]);
+    exchange_ok(&mut core, &clock, &[0xC2, 0x0D]);
+    exchange_ok(&mut core, &clock, &[0xC3, 0x0E]);
+    exchange_ok(&mut core, &clock, &[0xC4, 0x07, 20, 0, 0x06]);
 
     // 3. WRITE analog deadband g34v1, ASSIGN_CLASS, WRITE device attr, WRITE IIN1.7=0.
-    exchange_ok(&mut core, &[0xC5, 0x02, 34, 1, 0x00, 0x00, 0x00, 5, 0]);
-    exchange_ok(&mut core, &[0xC6, 0x16, 60, 2, 0x06, 1, 0, 0x06]);
     exchange_ok(
         &mut core,
+        &clock,
+        &[0xC5, 0x02, 34, 1, 0x00, 0x00, 0x00, 5, 0],
+    );
+    exchange_ok(&mut core, &clock, &[0xC6, 0x16, 60, 2, 0x06, 1, 0, 0x06]);
+    exchange_ok(
+        &mut core,
+        &clock,
         &[
             0xC7,
             0x02,
@@ -706,21 +748,22 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
             b'k',
         ],
     );
-    exchange_ok(&mut core, &[0xC8, 0x02, 80, 1, 0x00, 7, 7, 0]);
+    exchange_ok(&mut core, &clock, &[0xC8, 0x02, 80, 1, 0x00, 7, 7, 0]);
 
     // 4. SELECT + OPERATE g12v1.
     let crob = [12, 1, 0x17, 1, 0, 0x03, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let mut select_req = vec![0xC9, 0x03];
     select_req.extend_from_slice(&crob);
-    exchange_ok(&mut core, &select_req);
+    exchange_ok(&mut core, &clock, &select_req);
 
     let mut operate_req = vec![0xCA, 0x04];
     operate_req.extend_from_slice(&crob);
-    exchange_ok(&mut core, &operate_req);
+    exchange_ok(&mut core, &clock, &operate_req);
 
     // 5. Broadcast RECORD_CURRENT_TIME.
     run_sync_input(
         &mut core,
+        &clock,
         broadcast_fragment(&[0xCB, 0x18], BroadcastConfirmMode::NotRequired),
     );
 
@@ -732,10 +775,10 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
             UpdateOptions::default(),
         );
     });
-    exchange_ok(&mut core, &[0xCC, 0x01, 60, 2, 0x06]);
-    run_sync_input(&mut core, input_fragment(&[0xCD, 0x00]));
-    run_sync_input(&mut core, input_fragment(&[0xDC, 0x00]));
-    run_sync_input(&mut core, input_fragment(&[0xCC, 0x00]));
+    exchange_ok(&mut core, &clock, &[0xCC, 0x01, 60, 2, 0x06]);
+    run_sync_input(&mut core, &clock, input_fragment(&[0xCD, 0x00]));
+    run_sync_input(&mut core, &clock, input_fragment(&[0xDC, 0x00]));
+    run_sync_input(&mut core, &clock, input_fragment(&[0xCC, 0x00]));
 
     // 7. Second event -> READ -> interrupt with new request -> READ -> confirm timeout.
     db.transaction(|db| {
@@ -745,11 +788,11 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
             UpdateOptions::default(),
         );
     });
-    exchange_ok(&mut core, &[0xCD, 0x01, 60, 2, 0x06]);
-    exchange_ok(&mut core, &[0xCE, 0x18]);
-    exchange_ok(&mut core, &[0xCF, 0x01, 60, 2, 0x06]);
+    exchange_ok(&mut core, &clock, &[0xCD, 0x01, 60, 2, 0x06]);
+    exchange_ok(&mut core, &clock, &[0xCE, 0x18]);
+    exchange_ok(&mut core, &clock, &[0xCF, 0x01, 60, 2, 0x06]);
     clock.advance(Duration::from_secs(2));
-    assert!(matches!(core.poll(), Output::Wait(_)));
+    assert!(matches!(core.poll(clock.now()), Output::Wait(_)));
 
     let expected: BTreeSet<&'static str> = [
         "get_processing_delay_ms",
@@ -804,16 +847,11 @@ fn new_stalled_write_task() -> (
     let mut config = OutstationConfig::new(OUTSTATION, MASTER);
     config.unsolicited = true;
     config.keep_alive = None;
-    let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(5)));
+    let database = DatabaseOwner::new(DatabaseConfig::new(EventBufferConfig::all_types(5)));
     let (setup, handle) = OutstationSetup::new(config, database, DecodeLevel::nothing());
 
-    let task = OutstationTask::with_transport(
-        Enabled::Yes,
-        LinkConfig::test(),
-        PhysAddr::NONE,
-        setup,
-        NullApplication,
-    );
+    let task =
+        OutstationTask::with_transport(Enabled::Yes, LinkConfig::test(), setup, NullApplication);
 
     // Duplex buffer smaller than a 17-byte NULL unsolicited link frame so the write stalls.
     let (stream, peer) = tokio::io::duplex(4);
@@ -920,6 +958,33 @@ fn control_request(seq: u8, function: FunctionCode) -> Vec<u8> {
     request
 }
 
+// catches a session that reads another or an empty database instead of the one its owner lends
+#[test]
+fn a_session_over_a_database_owner_reads_the_points_added_to_it() {
+    let clock = TestClock::new();
+    let mut owner = DatabaseOwner::new(DatabaseConfig::new(EventBufferConfig::no_events()));
+    owner.with_database(|db| {
+        db.add(0, None, BinaryInputConfig::default());
+        db.update(
+            0,
+            &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
+            UpdateOptions::no_event(),
+        );
+    });
+    let mut core = OutstationCore::new(&base_config(), owner, NullApplication, clock.monotonic());
+
+    // READ class 0, seq 0
+    run_sync_input(
+        &mut core,
+        &clock,
+        input_fragment(&[0xC0, 0x01, 60, 1, 0x06]),
+    );
+    assert_eq!(
+        send_expect_fragment(&mut core, &clock),
+        [0xC0, 0x81, 0x80, 0x00, 1, 1, 0x01, 0, 0, 0, 0, 0x01]
+    );
+}
+
 // catches a core that keeps the repeat history when an operate is abandoned: the repeated SELECT
 // would then be taken for a repeat, which gets no answer since the stored response is gone, and
 // would never reach the application
@@ -927,29 +992,27 @@ fn control_request(seq: u8, function: FunctionCode) -> Vec<u8> {
 fn input_dropped_during_an_operate_clears_the_repeat_history() {
     let clock = TestClock::new();
     let app = StuckOperate::default();
-    let mut core = OutstationCore::new(
-        &base_config(),
-        PhysAddr::NONE,
-        new_db(),
-        app.clone(),
-        &clock,
-    );
+    let mut core = OutstationCore::new(&base_config(), new_db(), app.clone(), clock.monotonic());
 
     let select = control_request(0, FunctionCode::Select);
-    run_sync_input(&mut core, input_fragment(&select));
+    run_sync_input(&mut core, &clock, input_fragment(&select));
     assert_eq!(
-        send_expect_fragment(&mut core)[..4],
+        send_expect_fragment(&mut core, &clock)[..4],
         [0xC0, 0x81, 0x80, 0x00]
     );
     assert_eq!(app.selects.get(), 1);
 
     {
         let operate = control_request(1, FunctionCode::Operate);
-        let fut = pin!(core.handle_input(input_fragment(&operate), AppDecodeLevel::Nothing));
+        let fut = pin!(core.handle_input(
+            input_fragment(&operate),
+            AppDecodeLevel::Nothing,
+            clock.now()
+        ));
         assert!(poll_once(fut).is_pending());
     }
 
-    run_sync_input(&mut core, input_fragment(&select));
+    run_sync_input(&mut core, &clock, input_fragment(&select));
     assert_eq!(app.selects.get(), 2);
 }
 
@@ -979,8 +1042,8 @@ fn core_runs_a_borrowed_application_that_is_not_send() {
             restarts: restarts.clone(),
             log: &mut log,
         };
-        let mut core = OutstationCore::new(&base_config(), PhysAddr::NONE, new_db(), app, &clock);
-        run_sync_input(&mut core, input_fragment(&[0xC0, 0x0D]));
+        let mut core = OutstationCore::new(&base_config(), new_db(), app, clock.monotonic());
+        run_sync_input(&mut core, &clock, input_fragment(&[0xC0, 0x0D]));
     }
     assert_eq!(restarts.get(), 1);
     assert_eq!(log, ["cold restart"]);
@@ -993,14 +1056,13 @@ const HANDLE_INPUT_FUTURE_BUDGET: usize = 2048;
 #[test]
 fn handle_input_future_fits_its_budget() {
     let clock = TestClock::new();
-    let mut core = OutstationCore::new(
-        &base_config(),
-        PhysAddr::NONE,
-        new_db(),
-        NullApplication,
-        &clock,
+    let mut core =
+        OutstationCore::new(&base_config(), new_db(), NullApplication, clock.monotonic());
+    let fut = core.handle_input(
+        input_fragment(&[0xC0, 0x01]),
+        AppDecodeLevel::Nothing,
+        clock.now(),
     );
-    let fut = core.handle_input(input_fragment(&[0xC0, 0x01]), AppDecodeLevel::Nothing);
     let size = std::mem::size_of_val(&fut);
     assert!(size <= HANDLE_INPUT_FUTURE_BUDGET, "{size} bytes");
 }

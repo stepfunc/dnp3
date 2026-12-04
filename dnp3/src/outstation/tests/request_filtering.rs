@@ -14,11 +14,11 @@ use crate::decode::{
 use crate::link::header::{AnyAddress, BroadcastConfirmMode, ControlField, Header};
 use crate::link::{test_data, LinkConfig};
 use crate::outstation::config::OutstationConfig;
-use crate::outstation::database::Database;
+use crate::outstation::database::DatabaseOwner;
 use crate::outstation::session::task::{OutstationSetup, OutstationTask};
 use crate::outstation::traits::{BroadcastAction, OperateType};
 use crate::outstation::OutstationHandle;
-use crate::phys::{PhysAddr, PhysLayer};
+use crate::phys::PhysLayer;
 use crate::transport::RealTransport;
 use crate::util::lifecycle::{Enabled, RunError};
 
@@ -130,12 +130,11 @@ impl LinkHarness {
     fn new(config: OutstationConfig, level: DecodeLevel) -> Self {
         let (sender, events) = event_handlers();
         let (_, application) = MockOutstationApplication::create(sender);
-        let database = Database::new(default_database());
+        let database = DatabaseOwner::new(default_database());
         let (setup, handle) = OutstationSetup::new(config, database, level);
         let mut task = OutstationTask::<_, RealTransport>::with_transport(
             Enabled::Yes,
             LinkConfig::test(),
-            PhysAddr::NONE,
             setup,
             application,
         );

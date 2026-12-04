@@ -14,11 +14,11 @@ use crate::app::parse::range::RangedSequence;
 use crate::app::parse::traits::{FixedSizeVariation, Index};
 use crate::app::variations::{Group34Var1, Group34Var2, Group34Var3, Group50Var1, Group50Var3};
 use crate::app::{FunctionCode, Iin, Iin2, ResponseHeader, Sequence};
+use crate::outstation::database::DatabaseAccess;
 use crate::outstation::target::{DeadBands, Selector, WriteHeader, WriteTarget};
 use crate::outstation::traits::OutstationApplication;
-use crate::util::clock::MonotonicClock;
 
-impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
+impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     pub(super) async fn handle_write(
         &mut self,
         seq: Sequence,
@@ -70,7 +70,7 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
         // First validate that attribute can be written.
         if let Err(err) = self
             .db
-            .with_database_silent(|db| db.inner.get_attr_map().can_write(attr))
+            .with_database(|db| db.inner.get_attr_map().can_write(attr))
         {
             tracing::warn!("Unable to WRITE attribute: {err}");
             return err.into();
@@ -84,7 +84,7 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
         // This can't fail today: nothing removes an attribute or changes its type once defined.
         if let Err(err) = self
             .db
-            .with_database_silent(|db| db.inner.get_attr_map().write(attr))
+            .with_database(|db| db.inner.get_attr_map().write(attr))
         {
             tracing::error!("Unable to store the WRITE of an attribute: {err}");
             return Iin2::PARAMETER_ERROR;
@@ -128,7 +128,9 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
         &mut self,
         seq: CountSequence<'_, Group50Var3>,
     ) -> Iin2 {
-        let now = self.clock.now();
+        // the time the request arrived: an earlier header of the same WRITE may have awaited a
+        // callback since, which this time doesn't include
+        let now = self.now;
         let value = if let Some(value) = seq.single() {
             value
         } else {
@@ -174,7 +176,7 @@ impl<A: OutstationApplication, C: MonotonicClock> SessionContext<A, C> {
 
         self.application.begin_write_analog_dead_bands();
 
-        let iin = self.db.with_database_silent(|db| {
+        let iin = self.db.with_database(|db| {
             let mut iin2 = Iin2::default();
             for (index, deadband) in items.by_ref() {
                 match db.inner.set_analog_deadband(index, deadband) {
