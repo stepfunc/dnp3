@@ -393,8 +393,8 @@ mod lifecycle {
     use super::*;
     use crate::app::{Listener, MaybeAsync};
     use crate::master::error::TaskErrorKind;
+    use crate::master::messages::RequestMsg;
     use crate::master::promise::Promise;
-    use crate::master::tasks::read::SingleReadTask;
     use crate::master::{AssociationHandle, Classes, FileReadConfig, ReadRequest, TaskError};
     use crate::util::test_support::watchdog;
     use std::io::Read;
@@ -857,7 +857,7 @@ mod lifecycle {
             );
             let (promise, request) = Promise::one_shot();
             association
-                .send_task(SingleReadTask::new(
+                .send_request(RequestMsg::Read(
                     ReadRequest::new().add_classes(Classes::class0()),
                     promise,
                 ))

@@ -16,15 +16,11 @@ use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
 use crate::master::build_task;
 use crate::master::error::{AssociationError, CommandError, PollError, TaskError, TimeSyncError};
-use crate::master::messages::{MasterMsg, Message};
+use crate::master::messages::{MasterMsg, Message, RequestMsg};
 use crate::master::poll::{PollHandle, PollId, PollMsg};
-use crate::master::promise::{Promise, PromiseFamily};
+use crate::master::promise::Promise;
 use crate::master::request::{CommandHeaders, CommandMode, ReadRequest, TimeSyncProcedure};
 use crate::master::tasks::file::open::OpenFileRequest;
-use crate::master::tasks::restart::RestartType;
-use crate::master::tasks::QueuedTask;
-#[cfg(test)]
-use crate::master::tasks::Task;
 use crate::master::{
     AuthKey, BlockNumber, DeadBandHeader, DirReadConfig, FileCredentials, FileError, FileHandle,
     FileInfo, FileMode, FileReadConfig, FileReader, OpenFile, ReadHandler, Request,
@@ -481,7 +477,8 @@ impl<A: MasterApplication> AssociationHandle<A> {
     /// The association's application receives the measurements
     pub async fn read(&self, request: ReadRequest) -> Result<(), TaskError> {
         let (promise, rx) = Promise::one_shot();
-        self.queue(build_task::read(request, promise)).await?;
+        self.send_request(RequestMsg::Read(request, promise))
+            .await?;
         self.channel.sender.reply(rx).await
     }
 
@@ -499,7 +496,7 @@ impl<A: MasterApplication> AssociationHandle<A> {
         request: Request,
     ) -> Result<(), TaskError> {
         let (promise, rx) = Promise::one_shot();
-        self.queue(build_task::empty_response(function, request, promise))
+        self.send_request(RequestMsg::ExpectEmptyResponse(function, request, promise))
             .await?;
         self.channel.sender.reply(rx).await
     }
@@ -514,7 +511,7 @@ impl<A: MasterApplication> AssociationHandle<A> {
         reader: A::RequestReader,
     ) -> Result<(), TaskError> {
         let (promise, rx) = Promise::one_shot();
-        self.queue(build_task::read_with_handler(request, reader, promise))
+        self.send_request(RequestMsg::ReadWith(request, Box::new(reader), promise))
             .await?;
         self.channel.sender.reply(rx).await
     }
@@ -528,7 +525,7 @@ impl<A: MasterApplication> AssociationHandle<A> {
         headers: CommandHeaders,
     ) -> Result<(), CommandError> {
         let (promise, rx) = Promise::one_shot();
-        self.queue(build_task::operate(mode, headers, promise))
+        self.send_request(RequestMsg::Operate(mode, headers, promise))
             .await?;
         self.channel.sender.reply(rx).await
     }
@@ -541,7 +538,7 @@ impl<A: MasterApplication> AssociationHandle<A> {
     /// guarantee about the order or rate at which the outstation can process commands.
     pub async fn operate_no_ack(&self, headers: CommandHeaders) -> Result<(), TaskError> {
         let (promise, rx) = Promise::one_shot();
-        self.queue(build_task::operate_no_ack(headers, promise))
+        self.send_request(RequestMsg::OperateNoAck(headers, promise))
             .await?;
         self.channel.sender.reply(rx).await
     }
@@ -550,20 +547,17 @@ impl<A: MasterApplication> AssociationHandle<A> {
     ///
     /// Returns the delay from the outstation's response as a [Duration]
     pub async fn warm_restart(&self) -> Result<Duration, TaskError> {
-        self.restart(RestartType::WarmRestart).await
+        let (promise, rx) = Promise::one_shot();
+        self.send_request(RequestMsg::WarmRestart(promise)).await?;
+        self.channel.sender.reply(rx).await
     }
 
     /// Perform a COLD_RESTART operation
     ///
     /// Returns the delay from the outstation's response as a [Duration]
     pub async fn cold_restart(&self) -> Result<Duration, TaskError> {
-        self.restart(RestartType::ColdRestart).await
-    }
-
-    async fn restart(&self, restart_type: RestartType) -> Result<Duration, TaskError> {
         let (promise, rx) = Promise::one_shot();
-        self.queue(build_task::restart(restart_type, promise))
-            .await?;
+        self.send_request(RequestMsg::ColdRestart(promise)).await?;
         self.channel.sender.reply(rx).await
     }
 
@@ -573,7 +567,7 @@ impl<A: MasterApplication> AssociationHandle<A> {
         procedure: TimeSyncProcedure,
     ) -> Result<(), TimeSyncError> {
         let (promise, rx) = Promise::one_shot();
-        self.queue(build_task::synchronize_time(procedure, promise))
+        self.send_request(RequestMsg::SynchronizeTime(procedure, promise))
             .await?;
         self.channel.sender.reply(rx).await
     }
@@ -581,7 +575,7 @@ impl<A: MasterApplication> AssociationHandle<A> {
     /// Perform write one or more headers of analog input dead-bands to the outstation
     pub async fn write_dead_bands(&self, headers: Vec<DeadBandHeader>) -> Result<(), TaskError> {
         let (promise, rx) = Promise::one_shot();
-        self.queue(build_task::write_dead_bands(headers, promise))
+        self.send_request(RequestMsg::WriteDeadBands(headers, promise))
             .await?;
         self.channel.sender.reply(rx).await
     }
@@ -595,7 +589,8 @@ impl<A: MasterApplication> AssociationHandle<A> {
     /// [`TaskError`] even though the link may still be alive.
     pub async fn check_link_status(&self) -> Result<(), TaskError> {
         let (promise, rx) = Promise::one_shot();
-        self.queue(build_task::check_link_status(promise)).await?;
+        self.send_request(RequestMsg::CheckLinkStatus(promise))
+            .await?;
         self.channel.sender.reply(rx).await
     }
 
@@ -605,7 +600,7 @@ impl<A: MasterApplication> AssociationHandle<A> {
         credentials: FileCredentials,
     ) -> Result<AuthKey, FileError> {
         let (promise, rx) = Promise::one_shot();
-        self.queue(build_task::get_file_auth_key(credentials, promise))
+        self.send_request(RequestMsg::GetFileAuthKey(credentials, promise))
             .await?;
         self.channel.sender.reply(rx).await
     }
@@ -629,7 +624,8 @@ impl<A: MasterApplication> AssociationHandle<A> {
             file_mode,
             max_block_size,
         };
-        self.queue(build_task::open_file(request, promise)).await?;
+        self.send_request(RequestMsg::OpenFile(request, promise))
+            .await?;
         self.channel.sender.reply(rx).await
     }
 
@@ -641,15 +637,16 @@ impl<A: MasterApplication> AssociationHandle<A> {
         block_data: Vec<u8>,
     ) -> Result<(), FileError> {
         let (promise, rx) = Promise::one_shot();
-        let task = build_task::write_file_block(handle, block_number, block_data, promise);
-        self.queue(task).await?;
+        let request = RequestMsg::WriteFileBlock(handle, block_number, block_data, promise);
+        self.send_request(request).await?;
         self.channel.sender.reply(rx).await
     }
 
     /// Close a file on the outstation
     pub async fn close_file(&self, handle: FileHandle) -> Result<(), FileError> {
         let (promise, rx) = Promise::one_shot();
-        self.queue(build_task::close_file(handle, promise)).await?;
+        self.send_request(RequestMsg::CloseFile(handle, promise))
+            .await?;
         self.channel.sender.reply(rx).await
     }
 
@@ -662,8 +659,8 @@ impl<A: MasterApplication> AssociationHandle<A> {
         credentials: Option<FileCredentials>,
     ) -> Result<(), Shutdown> {
         let path = remote_file_path.to_string();
-        self.queue(build_task::read_file(path, config, reader, credentials))
-            .await
+        let task = build_task::read_file(path, config, reader, credentials);
+        self.send_request(RequestMsg::ReadFile(task)).await
     }
 
     /// Read a file directory
@@ -681,7 +678,7 @@ impl<A: MasterApplication> AssociationHandle<A> {
     ) -> Result<Vec<FileInfo>, FileError> {
         let (promise, rx) = Promise::one_shot();
         let path = dir_path.to_string();
-        self.queue(build_task::read_directory(
+        self.send_request(RequestMsg::ReadDirectory(
             path,
             config,
             credentials,
@@ -694,33 +691,17 @@ impl<A: MasterApplication> AssociationHandle<A> {
     /// Get information about a file
     pub async fn get_file_info<T: ToString>(&self, file_path: T) -> Result<FileInfo, FileError> {
         let (promise, rx) = Promise::one_shot();
-        self.queue(build_task::get_file_info(file_path.to_string(), promise))
+        self.send_request(RequestMsg::GetFileInfo(file_path.to_string(), promise))
             .await?;
         self.channel.sender.reply(rx).await
     }
 
-    /// Queue a task, as the tests do to reach tasks the public API doesn't expose directly
-    #[cfg(test)]
-    pub(crate) async fn send_task<T: Into<Task<A, PromiseFamily>>>(
-        &self,
-        task: T,
-    ) -> Result<(), Shutdown> {
-        self.queue(task.into()).await
-    }
-
-    /// Queue a task that isn't ready to send as is, as the tests do
-    #[cfg(test)]
-    pub(crate) async fn queue_task(
-        &self,
-        task: QueuedTask<A, PromiseFamily>,
-    ) -> Result<(), Shutdown> {
-        self.queue(task).await
-    }
-
-    async fn queue<T: Into<QueuedTask<A, PromiseFamily>>>(&self, task: T) -> Result<(), Shutdown> {
+    /// Send a request for this association to the master. Tests also call it, to keep the
+    /// request's promise
+    pub(crate) async fn send_request(&self, request: RequestMsg<A>) -> Result<(), Shutdown> {
         self.channel
             .sender
-            .send(build_task::message(self.address, task))
+            .send(Message::Request(self.address, request))
             .await
     }
 }

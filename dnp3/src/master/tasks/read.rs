@@ -38,12 +38,12 @@ impl<R, D: Complete<Result<(), TaskError>>> SingleReadTask<R, D> {
 
     pub(crate) fn new_with_custom_handler(
         request: ReadRequest,
-        custom_handler: R,
+        custom_handler: Box<R>,
         done: D,
     ) -> Self {
         Self {
             request,
-            custom_handler: Some(Box::new(custom_handler)),
+            custom_handler: Some(custom_handler),
             done,
         }
     }

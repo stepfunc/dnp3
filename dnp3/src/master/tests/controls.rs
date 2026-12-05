@@ -18,11 +18,10 @@ use crate::decode::AppDecodeLevel;
 use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode};
 use crate::master::association::AssociationConfig;
 use crate::master::error::{BadEncoding, TaskErrorKind};
+use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
 use crate::master::session::core::MasterCore;
 use crate::master::session::task::MasterTask;
-use crate::master::tasks::command_no_ack::CommandNoAckTask;
-use crate::master::tasks::read::SingleReadTask;
 use crate::master::test_fixtures::{fragment_addr, null};
 use crate::master::tests::harness::requests::{empty_response, unsol_confirm, unsol_with_data};
 use crate::master::tests::harness::{create_association, AssocInfoEvent, ReadEvent, TestHarness};
@@ -95,7 +94,7 @@ async fn queue_no_ack(
     let (promise, rx) = Promise::one_shot();
     harness
         .association
-        .send_task(CommandNoAckTask::new(crob(), promise))
+        .send_request(RequestMsg::OperateNoAck(crob(), promise))
         .await
         .unwrap();
     rx
@@ -185,7 +184,7 @@ async fn queued_tasks_run_back_to_back_after_operate_no_ack_and_ignore_its_seque
         let (promise, mut read) = Promise::one_shot();
         harness
             .association
-            .send_task(SingleReadTask::new(
+            .send_request(RequestMsg::Read(
                 ReadRequest::new().add_classes(Classes::class0()),
                 promise,
             ))

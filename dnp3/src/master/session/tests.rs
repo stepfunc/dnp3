@@ -32,19 +32,12 @@ use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
 use crate::master::build_task;
 use crate::master::completion::Completions;
-use crate::master::error::{BadEncoding, PollErrorKind, TaskErrorKind, TimeSyncError};
+use crate::master::error::{BadEncoding, PollErrorKind, Refused, TaskErrorKind, TimeSyncError};
 use crate::master::poll::PollId;
 use crate::master::promise::{Promise, PromiseFamily};
 use crate::master::request::{
     Classes, CommandBuilder, CommandSupport, ReadRequest, TimeSyncProcedure,
 };
-use crate::master::tasks::command_no_ack::CommandNoAckTask;
-use crate::master::tasks::file::directory::DirectoryReader;
-use crate::master::tasks::file::read::{FileReadTask, FileReaderType};
-use crate::master::tasks::read::SingleReadTask;
-use crate::master::tasks::restart::RestartType;
-use crate::master::tasks::time::PendingTimeSync;
-use crate::master::tasks::{OneShot, QueuedTask, Task};
 use crate::master::test_fixtures::{fragment_addr, null, TestCompletions, TestSink};
 use crate::master::{
     DirReadConfig, FileAction, FileError, FileReadConfig, FileReader, MasterApplication, NoReader,
@@ -109,27 +102,17 @@ fn core<A: MasterApplication>(app: A) -> MasterCore<A, PromiseFamily> {
     core_with(app, AssociationConfig::quiet())
 }
 
-/// A core started at [`START`] with one association with `config`, whose application is `app`
+/// A core communicating since [`START`] with one association with `config`, whose application is
+/// `app`
 fn core_with<A: MasterApplication, S: Completions>(
     app: A,
     config: AssociationConfig,
 ) -> MasterCore<A, S> {
     let mut core = MasterCore::new(BufferSize::min());
-    core.start(START);
+    core.begin_session(START);
     core.add_association(fragment_addr(OUTSTATION), config, app, START)
         .unwrap();
     core
-}
-
-/// Queue a user request on the core's association
-fn queue<A: MasterApplication, S: Completions>(
-    core: &mut MasterCore<A, S>,
-    task: QueuedTask<A, S>,
-) {
-    let Ok(association) = core.associations().get_mut(OUTSTATION) else {
-        panic!("no association");
-    };
-    association.queue_request(task, true);
 }
 
 /// What a poll returned, leaving any transmission staged
@@ -293,7 +276,7 @@ fn core_runs_a_borrowed_application_and_reader_that_are_not_send() {
         let mut core = core(app);
         let task =
             build_task::read_file("f.txt".to_string(), FileReadConfig::default(), reader, None);
-        queue(&mut core, task.into());
+        core.read_file(OUTSTATION, task).unwrap();
 
         send(&mut core, START);
         receive(&mut core, &open_response(0), START);
@@ -367,7 +350,8 @@ fn queue_time_sync<A: MasterApplication>(
     procedure: TimeSyncProcedure,
 ) -> oneshot::Receiver<Result<(), TimeSyncError>> {
     let (promise, rx) = Promise::one_shot();
-    queue(core, build_task::synchronize_time(procedure, promise));
+    core.synchronize_time(OUTSTATION, procedure, promise)
+        .unwrap();
     rx
 }
 
@@ -576,7 +560,7 @@ fn removing_an_association_tells_the_requester_of_a_time_sync_that_failed_to_sta
     let mut rx = queue_time_sync(&mut core, TimeSyncProcedure::Lan);
 
     assert_eq!(poll(&mut core, START), Polled::Repoll);
-    core.associations().remove(OUTSTATION);
+    core.remove_association(OUTSTATION);
     assert_eq!(poll(&mut core, START), Polled::Wait(None));
     assert_eq!(
         rx.try_recv(),
@@ -590,7 +574,7 @@ fn queue_read<A: MasterApplication>(
     request: ReadRequest,
 ) -> oneshot::Receiver<Result<(), TaskError>> {
     let (promise, rx) = Promise::one_shot();
-    queue(core, build_task::read(request, promise).into());
+    core.read(OUTSTATION, request, promise).unwrap();
     rx
 }
 
@@ -660,10 +644,7 @@ fn a_command_completed_by_its_write_ends_with_a_repoll() {
     let mut core = core(null());
     let (promise, mut rx) = Promise::one_shot();
     let headers = CommandBuilder::single_header_u16(Group12Var1::from_op_type(OpType::LatchOn), 3);
-    queue(
-        &mut core,
-        build_task::operate_no_ack(headers, promise).into(),
-    );
+    core.operate_no_ack(OUTSTATION, headers, promise).unwrap();
 
     send(&mut core, START);
     assert_eq!(rx.try_recv(), Ok(Ok(())));
@@ -956,7 +937,7 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
         .auto_time_sync(Some(TimeSyncProcedure::Lan))
         .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
     let mut core = MasterCore::<_, TestCompletions>::new(BufferSize::min());
-    core.start(START);
+    core.begin_session(START);
     for address in [1, 2] {
         let address = EndpointAddress::raw(address);
         core.add_association(fragment_addr(address), time_sync, app(), START)
@@ -1046,10 +1027,7 @@ fn input_after_a_task_ends_leaves_its_boundary_to_the_next_poll() {
     let mut core = core(null());
     let (promise, _rx) = Promise::one_shot();
     let headers = CommandBuilder::single_header_u16(Group12Var1::from_op_type(OpType::LatchOn), 3);
-    queue(
-        &mut core,
-        build_task::operate_no_ack(headers, promise).into(),
-    );
+    core.operate_no_ack(OUTSTATION, headers, promise).unwrap();
 
     send(&mut core, START);
     let link_status = TransportResponse::LinkLayerMessage(LinkLayerMessage {
@@ -1151,11 +1129,7 @@ fn queue_logged_read(
     log: &Log,
     name: &'static str,
 ) {
-    let read = ReadRequest::new().add_classes(Classes::class0());
-    queue(
-        core,
-        Task::from(SingleReadTask::new(read, log.sink(name))).into(),
-    );
+    core.read(OUTSTATION, class0(), log.sink(name)).unwrap();
 }
 
 // catches a read whose requester is told before the read's callbacks run, before the confirm its
@@ -1216,8 +1190,7 @@ fn a_restart_completes_before_its_success_is_reported() {
     let _bound = WallClockBound::new();
     let log = Log::default();
     let mut core = logged_core(&log, AssociationConfig::quiet());
-    let restart = OneShot::new(RestartType::ColdRestart, log.sink("restart"));
-    queue(&mut core, Task::from(restart).into());
+    core.cold_restart(OUTSTATION, log.sink("restart")).unwrap();
 
     send(&mut core, START);
     receive(&mut core, &delay_response(0, 100), START);
@@ -1238,8 +1211,7 @@ fn a_restart_that_times_out_completes_before_its_failure_is_reported() {
     let _bound = WallClockBound::new();
     let log = Log::default();
     let mut core = logged_core(&log, AssociationConfig::quiet());
-    let restart = OneShot::new(RestartType::ColdRestart, log.sink("restart"));
-    queue(&mut core, Task::from(restart).into());
+    core.cold_restart(OUTSTATION, log.sink("restart")).unwrap();
 
     send(&mut core, START);
     let deadline = after(Timeout::default().into());
@@ -1260,8 +1232,9 @@ fn a_user_time_sync_completes_before_its_success_is_reported() {
     let _bound = WallClockBound::new();
     let log = Log::default();
     let mut core = logged_core(&log, AssociationConfig::quiet());
-    let time_sync = PendingTimeSync::user(TimeSyncProcedure::DirectWriteAbsTime, log.sink("time"));
-    queue(&mut core, time_sync.into());
+    let procedure = TimeSyncProcedure::DirectWriteAbsTime;
+    core.synchronize_time(OUTSTATION, procedure, log.sink("time"))
+        .unwrap();
     let now = Now {
         wall: Some(FIRST_WALL_TIME),
         ..START
@@ -1286,8 +1259,8 @@ fn a_user_time_sync_that_fails_to_start_completes_at_the_next_entry_without_task
     let _bound = WallClockBound::new();
     let log = Log::default();
     let mut core = logged_core(&log, AssociationConfig::quiet());
-    let time_sync = PendingTimeSync::user(TimeSyncProcedure::Lan, log.sink("time"));
-    queue(&mut core, time_sync.into());
+    core.synchronize_time(OUTSTATION, TimeSyncProcedure::Lan, log.sink("time"))
+        .unwrap();
 
     // without a wall time, it fails to start
     assert_eq!(poll(&mut core, START), Polled::Repoll);
@@ -1304,8 +1277,8 @@ fn a_command_without_acknowledgement_completes_once_written_before_its_success_i
     let log = Log::default();
     let mut core = logged_core(&log, AssociationConfig::quiet());
     let headers = CommandBuilder::single_header_u16(Group12Var1::from_op_type(OpType::LatchOn), 3);
-    let command = CommandNoAckTask::new(headers, log.sink("command"));
-    queue(&mut core, Task::from(command).into());
+    core.operate_no_ack(OUTSTATION, headers, log.sink("command"))
+        .unwrap();
 
     assert_eq!(poll(&mut core, START), Polled::Transmit);
     assert_eq!(log.take(), [Event::Start(TaskType::Command)]);
@@ -1326,7 +1299,8 @@ fn a_link_status_request_completes_on_its_answer_without_task_callbacks() {
     let _bound = WallClockBound::new();
     let log = Log::default();
     let mut core = logged_core(&log, AssociationConfig::quiet());
-    queue(&mut core, Task::LinkStatus(Some(log.sink("link"))).into());
+    core.check_link_status(OUTSTATION, log.sink("link"))
+        .unwrap();
 
     send(&mut core, START);
     assert_eq!(log.take(), []);
@@ -1348,14 +1322,10 @@ fn a_directory_read_completes_with_its_last_block_before_the_file_is_closed() {
     let _bound = WallClockBound::new();
     let log = Log::default();
     let mut core = logged_core(&log, AssociationConfig::quiet());
-    let reader = FileReaderType::directory(DirectoryReader::new(log.sink("directory")));
-    let read = FileReadTask::start(
-        "dir".to_string(),
-        DirReadConfig::default().into(),
-        reader,
-        None,
-    );
-    queue(&mut core, Task::from(read).into());
+    let config = DirReadConfig::default();
+    let sink = log.sink("directory");
+    core.read_directory(OUTSTATION, "dir".to_string(), config, None, sink)
+        .unwrap();
 
     send(&mut core, START);
     receive(&mut core, &open_response(0), START);
@@ -1374,54 +1344,127 @@ fn a_directory_read_completes_with_its_last_block_before_the_file_is_closed() {
     assert_eq!(log.take(), [Event::Success(TaskType::FileRead)]);
 }
 
+/// A class 0 read
+fn class0() -> ReadRequest {
+    ReadRequest::new().add_classes(Classes::class0())
+}
+
 // catches a request refused when it's queued that is reported to the application as a task, not
-// reported to its requester at once, or refused for a full queue rather than for being offline
+// reported to its requester at once, or refused for another reason than the first of: no such
+// association, no connection, a full queue. Offline, a request to a full queue would be refused
+// for the full queue, and one to an unknown address for being offline
 #[test]
 fn a_request_refused_when_queued_completes_at_once_without_task_callbacks() {
     let _bound = WallClockBound::new();
     let log = Log::default();
     let config = AssociationConfig::quiet().max_queued_user_requests(1);
     let mut core = logged_core(&log, config);
-    let Ok(association) = core.associations().get_mut(OUTSTATION) else {
-        panic!("no association");
-    };
-    let read = |name| -> QueuedTask<Logged, TestCompletions> {
-        let read = ReadRequest::new().add_classes(Classes::class0());
-        Task::from(SingleReadTask::new(read, log.task_sink(name))).into()
-    };
+    let unknown = EndpointAddress::raw(2048);
 
-    association.queue_request(read("queued"), true);
+    assert_eq!(
+        core.read(OUTSTATION, class0(), log.task_sink("queued")),
+        Ok(())
+    );
     assert_eq!(log.take(), []);
-    association.queue_request(read("full"), true);
+    assert_eq!(
+        core.read(OUTSTATION, class0(), log.task_sink("full")),
+        Err(Refused::TooManyRequests)
+    );
     assert_eq!(
         log.take(),
         [Event::Failed("full", TaskErrorKind::TooManyRequests)]
     );
-    // the queue is still full
-    association.queue_request(read("offline"), false);
+    // a dropped driver stops communicating without failing what's queued, so the queue stays full
+    core.abandon();
+    assert_eq!(
+        core.read(OUTSTATION, class0(), log.task_sink("offline")),
+        Err(Refused::NoConnection)
+    );
     assert_eq!(
         log.take(),
         [Event::Failed("offline", TaskErrorKind::NoConnection)]
     );
+    assert_eq!(
+        core.read(unknown, class0(), log.task_sink("unknown")),
+        Err(Refused::NoSuchAssociation)
+    );
+    assert_eq!(
+        log.take(),
+        [Event::Failed(
+            "unknown",
+            TaskErrorKind::NoSuchAssociation(unknown)
+        )]
+    );
 }
 
-// catches queued requests failed out of order when the session ends, or reported to the
-// application as tasks
+// catches a session end that leaves the task in progress or the queued requests unreported, fails
+// them out of order or for another reason, reports the queued ones to the application as tasks,
+// or doesn't carry the polls over to the next session: their deadlines, and a demand made between
+// sessions
 #[test]
-fn queued_requests_fail_in_order_when_the_session_ends_without_task_callbacks() {
+fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next() {
     let _bound = WallClockBound::new();
     let log = Log::default();
     let mut core = logged_core(&log, AssociationConfig::quiet());
-    queue_logged_read(&mut core, &log, "first");
-    queue_logged_read(&mut core, &log, "second");
+    let (request, period) = class0_poll(Duration::from_secs(10));
+    core.add_poll(OUTSTATION, request, period, START).unwrap();
+    let (request, period) = class0_poll(Duration::from_secs(100));
+    let demanded = core.add_poll(OUTSTATION, request, period, START).unwrap();
+    for name in ["active", "first", "second"] {
+        core.read(OUTSTATION, class0(), log.task_sink(name))
+            .unwrap();
+    }
+    send(&mut core, START);
+    assert_eq!(log.take(), [Event::Start(TaskType::UserRead)]);
 
-    core.reset(EndReason::Disabled);
+    core.end_session(EndReason::Disabled, after(Duration::from_secs(1)));
     assert_eq!(
         log.take(),
         [
-            Event::Completed("first", false),
-            Event::Completed("second", false)
+            Event::Failed("active", TaskErrorKind::Disabled),
+            Event::Fail(TaskType::UserRead),
+            Event::Failed("first", TaskErrorKind::Disabled),
+            Event::Failed("second", TaskErrorKind::Disabled),
         ]
+    );
+
+    core.demand_poll(demanded, after(Duration::from_secs(2)))
+        .unwrap();
+    let resumed = after(Duration::from_secs(3));
+    core.begin_session(resumed);
+    send(&mut core, resumed);
+    receive(&mut core, &empty_response(1), resumed);
+    assert_eq!(poll(&mut core, resumed), Polled::Repoll);
+    // the other poll is still due one period after it was added
+    assert_eq!(
+        poll(&mut core, resumed),
+        Polled::Wait(Some(after(Duration::from_secs(10)).monotonic))
+    );
+}
+
+// catches a core that schedules, queues requests or handles input between sessions: an overdue
+// poll would start, or wake the driver at once again and again, a request would wait for a
+// session that may never come, and an unsolicited response would be delivered
+#[test]
+fn between_sessions_the_core_waits_without_a_deadline_refuses_requests_and_ignores_input() {
+    let _bound = WallClockBound::new();
+    let log = Log::default();
+    let mut core = logged_core(&log, AssociationConfig::quiet());
+    let (request, period) = class0_poll(Duration::from_secs(1));
+    core.add_poll(OUTSTATION, request, period, START).unwrap();
+    core.end_session(EndReason::Disabled, START);
+
+    let overdue = after(Duration::from_secs(5));
+    assert_eq!(poll(&mut core, overdue), Polled::Wait(None));
+    assert_eq!(poll(&mut core, overdue), Polled::Wait(None));
+    assert_eq!(
+        core.read(OUTSTATION, class0(), log.task_sink("read")),
+        Err(Refused::NoConnection)
+    );
+    receive(&mut core, &null_unsolicited(0), overdue);
+    assert_eq!(
+        log.take(),
+        [Event::Failed("read", TaskErrorKind::NoConnection)]
     );
 }
 
@@ -1441,7 +1484,7 @@ fn a_poll_of_a_removed_association_is_not_found_once_its_address_is_added_again(
     let _bound = WallClockBound::new();
     let mut core = core(null());
     let stale = add_class0_poll(&mut core, OUTSTATION);
-    core.associations().remove(OUTSTATION);
+    core.remove_association(OUTSTATION);
     core.add_association(
         fragment_addr(OUTSTATION),
         AssociationConfig::quiet(),
@@ -1515,7 +1558,7 @@ fn a_poll_demanded_before_the_master_starts_runs_when_it_starts() {
     core.demand_poll(id, START).unwrap();
 
     let started = after(Duration::from_secs(5));
-    core.start(started);
+    core.begin_session(started);
     assert_eq!(poll(&mut core, started), Polled::Transmit);
 }
 

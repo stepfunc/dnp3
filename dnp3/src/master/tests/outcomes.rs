@@ -27,11 +27,8 @@ use crate::master::association::AssociationConfig;
 use crate::master::error::{
     AssociationErrorKind, BadEncoding, CommandResponseError, PollErrorKind, TaskErrorKind,
 };
+use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
-use crate::master::tasks::command::CommandTask;
-use crate::master::tasks::read::SingleReadTask;
-use crate::master::tasks::time::PendingTimeSync;
-use crate::master::tasks::Task;
 use crate::master::tests::file::{
     file_status_response, file_transport_response, last_block, response as file_response,
     ReaderEvent, RecordingReader,
@@ -825,7 +822,7 @@ async fn every_task_fails_with_an_io_error_when_the_connection_drops() {
             started
                 .harness
                 .association
-                .send_task(SingleReadTask::new(
+                .send_request(RequestMsg::Read(
                     ReadRequest::new().add_classes(Classes::class0()),
                     promise,
                 ))
@@ -869,7 +866,7 @@ async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
         let (promise, running) = Promise::one_shot();
         harness
             .association
-            .send_task(CommandTask::from_mode(
+            .send_request(RequestMsg::Operate(
                 CommandMode::DirectOperate,
                 crob(),
                 promise,
@@ -881,7 +878,7 @@ async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
         let (promise, queued_command) = Promise::one_shot();
         harness
             .association
-            .send_task(CommandTask::from_mode(
+            .send_request(RequestMsg::Operate(
                 CommandMode::SelectBeforeOperate,
                 crob(),
                 promise,
@@ -891,7 +888,7 @@ async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
         let (promise, queued_read) = Promise::one_shot();
         harness
             .association
-            .send_task(SingleReadTask::new(
+            .send_request(RequestMsg::Read(
                 ReadRequest::new().add_classes(Classes::class0()),
                 promise,
             ))
@@ -900,7 +897,7 @@ async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
         let (promise, queued_link_status) = Promise::one_shot();
         harness
             .association
-            .send_task(Task::LinkStatus(Some(promise)))
+            .send_request(RequestMsg::CheckLinkStatus(promise))
             .await
             .unwrap();
         let reader = RecordingReader::default();
@@ -959,7 +956,7 @@ async fn queued_tasks_fail_with_no_such_association_when_the_association_is_remo
         let (promise, _running) = Promise::one_shot();
         harness
             .association
-            .send_task(CommandTask::from_mode(
+            .send_request(RequestMsg::Operate(
                 CommandMode::DirectOperate,
                 crob(),
                 promise,
@@ -972,7 +969,7 @@ async fn queued_tasks_fail_with_no_such_association_when_the_association_is_remo
         let (promise, queued_command) = Promise::one_shot();
         harness
             .association
-            .send_task(CommandTask::from_mode(
+            .send_request(RequestMsg::Operate(
                 CommandMode::SelectBeforeOperate,
                 crob(),
                 promise,
@@ -982,7 +979,7 @@ async fn queued_tasks_fail_with_no_such_association_when_the_association_is_remo
         let (promise, queued_read) = Promise::one_shot();
         harness
             .association
-            .send_task(SingleReadTask::new(
+            .send_request(RequestMsg::Read(
                 ReadRequest::new().add_classes(Classes::class0()),
                 promise,
             ))
@@ -991,13 +988,13 @@ async fn queued_tasks_fail_with_no_such_association_when_the_association_is_remo
         let (promise, queued_link_status) = Promise::one_shot();
         harness
             .association
-            .send_task(Task::LinkStatus(Some(promise)))
+            .send_request(RequestMsg::CheckLinkStatus(promise))
             .await
             .unwrap();
         let (promise, queued_time_sync) = Promise::one_shot();
         harness
             .association
-            .queue_task(PendingTimeSync::user(TimeSyncProcedure::Lan, promise).into())
+            .send_request(RequestMsg::SynchronizeTime(TimeSyncProcedure::Lan, promise))
             .await
             .unwrap();
         let reader = RecordingReader::default();

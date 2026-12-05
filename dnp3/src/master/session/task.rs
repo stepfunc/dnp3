@@ -9,9 +9,9 @@ use tracing::Instrument;
 use super::core::{MasterCore, Output, Transmit};
 use crate::decode::DecodeLevel;
 use crate::link::error::LinkFault;
-use crate::link::LinkConfig;
+use crate::link::{EndpointAddress, LinkConfig};
 use crate::master::completion::Complete;
-use crate::master::messages::{AssociationMsgType, MasterMsg, Message};
+use crate::master::messages::{MasterMsg, Message, RequestMsg};
 use crate::master::poll::PollMsg;
 use crate::master::promise::PromiseFamily;
 use crate::master::{MasterApplication, MasterChannelConfig};
@@ -105,9 +105,9 @@ impl<A: MasterApplication, T: Transport> MasterTask<A, T> {
         self.driver.control.enabled
     }
 
-    /// Run the master until an error or shutdown occurs, then fail the task in progress with it
-    /// and reset the transport, and the associations unless it was shut down, which
-    /// [`Self::finish`] completes.
+    /// Run a session of the master until an error or shutdown occurs, then fail the task in
+    /// progress with it and reset the transport, and end the session unless it was shut down,
+    /// which [`Self::finish`] does.
     ///
     /// Dropping this future drops the task in progress without notifying its association, so its
     /// requester sees what a dropped promise or file reader reports, and resets the transport as
@@ -118,7 +118,8 @@ impl<A: MasterApplication, T: Transport> MasterTask<A, T> {
         driver.run(io, core).await
     }
 
-    /// Drop the task in progress without reporting it, and reset the transport
+    /// Drop the task in progress without reporting it, stop communicating, and reset the
+    /// transport
     fn abandon(&mut self) {
         self.core.abandon();
         self.driver.reset();
@@ -142,15 +143,15 @@ impl<A: MasterApplication, T: Transport> MasterTask<A, T> {
         self.driver.control.messages.listener()
     }
 
-    /// End the task for good: drain the request queue, so every queued request fails, then fail
-    /// the associations' requests with `Shutdown`
+    /// End the task for good: drain the request queue, so every queued request fails, then end
+    /// the session with `Shutdown`, which fails the associations' requests with it
     ///
     /// Callers run nothing that can reach user code, including logging, between the session
     /// stopping with `Shutdown` and this call.
     pub(crate) async fn finish(self) {
         let Self { mut core, driver } = self;
         driver.control.messages.close_and_drain().await;
-        core.reset(EndReason::Shutdown);
+        core.end_session(EndReason::Shutdown, Now::read(&driver.clock));
     }
 }
 
@@ -164,8 +165,9 @@ struct Driver<A: MasterApplication, T: Transport> {
 }
 
 impl<A: MasterApplication, T: Transport> Driver<A, T> {
-    /// Run the core until an error or shutdown, then end the session with it
+    /// Run a session of the core until an error or shutdown, then end it with that
     async fn run(&mut self, io: &mut PhysLayer, core: &mut Core<A>) -> RunError {
+        core.begin_session(self.now());
         loop {
             // a write or a wait sees a shutdown, but a task can end without either (a request
             // that can't be formatted), and tasks that keep doing so would never reach them
@@ -183,11 +185,11 @@ impl<A: MasterApplication, T: Transport> Driver<A, T> {
     /// queued work to `finish`, which drains the handle queue first
     fn end(&mut self, core: &mut Core<A>, err: RunError) -> RunError {
         let now = self.now();
-        core.span().in_scope(|| core.fail(err.into(), now));
+        core.span().in_scope(|| core.fail_active(err.into(), now));
         if let Err(shutdown) = self.check_shutdown() {
             return shutdown;
         }
-        core.reset(err.into());
+        core.end_session(err.into(), now);
         err
     }
 
@@ -322,14 +324,7 @@ impl<A: MasterApplication> TaskControl<A> {
                     return Err(StopReason::Disable);
                 }
             }
-            Message::Association(msg) => match core.associations().get_mut(msg.address) {
-                Ok(association) => match msg.details {
-                    AssociationMsgType::QueueTask(task) => {
-                        association.queue_request(task, is_connected)
-                    }
-                },
-                Err(_) => msg.on_association_failure(),
-            },
+            Message::Request(address, request) => process_request(core, address, request),
             Message::Poll(msg) => process_poll_message(msg, core, now),
         }
         Ok(())
@@ -352,7 +347,7 @@ impl<A: MasterApplication> TaskControl<A> {
                 );
             }
             MasterMsg::RemoveAssociation(address) => {
-                core.associations().remove(address);
+                core.remove_association(address);
             }
             MasterMsg::SetDecodeLevel(level) => {
                 self.decode_level = level;
@@ -361,6 +356,44 @@ impl<A: MasterApplication> TaskControl<A> {
                 promise.complete(Ok(self.decode_level));
             }
         }
+    }
+}
+
+/// Pass a request to the core's method for its kind. The core completes a request it refuses,
+/// so a refusal is only logged
+fn process_request<A: MasterApplication>(
+    core: &mut Core<A>,
+    address: EndpointAddress,
+    request: RequestMsg<A>,
+) {
+    use RequestMsg as R;
+    let result = match request {
+        R::Read(request, done) => core.read(address, request, done),
+        R::ReadWith(request, reader, done) => core.read_with(address, request, reader, done),
+        R::ExpectEmptyResponse(function, request, done) => {
+            core.expect_empty_response(address, function, request, done)
+        }
+        R::Operate(mode, headers, done) => core.operate(address, mode, headers, done),
+        R::OperateNoAck(headers, done) => core.operate_no_ack(address, headers, done),
+        R::ColdRestart(done) => core.cold_restart(address, done),
+        R::WarmRestart(done) => core.warm_restart(address, done),
+        R::SynchronizeTime(procedure, done) => core.synchronize_time(address, procedure, done),
+        R::WriteDeadBands(headers, done) => core.write_dead_bands(address, headers, done),
+        R::CheckLinkStatus(done) => core.check_link_status(address, done),
+        R::GetFileAuthKey(credentials, done) => core.get_file_auth_key(address, credentials, done),
+        R::OpenFile(request, done) => core.open_file(address, request, done),
+        R::WriteFileBlock(handle, block, data, done) => {
+            core.write_file_block(address, handle, block, data, done)
+        }
+        R::CloseFile(handle, done) => core.close_file(address, handle, done),
+        R::GetFileInfo(path, done) => core.get_file_info(address, path, done),
+        R::ReadFile(task) => core.read_file(address, task),
+        R::ReadDirectory(path, config, credentials, done) => {
+            core.read_directory(address, path, config, credentials, done)
+        }
+    };
+    if let Err(refused) = result {
+        tracing::debug!("refused a request to {address}: {refused:?}");
     }
 }
 

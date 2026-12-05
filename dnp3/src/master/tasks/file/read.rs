@@ -367,10 +367,8 @@ mod tests {
     use crate::app::parse::options::ParseOptions;
     use crate::app::parse::parser::ParsedFragment;
     use crate::app::{FileType, Group70Var4, Group70Var5, Group70Var7, Timestamp};
-    use crate::master::build_task;
-    use crate::master::promise::{Promise, PromiseFamily};
-    use crate::master::test_fixtures::NullHandler;
-    use crate::master::DirReadConfig;
+    use crate::master::promise::Promise;
+    use crate::master::{DirReadConfig, NoReader};
 
     const HANDLE: u32 = 7;
 
@@ -425,11 +423,13 @@ mod tests {
         let entries = cursor.written().to_vec();
 
         let (promise, mut reply) = Promise::one_shot();
-        let task: Task<NullHandler, PromiseFamily> =
-            build_task::read_directory("dir".to_string(), DirReadConfig::default(), None, promise);
-        let Task::Solicited(SolicitedTask::NonRead(NonReadTask::FileRead(mut task))) = task else {
-            panic!("not a file read");
-        };
+        let reader = FileReaderType::directory(DirectoryReader::new(promise));
+        let mut task: FileReadTask<NoReader, _> = FileReadTask::start(
+            "dir".to_string(),
+            DirReadConfig::default().into(),
+            reader,
+            None,
+        );
 
         let opened = respond(&mut task, &status(0)).await;
         assert!(matches!(opened, Ok(Step::Next)));

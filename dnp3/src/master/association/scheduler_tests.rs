@@ -843,7 +843,7 @@ impl System {
         let (done, reply) = TestSink::kept();
         let task = SingleReadTask::new(ReadRequest::new().add_classes(Classes::all()), done);
         self.association(index)
-            .queue_request(Task::from(task).into(), true);
+            .queue_request(Task::from(task).into());
         self.requests.push(reply);
     }
 
