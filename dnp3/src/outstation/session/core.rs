@@ -32,6 +32,16 @@ use crate::util::end::EndReason;
 /// link layers.
 ///
 /// It has no clock: the driver passes the time into each call.
+///
+/// It communicates in sessions: [`Self::begin_session`] when a connection is up, and
+/// [`Self::end_session`] or [`Self::abandon`] when it's gone. A driver ends or abandons a session
+/// before it begins the next: beginning one doesn't touch the database, so without that, an event
+/// sent but not confirmed in the session before would stay written, and the responses of the next
+/// session wouldn't advertise it in their IIN until a READ selected it again.
+///
+/// Dropping the future of [`Input::handle`] while it awaits a callback leaves the core to recover
+/// at its next poll, which logs a warning and resets the session's state and the database, as
+/// ending the session does. The master's core drops its task in progress instead.
 pub(super) struct OutstationCore<A: OutstationApplication, D: DatabaseAccess> {
     phase: Phase,
     slots: Slots,

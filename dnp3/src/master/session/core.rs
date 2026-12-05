@@ -60,9 +60,13 @@ use crate::util::end::EndReason;
 /// completes once, when the request ends.
 ///
 /// It starts once, then communicates in sessions: [`Self::begin_session`] when a connection is
-/// up, [`Self::end_session`] when it's gone. Between sessions, and before the first, it refuses
-/// user requests, discards what is read and schedules nothing, while associations and polls can
-/// still be added and removed and their timers keep running.
+/// up, [`Self::end_session`] or [`Self::abandon`] when it's gone. Between sessions, and before the
+/// first, it refuses user requests, discards what is read and schedules nothing, while
+/// associations and polls can still be added and removed and their timers keep running.
+///
+/// Dropping the future of [`Input::handle`] while it awaits a callback drops the task in progress
+/// without reporting it: its requester sees what a dropped sink reports, and the next poll runs
+/// the scheduler. The outstation's core recovers with a warning and a reset instead.
 pub(crate) struct MasterCore<A: MasterApplication, S: Completions> {
     phase: Phase<A, S>,
     tx: Buffer,
