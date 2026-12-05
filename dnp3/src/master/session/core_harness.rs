@@ -14,11 +14,12 @@
 //! sent. So a test sees every request, confirm and completion a step causes as soon as the step
 //! returns, and examines everything the master sent before the harness drops.
 //!
-//! The test sees one addressed application fragment, or link status request, for each
-//! transmission, and hands the core response fragments as the transport would. Only
-//! [`MasterHarness::run_until_idle`], which collects transmissions, and
-//! [`MasterHarness::receive`], which feeds input, know how the core transmits and receives, so a
-//! core that writes frames and reads bytes changes only those two.
+//! The core transmits link frames, which the harness collects into the addressed application
+//! fragment, or link status request, each transmission carries: the test sees one for each
+//! transmission. The test hands the core response fragments as the transport would. Only
+//! [`write_transmission`], which collects transmissions, and [`MasterHarness::receive`], which
+//! feeds input, know how the core transmits and receives, so a core that reads bytes changes only
+//! the second.
 //!
 //! Time is a test clock that starts at zero and moves only when a test advances it. The harness
 //! reads it afresh for every call into the core, and polls the core only at the deadlines the core
@@ -26,9 +27,13 @@
 //! the clock, so a request sent early or late can't hide behind an implicit wait.
 //!
 //! A step fails when the core stops making progress: when it is polled more than
-//! [`POLLS_PER_INSTANT`] times at one instant. A deadline already due when the core returns it is
-//! polled at once, as a driver would, so a core that keeps returning one uses up that budget too.
-//! The harness also bounds the test's wall-clock time, for a call that never returns.
+//! [`POLLS_PER_INSTANT`] times at one instant, not counting the polls for the frames after the
+//! first of a transmission, which are bounded by the frames its formatted fragment occupies. A
+//! deadline already due when the core returns it is polled at once, as a driver would, so a core
+//! that keeps returning one uses up that budget too. A step also fails when the core stops offering frames
+//! with a transmission partly written, or when the end of a transmission that `written` reports
+//! disagrees with the frame's FIN. The harness also bounds the test's wall-clock time, for a call
+//! that never returns.
 //!
 //! [`POLLS_PER_INSTANT`]: crate::util::test_support::POLLS_PER_INSTANT
 
@@ -36,12 +41,14 @@ use std::collections::VecDeque;
 use std::pin::pin;
 use std::time::Duration;
 
-use super::core::{MasterCore, Output};
+use super::core::{MasterCore, Output, Transmit};
 use crate::app::parse::options::ParseOptions;
 use crate::app::{BufferSize, FunctionCode, Period, Permissions, Sequence, Timeout, Timestamp};
 use crate::decode::AppDecodeLevel;
-use crate::link::EndpointAddress;
-use crate::master::association::AssociationConfig;
+use crate::link::constant::{LINK_HEADER_LENGTH, MAX_APP_BYTES_PER_FRAME};
+use crate::link::{test_data, EndpointAddress};
+use crate::master::association::{AssociationConfig, AssociationMap};
+use crate::master::completion::Completions;
 use crate::master::error::{AssociationErrorKind, PollErrorKind, Refused};
 use crate::master::poll::PollId;
 use crate::master::tasks::file::open::OpenFileRequest;
@@ -55,14 +62,15 @@ use crate::master::tests::harness::{
 };
 use crate::master::{
     AuthKey, BlockNumber, CommandError, CommandHeaders, CommandMode, DeadBandHeader, DirReadConfig,
-    FileCredentials, FileError, FileHandle, FileInfo, FileMode, FileReadConfig, MasterConfig,
-    OpenFile, ReadRequest, ReadType, Request, TaskError, TimeSyncError, TimeSyncProcedure,
+    FileCredentials, FileError, FileHandle, FileInfo, FileMode, FileReadConfig, MasterApplication,
+    MasterConfig, OpenFile, ReadRequest, ReadType, Request, TaskError, TimeSyncError,
+    TimeSyncProcedure,
 };
 use crate::transport::{
-    to_response, Fragment, FragmentInfo, LinkLayerMessage, LinkLayerMessageType, Outbound,
-    TransportData,
+    to_response, Fragment, FragmentInfo, LinkLayerMessage, LinkLayerMessageType, TransportData,
 };
 use crate::util::clock::{MonotonicTime, Now};
+use crate::util::div_ceil;
 use crate::util::end::EndReason;
 use crate::util::test_support::{poll_once, Progress, Sent, WallClockBound};
 
@@ -170,7 +178,7 @@ impl MasterHarness {
         let master = MasterConfig::new(EndpointAddress::raw(1)).tx_buffer_size(BufferSize::min());
         let read_events = app.read_events();
         let assoc_events = app.assoc_events();
-        let mut core = MasterCore::new(master.tx_buffer_size);
+        let mut core = MasterCore::new(&master, AssociationMap::new());
         let start = at(Duration::ZERO);
         core.begin_session(start);
         core.add_association(fragment_addr(OUTSTATION), config, app, start)
@@ -541,8 +549,8 @@ impl MasterHarness {
         at(self.elapsed)
     }
 
-    /// Poll the core, recording each transmission and reporting it written at the time on the
-    /// clock then, until the core waits for a deadline not yet due, or none
+    /// Poll the core, recording each transmission and reporting each of its frames written at the
+    /// time on the clock then, until the core waits for a deadline not yet due, or none
     fn run_until_idle(&mut self, progress: &mut Progress) {
         loop {
             let now = self.now();
@@ -556,8 +564,12 @@ impl MasterHarness {
                 }
                 Output::Repoll => {}
                 Output::Transmit(tx) => {
-                    self.sent.push_back(collect(tx.outbound(), self.elapsed));
-                    tx.sent(at(self.elapsed));
+                    let (to, sent) = write_transmission(tx, now);
+                    self.sent.push_back(Transmission {
+                        to,
+                        at: self.elapsed,
+                        sent,
+                    });
                 }
             }
         }
@@ -650,15 +662,65 @@ impl MasterHarness {
     }
 }
 
-/// The transmission of `outbound`, sent `at` this time on the test clock
-fn collect(outbound: Outbound<'_>, at: Duration) -> Transmission {
-    let (to, sent) = match outbound {
-        Outbound::Fragment { destination, bytes } => {
-            (destination.link, Sent::Fragment(bytes.to_vec()))
-        }
-        Outbound::LinkStatusRequest { destination } => (destination.link, Sent::LinkStatusRequest),
+/// The link control field of each frame the master sends: DIR and PRM set, and the function of
+/// unconfirmed user data or of a link status request
+const UNCONFIRMED_USER_DATA: u8 = 0xC4;
+const REQUEST_LINK_STATUS: u8 = 0xC9;
+
+/// Write each frame of the transmission whose first frame `tx` offers at `now`, polling the core
+/// at `now` for the frames after the first, as a driver writing them would, and return the
+/// outstation the transmission went to and what its frames carry: a fragment collected from its
+/// segments, or a link status request. Fails once there are more frames than the fragment the core
+/// formatted can occupy
+pub(super) fn write_transmission<A: MasterApplication, S: Completions>(
+    mut tx: Transmit<'_, A, S>,
+    now: Now,
+) -> (EndpointAddress, Sent) {
+    let most = match tx.formatting().0 {
+        Some((Some(len), _)) => div_ceil::<MAX_APP_BYTES_PER_FRAME>(len),
+        // a link status request
+        Some((None, _)) => 1,
+        None => panic!("the master offered a frame of nothing it's sending"),
     };
-    Transmission { to, at, sent }
+    let mut to = None;
+    let mut fragment = Vec::new();
+    for count in 1..=most {
+        let frame = tx.bytes().bytes.to_vec();
+        let core = tx.written(now);
+        let ended = core.is_none();
+        let destination = EndpointAddress::raw(u16::from_le_bytes([frame[4], frame[5]]));
+        assert_eq!(
+            *to.get_or_insert(destination),
+            destination,
+            "the frames of a transmission went to different outstations"
+        );
+        match test_data::user_data(&frame) {
+            None => {
+                assert_eq!(frame.len(), LINK_HEADER_LENGTH);
+                assert_eq!(frame[3], REQUEST_LINK_STATUS);
+                assert_eq!(count, 1, "a link status request interrupted a fragment");
+                assert!(ended, "a link status request didn't end its transmission");
+                return (destination, Sent::LinkStatusRequest);
+            }
+            Some((header, data)) => {
+                assert_eq!(frame[3], UNCONFIRMED_USER_DATA);
+                assert_eq!(header.fir, count == 1, "FIR isn't on the first frame alone");
+                assert_eq!(
+                    ended, header.fin,
+                    "FIN disagrees with the end of the transmission"
+                );
+                fragment.extend(data);
+            }
+        }
+        let Some(core) = core else {
+            return (destination, Sent::Fragment(fragment));
+        };
+        let Output::Transmit(next) = core.poll(now) else {
+            panic!("the master stopped offering frames with a transmission partly written");
+        };
+        tx = next;
+    }
+    panic!("a transmission took more than the {most} frames its fragment occupies");
 }
 
 /// A test examines everything the master sent, unless it already failed

@@ -91,9 +91,9 @@ pub(crate) enum PhysIo {
 ///
 /// The master's link layer replies to a frame inside a read that callers race against timers and
 /// drop. The reply is queued here and written by [`PhysLayer::finish_reply`], which every later
-/// read of a frame and every [`PhysLayer::write`] calls first, so dropping the read neither loses
-/// the reply nor leaves part of it ahead of other bytes. The outstation keeps its replies in its
-/// core.
+/// read of a frame and every transmission the master writes calls first, so dropping the read
+/// neither loses the reply nor leaves part of it ahead of other bytes. The outstation keeps its
+/// replies in its core, so for it there is never one to finish.
 pub(crate) struct PhysLayer {
     io: PhysIo,
     reply: PendingReply,
@@ -421,8 +421,7 @@ impl PhysLayer {
     /// A stream takes the frame in single writes that `progress` records, so the future can be
     /// dropped and called again without losing or repeating any bytes; it's back at the start once
     /// this succeeds. A datagram goes out whole or not at all. The frame is logged when its write
-    /// starts, so once however often a call is dropped and made again. Unlike [`Self::write`], it
-    /// doesn't finish a queued reply first: its caller has its own replies.
+    /// starts, so once however often a call is dropped and made again.
     pub(crate) async fn write_frame(
         &mut self,
         frame: &[u8],
@@ -436,48 +435,6 @@ impl PhysLayer {
 
         self.io.write_resumable(frame, addr, progress).await
     }
-
-    pub(crate) async fn write(
-        &mut self,
-        data: &[u8],
-        addr: PhysAddr,
-        level: PhysDecodeLevel,
-    ) -> Result<(), std::io::Error> {
-        self.finish_reply().await?;
-
-        if level.enabled() {
-            tracing::info!("PHYS TX - {}", PhysDisplay::new(level, data));
-        }
-
-        match &mut self.io {
-            PhysIo::Tcp(x) => x.write_all(data).await,
-            PhysIo::Udp(x) => x.write_all(data, addr).await,
-            #[cfg(feature = "enable-tls")]
-            PhysIo::Tls(x) => write_all_and_flush(x, data).await,
-            #[cfg(feature = "serial")]
-            PhysIo::Serial(x) => x.write_all(data).await,
-            #[cfg(test)]
-            PhysIo::Mock(x) => x.write_all(data).await,
-            #[cfg(test)]
-            PhysIo::Duplex(x) => x.write_all(data).await,
-            #[cfg(all(test, feature = "enable-tls"))]
-            PhysIo::TlsDuplex(x) => write_all_and_flush(x, data).await,
-        }
-    }
-}
-
-/// Write all of the data and then flush the stream
-///
-/// tokio-rustls returns from a write once rustls has accepted the plaintext, even if the
-/// resulting ciphertext could not yet be written to the socket. Nothing sends the buffered
-/// ciphertext until the next write or flush, so TLS writes must be flushed.
-#[cfg(feature = "enable-tls")]
-async fn write_all_and_flush<S>(stream: &mut S, data: &[u8]) -> Result<(), std::io::Error>
-where
-    S: tokio::io::AsyncWrite + Unpin,
-{
-    stream.write_all(data).await?;
-    stream.flush().await
 }
 
 pub(crate) struct PhysDisplay<'a> {
@@ -540,11 +497,22 @@ mod reply_tests {
             assert!(poll_once(pin!(phys.finish_reply())).is_pending());
             assert_eq!(phys.reply, written(8));
 
-            // the next write sends the rest of the reply before its own data
+            // finishing it, then writing a frame, as the master writes a transmission, sends the
+            // rest of the reply before the frame
             let data = [0xAA, 0xBB, 0xCC];
             let mut rest = [0; 9];
+            let mut progress = WriteProgress::default();
             let (write, read) = tokio::join!(
-                phys.write(&data, PhysAddr::NONE, PhysDecodeLevel::Nothing),
+                async {
+                    phys.finish_reply().await?;
+                    phys.write_frame(
+                        &data,
+                        PhysAddr::NONE,
+                        &mut progress,
+                        PhysDecodeLevel::Nothing,
+                    )
+                    .await
+                },
                 peer.read_exact(&mut rest)
             );
             write.unwrap();
@@ -665,8 +633,9 @@ mod reply_tests {
     ///   arbitrary number of polls, sends every byte once and in order, and a stream that needs
     ///   it is flushed after the last byte.
     /// - `a_write_follows_the_whole_reply`: however often finishing a reply to a duplex with
-    ///   little room is cancelled, a following write sends the rest of the reply and then its own
-    ///   data, and leaves no reply pending.
+    ///   little room is cancelled, finishing it and then writing a frame, as the master writes a
+    ///   transmission, sends the rest of the reply and then the frame, and leaves no reply
+    ///   pending.
     ///
     /// Both oracles are independent. The first checks after every call that the stream holds
     /// exactly the bytes the reply counts as written (`consistent`, itself checked by
@@ -679,9 +648,9 @@ mod reply_tests {
     /// is built to reach a call dropped before any byte, in the middle of the frame and while
     /// flushing, and a flush resumed by the last call. The second draws a duplex of 1 to 12 bytes,
     /// up to 15 steps that each either poll `finish_reply` up to 3 times or let the peer read up
-    /// to 12 bytes, and a write of 1 to 20 bytes, so the reply is untouched, partly written or
+    /// to 12 bytes, and a frame of 1 to 20 bytes, so the reply is untouched, partly written or
     /// done when the write starts. A duplex isn't flushed, so only the first reaches a pending
-    /// flush, which `reply_resumes_a_cancelled_flush` also pins over TLS. Datagram replies, which
+    /// flush, which `write_resumes_a_cancelled_flush` also pins over TLS. Datagram replies, which
     /// carry a physical address, aren't generated. Each case runs under the watchdog, since a
     /// call that loops forever inside one poll would otherwise hang the test.
     mod properties {
@@ -948,8 +917,19 @@ mod reply_tests {
             }
 
             {
-                // each stalled poll is followed by a read that frees room
-                let mut write = pin!(phys.write(&data, PhysAddr::NONE, PhysDecodeLevel::Nothing));
+                // finished, then a frame written, as the master writes a transmission; each
+                // stalled poll is followed by a read that frees room
+                let mut progress = WriteProgress::default();
+                let mut write = pin!(async {
+                    phys.finish_reply().await?;
+                    phys.write_frame(
+                        &data,
+                        PhysAddr::NONE,
+                        &mut progress,
+                        PhysDecodeLevel::Nothing,
+                    )
+                    .await
+                });
                 let mut finished = false;
                 for _ in 0..64 {
                     if let Poll::Ready(result) = poll_once(write.as_mut()) {
@@ -973,8 +953,8 @@ mod reply_tests {
         proptest! {
             #![proptest_config(crate::util::test_support::proptest_config(128))]
 
-            /// However often finishing a reply to a stream with little room is cancelled, a
-            /// following write sends the rest of the reply before its own data
+            /// However often finishing a reply to a stream with little room is cancelled, finishing
+            /// it and then writing a frame sends the rest of the reply before the frame
             #[test]
             fn a_write_follows_the_whole_reply(
                 capacity in 1usize..=12,
@@ -1036,8 +1016,7 @@ mod reply_tests {
 #[cfg(feature = "enable-tls")]
 mod tls_tests {
     use super::{
-        write_all_and_flush, PendingReply, PhysAddr, PhysDecodeLevel, PhysIo, Socket,
-        WriteProgress, LINK_HEADER_LENGTH,
+        PendingReply, PhysAddr, PhysDecodeLevel, PhysIo, Socket, WriteProgress, LINK_HEADER_LENGTH,
     };
 
     use std::future::Future;
@@ -1073,30 +1052,14 @@ mod tls_tests {
         assert!(client.get_ref().1.wants_write());
     }
 
+    // catches a frame write that ignores a failed flush, reporting a frame the peer never got as
+    // written
     #[tokio::test]
-    async fn write_all_and_flush_completes_once_ciphertext_is_written() {
-        let (mut client, mut server) = bounded_duplex().await;
-
-        let mut received = [0; FRAME.len()];
-        {
-            let mut write = pin!(write_all_and_flush(&mut client, &FRAME));
-            assert!(poll_once(write.as_mut()).is_pending());
-
-            let (write_result, read_result) =
-                with_timeout(async { tokio::join!(write, server.read_exact(&mut received)) }).await;
-            write_result.unwrap();
-            read_result.unwrap();
-        }
-
-        assert_eq!(received, FRAME);
-        assert!(!client.get_ref().1.wants_write());
-    }
-
-    #[tokio::test]
-    async fn write_all_and_flush_fails_if_peer_closes_before_flush() {
+    async fn flushed_frame_write_fails_if_peer_closes_before_flush() {
         let (mut client, server) = bounded_duplex().await;
 
-        let mut write = pin!(write_all_and_flush(&mut client, &FRAME));
+        let mut progress = WriteProgress::default();
+        let mut write = pin!(progress.write(&mut client, &FRAME, true));
         assert!(poll_once(write.as_mut()).is_pending());
 
         drop(server);
@@ -1184,11 +1147,17 @@ mod tls_tests {
         );
         assert_eq!(phys.reply, PendingReply::None);
 
-        // a write whose ciphertext doesn't fit completes once the server has read all of it
+        // a frame whose ciphertext doesn't fit completes once the server has read all of it
         let mut received = [0; FRAME.len()];
+        let mut progress = WriteProgress::default();
         let (write_result, read_result) = with_timeout(async {
             tokio::join!(
-                phys.write(&FRAME, PhysAddr::NONE, PhysDecodeLevel::Nothing),
+                phys.write_frame(
+                    &FRAME,
+                    PhysAddr::NONE,
+                    &mut progress,
+                    PhysDecodeLevel::Nothing
+                ),
                 server.read_exact(&mut received)
             )
         })

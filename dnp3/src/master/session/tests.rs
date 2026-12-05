@@ -9,6 +9,7 @@
 use std::cell::Cell;
 use std::future::Future;
 use std::marker::PhantomData;
+use std::num::{NonZeroU16, NonZeroUsize};
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::Poll;
@@ -18,6 +19,7 @@ use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
 
 use super::core::{MasterCore, Output};
+use super::core_harness::write_transmission;
 use crate::app::control::{Group12Var1, OpType};
 use crate::app::gen::count::CountVariation;
 use crate::app::parse::options::ParseOptions;
@@ -26,14 +28,17 @@ use crate::app::{
     BufferSize, FileStatus, FunctionCode, Group70Var4, Group70Var5, Period, ResponseHeader,
     RetryStrategy, Sequence, Timeout, Timestamp, Variation,
 };
-use crate::link::EndpointAddress;
-use crate::master::association::AssociationConfig;
+use crate::link::{test_data, EndpointAddress};
+use crate::master::association::{AssociationConfig, AssociationMap};
 use crate::master::completion::Completions;
-use crate::master::error::{BadEncoding, PollErrorKind, Refused, TaskErrorKind, TimeSyncError};
+use crate::master::error::{
+    BadEncoding, CommandError, PollErrorKind, Refused, TaskErrorKind, TimeSyncError,
+};
 use crate::master::poll::PollId;
 use crate::master::promise::{Promise, PromiseFamily};
 use crate::master::request::{
-    Classes, CommandBuilder, CommandSupport, ReadRequest, TimeSyncProcedure,
+    Classes, CommandBuilder, CommandHeaders, CommandMode, CommandSupport, ReadRequest,
+    TimeSyncProcedure,
 };
 use crate::master::tasks::file::directory::DirectoryResult;
 use crate::master::test_fixtures::{fragment_addr, null, TestCompletions, TestSink};
@@ -41,13 +46,14 @@ use crate::master::tests::harness::requests::{
     delay_measure_response, empty_response, free_format_response,
 };
 use crate::master::{
-    DirReadConfig, FileAction, FileError, FileReadConfig, FileReader, MasterApplication, NoReader,
-    ReadHandler, ReadType, TaskError, TaskType,
+    BlockNumber, DirReadConfig, FileAction, FileError, FileHandle, FileReadConfig, FileReader,
+    MasterApplication, MasterConfig, NoReader, ReadHandler, ReadType, TaskError, TaskType,
 };
-use crate::transport::{LinkLayerMessage, LinkLayerMessageType, Outbound, TransportResponse};
+use crate::transport::real::writer::Transmission;
+use crate::transport::{LinkLayerMessage, LinkLayerMessageType, TransportResponse};
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
-use crate::util::test_support::{poll_once, WallClockBound};
+use crate::util::test_support::{poll_once, Sent, WallClockBound};
 
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
 const HANDLE: u32 = 7;
@@ -98,6 +104,11 @@ impl TestClock {
     }
 }
 
+/// The master's configuration: requests fit one frame
+fn master_config() -> MasterConfig {
+    MasterConfig::new(EndpointAddress::raw(1)).tx_buffer_size(BufferSize::min())
+}
+
 /// A core with one quiet association, whose application is `app`
 fn core<A: MasterApplication>(app: A) -> MasterCore<A, PromiseFamily> {
     core_with(app, AssociationConfig::quiet())
@@ -109,7 +120,17 @@ fn core_with<A: MasterApplication, S: Completions>(
     app: A,
     config: AssociationConfig,
 ) -> MasterCore<A, S> {
-    let mut core = MasterCore::new(BufferSize::min());
+    core_configured(&master_config(), app, config)
+}
+
+/// A core with `master`'s configuration communicating since [`START`] with one association with
+/// `config`, whose application is `app`
+fn core_configured<A: MasterApplication, S: Completions>(
+    master: &MasterConfig,
+    app: A,
+    config: AssociationConfig,
+) -> MasterCore<A, S> {
+    let mut core = MasterCore::new(master, AssociationMap::new());
     core.begin_session(START);
     core.add_association(fragment_addr(OUTSTATION), config, app, START)
         .unwrap();
@@ -160,10 +181,10 @@ fn last_block_response(seq: u8) -> Vec<u8> {
     )
 }
 
-/// Write the request the core staged at `now`
-fn send<A: MasterApplication, S: Completions>(core: &mut MasterCore<A, S>, now: Now) {
+/// Write the request the core staged at `now`, returning what it was
+fn send<A: MasterApplication, S: Completions>(core: &mut MasterCore<A, S>, now: Now) -> Sent {
     match core.poll(now) {
-        Output::Transmit(tx) => tx.sent(now),
+        Output::Transmit(tx) => write_transmission(tx, now).1,
         Output::Wait(_) | Output::Repoll => panic!("nothing to transmit"),
     }
 }
@@ -357,13 +378,10 @@ fn send_request<A: MasterApplication, S: Completions>(
     core: &mut MasterCore<A, S>,
     now: Now,
 ) -> (FunctionCode, Option<Timestamp>) {
-    let Output::Transmit(tx) = core.poll(now) else {
-        panic!("nothing to transmit");
-    };
-    let Outbound::Fragment { bytes, .. } = tx.outbound() else {
+    let Sent::Fragment(bytes) = send(core, now) else {
         panic!("not a fragment");
     };
-    let request = ParsedFragment::parse(ParseOptions::default(), bytes)
+    let request = ParsedFragment::parse(ParseOptions::default(), &bytes)
         .unwrap()
         .to_request()
         .unwrap();
@@ -373,9 +391,7 @@ fn send_request<A: MasterApplication, S: Completions>(
         Some(CountVariation::Group50Var3(seq)) => seq.single().map(|x| x.time),
         _ => None,
     };
-    let function = request.header.function;
-    tx.sent(now);
-    (function, time)
+    (request.header.function, time)
 }
 
 // catches a time sync that reuses the wall time it read at the start, or gives the application a
@@ -601,7 +617,7 @@ fn an_expired_response_deadline_ends_its_task_with_a_repoll() {
     let Output::Transmit(tx) = core.poll(START) else {
         panic!("nothing to transmit");
     };
-    tx.sent(written);
+    write_transmission(tx, written);
     assert_eq!(
         poll(&mut core, written),
         Polled::Wait(Some(deadline.monotonic))
@@ -929,7 +945,7 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
     let time_sync = AssociationConfig::quiet()
         .auto_time_sync(Some(TimeSyncProcedure::Lan))
         .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
-    let mut core = MasterCore::<_, TestCompletions>::new(BufferSize::min());
+    let mut core = MasterCore::<_, TestCompletions>::new(&master_config(), AssociationMap::new());
     core.begin_session(START);
     for address in [1, 2] {
         let address = EndpointAddress::raw(address);
@@ -1191,7 +1207,7 @@ fn a_read_completes_once_its_confirm_is_written_and_before_its_success_is_report
     };
     // offered, but not yet written
     assert_eq!(log.take(), []);
-    confirm.sent(START);
+    write_transmission(confirm, START);
     assert_eq!(
         log.take(),
         [
@@ -1664,7 +1680,7 @@ fn a_poll_id_paired_with_another_association_is_not_found() {
 #[test]
 fn a_poll_demanded_before_the_master_starts_runs_when_it_starts() {
     let _bound = WallClockBound::new();
-    let mut core = MasterCore::<_, TestCompletions>::new(BufferSize::min());
+    let mut core = MasterCore::<_, TestCompletions>::new(&master_config(), AssociationMap::new());
     core.add_association(
         fragment_addr(OUTSTATION),
         AssociationConfig::quiet(),
@@ -1689,15 +1705,12 @@ fn a_poll_demanded_before_the_master_starts_runs_when_it_starts() {
     );
 }
 
-/// The request staged at `now`, left staged
+/// The frame the core offers at `now`, left unwritten
 fn staged<A: MasterApplication, S: Completions>(core: &mut MasterCore<A, S>, now: Now) -> Vec<u8> {
     let Output::Transmit(tx) = core.poll(now) else {
         panic!("nothing to transmit");
     };
-    let Outbound::Fragment { bytes, .. } = tx.outbound() else {
-        panic!("not a fragment");
-    };
-    bytes.to_vec()
+    tx.bytes().bytes.to_vec()
 }
 
 /// A read with two headers, which a poll shares rather than holding inline
@@ -1726,4 +1739,240 @@ fn a_staged_poll_run_offered_again_after_its_poll_is_removed_sends_the_same_requ
 
     core.remove_poll(id).unwrap();
     assert_eq!(staged(&mut core, due), first);
+}
+
+/// A command with 40 CROBs, whose 527-byte request takes three frames: 249 bytes in each of the
+/// first two, and 29 in the last
+fn forty_crobs() -> CommandHeaders {
+    let mut builder = CommandBuilder::new();
+    for index in 0..40 {
+        builder.add_u16(Group12Var1::from_op_type(OpType::LatchOn), index);
+    }
+    builder.build()
+}
+
+/// The length of [`forty_crobs`]' request
+const FORTY_CROBS: Option<usize> = Some(527);
+
+/// A core with one quiet association, whose application is `app`, and a transmit buffer that
+/// holds requests of several frames
+fn multi_frame_core<A: MasterApplication>(app: A) -> MasterCore<A, PromiseFamily> {
+    let master = MasterConfig::new(EndpointAddress::raw(1));
+    core_configured(&master, app, AssociationConfig::quiet())
+}
+
+/// Queue a direct operate of [`forty_crobs`], returning the receiver of its outcome
+fn queue_forty_crobs<A: MasterApplication>(
+    core: &mut MasterCore<A, PromiseFamily>,
+) -> oneshot::Receiver<Result<(), CommandError>> {
+    let (promise, rx) = Promise::one_shot();
+    core.operate(
+        OUTSTATION,
+        CommandMode::DirectOperate,
+        forty_crobs(),
+        promise,
+    )
+    .unwrap();
+    rx
+}
+
+/// A frame of `len` bytes formatted and not yet written, after which the fragment continues at
+/// `next`, or ends
+fn ready(len: u16, next: Option<usize>) -> Transmission {
+    Transmission::Ready {
+        len: NonZeroU16::new(len).unwrap(),
+        next: next.and_then(NonZeroUsize::new),
+    }
+}
+
+/// Write the frame the core offers at `now`, returning it, and whether the transmission goes on
+fn write_frame<A: MasterApplication, S: Completions>(
+    core: &mut MasterCore<A, S>,
+    now: Now,
+) -> (Vec<u8>, bool) {
+    let Output::Transmit(tx) = core.poll(now) else {
+        panic!("nothing to transmit");
+    };
+    let frame = tx.bytes().bytes.to_vec();
+    let more = tx.written(now).is_some();
+    (frame, more)
+}
+
+/// The transport header of a frame the master wrote
+fn transport_header(frame: &[u8]) -> u8 {
+    frame[10]
+}
+
+// catches a request formatted again from its task for each frame, which starts it over at its
+// first frame, or formats it again whole for each, and one whose formatted request isn't kept
+// while its frames go out
+#[test]
+fn a_request_is_formatted_once_and_its_frames_offered_from_the_formatted_request() {
+    let _bound = WallClockBound::new();
+    let mut core = multi_frame_core(null());
+    let _rx = queue_forty_crobs(&mut core);
+
+    // the first poll formats the request and its first frame, which takes sequence 0
+    let first = staged(&mut core, START);
+    assert_eq!(
+        core.formatting(),
+        (Some((FORTY_CROBS, ready(292, Some(249)))), 1)
+    );
+    // offered again unwritten, it's the same frame, and nothing more is formatted
+    assert_eq!(write_frame(&mut core, START), (first, true));
+    assert_eq!(
+        core.formatting(),
+        (Some((FORTY_CROBS, Transmission::Next(249))), 1)
+    );
+
+    // a byte of the second frame's part of the formatted request changed in place, which only a
+    // request formatted once keeps: the index of CROB 20
+    let mut expected = core.tx_buffer().get(527).unwrap().to_vec();
+    expected[267] = 0xAA;
+    let mut cursor = core.tx_buffer().write_cursor();
+    cursor.seek_to(267).unwrap();
+    cursor.write_u8(0xAA).unwrap();
+
+    let (second, more) = write_frame(&mut core, START);
+    assert_eq!((transport_header(&second), more), (0x01, true));
+    assert_eq!(test_data::user_data(&second).unwrap().1, expected[249..498]);
+    assert_eq!(
+        core.formatting(),
+        (Some((FORTY_CROBS, Transmission::Next(498))), 2)
+    );
+    let (last, more) = write_frame(&mut core, START);
+    assert_eq!((transport_header(&last), more), (0x82, false));
+    assert_eq!(core.formatting(), (None, 3));
+}
+
+// catches a frame offered again that is formatted again, taking another sequence number, one
+// dropped instead of offered again, and a response timer that starts before the last frame is
+// written, or at the poll that offers it instead of when it's written
+#[test]
+fn a_dropped_middle_frame_is_offered_again_and_the_response_timer_starts_after_the_last_frame() {
+    let _bound = WallClockBound::new();
+    let mut core = multi_frame_core(null());
+    let _rx = queue_forty_crobs(&mut core);
+
+    let (first, _) = write_frame(&mut core, START);
+    let middle = staged(&mut core, after(Duration::from_secs(1)));
+    // the response timeout passes while the middle frame waits
+    let resumed = after(Duration::from_secs(10));
+    assert_eq!(write_frame(&mut core, resumed), (middle.clone(), true));
+    let Output::Transmit(tx) = core.poll(after(Duration::from_secs(11))) else {
+        panic!("nothing to transmit");
+    };
+    let last = tx.bytes().bytes.to_vec();
+    let written = after(Duration::from_secs(12));
+    assert!(tx.written(written).is_none());
+
+    // FIR with sequence 0, then 1, then FIN with 2
+    assert_eq!(
+        [first, middle, last].map(|frame| transport_header(&frame)),
+        [0x40, 0x01, 0x82]
+    );
+    let deadline = written.monotonic.saturating_add(Timeout::default().into());
+    assert_eq!(poll(&mut core, written), Polled::Wait(Some(deadline)));
+}
+
+// catches a command without acknowledgement completed by the write of its first frame, or by
+// the poll that offers its last frame instead of that frame's write
+#[test]
+fn a_command_without_acknowledgement_completes_once_its_last_frame_is_written() {
+    let _bound = WallClockBound::new();
+    let mut core = multi_frame_core(null());
+    let (promise, mut rx) = Promise::one_shot();
+    core.operate_no_ack(OUTSTATION, forty_crobs(), promise)
+        .unwrap();
+
+    for _ in 0..2 {
+        assert!(write_frame(&mut core, START).1);
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+    }
+    let Output::Transmit(last) = core.poll(START) else {
+        panic!("nothing to transmit");
+    };
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+    assert!(last.written(START).is_none());
+    assert_eq!(rx.try_recv(), Ok(Ok(())));
+    assert_eq!(poll(&mut core, START), Polled::Repoll);
+}
+
+// catches a collector whose frame budget is what the default transmit buffer holds, which would
+// reject a valid request in more frames from a master with a larger buffer
+#[test]
+fn a_request_in_more_frames_than_the_default_buffer_holds_is_collected_whole() {
+    let _bound = WallClockBound::new();
+    let master =
+        MasterConfig::new(EndpointAddress::raw(1)).tx_buffer_size(BufferSize::new(4096).unwrap());
+    let mut core: MasterCore<_, PromiseFamily> =
+        core_configured(&master, null(), AssociationConfig::quiet());
+    let block = vec![0x55; 3000];
+    let (promise, _rx) = Promise::one_shot();
+    core.write_file_block(
+        OUTSTATION,
+        FileHandle::new(HANDLE),
+        BlockNumber::default(),
+        block.clone(),
+        promise,
+    )
+    .unwrap();
+
+    // FIR, FIN and sequence 0, WRITE, then one g70v5 of 3008 bytes: the handle, block 0 and the
+    // data, in 13 frames
+    let mut expected = vec![0xC0, 0x02, 70, 5, 0x5B, 0x01, 0xC0, 0x0B];
+    expected.extend(HANDLE.to_le_bytes());
+    expected.extend([0, 0, 0, 0]);
+    expected.extend(block);
+    assert_eq!(send(&mut core, START), Sent::Fragment(expected));
+}
+
+// catches a session end that leaves a request partly written in place, so the next session would
+// go on with its remaining frames, and a session that starts with the transport sequence where the
+// last one left it
+#[test]
+fn a_session_that_ends_mid_request_fails_it_and_the_next_session_starts_over() {
+    let _bound = WallClockBound::new();
+    let mut core = multi_frame_core(null());
+    let mut rx = queue_forty_crobs(&mut core);
+    assert!(write_frame(&mut core, START).1);
+
+    let lost = EndReason::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+    core.end_session(lost, START);
+    assert_eq!(rx.try_recv(), Ok(Err(TaskErrorKind::from(lost).into())));
+    assert_eq!(core.formatting(), (None, 1));
+
+    let resumed = after(Duration::from_secs(1));
+    core.begin_session(resumed);
+    let _rx = queue_forty_crobs(&mut core);
+    let (first, _) = write_frame(&mut core, resumed);
+    // FIR with sequence 0
+    assert_eq!(transport_header(&first), 0x40);
+    assert_eq!(
+        core.formatting(),
+        (Some((FORTY_CROBS, Transmission::Next(249))), 1)
+    );
+}
+
+// catches a session start that keeps a request left partly written by a session that ended
+// without failing it, so the new session would go on with its remaining frames
+#[test]
+fn a_session_started_mid_request_drops_it_and_starts_over() {
+    let _bound = WallClockBound::new();
+    let mut core = multi_frame_core(null());
+    let _dropped = queue_forty_crobs(&mut core);
+    assert!(write_frame(&mut core, START).1);
+
+    let resumed = after(Duration::from_secs(1));
+    core.begin_session(resumed);
+    assert_eq!(core.formatting(), (None, 0));
+
+    let _rx = queue_forty_crobs(&mut core);
+    let (first, _) = write_frame(&mut core, resumed);
+    // FIR with sequence 0
+    assert_eq!(transport_header(&first), 0x40);
+    assert_eq!(
+        core.formatting(),
+        (Some((FORTY_CROBS, Transmission::Next(249))), 1)
+    );
 }

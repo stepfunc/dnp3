@@ -6,7 +6,6 @@
 
 pub(crate) use reader::*;
 pub(crate) use types::*;
-pub(crate) use writer::*;
 
 use std::future::Future;
 
@@ -21,19 +20,17 @@ pub(crate) use real::RealTransport;
 
 mod reader;
 mod types;
-mod writer;
 
-/// A transport layer: the matching reader and writer that move fragments over a physical layer
+/// A transport layer's receive side, which reads fragments from a physical layer
 pub(crate) trait Transport: Send + 'static {
     type Reader: TransportRead;
-    type Writer: TransportWrite;
 
     fn new(
         link_config: LinkConfig,
         role: LinkRole,
         address: EndpointAddress,
         rx_buffer_size: usize,
-    ) -> (Self::Reader, Self::Writer);
+    ) -> Self::Reader;
 }
 
 /// Reads fragments and link-layer messages
@@ -53,32 +50,11 @@ pub(crate) trait TransportRead: Send {
     fn reset(&mut self);
 }
 
-/// Writes fragments and link status requests
-pub(crate) trait TransportWrite: Send {
-    fn write(
-        &mut self,
-        io: &mut PhysLayer,
-        level: DecodeLevel,
-        destination: FragmentAddr,
-        fragment: &[u8],
-    ) -> impl Future<Output = Result<(), EndReason>> + Send;
-
-    fn write_link_status_request(
-        &mut self,
-        io: &mut PhysLayer,
-        destination: FragmentAddr,
-        level: DecodeLevel,
-    ) -> impl Future<Output = Result<(), EndReason>> + Send;
-
-    fn reset(&mut self);
-}
-
 pub(crate) fn create_transport_layer<T: Transport>(
     link_config: LinkConfig,
     role: LinkRole,
     address: EndpointAddress,
     rx_buffer_size: usize,
-) -> (TransportReader<T>, TransportWriter<T>) {
-    let (reader, writer) = T::new(link_config, role, address, rx_buffer_size);
-    (TransportReader::new(reader), TransportWriter::new(writer))
+) -> TransportReader<T> {
+    TransportReader::new(T::new(link_config, role, address, rx_buffer_size))
 }

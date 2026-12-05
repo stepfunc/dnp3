@@ -16,6 +16,8 @@ use tokio::time::Instant;
 use crate::app::control::{ControlCode, Group12Var1, Group41Var1, OpType, TripCloseCode};
 use crate::app::format::write::start_response;
 use crate::app::{BufferSize, ControlField, FunctionCode, Iin, ResponseFunction, Sequence};
+use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
+use crate::link::test_data;
 use crate::link::LinkErrorMode;
 use crate::master::association::AssociationConfig;
 use crate::master::error::{BadEncoding, TaskErrorKind};
@@ -23,7 +25,9 @@ use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
 use crate::master::session::core_harness::{create_association, MasterHarness};
 use crate::master::test_fixtures::Slot;
-use crate::master::tests::harness::link::{fragment, master_config, LinkHarness, OUTSTATION};
+use crate::master::tests::harness::link::{
+    fragment, master_config, request_segment, segment, LinkHarness, OUTSTATION,
+};
 use crate::master::tests::harness::requests::{
     class_0, class_0_request, empty_response, latch_on_3_request, unsol_confirm, unsol_with_data,
 };
@@ -31,6 +35,7 @@ use crate::master::tests::harness::{barrier, AssocInfoEvent, ReadEvent, TestApp}
 use crate::master::{
     CommandBuilder, CommandError, CommandHeaders, CommandMode, CommandSupport, TaskType,
 };
+use crate::util::chunks;
 use crate::util::end::{EndReason, IoFault};
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::watchdog;
@@ -44,7 +49,12 @@ fn crob() -> CommandHeaders {
 
 /// The response that echoes [`crob`]
 fn command_response(seq: u8) -> Vec<u8> {
-    let mut buffer = [0; 64];
+    echo(seq, crob())
+}
+
+/// The response with sequence `seq` that echoes `headers`
+fn echo(seq: u8, headers: CommandHeaders) -> Vec<u8> {
+    let mut buffer = [0; 1024];
     let mut cursor = WriteCursor::new(&mut buffer);
     let mut writer = start_response(
         ControlField::response(Sequence::new(seq), true, true, false),
@@ -53,7 +63,7 @@ fn command_response(seq: u8) -> Vec<u8> {
         &mut cursor,
     )
     .unwrap();
-    crob().write(&mut writer).unwrap();
+    headers.write(&mut writer).unwrap();
     cursor.written().to_vec()
 }
 
@@ -423,6 +433,65 @@ async fn disabling_fails_the_queued_operate_no_ack_and_one_made_while_disabled_i
 
         let refused = harness.association.operate_no_ack(crob()).await;
         assert_eq!(refused, Err(TaskErrorKind::NoConnection.into()));
+    })
+    .await;
+}
+
+/// 40 CROBs, whose 527-byte DIRECT_OPERATE takes three frames
+fn forty_crobs() -> CommandHeaders {
+    let mut builder = CommandBuilder::new();
+    for index in 0..40 {
+        builder.add_u16(Group12Var1::from_op_type(OpType::LatchOn), index);
+    }
+    builder.build()
+}
+
+/// The DIRECT_OPERATE of [`forty_crobs`] with sequence 0: a g12v1 header with a two-byte count of
+/// 40, then each CROB with its two-byte index, latching on once for 1000 ms on and 1000 ms off
+fn forty_crobs_request() -> Vec<u8> {
+    // FIR, FIN and sequence 0, DIRECT_OPERATE
+    let mut request = vec![0xC0, 0x05, 12, 1, 0x28, 40, 0];
+    for index in 0..40 {
+        request.extend([index, 0]);
+        request.extend([0x03, 1, 0xE8, 0x03, 0, 0, 0xE8, 0x03, 0, 0, 0x00]);
+    }
+    request
+}
+
+// catches a driver that doesn't write a request spanning frames frame by frame as the core offers
+// them, such as one whose write progress carries over from one frame to the next, and a command
+// whose request goes out in parts that don't make up the whole
+#[tokio::test(start_paused = true)]
+async fn a_command_spanning_frames_is_written_frame_by_frame_and_completes_on_its_response() {
+    watchdog(async {
+        let config = master_config().tx_buffer_size(BufferSize::default());
+        let mut harness = LinkHarness::create(config, LinkErrorMode::Discard, TestApp::new()).await;
+        let association = harness.association.clone();
+        let command = tokio::spawn(async move {
+            association
+                .operate(CommandMode::DirectOperate, forty_crobs())
+                .await
+        });
+
+        let mut request = Vec::new();
+        for (fir, fin, seq) in [(true, false, 0), (false, false, 1), (false, true, 2)] {
+            let frame = harness.pop_write().await;
+            let (_, data) = test_data::user_data(&frame).unwrap();
+            assert_eq!(frame, request_segment(OUTSTATION, fir, fin, seq, &data));
+            request.extend(data);
+        }
+        assert_eq!(request, forty_crobs_request());
+
+        let response = echo(0, forty_crobs());
+        let segments: Vec<&[u8]> = chunks::<_, MAX_APP_BYTES_PER_FRAME>(&response).collect();
+        let last = segments.len().checked_sub(1).unwrap();
+        for (i, data) in segments.iter().enumerate() {
+            let seq = u8::try_from(i).unwrap();
+            harness
+                .read(&segment(OUTSTATION, i == 0, i == last, seq, data))
+                .await;
+        }
+        assert_eq!(command.await.unwrap(), Ok(()));
     })
     .await;
 }

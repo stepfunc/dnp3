@@ -18,13 +18,9 @@
 //! Checked, and what each covers:
 //!
 //! - [`link_frame`]: `format_header_only` and `format_data_frame`, with any header (including
-//!   the link status request the transport writer sends) and payloads above the 249 byte maximum
-//! - [`transport_segments`]: `format_segment` for every segment of a fragment, with the role,
-//!   addresses and starting sequence number from the input. The loop that splits the fragment
-//!   and marks the first and last segment is a copy of the one in `Writer::write`, which the
-//!   master sends with
-//! - [`transport_frames`]: the `FrameFormatter` and `Transmission` that format the outstation's
-//!   frames one at a time: choosing each segment of a fragment, with its offset and slicing and
+//!   the link status request the frame formatter formats) and payloads above the 249 byte maximum
+//! - [`transport_frames`]: the `FrameFormatter` and `Transmission` that format the master's and
+//!   the outstation's frames one at a time: choosing each segment of a fragment, with its offset and slicing and
 //!   its first and last marks, formatting it with `format_segment`, formatting a link status
 //!   request, offering a frame again until it's written, and the sequence number wrapping. The
 //!   role, addresses, fragments, and the order in which frames are written, offered again or
@@ -60,7 +56,6 @@ use crate::app::variations::{Group50Var1, Group50Var3};
 use crate::app::{
     ControlField as AppControlField, FunctionCode, PermissionSet, Permissions, Timestamp, Variation,
 };
-use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::format::{format_data_frame, format_header_only, Payload};
 use crate::link::header::{AnyAddress, ControlField, Header as LinkHeader};
 use crate::link::{EndpointAddress, LinkRole};
@@ -80,10 +75,7 @@ use crate::master::{
     EventClasses, FileCredentials, FileHandle, FileMode, ReadRequest, Request,
 };
 use crate::outstation::FreezeInterval;
-use crate::transport::real::sequence::Sequence;
-use crate::transport::real::writer::{
-    format_segment, Formatted, FrameFormatter, Position, Transmission,
-};
+use crate::transport::real::writer::{Formatted, FrameFormatter, Transmission};
 use crate::transport::{FragmentAddr, Outbound};
 
 use super::{phys_addr, Source};
@@ -115,30 +107,6 @@ fn link_frame(header: LinkHeader, payload: Option<Payload>, buffer: &mut [u8]) {
     };
     used(result);
     used(cursor.written());
-}
-
-/// the segments of `fragment`, split and marked as `Writer::write` does
-#[no_panic::no_panic]
-fn transport_segments(
-    role: LinkRole,
-    local: EndpointAddress,
-    destination: EndpointAddress,
-    seq: &mut Sequence,
-    fragment: &[u8],
-    buffer: &mut [u8],
-) {
-    let mut chunks = crate::util::chunks::<_, { MAX_APP_BYTES_PER_FRAME }>(fragment).peekable();
-    let mut first = true;
-    while let Some(chunk) = chunks.next() {
-        let last = chunks.peek().is_none();
-        let mut cursor = WriteCursor::new(buffer);
-        let position = Position { first, last };
-        let result = format_segment(role, local, destination, seq, position, chunk, &mut cursor);
-        used(result);
-        used(cursor.written());
-        first = false;
-    }
-    used(seq.value());
 }
 
 /// the frames of `fragment` to `destination`, and then of a link status request, with each frame
@@ -535,20 +503,6 @@ fn encoders(source: &mut Source) {
         .as_ref()
         .map(|(transport, data)| Payload::new(*transport, data));
     link_frame(header, payload, &mut source.buffer());
-
-    let role = link_role(source);
-    let local = EndpointAddress::raw(source.u16());
-    let destination = EndpointAddress::raw(source.u16());
-    let mut seq = Sequence::new(source.u8());
-    let fragment = source.bytes();
-    transport_segments(
-        role,
-        local,
-        destination,
-        &mut seq,
-        &fragment,
-        &mut source.buffer(),
-    );
 
     let mut formatter = FrameFormatter::new(link_role(source), EndpointAddress::raw(source.u16()));
     // enough fragments for the sequence number to wrap

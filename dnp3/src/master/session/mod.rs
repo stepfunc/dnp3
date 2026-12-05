@@ -7,10 +7,11 @@
 //! The master's application layer: a sans-I/O core and the Tokio driver that runs it.
 //!
 //! [`core::MasterCore`] owns the associations, the task in progress with its solicited response
-//! phase, and the transmit buffer. It schedules tasks and stages requests and confirms, and never
-//! writes or reads a clock. [`task::MasterTask`] passes it the time, writes what it stages, waits
-//! for handle messages, the deadline and the transport, and passes each fragment to it, in the
-//! tracing span of the task in progress.
+//! phase, the transmit buffer and the formatter of the link frames that carry it. It schedules
+//! tasks, stages requests and confirms and formats their frames, and never writes or reads a
+//! clock. [`task::MasterTask`] passes it the time, writes the frames it formats, waits for handle
+//! messages, the deadline and the transport, and passes each fragment to it, in the tracing span
+//! of the task in progress.
 
 pub(crate) mod core;
 #[cfg(test)]

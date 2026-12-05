@@ -26,18 +26,14 @@ pub(crate) struct RealTransport;
 
 impl Transport for RealTransport {
     type Reader = reader::Reader;
-    type Writer = writer::Writer;
 
     fn new(
         link_config: LinkConfig,
         role: LinkRole,
         address: EndpointAddress,
         rx_buffer_size: usize,
-    ) -> (Self::Reader, Self::Writer) {
-        (
-            reader::Reader::new(link_config, role, address, rx_buffer_size),
-            writer::Writer::new(role, address),
-        )
+    ) -> Self::Reader {
+        reader::Reader::new(link_config, role, address, rx_buffer_size)
     }
 }
 
@@ -46,12 +42,13 @@ mod tests {
     use std::time::Duration;
 
     use super::test_support::*;
+    use super::writer::FrameFormatter;
     use super::*;
     use crate::decode::DecodeLevel;
     use crate::link::header::AnyAddress;
     use crate::link::test_data;
     use crate::phys::{PhysAddr, PhysLayer};
-    use crate::transport::{FragmentAddr, TransportData, TransportRead, TransportWrite};
+    use crate::transport::{TransportData, TransportRead};
 
     /// a data frame carrying a whole fragment in one segment
     fn fragment_frame(
@@ -65,44 +62,13 @@ mod tests {
         test_data::data_frame(header, test_data::segment(true, true, seq), data)
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn master_writes_frames_from_the_master() {
-        let mut h = Harness::new(master());
-        h.write(OUTSTATION, &[1, 2, 3]).await;
-        h.write_link_status_request(OUTSTATION).await;
+    // catches a link status request that takes a transport sequence number, which only data
+    // frames carry
+    #[test]
+    fn master_formats_frames_from_the_master() {
+        let mut formatter = FrameFormatter::new(LinkRole::Master, MASTER);
         assert_eq!(
-            h.writes(),
-            [
-                fragment_frame(true, OUTSTATION.wrap(), MASTER, 0, &[1, 2, 3]),
-                header_only(true, REQUEST_LINK_STATUS, OUTSTATION.wrap(), MASTER),
-            ]
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn outstation_writes_frames_from_the_outstation() {
-        for self_address in [false, true] {
-            let mut h = Harness::new(outstation(self_address));
-            h.write(MASTER, &[1, 2, 3]).await;
-            h.write_link_status_request(MASTER).await;
-            assert_eq!(
-                h.writes(),
-                [
-                    fragment_frame(false, MASTER.wrap(), OUTSTATION, 0, &[1, 2, 3]),
-                    header_only(false, REQUEST_LINK_STATUS, MASTER.wrap(), OUTSTATION),
-                ]
-            );
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn writes_nothing_for_an_empty_fragment_and_keeps_the_sequence() {
-        let mut h = Harness::new(master());
-        h.write(OUTSTATION, &[]).await;
-        h.write(OUTSTATION, &[1, 2, 3]).await;
-        let writes = h.writes();
-        assert_eq!(
-            writes,
+            frames(&mut formatter, fragment(OUTSTATION, &[1, 2, 3])),
             [fragment_frame(
                 true,
                 OUTSTATION.wrap(),
@@ -111,8 +77,46 @@ mod tests {
                 &[1, 2, 3]
             )]
         );
-        // FIR, FIN and sequence 0
-        assert_eq!(writes[0].get(10), Some(&0xC0));
+        assert_eq!(
+            frames(&mut formatter, link_status_request_to(OUTSTATION)),
+            [header_only(
+                true,
+                REQUEST_LINK_STATUS,
+                OUTSTATION.wrap(),
+                MASTER
+            )]
+        );
+        assert_eq!(
+            frames(&mut formatter, fragment(OUTSTATION, &[4])),
+            [fragment_frame(true, OUTSTATION.wrap(), MASTER, 1, &[4])]
+        );
+    }
+
+    #[test]
+    fn outstation_formats_frames_from_the_outstation() {
+        for self_address in [false, true] {
+            let mut formatter =
+                FrameFormatter::new(LinkRole::Outstation { self_address }, OUTSTATION);
+            assert_eq!(
+                frames(&mut formatter, fragment(MASTER, &[1, 2, 3])),
+                [fragment_frame(
+                    false,
+                    MASTER.wrap(),
+                    OUTSTATION,
+                    0,
+                    &[1, 2, 3]
+                )]
+            );
+            assert_eq!(
+                frames(&mut formatter, link_status_request_to(MASTER)),
+                [header_only(
+                    false,
+                    REQUEST_LINK_STATUS,
+                    MASTER.wrap(),
+                    OUTSTATION
+                )]
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -152,17 +156,17 @@ mod tests {
         assert!(h.writes().is_empty());
     }
 
-    /// Fragments written by the transport writer, as the transport reader delivers them after
+    /// Fragments framed by the frame formatter, as the transport reader delivers them after
     /// segments are repeated, dropped or interleaved with another source's series
     ///
-    /// The writer writes a fragment, then a one-byte sentinel; one edit changes the frames
+    /// The formatter frames a fragment, then a one-byte sentinel; one edit changes the frames
     /// between them, and the reader gets the result through the link layer. Two oracles, both
     /// independent of the code under test: [`expected`] predicts what the reader delivers from
     /// the transport rules alone, and [`headers`] gives the transport header of every segment
-    /// the writer wrote for the fragment and the sentinel from literal FIR (0x40), FIN (0x80) and
-    /// sequence values. The writer and the assembler share the header encoding and the sequence
-    /// arithmetic, so the delivery model alone can't see a mistake made the same way on both
-    /// sides; the literal headers can.
+    /// the formatter framed for the fragment and the sentinel from literal FIR (0x40), FIN (0x80)
+    /// and sequence values. The formatter and the assembler share the header encoding and the
+    /// sequence arithmetic, so the delivery model alone can't see a mistake made the same way on
+    /// both sides; the literal headers can.
     ///
     /// The generator covers both directions, three distinct addresses, a first sequence number
     /// often near the wrap (so it wraps within the fragment), fragments of 1 to 2048 bytes plus
@@ -170,7 +174,7 @@ mod tests {
     /// and each edit at the first, middle, last or any segment. Known limits: unconfirmed user
     /// data only, one remote, no physical addresses or broadcasts (the assembler's property
     /// covers those), and the headers of the changed repeat and of the other source's fragment,
-    /// written by separate writers, aren't checked.
+    /// framed by separate formatters, aren't checked.
     mod properties {
         use proptest::prelude::*;
         use proptest::sample::Index;
@@ -409,40 +413,29 @@ mod tests {
             }
         }
 
-        /// the frames written for each fragment, in order
-        async fn write(
+        /// the frames formatted for each fragment, in order
+        fn write(
             role: LinkRole,
             local: EndpointAddress,
             remote: EndpointAddress,
             fragments: &[&[u8]],
         ) -> Vec<Vec<Vec<u8>>> {
-            let (io, mut handle) = sfio_tokio_mock_io::mock();
-            let mut io = PhysLayer::mock(io);
-            let mut writer = writer::Writer::new(role, local);
-            let destination = FragmentAddr {
-                link: remote,
-                phys: PhysAddr::NONE,
-            };
-            let mut frames = Vec::new();
-            for fragment in fragments {
-                writer
-                    .write(&mut io, DecodeLevel::nothing(), destination, fragment)
-                    .await
-                    .unwrap();
-                frames.push(drain_writes(&mut handle));
-            }
-            frames
+            let mut formatter = FrameFormatter::new(role, local);
+            fragments
+                .iter()
+                .map(|data| frames(&mut formatter, fragment(remote, data)))
+                .collect()
         }
 
-        /// the edited frames the reader receives, and the transport headers the writer wrote for
-        /// the fragment's segments and the sentinel
-        async fn stream(case: &Case) -> (Vec<Vec<u8>>, Vec<u8>) {
+        /// the edited frames the reader receives, and the transport headers the formatter framed
+        /// for the fragment's segments and the sentinel
+        fn stream(case: &Case) -> (Vec<Vec<u8>>, Vec<u8>) {
             let role = writer_role(case.master_writes);
-            // single-segment fragments advance the writer's sequence number to `first_seq`
+            // single-segment fragments advance the formatter's sequence number to `first_seq`
             let mut fragments: Vec<&[u8]> = vec![&[0]; usize::from(case.first_seq)];
             fragments.push(&case.fragment);
             fragments.push(&SENTINEL);
-            let mut written = write(role, case.local, case.remote, &fragments).await;
+            let mut written = write(role, case.local, case.remote, &fragments);
             let sentinel = written.pop().unwrap();
             let mut frames = written.pop().unwrap();
             let segments = frames.len();
@@ -462,7 +455,7 @@ mod tests {
                     let changed = changed(&case.fragment, i);
                     let mut fragments: Vec<&[u8]> = vec![&[0]; usize::from(case.first_seq)];
                     fragments.push(&changed);
-                    let mut written = write(role, case.local, case.remote, &fragments).await;
+                    let mut written = write(role, case.local, case.remote, &fragments);
                     let changed = written.pop().unwrap();
                     insert_at(&mut frames, i.saturating_add(1), [changed[i].clone()]);
                 }
@@ -475,7 +468,7 @@ mod tests {
                     count,
                     ..
                 } => {
-                    let mut foreign = write(role, case.foreign, case.remote, &[fragment]).await;
+                    let mut foreign = write(role, case.foreign, case.remote, &[fragment]);
                     let mut foreign = foreign.pop().unwrap();
                     foreign.truncate(count);
                     insert_at(&mut frames, at, foreign);
@@ -525,11 +518,11 @@ mod tests {
             (items, drain_writes(&mut handle))
         }
 
-        /// the transport headers written (see [`stream`]), what the reader delivered, and what it
+        /// the transport headers framed (see [`stream`]), what the reader delivered, and what it
         /// wrote back
         fn run(case: &Case) -> (Vec<u8>, Vec<Item>, Vec<Vec<u8>>) {
+            let (frames, headers) = stream(case);
             crate::util::test_support::run_paused(async {
-                let (frames, headers) = stream(case).await;
                 let (items, writes) = read(case, &frames).await;
                 (headers, items, writes)
             })
@@ -694,7 +687,7 @@ mod tests {
             #![proptest_config(crate::util::test_support::proptest_config(128))]
 
             #[test]
-            fn reader_delivers_what_the_writer_wrote(case in case()) {
+            fn reader_delivers_what_the_formatter_framed(case in case()) {
                 let (headers, delivered, writes) = run(&case);
                 prop_assert_eq!(headers, self::headers(&case));
                 prop_assert_eq!(delivered, expected(&case));
