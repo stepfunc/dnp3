@@ -21,10 +21,13 @@
 //! A step fails when the core stops making progress: when it is polled more than
 //! [`POLLS_PER_INSTANT`] times at one instant, not counting the polls for the frames after the
 //! first of a response, which are bounded by the most frames a response of the configured sizes
-//! needs; or when [`CoreHarness::advance`] polls it at a deadline and it returns one that isn't
-//! later. It also fails when the core waits with a response partly sent, or when the end of a
-//! transmission that `written` reports disagrees with the frame's FIN. The harness also bounds the
-//! test's wall-clock time, for a call that never returns.
+//! needs. A deadline already due when the core returns it is polled at once, as a driver would, so
+//! a core that keeps returning one uses up that budget too. A step also fails when the core waits
+//! with a response partly sent, or when the end of a transmission that `written` reports disagrees
+//! with the frame's FIN. The harness also bounds the test's wall-clock time, for a call that never
+//! returns.
+//!
+//! [`POLLS_PER_INSTANT`]: crate::util::test_support::POLLS_PER_INSTANT
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -51,7 +54,7 @@ use crate::phys::PhysAddr;
 use crate::transport::{Fragment, FragmentAddr, FragmentInfo, TransportData};
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::div_ceil;
-use crate::util::test_support::{poll_once, WallClockBound};
+use crate::util::test_support::{poll_once, Progress, WallClockBound};
 
 /// the decode level the core logs at: requests and responses in the most detail, frames not at all
 const DECODE_LEVEL: CoreDecodeLevel = CoreDecodeLevel {
@@ -59,12 +62,6 @@ const DECODE_LEVEL: CoreDecodeLevel = CoreDecodeLevel {
     transport: TransportDecodeLevel::Nothing,
     link: LinkDecodeLevel::Nothing,
 };
-
-/// How many times a step may poll the core, or its input future, at one instant of the test clock
-///
-/// The core is polled a few times at an instant for each response it sends there, so a core that
-/// keeps asking to be polled without waiting for input or time uses this up quickly.
-const POLLS_PER_INSTANT: usize = 64;
 
 /// What the outstation transmitted
 #[derive(Debug, PartialEq)]
@@ -127,38 +124,6 @@ pub(crate) fn new_harness_with_application<F: FnOnce(&mut ApplicationData)>(
 struct Partial {
     data: Vec<u8>,
     frames: usize,
-}
-
-/// The polls of one step at the latest instant it polled at
-struct Progress {
-    step: &'static str,
-    instant: Option<MonotonicTime>,
-    polls: usize,
-}
-
-impl Progress {
-    fn new(step: &'static str) -> Self {
-        Self {
-            step,
-            instant: None,
-            polls: 0,
-        }
-    }
-
-    /// Count a poll at `now`, failing the step if the core was polled too often at that instant
-    fn poll_at(&mut self, now: MonotonicTime) {
-        if self.instant != Some(now) {
-            self.instant = Some(now);
-            self.polls = 0;
-        }
-        self.polls = self.polls.saturating_add(1);
-        assert!(
-            self.polls <= POLLS_PER_INSTANT,
-            "{}: the outstation was polled more than {POLLS_PER_INSTANT} times at {now:?} without \
-             waiting for input or time",
-            self.step
-        );
-    }
 }
 
 /// The time on the test clock
@@ -290,19 +255,13 @@ impl CoreHarness {
         let target = read_clock(&self.application_data).saturating_add(duration);
         while let Some(due) = self.deadline.filter(|due| *due <= target) {
             self.set_time(due);
-            if let Some(next) = self.run_until_idle(&mut progress) {
-                assert!(
-                    next > due,
-                    "advance: polled at its deadline {due:?}, the outstation returned the \
-                     deadline {next:?}, which isn't later"
-                );
-            }
+            self.run_until_idle(&mut progress);
         }
         self.set_time(target);
     }
 
     /// Move the test clock to the core's next deadline and run the core there, as a driver
-    /// sleeping until it would, checking the deadline it returns as [`Self::advance`] does
+    /// sleeping until it would
     pub(crate) fn advance_to_next_deadline(&mut self) {
         let due = self
             .deadline
@@ -319,8 +278,8 @@ impl CoreHarness {
     }
 
     /// Poll the core, recording each transmission and reporting each of its frames written at the
-    /// time on the clock then, until the core waits; returns the deadline it waits for
-    fn run_until_idle(&mut self, progress: &mut Progress) -> Option<MonotonicTime> {
+    /// time on the clock then, until the core waits for a deadline not yet due, or none
+    fn run_until_idle(&mut self, progress: &mut Progress) {
         let mut partial = Partial::default();
         loop {
             let now = read_clock(&self.application_data);
@@ -335,8 +294,10 @@ impl CoreHarness {
                         Partial::default(),
                         "the outstation waited with a response partly sent"
                     );
-                    self.deadline = deadline;
-                    return deadline;
+                    if Progress::waits(deadline, now) {
+                        self.deadline = deadline;
+                        return;
+                    }
                 }
                 Output::Transmit(tx) => {
                     let frame = tx.bytes().bytes.to_vec();

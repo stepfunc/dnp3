@@ -11,6 +11,7 @@ use std::io::ErrorKind;
 
 use scursor::WriteCursor;
 use sfio_tokio_mock_io::Event;
+use tokio::time::Instant;
 
 use crate::app::control::{ControlCode, Group12Var1, Group41Var1, OpType, TripCloseCode};
 use crate::app::format::write::{start_request, start_response};
@@ -24,15 +25,14 @@ use crate::master::session::core_harness::{create_association, MasterHarness};
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::link::{fragment, master_config, LinkHarness, OUTSTATION};
 use crate::master::tests::harness::requests::{
-    class_scan_request, empty_response, unsol_confirm, unsol_with_data,
+    class_0, class_0_request, empty_response, unsol_confirm, unsol_with_data,
 };
 use crate::master::tests::harness::{barrier, AssocInfoEvent, ReadEvent, TestApp};
 use crate::master::{
-    Classes, CommandBuilder, CommandError, CommandHeaders, CommandMode, CommandSupport,
-    ReadRequest, TaskType,
+    CommandBuilder, CommandError, CommandHeaders, CommandMode, CommandSupport, TaskType,
 };
 use crate::util::end::{EndReason, IoFault};
-use crate::util::lifecycle::RunError;
+use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::watchdog;
 
 const NO_ACK: FunctionCode = FunctionCode::DirectOperateNoResponse;
@@ -64,14 +64,6 @@ fn command_response(seq: u8) -> Vec<u8> {
     .unwrap();
     crob().write(&mut writer).unwrap();
     cursor.written().to_vec()
-}
-
-fn class_0() -> ReadRequest {
-    ReadRequest::new().add_classes(Classes::class0())
-}
-
-fn class_0_request(seq: u8) -> Vec<u8> {
-    class_scan_request(Classes::class0(), Sequence::new(seq))
 }
 
 fn quiet_association() -> MasterHarness {
@@ -118,7 +110,10 @@ fn operate_no_ack_does_not_delay_the_next_task() {
 
     operate_no_ack(&mut harness, 0);
     let read = harness.read(class_0());
-    harness.expect_write_and_respond(&class_0_request(1), &empty_response(Sequence::new(1)));
+    harness.expect_write_and_respond(
+        &class_0_request(Sequence::new(1)),
+        &empty_response(Sequence::new(1)),
+    );
     assert_eq!(read.take(), Some(Ok(())));
 
     operate_no_ack(&mut harness, 2);
@@ -143,7 +138,7 @@ fn queued_tasks_run_back_to_back_after_operate_no_ack_and_ignore_its_sequence() 
     harness.process_response(&command_response(0));
     assert_eq!(blocker.take(), Some(Ok(())));
     harness.expect_write(&command_request(NO_ACK, 1));
-    harness.expect_write(&class_0_request(2));
+    harness.expect_write(&class_0_request(Sequence::new(2)));
     assert_eq!(no_ack.take(), Some(Ok(())));
 
     harness.process_response(&empty_response(Sequence::new(1)));
@@ -326,8 +321,8 @@ fn non_canonical_control_codes_are_rejected_before_anything_is_sent() {
 
 // catches a driver that reads input between tasks that end without waiting for any, which would
 // take the unsolicited response, already readable when the first DIRECT_OPERATE_NO_ACK of the batch
-// starts, in the middle of the batch. On the Tokio driver, since the order of its reads and writes
-// is what this checks
+// starts, in the middle of the batch, and one that lets time pass while it writes the batch. On the
+// Tokio driver, since the order of its reads and writes and their timing are what this checks
 #[tokio::test(start_paused = true)]
 async fn unsolicited_response_already_readable_is_processed_after_a_queued_batch_drains() {
     watchdog(async {
@@ -341,7 +336,7 @@ async fn unsolicited_response_already_readable_is_processed_after_a_queued_batch
                 .await
         });
         harness
-            .expect_request(&command_request(FunctionCode::DirectOperate, 0))
+            .expect_request(0, &command_request(FunctionCode::DirectOperate, 0))
             .await;
 
         let mut batch = Vec::new();
@@ -356,22 +351,26 @@ async fn unsolicited_response_already_readable_is_processed_after_a_queued_batch
         }
         barrier(&mut harness.master).await;
 
+        let released = Instant::now();
         harness.io.read(&fragment(OUTSTATION, &command_response(0)));
         let unsolicited = unsol_with_data(Sequence::new(0), 42, false);
         harness.io.read(&fragment(OUTSTATION, &unsolicited));
 
         assert_eq!(harness.io.next_event().await, Event::Read);
         for seq in 1..=3 {
-            harness.expect_request(&command_request(NO_ACK, seq)).await;
+            harness
+                .expect_request(seq, &command_request(NO_ACK, seq))
+                .await;
         }
         for mut rx in batch {
             assert_eq!(rx.try_recv(), Ok(Ok(())));
         }
         assert_eq!(blocker.await.unwrap(), Ok(()));
+        assert_eq!(Instant::now(), released);
 
         assert_eq!(harness.io.next_event().await, Event::Read);
         harness
-            .expect_request(&unsol_confirm(Sequence::new(0)))
+            .expect_request(4, &unsol_confirm(Sequence::new(0)))
             .await;
         assert_eq!(read_events.count(ReadEvent::AnalogInput), 1);
     })
@@ -398,6 +397,41 @@ async fn operate_no_ack_fails_if_the_write_fails() {
                 AssocInfoEvent::TaskFailure(TaskType::Command, TaskErrorKind::Io(err).into()),
             ]
         );
+    })
+    .await;
+}
+
+// catches a driver that ends the session on disable with another reason than it fails the task in
+// progress with, so the queued DIRECT_OPERATE_NO_ACK fails differently, and one that drops or
+// defers a request made while the master is disabled instead of refusing it. On the Tokio driver,
+// which takes the disable and the request from the handles
+#[tokio::test(start_paused = true)]
+async fn disabling_fails_the_queued_operate_no_ack_and_one_made_while_disabled_is_refused() {
+    watchdog(async {
+        let mut harness = LinkHarness::new().await;
+        let association = harness.association.clone();
+        let blocker = tokio::spawn(async move {
+            association
+                .operate(CommandMode::DirectOperate, crob())
+                .await
+        });
+        harness
+            .expect_request(0, &command_request(FunctionCode::DirectOperate, 0))
+            .await;
+        let (promise, mut no_ack) = Promise::one_shot();
+        harness
+            .association
+            .send_request(RequestMsg::OperateNoAck(crob(), promise))
+            .await
+            .unwrap();
+
+        harness.master.disable().await.unwrap();
+        assert_eq!(harness.respawn().await, RunError::Stop(StopReason::Disable));
+        assert_eq!(no_ack.try_recv(), Ok(Err(TaskErrorKind::Disabled.into())));
+        assert_eq!(blocker.await.unwrap(), Err(TaskErrorKind::Disabled.into()));
+
+        let refused = harness.association.operate_no_ack(crob()).await;
+        assert_eq!(refused, Err(TaskErrorKind::NoConnection.into()));
     })
     .await;
 }

@@ -24,9 +24,11 @@
 //! returned, as a driver sleeping until each one would.
 //!
 //! A step fails when the core stops making progress: when it is polled more than
-//! [`POLLS_PER_INSTANT`] times at one instant, or when [`MasterHarness::advance`] polls it at a
-//! deadline and it returns one that isn't later. The harness also bounds the test's wall-clock time,
-//! for a call that never returns.
+//! [`POLLS_PER_INSTANT`] times at one instant. A deadline already due when the core returns it is
+//! polled at once, as a driver would, so a core that keeps returning one uses up that budget too.
+//! The harness also bounds the test's wall-clock time, for a call that never returns.
+//!
+//! [`POLLS_PER_INSTANT`]: crate::util::test_support::POLLS_PER_INSTANT
 
 use std::collections::VecDeque;
 use std::pin::pin;
@@ -52,7 +54,7 @@ use crate::master::{
 use crate::transport::{to_response, Fragment, FragmentInfo, Outbound, TransportData};
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
-use crate::util::test_support::{poll_once, WallClockBound};
+use crate::util::test_support::{poll_once, Progress, WallClockBound};
 
 /// The address of the association's outstation
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
@@ -64,15 +66,10 @@ const DECODE_LEVEL: AppDecodeLevel = AppDecodeLevel::ObjectValues;
 /// reports
 const WALL_EPOCH: Timestamp = Timestamp::new(1_600_000_000_000);
 
-/// How many times a step may poll the core, or its input future, at one instant of the test clock
-///
-/// The core is polled a few times at an instant for each request it sends there, so a core that
-/// keeps asking to be polled without waiting for input or time uses this up quickly.
-const POLLS_PER_INSTANT: usize = 64;
-
 type Core = MasterCore<TestApp, TestCompletions>;
 
-/// A master with one association, whose application has the clock's system time
+/// A master with one association, whose application has the clock's system time, waiting a second
+/// for each response whatever `config` says
 pub(crate) fn create_association(config: AssociationConfig) -> MasterHarness {
     create_association_with_time(config, TestTime::Clock)
 }
@@ -87,6 +84,15 @@ pub(crate) fn create_association_with_time(
         response_timeout: Timeout::from_secs(1).unwrap(),
         ..config
     };
+    create_association_as_configured(config, time)
+}
+
+/// A master with one association with `config` as it is, including its response timeout, whose
+/// application tells the time as `time` says
+pub(crate) fn create_association_as_configured(
+    config: AssociationConfig,
+    time: TestTime,
+) -> MasterHarness {
     MasterHarness::new(config, TestApp::new().time(time))
 }
 
@@ -103,38 +109,6 @@ struct Transmission {
     to: EndpointAddress,
     at: Duration,
     sent: Sent,
-}
-
-/// The polls of one step at the latest instant it polled at
-struct Progress {
-    step: &'static str,
-    instant: Option<MonotonicTime>,
-    polls: usize,
-}
-
-impl Progress {
-    fn new(step: &'static str) -> Self {
-        Self {
-            step,
-            instant: None,
-            polls: 0,
-        }
-    }
-
-    /// Count a poll at `now`, failing the step if the core was polled too often at that instant
-    fn poll_at(&mut self, now: MonotonicTime) {
-        if self.instant != Some(now) {
-            self.instant = Some(now);
-            self.polls = 0;
-        }
-        self.polls = self.polls.saturating_add(1);
-        assert!(
-            self.polls <= POLLS_PER_INSTANT,
-            "{}: the master was polled more than {POLLS_PER_INSTANT} times at {now:?} without \
-             waiting for input or time",
-            self.step
-        );
-    }
 }
 
 /// The time on the test clock `elapsed` after it started, as the core sees it
@@ -162,7 +136,7 @@ pub(crate) struct MasterHarness {
     deadline: Option<MonotonicTime>,
     /// what the core transmitted that the test hasn't looked at yet, oldest first
     sent: VecDeque<Transmission>,
-    /// declared last, so it still bounds the checks the harness makes when it drops
+    /// declared last, so it also bounds dropping the core
     _bound: WallClockBound,
 }
 
@@ -300,19 +274,13 @@ impl MasterHarness {
         let target = self.elapsed.saturating_add(duration);
         while let Some(due) = self.deadline.filter(|due| due.to_elapsed() <= target) {
             self.elapsed = self.elapsed.max(due.to_elapsed());
-            if let Some(next) = self.run_until_idle(&mut progress) {
-                assert!(
-                    next > due,
-                    "advance: polled at its deadline {due:?}, the master returned the deadline \
-                     {next:?}, which isn't later"
-                );
-            }
+            self.run_until_idle(&mut progress);
         }
         self.elapsed = target;
     }
 
     /// Move the test clock to the core's next deadline and run the core there, as a driver
-    /// sleeping until it would, checking the deadline it returns as [`Self::advance`] does
+    /// sleeping until it would
     pub(crate) fn advance_to_next_deadline(&mut self) {
         let due = self.deadline.expect("the master waits without a deadline");
         self.advance(due.to_elapsed().saturating_sub(self.elapsed));
@@ -328,15 +296,17 @@ impl MasterHarness {
     }
 
     /// Poll the core, recording each transmission and reporting it written at the time on the
-    /// clock then, until the core waits; returns the deadline it waits for
-    fn run_until_idle(&mut self, progress: &mut Progress) -> Option<MonotonicTime> {
+    /// clock then, until the core waits for a deadline not yet due, or none
+    fn run_until_idle(&mut self, progress: &mut Progress) {
         loop {
             let now = self.now();
             progress.poll_at(now.monotonic);
             match self.core.poll(now) {
                 Output::Wait(deadline) => {
-                    self.deadline = deadline;
-                    return deadline;
+                    if Progress::waits(deadline, now.monotonic) {
+                        self.deadline = deadline;
+                        return;
+                    }
                 }
                 Output::Repoll => {}
                 Output::Transmit(tx) => {
@@ -395,6 +365,17 @@ impl MasterHarness {
             to: self.address,
             at,
             sent: Sent::Fragment(expected.to_vec()),
+        };
+        assert_eq!(self.sent.pop_front(), Some(expected));
+    }
+
+    /// Expect the next transmission the test hasn't looked at to be a link status request to the
+    /// association's outstation, sent when the test clock read `at`
+    pub(crate) fn expect_link_status_at(&mut self, at: Duration) {
+        let expected = Transmission {
+            to: self.address,
+            at,
+            sent: Sent::LinkStatusRequest,
         };
         assert_eq!(self.sent.pop_front(), Some(expected));
     }

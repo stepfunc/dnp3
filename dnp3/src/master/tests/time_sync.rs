@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use scursor::WriteCursor;
 
-use super::harness::link::{MASTER, OTHER, OUTSTATION};
+use super::harness::link::{LinkHarness, MASTER, OTHER, OUTSTATION};
 use super::harness::requests::*;
 use super::harness::{AssocInfoEvent, TestTime};
 use crate::app::format::write::start_request;
@@ -178,10 +178,6 @@ fn complete_time_sync(
     first
 }
 
-fn complete_lan_procedure(harness: &mut MasterHarness, seq: &mut Sequence) {
-    complete_time_sync(harness, TimeSyncProcedure::Lan, seq);
-}
-
 /// The procedures that send a request before their WRITE
 const TWO_STEP: [TimeSyncProcedure; 2] = [TimeSyncProcedure::Lan, TimeSyncProcedure::NonLan];
 
@@ -265,6 +261,12 @@ fn auto_time_sync_without_system_time_reports_failure_and_retries_with_a_growing
         assert_eq!(harness.assoc_events.pop(), attempt, "at {at} s");
     }
     harness.assert_no_events();
+
+    // no attempt between the 7 s one and the next backoff
+    harness.advance(Duration::from_millis(500));
+    assert_eq!(count.load(Ordering::SeqCst), 4);
+    assert_eq!(harness.assoc_events.pop(), []);
+    harness.assert_no_events();
 }
 
 // catches a requested time sync that sends the wrong requests for its procedure, or whose
@@ -283,6 +285,26 @@ fn user_time_sync_completes_the_request() {
             harness.expect_idle_for(QUIET);
         });
     }
+}
+
+// catches a time sync requested through an association's handle that the handle or the driver
+// passes on with another procedure: the non-LAN one would start with RECORD_CURRENT_TIME instead
+// of DELAY_MEASURE. On the Tokio driver, which takes the request from the handle
+#[tokio::test(start_paused = true)]
+async fn user_time_sync_through_the_handle_uses_the_requested_procedure() {
+    watchdog(async {
+        let mut harness = LinkHarness::new().await;
+        let association = harness.association.clone();
+        let _sync = tokio::spawn(async move {
+            association
+                .synchronize_time(TimeSyncProcedure::NonLan)
+                .await
+        });
+        harness
+            .expect_request(0, &delay_measure(Sequence::default()))
+            .await;
+    })
+    .await;
 }
 
 /// Objects of delay measure responses that don't hold exactly one g52v2
@@ -378,7 +400,7 @@ fn user_time_sync_that_still_needs_time_fails_and_starts_the_auto_time_sync() {
         Some(Err(TimeSyncErrorKind::StillNeedsTime.into()))
     );
 
-    complete_lan_procedure(&mut harness, &mut seq);
+    complete_time_sync(&mut harness, TimeSyncProcedure::Lan, &mut seq);
 
     assert_eq!(
         harness.assoc_events.pop(),
@@ -489,8 +511,9 @@ fn user_time_sync_fails_when_the_write_response_has_objects() {
     }
 }
 
-/// Up to the first keep-alive of the default configuration, the only task left once it started
-const BEFORE_KEEP_ALIVE: Duration = Duration::from_secs(59);
+/// When the default configuration's first keep-alive is due, if the master sent nothing after the
+/// start
+const KEEP_ALIVE: Duration = Duration::from_secs(60);
 
 const DEVICE_RESTART_AND_NEED_TIME: Iin = Iin::new(Iin1::new(0x90), Iin2::new(0x00));
 
@@ -501,6 +524,24 @@ fn startup_harness() -> MasterHarness {
         ..AssociationConfig::default()
     };
     create_association_with_time(config, TestTime::Fixed)
+}
+
+/// Answer the LAN time sync the outstation asked for, then the integrity scan and
+/// ENABLE_UNSOLICITED, expecting each request as soon as the one before is answered, then nothing
+/// until the keep-alive
+fn sync_time_then_finish_startup(harness: &mut MasterHarness, seq: &mut Sequence) {
+    complete_time_sync(harness, TimeSyncProcedure::Lan, seq);
+    harness.expect_write_and_respond(
+        &integrity_poll_request(*seq),
+        &empty_response(seq.increment()),
+    );
+    harness.expect_write_and_respond(
+        &enable_unsol_request(*seq),
+        &empty_response(seq.increment()),
+    );
+
+    harness.advance(KEEP_ALIVE);
+    harness.expect_link_status_at(KEEP_ALIVE);
 }
 
 // catches a startup that runs the integrity scan before the time sync the outstation asked for
@@ -514,14 +555,7 @@ fn auto_time_sync_runs_before_the_integrity_scan_at_startup() {
         &disable_unsol_request(seq),
         &empty_response_custom_iin(seq.increment(), NEED_TIME),
     );
-    complete_lan_procedure(&mut harness, &mut seq);
-    harness.expect_write_and_respond(
-        &integrity_poll_request(seq),
-        &empty_response(seq.increment()),
-    );
-    harness.expect_write_and_respond(&enable_unsol_request(seq), &empty_response(seq.increment()));
-
-    harness.expect_idle_for(BEFORE_KEEP_ALIVE);
+    sync_time_then_finish_startup(&mut harness, &mut seq);
 }
 
 // catches a restart that runs the integrity scan before the time sync the outstation asked for
@@ -537,14 +571,7 @@ fn auto_time_sync_runs_before_the_integrity_scan_after_a_restart() {
         &unsol_confirm(Sequence::default()),
     );
     harness.expect_write_and_respond(&clear_restart_iin(seq), &empty_response(seq.increment()));
-    complete_lan_procedure(&mut harness, &mut seq);
-    harness.expect_write_and_respond(
-        &integrity_poll_request(seq),
-        &empty_response(seq.increment()),
-    );
-    harness.expect_write_and_respond(&enable_unsol_request(seq), &empty_response(seq.increment()));
-
-    harness.expect_idle_for(BEFORE_KEEP_ALIVE);
+    sync_time_then_finish_startup(&mut harness, &mut seq);
 }
 
 const CLASS_1_EVENTS: Iin = Iin::new(Iin1::new(0x02), Iin2::new(0x00));

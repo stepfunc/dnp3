@@ -8,7 +8,7 @@ use crate::app::format::write::{start_request, start_response};
 use crate::app::variations::Variation;
 use crate::app::Sequence;
 use crate::app::{ControlField, FunctionCode, Iin, Iin1, Iin2, ResponseFunction};
-use crate::master::Classes;
+use crate::master::{Classes, ReadRequest};
 
 use scursor::WriteCursor;
 use sfio_tokio_mock_io::Event;
@@ -98,6 +98,16 @@ pub(crate) fn class_scan_request(classes: Classes, seq: Sequence) -> Vec<u8> {
     }
 
     cursor.written().to_vec()
+}
+
+/// A read of class 0
+pub(crate) fn class_0() -> ReadRequest {
+    ReadRequest::new().add_classes(Classes::class0())
+}
+
+/// The request of [`class_0`]
+pub(crate) fn class_0_request(seq: Sequence) -> Vec<u8> {
+    class_scan_request(Classes::class0(), seq)
 }
 
 pub(crate) fn integrity_poll_request(seq: Sequence) -> Vec<u8> {

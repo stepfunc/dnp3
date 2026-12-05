@@ -55,21 +55,13 @@ pub(crate) async fn create_association_with_app(
     config: AssociationConfig,
     app: TestApp,
 ) -> TestHarness {
-    create(config, app, false, false).await
-}
-
-/// Like [`create_association`], with the master parsing zero-length strings as `parse` says
-pub(crate) async fn create_association_parsing_zero_length_strings(
-    config: AssociationConfig,
-    parse: bool,
-) -> TestHarness {
-    create(config, TestApp::new(), false, parse).await
+    create(config, app, false).await
 }
 
 /// Like [`create_association`], but [`TestHarness::run_again`] can run the master again after a run
 /// ends
 pub(crate) async fn create_rerunnable_association(config: AssociationConfig) -> TestHarness {
-    create(config, TestApp::new(), true, false).await
+    create(config, TestApp::new(), true).await
 }
 
 /// Run the master on a new mock I/O, first waiting while it's disabled as the channel does. When
@@ -107,12 +99,7 @@ async fn run_until_stopped(
     task.run(io).await
 }
 
-async fn create(
-    mut config: AssociationConfig,
-    app: TestApp,
-    rerunnable: bool,
-    parse_zero_length_strings: bool,
-) -> TestHarness {
+async fn create(mut config: AssociationConfig, app: TestApp, rerunnable: bool) -> TestHarness {
     // use a 1-second timeout for all tests
     config.response_timeout = Timeout::from_secs(1).unwrap();
 
@@ -121,8 +108,7 @@ async fn create(
     let task_config = MasterChannelConfig::new(
         MasterConfig::new(EndpointAddress::try_new(1).unwrap())
             .tx_buffer_size(BufferSize::min())
-            .rx_buffer_size(BufferSize::min())
-            .parse_zero_length_strings(parse_zero_length_strings),
+            .rx_buffer_size(BufferSize::min()),
     )
     .decode_level(AppDecodeLevel::ObjectValues.into());
 

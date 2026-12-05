@@ -10,7 +10,7 @@
 
 use tokio::task::JoinHandle;
 
-use crate::app::{BufferSize, Timeout};
+use crate::app::{BufferSize, Shutdown, Timeout};
 use crate::decode::DecodeLevel;
 use crate::link::header::{ControlField, Header};
 use crate::link::{test_data, EndpointAddress, LinkConfig, LinkErrorMode};
@@ -19,6 +19,7 @@ use crate::master::session::task::MasterTask;
 use crate::master::tests::harness::{AssocInfoEventQueue, TestApp};
 use crate::master::{AssociationHandle, MasterChannel, MasterChannelConfig, MasterConfig};
 use crate::phys::PhysLayer;
+use crate::session::Session;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 
@@ -82,20 +83,24 @@ pub(crate) fn association_config() -> AssociationConfig {
     }
 }
 
-/// The master task, which keeps its associations from one connection to the next
-type LinkTask = MasterTask<TestApp>;
+/// The master task, which keeps its associations from one connection to the next, with the waits
+/// the connection code uses
+type LinkTask = Session<MasterTask<TestApp>>;
 
 /// A running session, which ends with why it ended and, unless the master shut down, the task to
 /// run over another connection
-pub(crate) type Session = JoinHandle<(RunError, Option<LinkTask>)>;
+pub(crate) type Running = JoinHandle<(RunError, Option<LinkTask>)>;
 
 /// Run `task` over a new connection as the connection code does: first wait while communication is
 /// disabled, then run a session, and finish the task for good if the master shut down
-fn spawn_session(mut task: LinkTask) -> (sfio_tokio_mock_io::Handle, Session) {
+fn spawn_session(mut task: LinkTask) -> (sfio_tokio_mock_io::Handle, Running) {
     let (io, io_handle) = sfio_tokio_mock_io::mock();
     let session = tokio::spawn(async move {
         let mut io = PhysLayer::mock(io);
-        let err = run_until_stopped(&mut task, &mut io).await;
+        let err = match task.wait_for_enabled().await {
+            Ok(()) => task.run(&mut io).await,
+            Err(Shutdown) => RunError::Stop(StopReason::Shutdown),
+        };
         if err == RunError::Stop(StopReason::Shutdown) {
             task.finish().await;
             return (err, None);
@@ -105,16 +110,6 @@ fn spawn_session(mut task: LinkTask) -> (sfio_tokio_mock_io::Handle, Session) {
     (io_handle, session)
 }
 
-/// Wait while disabled, then run the master on `io`
-async fn run_until_stopped(task: &mut LinkTask, io: &mut PhysLayer) -> RunError {
-    while task.enabled() == Enabled::No {
-        if let Err(reason) = task.process_next_message().await {
-            return RunError::Stop(reason);
-        }
-    }
-    task.run(io).await
-}
-
 /// A master running over the real link and transport layers, with one association to
 /// [`OUTSTATION`]
 pub(crate) struct LinkHarness {
@@ -122,9 +117,7 @@ pub(crate) struct LinkHarness {
     pub(crate) io: sfio_tokio_mock_io::Handle,
     pub(crate) master: MasterChannel<TestApp>,
     pub(crate) association: AssociationHandle<TestApp>,
-    pub(crate) session: Session,
-    /// the transport sequence of the next fragment the master writes
-    tx_seq: u8,
+    pub(crate) session: Running,
 }
 
 impl LinkHarness {
@@ -154,7 +147,7 @@ impl LinkHarness {
             MasterChannelConfig::new(config).decode_level(DecodeLevel::nothing()),
             rx,
         );
-        let (io, session) = spawn_session(task);
+        let (io, session) = spawn_session(Session::new(task));
         let association = master
             .add_association(OUTSTATION, association_config(), app)
             .await
@@ -164,8 +157,16 @@ impl LinkHarness {
             master,
             association,
             session,
-            tx_seq: 0,
         }
+    }
+
+    /// Wait for the session to end, then run the task it returns over a new connection, as the
+    /// connection code does; returns why the session ended
+    pub(crate) async fn respawn(&mut self) -> RunError {
+        let (err, task) = (&mut self.session).await.unwrap();
+        let task = task.expect("the master shut down");
+        (self.io, self.session) = spawn_session(task);
+        err
     }
 
     pub(crate) async fn pop_write(&mut self) -> Vec<u8> {
@@ -176,12 +177,9 @@ impl LinkHarness {
     }
 
     /// Expect the master's next write to be `data` sent to [`OUTSTATION`] as one fragment in one
-    /// frame. The transport numbers the fragments it writes this way from 0, so a test that also
-    /// pops writes doesn't mix them with this
-    pub(crate) async fn expect_request(&mut self, data: &[u8]) {
-        let expected = request(OUTSTATION, self.tx_seq, data);
-        self.tx_seq = self.tx_seq.wrapping_add(1) & 0x3F;
-        assert_eq!(self.pop_write().await, expected);
+    /// frame with transport sequence `seq`
+    pub(crate) async fn expect_request(&mut self, seq: u8, data: &[u8]) {
+        assert_eq!(self.pop_write().await, request(OUTSTATION, seq, data));
     }
 
     pub(crate) async fn read(&mut self, data: &[u8]) {

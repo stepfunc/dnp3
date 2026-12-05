@@ -6,8 +6,9 @@
 
 //! Test support shared across the crate: the configuration every property runs with
 //! ([`proptest_config`]), the wall-clock watchdog and the paused runtime, the wall-clock bound of a
-//! synchronous test ([`WallClockBound`]), table rows that name themselves when they fail
-//! ([`named_case`]), polling a future once,
+//! synchronous test ([`WallClockBound`]) and the poll budget of a synchronous core harness
+//! ([`Progress`]), table rows that name themselves when they fail ([`named_case`]), polling a
+//! future once,
 //! link frames, outstation and TLS configurations, and timelines of the states a listener reports
 
 use std::fmt::{Debug, Display};
@@ -29,6 +30,7 @@ use crate::outstation::database::{DatabaseConfig, EventBufferConfig};
 use crate::outstation::{
     OutstationApplication, OutstationBuilder, OutstationConfig, OutstationTask,
 };
+use crate::util::clock::MonotonicTime;
 
 /// request link status from outstation 1024 to master 1, and the master's reply
 pub(crate) const OUTSTATION_REQUEST: [u8; 10] =
@@ -267,6 +269,52 @@ impl WallClockBound {
         Self {
             _finished: finished,
         }
+    }
+}
+
+/// How many times a step of a synchronous core harness may poll the core, or its input future, at
+/// one instant of the test clock
+///
+/// A core is polled a few times at an instant for each transmission it makes there, so a core that
+/// keeps asking to be polled without waiting for input or time uses this up quickly.
+pub(crate) const POLLS_PER_INSTANT: usize = 64;
+
+/// The polls of one step of a synchronous core harness at the latest instant it polled at
+pub(crate) struct Progress {
+    step: &'static str,
+    instant: Option<MonotonicTime>,
+    polls: usize,
+}
+
+impl Progress {
+    pub(crate) fn new(step: &'static str) -> Self {
+        Self {
+            step,
+            instant: None,
+            polls: 0,
+        }
+    }
+
+    /// Count a poll at `now`, failing the step if the core was polled too often at that instant
+    pub(crate) fn poll_at(&mut self, now: MonotonicTime) {
+        if self.instant != Some(now) {
+            self.instant = Some(now);
+            self.polls = 0;
+        }
+        self.polls = self.polls.saturating_add(1);
+        assert!(
+            self.polls <= POLLS_PER_INSTANT,
+            "{}: the core was polled more than {POLLS_PER_INSTANT} times at {now:?} without \
+             waiting for input or time",
+            self.step
+        );
+    }
+
+    /// Whether a core polled at `now` that returned `deadline` waits: a driver sleeping until a
+    /// deadline already due wakes at once and polls again, so the step must too, within this
+    /// budget
+    pub(crate) fn waits(deadline: Option<MonotonicTime>, now: MonotonicTime) -> bool {
+        deadline.is_none_or(|due| due > now)
     }
 }
 

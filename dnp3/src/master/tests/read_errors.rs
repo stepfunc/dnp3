@@ -24,11 +24,11 @@ use crate::master::test_fixtures::Slot;
 use crate::master::test_objects::{RELATIVE_TIME_EVENT, SYNCHRONIZED_CTO, TRUNCATED_ANALOG_EVENT};
 use crate::master::tests::harness::link::{fragment, master_config, LinkHarness, OUTSTATION};
 use crate::master::tests::harness::requests::{
-    analog_event, class_scan_request, response, solicited_confirm, unsol_confirm,
-    unsol_null_custom_iin,
+    analog_event, class_0, class_0_request, empty_response, response, solicited_confirm,
+    unsol_confirm, unsol_null_custom_iin,
 };
 use crate::master::tests::harness::{AssocInfoEvent, ReadEvent, TestApp};
-use crate::master::{Classes, ReadRequest, ReadType, TaskError, TaskType};
+use crate::master::{ReadType, TaskError, TaskType};
 use crate::util::test_support::{named_case, watchdog};
 
 /// A response fragment with one analog input event with this value, if any
@@ -55,10 +55,6 @@ fn after(seq: Sequence) -> Sequence {
     Sequence::new(seq.next())
 }
 
-fn class_0() -> ReadRequest {
-    ReadRequest::new().add_classes(Classes::class0())
-}
-
 /// What a read whose response has IIN2.1 and no data fails with
 fn rejected_by_object_unknown() -> TaskError {
     let iin = Iin::new(Iin1::default(), Iin2::OBJECT_UNKNOWN);
@@ -79,7 +75,7 @@ fn start_read() -> (MasterHarness, Slot<Result<(), TaskError>>, Sequence) {
     let (mut harness, seq) = started();
     harness.read_events.pop();
     let read = harness.read(class_0());
-    harness.expect_write(&class_scan_request(Classes::class0(), seq));
+    harness.expect_write(&class_0_request(seq));
     (harness, read, seq)
 }
 
@@ -101,7 +97,7 @@ fn read_with_iin2_and_data_delivers_the_data_and_succeeds() {
 // response carries a header with no objects
 #[test]
 fn read_with_iin2_and_no_data_fails() {
-    // the empty header still reaches the handler, without any values
+    // the empty header still reaches the handler, which is called once for it
     let cases: [(&str, &[u8], usize); 2] = [
         ("no headers", &[], 0),
         ("a g32v2 header with a count of zero", &[32, 2, 0x17, 0], 1),
@@ -123,50 +119,64 @@ fn read_with_iin2_and_no_data_fails() {
     }
 }
 
+/// A read of two fragments whose first has IIN2
+struct Case {
+    name: &'static str,
+    /// the first fragment's IIN2
+    iin2: Iin2,
+    /// the analog input in the first fragment, if any
+    first: Option<i16>,
+    /// the analog input in the last fragment, if any
+    last: Option<i16>,
+    expected: Result<(), TaskError>,
+    /// how many analog inputs the handler receives
+    analog_inputs: usize,
+}
+
 // catches a multi-fragment read that stops at a first fragment with IIN2, forgets that fragment's
 // IIN2 by the last, or fails though one of its fragments delivered data
 #[test]
 fn multi_fragment_read_with_iin2_in_the_first_fragment_reads_every_fragment() {
     let cases = [
-        (
-            "data in both fragments",
-            Iin2::PARAMETER_ERROR,
-            Some(1),
-            Some(2),
-            Ok(()),
-            2,
-        ),
-        (
-            "data only in the first",
-            Iin2::PARAMETER_ERROR,
-            Some(1),
-            None,
-            Ok(()),
-            1,
-        ),
-        (
-            "no data",
-            Iin2::OBJECT_UNKNOWN,
-            None,
-            None,
-            Err(rejected_by_object_unknown()),
-            0,
-        ),
+        Case {
+            name: "data in both fragments",
+            iin2: Iin2::PARAMETER_ERROR,
+            first: Some(1),
+            last: Some(2),
+            expected: Ok(()),
+            analog_inputs: 2,
+        },
+        Case {
+            name: "data only in the first",
+            iin2: Iin2::PARAMETER_ERROR,
+            first: Some(1),
+            last: None,
+            expected: Ok(()),
+            analog_inputs: 1,
+        },
+        Case {
+            name: "no data",
+            iin2: Iin2::OBJECT_UNKNOWN,
+            first: None,
+            last: None,
+            expected: Err(rejected_by_object_unknown()),
+            analog_inputs: 0,
+        },
     ];
-    for (name, iin2, first_data, last_data, expected, analog_inputs) in cases {
-        named_case(name, || {
+    for case in cases {
+        named_case(case.name, || {
             let (mut harness, read, first) = start_read();
 
             harness.read_and_expect_write(
-                &read_response(first, false, true, iin2, first_data),
+                &read_response(first, false, true, case.iin2, case.first),
                 &solicited_confirm(first),
             );
-            harness.process_response(&continued_response(after(first), false, last_data));
+            harness.process_response(&continued_response(after(first), false, case.last));
 
-            assert_eq!(read.take(), Some(expected));
+            assert_eq!(read.take(), Some(case.expected));
             assert_eq!(
                 harness.read_events.count(ReadEvent::AnalogInput),
-                analog_inputs
+                case.analog_inputs
             );
         });
     }
@@ -180,10 +190,8 @@ fn periodic_poll_with_iin2_and_no_data_fails() {
     harness.add_poll(class_0(), Duration::from_secs(1));
 
     harness.advance(Duration::from_secs(1));
-    harness.expect_write_and_respond(
-        &class_scan_request(Classes::class0(), seq),
-        &read_response(seq, true, false, Iin2::OBJECT_UNKNOWN, None),
-    );
+    harness.expect_write_at(Duration::from_secs(1), &class_0_request(seq));
+    harness.process_response(&read_response(seq, true, false, Iin2::OBJECT_UNKNOWN, None));
 
     let err = rejected_by_object_unknown();
     assert_eq!(
@@ -200,12 +208,12 @@ const COUNTED_EVENTS: &[u8] = &[
     0x02, 0x01, 0x07, 0x08, 0x20, 0x02, 0x17, 0x01, 0x00, 0x01, 0x07, 0x00,
 ];
 
-/// Read a response that requests confirmation and carries `objects`, which the master must reject
-/// with `expected` without confirming the response or delivering anything
-fn expect_read_rejected(objects: &[&[u8]], expected: TaskError) {
+/// Read a response that requests confirmation if `con` says so and carries `objects`, which the
+/// master must reject with `expected` without confirming the response or delivering anything
+fn expect_read_rejected(con: bool, objects: &[&[u8]], expected: TaskError) {
     let (mut harness, read, seq) = start_read();
 
-    let mut response = read_response(seq, true, true, Iin2::default(), None);
+    let mut response = read_response(seq, true, con, Iin2::default(), None);
     for x in objects {
         response.extend_from_slice(x);
     }
@@ -217,14 +225,15 @@ fn expect_read_rejected(objects: &[&[u8]], expected: TaskError) {
 }
 
 // catches a malformed response whose valid objects are delivered before its error is found, that
-// is confirmed, or that fails the read with another error
+// is confirmed when it requests confirmation, or that fails the read with another error
 #[test]
 fn malformed_read_responses_fail_the_read_without_confirming_or_delivering_anything() {
     let analog = analog_event(0x00, 1);
-    let cases: [(&str, &[&[u8]], TaskError); 4] = [
+    let cases: [(&str, bool, &[&[u8]], TaskError); 4] = [
         // catches counted objects accepted for a variation that needs indexes
         (
             "event objects with a count",
+            false,
             &[COUNTED_EVENTS],
             ObjectParseError::InvalidQualifierForVariation(
                 Variation::Group2Var1,
@@ -235,24 +244,27 @@ fn malformed_read_responses_fail_the_read_without_confirming_or_delivering_anyth
         // catches relative times taken from no CTO at all
         (
             "relative time without a CTO",
+            true,
             &[RELATIVE_TIME_EVENT],
             TaskErrorKind::UnexpectedResponseHeaders.into(),
         ),
         // catches the measurements before the error delivered as soon as they're read
         (
             "valid measurements, then relative time without a CTO",
+            true,
             &[&analog, RELATIVE_TIME_EVENT],
             TaskErrorKind::UnexpectedResponseHeaders.into(),
         ),
         // catches the missing CTO reported in place of the parse error that follows it
         (
             "relative time without a CTO, then a parse error",
+            true,
             &[RELATIVE_TIME_EVENT, TRUNCATED_ANALOG_EVENT],
             ObjectParseError::InsufficientBytes.into(),
         ),
     ];
-    for (name, objects, expected) in cases {
-        named_case(name, || expect_read_rejected(objects, expected));
+    for (name, con, objects, expected) in cases {
+        named_case(name, || expect_read_rejected(con, objects, expected));
     }
 }
 
@@ -269,6 +281,7 @@ fn read_with_a_count_of_objects_that_carry_no_data_is_malformed() {
             named_case(format!("{variation:?} {qualifier:?}"), || {
                 let error = ObjectParseError::InvalidQualifierForVariation(variation, qualifier);
                 expect_read_rejected(
+                    false,
                     &[&analog_event(0x00, 7), &[group, var], count],
                     error.into(),
                 );
@@ -420,8 +433,25 @@ fn zero_length_string_response(seq: Sequence) -> Vec<u8> {
     response(control, Iin::default(), &[110, 0, 0x00, 0, 0])
 }
 
-// catches a master that parses as a process-wide setting or another master's says, not its own.
-// On the Tokio driver, which gives the transport the master's parse options
+/// Read class 0 through the association's handle, expecting its request as the master's fragment
+/// number `seq`, with that transport and application sequence, and answering it with the response
+/// `respond` gives for the sequence
+async fn read_class_0<F: FnOnce(Sequence) -> Vec<u8>>(
+    harness: &mut LinkHarness,
+    seq: u8,
+    respond: F,
+) -> Result<(), TaskError> {
+    let association = harness.association.clone();
+    let read = tokio::spawn(async move { association.read(class_0()).await });
+    let app_seq = Sequence::new(seq);
+    harness.expect_request(seq, &class_0_request(app_seq)).await;
+    harness.read(&fragment(OUTSTATION, &respond(app_seq))).await;
+    read.await.unwrap()
+}
+
+// catches a master that parses as a process-wide setting or another master's says, not its own,
+// or whose setting the first response it parses uses up. On the Tokio driver, which gives the
+// transport the master's parse options
 #[tokio::test(start_paused = true)]
 async fn a_master_parses_zero_length_strings_only_if_its_config_says_to() {
     watchdog(async {
@@ -435,17 +465,10 @@ async fn a_master_parses_zero_length_strings_only_if_its_config_says_to() {
             let config = master_config().parse_zero_length_strings(parse);
             let mut harness =
                 LinkHarness::create(config, LinkErrorMode::Discard, TestApp::new()).await;
-            let seq = Sequence::default();
 
-            let association = harness.association.clone();
-            let read = tokio::spawn(async move { association.read(class_0()).await });
-            harness
-                .expect_request(&class_scan_request(Classes::class0(), seq))
-                .await;
-            harness
-                .read(&fragment(OUTSTATION, &zero_length_string_response(seq)))
-                .await;
-            assert_eq!(read.await.unwrap(), expected, "{parse}");
+            assert_eq!(read_class_0(&mut harness, 0, empty_response).await, Ok(()));
+            let result = read_class_0(&mut harness, 1, zero_length_string_response).await;
+            assert_eq!(result, expected, "{parse}");
         }
     })
     .await;
