@@ -27,11 +27,9 @@ use crate::master::association::AssociationConfig;
 use crate::master::error::{
     AssociationErrorKind, BadEncoding, CommandResponseError, PollErrorKind, TaskErrorKind,
 };
+use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
-use crate::master::tasks::command::CommandTask;
-use crate::master::tasks::read::SingleReadTask;
-use crate::master::tasks::time::PendingTimeSync;
-use crate::master::tasks::Task;
+use crate::master::tasks::file::read::FileReaderType;
 use crate::master::tests::file::{
     file_status_response, file_transport_response, last_block, response as file_response,
     ReaderEvent, RecordingReader,
@@ -47,8 +45,8 @@ use crate::master::tests::harness::{
 use crate::master::{
     AssociationHandle, AuthKey, BlockNumber, Classes, CommandBuilder, CommandError, CommandHeaders,
     CommandMode, CommandSupport, DeadBandHeader, DirReadConfig, FileCredentials, FileError,
-    FileHandle, FileMode, FileReadConfig, MasterChannel, OpenFile, ReadRequest, ReadType, Request,
-    TaskError, TaskType, TimeSyncError, TimeSyncProcedure,
+    FileHandle, FileInfo, FileMode, FileReadConfig, MasterChannel, OpenFile, ReadRequest, ReadType,
+    Request, TaskError, TaskType, TimeSyncError, TimeSyncProcedure,
 };
 use crate::util::end::IoFault;
 use crate::util::lifecycle::{RunError, StopReason};
@@ -825,7 +823,7 @@ async fn every_task_fails_with_an_io_error_when_the_connection_drops() {
             started
                 .harness
                 .association
-                .send_task(SingleReadTask::new(
+                .send_request(RequestMsg::Read(
                     ReadRequest::new().add_classes(Classes::class0()),
                     promise,
                 ))
@@ -869,7 +867,7 @@ async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
         let (promise, running) = Promise::one_shot();
         harness
             .association
-            .send_task(CommandTask::from_mode(
+            .send_request(RequestMsg::Operate(
                 CommandMode::DirectOperate,
                 crob(),
                 promise,
@@ -881,7 +879,7 @@ async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
         let (promise, queued_command) = Promise::one_shot();
         harness
             .association
-            .send_task(CommandTask::from_mode(
+            .send_request(RequestMsg::Operate(
                 CommandMode::SelectBeforeOperate,
                 crob(),
                 promise,
@@ -891,7 +889,7 @@ async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
         let (promise, queued_read) = Promise::one_shot();
         harness
             .association
-            .send_task(SingleReadTask::new(
+            .send_request(RequestMsg::Read(
                 ReadRequest::new().add_classes(Classes::class0()),
                 promise,
             ))
@@ -900,7 +898,7 @@ async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
         let (promise, queued_link_status) = Promise::one_shot();
         harness
             .association
-            .send_task(Task::LinkStatus(Some(promise)))
+            .send_request(RequestMsg::CheckLinkStatus(promise))
             .await
             .unwrap();
         let reader = RecordingReader::default();
@@ -959,7 +957,7 @@ async fn queued_tasks_fail_with_no_such_association_when_the_association_is_remo
         let (promise, _running) = Promise::one_shot();
         harness
             .association
-            .send_task(CommandTask::from_mode(
+            .send_request(RequestMsg::Operate(
                 CommandMode::DirectOperate,
                 crob(),
                 promise,
@@ -972,7 +970,7 @@ async fn queued_tasks_fail_with_no_such_association_when_the_association_is_remo
         let (promise, queued_command) = Promise::one_shot();
         harness
             .association
-            .send_task(CommandTask::from_mode(
+            .send_request(RequestMsg::Operate(
                 CommandMode::SelectBeforeOperate,
                 crob(),
                 promise,
@@ -982,7 +980,7 @@ async fn queued_tasks_fail_with_no_such_association_when_the_association_is_remo
         let (promise, queued_read) = Promise::one_shot();
         harness
             .association
-            .send_task(SingleReadTask::new(
+            .send_request(RequestMsg::Read(
                 ReadRequest::new().add_classes(Classes::class0()),
                 promise,
             ))
@@ -991,13 +989,13 @@ async fn queued_tasks_fail_with_no_such_association_when_the_association_is_remo
         let (promise, queued_link_status) = Promise::one_shot();
         harness
             .association
-            .send_task(Task::LinkStatus(Some(promise)))
+            .send_request(RequestMsg::CheckLinkStatus(promise))
             .await
             .unwrap();
         let (promise, queued_time_sync) = Promise::one_shot();
         harness
             .association
-            .queue_task(PendingTimeSync::user(TimeSyncProcedure::Lan, promise).into())
+            .send_request(RequestMsg::SynchronizeTime(TimeSyncProcedure::Lan, promise))
             .await
             .unwrap();
         let reader = RecordingReader::default();
@@ -1730,6 +1728,44 @@ async fn shutdown_fails_queued_requests_before_those_of_the_associations() {
         let shutdown: FileError = TaskErrorKind::Shutdown.into();
         assert_eq!(*aborted.lock().unwrap(), [('q', shutdown), ('a', shutdown)]);
         assert_eq!(running.await.unwrap(), Err(TaskErrorKind::Shutdown.into()));
+    })
+    .await;
+}
+
+// catches a directory read whose message holds its completion bare: drained from the request queue
+// at shutdown, it would drop a callback, as the bindings pass, without reporting the shutdown
+#[tokio::test(start_paused = true)]
+async fn a_directory_read_drained_at_shutdown_reports_it_to_its_callback() {
+    watchdog(async {
+        let mut harness = create_association(AssociationConfig::quiet()).await;
+        harness.barrier().await;
+
+        let reported = Arc::new(Mutex::new(Vec::new()));
+        let record = reported.clone();
+        let done = Promise::callback(move |result: Result<Vec<FileInfo>, FileError>| {
+            record
+                .lock()
+                .unwrap()
+                .push(result.map(|entries| entries.len()));
+        });
+        let request = RequestMsg::ReadDirectory(
+            "dir".to_string(),
+            DirReadConfig::default(),
+            None,
+            FileReaderType::directory(done),
+        );
+        // still in the request queue when the shutdown is seen: queuing it doesn't yield
+        harness.association.send_request(request).await.unwrap();
+        harness.master.shutdown();
+
+        assert_eq!(
+            (&mut harness.task).await.unwrap(),
+            RunError::Stop(StopReason::Shutdown)
+        );
+        assert_eq!(
+            *reported.lock().unwrap(),
+            [Err(TaskErrorKind::Shutdown.into())]
+        );
     })
     .await;
 }

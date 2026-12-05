@@ -18,9 +18,9 @@ use tokio::sync::oneshot::error::TryRecvError;
 use crate::app::{FunctionCode, Sequence};
 use crate::link::{EndpointAddress, LinkConfig};
 use crate::master::association::AssociationConfig;
+use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
 use crate::master::session::task::MasterTask;
-use crate::master::tasks::read::SingleReadTask;
 use crate::master::test_fixtures::null;
 use crate::master::tests::harness::requests::{
     disable_unsol_request, empty_response, enable_unsol_request, integrity_poll_request,
@@ -201,7 +201,7 @@ async fn a_dropped_run_leaves_no_task_for_the_next_connection() {
                 ) => res.unwrap(),
             };
             association
-                .send_task(SingleReadTask::new(
+                .send_request(RequestMsg::Read(
                     ReadRequest::new().add_classes(Classes::class0()),
                     promise,
                 ))

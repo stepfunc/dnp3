@@ -133,13 +133,18 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
             .ok_or(PollOutcome::Repoll)
     }
 
-    /// Process one fragment or link-layer message. The phase is idle while it awaits callbacks: if
-    /// the future is dropped, the task it holds is dropped with it
+    /// Process one fragment or link-layer message, unless the master isn't communicating. The
+    /// phase is idle while it awaits callbacks: if the future is dropped, the task it holds is
+    /// dropped with it
     pub(super) async fn input(
         &mut self,
         associations: &mut AssociationMap<A, S>,
         input: TransportResponse<'_>,
     ) {
+        // checked here rather than by the core, whose future would then hold the input twice
+        if !associations.is_online() {
+            return;
+        }
         credit_link_activity(associations, &input);
         self.state = match self.take() {
             State::Waiting(waiting) => waiting.on_input(associations, input).await,

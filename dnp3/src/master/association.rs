@@ -17,7 +17,9 @@ use crate::app::{Iin, ResponseHeader};
 use crate::app::{Period, Sequence, Timeout};
 use crate::link::EndpointAddress;
 use crate::master::completion::Completions;
-use crate::master::error::{AssociationErrorKind, PollErrorKind, TaskErrorKind, TimeSyncErrorKind};
+use crate::master::error::{
+    AssociationErrorKind, PollErrorKind, Refused, TaskErrorKind, TimeSyncErrorKind,
+};
 use crate::master::extract::{extract_measurements, Delivered, ProcessableResponse};
 use crate::master::poll::{ActivePoll, PollId, PollMap, PollRun};
 use crate::master::request::{Classes, EventClasses, PollRequest, TimeSyncProcedure};
@@ -529,15 +531,9 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         self.polls.start(now.monotonic);
     }
 
-    /// Queue a user request, or fail it at once if there's no connection or the queue is full
-    pub(crate) fn queue_request(&mut self, task: QueuedTask<A, S>, is_connected: bool) {
-        if !is_connected {
-            task.on_task_error(TaskErrorKind::NoConnection);
-        } else if self.request_queue.len() < self.config.max_queued_user_requests {
-            self.request_queue.push_back(task);
-        } else {
-            task.on_task_error(TaskErrorKind::TooManyRequests);
-        }
+    /// Whether the queue of user requests is full
+    fn is_full(&self) -> bool {
+        self.request_queue.len() >= self.config.max_queued_user_requests
     }
 
     /// Fail the queued requests, in the order they were queued
@@ -895,11 +891,20 @@ pub(crate) struct AssociationMap<A: MasterApplication, S: Completions> {
     now: Now,
     /// what the last task left to do at the next entry's time
     deferred: Option<Deferred<TimeSyncSink<S>>>,
-    /// whether the master started: the timers of associations and polls added before start
-    /// when it does, those of the ones added since when they're added
-    started: bool,
+    lifecycle: Lifecycle,
     /// the serial of the next poll added to any association
     next_poll_serial: u64,
+}
+
+/// Whether the master started, and whether it's communicating
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Lifecycle {
+    /// the timers of the associations and polls added now start when the master does
+    NotStarted,
+    /// started, but not communicating: user requests are refused
+    Offline,
+    /// communicating: user requests are queued
+    Online,
 }
 
 /// An association of the map, with what adding a poll to it takes, so adding one can't fail
@@ -957,7 +962,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
                 wall: None,
             },
             deferred: None,
-            started: false,
+            lifecycle: Lifecycle::NotStarted,
             next_poll_serial: 0,
         }
     }
@@ -965,13 +970,42 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     /// Start the timers of the associations and polls added so far at `now`, the first time it's
     /// called. Those added later start when they're added.
     pub(crate) fn start(&mut self, now: Now) {
-        if self.started {
+        if self.is_started() {
             return;
         }
-        self.started = true;
+        self.lifecycle = Lifecycle::Offline;
         for association in self.map.values_mut() {
             association.start(now);
         }
+    }
+
+    /// Start communicating at `now`, starting the master if it hasn't. The timers keep running
+    /// from one session to the next
+    pub(crate) fn begin_session(&mut self, now: Now) {
+        self.start(now);
+        self.lifecycle = Lifecycle::Online;
+    }
+
+    /// Stop communicating: fail the queued requests with `err`, and reset what each association
+    /// knows of its outstation
+    pub(crate) fn end_session(&mut self, err: TaskErrorKind) {
+        self.reset(err);
+        self.disconnect();
+    }
+
+    /// Stop communicating, leaving the queued requests and the associations as they are
+    pub(crate) fn disconnect(&mut self) {
+        if self.lifecycle == Lifecycle::Online {
+            self.lifecycle = Lifecycle::Offline;
+        }
+    }
+
+    pub(crate) fn is_online(&self) -> bool {
+        self.lifecycle == Lifecycle::Online
+    }
+
+    fn is_started(&self) -> bool {
+        self.lifecycle != Lifecycle::NotStarted
     }
 
     /// Enter the master at `now`, doing first what the last task left for this time
@@ -1016,7 +1050,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         self.deferred = Some(Deferred::TimeSyncFailure(address, err));
     }
 
-    pub(crate) fn reset(&mut self, err: TaskErrorKind) {
+    fn reset(&mut self, err: TaskErrorKind) {
         for association in &mut self.map.values_mut() {
             association.reset(err);
         }
@@ -1047,6 +1081,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         period: Period,
         now: Now,
     ) -> Result<PollId, NoAssociation> {
+        let started = self.is_started();
         let association = self
             .map
             .get_mut(&address)
@@ -1054,7 +1089,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         let mut entry = AssociationEntry {
             association,
             next_poll_serial: &mut self.next_poll_serial,
-            started: self.started,
+            started,
         };
         Ok(entry.add_poll(request, period, now))
     }
@@ -1088,6 +1123,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         session: Association<A, S>,
     ) -> Result<AssociationEntry<'_, A, S>, AssociationErrorKind> {
         let address = session.address.link;
+        let started = self.is_started();
         match self.map.entry(address) {
             Entry::Occupied(_) => Err(AssociationErrorKind::DuplicateAddress(address)),
             Entry::Vacant(entry) => {
@@ -1095,13 +1131,15 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
                 Ok(AssociationEntry {
                     association: entry.insert(session),
                     next_poll_serial: &mut self.next_poll_serial,
-                    started: self.started,
+                    started,
                 })
             }
         }
     }
 
-    pub(crate) fn remove(&mut self, address: EndpointAddress) {
+    /// Remove the association with `address`, failing its queued requests, and return its
+    /// application
+    pub(crate) fn remove(&mut self, address: EndpointAddress) -> Option<A> {
         // the next entry, which tells the requester of a time sync that failed to start, won't
         // find the association
         match self.deferred.take() {
@@ -1110,10 +1148,46 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
             }
             other => self.deferred = other,
         }
-        if let Some(mut association) = self.map.remove(&address) {
-            association.fail_queued_requests(TaskErrorKind::NoSuchAssociation(address));
-        }
         self.priority.retain(|x| *x != address);
+        let mut association = self.map.remove(&address)?;
+        association.fail_queued_requests(TaskErrorKind::NoSuchAssociation(address));
+        Some(association.app)
+    }
+
+    /// Queue a user request on the association with `address`, or refuse it if the master has no
+    /// such association, isn't communicating, or the association's queue is full, checked in that
+    /// order. A refused request is completed with the matching error before this returns
+    pub(crate) fn enqueue(
+        &mut self,
+        address: EndpointAddress,
+        task: QueuedTask<A, S>,
+    ) -> Result<(), Refused> {
+        match self.admit(address) {
+            Ok(association) => {
+                association.request_queue.push_back(task);
+                Ok(())
+            }
+            Err(refused) => {
+                task.on_task_error(refused.task_error(address));
+                Err(refused)
+            }
+        }
+    }
+
+    /// The association with `address`, if it can queue another user request: the master must be
+    /// communicating, and the association's queue have room
+    fn admit(&mut self, address: EndpointAddress) -> Result<&mut Association<A, S>, Refused> {
+        let association = self
+            .map
+            .get_mut(&address)
+            .ok_or(Refused::NoSuchAssociation)?;
+        if self.lifecycle != Lifecycle::Online {
+            return Err(Refused::NoConnection);
+        }
+        if association.is_full() {
+            return Err(Refused::TooManyRequests);
+        }
+        Ok(association)
     }
 
     pub(crate) fn get_mut(

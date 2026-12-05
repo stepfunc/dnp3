@@ -140,6 +140,29 @@ pub(crate) enum PollErrorKind {
     NoSuchPoll(PollId),
 }
 
+/// Why the master core refused a request. It already completed the request with the matching
+/// error, so this is only for information
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// the master has no association with the request's address
+    NoSuchAssociation,
+    /// the master isn't communicating
+    NoConnection,
+    /// the association's queue of user requests is full
+    TooManyRequests,
+}
+
+impl Refused {
+    /// The error a request to `address` refused for this reason fails with
+    pub(crate) fn task_error(self, address: EndpointAddress) -> TaskErrorKind {
+        match self {
+            Self::NoSuchAssociation => TaskErrorKind::NoSuchAssociation(address),
+            Self::NoConnection => TaskErrorKind::NoConnection,
+            Self::TooManyRequests => TaskErrorKind::TooManyRequests,
+        }
+    }
+}
+
 /// Errors that can occur when verifying the response to a command request
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum CommandResponseError {

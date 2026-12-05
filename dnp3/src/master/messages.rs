@@ -4,14 +4,22 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::Shutdown;
+use std::time::Duration;
+
+use crate::app::{FunctionCode, Shutdown};
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
-use crate::master::error::{AssociationError, TaskErrorKind};
+use crate::master::error::{AssociationError, CommandError, TaskError, TimeSyncError};
 use crate::master::poll::PollMsg;
-use crate::master::promise::{Promise, PromiseFamily};
-use crate::master::tasks::QueuedTask;
-use crate::master::{AssociationConfig, MasterApplication};
+use crate::master::promise::Promise;
+use crate::master::request::{CommandHeaders, CommandMode, ReadRequest, TimeSyncProcedure};
+use crate::master::tasks::file::directory::DirectoryResult;
+use crate::master::tasks::file::open::OpenFileRequest;
+use crate::master::tasks::file::read::{FileReadTask, FileReaderType};
+use crate::master::{
+    AssociationConfig, AuthKey, BlockNumber, DeadBandHeader, DirReadConfig, FileCredentials,
+    FileError, FileHandle, FileInfo, MasterApplication, OpenFile, Request,
+};
 use crate::transport::FragmentAddr;
 use crate::util::lifecycle::Enabled;
 
@@ -19,8 +27,8 @@ use crate::util::lifecycle::Enabled;
 pub(crate) enum Message<A: MasterApplication> {
     /// Message to send to the master
     Master(MasterMsg<A>),
-    /// Message to send to an association
-    Association(AssociationMsg<A>),
+    /// A request to the association with this address
+    Request(EndpointAddress, RequestMsg<A>),
     /// Add, demand or remove a poll
     Poll(PollMsg),
 }
@@ -43,28 +51,47 @@ pub(crate) enum MasterMsg<A: MasterApplication> {
     GetDecodeLevel(Promise<Result<DecodeLevel, Shutdown>>),
 }
 
-pub(crate) struct AssociationMsg<A: MasterApplication> {
-    pub(crate) address: EndpointAddress,
-    pub(crate) details: AssociationMsgType<A>,
-}
-
-pub(crate) enum AssociationMsgType<A: MasterApplication> {
-    /// Queue an I/O task for execution later
-    QueueTask(QueuedTask<A, PromiseFamily>),
-}
-
-impl<A: MasterApplication> AssociationMsg<A> {
-    pub(crate) fn on_association_failure(self) {
-        self.details.on_association_failure(self.address);
-    }
-}
-
-impl<A: MasterApplication> AssociationMsgType<A> {
-    pub(crate) fn on_association_failure(self, address: EndpointAddress) {
-        match self {
-            AssociationMsgType::QueueTask(task) => {
-                task.on_task_error(TaskErrorKind::NoSuchAssociation(address));
-            }
-        }
-    }
+/// A request of an association handle, with its arguments and the promise of its result. The
+/// master task passes each kind to the core's method for it
+pub(crate) enum RequestMsg<A: MasterApplication> {
+    Read(ReadRequest, Promise<Result<(), TaskError>>),
+    /// boxed, so a large reader doesn't make every message larger
+    ReadWith(
+        ReadRequest,
+        Box<A::RequestReader>,
+        Promise<Result<(), TaskError>>,
+    ),
+    ExpectEmptyResponse(FunctionCode, Request, Promise<Result<(), TaskError>>),
+    Operate(
+        CommandMode,
+        CommandHeaders,
+        Promise<Result<(), CommandError>>,
+    ),
+    OperateNoAck(CommandHeaders, Promise<Result<(), TaskError>>),
+    ColdRestart(Promise<Result<Duration, TaskError>>),
+    WarmRestart(Promise<Result<Duration, TaskError>>),
+    SynchronizeTime(TimeSyncProcedure, Promise<Result<(), TimeSyncError>>),
+    WriteDeadBands(Vec<DeadBandHeader>, Promise<Result<(), TaskError>>),
+    CheckLinkStatus(Promise<Result<(), TaskError>>),
+    GetFileAuthKey(FileCredentials, Promise<Result<AuthKey, FileError>>),
+    OpenFile(OpenFileRequest, Promise<Result<OpenFile, FileError>>),
+    WriteFileBlock(
+        FileHandle,
+        BlockNumber,
+        Vec<u8>,
+        Promise<Result<(), FileError>>,
+    ),
+    CloseFile(FileHandle, Promise<Result<(), FileError>>),
+    GetFileInfo(String, Promise<Result<FileInfo, FileError>>),
+    /// a file read, already holding its reader, so the reader is told if the message is dropped
+    /// before it reaches the master
+    ReadFile(FileReadTask<A::FileReader, Promise<DirectoryResult>>),
+    /// a directory read, already holding the reader that tells its requester, so the requester
+    /// is told if the message is dropped before it reaches the master
+    ReadDirectory(
+        String,
+        DirReadConfig,
+        Option<FileCredentials>,
+        FileReaderType<A::FileReader, Promise<DirectoryResult>>,
+    ),
 }
