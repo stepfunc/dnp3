@@ -5,10 +5,12 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! Links the application parsers, the master's extraction, the transport assembler, the link
-//! frame reader and the link layer's header processing into the test binary with input the
-//! compiler can't know, so that every function marked `no_panic`, here or in the crate, is
-//! checked for every input. The link fails if the optimizer can't remove every path to a panic
-//! from one of them.
+//! frame reader (its read space and the checked count of bytes read into it, with any count),
+//! the link layer's header processing and the receive step that joins them into the test
+//! binary with input the compiler can't know, so that every function marked `no_panic`, here or
+//! in the crate, is checked for every input. The link fails if the optimizer can't remove every
+//! path to a panic from one of them. The receive step's diagnostics go to a closure that hands
+//! them to `black_box`, so `tracing` isn't checked.
 //!
 //! Built by the `no-panic` CI job with `--cfg dnp3_no_panic`, in release with LTO and one
 //! codegen unit, which the optimizer needs to see through calls into other crates. The
@@ -19,6 +21,8 @@
 mod encode;
 mod queue;
 mod respond;
+
+use std::hint::black_box;
 
 use scursor::ReadCursor;
 
@@ -38,6 +42,8 @@ use crate::master::{HeaderInfo, ReadHandler};
 use crate::phys::PhysAddr;
 use crate::transport::real::assembler::Assembler;
 use crate::transport::real::header::Header;
+use crate::transport::real::reader::{Next, Reader as TransportReader};
+use crate::transport::TransportRead;
 
 /// the bytes of the file named by `DNP3_NO_PANIC_INPUT`, which the compiler can't know
 fn input() -> Vec<u8> {
@@ -50,7 +56,7 @@ fn input() -> Vec<u8> {
 /// Values drawn from the input in order, zero once it runs out
 struct Source<'a>(&'a [u8]);
 
-impl Source<'_> {
+impl<'a> Source<'a> {
     fn u8(&mut self) -> u8 {
         match self.0 {
             [first, rest @ ..] => {
@@ -92,6 +98,13 @@ impl Source<'_> {
         usize::try_from(len).unwrap_or(0)
     }
 
+    /// the next `len` bytes, or all that are left
+    fn take(&mut self, len: usize) -> &'a [u8] {
+        let (taken, rest) = self.0.split_at_checked(len).unwrap_or((self.0, &[]));
+        self.0 = rest;
+        taken
+    }
+
     fn bytes(&mut self) -> Vec<u8> {
         let len = self.len();
         (0..len).map(|_| self.u8()).collect()
@@ -123,7 +136,7 @@ struct Drain;
 
 fn drain<T>(iter: &mut dyn Iterator<Item = T>) {
     for x in iter {
-        std::hint::black_box(x);
+        black_box(x);
     }
 }
 
@@ -236,13 +249,13 @@ impl ReadHandler for Drain {
                 ..
             }) => drain(&mut list.iter()),
             other => {
-                std::hint::black_box(other);
+                black_box(other);
             }
         }
     }
 
     fn handle_abs_time(&mut self, _: HeaderInfo, time: crate::app::Timestamp) {
-        std::hint::black_box(time);
+        black_box(time);
     }
 }
 
@@ -293,7 +306,7 @@ fn phys_addr(flags: u8) -> PhysAddr {
 #[no_panic::no_panic]
 fn process_link_header(layer: &mut Layer, header: LinkHeader, addr: PhysAddr) -> usize {
     let (info, reply) = layer.process_header(header, addr, |_| {});
-    std::hint::black_box(info);
+    black_box(info);
     match reply {
         Some(reply) => {
             let header = layer.get_header(reply);
@@ -330,32 +343,22 @@ fn link_headers(data: &[u8]) {
             AnyAddress::from(u16::from_le_bytes([*dest_0, *dest_1])),
             AnyAddress::from(u16::from_le_bytes([*source_0, *source_1])),
         );
-        std::hint::black_box(process_link_header(&mut layer, header, phys_addr(*flags)));
+        black_box(process_link_header(&mut layer, header, phys_addr(*flags)));
         data = rest;
     }
 }
 
-/// one simulated read of `chunk` into the frame reader, from a stream or a datagram socket,
-/// returning the bytes it took
+/// one simulated read into the frame reader, from a stream or a datagram socket, of `chunk`
+/// with a count and source from the input, returning whether the count was accepted
 #[no_panic::no_panic]
-fn link_receive(reader: &mut Reader, datagram_socket: bool, chunk: &[u8]) -> usize {
-    let space = if datagram_socket {
-        reader.datagram_space()
-    } else {
-        reader.write_space()
+fn link_receive(reader: &mut Reader, read: &Read) -> bool {
+    let Ok(space) = reader.read_space(read.datagram_socket) else {
+        return false;
     };
-    let Ok(space) = space else {
-        return 0;
-    };
-    let mut count: usize = 0;
-    for (dest, src) in space.iter_mut().zip(chunk) {
+    for (dest, src) in space.iter_mut().zip(read.chunk) {
         *dest = *src;
-        count = count.saturating_add(1);
     }
-    match reader.wrote(count) {
-        Ok(()) => count,
-        Err(_) => 0,
-    }
+    reader.received(read.count, read.source).is_ok()
 }
 
 /// the frame reader's processing of the data it holds, returning the frames it found
@@ -363,45 +366,128 @@ fn link_receive(reader: &mut Reader, datagram_socket: bool, chunk: &[u8]) -> usi
 fn link_frames(reader: &mut Reader, payload: &mut FramePayload) -> usize {
     let mut frames: usize = 0;
     while let Ok(Step::Frame(header)) = reader.step(payload) {
-        std::hint::black_box((header, payload.get().len()));
+        black_box((header, payload.get().len()));
         frames = frames.saturating_add(1);
     }
     frames
 }
 
-/// a frame reader configured from the input, given reads of input-sized chunks
-fn link_reader(data: &[u8]) {
-    let [config, size, chunks @ ..] = data else {
-        return;
-    };
+/// A simulated read: the bytes copied into the space, and the count and source reported for
+/// them, which may not match
+struct Read<'a> {
+    datagram_socket: bool,
+    chunk: &'a [u8],
+    count: usize,
+    source: PhysAddr,
+}
+
+/// Reads drawn from the input: each a flags byte, a length and that many bytes, and with bit 0
+/// of the flags an independent count of eight bytes, including any `usize`
+fn reads(data: &[u8], datagram_socket: bool) -> impl Iterator<Item = Read<'_>> {
+    let mut source = Source(data);
+    std::iter::from_fn(move || {
+        if source.0.is_empty() {
+            return None;
+        }
+        let flags = source.u8();
+        let length = usize::from(source.u8());
+        let chunk = source.take(length);
+        let count = if flags & 0x01 == 0 {
+            chunk.len()
+        } else {
+            usize::try_from(source.u64()).unwrap_or(usize::MAX)
+        };
+        Some(Read {
+            datagram_socket,
+            chunk,
+            count,
+            source: phys_addr(flags),
+        })
+    })
+}
+
+/// the link read mode and error mode chosen by bits 0 and 1 of `config`
+fn link_config(config: u8) -> LinkConfig {
     let error_mode = if config & 0x01 == 0 {
         LinkErrorMode::Discard
     } else {
         LinkErrorMode::Close
     };
-    let modes = if config & 0x02 == 0 {
+    if config & 0x02 == 0 {
         LinkConfig::stream(error_mode)
     } else {
         LinkConfig::datagram(error_mode)
+    }
+}
+
+/// a frame reader configured from the input, given reads from the input
+fn link_reader(data: &[u8]) {
+    let [config, size, rest @ ..] = data else {
+        return;
     };
-    let datagram_socket = config & 0x04 != 0;
-    let mut reader = Reader::new(modes, usize::from(*size).saturating_mul(16));
+    let mut reader = Reader::new(link_config(*config), usize::from(*size).saturating_mul(16));
     let mut payload = FramePayload::new();
-    let mut data = chunks;
-    while let [length, rest @ ..] = data {
-        let (chunk, next) = rest
-            .split_at_checked(usize::from(*length).min(rest.len()))
-            .unwrap_or((rest, &[]));
-        std::hint::black_box(link_receive(&mut reader, datagram_socket, chunk));
-        std::hint::black_box(link_frames(&mut reader, &mut payload));
-        data = next;
+    for read in reads(rest, config & 0x04 != 0) {
+        black_box(link_receive(&mut reader, &read));
+        black_box(link_frames(&mut reader, &mut payload));
+    }
+}
+
+/// The receive step over the frames read so far, until it lends space for a read, which takes
+/// `read`; replies are dropped and input is taken. Returns whether the read was accepted.
+#[no_panic::no_panic]
+fn receive(reader: &mut TransportReader, read: &Read) -> bool {
+    loop {
+        match reader.step(read.datagram_socket, |event| {
+            black_box(event);
+        }) {
+            Next::Reply(reply) => {
+                black_box(reply);
+            }
+            Next::Input => {
+                black_box(reader.pop().is_some());
+            }
+            Next::Read(space) => {
+                for (dest, src) in space.iter_mut().zip(read.chunk) {
+                    *dest = *src;
+                }
+                return reader.received(read.count, read.source).is_ok();
+            }
+            Next::Close(err) => {
+                black_box(err);
+                return false;
+            }
+        }
+    }
+}
+
+/// a transport reader configured from the input, given reads from the input
+fn receive_steps(data: &[u8]) {
+    let [config, size, local_0, local_1, rest @ ..] = data else {
+        return;
+    };
+    let role = if config & 0x08 == 0 {
+        LinkRole::Master
+    } else {
+        LinkRole::Outstation {
+            self_address: config & 0x10 != 0,
+        }
+    };
+    let mut reader = TransportReader::new(
+        link_config(*config),
+        role,
+        EndpointAddress::raw(u16::from_le_bytes([*local_0, *local_1])),
+        usize::from(*size).saturating_mul(16),
+    );
+    for read in reads(rest, config & 0x04 != 0) {
+        black_box(receive(&mut reader, &read));
     }
 }
 
 /// segments cut from the input, each with a source, broadcast mode and physical address from
 /// the input
 fn segments(mut data: &[u8]) {
-    let mut assembler = Assembler::new(std::hint::black_box(2048));
+    let mut assembler = Assembler::new(black_box(2048));
     while let [length, source, flags, rest @ ..] = data {
         let (segment, next) = rest
             .split_at_checked(usize::from(*length).min(rest.len()))
@@ -418,7 +504,7 @@ fn segments(mut data: &[u8]) {
             FrameType::Data,
             phys_addr(*flags),
         );
-        std::hint::black_box(assemble(&mut assembler, info, segment));
+        black_box(assemble(&mut assembler, info, segment));
         data = next;
     }
 }
@@ -427,38 +513,39 @@ fn segments(mut data: &[u8]) {
 #[no_panic::no_panic]
 fn format_rfc3339(millis: u64) -> usize {
     let formatted = crate::util::rfc3339::FormattedUtcMillis::new(millis);
-    std::hint::black_box(formatted.as_str()).len()
+    black_box(formatted.as_str()).len()
 }
 
 #[test]
 fn rfc3339_with_unknown_input() {
-    let data = std::hint::black_box(input());
+    let data = black_box(input());
     let mut source = Source(&data);
-    std::hint::black_box(format_rfc3339(source.u64()));
+    black_box(format_rfc3339(source.u64()));
 }
 
 #[test]
 fn parsers_with_unknown_input() {
-    let data = std::hint::black_box(input());
+    let data = black_box(input());
 
     segments(&data);
     link_headers(&data);
     link_reader(&data);
+    receive_steps(&data);
 
     let mut parser = Parser::new(LinkErrorMode::Discard);
     let mut payload = FramePayload::new();
     let mut cursor = ReadCursor::new(&data);
-    std::hint::black_box(parser.parse(&mut cursor, &mut payload).is_ok());
+    black_box(parser.parse(&mut cursor, &mut payload).is_ok());
 
     // both settings of the option, chosen by the input
     let options = ParseOptions {
         parse_zero_length_strings: data.first().is_some_and(|x| x & 0x01 != 0),
     };
     if let Ok(fragment) = ParsedFragment::parse(options, &data) {
-        std::hint::black_box(fragment.to_request().is_ok());
-        std::hint::black_box(fragment.to_response().is_ok());
+        black_box(fragment.to_request().is_ok());
+        black_box(fragment.to_response().is_ok());
         if let Ok(objects) = fragment.objects {
-            std::hint::black_box(validate(objects));
+            black_box(validate(objects));
             extract(objects);
         }
     }
