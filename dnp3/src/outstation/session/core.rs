@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::future::Future;
+use std::num::NonZeroU16;
 
 use super::context::SessionContext;
 use super::phase::{Phase, PollOutcome};
@@ -18,7 +19,7 @@ use crate::outstation::database::Database;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
 use crate::phys::PhysAddr;
-use crate::transport::real::writer::{Chunk, FrameWriter};
+use crate::transport::real::writer::{Chunk, FrameFormatter};
 use crate::transport::TransportData;
 use crate::util::clock::{MonotonicTime, Now};
 
@@ -29,7 +30,7 @@ use crate::util::clock::{MonotonicTime, Now};
 pub(super) struct OutstationCore<A: OutstationApplication, D: DatabaseAccess> {
     phase: Phase,
     slots: Slots,
-    tx: FrameWriter,
+    formatter: FrameFormatter,
     level: CoreDecodeLevel,
     ctx: SessionContext<A, D>,
 }
@@ -53,7 +54,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
         Self {
             phase: Phase::idle(),
             slots: Slots::new(config),
-            tx: FrameWriter::new(role, config.outstation_address),
+            formatter: FrameFormatter::new(role, config.outstation_address),
             level: CoreDecodeLevel::default(),
             ctx: SessionContext::new(config, db, max_read_selection, application, now),
         }
@@ -64,11 +65,15 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
         self.level = level;
     }
 
+    /// The link address unsolicited responses and link status requests go to, set between
+    /// communication sessions only: a transmission reads it for each of its frames
     pub(super) fn change_master_address(&mut self, address: EndpointAddress) {
         self.ctx.destination.link = address;
     }
 
-    /// Where unsolicited responses and link status requests go, such as the remote of a UDP socket
+    /// Where unsolicited responses and link status requests go, such as the remote of a UDP
+    /// socket, set between communication sessions only: a transmission reads it for each of its
+    /// frames
     pub(super) fn set_destination(&mut self, phys: PhysAddr) {
         self.ctx.destination.phys = phys;
     }
@@ -83,7 +88,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
     pub(super) fn reset(&mut self) {
         self.phase.reset();
         self.slots.clear();
-        self.tx.reset();
+        self.formatter.reset();
         self.ctx.reset();
     }
 
@@ -100,24 +105,31 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
     }
 
     /// Drive timers and outbound staging at `now`, returning either a [`Transmit`] token with the
-    /// next frame to write or the next timer deadline to wait on.
+    /// next bytes to write or the next timer deadline to wait on.
     ///
-    /// A transmission that has started offers its next frame, or the same frame again if it
-    /// wasn't written, before anything else.
+    /// A transmission that has started offers its next bytes, or the same bytes again if they
+    /// weren't written, before anything else.
     pub(super) fn poll(&mut self, now: Now) -> Output<'_, A, D> {
         self.ctx.enter(now.monotonic);
-        match self
-            .phase
-            .poll(&mut self.slots, &mut self.tx, self.level, &mut self.ctx)
-        {
+        match self.phase.poll(
+            &mut self.slots,
+            &mut self.formatter,
+            self.level,
+            &mut self.ctx,
+        ) {
             PollOutcome::Wait(deadline) => Output::Wait(deadline),
-            PollOutcome::Transmit => Output::Transmit(Transmit { core: self }),
+            PollOutcome::Transmit { len, destination } => Output::Transmit(Transmit {
+                core: self,
+                len,
+                destination,
+            }),
         }
     }
 
     /// Process one incoming fragment or link-layer message that arrived at `now`, staging any
-    /// response to be returned by the next [`Self::poll`]. A transmission whose frames weren't
-    /// all written is dropped.
+    /// response to be returned by the next [`Self::poll`]. An input the core processes drops a
+    /// transmission that is staged, even one whose bytes weren't all written; an input it ignores,
+    /// such as a link-layer message, leaves it to continue where it got.
     ///
     /// Dropping this future mid-await leaves the phase in flight so the next `poll` or
     /// `handle_input` resets per-connection state and the database.
@@ -130,7 +142,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
         now: Now,
     ) -> impl Future<Output = ()> + 'a {
         self.ctx.enter(now.monotonic);
-        self.tx.abandon();
         self.phase.input(
             &mut self.slots,
             &mut self.ctx,
@@ -143,43 +154,44 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
 /// Output of [`OutstationCore::poll`].
 #[must_use]
 pub(super) enum Output<'a, A: OutstationApplication, D: DatabaseAccess> {
-    /// Write this frame, then call [`Transmit::written`] once the write completes.
+    /// Write these bytes, then call [`Transmit::written`] once the write completes.
     Transmit(Transmit<'a, A, D>),
     /// Nothing to transmit now; wait for incoming input, database updates, or the next timer
     /// deadline.
     Wait(Option<MonotonicTime>),
 }
 
-/// Borrow token for one frame to write.
+/// Borrow token for the next bytes of a transmission to write.
 ///
 /// Holding `Transmit` borrows the [`OutstationCore`], statically preventing `handle_input` or
 /// another `poll` while a write is underway. Call [`Self::written`] once the write completes, or
 /// tear down the session with [`OutstationCore::reset`] if the write fails. Dropping `Transmit`
-/// without calling [`Self::written`] changes nothing, so the next `poll` offers the same frame
+/// without calling [`Self::written`] changes nothing, so the next `poll` offers the same bytes
 /// again.
 #[must_use]
 pub(super) struct Transmit<'a, A: OutstationApplication, D: DatabaseAccess> {
     core: &'a mut OutstationCore<A, D>,
+    /// how many bytes the formatter holds ready
+    len: NonZeroU16,
+    destination: PhysAddr,
 }
 
 impl<'a, A: OutstationApplication, D: DatabaseAccess> Transmit<'a, A, D> {
-    /// The frame to write, and where to: the same on every call until [`Self::written`]
-    pub(super) fn frame(&self) -> Chunk<'_> {
-        self.core.tx.frame()
+    /// The next bytes to write, and where to: the same on every call until [`Self::written`]
+    pub(super) fn bytes(&self) -> Chunk<'_> {
+        Chunk {
+            bytes: self.core.formatter.bytes(self.len),
+            destination: self.destination,
+        }
     }
 
-    /// The whole frame was written at `now`. After the last frame of a transmission, commit it,
+    /// All of the bytes were written at `now`. After the last bytes of a transmission, commit it,
     /// which arms the timers that start when a response is sent.
     ///
-    /// Returns the core while the transmission has frames left, so the caller can poll it for the
-    /// next one.
+    /// Returns the core while the transmission has bytes left, so the caller can poll it for the
+    /// next.
     pub(super) fn written(self, now: Now) -> Option<&'a mut OutstationCore<A, D>> {
-        let OutstationCore { phase, tx, ctx, .. } = &mut *self.core;
-        if !tx.written() {
-            return Some(self.core);
-        }
-        ctx.enter(now.monotonic);
-        phase.sent(ctx);
-        None
+        let OutstationCore { phase, ctx, .. } = &mut *self.core;
+        phase.written(ctx, now.monotonic).then_some(self.core)
     }
 }

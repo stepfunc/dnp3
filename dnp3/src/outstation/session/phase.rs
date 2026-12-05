@@ -4,6 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::num::NonZeroU16;
+
 use super::context::SessionContext;
 use super::response::Slots;
 use super::state::{
@@ -15,7 +17,8 @@ use crate::decode::{AppDecodeLevel, CoreDecodeLevel};
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::BroadcastAction;
 use crate::outstation::traits::OutstationApplication;
-use crate::transport::real::writer::FrameWriter;
+use crate::phys::PhysAddr;
+use crate::transport::real::writer::{FrameFormatter, Transmission};
 use crate::transport::{FragmentAddr, Outbound, TransportData};
 use crate::util::clock::MonotonicTime;
 
@@ -40,42 +43,44 @@ impl Phase {
     pub(super) fn confirm_wait_info(&self) -> Option<ConfirmWaitInfo> {
         match &self.state {
             State::Waiting(waiting) => waiting.confirm_wait_info(),
-            State::Staged(staged) => staged.confirm_wait_info(),
+            State::Staged(staged) => staged.kind.confirm_wait_info(),
             State::InFlight => None,
         }
     }
 
-    /// Drive timers and outbound staging, and have `tx` ready with the next frame of what is
-    /// staged, logged at `level`.
+    /// Drive timers and outbound staging, and have `formatter` ready with the next span of what
+    /// is staged, logged at `level`.
     ///
-    /// A returned [`PollOutcome::Transmit`] leaves its transmission staged, until [`Self::sent`]
-    /// commits the post-send phase once its last frame is written. Until then, the next `poll`
-    /// offers the same transmission, unless an input or [`Self::reset`] discards it first.
+    /// A returned [`PollOutcome::Transmit`] leaves its transmission staged, until
+    /// [`Self::written`] commits the post-send phase once its last span is written. Until then,
+    /// the next `poll` offers the same transmission from where it got, unless an input it
+    /// processes or [`Self::reset`] discards it first.
     pub(super) fn poll<A: OutstationApplication, D: DatabaseAccess>(
         &mut self,
         slots: &mut Slots,
-        tx: &mut FrameWriter,
+        formatter: &mut FrameFormatter,
         level: CoreDecodeLevel,
         ctx: &mut SessionContext<A, D>,
     ) -> PollOutcome {
         let waiting = match self.begin(slots, ctx).on_poll(slots, ctx) {
             Active::Waiting(waiting) => waiting,
-            Active::Staged(staged) => match staged.outbound(slots, ctx.destination) {
-                Some(outbound) => match tx.prepare(outbound, level) {
-                    Ok(()) => {
+            Active::Staged(mut staged) => match staged.kind.outbound(slots, ctx.destination) {
+                Some(outbound) => match formatter.prepare(&mut staged.frames, outbound, level) {
+                    Ok(len) => {
                         self.state = State::Staged(staged);
-                        return PollOutcome::Transmit;
+                        return PollOutcome::Transmit {
+                            len,
+                            destination: outbound.destination().phys,
+                        };
                     }
                     Err(err) => {
                         tracing::error!("unable to format staged transmission: {err}");
-                        tx.abandon();
-                        staged.unstage()
+                        staged.kind.unstage()
                     }
                 },
                 None => {
                     tracing::error!("staged response missing from slot");
-                    tx.abandon();
-                    staged.unstage()
+                    staged.kind.unstage()
                 }
             },
         };
@@ -95,21 +100,34 @@ impl Phase {
     ) {
         let active = self.begin(slots, ctx);
         let next = match ctx.receive(input, app_decode_level) {
-            Some(intake) => active.on_input(slots, ctx, intake).await,
+            // a processed input drops any staged transmission, before the await, so the input's
+            // future doesn't hold it
+            Some(intake) => Active::on_input(active.into_waiting(), slots, ctx, intake).await,
+            // an ignored one keeps it, with how far it got
             None => active,
         };
         self.state = next.into();
     }
 
-    /// Commit the post-send transition once the last frame of the transmission [`Self::poll`]
-    /// returned is written. The phase stays staged until then.
-    pub(super) fn sent<A: OutstationApplication, D: DatabaseAccess>(
+    /// The span [`Self::poll`] returned was written at `now`. Returns true while the transmission
+    /// continues; after its last span, commits the post-send transition. The phase stays staged
+    /// until then.
+    pub(super) fn written<A: OutstationApplication, D: DatabaseAccess>(
         &mut self,
         ctx: &mut SessionContext<A, D>,
-    ) {
-        if let State::Staged(staged) = self.state {
-            self.state = State::Waiting(staged.on_sent(ctx));
+        now: MonotonicTime,
+    ) -> bool {
+        let State::Staged(staged) = &mut self.state else {
+            return false;
+        };
+        if let Some(next) = staged.frames.written() {
+            staged.frames = next;
+            return true;
         }
+        let kind = staged.kind;
+        ctx.enter(now);
+        self.state = State::Waiting(kind.on_sent(ctx));
+        false
     }
 
     /// Take the active phase out, leaving [`State::InFlight`] in place. If a previous `input` was
@@ -135,12 +153,33 @@ impl Phase {
 /// Outcome of [`Phase::poll`] for [`super::core::OutstationCore`] to wrap into [`super::core::Output`].
 pub(super) enum PollOutcome {
     Wait(Option<MonotonicTime>),
-    /// the next frame of the staged transmission is ready to write
-    Transmit,
+    /// the next `len` bytes of the staged transmission are ready to write to `destination`
+    Transmit {
+        len: NonZeroU16,
+        destination: PhysAddr,
+    },
 }
 
-/// A staged transmission paired with the phase it was staged from. It stays in the phase while a
-/// write is underway, until [`Phase::sent`] commits it.
+/// A staged transmission and how far its spans have got. It stays in the phase while its spans
+/// are written, until [`Phase::written`] commits it after the last one.
+#[derive(Copy, Clone, Debug)]
+struct Staged {
+    kind: StagedState,
+    frames: Transmission,
+}
+
+impl Staged {
+    /// a transmission of `kind` that hasn't started
+    fn new(kind: StagedState) -> Self {
+        Self {
+            kind,
+            frames: Transmission::START,
+        }
+    }
+}
+
+/// A staged transmission paired with the phase it was staged from: which slot it sends, where to,
+/// and what sending it commits
 #[derive(Copy, Clone, Debug)]
 enum StagedState {
     Idle(IdleTx),
@@ -270,7 +309,7 @@ impl SolTx {
 /// Active (non-in-flight) protocol phase.
 enum Active {
     Waiting(Waiting),
-    Staged(StagedState),
+    Staged(Staged),
 }
 
 impl Active {
@@ -308,17 +347,21 @@ impl Active {
         }
     }
 
-    /// Process one incoming fragment or link-layer message, dropping any previously staged tx.
+    /// The wait phase, dropping any staged transmission
+    fn into_waiting(self) -> Waiting {
+        match self {
+            Self::Waiting(waiting) => waiting,
+            Self::Staged(staged) => staged.kind.unstage(),
+        }
+    }
+
+    /// Process one incoming fragment or link-layer message from the wait phase `waiting`.
     async fn on_input<A: OutstationApplication, D: DatabaseAccess>(
-        self,
+        waiting: Waiting,
         slots: &mut Slots,
         ctx: &mut SessionContext<A, D>,
         intake: Intake<'_>,
     ) -> Self {
-        let waiting = match self {
-            Self::Waiting(waiting) => waiting,
-            Self::Staged(staged) => staged.unstage(),
-        };
         match waiting {
             Waiting::Idle => Self::idle_input(slots, ctx, intake).await,
             Waiting::SolConfirmWait(wait) => Self::sol_wait_input(wait, slots, ctx, intake).await,
@@ -574,21 +617,21 @@ impl Active {
     }
 
     fn stage_idle(tx: IdleTx) -> Self {
-        Self::Staged(StagedState::Idle(tx))
+        Self::Staged(Staged::new(StagedState::Idle(tx)))
     }
 
     fn stage_sol(wait: SolConfirmWait, to: FragmentAddr) -> Self {
-        Self::Staged(StagedState::SolWait(wait, to))
+        Self::Staged(Staged::new(StagedState::SolWait(wait, to)))
     }
 
     fn stage_unsol(wait: UnsolConfirmWait, tx: UnsolTx) -> Self {
-        Self::Staged(StagedState::UnsolWait(wait, tx))
+        Self::Staged(Staged::new(StagedState::UnsolWait(wait, tx)))
     }
 }
 
 enum State {
     Waiting(Waiting),
-    Staged(StagedState),
+    Staged(Staged),
     /// Placeholder while [`Phase::input`] owns the active phase. Observed at entry to `poll` or
     /// `input`, it means that `input` was dropped without completing and per-connection state plus
     /// the database must be reset.

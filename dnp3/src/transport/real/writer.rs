@@ -4,6 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::num::{NonZeroU16, NonZeroUsize};
+
 use scursor::WriteCursor;
 
 use crate::decode::{CoreDecodeLevel, DecodeLevel, LinkDecodeLevel};
@@ -63,237 +65,205 @@ pub(crate) fn format_segment<'a>(
     Ok((header, data))
 }
 
-/// A frame and where it goes
+/// Bytes to write and where they go
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Chunk<'a> {
     pub(crate) bytes: &'a [u8],
     pub(crate) destination: PhysAddr,
 }
 
-/// Formats a fragment, or a link status request, into link frames one at a time, and holds each
-/// frame until it's written
+/// Where the transmission of one staged fragment, or of a link status request, has got
 ///
-/// A frame is formatted once, taking the next transport sequence number if it carries data, and
-/// offered unchanged until it's written. So a write that is interrupted and repeated sends the
-/// same bytes, and no sequence number is skipped or used twice.
-///
-/// The caller owns the fragment and passes the same one for every frame of it, until the last
-/// frame is written or the transmission is abandoned.
-pub(crate) struct FrameWriter {
-    role: LinkRole,
-    local: EndpointAddress,
-    seq: Sequence,
-    buffer: [u8; MAX_LINK_FRAME_LENGTH],
-    cursor: Option<Cursor>,
+/// The owner of the transmission keeps this beside it and passes both to [`FrameFormatter`] for
+/// every span, until the last span is written or the transmission is dropped.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Transmission {
+    /// the next byte of the fragment to format; 0 is the start
+    Next(usize),
+    /// `len` bytes are formatted in the formatter's buffer and not yet written; the fragment
+    /// continues at `next`, or this span ends it
+    Ready {
+        len: NonZeroU16,
+        next: Option<NonZeroUsize>,
+    },
 }
 
-/// How far a transmission has got
-#[derive(Copy, Clone)]
-struct Cursor {
-    /// where the transmission goes, as it was when its first frame was formatted
-    destination: FragmentAddr,
-    /// how many bytes of the fragment the frames formatted so far carry. A response buffer can be
-    /// configured larger than 64 KiB, and a `u16` wouldn't make the cursor any smaller
-    offset: u32,
-    /// the length of the frame in the buffer, or 0 if the next frame isn't formatted yet
-    frame_len: u16,
-    /// whether the frame in the buffer ends the transmission
-    last: bool,
-}
+impl Transmission {
+    /// a transmission that hasn't formatted anything yet
+    pub(crate) const START: Self = Self::Next(0);
 
-impl Cursor {
-    fn start(destination: FragmentAddr) -> Self {
-        Self {
-            destination,
-            offset: 0,
-            frame_len: 0,
-            last: false,
+    /// The transmission once the span that is ready is written: where it continues, or `None`
+    /// once that span ended it
+    pub(crate) fn written(self) -> Option<Self> {
+        match self {
+            Self::Ready { next, .. } => next.map(|next| Self::Next(next.get())),
+            // nothing was ready, so nothing moves
+            Self::Next(_) => Some(self),
         }
     }
 }
 
-/// What [`FrameWriter`] did so that a frame is ready to write
-pub(crate) enum Prepared<'a> {
-    /// nothing: the frame formatted before wasn't written yet
-    Again,
-    /// formatted the next segment of the fragment: `chunk` with the transport header `header`, in
-    /// a frame with the link header `link`
+/// What [`FrameFormatter::format`] formatted, for the log
+pub(crate) enum Formatted<'a> {
+    /// a segment of the fragment: `chunk` with the transport header `header`, in a frame with the
+    /// link header `link`
     Segment {
         header: Header,
         chunk: &'a [u8],
         link: LinkHeader,
     },
-    /// formatted a frame without data, with the link header `link`
+    /// a frame without data, with the link header `link`
     HeaderOnly(LinkHeader),
 }
 
-impl FrameWriter {
+/// Formats the spans of link frames that carry a fragment, or a link status request, into its
+/// buffer, one span at a time
+///
+/// A span is formatted once, taking the next transport sequence number for each data frame it
+/// holds, and offered unchanged until it's written. So a write that is interrupted and repeated
+/// sends the same bytes, and no sequence number is skipped or used twice. Today a span is one
+/// frame.
+///
+/// It keeps nothing about a transmission: [`Transmission`] says where one has got.
+pub(crate) struct FrameFormatter {
+    role: LinkRole,
+    local: EndpointAddress,
+    seq: Sequence,
+    buffer: [u8; MAX_LINK_FRAME_LENGTH],
+}
+
+impl FrameFormatter {
     pub(crate) fn new(role: LinkRole, local: EndpointAddress) -> Self {
         Self {
             role,
             local,
             seq: Sequence::default(),
             buffer: [0; MAX_LINK_FRAME_LENGTH],
-            cursor: None,
         }
     }
 
-    /// Have the next frame of `outbound` ready to write, logging at `level` what that formats
+    /// Have the next span of `outbound` ready to write, logging at `level` what that formats, and
+    /// return its length
     ///
-    /// The fragment is logged when its first frame is formatted. A frame offered again isn't
-    /// logged again.
+    /// The fragment is logged when its first span is formatted. A span offered again isn't logged
+    /// again.
     pub(crate) fn prepare(
         &mut self,
+        tx: &mut Transmission,
         outbound: Outbound<'_>,
         level: CoreDecodeLevel,
-    ) -> Result<(), LinkFault> {
-        let prepared = match outbound {
-            Outbound::Fragment { destination, bytes } => {
-                if self.cursor.is_none() {
-                    log_fragment(level.application, bytes);
-                }
-                self.prepare_segment(destination, bytes)?
-            }
-            Outbound::LinkStatusRequest { destination } => {
-                self.prepare_link_status_request(destination)?
-            }
-        };
-        match prepared {
-            Prepared::Again => {}
-            Prepared::Segment {
+    ) -> Result<NonZeroU16, LinkFault> {
+        if let (Transmission::START, Outbound::Fragment { bytes, .. }) = (*tx, outbound) {
+            log_fragment(level.application, bytes);
+        }
+        let (len, formatted) = self.format(tx, outbound)?;
+        match formatted {
+            None => {}
+            Some(Formatted::Segment {
                 header,
                 chunk,
                 link,
-            } => {
+            }) => {
                 if level.transport.enabled() {
                     tracing::info!(
                         "TRANSPORT TX - {}",
                         SegmentDisplay::new(header, chunk, level.transport)
                     );
                 }
-                self.log_frame(link, level.link);
+                self.log_frame(link, len, level.link);
             }
-            Prepared::HeaderOnly(link) => self.log_frame(link, level.link),
+            Some(Formatted::HeaderOnly(link)) => self.log_frame(link, len, level.link),
         }
-        Ok(())
+        Ok(len)
     }
 
-    /// Have the next frame of `fragment` ready to write. The first frame sets where the fragment
-    /// goes, so `destination` is ignored for the frames after it
-    pub(crate) fn prepare_segment<'a>(
+    /// Have the next span of `outbound` ready to write unless `tx` says one is, returning its
+    /// length and what was formatted, if anything
+    pub(crate) fn format<'a>(
         &mut self,
-        destination: FragmentAddr,
+        tx: &mut Transmission,
+        outbound: Outbound<'a>,
+    ) -> Result<(NonZeroU16, Option<Formatted<'a>>), LinkFault> {
+        let offset = match *tx {
+            Transmission::Ready { len, .. } => return Ok((len, None)),
+            Transmission::Next(offset) => offset,
+        };
+        let (len, next, formatted) = match outbound {
+            Outbound::Fragment { destination, bytes } => {
+                self.format_segment(destination.link, bytes, offset)?
+            }
+            Outbound::LinkStatusRequest { destination } => {
+                let header = LinkHeader::request_link_status(
+                    self.role.dir_bit(),
+                    destination.link,
+                    self.local,
+                );
+                let mut writer = WriteCursor::new(&mut self.buffer);
+                let len = frame_len(format_header_only(header, &mut writer)?.frame)?;
+                (len, None, Formatted::HeaderOnly(header))
+            }
+        };
+        *tx = Transmission::Ready { len, next };
+        Ok((len, Some(formatted)))
+    }
+
+    /// Format the segment of `fragment` that starts at byte `offset`, returning its frame's
+    /// length and where the fragment continues
+    fn format_segment<'a>(
+        &mut self,
+        destination: EndpointAddress,
         fragment: &'a [u8],
-    ) -> Result<Prepared<'a>, LinkFault> {
-        let cursor = self.cursor.unwrap_or(Cursor::start(destination));
-        if cursor.frame_len != 0 {
-            return Ok(Prepared::Again);
-        }
-        let start = usize::try_from(cursor.offset).map_err(|_| LogicError::Size)?;
-        let rest = fragment.get(start..).unwrap_or_default();
+        offset: usize,
+    ) -> Result<(NonZeroU16, Option<NonZeroUsize>, Formatted<'a>), LinkFault> {
+        let rest = fragment.get(offset..).unwrap_or_default();
         let (chunk, after) = rest
             .split_at_checked(MAX_APP_BYTES_PER_FRAME)
             .unwrap_or((rest, &[]));
-        // checked before the frame takes a sequence number
-        let offset =
-            u32::try_from(start.saturating_add(chunk.len())).map_err(|_| LogicError::Size)?;
         let position = Position {
-            first: cursor.offset == 0,
+            first: offset == 0,
             last: after.is_empty(),
         };
+        // a segment with more after it is full, so the next offset isn't 0
+        let next = NonZeroUsize::new(offset.saturating_add(chunk.len())).filter(|_| !position.last);
         let mut writer = WriteCursor::new(&mut self.buffer);
         let (header, data) = format_segment(
             self.role,
             self.local,
-            cursor.destination.link,
+            destination,
             &mut self.seq,
             position,
             chunk,
             &mut writer,
         )?;
         let link = data.header();
-        self.cursor = Some(Cursor {
-            offset,
-            frame_len: frame_len(data.frame)?,
-            last: position.last,
-            ..cursor
-        });
-        Ok(Prepared::Segment {
-            header,
-            chunk,
-            link,
-        })
+        let len = frame_len(data.frame)?;
+        Ok((
+            len,
+            next,
+            Formatted::Segment {
+                header,
+                chunk,
+                link,
+            },
+        ))
     }
 
-    /// Have a link status request to `destination` ready to write
-    pub(crate) fn prepare_link_status_request(
-        &mut self,
-        destination: FragmentAddr,
-    ) -> Result<Prepared<'static>, LinkFault> {
-        let cursor = self.cursor.unwrap_or(Cursor::start(destination));
-        if cursor.frame_len != 0 {
-            return Ok(Prepared::Again);
-        }
-        let header = LinkHeader::request_link_status(
-            self.role.dir_bit(),
-            cursor.destination.link,
-            self.local,
-        );
-        let mut writer = WriteCursor::new(&mut self.buffer);
-        let frame_len = frame_len(format_header_only(header, &mut writer)?.frame)?;
-        self.cursor = Some(Cursor {
-            frame_len,
-            last: true,
-            ..cursor
-        });
-        Ok(Prepared::HeaderOnly(header))
+    /// The `len` bytes formatted last
+    pub(crate) fn bytes(&self, len: NonZeroU16) -> &[u8] {
+        self.buffer
+            .get(..usize::from(len.get()))
+            .unwrap_or_default()
     }
 
-    /// The frame ready to write, and where it goes: empty if none is
-    pub(crate) fn frame(&self) -> Chunk<'_> {
-        let (len, destination) = self
-            .cursor
-            .map_or((0, PhysAddr::NONE), |x| (x.frame_len, x.destination.phys));
-        Chunk {
-            bytes: self.buffer.get(..usize::from(len)).unwrap_or_default(),
-            destination,
-        }
-    }
-
-    /// Retire the frame that was ready, now that it's written, returning true if it ended the
-    /// transmission
-    pub(crate) fn written(&mut self) -> bool {
-        let Some(cursor) = &mut self.cursor else {
-            return false;
-        };
-        if cursor.frame_len == 0 {
-            return false;
-        }
-        if cursor.last {
-            self.cursor = None;
-            return true;
-        }
-        cursor.frame_len = 0;
-        false
-    }
-
-    /// Drop the transmission in progress, keeping the sequence number
-    pub(crate) fn abandon(&mut self) {
-        self.cursor = None;
-    }
-
-    /// Drop the transmission in progress and start the sequence over, between communication
-    /// sessions
+    /// Start the sequence over, between communication sessions
     pub(crate) fn reset(&mut self) {
-        self.cursor = None;
         self.seq.reset();
     }
 
-    fn log_frame(&self, header: LinkHeader, level: LinkDecodeLevel) {
+    fn log_frame(&self, header: LinkHeader, len: NonZeroU16, level: LinkDecodeLevel) {
         if level.enabled() {
             let payload = self
-                .frame()
-                .bytes
+                .bytes(len)
                 .get(LINK_HEADER_LENGTH..)
                 .unwrap_or_default();
             tracing::info!("LINK TX - {}", LinkDisplay::new(header, payload, level));
@@ -301,9 +271,12 @@ impl FrameWriter {
     }
 }
 
-/// The length of a frame formatted into the 292-byte buffer, which always fits
-fn frame_len(frame: &[u8]) -> Result<u16, LogicError> {
-    u16::try_from(frame.len()).map_err(|_| LogicError::Size)
+/// The length of a frame formatted into the 292-byte buffer, which always fits and is never empty
+fn frame_len(frame: &[u8]) -> Result<NonZeroU16, LogicError> {
+    u16::try_from(frame.len())
+        .ok()
+        .and_then(NonZeroU16::new)
+        .ok_or(LogicError::Size)
 }
 
 impl TransportWrite for Writer {

@@ -23,6 +23,9 @@ use crate::util::clock::MonotonicTime;
 pub(super) struct SessionContext<A: OutstationApplication, D: DatabaseAccess> {
     pub(super) config: SessionConfig,
     pub(super) parse_options: ParseOptions,
+    /// Where unsolicited responses and link status requests go, read for each of their frames.
+    /// The driver sets it between communication sessions only, so a transmission's frames all go
+    /// to the same place
     pub(super) destination: FragmentAddr,
     pub(super) state: SessionState,
     pub(super) keep_alive: KeepAlive,

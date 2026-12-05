@@ -125,11 +125,14 @@ impl<A: OutstationApplication> OutstationTask<A> {
         self.driver.control.enabled
     }
 
+    /// The link address unsolicited responses and link status requests go to, set between
+    /// communication sessions only
     pub(crate) fn change_master_address(&mut self, address: EndpointAddress) {
         self.core.change_master_address(address);
     }
 
-    /// Where unsolicited responses and link status requests go, such as the remote of a UDP socket
+    /// Where unsolicited responses and link status requests go, such as the remote of a UDP
+    /// socket, set between communication sessions only
     pub(crate) fn set_destination(&mut self, phys: PhysAddr) {
         self.core.set_destination(phys);
     }
@@ -175,7 +178,7 @@ impl<A: OutstationApplication> OutstationTask<A> {
     ) -> Result<R, RunError> {
         let mut task = std::mem::DropGuard::new(self, Self::reset);
         let mut cancel = pin!(cancel);
-        // how much of the frame being written this connection has taken
+        // how much of the bytes being written this connection has taken
         let mut progress = WriteProgress::default();
         // unlike the master's, every step writes or waits, and both see a shutdown
         loop {
@@ -230,7 +233,7 @@ impl Driver {
     /// Poll the core, write the transmission it offers or wait, and hand it any input, unless
     /// `cancel` resolves first
     ///
-    /// `progress` is how much of the frame the connection has taken, kept from one step to the
+    /// `progress` is how much of the bytes the connection has taken, kept from one step to the
     /// next.
     async fn step<A: OutstationApplication, R, F: Future<Output = R>>(
         &mut self,
@@ -272,8 +275,7 @@ impl Driver {
         .await
     }
 
-    /// Write the frames of the transmission whose first frame `tx` offers, starting where
-    /// `progress` says
+    /// Write the transmission whose first bytes `tx` offers, starting where `progress` says
     async fn transmit<A: OutstationApplication>(
         &mut self,
         io: &mut PhysLayer,
@@ -327,11 +329,11 @@ impl Driver {
     }
 }
 
-/// Write the frame `tx` offers and each frame the core offers after it, telling the core each one
-/// is written, until the last frame of the transmission is
+/// Write the bytes `tx` offers and those the core offers after them, telling the core each time
+/// they're written, until the last bytes of the transmission are
 ///
-/// `progress` records how much of the frame being written the stream took, so a dropped call
-/// followed by another resumes the frame where it stopped.
+/// `progress` records how much of the bytes being written the stream took, so a dropped call
+/// followed by another resumes them where it stopped.
 async fn write_frames<A: OutstationApplication>(
     io: &mut PhysLayer,
     progress: &mut WriteProgress,
@@ -340,13 +342,15 @@ async fn write_frames<A: OutstationApplication>(
     mut tx: Transmit<'_, A, SilentDatabase>,
 ) -> Result<(), std::io::Error> {
     loop {
-        let frame = tx.frame();
-        io.write_frame(frame.bytes, frame.destination, progress, level)
+        let chunk = tx.bytes();
+        io.write_frame(chunk.bytes, chunk.destination, progress, level)
             .await?;
-        let Some(core) = tx.written(now(clock)) else {
+        // nothing runs between the write and the next poll, so they share one reading
+        let now = now(clock);
+        let Some(core) = tx.written(now) else {
             return Ok(());
         };
-        let Output::Transmit(next) = core.poll(now(clock)) else {
+        let Output::Transmit(next) = core.poll(now) else {
             return Ok(());
         };
         tx = next;

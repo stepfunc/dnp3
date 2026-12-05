@@ -20,9 +20,11 @@
 //!
 //! A step fails when the core stops making progress: when it is polled more than
 //! [`POLLS_PER_INSTANT`] times at one instant, not counting the polls for the frames after the
-//! first of a response, or when [`CoreHarness::advance`] polls it at a deadline and it returns one
-//! that isn't later. The harness also bounds the test's wall-clock time, for a call that never
-//! returns.
+//! first of a response, which are bounded by the most frames a response of the configured sizes
+//! needs; or when [`CoreHarness::advance`] polls it at a deadline and it returns one that isn't
+//! later. It also fails when the core waits with a response partly sent, or when the end of a
+//! transmission that `written` reports disagrees with the frame's FIN. The harness also bounds the
+//! test's wall-clock time, for a call that never returns.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -34,6 +36,7 @@ use std::time::Duration;
 use super::core::{Output, OutstationCore};
 use crate::app::control::CommandStatus;
 use crate::decode::{AppDecodeLevel, CoreDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
+use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::BroadcastConfirmMode;
 use crate::link::test_data;
 use crate::outstation::config::OutstationConfig;
@@ -47,6 +50,7 @@ use crate::outstation::BufferState;
 use crate::phys::PhysAddr;
 use crate::transport::{Fragment, FragmentAddr, FragmentInfo, TransportData};
 use crate::util::clock::{MonotonicTime, Now};
+use crate::util::div_ceil;
 use crate::util::test_support::{poll_once, WallClockBound};
 
 /// the decode level the core logs at: requests and responses in the most detail, frames not at all
@@ -79,8 +83,8 @@ pub(crate) struct CoreHarness {
     source: FragmentAddr,
     /// what the core transmitted that the test hasn't looked at yet, oldest first
     sent: VecDeque<Sent>,
-    /// the data of the frames of a fragment the core hasn't sent the last frame of
-    partial: Vec<u8>,
+    /// the most frames a response needs, from the largest configured response size
+    frames_per_response: usize,
     /// the deadline the core returned when it last waited
     deadline: Option<MonotonicTime>,
     events: EventReceiver,
@@ -116,6 +120,13 @@ pub(crate) fn new_harness_with_application<F: FnOnce(&mut ApplicationData)>(
     setup: F,
 ) -> CoreHarness {
     CoreHarness::new(config, default_database(), setup)
+}
+
+/// The frames of a response the core hasn't written the last frame of
+#[derive(Debug, Default, PartialEq)]
+struct Partial {
+    data: Vec<u8>,
+    frames: usize,
 }
 
 /// The polls of one step at the latest instant it polled at
@@ -193,6 +204,10 @@ impl CoreHarness {
             link: config.master_address,
             phys: PhysAddr::NONE,
         };
+        let largest = config
+            .solicited_buffer_size
+            .value()
+            .max(config.unsolicited_buffer_size.value());
 
         let mut harness = Self {
             core,
@@ -201,7 +216,7 @@ impl CoreHarness {
             requests_from_idle: settings.requests_from_idle,
             source,
             sent: VecDeque::new(),
-            partial: Vec::new(),
+            frames_per_response: div_ceil::<MAX_APP_BYTES_PER_FRAME>(largest),
             deadline: None,
             events,
             _bound: bound,
@@ -300,36 +315,55 @@ impl CoreHarness {
     /// Poll the core, recording each transmission and reporting each of its frames written at the
     /// time on the clock then, until the core waits; returns the deadline it waits for
     fn run_until_idle(&mut self, progress: &mut Progress) -> Option<MonotonicTime> {
+        let mut partial = Partial::default();
         loop {
             let now = read_clock(&self.application_data);
-            // the next frame of a response is progress, however long the response is
-            if self.partial.is_empty() {
+            // the next frame of a response is progress, bounded by the response's size instead
+            if partial.frames == 0 {
                 progress.poll_at(now);
             }
             match self.core.poll(at(now)) {
                 Output::Wait(deadline) => {
+                    assert_eq!(
+                        partial,
+                        Partial::default(),
+                        "the outstation waited with a response partly sent"
+                    );
                     self.deadline = deadline;
                     return deadline;
                 }
                 Output::Transmit(tx) => {
-                    let frame = tx.frame().bytes.to_vec();
-                    tx.written(at(read_clock(&self.application_data)));
-                    self.collect(&frame);
+                    let frame = tx.bytes().bytes.to_vec();
+                    let ended = tx.written(at(read_clock(&self.application_data))).is_none();
+                    self.collect(&frame, ended, &mut partial);
                 }
             }
         }
     }
 
-    /// Record a frame the core wrote: a link status request, or a segment of a response, which is
-    /// recorded once its last segment is
-    fn collect(&mut self, frame: &[u8]) {
+    /// Record a frame the core wrote, which `ended` its transmission or not: a link status
+    /// request, or a segment of a response, which is recorded once its last segment is
+    fn collect(&mut self, frame: &[u8], ended: bool, partial: &mut Partial) {
         match test_data::user_data(frame) {
-            None => self.sent.push_back(Sent::LinkStatusRequest),
+            None => {
+                assert!(ended, "a link status request didn't end its transmission");
+                self.sent.push_back(Sent::LinkStatusRequest);
+            }
             Some((header, data)) => {
-                self.partial.extend(data);
+                assert_eq!(
+                    ended, header.fin,
+                    "FIN disagrees with the end of the transmission"
+                );
+                partial.frames = partial.frames.saturating_add(1);
+                assert!(
+                    partial.frames <= self.frames_per_response,
+                    "a response took more than {} frames",
+                    self.frames_per_response
+                );
+                partial.data.extend(data);
                 if header.fin {
-                    self.sent
-                        .push_back(Sent::Fragment(std::mem::take(&mut self.partial)));
+                    let response = std::mem::take(partial);
+                    self.sent.push_back(Sent::Fragment(response.data));
                 }
             }
         }

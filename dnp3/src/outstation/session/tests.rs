@@ -189,7 +189,7 @@ fn send_expect_fragment<A: OutstationApplication, D: DatabaseAccess>(
 fn response_segment<A: OutstationApplication, D: DatabaseAccess>(
     tx: &Transmit<'_, A, D>,
 ) -> (transport::Header, Vec<u8>) {
-    let frame = tx.frame().bytes;
+    let frame = tx.bytes().bytes;
     assert_eq!(frame[4..6], MASTER.raw_value().to_le_bytes());
     test_data::user_data(frame).expect("unexpected link status")
 }
@@ -273,18 +273,12 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
 fn offered<A: OutstationApplication, D: DatabaseAccess>(
     tx: &Transmit<'_, A, D>,
 ) -> (Vec<u8>, PhysAddr) {
-    let frame = tx.frame();
-    (frame.bytes.to_vec(), frame.destination)
+    let chunk = tx.bytes();
+    (chunk.bytes.to_vec(), chunk.destination)
 }
 
-// catches a dropped `Transmit` whose frame is formatted again, taking another transport sequence
-// number; frames that go where the core sends unsolicited responses rather than to the master
-// whose request they answer; and a confirm wait entered, or its deadline armed, by a frame other
-// than the last
-#[test]
-fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_confirm_wait() {
-    let clock = TestClock::new();
-    let info = RecordingInfo::default();
+/// A database whose class 1 events fill a response of three frames
+fn three_frames_of_events() -> DatabaseHandle {
     let db = new_db_with(EventBufferConfig::all_types(200));
     db.with_database_silent(|db| {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
@@ -293,25 +287,56 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
             db.update(0, &update, UpdateOptions::default());
         }
     });
+    db
+}
+
+/// READ class 1 (g60v2, qualifier 0x06) with sequence 0
+const READ_CLASS_1: [u8; 5] = [0xC0, 0x01, 60, 2, 0x06];
+
+/// The UDP address of a peer on the local network, whose host part is `host`
+fn udp_peer(host: u8) -> PhysAddr {
+    PhysAddr::from(SocketAddr::from(([192, 168, 0, host], 20000)))
+}
+
+/// `data` as a fragment from `source`
+fn fragment_from(source: FragmentAddr, data: &[u8]) -> TransportData<'_> {
+    TransportData::Fragment(Fragment {
+        info: FragmentInfo::new(source, None),
+        data,
+    })
+}
+
+/// A link status response from the master, which the core ignores
+fn ignored_link_message() -> TransportData<'static> {
+    TransportData::LinkLayerMessage(LinkLayerMessage {
+        source: MASTER,
+        message: LinkLayerMessageType::LinkStatusResponse,
+    })
+}
+
+// catches a dropped `Transmit` whose frame is formatted again, taking another transport sequence
+// number; frames that go where the core sends unsolicited responses rather than to the master
+// whose request they answer; a confirm wait entered, or its deadline armed, by a frame other than
+// the last, or a `written` that reports the end of the transmission after another frame; and an
+// ignored input between frames that restarts the fragment, after a written frame or a dropped one
+#[test]
+fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_confirm_wait() {
+    let clock = TestClock::new();
+    let info = RecordingInfo::default();
     let mut core = OutstationCore::new(
         &base_config(),
-        db,
+        three_frames_of_events(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         info.clone(),
         clock.monotonic(),
     );
 
-    // READ class 1 from a UDP master: 200 events need three frames
+    // READ class 1 from a UDP master
     let master = FragmentAddr {
         link: MASTER,
-        phys: PhysAddr::from(SocketAddr::from(([192, 168, 0, 2], 20000))),
+        phys: udp_peer(2),
     };
-    let read_class_1 = [0xC0, 0x01, 60, 2, 0x06];
-    let request = TransportData::Fragment(Fragment {
-        info: FragmentInfo::new(master, None),
-        data: &read_class_1,
-    });
-    run_sync_input(&mut core, &clock, request);
+    run_sync_input(&mut core, &clock, fragment_from(master, &READ_CLASS_1));
     assert_eq!(
         info.take(),
         vec![InfoEvent::RequestFromIdle(FunctionCode::Read, 0)]
@@ -321,7 +346,8 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
         panic!("expected the first frame");
     };
     let first = offered(&tx);
-    tx.written(clock.now());
+    assert!(tx.written(clock.now()).is_some());
+    run_sync_input(&mut core, &clock, ignored_link_message());
 
     // the write of the middle frame doesn't complete
     let middle = {
@@ -330,12 +356,13 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
         };
         offered(&tx)
     };
+    run_sync_input(&mut core, &clock, ignored_link_message());
     clock.advance(Duration::from_secs(1));
     let Output::Transmit(tx) = core.poll(clock.now()) else {
         panic!("expected the middle frame again");
     };
     assert_eq!(offered(&tx), middle);
-    tx.written(clock.now());
+    assert!(tx.written(clock.now()).is_some());
 
     let Output::Transmit(tx) = core.poll(clock.now()) else {
         panic!("expected the last frame");
@@ -343,7 +370,7 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
     let last = offered(&tx);
     assert_eq!(info.take(), vec![]);
     let written = clock.advance(Duration::from_secs(1));
-    tx.written(clock.now());
+    assert!(tx.written(clock.now()).is_none());
     assert_eq!(info.take(), vec![InfoEvent::EnterSolWait(0)]);
 
     // FIR with sequence 0, sequence 1, FIN with sequence 2
@@ -356,6 +383,48 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
         deadline,
         Some(written.saturating_add(Duration::from_secs(5)))
     );
+}
+
+// catches frames of a solicited response that go where the core sends unsolicited responses, or to
+// where a later input came from, rather than to the master whose request they answer
+#[test]
+fn every_frame_of_a_solicited_response_goes_to_the_master_that_asked() {
+    let clock = TestClock::new();
+    let mut config = base_config();
+    config.respond_to_any_master = true;
+    let mut core = OutstationCore::new(
+        &config,
+        three_frames_of_events(),
+        DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
+        NullApplication,
+        clock.monotonic(),
+    );
+    let asked = FragmentAddr {
+        link: EndpointAddress::raw(5),
+        phys: udp_peer(2),
+    };
+    let other = FragmentAddr {
+        link: EndpointAddress::raw(7),
+        phys: udp_peer(3),
+    };
+    run_sync_input(&mut core, &clock, fragment_from(asked, &READ_CLASS_1));
+
+    let mut destinations = Vec::new();
+    loop {
+        let Output::Transmit(tx) = core.poll(clock.now()) else {
+            panic!("expected the next frame");
+        };
+        let (frame, phys) = offered(&tx);
+        destinations.push((frame[4..6].to_vec(), phys));
+        if tx.written(clock.now()).is_none() {
+            break;
+        }
+        // too short to parse, from another master, so the core ignores it
+        run_sync_input(&mut core, &clock, fragment_from(other, &[0xC0]));
+    }
+
+    let to_asked = (asked.link.raw_value().to_le_bytes().to_vec(), asked.phys);
+    assert_eq!(destinations, vec![to_asked; 3]);
 }
 
 #[test]
