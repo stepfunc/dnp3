@@ -718,15 +718,18 @@ impl MasterApplication for StallsOnce {
 }
 
 // catches an unsolicited response remembered before it's delivered: the outstation's retry would
-// be taken for a duplicate and never delivered
+// be taken for a duplicate and never delivered. Also catches a dropped delivery that keeps the task
+// in progress, or leaves its end for the next poll to report as a task boundary
 #[test]
-fn an_unsolicited_response_whose_delivery_is_dropped_is_delivered_again() {
+fn a_dropped_unsolicited_delivery_drops_the_task_and_is_delivered_again() {
     let _bound = WallClockBound::new();
     let duplicate = Rc::new(Cell::new(None));
     let mut core = core(StallsOnce {
         stall: true,
         duplicate: duplicate.clone(),
     });
+    let mut rx = queue_read(&mut core, ReadRequest::new().add_classes(Classes::class0()));
+    send(&mut core, START);
     let fragment = null_unsolicited(0);
     {
         let frames = response_frames(OUTSTATION, &mut TransportSequence::default(), &fragment);
@@ -735,6 +738,8 @@ fn an_unsolicited_response_whose_delivery_is_dropped_is_delivered_again() {
         assert!(poll_once(fut).is_pending());
     }
 
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
+    assert_eq!(poll(&mut core, START), Polled::Wait(None));
     receive(&mut core, &fragment, START);
     assert_eq!(duplicate.get(), Some(false));
 }
