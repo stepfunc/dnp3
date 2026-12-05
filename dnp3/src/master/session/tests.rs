@@ -18,7 +18,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
 
-use super::core::{MasterCore, Output, ReadStep};
+use super::core::MasterCore;
 use super::core_harness::{
     link_status_from, read_input, response_frames, stream, write_transmission,
 };
@@ -54,6 +54,7 @@ use crate::master::{
 use crate::phys::PhysAddr;
 use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence as TransportSequence;
+use crate::transport::real::token::{Core, Output, ReadStep};
 use crate::transport::real::writer::{Chunk, Transmission};
 use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
@@ -162,7 +163,7 @@ fn poll<A: MasterApplication, S: Completions>(core: &mut MasterCore<A, S>, now: 
     match core.poll(now) {
         Output::Transmit(_) => Polled::Transmit,
         Output::Wait { deadline, .. } => Polled::Wait(deadline),
-        Output::Repoll => Polled::Repoll,
+        Output::Repoll(()) => Polled::Repoll,
     }
 }
 
@@ -197,7 +198,7 @@ fn last_block_response(seq: u8) -> Vec<u8> {
 fn send<A: MasterApplication, S: Completions>(core: &mut MasterCore<A, S>, now: Now) -> Sent {
     match core.poll(now) {
         Output::Transmit(tx) => write_transmission(tx, now).1,
-        Output::Wait { .. } | Output::Repoll => panic!("nothing to transmit"),
+        Output::Wait { .. } | Output::Repoll(()) => panic!("nothing to transmit"),
     }
 }
 
@@ -717,15 +718,18 @@ impl MasterApplication for StallsOnce {
 }
 
 // catches an unsolicited response remembered before it's delivered: the outstation's retry would
-// be taken for a duplicate and never delivered
+// be taken for a duplicate and never delivered. Also catches a dropped delivery that keeps the task
+// in progress, or leaves its end for the next poll to report as a task boundary
 #[test]
-fn an_unsolicited_response_whose_delivery_is_dropped_is_delivered_again() {
+fn a_dropped_unsolicited_delivery_drops_the_task_and_is_delivered_again() {
     let _bound = WallClockBound::new();
     let duplicate = Rc::new(Cell::new(None));
     let mut core = core(StallsOnce {
         stall: true,
         duplicate: duplicate.clone(),
     });
+    let mut rx = queue_read(&mut core, ReadRequest::new().add_classes(Classes::class0()));
+    send(&mut core, START);
     let fragment = null_unsolicited(0);
     {
         let frames = response_frames(OUTSTATION, &mut TransportSequence::default(), &fragment);
@@ -734,6 +738,8 @@ fn an_unsolicited_response_whose_delivery_is_dropped_is_delivered_again() {
         assert!(poll_once(fut).is_pending());
     }
 
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
+    assert_eq!(poll(&mut core, START), Polled::Wait(None));
     receive(&mut core, &fragment, START);
     assert_eq!(duplicate.get(), Some(false));
 }
@@ -2023,7 +2029,10 @@ fn a_held_reply_goes_ahead_of_a_newly_scheduled_request_whose_first_frame_waits_
     };
     assert_eq!(owned(tx.bytes()), reply);
     // the READ, with sequence 0, class 0, is formatted, and none of its frames
-    assert_eq!(tx.formatting(), (Some((Some(5), Transmission::START)), 0));
+    assert_eq!(
+        tx.core().formatting(),
+        (Some((Some(5), Transmission::START)), 0)
+    );
     let core = tx.written(START).unwrap();
     assert_eq!(
         send(core, START),

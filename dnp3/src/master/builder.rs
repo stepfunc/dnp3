@@ -23,7 +23,6 @@ use super::{AssociationConfig, AssociationError, MasterApplication};
 use crate::app::Period;
 use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode};
 use crate::phys::PhysAddr;
-use crate::session::Session;
 use crate::tcp::client::ClientTask;
 use crate::tcp::TcpClient;
 use crate::transport::real::reader::ReceiveConfig;
@@ -334,7 +333,7 @@ impl PhysLayerKind {
     )]
     fn run<A: MasterApplication>(self, setup: Setup<A>) -> impl Future<Output = ()> {
         async move {
-            let session = Session::new(setup.into_inner(self.receive_config()));
+            let session = setup.into_inner(self.receive_config());
             match self {
                 Self::Tcp(client) => {
                     let name = client.handler.endpoint_span_name();

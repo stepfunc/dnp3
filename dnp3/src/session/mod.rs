@@ -12,7 +12,6 @@ pub(crate) mod io;
 use std::future::Future;
 
 use crate::app::Shutdown;
-use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::EndpointAddress;
 use crate::master::session::task::MasterTask;
 use crate::master::MasterApplication;
@@ -117,91 +116,38 @@ impl<A: OutstationApplication> RoleSession for OutstationTask<A> {
     }
 }
 
-/// A master or outstation session, with the waits every connection shares
-///
-/// Allows for the sharing of connection code (e.g. TCP/TLS client + serial)
-/// between masters and outstations
-pub(crate) struct Session<S: RoleSession> {
-    inner: S,
-}
-
-impl<S: RoleSession> Session<S> {
-    pub(crate) fn new(inner: S) -> Self {
-        Self { inner }
-    }
-
-    /// True once shutdown is requested, or every handle is dropped
-    pub(crate) fn is_shutdown(&self) -> bool {
-        self.inner.is_shutdown()
-    }
-
-    /// An observer of the shutdown signal, for waits that don't poll the session
-    pub(crate) fn shutdown_listener(&self) -> ShutdownListener {
-        self.inner.shutdown_listener()
-    }
-
-    /// End the session for good once it has stopped: requests still queued fail with `Shutdown`
-    pub(crate) fn finish(self) -> impl Future<Output = ()> {
-        self.inner.finish()
-    }
-
-    pub(crate) fn enabled(&self) -> Enabled {
-        self.inner.enabled()
-    }
-
-    pub(crate) async fn process_next_message(&mut self) -> Result<(), StopReason> {
-        self.inner.process_next_message().await
-    }
-
-    /// Run a session on the physical layer `io` that a connection opened with `settings`
-    pub(crate) fn run<'a>(
-        &'a mut self,
-        io: &'a mut PhysLayer,
-        settings: SessionSettings,
-    ) -> impl Future<Output = RunError> + 'a {
-        self.inner.run(io, settings)
-    }
-
-    pub(crate) async fn wait_for_enabled(&mut self) -> Result<(), Shutdown> {
-        loop {
-            if self.enabled() == Enabled::Yes {
-                return Ok(());
-            }
-
-            if let Err(StopReason::Shutdown) = self.process_next_message().await {
-                return Err(Shutdown);
-            }
+/// Wait until `session` is enabled, or fail if it's shut down meanwhile
+pub(crate) async fn wait_for_enabled<S: RoleSession>(session: &mut S) -> Result<(), Shutdown> {
+    loop {
+        if session.enabled() == Enabled::Yes {
+            return Ok(());
         }
-    }
 
-    pub(crate) async fn wait_for_retry(&mut self, duration: Duration) -> Result<(), StopReason> {
-        let deadline = deadline(tokio::time::Instant::now(), duration);
-
-        loop {
-            tokio::select! {
-                result = self.process_next_message() => {
-                   result?;
-                   if self.enabled() == Enabled::No {
-                       return Err(StopReason::Disable)
-                   }
-                }
-                _ = tokio::time::sleep_until(deadline) => {
-                   return Ok(());
-                }
-            }
+        if let Err(StopReason::Shutdown) = session.process_next_message().await {
+            return Err(Shutdown);
         }
     }
 }
 
-impl<A: MasterApplication> Session<MasterTask<A>> {
-    /// Run a master session on the physical layer `io` of a connection identified by the link
-    /// `header` it received first, if any, which the session processes first
-    pub(crate) fn run_with_header<'a>(
-        &'a mut self,
-        io: &'a mut PhysLayer,
-        header: Option<[u8; LINK_HEADER_LENGTH]>,
-    ) -> impl Future<Output = RunError> + 'a {
-        self.inner.run(io, header)
+/// Wait `duration` before `session` tries again, unless it's disabled or shut down meanwhile
+pub(crate) async fn wait_for_retry<S: RoleSession>(
+    session: &mut S,
+    duration: Duration,
+) -> Result<(), StopReason> {
+    let deadline = deadline(tokio::time::Instant::now(), duration);
+
+    loop {
+        tokio::select! {
+            result = session.process_next_message() => {
+               result?;
+               if session.enabled() == Enabled::No {
+                   return Err(StopReason::Disable)
+               }
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+               return Ok(());
+            }
+        }
     }
 }
 
@@ -217,14 +163,17 @@ mod tests {
     #[tokio::test]
     async fn retry_wait_accepts_a_delay_too_long_to_represent() {
         let (channel, rx) = MasterChannel::<NullHandler>::create(DEFAULT_QUEUE_SIZE);
-        let mut session = Session::new(MasterTask::new(
+        let mut session = MasterTask::new(
             Enabled::Yes,
             ReceiveConfig::stream(LinkConfig::test()),
             MasterChannelConfig::new(MasterConfig::new(EndpointAddress::raw(1))),
             rx,
-        ));
+        );
 
-        let (result, _) = tokio::join!(session.wait_for_retry(Duration::MAX), channel.disable());
+        let (result, _) = tokio::join!(
+            wait_for_retry(&mut session, Duration::MAX),
+            channel.disable()
+        );
         assert!(matches!(result, Err(StopReason::Disable)));
     }
 }

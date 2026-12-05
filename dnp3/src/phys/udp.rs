@@ -334,7 +334,6 @@ mod tests {
     use crate::master::session::task::MasterTask;
     use crate::master::MasterChannelConfig;
     use crate::phys::{PhysLayer, WriteProgress};
-    use crate::session::{Session, SessionSettings};
     use crate::transport::real::reader::ReceiveConfig;
     use crate::util::lifecycle::Enabled;
     use crate::util::test_support::{MASTER_REPLY, OUTSTATION_REQUEST};
@@ -650,12 +649,12 @@ mod tests {
         let (_channel, rx) = crate::master::UdpMasterChannel::<
             crate::master::test_fixtures::NullHandler,
         >::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
-        let mut session = Session::new(MasterTask::new(
+        let mut session = MasterTask::new(
             Enabled::Yes,
             ReceiveConfig::udp(LinkConfig::datagram(LinkErrorMode::Discard)),
             MasterChannelConfig::new(crate::master::MasterConfig::new(EndpointAddress::raw(1))),
             rx,
-        ));
+        );
 
         let port_0 = PEER_PORT_0.parse().unwrap();
         remote
@@ -668,7 +667,7 @@ mod tests {
             .unwrap();
 
         tokio::select! {
-            err = session.run(&mut phys, SessionSettings::default()) => panic!("the session ended: {err:?}"),
+            err = session.run(&mut phys, None) => panic!("the session ended: {err:?}"),
             sent = tokio::time::timeout(Duration::from_secs(1), remote.sent.recv()) => {
                 assert_eq!(sent, Ok(Some((MASTER_REPLY.to_vec(), peer()))));
             }

@@ -6,8 +6,9 @@
 
 //! Test support shared across the crate: the configuration every property runs with
 //! ([`proptest_config`]), the wall-clock watchdog and the paused runtime, the wall-clock bound of a
-//! synchronous test ([`WallClockBound`]) and the poll budget of a synchronous core harness
-//! ([`Progress`]) and what it records the core sending ([`Sent`]), table rows that name themselves
+//! synchronous test ([`WallClockBound`]), the poll budget of a synchronous core harness
+//! ([`Progress`]), how it feeds a core's read arm ([`feed`]) and collects what the core sends
+//! ([`FrameCollector`], [`Sent`]), table rows that name themselves
 //! when they fail ([`named_case`]), polling a future once, link frames, outstation and TLS
 //! configurations, and timelines of the states a listener reports
 
@@ -25,11 +26,14 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::app::{Listener, MaybeAsync};
-use crate::link::EndpointAddress;
+use crate::link::constant::LINK_HEADER_LENGTH;
+use crate::link::{test_data, EndpointAddress, LinkRole};
 use crate::outstation::database::{DatabaseConfig, EventBufferConfig};
 use crate::outstation::{
     OutstationApplication, OutstationBuilder, OutstationConfig, OutstationTask,
 };
+use crate::phys::PhysAddr;
+use crate::transport::real::token::{Core, Input, ReadStep, Wait};
 use crate::util::clock::MonotonicTime;
 
 /// request link status from outstation 1024 to master 1, and the master's reply
@@ -359,6 +363,149 @@ impl Progress {
     }
 }
 
+/// Feed the read arm `wait` the bytes `bytes`, read from `source` as many at a time as it lends
+/// space for, until it yields input or has read them all without any. Fails if the core replies
+/// to them or closes the session
+pub(crate) fn feed<'a, C: Core>(
+    mut wait: Wait<'a, C>,
+    mut bytes: &[u8],
+    source: PhysAddr,
+) -> Option<Input<'a, C>> {
+    loop {
+        wait = match wait.step() {
+            ReadStep::Read(mut space) => {
+                if bytes.is_empty() {
+                    return None;
+                }
+                let count = space
+                    .space()
+                    .iter_mut()
+                    .zip(bytes)
+                    .map(|(dest, src)| *dest = *src)
+                    .count();
+                bytes = bytes.get(count..).unwrap_or_default();
+                space.received(count, source)
+            }
+            ReadStep::Input(input) => return Some(input),
+            ReadStep::Reply(_) => panic!("unexpected link-layer reply"),
+            ReadStep::Close(fault) => panic!("the core closed the session: {fault}"),
+        };
+    }
+}
+
+/// Collects the frames a synchronous core harness has its core write into what each transmission
+/// carries: an application fragment, or a link status request
+///
+/// Each frame must be the role's unconfirmed user data or its link status request, and go where
+/// the frames before it in the transmission went. Only the first segment of a fragment carries FIR,
+/// and only the last carries FIN, which must agree with whether `written` ended the transmission.
+/// A link status request is a transmission of its own, and a transmission takes no more than a
+/// bound of frames.
+pub(crate) struct FrameCollector {
+    /// the link control field of the role's unconfirmed user data
+    user_data: u8,
+    /// the link control field of the role's link status request
+    link_status: u8,
+    /// the most frames a transmission takes
+    most: usize,
+    /// where the frames of the transmission so far went
+    destination: Option<EndpointAddress>,
+    /// the frames of the transmission so far
+    frames: usize,
+    /// the fragment their segments carry
+    fragment: Vec<u8>,
+}
+
+/// What a frame a core wrote is, to a [`FrameCollector`]
+#[derive(Debug, PartialEq)]
+enum Frame {
+    LinkStatusRequest,
+    Segment { fir: bool, fin: bool, data: Vec<u8> },
+}
+
+impl FrameCollector {
+    /// A collector of the frames an endpoint in `role` writes, of transmissions of up to `most`
+    /// frames
+    pub(crate) fn new(role: LinkRole, most: usize) -> Self {
+        // DIR is set on the frames of a master, and PRM on both of these
+        let dir = match role {
+            LinkRole::Master => 0x80,
+            LinkRole::Outstation { .. } => 0x00,
+        };
+        Self {
+            user_data: dir | 0x44,
+            link_status: dir | 0x49,
+            most,
+            destination: None,
+            frames: 0,
+            fragment: Vec::new(),
+        }
+    }
+
+    /// Whether no transmission is partly collected
+    pub(crate) fn is_empty(&self) -> bool {
+        self.frames == 0
+    }
+
+    /// Collect `frame`, which `ended` its transmission or not, returning the destination of the
+    /// transmission and what it carried once it has ended
+    pub(crate) fn collect(&mut self, frame: &[u8], ended: bool) -> Option<(EndpointAddress, Sent)> {
+        let destination = EndpointAddress::raw(u16::from_le_bytes([frame[4], frame[5]]));
+        assert_eq!(
+            *self.destination.get_or_insert(destination),
+            destination,
+            "the frames of a transmission went to different destinations"
+        );
+        let kind = self.kind(frame);
+        let sent = match kind.unwrap_or_else(|| panic!("unexpected frame {frame:02X?}")) {
+            Frame::LinkStatusRequest => {
+                assert_eq!(
+                    self.frames, 0,
+                    "a link status request interrupted a fragment"
+                );
+                assert!(ended, "a link status request didn't end its transmission");
+                Sent::LinkStatusRequest
+            }
+            Frame::Segment { fir, fin, data } => {
+                assert_eq!(fir, self.frames == 0, "FIR isn't on the first frame alone");
+                assert_eq!(ended, fin, "FIN disagrees with the end of the transmission");
+                self.frames = self.frames.saturating_add(1);
+                assert!(
+                    self.frames <= self.most,
+                    "a transmission took more than {} frames",
+                    self.most
+                );
+                self.fragment.extend(data);
+                if !ended {
+                    return None;
+                }
+                Sent::Fragment(std::mem::take(&mut self.fragment))
+            }
+        };
+        self.destination = None;
+        self.frames = 0;
+        Some((destination, sent))
+    }
+
+    /// What `frame` is, or `None` if it's neither the role's link status request nor its
+    /// unconfirmed user data
+    fn kind(&self, frame: &[u8]) -> Option<Frame> {
+        let control = frame[3];
+        if frame.len() == LINK_HEADER_LENGTH && control == self.link_status {
+            return Some(Frame::LinkStatusRequest);
+        }
+        if control != self.user_data {
+            return None;
+        }
+        let (header, data) = test_data::user_data(frame)?;
+        Some(Frame::Segment {
+            fir: header.fir,
+            fin: header.fin,
+            data,
+        })
+    }
+}
+
 /// Run one row of a table-driven test, naming the row if it fails
 ///
 /// The panic hook has already reported the failure and where it happened, so this only adds which
@@ -468,4 +615,30 @@ pub(crate) fn remove_at<T>(items: &mut Vec<T>, index: usize) -> T {
     let removed = old.next().expect("index is in range");
     items.extend(old);
     removed
+}
+
+mod tests {
+    use super::*;
+
+    // catches a collector that takes any frame without data for a link status request, so a core
+    // writing an ACK where it should request link status would pass
+    #[test]
+    fn only_the_role_s_link_status_request_is_one() {
+        let outstation = FrameCollector::new(
+            LinkRole::Outstation {
+                self_address: false,
+            },
+            1,
+        );
+        let master = FrameCollector::new(LinkRole::Master, 1);
+
+        assert_eq!(outstation.kind(&ACK_FROM_OUTSTATION), None);
+        assert_eq!(outstation.kind(&MASTER_REQUEST), None);
+        assert_eq!(
+            outstation.kind(&OUTSTATION_REQUEST),
+            Some(Frame::LinkStatusRequest)
+        );
+        assert_eq!(master.kind(&OUTSTATION_REQUEST), None);
+        assert_eq!(master.kind(&MASTER_REQUEST), Some(Frame::LinkStatusRequest));
+    }
 }

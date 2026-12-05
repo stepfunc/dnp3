@@ -8,7 +8,7 @@ use crate::app::Listener;
 use crate::link::EndpointAddress;
 use crate::phys::PhysLayer;
 use crate::session::connection::{run_connection, Connection, OpenError};
-use crate::session::{RoleSession, Session, SessionSettings};
+use crate::session::{RoleSession, SessionSettings};
 use crate::tcp::no_delay::configure_no_delay;
 use crate::tcp::{
     ClientConnectionHandler, ClientState, ConnectionInfo, EndpointInner, PostConnectionHandler,
@@ -38,7 +38,7 @@ fn connect(
 }
 
 pub(crate) struct ClientTask<S: RoleSession> {
-    session: Session<S>,
+    session: S,
     link: ClientLink,
 }
 
@@ -63,7 +63,7 @@ struct Connected {
 impl<S: RoleSession> ClientTask<S> {
     /// A task running `session` over connections that `client` makes; the session already has the
     /// client's link error mode
-    pub(crate) fn new(session: Session<S>, client: TcpClient) -> Self {
+    pub(crate) fn new(session: S, client: TcpClient) -> Self {
         Self {
             session,
             link: ClientLink {
@@ -242,7 +242,7 @@ impl<S: RoleSession> Connection for ClientTask<S> {
     type Role = S;
     type Peer = (SocketAddr, Option<Arc<String>>);
 
-    fn session(&mut self) -> &mut Session<S> {
+    fn session(&mut self) -> &mut S {
         &mut self.session
     }
 
@@ -466,7 +466,7 @@ mod tests {
     }
 
     /// a disabled master session, with the channel that keeps it from shutting down
-    fn master_session() -> (Session<MasterTask<NullHandler>>, MasterChannel<NullHandler>) {
+    fn master_session() -> (MasterTask<NullHandler>, MasterChannel<NullHandler>) {
         let config = MasterChannelConfig::new(MasterConfig::new(EndpointAddress::raw(1)));
         let (channel, messages) = MasterChannel::create(config.request_queue_size);
         let task = MasterTask::new(
@@ -475,7 +475,7 @@ mod tests {
             config,
             messages,
         );
-        (Session::new(task), channel)
+        (task, channel)
     }
 
     // catches a connection whose TCP_NODELAY ignores the client's setting

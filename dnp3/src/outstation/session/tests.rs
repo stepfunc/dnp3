@@ -30,7 +30,7 @@ use crate::outstation::database::{
     DatabaseHandle, DatabaseOwner, EventBinaryInputVariation, EventBufferConfig, EventClass,
     Update, UpdateOptions,
 };
-use crate::outstation::session::core::{Input, Output, OutstationCore, Transmit};
+use crate::outstation::session::core::OutstationCore;
 use crate::outstation::session::core_harness::{read_input, request_frames};
 use crate::outstation::session::state::ConfirmWaitInfo;
 use crate::outstation::session::task::{OutstationSetup, OutstationTask};
@@ -43,6 +43,7 @@ use crate::phys::{PhysAddr, PhysLayer};
 use crate::transport::real::header as transport;
 use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence as TransportSequence;
+use crate::transport::real::token::{Core, Input, Output, Transmit};
 use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
@@ -168,7 +169,7 @@ fn read_request<'a, A: OutstationApplication, D: DatabaseAccess>(
     core: &'a mut OutstationCore<A, D>,
     clock: &TestClock,
     request: Request<'_>,
-) -> Input<'a, A, D> {
+) -> Input<'a, OutstationCore<A, D>> {
     let frames = request_frames(
         request.source.link,
         request.destination,
@@ -211,7 +212,7 @@ fn send_expect_fragment<A: OutstationApplication, D: DatabaseAccess>(
 /// The transport header and data of the frame a `Transmit` offers, which must carry a response
 /// to the master
 fn response_segment<A: OutstationApplication, D: DatabaseAccess>(
-    tx: &Transmit<'_, A, D>,
+    tx: &Transmit<'_, OutstationCore<A, D>>,
 ) -> (transport::Header, Vec<u8>) {
     let frame = tx.bytes().bytes;
     assert_eq!(frame[4..6], MASTER.raw_value().to_le_bytes());
@@ -220,7 +221,7 @@ fn response_segment<A: OutstationApplication, D: DatabaseAccess>(
 
 /// The fragment a `Transmit` offers in a single frame, which must be a response to the master
 fn outbound_fragment<A: OutstationApplication, D: DatabaseAccess>(
-    tx: &Transmit<'_, A, D>,
+    tx: &Transmit<'_, OutstationCore<A, D>>,
 ) -> Vec<u8> {
     let (header, data) = response_segment(tx);
     assert!(header.fir && header.fin);
@@ -302,7 +303,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
 
 /// The bytes and destination of the frame a `Transmit` offers
 fn offered<A: OutstationApplication, D: DatabaseAccess>(
-    tx: &Transmit<'_, A, D>,
+    tx: &Transmit<'_, OutstationCore<A, D>>,
 ) -> (Vec<u8>, PhysAddr) {
     let chunk = tx.bytes();
     (chunk.bytes.to_vec(), chunk.destination)
@@ -1248,11 +1249,52 @@ fn input_dropped_during_an_operate_clears_the_repeat_history() {
     assert_eq!(app.selects.get(), 2);
 }
 
-// catches a reset that keeps a selection whose timeout hasn't started yet: the driver resets the
-// core when a connection ends, which can come before the next poll starts the selection, so an
-// OPERATE on the next connection would match it (and here run an operate that never finishes)
+// catches an abandoned session that leaves the database as it was: an event sent but not
+// confirmed would stay written, so the session that replaces it wouldn't advertise it or send it
+// again before a READ
 #[test]
-fn a_reset_right_after_a_select_ends_its_selection() {
+fn abandoning_a_session_re_arms_an_event_sent_but_not_confirmed() {
+    let _bound = WallClockBound::new();
+    let clock = TestClock::new();
+    let mut db = new_db();
+    add_class_1_binary_event(&mut db);
+    let mut core = OutstationCore::new(
+        &base_config(),
+        ReceiveConfig::stream(LinkConfig::test()),
+        PhysAddr::NONE,
+        db.clone(),
+        DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
+        NullApplication,
+        clock.monotonic(),
+    );
+    let unwritten = |db: &mut DatabaseHandle| {
+        db.with_database_silent(|db| db.get_events_info())
+            .unwritten_classes
+            .class1
+    };
+    // READ class 1 (g60v2, qualifier 0x06), whose response carries the event and awaits a confirm
+    run_sync_input(
+        &mut core,
+        &clock,
+        input_fragment(&[0xC0, 0x01, 60, 2, 0x06]),
+    );
+    send_expect_fragment(&mut core, &clock);
+    assert_eq!(
+        core.confirm_wait_info(),
+        Some(ConfirmWaitInfo::Solicited(Sequence::new(0)))
+    );
+    assert!(!unwritten(&mut db));
+
+    core.abandon();
+
+    assert!(unwritten(&mut db));
+}
+
+// catches a session end that keeps a selection whose timeout hasn't started yet: the driver ends
+// the session when a connection ends, which can come before the next poll starts the selection, so
+// an OPERATE on the next connection would match it (and here run an operate that never finishes)
+#[test]
+fn a_session_end_right_after_a_select_ends_its_selection() {
     let clock = TestClock::new();
     let mut core = OutstationCore::new(
         &base_config(),
@@ -1269,7 +1311,7 @@ fn a_reset_right_after_a_select_ends_its_selection() {
         &clock,
         input_fragment(&control_request(0, FunctionCode::Select)),
     );
-    core.reset();
+    core.end_session();
 
     run_sync_input(
         &mut core,

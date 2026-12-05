@@ -11,6 +11,7 @@ pub(crate) mod reader;
 pub(crate) mod sequence;
 #[cfg(test)]
 mod test_support;
+pub(crate) mod token;
 pub(crate) mod writer;
 
 pub(crate) mod constants {

@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::convert::Infallible;
 use std::future::Future;
 
 use tracing::Span;
@@ -11,7 +12,6 @@ use tracing::Span;
 use super::context::SessionContext;
 use super::phase::{Phase, PollOutcome};
 use super::response::Slots;
-#[cfg(test)]
 use super::state::ConfirmWaitInfo;
 use crate::decode::CoreDecodeLevel;
 use crate::link::{EndpointAddress, LinkRole};
@@ -21,8 +21,8 @@ use crate::outstation::database::Database;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
 use crate::phys::PhysAddr;
-use crate::transport::real::reader::{self, Offer, ReadInput, ReceiveConfig, Stack, TransmitToken};
-use crate::transport::real::writer::Chunk;
+use crate::transport::real::reader::{ReceiveConfig, Stack};
+use crate::transport::real::token::{Core, Input, Output};
 #[cfg(test)]
 use crate::transport::real::writer::Transmission;
 use crate::util::clock::{MonotonicTime, Now};
@@ -31,11 +31,24 @@ use crate::util::clock::{MonotonicTime, Now};
 /// link layers.
 ///
 /// It has no clock: the driver passes the time into each call.
+///
+/// It communicates in sessions: [`Self::begin_session`] when a connection is up, and
+/// [`Self::end_session`] or [`Self::abandon`] when it's gone. A driver ends or abandons a session
+/// before it begins the next: beginning one doesn't touch the database, so without that, an event
+/// sent but not confirmed in the session before would stay written, and the responses of the next
+/// session wouldn't advertise it in their IIN until a READ selected it again.
+///
+/// Dropping the future of [`Input::handle`] while it awaits a callback leaves the core to recover
+/// at its next poll, which logs a warning, resets the session's protocol state and re-arms the
+/// database, but doesn't reset the stack: input it already received survives, and the read arm
+/// yields it next. A standalone driver that wants that input gone ends or abandons the session.
+/// The master's core drops its task in progress instead.
 pub(super) struct OutstationCore<A: OutstationApplication, D: DatabaseAccess> {
     phase: Phase,
     slots: Slots,
     stack: Stack,
     ctx: SessionContext<A, D>,
+    span: ConfirmSpan,
 }
 
 impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
@@ -69,6 +82,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
                 config.rx_buffer_size.value(),
             ),
             ctx: SessionContext::new(config, remote, db, max_read_selection, application, now),
+            span: ConfirmSpan::none(),
         }
     }
 
@@ -83,7 +97,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
     ///
     /// It drops any transmission staged in an earlier session, even one whose bytes weren't all
     /// written, and anything received in one, so none continues to another master. It doesn't
-    /// touch the database: the reset when a session ends re-arms it, and taking its lock here
+    /// touch the database: ending or abandoning a session re-arms it, and taking its lock here
     /// would make a session start wait behind an application's transaction.
     pub(super) fn begin_session(&mut self, master: EndpointAddress) {
         self.reset_session();
@@ -95,11 +109,19 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
         self.ctx.config.outstation_address
     }
 
-    /// Reset per-connection protocol state, what was received and the reply to it, the transport
-    /// sequence and database selection between communication sessions.
-    pub(super) fn reset(&mut self) {
+    /// End the session, whose connection ended: forget its protocol state, what was received and
+    /// the reply to it, and the transport sequence, and re-arm the database, so events sent but
+    /// not confirmed are sent again in the next session. The outstation has nothing to report, so
+    /// unlike the master's, it needs neither why the connection ended nor when.
+    pub(super) fn end_session(&mut self) {
         self.reset_session();
         self.ctx.reset_database();
+    }
+
+    /// Drop the session, as when its connection is replaced or its driver dropped, as
+    /// [`Self::end_session`] ends it
+    pub(super) fn abandon(&mut self) {
+        self.end_session();
     }
 
     /// Reset what a session uses: the phase, the staged responses, the transport sequence, what
@@ -109,6 +131,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
         self.slots.clear();
         self.stack.reset(None);
         self.ctx.state.reset();
+        self.span = ConfirmSpan::none();
     }
 
     /// Run `func` with the database, without telling anyone it changed: the core sees the change
@@ -130,9 +153,33 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
     pub(super) fn formatting(&self) -> (Option<Transmission>, u8) {
         (self.phase.transmission(), self.stack.next_seq())
     }
+}
 
-    /// Drive timers and outbound staging at `now`, returning either a [`Transmit`] token with the
-    /// next bytes to write or a [`Wait`] token for the read arm, with the next timer deadline.
+impl<A: OutstationApplication, D: DatabaseAccess> Core for OutstationCore<A, D> {
+    /// every poll transmits or waits
+    type Boundary = Infallible;
+
+    fn stack(&self) -> &Stack {
+        &self.stack
+    }
+
+    fn parts(&mut self) -> (&mut Stack, &Span) {
+        (&mut self.stack, &self.span.span)
+    }
+
+    /// After the last bytes of a transmission, commit it, which arms the timers that start when a
+    /// response is sent
+    fn frame_written(&mut self, now: Now) -> bool {
+        let Self {
+            phase, ctx, span, ..
+        } = self;
+        span.span.in_scope(|| phase.written(ctx, now.monotonic))
+    }
+
+    /// Drive timers and outbound staging at `now`, returning either an [`Output::Transmit`] token
+    /// with the next bytes to write or an [`Output::Wait`] token for the read arm, with the next
+    /// timer deadline. The read arm runs until it has input, the deadline passes, or something
+    /// else needs the core, such as a database update. It never returns [`Output::Repoll`].
     ///
     /// A link-layer reply goes on the wire before anything else: while one waits, a staged
     /// transmission offers it first and isn't formatted until it's written, so nothing the
@@ -142,151 +189,80 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
     ///
     /// The timers it processes log in the span of the confirm the core awaited when it was called,
     /// if any. The tokens it returns log in the span of the confirm it awaits once they're
-    /// processed, so a poll creates a span for them only if a timer ended or replaced that confirm.
-    pub(super) fn poll(&mut self, now: Now) -> Output<'_, A, D> {
+    /// processed. The core keeps that span, and brings it in step with the awaited confirm at each
+    /// poll: a wait that a write begins or that input ends changes it at the next poll, so a
+    /// confirm wait has one span, from the first poll during the wait to the first poll after it.
+    fn poll(&mut self, now: Now) -> Output<'_, Self> {
         self.ctx.enter(now.monotonic);
-        let awaited = self.phase.confirm_wait_info();
-        let span = self.phase.span();
-        let outcome = span.in_scope(|| {
+        self.span.update(self.phase.confirm_wait_info());
+        let outcome = self.span.span.in_scope(|| {
             self.phase
                 .poll(&mut self.slots, &mut self.stack, &mut self.ctx)
         });
-        let span = if self.phase.confirm_wait_info() == awaited {
-            span
-        } else {
-            self.phase.span()
-        };
-        let offer = match outcome {
-            PollOutcome::Wait(deadline) => {
-                return Output::Wait {
-                    read: Wait::new(Input { core: self, span }),
-                    deadline,
-                }
-            }
-            PollOutcome::Transmit(offer) => offer,
-        };
-        Output::Transmit(Transmit {
-            core: self,
-            offer,
-            span,
-        })
-    }
-}
-
-/// Output of [`OutstationCore::poll`].
-#[must_use]
-pub(super) enum Output<'a, A: OutstationApplication, D: DatabaseAccess> {
-    /// Write these bytes, then call [`Transmit::written`] once the write completes.
-    Transmit(Transmit<'a, A, D>),
-    /// Nothing to transmit now: run the read arm, until it has input, the deadline passes, or
-    /// something else needs the core, such as a database update.
-    Wait {
-        read: Wait<'a, A, D>,
-        deadline: Option<MonotonicTime>,
-    },
-}
-
-/// Borrow token for the next bytes of a transmission to write.
-///
-/// Holding `Transmit` borrows the [`OutstationCore`], statically preventing input or another
-/// `poll` while a write is underway. Call [`Self::written`] once the write completes, or tear down
-/// the session with [`OutstationCore::reset`] if the write fails. Dropping `Transmit` without
-/// calling [`Self::written`] changes nothing, so the next `poll` offers the same bytes again.
-#[must_use]
-pub(super) struct Transmit<'a, A: OutstationApplication, D: DatabaseAccess> {
-    core: &'a mut OutstationCore<A, D>,
-    offer: Offer,
-    span: Span,
-}
-
-impl<'a, A: OutstationApplication, D: DatabaseAccess> Transmit<'a, A, D> {
-    /// The next bytes to write, and where to: the same on every call until [`Self::written`]
-    pub(super) fn bytes(&self) -> Chunk<'_> {
-        self.core.stack.bytes(&self.offer)
-    }
-
-    /// All of the bytes were written at `now`. After the last bytes of a transmission, commit it,
-    /// which arms the timers that start when a response is sent.
-    ///
-    /// Returns the core while the transmission has bytes left, so the caller can poll it for the
-    /// next: after a link-layer reply, the transmission it went ahead of.
-    pub(super) fn written(self, now: Now) -> Option<&'a mut OutstationCore<A, D>> {
-        let OutstationCore {
-            phase, stack, ctx, ..
-        } = &mut *self.core;
-        match self.offer {
-            Offer::Reply(_) => {
-                stack.reply_written();
-                Some(self.core)
-            }
-            Offer::Frame { .. } => self
-                .span
-                .in_scope(|| phase.written(ctx, now.monotonic))
-                .then_some(self.core),
+        self.span.update(self.phase.confirm_wait_info());
+        match outcome {
+            PollOutcome::Wait(deadline) => Output::wait(self, deadline),
+            PollOutcome::Transmit(offer) => Output::transmit(self, offer),
         }
     }
 }
 
-impl<A: OutstationApplication, D: DatabaseAccess> TransmitToken for Transmit<'_, A, D> {
-    fn bytes(&self) -> Chunk<'_> {
-        Transmit::bytes(self)
-    }
-
-    fn next(self, now: Now) -> Option<Self> {
-        match self.written(now)?.poll(now) {
-            Output::Transmit(next) => Some(next),
-            Output::Wait { .. } => None,
-        }
-    }
-}
-
-/// Borrow token for the read arm, which the driver steps until it has input for the core
-pub(super) type Wait<'a, A, D> = reader::Wait<Input<'a, A, D>>;
-
-/// What [`Wait::step`] says the read arm does next
-#[cfg(test)]
-pub(super) type ReadStep<'a, A, D> = reader::ReadStep<Input<'a, A, D>>;
-
-/// Borrow token for a fragment or link-layer message that is ready for the core, which the read
-/// arm's tokens wrap until it's ready, with the span of the confirm the core awaits, if any, which
-/// what the read arm and the input log goes in
-#[must_use]
-pub(super) struct Input<'a, A: OutstationApplication, D: DatabaseAccess> {
-    core: &'a mut OutstationCore<A, D>,
+/// The span of the confirm the core awaits, if any, which what the core does for it logs in. It's
+/// rebuilt at a poll that finds the awaited confirm changed, so a wait has one span however often
+/// the core is polled
+struct ConfirmSpan {
+    awaited: Option<ConfirmWaitInfo>,
     span: Span,
 }
 
-impl<A: OutstationApplication, D: DatabaseAccess> ReadInput for Input<'_, A, D> {
-    fn parts(&mut self) -> (&mut Stack, &Span) {
-        (&mut self.core.stack, &self.span)
+impl ConfirmSpan {
+    /// No confirm awaited
+    fn none() -> Self {
+        Self {
+            awaited: None,
+            span: Span::none(),
+        }
     }
 
-    fn online(&self) -> bool {
-        true
+    /// The core awaits `awaited`, if anything
+    fn update(&mut self, awaited: Option<ConfirmWaitInfo>) {
+        if awaited == self.awaited {
+            return;
+        }
+        self.awaited = awaited;
+        self.span = match awaited {
+            Some(ConfirmWaitInfo::Solicited(ecsn)) => {
+                tracing::info_span!("SolConfirmWait", "ecsn" = ecsn.value())
+            }
+            Some(ConfirmWaitInfo::Unsolicited(seq)) => {
+                tracing::info_span!("UnsolConfirmWait", "seq" = seq.value())
+            }
+            None => Span::none(),
+        };
     }
 }
 
-impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, A, D> {
+impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, OutstationCore<A, D>> {
     /// Process the input that arrived at `now`, staging any response to be returned by the next
-    /// [`OutstationCore::poll`]. Input comes only out of the read arm, which `poll` offers only
-    /// once nothing is staged.
+    /// [`Core::poll`], in the span of the confirm the core awaits, if any. Input comes
+    /// only out of the read arm, which `poll` offers only once nothing is staged.
     ///
     /// The input is taken when the future is first polled, so dropping the future before then
     /// leaves it ready. Dropping it mid-await leaves the phase in flight, so the next `poll`
-    /// resets per-connection state and the database.
+    /// recovers, as [`OutstationCore`] describes.
     ///
     /// The core takes `now` when this is called, not when the future is first polled. It's not an
     /// `async fn`, which would keep `now` in its future for as long as it runs.
     pub(super) fn handle(self, now: Now) -> impl Future<Output = ()> + 'a {
-        let Self { core, span } = self;
         let OutstationCore {
             phase,
             slots,
             stack,
             ctx,
-        } = core;
+            span,
+        } = self.into_core();
         ctx.enter(now.monotonic);
         let level = stack.level().application;
-        phase.input(slots, ctx, stack.receiver(), level, span)
+        phase.input(slots, ctx, stack.receiver(), level, span.span.clone())
     }
 }

@@ -14,7 +14,6 @@ use crate::outstation::database::{Database, DatabaseAccess, DatabaseConfig, Data
 use crate::outstation::session::task::{OutstationSetup, OutstationTask as Session};
 use crate::outstation::{OutstationApplication, OutstationConfig, OutstationHandle};
 use crate::phys::PhysAddr;
-use crate::session::Session as AnySession;
 use crate::tcp::client::ClientTask;
 use crate::tcp::server_task::ServerRoute;
 use crate::tcp::TcpClient;
@@ -176,7 +175,7 @@ impl PhysLayerKind {
                         setup,
                         application,
                     );
-                    ClientTask::new(AnySession::new(session), client)
+                    ClientTask::new(session, client)
                         .run()
                         .instrument(span)
                         .await
@@ -191,7 +190,7 @@ impl PhysLayerKind {
                         setup,
                         application,
                     );
-                    crate::serial::task::SerialTask::new(port, held, AnySession::new(session))
+                    crate::serial::task::SerialTask::new(port, held, session)
                         .run()
                         .instrument(span)
                         .await
@@ -206,7 +205,7 @@ impl PhysLayerKind {
                         setup,
                         application,
                     );
-                    UdpTask::new(AnySession::new(session), config.factory(), config.retry)
+                    UdpTask::new(session, config.factory(), config.retry)
                         .run()
                         .instrument(span)
                         .await

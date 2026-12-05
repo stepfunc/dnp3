@@ -14,12 +14,12 @@ use crate::app::{ExponentialBackOff, Listener};
 use crate::phys::PhysLayer;
 use crate::serial::{PortState, SerialPort, SerialSettings};
 use crate::session::connection::{run_connection, Connection, OpenError};
-use crate::session::{RoleSession, Session, SessionSettings};
+use crate::session::{RoleSession, SessionSettings};
 use crate::util::end::EndReason;
 use crate::util::shutdown::ShutdownListener;
 
 pub(crate) struct SerialTask<S: RoleSession> {
-    session: Session<S>,
+    session: S,
     port: SerialLink,
 }
 
@@ -35,7 +35,7 @@ struct SerialLink {
 
 impl<S: RoleSession> SerialTask<S> {
     /// A task running `session` over `port`, starting with `held` if it was opened already
-    pub(crate) fn new(port: SerialPort, held: Option<SerialStream>, session: Session<S>) -> Self {
+    pub(crate) fn new(port: SerialPort, held: Option<SerialStream>, session: S) -> Self {
         Self {
             session,
             port: SerialLink {
@@ -97,7 +97,7 @@ impl<S: RoleSession> Connection for SerialTask<S> {
     type Role = S;
     type Peer = ();
 
-    fn session(&mut self) -> &mut Session<S> {
+    fn session(&mut self) -> &mut S {
         &mut self.session
     }
 

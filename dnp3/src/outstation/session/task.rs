@@ -5,13 +5,14 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::future::Future;
+use std::mem::DropGuard;
 use std::ops::ControlFlow;
 use std::pin::pin;
 use std::sync::Arc;
 
 use tokio::sync::Notify;
 
-use super::core::{Input, Output, OutstationCore, Transmit, Wait};
+use super::core::OutstationCore;
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
 use crate::outstation::config::*;
@@ -21,15 +22,19 @@ use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer, WriteProgress};
 use crate::session::io::{read_arm, write_frames};
 use crate::transport::real::reader::ReceiveConfig;
+use crate::transport::real::token::{Core as _, Input, Output, Transmit, Wait};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::{MonotonicClock, MonotonicTime, Now, TokioClock};
 use crate::util::end::EndReason;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::shutdown::ShutdownListener;
 
+/// The core the driver runs, over the database its handles share
+type Core<A> = OutstationCore<A, SilentDatabase>;
+
 /// Thin Tokio driver wiring [`OutstationCore`] to a [`PhysLayer`] and [`DatabaseHandle`].
 pub(crate) struct OutstationTask<A: OutstationApplication> {
-    core: OutstationCore<A, SilentDatabase>,
+    core: Core<A>,
     /// The configured master address, which a communication session uses unless its connection
     /// supplies another
     master_address: EndpointAddress,
@@ -144,8 +149,8 @@ impl<A: OutstationApplication> OutstationTask<A> {
     /// Run the outstation task asynchronously until a `RunError` occurs, with `master` as in
     /// [`Self::run_until`].
     ///
-    /// Cancel-safe: per-connection state is re-armed by `DropGuard` on teardown, so
-    /// dropping this future tears down exactly as returning from it does.
+    /// Cancel-safe: dropping this future abandons the session, which tears down exactly as
+    /// returning from it does.
     pub(crate) async fn run(
         &mut self,
         io: &mut PhysLayer,
@@ -170,7 +175,9 @@ impl<A: OutstationApplication> OutstationTask<A> {
     ) -> Result<R, RunError> {
         let master = master.unwrap_or(self.master_address);
         self.core.begin_session(master);
-        let mut task = std::mem::DropGuard::new(self, Self::reset);
+        // the session ends however the run does: an error, the cancellation, or the run dropped
+        let mut task = DropGuard::new(self, Self::abandon);
+        // declared after the guard, so dropped before the session ends
         let mut cancel = pin!(cancel);
         // how much of the bytes being written this connection has taken
         let mut progress = WriteProgress::default();
@@ -190,9 +197,9 @@ impl<A: OutstationApplication> OutstationTask<A> {
         self.driver.control.next_message().await
     }
 
-    fn reset(&mut self) {
+    fn abandon(&mut self) {
         // Re-arm, don't clear: unconfirmed events return to Unselected for re-delivery.
-        self.core.reset();
+        self.core.abandon();
     }
 }
 
@@ -229,7 +236,7 @@ impl Driver {
     async fn step<A: OutstationApplication, R, F: Future<Output = R>>(
         &mut self,
         io: &mut PhysLayer,
-        core: &mut OutstationCore<A, SilentDatabase>,
+        core: &mut Core<A>,
         progress: &mut WriteProgress,
         cancel: F,
     ) -> Result<ControlFlow<R>, RunError> {
@@ -267,7 +274,7 @@ impl Driver {
         &mut self,
         io: &mut PhysLayer,
         progress: &mut WriteProgress,
-        tx: Transmit<'_, A, SilentDatabase>,
+        tx: Transmit<'_, Core<A>>,
     ) -> Result<(), RunError> {
         // a write can block on a peer that stops reading. Biased, so a shutdown or disable already
         // requested writes nothing. Other messages are taken while it waits, and a decode level
@@ -295,9 +302,9 @@ impl Driver {
         &mut self,
         io: &mut PhysLayer,
         progress: &mut WriteProgress,
-        read: Wait<'a, A, SilentDatabase>,
+        read: Wait<'a, Core<A>>,
         deadline: Option<MonotonicTime>,
-    ) -> Result<Option<Input<'a, A, SilentDatabase>>, RunError> {
+    ) -> Result<Option<Input<'a, Core<A>>>, RunError> {
         let level = self.control.decode_level.physical;
         // biased, so a handle message, and with it a shutdown, wins over input or a deadline. The
         // read arm is raced as a whole, so a stalled link-layer reply doesn't hold them up
