@@ -165,7 +165,8 @@ impl Phase {
     }
 }
 
-/// Outcome of [`Phase::poll`] for [`super::core::OutstationCore`] to wrap into [`super::core::Output`].
+/// Outcome of [`Phase::poll`] for [`super::core::OutstationCore`] to wrap into
+/// [`crate::transport::real::token::Output`]
 pub(super) enum PollOutcome {
     Wait(Option<MonotonicTime>),
     /// what the stack offers for the staged transmission: its link-layer reply, or the
