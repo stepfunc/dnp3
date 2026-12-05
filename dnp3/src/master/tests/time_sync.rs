@@ -4,16 +4,18 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+//! Time syncs, automatic and requested: the requests of each procedure, how they fail, when the
+//! automatic one retries, and what it holds up
+
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use scursor::WriteCursor;
-use tokio::time::Instant;
 
+use super::harness::link::{LinkHarness, MASTER, OTHER, OUTSTATION};
 use super::harness::requests::*;
-use super::harness::{create_association_with_time, TestApp, TestHarness, TestTime};
-use super::link_frames::{MASTER, OTHER, OUTSTATION};
+use super::harness::{AssocInfoEvent, TestTime};
 use crate::app::format::write::start_request;
 use crate::app::variations::{Group50Var1, Group50Var3};
 use crate::app::{
@@ -25,20 +27,25 @@ use crate::link::{LinkConfig, LinkErrorMode};
 use crate::master::association::AssociationConfig;
 use crate::master::error::{TaskErrorKind, TimeSyncErrorKind};
 use crate::master::session::core::MasterCore;
+use crate::master::session::core_harness::{create_association_with_time, MasterHarness};
 use crate::master::session::task::MasterTask;
 use crate::master::test_fixtures::{fragment_addr, SYSTEM_TIME};
-use crate::master::tests::harness::AssocInfoEvent;
 use crate::master::{
     Classes, EventClasses, MasterApplication, MasterChannel, MasterChannelConfig, MasterConfig,
-    NoReader, PollHandle, ReadHandler, ReadRequest, TaskError, TaskType, TimeSyncProcedure,
+    NoReader, ReadHandler, ReadRequest, TaskError, TaskType, TimeSyncProcedure,
 };
 use crate::phys::PhysLayer;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::clock::{Now, TokioClock};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
-use crate::util::test_support::watchdog;
+use crate::util::test_support::{named_case, watchdog};
 
 pub(super) const NEED_TIME: Iin = Iin::new(Iin1::new(0x10), Iin2::new(0x00));
+
+const SECOND: Duration = Duration::from_secs(1);
+
+/// Long enough for any retry the tests don't expect to have been sent
+const QUIET: Duration = Duration::from_secs(60);
 
 fn config(auto_time_sync: Option<TimeSyncProcedure>) -> AssociationConfig {
     AssociationConfig {
@@ -47,8 +54,22 @@ fn config(auto_time_sync: Option<TimeSyncProcedure>) -> AssociationConfig {
     }
 }
 
-async fn harness(auto_time_sync: Option<TimeSyncProcedure>) -> TestHarness {
-    create_association_with_time(config(auto_time_sync), TestTime::Fixed).await
+/// A master whose association runs no other tasks, with the fixed system time
+fn harness(auto_time_sync: Option<TimeSyncProcedure>) -> MasterHarness {
+    create_association_with_time(config(auto_time_sync), TestTime::Fixed)
+}
+
+/// A master whose association runs no other tasks, and never has the system time, counting how
+/// often it's asked for it
+fn harness_without_time(
+    auto_time_sync: Option<TimeSyncProcedure>,
+) -> (MasterHarness, Arc<AtomicUsize>) {
+    let count = Arc::new(AtomicUsize::new(0));
+    let time = TestTime::None(count.clone());
+    (
+        create_association_with_time(config(auto_time_sync), time),
+        count,
+    )
 }
 
 fn empty_request(function: FunctionCode, seq: Sequence) -> Vec<u8> {
@@ -98,207 +119,190 @@ fn delay_measure_response(seq: Sequence, delay_ms: u16) -> Vec<u8> {
     )
 }
 
+/// An empty response with sequence `seq` that carries `objects`
+fn response_with(seq: Sequence, objects: &[u8]) -> Vec<u8> {
+    let mut response = empty_response(seq);
+    response.extend_from_slice(objects);
+    response
+}
+
 /// Report NEED_TIME in an unsolicited null response
-async fn report_need_time(harness: &mut TestHarness, unsol_seq: Sequence) {
-    harness
-        .read_and_expect_write(
-            unsol_null_custom_iin(unsol_seq, NEED_TIME),
-            unsol_confirm(unsol_seq),
-        )
-        .await;
+fn report_need_time(harness: &mut MasterHarness, unsol_seq: Sequence) {
+    harness.read_and_expect_write(
+        &unsol_null_custom_iin(unsol_seq, NEED_TIME),
+        &unsol_confirm(unsol_seq),
+    );
 }
 
-async fn complete_lan_procedure(harness: &mut TestHarness, seq: &mut Sequence) {
-    harness
-        .expect_write_within(Duration::from_secs(60), record_current_time(*seq))
-        .await;
-    harness
-        .process_response(empty_response(seq.increment()))
-        .await;
-    harness
-        .expect_write_and_respond(
-            write_last_recorded_time(*seq),
-            empty_response(seq.increment()),
-        )
-        .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn auto_lan_time_sync_completes_and_is_not_repeated() {
-    watchdog(async {
-        let mut harness = harness(Some(TimeSyncProcedure::Lan)).await;
-        let mut seq = Sequence::default();
-
-        report_need_time(&mut harness, Sequence::default()).await;
-        complete_lan_procedure(&mut harness, &mut seq).await;
-
-        assert_eq!(
-            harness.assoc_events.pop(),
-            vec![
-                AssocInfoEvent::Unsolicited(false, Sequence::new(0)),
-                AssocInfoEvent::TaskStart(
-                    TaskType::TimeSync,
-                    FunctionCode::RecordCurrentTime,
-                    Sequence::new(0)
-                ),
-                AssocInfoEvent::TaskSuccess(
-                    TaskType::TimeSync,
-                    FunctionCode::RecordCurrentTime,
-                    Sequence::new(1)
-                ),
-            ]
-        );
-        harness.expect_idle_for(Duration::from_secs(60)).await;
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn auto_non_lan_time_sync_completes_and_is_not_repeated() {
-    watchdog(async {
-        let mut harness = harness(Some(TimeSyncProcedure::NonLan)).await;
-        let mut seq = Sequence::default();
-
-        report_need_time(&mut harness, Sequence::default()).await;
-        // the paused clock means no time elapses between the request and the response
-        harness
-            .expect_write_and_respond(
-                delay_measure(seq),
-                delay_measure_response(seq.increment(), 0),
-            )
-            .await;
-        harness
-            .expect_write_and_respond(write_absolute_time(seq), empty_response(seq.increment()))
-            .await;
-
-        assert_eq!(
-            harness.assoc_events.pop(),
-            vec![
-                AssocInfoEvent::Unsolicited(false, Sequence::new(0)),
-                AssocInfoEvent::TaskStart(
-                    TaskType::TimeSync,
-                    FunctionCode::DelayMeasure,
-                    Sequence::new(0)
-                ),
-                AssocInfoEvent::TaskSuccess(
-                    TaskType::TimeSync,
-                    FunctionCode::DelayMeasure,
-                    Sequence::new(1)
-                ),
-            ]
-        );
-        harness.expect_idle_for(Duration::from_secs(60)).await;
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn auto_time_sync_retries_after_the_backoff_when_the_outstation_still_needs_time() {
-    watchdog(async {
-        let mut harness = harness(Some(TimeSyncProcedure::Lan)).await;
-        let mut seq = Sequence::default();
-
-        report_need_time(&mut harness, Sequence::default()).await;
-        harness
-            .expect_write_and_respond(record_current_time(seq), empty_response(seq.increment()))
-            .await;
-        harness
-            .expect_write_and_respond(
-                write_last_recorded_time(seq),
-                empty_response_custom_iin(seq.increment(), NEED_TIME),
-            )
-            .await;
-        let failed = Instant::now();
-
-        complete_lan_procedure(&mut harness, &mut seq).await;
-        TestHarness::assert_elapsed(failed, Duration::from_secs(1));
-
-        harness.expect_idle_for(Duration::from_secs(60)).await;
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn auto_time_sync_without_system_time_reports_failure_and_retries_with_a_growing_backoff() {
-    watchdog(async {
-        let count = Arc::new(AtomicUsize::new(0));
-        let mut harness = create_association_with_time(
-            config(Some(TimeSyncProcedure::Lan)),
-            TestTime::None(count.clone()),
-        )
-        .await;
-
-        report_need_time(&mut harness, Sequence::default()).await;
-        let start = Instant::now();
-
-        // asked at once, then after 1, 2 and 4 more seconds, and each attempt is reported as a
-        // task that fails without sending a request
-        let attempt = [
-            AssocInfoEvent::TaskStart(
-                TaskType::TimeSync,
+/// Answer the request a time sync with `procedure` sends before its WRITE, if it sends one, with
+/// sequence `seq` and no delay, returning the function the time sync starts with and the WRITE it
+/// sends next
+fn start_time_sync(
+    harness: &mut MasterHarness,
+    procedure: TimeSyncProcedure,
+    seq: &mut Sequence,
+) -> (FunctionCode, Vec<u8>) {
+    match procedure {
+        TimeSyncProcedure::Lan => {
+            harness.expect_write_and_respond(
+                &record_current_time(*seq),
+                &empty_response(seq.increment()),
+            );
+            (
                 FunctionCode::RecordCurrentTime,
-                Sequence::new(0),
-            ),
-            AssocInfoEvent::TaskFailure(
-                TaskType::TimeSync,
-                TaskErrorKind::SystemTimeNotAvailable.into(),
-            ),
-        ];
-        let mut events = vec![AssocInfoEvent::Unsolicited(false, Sequence::new(0))];
-        for (at_ms, expected) in [(500, 1), (1500, 2), (3500, 3), (7500, 4)] {
-            tokio::time::sleep_until(start + Duration::from_millis(at_ms)).await;
-            assert_eq!(count.load(Ordering::SeqCst), expected, "at {at_ms} ms");
-            events.extend(attempt);
-            assert_eq!(harness.assoc_events.pop(), events, "at {at_ms} ms");
-            events.clear();
+                write_last_recorded_time(*seq),
+            )
         }
-
-        harness.assert_no_events();
-    })
-    .await;
+        TimeSyncProcedure::NonLan => {
+            // no time passes between the request and the response
+            harness.expect_write_and_respond(
+                &delay_measure(*seq),
+                &delay_measure_response(seq.increment(), 0),
+            );
+            (FunctionCode::DelayMeasure, write_absolute_time(*seq))
+        }
+        TimeSyncProcedure::DirectWriteAbsTime => (FunctionCode::Write, write_absolute_time(*seq)),
+    }
 }
 
-#[tokio::test(start_paused = true)]
-async fn user_lan_time_sync_completes_the_request() {
-    watchdog(async {
-        let mut harness = harness(None).await;
-        let mut seq = Sequence::default();
-
-        let association = harness.association.clone();
-        let sync =
-            tokio::spawn(async move { association.synchronize_time(TimeSyncProcedure::Lan).await });
-        complete_lan_procedure(&mut harness, &mut seq).await;
-
-        assert_eq!(sync.await.unwrap(), Ok(()));
-        harness.expect_idle_for(Duration::from_secs(60)).await;
-    })
-    .await;
+/// Answer every request of a time sync with `procedure` that succeeds, starting with sequence
+/// `seq`, expecting each request as soon as the one before is answered; returns the function the
+/// time sync starts with
+fn complete_time_sync(
+    harness: &mut MasterHarness,
+    procedure: TimeSyncProcedure,
+    seq: &mut Sequence,
+) -> FunctionCode {
+    let (first, write) = start_time_sync(harness, procedure, seq);
+    harness.expect_write_and_respond(&write, &empty_response(seq.increment()));
+    first
 }
 
-#[tokio::test(start_paused = true)]
-async fn user_non_lan_time_sync_completes_the_request() {
-    watchdog(async {
-        let mut harness = harness(None).await;
-        let mut seq = Sequence::default();
+/// The procedures that send a request before their WRITE
+const TWO_STEP: [TimeSyncProcedure; 2] = [TimeSyncProcedure::Lan, TimeSyncProcedure::NonLan];
 
+// catches an automatic time sync that doesn't start at once when the outstation reports NEED_TIME,
+// sends the wrong requests for its procedure, or runs again once it succeeded
+#[test]
+fn auto_time_sync_completes_and_is_not_repeated() {
+    for procedure in TWO_STEP {
+        named_case(format!("{procedure:?}"), || {
+            let mut harness = harness(Some(procedure));
+            let mut seq = Sequence::default();
+
+            report_need_time(&mut harness, Sequence::default());
+            let first = complete_time_sync(&mut harness, procedure, &mut seq);
+
+            assert_eq!(
+                harness.assoc_events.pop(),
+                [
+                    AssocInfoEvent::Unsolicited(false, Sequence::new(0)),
+                    AssocInfoEvent::TaskStart(TaskType::TimeSync, first, Sequence::new(0)),
+                    AssocInfoEvent::TaskSuccess(TaskType::TimeSync, first, Sequence::new(1)),
+                ]
+            );
+            harness.expect_idle_for(QUIET);
+        });
+    }
+}
+
+// catches an automatic time sync that gives up while the outstation still needs the time, or
+// retries before or after its 1 s backoff
+#[test]
+fn auto_time_sync_retries_after_the_backoff_when_the_outstation_still_needs_time() {
+    let mut harness = harness(Some(TimeSyncProcedure::Lan));
+    let mut seq = Sequence::default();
+
+    report_need_time(&mut harness, Sequence::default());
+    harness.expect_write_and_respond(&record_current_time(seq), &empty_response(seq.increment()));
+    harness.expect_write_and_respond(
+        &write_last_recorded_time(seq),
+        &empty_response_custom_iin(seq.increment(), NEED_TIME),
+    );
+
+    harness.advance(SECOND);
+    harness.expect_write_at(SECOND, &record_current_time(seq));
+    harness.process_response(&empty_response(seq.increment()));
+    harness.expect_write_and_respond(
+        &write_last_recorded_time(seq),
+        &empty_response(seq.increment()),
+    );
+
+    harness.expect_idle_for(QUIET);
+}
+
+// catches an automatic time sync without the system time that sends a request, isn't reported as
+// a failed task, stops retrying, or retries with a backoff that doesn't double from 1 s
+#[test]
+fn auto_time_sync_without_system_time_reports_failure_and_retries_with_a_growing_backoff() {
+    let (mut harness, count) = harness_without_time(Some(TimeSyncProcedure::Lan));
+    let attempt = [
+        AssocInfoEvent::TaskStart(
+            TaskType::TimeSync,
+            FunctionCode::RecordCurrentTime,
+            Sequence::new(0),
+        ),
+        AssocInfoEvent::TaskFailure(
+            TaskType::TimeSync,
+            TaskErrorKind::SystemTimeNotAvailable.into(),
+        ),
+    ];
+
+    report_need_time(&mut harness, Sequence::default());
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    let mut events = vec![AssocInfoEvent::Unsolicited(false, Sequence::new(0))];
+    events.extend(attempt);
+    assert_eq!(harness.assoc_events.pop(), events);
+
+    for (at, attempts) in [(1, 2), (3, 3), (7, 4)] {
+        harness.advance_to_next_deadline();
+        assert_eq!(harness.elapsed(), Duration::from_secs(at));
+        assert_eq!(count.load(Ordering::SeqCst), attempts, "at {at} s");
+        assert_eq!(harness.assoc_events.pop(), attempt, "at {at} s");
+    }
+    harness.assert_no_events();
+
+    // no attempt between the 7 s one and the next backoff
+    harness.advance(Duration::from_millis(500));
+    assert_eq!(count.load(Ordering::SeqCst), 4);
+    assert_eq!(harness.assoc_events.pop(), []);
+    harness.assert_no_events();
+}
+
+// catches a requested time sync that sends the wrong requests for its procedure, or whose
+// requester isn't told it succeeded
+#[test]
+fn user_time_sync_completes_the_request() {
+    for procedure in TWO_STEP {
+        named_case(format!("{procedure:?}"), || {
+            let mut harness = harness(None);
+            let mut seq = Sequence::default();
+
+            let sync = harness.synchronize_time(procedure);
+            complete_time_sync(&mut harness, procedure, &mut seq);
+
+            assert_eq!(sync.take(), Some(Ok(())));
+            harness.expect_idle_for(QUIET);
+        });
+    }
+}
+
+// catches a time sync requested through an association's handle that the handle or the driver
+// passes on with another procedure: the non-LAN one would start with RECORD_CURRENT_TIME instead
+// of DELAY_MEASURE. On the Tokio driver, which takes the request from the handle
+#[tokio::test(start_paused = true)]
+async fn user_time_sync_through_the_handle_uses_the_requested_procedure() {
+    watchdog(async {
+        let mut harness = LinkHarness::new().await;
         let association = harness.association.clone();
-        let sync = tokio::spawn(async move {
+        let _sync = tokio::spawn(async move {
             association
                 .synchronize_time(TimeSyncProcedure::NonLan)
                 .await
         });
         harness
-            .expect_write_and_respond(
-                delay_measure(seq),
-                delay_measure_response(seq.increment(), 0),
-            )
+            .expect_request(0, &delay_measure(Sequence::default()))
             .await;
-        harness
-            .expect_write_and_respond(write_absolute_time(seq), empty_response(seq.increment()))
-            .await;
-
-        assert_eq!(sync.await.unwrap(), Ok(()));
-        harness.expect_idle_for(Duration::from_secs(60)).await;
     })
     .await;
 }
@@ -317,359 +321,270 @@ const BAD_DELAYS: [&[u8]; 5] = [
     &[51, 1, 0x07, 1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
 ];
 
-#[tokio::test(start_paused = true)]
-async fn non_lan_time_sync_fails_without_a_write_if_the_delay_is_not_one_g52v2() {
-    watchdog(async {
-        let mut harness = create_association_with_time(config(None), TestTime::Fixed).await;
-        let mut seq = Sequence::default();
+// catches a non-LAN time sync that takes a delay from a response without exactly one fine time
+// delay, or writes the time after one
+#[test]
+fn non_lan_time_sync_fails_without_a_write_if_the_delay_is_not_one_g52v2() {
+    let mut harness = harness(None);
+    let mut seq = Sequence::default();
 
-        for objects in BAD_DELAYS {
-            let association = harness.association.clone();
-            let sync = tokio::spawn(async move {
-                association
-                    .synchronize_time(TimeSyncProcedure::NonLan)
-                    .await
-            });
-            // the delay measure is the next write, so nothing followed the last failure
-            harness.expect_write(delay_measure(seq)).await;
-            let mut response = empty_response(seq.increment());
-            response.extend_from_slice(objects);
-            harness.process_response(response).await;
-
-            assert_eq!(
-                sync.await.unwrap(),
-                Err(TaskErrorKind::UnexpectedResponseHeaders.into()),
-                "{objects:?}"
-            );
-        }
-
-        // a valid delay measure is answered with a WRITE
-        let association = harness.association.clone();
-        let sync = tokio::spawn(async move {
-            association
-                .synchronize_time(TimeSyncProcedure::NonLan)
-                .await
-        });
-        harness
-            .expect_write_and_respond(
-                delay_measure(seq),
-                delay_measure_response(seq.increment(), 0),
-            )
-            .await;
-        harness
-            .expect_write_and_respond(write_absolute_time(seq), empty_response(seq.increment()))
-            .await;
-        assert_eq!(sync.await.unwrap(), Ok(()));
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn user_time_sync_timeout_is_reported_to_the_caller_and_not_retried() {
-    watchdog(async {
-        let mut harness = harness(Some(TimeSyncProcedure::Lan)).await;
-
-        let association = harness.association.clone();
-        let sync =
-            tokio::spawn(async move { association.synchronize_time(TimeSyncProcedure::Lan).await });
-        harness
-            .expect_write(record_current_time(Sequence::default()))
-            .await;
-
-        assert_eq!(
-            sync.await.unwrap(),
-            Err(TaskErrorKind::ResponseTimeout.into())
+    for objects in BAD_DELAYS {
+        let sync = harness.synchronize_time(TimeSyncProcedure::NonLan);
+        // the delay measure is the next write, so nothing followed the last failure
+        harness.expect_write_and_respond(
+            &delay_measure(seq),
+            &response_with(seq.increment(), objects),
         );
-        harness.expect_idle_for(Duration::from_secs(60)).await;
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn user_time_sync_without_system_time_fails_without_scheduling_a_retry() {
-    watchdog(async {
-        let count = Arc::new(AtomicUsize::new(0));
-        let mut harness = create_association_with_time(
-            config(Some(TimeSyncProcedure::Lan)),
-            TestTime::None(count.clone()),
-        )
-        .await;
-
-        let result = harness
-            .association
-            .synchronize_time(TimeSyncProcedure::Lan)
-            .await;
-        assert_eq!(result, Err(TaskErrorKind::SystemTimeNotAvailable.into()));
-
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        assert_eq!(count.load(Ordering::SeqCst), 1);
-        harness.assert_no_events();
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn user_time_sync_that_still_needs_time_fails_and_starts_the_auto_time_sync() {
-    watchdog(async {
-        let mut harness = harness(Some(TimeSyncProcedure::Lan)).await;
-        let mut seq = Sequence::default();
-
-        let association = harness.association.clone();
-        let sync =
-            tokio::spawn(async move { association.synchronize_time(TimeSyncProcedure::Lan).await });
-        harness
-            .expect_write_and_respond(record_current_time(seq), empty_response(seq.increment()))
-            .await;
-        harness
-            .expect_write_and_respond(
-                write_last_recorded_time(seq),
-                empty_response_custom_iin(seq.increment(), NEED_TIME),
-            )
-            .await;
         assert_eq!(
-            sync.await.unwrap(),
-            Err(TimeSyncErrorKind::StillNeedsTime.into())
+            sync.take(),
+            Some(Err(TaskErrorKind::UnexpectedResponseHeaders.into())),
+            "{objects:?}"
         );
+    }
 
-        // the NEED_TIME bit in the response schedules the automatic time sync right away
-        let failed = Instant::now();
-        complete_lan_procedure(&mut harness, &mut seq).await;
-        TestHarness::assert_elapsed(failed, Duration::ZERO);
-
-        assert_eq!(
-            harness.assoc_events.pop(),
-            vec![
-                AssocInfoEvent::TaskStart(
-                    TaskType::TimeSync,
-                    FunctionCode::RecordCurrentTime,
-                    Sequence::new(0)
-                ),
-                AssocInfoEvent::TaskFailure(
-                    TaskType::TimeSync,
-                    TaskErrorKind::UnexpectedResponseHeaders.into()
-                ),
-                AssocInfoEvent::TaskStart(
-                    TaskType::TimeSync,
-                    FunctionCode::RecordCurrentTime,
-                    Sequence::new(2)
-                ),
-                AssocInfoEvent::TaskSuccess(
-                    TaskType::TimeSync,
-                    FunctionCode::RecordCurrentTime,
-                    Sequence::new(3)
-                ),
-            ]
-        );
-        harness.expect_idle_for(Duration::from_secs(60)).await;
-    })
-    .await;
+    // a valid delay measure is answered with a WRITE
+    let sync = harness.synchronize_time(TimeSyncProcedure::NonLan);
+    complete_time_sync(&mut harness, TimeSyncProcedure::NonLan, &mut seq);
+    assert_eq!(sync.take(), Some(Ok(())));
 }
 
-#[tokio::test(start_paused = true)]
-async fn user_non_lan_time_sync_fails_with_the_cause_when_the_delay_measure_response_does_not_parse(
-) {
-    watchdog(async {
-        let cases: [(&[u8], ObjectParseError); 2] = [
-            // g52v2 cut short after its qualifier
-            (&[52, 2, 0x07], ObjectParseError::InsufficientBytes),
-            // a variation of g52 that doesn't exist
-            (
-                &[52, 9, 0x07, 1, 0x00, 0x00],
-                ObjectParseError::UnknownGroupVariation(52, 9),
+// catches a requested time sync whose timeout isn't reported to its requester, or that the
+// automatic time sync retries though the outstation never asked for the time
+#[test]
+fn user_time_sync_timeout_is_reported_to_the_caller_and_not_retried() {
+    let mut harness = harness(Some(TimeSyncProcedure::Lan));
+
+    let sync = harness.synchronize_time(TimeSyncProcedure::Lan);
+    harness.expect_write(&record_current_time(Sequence::default()));
+    assert_eq!(sync.take(), None);
+
+    harness.advance(SECOND);
+    assert_eq!(
+        sync.take(),
+        Some(Err(TaskErrorKind::ResponseTimeout.into()))
+    );
+    harness.expect_idle_for(QUIET);
+}
+
+// catches a requested time sync without the system time that sends a request, isn't reported to
+// its requester, or schedules a retry
+#[test]
+fn user_time_sync_without_system_time_fails_without_scheduling_a_retry() {
+    let (mut harness, count) = harness_without_time(Some(TimeSyncProcedure::Lan));
+
+    let sync = harness.synchronize_time(TimeSyncProcedure::Lan);
+    assert_eq!(
+        sync.take(),
+        Some(Err(TaskErrorKind::SystemTimeNotAvailable.into()))
+    );
+
+    harness.expect_idle_for(QUIET);
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
+// catches a requested time sync reported as a success though the outstation still needs the time,
+// and a NEED_TIME in its response that doesn't start the automatic time sync at once
+#[test]
+fn user_time_sync_that_still_needs_time_fails_and_starts_the_auto_time_sync() {
+    let mut harness = harness(Some(TimeSyncProcedure::Lan));
+    let mut seq = Sequence::default();
+
+    let sync = harness.synchronize_time(TimeSyncProcedure::Lan);
+    harness.expect_write_and_respond(&record_current_time(seq), &empty_response(seq.increment()));
+    harness.expect_write_and_respond(
+        &write_last_recorded_time(seq),
+        &empty_response_custom_iin(seq.increment(), NEED_TIME),
+    );
+    assert_eq!(
+        sync.take(),
+        Some(Err(TimeSyncErrorKind::StillNeedsTime.into()))
+    );
+
+    complete_time_sync(&mut harness, TimeSyncProcedure::Lan, &mut seq);
+
+    assert_eq!(
+        harness.assoc_events.pop(),
+        [
+            AssocInfoEvent::TaskStart(
+                TaskType::TimeSync,
+                FunctionCode::RecordCurrentTime,
+                Sequence::new(0)
             ),
-        ];
-        for (objects, cause) in cases {
-            let mut harness = create_association_with_time(config(None), TestTime::Fixed).await;
+            AssocInfoEvent::TaskFailure(
+                TaskType::TimeSync,
+                TaskErrorKind::UnexpectedResponseHeaders.into()
+            ),
+            AssocInfoEvent::TaskStart(
+                TaskType::TimeSync,
+                FunctionCode::RecordCurrentTime,
+                Sequence::new(2)
+            ),
+            AssocInfoEvent::TaskSuccess(
+                TaskType::TimeSync,
+                FunctionCode::RecordCurrentTime,
+                Sequence::new(3)
+            ),
+        ]
+    );
+    harness.expect_idle_for(QUIET);
+}
+
+// catches a delay measure response that doesn't parse reported as anything but its parse error,
+// or followed by a WRITE or a retry
+#[test]
+fn user_non_lan_time_sync_fails_with_the_cause_when_the_delay_measure_response_does_not_parse() {
+    let cases: [(&[u8], ObjectParseError); 2] = [
+        // g52v2 cut short after its qualifier
+        (&[52, 2, 0x07], ObjectParseError::InsufficientBytes),
+        // a variation of g52 that doesn't exist
+        (
+            &[52, 9, 0x07, 1, 0x00, 0x00],
+            ObjectParseError::UnknownGroupVariation(52, 9),
+        ),
+    ];
+    for (objects, cause) in cases {
+        named_case(format!("{objects:?}"), || {
+            let mut harness = harness(None);
             let seq = Sequence::default();
 
-            let association = harness.association.clone();
-            let sync = tokio::spawn(async move {
-                association
-                    .synchronize_time(TimeSyncProcedure::NonLan)
-                    .await
-            });
-            let mut response = empty_response(seq);
-            response.extend_from_slice(objects);
-            harness
-                .expect_write_and_respond(delay_measure(seq), response)
-                .await;
+            let sync = harness.synchronize_time(TimeSyncProcedure::NonLan);
+            harness.expect_write_and_respond(&delay_measure(seq), &response_with(seq, objects));
 
             let err: TaskErrorKind = cause.into();
-            assert_eq!(sync.await.unwrap(), Err(err.into()), "{objects:?}");
-            harness.expect_idle_for(Duration::from_secs(60)).await;
+            assert_eq!(sync.take(), Some(Err(err.into())));
+            harness.expect_idle_for(QUIET);
             assert_eq!(
                 harness.assoc_events.pop(),
                 [
                     AssocInfoEvent::TaskStart(TaskType::TimeSync, FunctionCode::DelayMeasure, seq),
                     AssocInfoEvent::TaskFailure(TaskType::TimeSync, err.into()),
-                ],
-                "{objects:?}"
+                ]
             );
-        }
-    })
-    .await;
+        });
+    }
 }
 
-/// A WRITE response with objects that parse is rejected as unexpected, and one with objects that
-/// don't parse as malformed, with the cause
-#[tokio::test(start_paused = true)]
-async fn user_time_sync_fails_when_the_write_response_has_objects() {
-    watchdog(async {
-        let cases: [(&[u8], TaskErrorKind); 3] = [
-            // a g52v2 time delay
-            (
-                &[52, 2, 0x07, 1, 0x00, 0x00],
-                TaskErrorKind::UnexpectedResponseHeaders,
-            ),
-            // a header cut short after its group
-            (&[0x01], ObjectParseError::InsufficientBytes.into()),
-            // a variation of g50 that doesn't exist
-            (
-                &[50, 9, 0x07, 1],
-                ObjectParseError::UnknownGroupVariation(50, 9).into(),
-            ),
-        ];
-        let procedures = [
-            TimeSyncProcedure::Lan,
-            TimeSyncProcedure::NonLan,
-            TimeSyncProcedure::DirectWriteAbsTime,
-        ];
-        for procedure in procedures {
-            for (objects, err) in cases {
-                let mut harness = create_association_with_time(config(None), TestTime::Fixed).await;
+// catches a WRITE response with objects taken for a success, objects that parse reported as
+// malformed, or objects that don't parse reported without their cause, for every procedure
+#[test]
+fn user_time_sync_fails_when_the_write_response_has_objects() {
+    let cases: [(&[u8], TaskErrorKind); 3] = [
+        // a g52v2 time delay
+        (
+            &[52, 2, 0x07, 1, 0x00, 0x00],
+            TaskErrorKind::UnexpectedResponseHeaders,
+        ),
+        // a header cut short after its group
+        (&[0x01], ObjectParseError::InsufficientBytes.into()),
+        // a variation of g50 that doesn't exist
+        (
+            &[50, 9, 0x07, 1],
+            ObjectParseError::UnknownGroupVariation(50, 9).into(),
+        ),
+    ];
+    let procedures = [
+        TimeSyncProcedure::Lan,
+        TimeSyncProcedure::NonLan,
+        TimeSyncProcedure::DirectWriteAbsTime,
+    ];
+    for procedure in procedures {
+        for (objects, err) in cases {
+            named_case(format!("{procedure:?} {objects:?}"), || {
+                let mut harness = harness(None);
                 let mut seq = Sequence::default();
 
-                let association = harness.association.clone();
-                let sync =
-                    tokio::spawn(async move { association.synchronize_time(procedure).await });
-                let (first, write) = match procedure {
-                    TimeSyncProcedure::Lan => {
-                        harness
-                            .expect_write_and_respond(
-                                record_current_time(seq),
-                                empty_response(seq.increment()),
-                            )
-                            .await;
-                        (
-                            FunctionCode::RecordCurrentTime,
-                            write_last_recorded_time(seq),
-                        )
-                    }
-                    TimeSyncProcedure::NonLan => {
-                        harness
-                            .expect_write_and_respond(
-                                delay_measure(seq),
-                                delay_measure_response(seq.increment(), 0),
-                            )
-                            .await;
-                        (FunctionCode::DelayMeasure, write_absolute_time(seq))
-                    }
-                    TimeSyncProcedure::DirectWriteAbsTime => {
-                        (FunctionCode::Write, write_absolute_time(seq))
-                    }
-                };
-                let mut response = empty_response(seq);
-                response.extend_from_slice(objects);
-                harness.expect_write_and_respond(write, response).await;
+                let sync = harness.synchronize_time(procedure);
+                let (first, write) = start_time_sync(&mut harness, procedure, &mut seq);
+                harness.expect_write_and_respond(&write, &response_with(seq, objects));
 
-                assert_eq!(
-                    sync.await.unwrap(),
-                    Err(err.into()),
-                    "{procedure:?} {objects:?}"
-                );
-                harness.expect_idle_for(Duration::from_secs(60)).await;
+                assert_eq!(sync.take(), Some(Err(err.into())));
+                harness.expect_idle_for(QUIET);
                 assert_eq!(
                     harness.assoc_events.pop(),
                     [
                         AssocInfoEvent::TaskStart(TaskType::TimeSync, first, Sequence::new(0)),
                         AssocInfoEvent::TaskFailure(TaskType::TimeSync, err.into()),
-                    ],
-                    "{procedure:?} {objects:?}"
+                    ]
                 );
-            }
+            });
         }
-    })
-    .await;
+    }
 }
+
+/// When the default configuration's first keep-alive is due, if the master sent nothing after the
+/// start
+const KEEP_ALIVE: Duration = Duration::from_secs(60);
 
 const DEVICE_RESTART_AND_NEED_TIME: Iin = Iin::new(Iin1::new(0x90), Iin2::new(0x00));
 
 /// The default startup procedure with the automatic LAN time sync
-async fn startup_harness() -> TestHarness {
+fn startup_harness() -> MasterHarness {
     let config = AssociationConfig {
         auto_time_sync: Some(TimeSyncProcedure::Lan),
         ..AssociationConfig::default()
     };
-    create_association_with_time(config, TestTime::Fixed).await
+    create_association_with_time(config, TestTime::Fixed)
 }
 
-#[tokio::test(start_paused = true)]
-async fn auto_time_sync_runs_before_the_integrity_scan_at_startup() {
-    watchdog(async {
-        let mut harness = startup_harness().await;
-        let mut seq = Sequence::default();
+/// Answer the LAN time sync the outstation asked for, then the integrity scan and
+/// ENABLE_UNSOLICITED, expecting each request as soon as the one before is answered, then nothing
+/// until the keep-alive
+fn sync_time_then_finish_startup(harness: &mut MasterHarness, seq: &mut Sequence) {
+    complete_time_sync(harness, TimeSyncProcedure::Lan, seq);
+    harness.expect_write_and_respond(
+        &integrity_poll_request(*seq),
+        &empty_response(seq.increment()),
+    );
+    harness.expect_write_and_respond(
+        &enable_unsol_request(*seq),
+        &empty_response(seq.increment()),
+    );
 
-        // the outstation needs the time
-        harness
-            .expect_write_and_respond(
-                disable_unsol_request(seq),
-                empty_response_custom_iin(seq.increment(), NEED_TIME),
-            )
-            .await;
-        complete_lan_procedure(&mut harness, &mut seq).await;
-        harness
-            .expect_write_and_respond(integrity_poll_request(seq), empty_response(seq.increment()))
-            .await;
-        harness
-            .expect_write_and_respond(enable_unsol_request(seq), empty_response(seq.increment()))
-            .await;
-
-        harness.expect_idle_for(Duration::from_secs(60)).await;
-    })
-    .await;
+    harness.advance(KEEP_ALIVE);
+    harness.expect_link_status_at(KEEP_ALIVE);
 }
 
-#[tokio::test(start_paused = true)]
-async fn auto_time_sync_runs_before_the_integrity_scan_after_a_restart() {
-    watchdog(async {
-        let mut harness = startup_harness().await;
-        let mut seq = Sequence::default();
-        startup_procedure(&mut harness, &mut seq).await;
+// catches a startup that runs the integrity scan before the time sync the outstation asked for
+#[test]
+fn auto_time_sync_runs_before_the_integrity_scan_at_startup() {
+    let mut harness = startup_harness();
+    let mut seq = Sequence::default();
 
-        // the outstation restarts and needs the time
-        harness
-            .read_and_expect_write(
-                unsol_null_custom_iin(Sequence::default(), DEVICE_RESTART_AND_NEED_TIME),
-                unsol_confirm(Sequence::default()),
-            )
-            .await;
-        harness
-            .expect_write_and_respond(clear_restart_iin(seq), empty_response(seq.increment()))
-            .await;
-        complete_lan_procedure(&mut harness, &mut seq).await;
-        harness
-            .expect_write_and_respond(integrity_poll_request(seq), empty_response(seq.increment()))
-            .await;
-        harness
-            .expect_write_and_respond(enable_unsol_request(seq), empty_response(seq.increment()))
-            .await;
+    // the outstation needs the time
+    harness.expect_write_and_respond(
+        &disable_unsol_request(seq),
+        &empty_response_custom_iin(seq.increment(), NEED_TIME),
+    );
+    sync_time_then_finish_startup(&mut harness, &mut seq);
+}
 
-        harness.expect_idle_for(Duration::from_secs(60)).await;
-    })
-    .await;
+// catches a restart that runs the integrity scan before the time sync the outstation asked for
+#[test]
+fn auto_time_sync_runs_before_the_integrity_scan_after_a_restart() {
+    let mut harness = startup_harness();
+    let mut seq = Sequence::default();
+    harness.startup_procedure(&mut seq);
+
+    // the outstation restarts and needs the time
+    harness.read_and_expect_write(
+        &unsol_null_custom_iin(Sequence::default(), DEVICE_RESTART_AND_NEED_TIME),
+        &unsol_confirm(Sequence::default()),
+    );
+    harness.expect_write_and_respond(&clear_restart_iin(seq), &empty_response(seq.increment()));
+    sync_time_then_finish_startup(&mut harness, &mut seq);
 }
 
 const CLASS_1_EVENTS: Iin = Iin::new(Iin1::new(0x02), Iin2::new(0x00));
 
-/// The default startup procedure with the automatic LAN time sync and event scans, and the
-/// handler that provides the system time
-async fn busy_harness(time: TestTime) -> TestHarness {
+/// The default startup procedure with the automatic LAN time sync and event scans, and an
+/// application that tells the time as `time` says
+fn busy_harness(time: TestTime) -> MasterHarness {
     let config = AssociationConfig {
         auto_time_sync: Some(TimeSyncProcedure::Lan),
         event_scan_on_events_available: EventClasses::all(),
         ..AssociationConfig::default()
     };
-    create_association_with_time(config, time).await
+    create_association_with_time(config, time)
 }
 
 fn class_1() -> Classes {
@@ -681,112 +596,88 @@ fn class_3() -> Classes {
 }
 
 /// Add a poll of class 3 events
-async fn add_class_3_poll(harness: &mut TestHarness, period: Duration) -> PollHandle<TestApp> {
-    harness
-        .association
-        .add_poll(ReadRequest::new().add_classes(class_3()), period)
-        .await
-        .unwrap()
+fn add_class_3_poll(harness: &mut MasterHarness, period: Duration) {
+    harness.add_poll(ReadRequest::new().add_classes(class_3()), period);
 }
 
-/// Answer the startup integrity scan, ENABLE_UNSOLICITED, and the event scan that the response to
-/// ENABLE_UNSOLICITED asks for, expecting each request as soon as the previous one is answered
-async fn finish_startup(harness: &mut TestHarness, seq: &mut Sequence) {
-    harness.expect_write(integrity_poll_request(*seq)).await;
-    let answered = Instant::now();
-    harness
-        .process_response(empty_response(seq.increment()))
-        .await;
-    harness
-        .expect_write_and_respond(
-            enable_unsol_request(*seq),
-            empty_response_custom_iin(seq.increment(), CLASS_1_EVENTS),
-        )
-        .await;
-    harness
-        .expect_write_and_respond(
-            class_scan_request(class_1(), *seq),
-            empty_response(seq.increment()),
-        )
-        .await;
-    TestHarness::assert_elapsed(answered, Duration::ZERO);
+/// Expect the startup integrity scan when the clock reads `at`, then answer it, ENABLE_UNSOLICITED,
+/// and the event scan that the response to ENABLE_UNSOLICITED asks for, expecting each request as
+/// soon as the one before is answered
+fn finish_startup(harness: &mut MasterHarness, seq: &mut Sequence, at: Duration) {
+    harness.expect_write_at(at, &integrity_poll_request(*seq));
+    harness.process_response(&empty_response(seq.increment()));
+    harness.expect_write_and_respond(
+        &enable_unsol_request(*seq),
+        &empty_response_custom_iin(seq.increment(), CLASS_1_EVENTS),
+    );
+    harness.expect_write_and_respond(
+        &class_scan_request(class_1(), *seq),
+        &empty_response(seq.increment()),
+    );
 }
 
-#[tokio::test(start_paused = true)]
-async fn auto_time_sync_without_system_time_does_not_hold_up_the_association() {
-    watchdog(async {
-        let count = Arc::new(AtomicUsize::new(0));
-        let mut harness = busy_harness(TestTime::None(count.clone())).await;
-        let mut seq = Sequence::default();
-        let start = Instant::now();
-        let _poll = add_class_3_poll(&mut harness, Duration::from_secs(5)).await;
+// catches a time sync that fails to start and holds up the rest of the startup, or a poll, until
+// it succeeds
+#[test]
+fn auto_time_sync_without_system_time_does_not_hold_up_the_association() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let mut harness = busy_harness(TestTime::None(count.clone()));
+    let mut seq = Sequence::default();
+    add_class_3_poll(&mut harness, Duration::from_secs(5));
 
-        // the outstation needs the time, but the master doesn't have it
-        harness
-            .expect_write_and_respond(
-                disable_unsol_request(seq),
-                empty_response_custom_iin(seq.increment(), NEED_TIME),
-            )
-            .await;
+    // the outstation needs the time, but the master doesn't have it
+    harness.expect_write_and_respond(
+        &disable_unsol_request(seq),
+        &empty_response_custom_iin(seq.increment(), NEED_TIME),
+    );
 
-        // the time sync fails without a request, and the rest of the startup goes ahead of its
-        // retry
-        finish_startup(&mut harness, &mut seq).await;
-        TestHarness::assert_elapsed(start, Duration::ZERO);
-        assert_eq!(count.load(Ordering::SeqCst), 1);
+    // the time sync fails without a request, and the rest of the startup goes ahead of its retry
+    finish_startup(&mut harness, &mut seq, Duration::ZERO);
+    assert_eq!(count.load(Ordering::SeqCst), 1);
 
-        // the poll runs on its schedule, while the time sync retries on its own after 1 and 2 s
-        harness
-            .expect_write_and_respond(
-                class_scan_request(class_3(), seq),
-                empty_response(seq.increment()),
-            )
-            .await;
-        TestHarness::assert_elapsed(start, Duration::from_secs(5));
-        assert_eq!(count.load(Ordering::SeqCst), 3);
-    })
-    .await;
+    // the poll runs on its schedule, while the time sync retries on its own after 1 and 2 s
+    harness.advance(Duration::from_secs(5));
+    harness.expect_write_at(Duration::from_secs(5), &class_scan_request(class_3(), seq));
+    harness.process_response(&empty_response(seq.increment()));
+    assert_eq!(count.load(Ordering::SeqCst), 3);
 }
 
-#[tokio::test(start_paused = true)]
-async fn auto_time_sync_that_times_out_does_not_hold_up_the_association() {
-    watchdog(async {
-        let mut harness = busy_harness(TestTime::Fixed).await;
-        let mut seq = Sequence::default();
-        let start = Instant::now();
-        let _poll = add_class_3_poll(&mut harness, Duration::from_secs(4)).await;
+// catches a time sync that times out and holds up the rest of the startup, or a poll, until it
+// succeeds
+#[test]
+fn auto_time_sync_that_times_out_does_not_hold_up_the_association() {
+    let mut harness = busy_harness(TestTime::Fixed);
+    let mut seq = Sequence::default();
+    add_class_3_poll(&mut harness, Duration::from_secs(4));
 
-        // the outstation needs the time, but never answers the time sync
-        harness
-            .expect_write_and_respond(
-                disable_unsol_request(seq),
-                empty_response_custom_iin(seq.increment(), NEED_TIME),
-            )
-            .await;
-        harness.expect_write(record_current_time(seq)).await;
-        seq.increment();
+    // the outstation needs the time, but never answers the time sync
+    harness.expect_write_and_respond(
+        &disable_unsol_request(seq),
+        &empty_response_custom_iin(seq.increment(), NEED_TIME),
+    );
+    harness.expect_write(&record_current_time(seq));
+    seq.increment();
 
-        // the rest of the startup goes as soon as the time sync times out, ahead of its retry
-        finish_startup(&mut harness, &mut seq).await;
-        TestHarness::assert_elapsed(start, Duration::from_secs(1));
+    // the rest of the startup goes as soon as the time sync times out, ahead of its retry
+    harness.advance(SECOND);
+    finish_startup(&mut harness, &mut seq, SECOND);
 
-        // the time sync retries after its 1 s backoff, and times out again
-        harness.expect_write(record_current_time(seq)).await;
-        seq.increment();
-        TestHarness::assert_elapsed(start, Duration::from_secs(2));
+    // the time sync retries after its 1 s backoff, and times out again
+    harness.advance(SECOND);
+    harness.expect_write_at(Duration::from_secs(2), &record_current_time(seq));
+    seq.increment();
 
-        // the poll runs on its schedule while the time sync waits 2 s for its next retry
-        harness
-            .expect_write_and_respond(
-                class_scan_request(class_3(), seq),
-                empty_response(seq.increment()),
-            )
-            .await;
-        TestHarness::assert_elapsed(start, Duration::from_secs(4));
-        complete_lan_procedure(&mut harness, &mut seq).await;
-        TestHarness::assert_elapsed(start, Duration::from_secs(5));
-    })
-    .await;
+    // the poll runs on its schedule while the time sync waits 2 s for its next retry
+    harness.advance(Duration::from_secs(2));
+    harness.expect_write_at(Duration::from_secs(4), &class_scan_request(class_3(), seq));
+    harness.process_response(&empty_response(seq.increment()));
+    harness.advance(SECOND);
+    harness.expect_write_at(Duration::from_secs(5), &record_current_time(seq));
+    harness.process_response(&empty_response(seq.increment()));
+    harness.expect_write_and_respond(
+        &write_last_recorded_time(seq),
+        &empty_response(seq.increment()),
+    );
 }
 
 /// How long a [`SlowFailures`] application takes to handle a failure, longer than the retry of
@@ -818,8 +709,8 @@ impl MasterApplication for SlowFailures {
 
 // catches a session that takes handle requests only while it waits: two associations whose time
 // syncs keep failing to start, each due again by the time the other's failure is handled, never
-// let it wait. The clock is real, since the callbacks block, and the session never yields its
-// thread while they do
+// let it wait. On the Tokio driver, which takes the requests, with a real clock, since the
+// callbacks block, and the session never yields its thread while they do
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn time_syncs_that_keep_failing_to_start_do_not_hold_up_handle_requests() {
     watchdog(async {

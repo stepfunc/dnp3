@@ -47,14 +47,14 @@ use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode};
 use crate::master::association::AssociationConfig;
 use crate::master::session::task::MasterTask;
 use crate::master::test_fixtures::{null, NullHandler};
+use crate::master::tests::harness::link::{
+    app_data, fragment, header_only, segment, LINK_STATUS, MASTER, OTHER, OUTSTATION,
+    REQUEST_LINK_STATUS,
+};
 use crate::master::tests::harness::requests::{
     class_scan_request, empty_response, empty_response_custom_iin, unsol_null,
 };
 use crate::master::tests::harness::{barrier, expect_idle_for};
-use crate::master::tests::link_frames::{
-    app_data, fragment, header_only, segment, LINK_STATUS, MASTER, OTHER, OUTSTATION,
-    REQUEST_LINK_STATUS,
-};
 use crate::master::{
     AssociationHandle, Classes, EventClasses, MasterChannel, MasterChannelConfig, MasterConfig,
     PollHandle, ReadRequest, TaskError,

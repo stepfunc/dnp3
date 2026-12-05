@@ -62,22 +62,30 @@ impl<T: Transport> TransportReader<T> {
 
     pub(crate) fn pop_response(&mut self, level: AppDecodeLevel) -> Option<TransportResponse<'_>> {
         let options = self.parse_options;
-        let fragment = match self.inner.pop()? {
-            TransportData::Fragment(fragment) => fragment,
-            TransportData::LinkLayerMessage(msg) => {
-                return Some(TransportResponse::LinkLayerMessage(msg))
-            }
-        };
+        Some(to_response(self.inner.pop()?, options, level))
+    }
+}
 
-        let source = fragment.info.addr;
-        let response = match parse_fragment(options, level, fragment.data) {
-            Ok(parsed) => match parsed.to_response() {
-                Ok(response) => TransportResponse::Response(source, response),
-                Err(err) => TransportResponse::Error(source, err.into()),
-            },
+/// What a master's application layer receives for `data`: a link-layer message as it is, or a
+/// fragment parsed with `options` and logged at `level`, which keeps its source even when it isn't
+/// a valid response
+pub(crate) fn to_response(
+    data: TransportData<'_>,
+    options: ParseOptions,
+    level: AppDecodeLevel,
+) -> TransportResponse<'_> {
+    let fragment = match data {
+        TransportData::Fragment(fragment) => fragment,
+        TransportData::LinkLayerMessage(msg) => return TransportResponse::LinkLayerMessage(msg),
+    };
+
+    let source = fragment.info.addr;
+    match parse_fragment(options, level, fragment.data) {
+        Ok(parsed) => match parsed.to_response() {
+            Ok(response) => TransportResponse::Response(source, response),
             Err(err) => TransportResponse::Error(source, err.into()),
-        };
-        Some(response)
+        },
+        Err(err) => TransportResponse::Error(source, err.into()),
     }
 }
 
