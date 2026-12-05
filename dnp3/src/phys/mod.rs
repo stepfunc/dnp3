@@ -87,12 +87,13 @@ pub(crate) enum PhysIo {
     TlsDuplex(Box<tokio_rustls::TlsStream<tokio::io::DuplexStream>>),
 }
 
-/// A physical layer, and the link-layer reply it is writing
+/// A physical layer, and the link-layer reply the master is writing
 ///
-/// The link layer replies to a frame inside a read that callers race against timers and drop.
-/// The reply is queued here and written by [`PhysLayer::finish_reply`], which every later read of
-/// a frame and every write calls first, so dropping the read neither loses the reply nor leaves
-/// part of it ahead of other bytes.
+/// The master's link layer replies to a frame inside a read that callers race against timers and
+/// drop. The reply is queued here and written by [`PhysLayer::finish_reply`], which every later
+/// read of a frame and every [`PhysLayer::write`] calls first, so dropping the read neither loses
+/// the reply nor leaves part of it ahead of other bytes. The outstation keeps its replies in its
+/// core.
 pub(crate) struct PhysLayer {
     io: PhysIo,
     reply: PendingReply,
@@ -376,12 +377,13 @@ impl PhysLayer {
         Ok((length, addr))
     }
 
-    /// Write a frame to `addr`, after any queued reply, resuming where an earlier call with the
-    /// same frame and `progress` stopped
+    /// Write a frame to `addr`, resuming where an earlier call with the same frame and `progress`
+    /// stopped
     ///
     /// A stream takes the frame in single writes that `progress` records, so the future can be
     /// dropped and called again without losing or repeating any bytes; it's back at the start once
-    /// this succeeds. A datagram goes out whole or not at all.
+    /// this succeeds. A datagram goes out whole or not at all. Unlike [`Self::write`], it doesn't
+    /// finish a queued reply first: its caller has its own replies.
     pub(crate) async fn write_frame(
         &mut self,
         frame: &[u8],
@@ -389,8 +391,6 @@ impl PhysLayer {
         progress: &mut WriteProgress,
         level: PhysDecodeLevel,
     ) -> Result<(), std::io::Error> {
-        self.finish_reply().await?;
-
         if level.enabled() && progress.is_start() {
             tracing::info!("PHYS TX - {}", PhysDisplay::new(level, frame));
         }
@@ -471,9 +471,7 @@ mod reply_tests {
 
     use tokio::io::AsyncReadExt;
 
-    use crate::util::test_support::{
-        poll_once, watchdog, ACK_FROM_OUTSTATION, OUTSTATION_REPLY, OUTSTATION_REQUEST,
-    };
+    use crate::util::test_support::{poll_once, watchdog, OUTSTATION_REPLY, OUTSTATION_REQUEST};
 
     fn written(count: u16) -> PendingReply {
         PendingReply::Write {
@@ -520,44 +518,30 @@ mod reply_tests {
     }
 
     // catches a frame write that doesn't keep its progress across a dropped call, such as a plain
-    // `write_all`, which sends the bytes the peer already has again; and one that doesn't finish
-    // a queued reply first, which puts frame bytes between the reply's
+    // `write_all`, which sends the bytes the peer already has again
     #[tokio::test]
-    async fn frame_resumes_after_a_cancelled_partial_write_to_a_stream_and_follows_the_reply() {
+    async fn frame_resumes_after_a_cancelled_partial_write_to_a_stream() {
         watchdog(async {
-            // the stream holds 4 bytes, so the 10-byte reply and frame go out in parts
+            // the stream holds 4 bytes, so the 10-byte frame goes out in parts
             let (local, mut peer) = tokio::io::duplex(4);
             let mut phys = PhysLayer::duplex(local);
-            let reply = ACK_FROM_OUTSTATION;
             let frame = OUTSTATION_REQUEST;
             let mut progress = WriteProgress::default();
             let level = PhysDecodeLevel::Nothing;
-            let mut received = [0; 20];
+            let mut received = [0; 10];
 
-            phys.queue_reply(reply, PhysAddr::NONE, level).unwrap();
-            assert!(poll_once(pin!(phys.finish_reply())).is_pending());
+            let write = phys.write_frame(&frame, PhysAddr::NONE, &mut progress, level);
+            assert!(poll_once(pin!(write)).is_pending());
+            assert_eq!(progress, WriteProgress(4));
             peer.read_exact(&mut received[..4]).await.unwrap();
-
-            // the frame waits behind the rest of the reply
-            let write = phys.write_frame(&frame, PhysAddr::NONE, &mut progress, level);
-            assert!(poll_once(pin!(write)).is_pending());
-            assert_eq!(progress, WriteProgress::default());
-            peer.read_exact(&mut received[4..8]).await.unwrap();
-
-            // the reply's last 2 bytes, then the frame's first 2
-            let write = phys.write_frame(&frame, PhysAddr::NONE, &mut progress, level);
-            assert!(poll_once(pin!(write)).is_pending());
-            assert_eq!(progress, WriteProgress(2));
-            assert_eq!(phys.reply, PendingReply::None);
 
             let (write, read) = tokio::join!(
                 phys.write_frame(&frame, PhysAddr::NONE, &mut progress, level),
-                peer.read_exact(&mut received[8..])
+                peer.read_exact(&mut received[4..])
             );
             write.unwrap();
             read.unwrap();
-            assert_eq!(received[..10], reply);
-            assert_eq!(received[10..], frame);
+            assert_eq!(received, frame);
             assert_eq!(progress, WriteProgress::default());
 
             // and nothing after it

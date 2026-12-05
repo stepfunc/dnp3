@@ -4,7 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::decode::DecodeLevel;
+use crate::decode::{CoreDecodeLevel, DecodeLevel};
+use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::error::{LinkFault, LogicError};
 use crate::link::header::{FrameInfo, FrameType};
 use crate::link::layer::{self, Layer, ReplyFrame};
@@ -14,6 +15,7 @@ use crate::phys::{PhysAddr, PhysLayer};
 use crate::transport::real::assembler::{Assembler, Discard};
 use crate::transport::real::display::SegmentDisplay;
 use crate::transport::real::header::Header;
+use crate::transport::real::writer::Chunk;
 use crate::transport::{LinkLayerMessage, LinkLayerMessageType, TransportData, TransportRead};
 use crate::util::end::EndReason;
 
@@ -51,7 +53,7 @@ pub(crate) enum Event<'a> {
 }
 
 impl Event<'_> {
-    pub(crate) fn log(self, level: DecodeLevel) {
+    pub(crate) fn log(self, level: CoreDecodeLevel) {
         match self {
             Self::Link(event) => event.log(level.link),
             Self::Segment(header, data) => {
@@ -65,6 +67,110 @@ impl Event<'_> {
             Self::NoTransportHeader => tracing::warn!("received link data frame with no payload"),
             Self::Discarded(reason) => reason.log(),
         }
+    }
+}
+
+/// The receive side of a full stack: the [`Reader`], and the link-layer reply that goes on the
+/// wire before anything else
+///
+/// The reply goes to where the bytes the reader holds came from. Nothing is read while it waits,
+/// so that can't change before it's written.
+pub(crate) struct Receiver {
+    reader: Reader,
+    /// whether reads return whole datagrams, which decides the space [`Reader::step`] lends
+    datagram_socket: bool,
+    reply: Option<[u8; LINK_HEADER_LENGTH]>,
+}
+
+/// What the caller of [`Receiver::step`] does next
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ReceiveStep {
+    /// write [`Receiver::reply`], then call [`Receiver::reply_written`]
+    Reply,
+    /// a fragment or link-layer message is ready for [`Receiver::pop`]
+    Input,
+    /// read into [`Receiver::space`], then report what was read to [`Receiver::received`]
+    Read,
+    /// a malformed frame closes the session, or the read buffer is in a bad state
+    Close(LinkFault),
+}
+
+impl Receiver {
+    pub(crate) fn new(
+        link_config: LinkConfig,
+        role: LinkRole,
+        source: EndpointAddress,
+        max_rx_buffer: usize,
+    ) -> Self {
+        Self {
+            reader: Reader::new(link_config, role, source, max_rx_buffer),
+            datagram_socket: false,
+            reply: None,
+        }
+    }
+
+    /// Start over on a new connection, whose reads return whole datagrams if `datagram_socket`
+    pub(crate) fn begin(&mut self, datagram_socket: bool) {
+        self.reset();
+        self.datagram_socket = datagram_socket;
+    }
+
+    /// Forget everything received on the connection, and the reply to it
+    pub(crate) fn reset(&mut self) {
+        self.reader.reset();
+        self.reply = None;
+    }
+
+    /// Say what to do next, logging at `level` what the frames read so far hold
+    ///
+    /// A reply waiting to be written comes first, then a fragment or link-layer message ready to
+    /// be taken, then the frames read so far, then a read.
+    pub(crate) fn step_logged(&mut self, level: CoreDecodeLevel) -> ReceiveStep {
+        self.step(|event| event.log(level))
+    }
+
+    /// [`Self::step_logged`], passing what to log to `log`
+    pub(crate) fn step<L: FnMut(Event<'_>)>(&mut self, log: L) -> ReceiveStep {
+        if self.reply.is_some() {
+            return ReceiveStep::Reply;
+        }
+        match self.reader.step(self.datagram_socket, log) {
+            Next::Reply(reply) => {
+                self.reply = Some(reply.frame);
+                ReceiveStep::Reply
+            }
+            Next::Input => ReceiveStep::Input,
+            Next::Read(_) => ReceiveStep::Read,
+            Next::Close(fault) => ReceiveStep::Close(fault),
+        }
+    }
+
+    /// The reply waiting to be written, and where it goes
+    pub(crate) fn reply(&self) -> Option<Chunk<'_>> {
+        self.reply.as_ref().map(|frame| Chunk {
+            bytes: frame,
+            destination: self.reader.source(),
+        })
+    }
+
+    /// The whole reply was written
+    pub(crate) fn reply_written(&mut self) {
+        self.reply = None;
+    }
+
+    /// The space the last [`Self::step`] lent for a read
+    pub(crate) fn space(&mut self) -> &mut [u8] {
+        self.reader.space()
+    }
+
+    /// Record that `count` bytes from `source` were read into [`Self::space`]
+    pub(crate) fn received(&mut self, count: usize, source: PhysAddr) -> Result<(), LogicError> {
+        self.reader.received(count, source)
+    }
+
+    /// Take the fragment or link-layer message that is ready, if any
+    pub(crate) fn pop(&mut self) -> Option<TransportData<'_>> {
+        self.reader.pop()
     }
 }
 
@@ -137,6 +243,16 @@ impl Reader {
         self.link.received(count, source)
     }
 
+    /// The space the last [`Self::step`] lent for a read
+    fn space(&mut self) -> &mut [u8] {
+        self.link.space()
+    }
+
+    /// Where the bytes read so far came from
+    fn source(&self) -> PhysAddr {
+        self.link.source()
+    }
+
     /// Assemble a frame's segment, or keep the link-layer message it carries
     fn pass_up<L: FnMut(Event<'_>)>(&mut self, info: FrameInfo, payload: &[u8], log: &mut L) {
         match info.frame_type {
@@ -184,7 +300,7 @@ impl TransportRead for Reader {
         loop {
             // the reply to the last frame goes out before what that frame carried is returned
             io.finish_reply().await?;
-            match self.step(io.is_datagram_socket(), |event| event.log(level)) {
+            match self.step(io.is_datagram_socket(), |event| event.log(level.into())) {
                 Next::Reply(reply) => io
                     .queue_reply(reply.frame, reply.destination, level.physical)
                     .map_err(LinkFault::from)?,

@@ -6,8 +6,8 @@
 
 //! A synchronous harness over [`OutstationCore`], driven only through its entry points
 //!
-//! The harness hands the core whole request fragments, as the transport would, and records what
-//! the core transmits in order, collecting the frames of each response into its fragment. After
+//! The harness frames each request fragment into link frames from the master and feeds them to the
+//! core's read arm, as a driver reading them would, and records what the core transmits in order, collecting the frames of each response into its fragment. After
 //! every step it polls the core until the core waits, so a test sees every response and callback a
 //! step causes as soon as the step returns. A test examines each response before it sends the next
 //! request, and everything the outstation sent and every callback it made before the harness
@@ -36,12 +36,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::core::{Output, OutstationCore};
+use super::core::{Input, Output, OutstationCore, ReadStep};
 use crate::app::control::CommandStatus;
 use crate::decode::{AppDecodeLevel, CoreDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
-use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
+use crate::link::constant::{MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
 use crate::link::header::BroadcastConfirmMode;
-use crate::link::test_data;
+use crate::link::{test_data, EndpointAddress, LinkConfig, LinkRole};
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{Database, DatabaseAccess, DatabaseConfig, DatabaseOwner};
 use crate::outstation::tests::harness::{
@@ -49,12 +49,15 @@ use crate::outstation::tests::harness::{
     null_unsolicited, unsolicited, unsolicited_confirm, ApplicationData, ControlStatuses, Event,
     EventReceiver, MockOutstationApplication, ENABLE_UNSOLICITED_SEQ_0,
 };
+use crate::outstation::traits::OutstationApplication;
 use crate::outstation::BufferState;
 use crate::phys::PhysAddr;
-use crate::transport::{Fragment, FragmentAddr, FragmentInfo, TransportData};
+use crate::transport::real::sequence::Sequence;
+use crate::transport::real::writer::{format_segment, Position};
+use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
-use crate::util::div_ceil;
 use crate::util::test_support::{poll_once, Progress, WallClockBound};
+use crate::util::{chunks, div_ceil};
 
 /// the decode level the core logs at: requests and responses in the most detail, frames not at all
 const DECODE_LEVEL: CoreDecodeLevel = CoreDecodeLevel {
@@ -78,6 +81,10 @@ pub(crate) struct CoreHarness {
     requests_from_idle: Arc<AtomicBool>,
     /// where the requests come from
     source: FragmentAddr,
+    /// the outstation's link address, where the requests go unless they're broadcast
+    outstation: EndpointAddress,
+    /// the transport sequence of the requests' frames
+    seq: Sequence,
     /// what the core transmitted that the test hasn't looked at yet, oldest first
     sent: VecDeque<Sent>,
     /// the most frames a response needs, from the largest configured response size
@@ -117,6 +124,77 @@ pub(crate) fn new_harness_with_application<F: FnOnce(&mut ApplicationData)>(
     setup: F,
 ) -> CoreHarness {
     CoreHarness::new(config, default_database(), setup)
+}
+
+/// The link frames that carry `fragment` from the master at `source` to `destination`, as
+/// unconfirmed user data numbered from `seq`
+pub(super) fn request_frames(
+    source: EndpointAddress,
+    destination: EndpointAddress,
+    seq: &mut Sequence,
+    fragment: &[u8],
+) -> Vec<u8> {
+    let mut segments: Vec<&[u8]> = chunks::<_, MAX_APP_BYTES_PER_FRAME>(fragment).collect();
+    // an empty fragment still takes a segment
+    if segments.is_empty() {
+        segments.push(&[]);
+    }
+    let last = segments.len().saturating_sub(1);
+    let mut frames = Vec::new();
+    for (index, chunk) in segments.into_iter().enumerate() {
+        let mut buffer = [0; MAX_LINK_FRAME_LENGTH];
+        let mut cursor = scursor::WriteCursor::new(&mut buffer);
+        let position = Position {
+            first: index == 0,
+            last: index == last,
+        };
+        let (_, data) = format_segment(
+            LinkRole::Master,
+            source,
+            destination,
+            seq,
+            position,
+            chunk,
+            &mut cursor,
+        )
+        .unwrap();
+        frames.extend_from_slice(data.frame);
+    }
+    frames
+}
+
+/// Poll `core` at `now`, which must have nothing to send, and feed its read arm `bytes` read from
+/// `source`, as many at a time as it lends space for, until it yields input or has read them all
+/// without any
+pub(super) fn read_input<'a, A: OutstationApplication, D: DatabaseAccess>(
+    core: &'a mut OutstationCore<A, D>,
+    now: Now,
+    mut bytes: &[u8],
+    source: PhysAddr,
+) -> Option<Input<'a, A, D>> {
+    let Output::Wait { mut read, .. } = core.poll(now) else {
+        panic!("the outstation had something to send before the bytes arrived");
+    };
+    loop {
+        read = match read.step() {
+            ReadStep::Read(mut space) => {
+                if bytes.is_empty() {
+                    return None;
+                }
+                let count = space
+                    .space()
+                    .iter_mut()
+                    .zip(bytes)
+                    .map(|(dest, src)| *dest = *src)
+                    .count();
+                bytes = bytes.get(count..).unwrap_or_default();
+                space.received(count, source)
+            }
+            ReadStep::Input(input) => return Some(input),
+            ReadStep::Reply(_) => panic!("unexpected link-layer reply"),
+            ReadStep::Close(fault) => panic!("the outstation closed the session: {fault}"),
+        };
+    }
 }
 
 /// The frames of a response the core hasn't written the last frame of
@@ -164,6 +242,7 @@ impl CoreHarness {
         let max_read_selection = database.with_database(|db| db.max_read_selection());
         let mut core = OutstationCore::new(
             &config,
+            LinkConfig::test(),
             PhysAddr::NONE,
             database,
             max_read_selection,
@@ -186,6 +265,8 @@ impl CoreHarness {
             control_statuses: settings.statuses,
             requests_from_idle: settings.requests_from_idle,
             source,
+            outstation: config.outstation_address,
+            seq: Sequence::default(),
             sent: VecDeque::new(),
             frames_per_response: div_ceil::<MAX_APP_BYTES_PER_FRAME>(largest),
             deadline: None,
@@ -198,7 +279,7 @@ impl CoreHarness {
 
     // ---------- steps ----------
 
-    /// Hand the core `request` as one fragment from the master, then run it until it waits
+    /// Feed the core `request` as one fragment from the master, then run it until it waits
     pub(crate) fn send_and_process(&mut self, request: &[u8]) {
         self.process(None, request);
     }
@@ -208,12 +289,12 @@ impl CoreHarness {
         self.expect_response(response);
     }
 
-    /// Hand the core `request` sent to the broadcast address of `mode`, then run it until it waits
+    /// Feed the core `request` sent to the broadcast address of `mode`, then run it until it waits
     pub(crate) fn send_broadcast(&mut self, mode: BroadcastConfirmMode, request: &[u8]) {
         self.process(Some(mode), request);
     }
 
-    /// Hand the core `request` as one fragment from the master, sent to the broadcast address of
+    /// Feed the core `request` as one fragment from the master, sent to the broadcast address of
     /// `broadcast` if any, then run it until it waits
     fn process(&mut self, broadcast: Option<BroadcastConfirmMode>, request: &[u8]) {
         // otherwise a response sent before the request it should wait for would look like one sent
@@ -223,17 +304,21 @@ impl CoreHarness {
             None,
             "examine what the outstation sent before sending it a request"
         );
-        let mut progress = Progress::new("handle_input");
-        let input = TransportData::Fragment(Fragment {
-            info: FragmentInfo::new(self.source, broadcast),
-            data: request,
-        });
+        let mut progress = Progress::new("input");
+        let destination = match broadcast {
+            // a broadcast address goes on the wire like any other
+            Some(mode) => EndpointAddress::raw(mode.address()),
+            None => self.outstation,
+        };
+        let frames = request_frames(self.source.link, destination, &mut self.seq, request);
         {
             let now = read_clock(&self.application_data);
-            let mut future = pin!(self.core.handle_input(input, at(now)));
             progress.poll_at(now);
-            while poll_once(future.as_mut()).is_pending() {
-                progress.poll_at(read_clock(&self.application_data));
+            if let Some(input) = read_input(&mut self.core, at(now), &frames, self.source.phys) {
+                let mut future = pin!(input.handle(at(now)));
+                while poll_once(future.as_mut()).is_pending() {
+                    progress.poll_at(read_clock(&self.application_data));
+                }
             }
         }
         self.run_until_idle(&mut progress);
@@ -288,7 +373,7 @@ impl CoreHarness {
                 progress.poll_at(now);
             }
             match self.core.poll(at(now)) {
-                Output::Wait(deadline) => {
+                Output::Wait { deadline, .. } => {
                     assert_eq!(
                         partial,
                         Partial::default(),

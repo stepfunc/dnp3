@@ -10,27 +10,22 @@ use std::pin::pin;
 use std::sync::Arc;
 
 use tokio::sync::Notify;
-use tracing::Instrument;
 
-use super::core::{Output, OutstationCore, Transmit};
-use super::state::ConfirmWaitInfo;
+use super::core::{Input, Output, OutstationCore, ReadStep, Transmit, Wait};
 use crate::decode::{DecodeLevel, PhysDecodeLevel};
-use crate::link::{EndpointAddress, LinkConfig, LinkRole};
+use crate::link::{EndpointAddress, LinkConfig};
 use crate::outstation::config::*;
 use crate::outstation::database::{DatabaseAccess, DatabaseHandle, DatabaseOwner, SilentDatabase};
 use crate::outstation::traits::OutstationApplication;
 use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer, WriteProgress};
-use crate::transport::real::reader::Reader;
-use crate::transport::{TransportData, TransportRead};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::{MonotonicClock, MonotonicTime, Now, TokioClock};
 use crate::util::end::EndReason;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::shutdown::ShutdownListener;
 
-/// Thin Tokio driver wiring [`OutstationCore`] and a transport [`Reader`] to a [`PhysLayer`] and
-/// [`DatabaseHandle`].
+/// Thin Tokio driver wiring [`OutstationCore`] to a [`PhysLayer`] and [`DatabaseHandle`].
 pub(crate) struct OutstationTask<A: OutstationApplication> {
     core: OutstationCore<A, SilentDatabase>,
     /// The configured master address, which a communication session uses unless its connection
@@ -94,17 +89,10 @@ impl<A: OutstationApplication> OutstationTask<A> {
             messages,
             decode_level,
         } = setup;
-        let reader = Reader::new(
-            link_config,
-            LinkRole::Outstation {
-                self_address: config.self_address,
-            },
-            config.outstation_address,
-            config.rx_buffer_size.value(),
-        );
         let clock = TokioClock::new();
         let mut core = OutstationCore::new(
             &config,
+            link_config,
             remote,
             database,
             max_read_selection,
@@ -117,7 +105,6 @@ impl<A: OutstationApplication> OutstationTask<A> {
             master_address: config.master_address,
             driver: Driver {
                 clock,
-                reader,
                 database_changes,
                 control: TaskControl {
                     messages,
@@ -169,10 +156,10 @@ impl<A: OutstationApplication> OutstationTask<A> {
     }
 
     /// Run a communication session with `master`, or the configured master if `None`, until
-    /// either a `RunError` occurs or `cancel` resolves while no `handle_input` call is in flight.
+    /// either a `RunError` occurs or `cancel` resolves while no input is being handled.
     ///
-    /// Writes and idle waits stay cancellable by `cancel` and stop messages, while an in-flight
-    /// `handle_input` always finishes before the session switches connections or shuts down.
+    /// Writes and idle waits stay cancellable by `cancel` and stop messages, while input that is
+    /// being handled always finishes before the session switches connections or shuts down.
     pub(crate) async fn run_until<R, C: Future<Output = R>>(
         &mut self,
         io: &mut PhysLayer,
@@ -180,7 +167,7 @@ impl<A: OutstationApplication> OutstationTask<A> {
         cancel: C,
     ) -> Result<R, RunError> {
         let master = master.unwrap_or(self.master_address);
-        self.core.begin_session(master);
+        self.core.begin_session(master, io.is_datagram_socket());
         let mut task = std::mem::DropGuard::new(self, Self::reset);
         let mut cancel = pin!(cancel);
         // how much of the bytes being written this connection has taken
@@ -204,7 +191,6 @@ impl<A: OutstationApplication> OutstationTask<A> {
     fn reset(&mut self) {
         // Re-arm, don't clear: unconfirmed events return to Unselected for re-delivery.
         self.core.reset();
-        self.driver.reset();
     }
 }
 
@@ -224,19 +210,17 @@ impl From<ConfigurationChange> for OutstationMessage {
     }
 }
 
-/// Tokio I/O, clock, database notifications, and handle control owned separately from
-/// [`OutstationCore`] so transmit and wait steps can run while borrows into the core or reader are
-/// live.
+/// Tokio clock, database notifications, and handle control owned separately from
+/// [`OutstationCore`] so transmit and wait steps can run while borrows into the core are live.
 struct Driver {
     clock: TokioClock,
-    reader: Reader,
     database_changes: Arc<Notify>,
     control: TaskControl,
 }
 
 impl Driver {
-    /// Poll the core, write the transmission it offers or wait, and hand it any input, unless
-    /// `cancel` resolves first
+    /// Poll the core, write the transmission it offers or run its read arm, and hand it any input
+    /// the read arm yields, unless `cancel` resolves first
     ///
     /// `progress` is how much of the bytes the connection has taken, kept from one step to the
     /// next.
@@ -249,35 +233,31 @@ impl Driver {
     ) -> Result<ControlFlow<R>, RunError> {
         // a level changed while a transmission was written applies from the next one
         core.set_decode_level(self.control.decode_level.into());
-        let span = confirm_wait_span(core.confirm_wait_info());
-        async {
-            let clock = self.clock;
-            let io_step = async {
-                match core.poll(now(clock)) {
-                    Output::Transmit(tx) => {
-                        self.transmit(io, progress, tx).await?;
-                        Ok(None)
-                    }
-                    Output::Wait(deadline) => self.wait(io, deadline).await,
+        let clock = self.clock;
+        let io_step = async {
+            match core.poll(now(clock)) {
+                Output::Transmit(tx) => {
+                    self.transmit(io, progress, tx).await?;
+                    Ok(None)
                 }
-            };
-
-            let input = tokio::select! {
-                biased;
-                val = cancel => return Ok(ControlFlow::Break(val)),
-                res = io_step => res?,
-            };
-
-            if let Some(input) = input {
-                // In-flight `handle_input` runs to completion before switching TCP
-                // connections or shutting down.
-                core.handle_input(input, now(clock)).await;
+                Output::Wait { read, deadline } => self.wait(io, progress, read, deadline).await,
             }
+        };
 
-            Ok(ControlFlow::Continue(()))
+        // biased, so a connection that replaces this one wins before the core is polled
+        let input = tokio::select! {
+            biased;
+            val = cancel => return Ok(ControlFlow::Break(val)),
+            res = io_step => res?,
+        };
+
+        if let Some(input) = input {
+            // input the read arm yields is handled at once, outside the race, and runs to
+            // completion before switching TCP connections or shutting down
+            input.handle(now(clock)).await;
         }
-        .instrument(span)
-        .await
+
+        Ok(ControlFlow::Continue(()))
     }
 
     /// Write the transmission whose first bytes `tx` offers, starting where `progress` says
@@ -303,17 +283,21 @@ impl Driver {
         Ok(())
     }
 
-    /// Wait for the next handle message, timer deadline, incoming fragment, or database change.
+    /// Wait for the next handle message, timer deadline, input from the read arm `read`, or
+    /// database change.
     ///
     /// Database wakeups are level-triggered hints: returning `Ok(None)` lets the next
     /// `OutstationCore::poll` re-check whether unsolicited events can be sent.
-    async fn wait(
+    async fn wait<'a, A: OutstationApplication>(
         &mut self,
         io: &mut PhysLayer,
+        progress: &mut WriteProgress,
+        read: Wait<'a, A, SilentDatabase>,
         deadline: Option<MonotonicTime>,
-    ) -> Result<Option<TransportData<'_>>, RunError> {
-        let level = self.control.decode_level;
-        // biased, so a handle message, and with it a shutdown, wins over input or a deadline
+    ) -> Result<Option<Input<'a, A, SilentDatabase>>, RunError> {
+        let level = self.control.decode_level.physical;
+        // biased, so a handle message, and with it a shutdown, wins over input or a deadline. The
+        // read arm is raced as a whole, so a stalled link-layer reply doesn't hold them up
         tokio::select! {
             biased;
             res = self.control.next_message() => {
@@ -321,16 +305,39 @@ impl Driver {
                 Ok(None)
             }
             _ = self.clock.sleep_until(deadline) => Ok(None),
-            res = self.reader.read(io, level) => {
-                res?;
-                Ok(self.reader.pop())
-            }
+            res = read_arm(io, progress, level, read) => Ok(Some(res?)),
             _ = self.database_changes.notified() => Ok(None),
         }
     }
+}
 
-    fn reset(&mut self) {
-        self.reader.reset();
+/// Write the link-layer replies and read the bytes the read arm `read` asks for, until it yields
+/// input for the core
+///
+/// Dropping it at any point loses nothing: a reply keeps its place in the core and `progress`
+/// how much of it the stream took, ready input stays in the core, and the bytes read so far stay
+/// buffered there.
+pub(super) async fn read_arm<'a, A: OutstationApplication, D: DatabaseAccess>(
+    io: &mut PhysLayer,
+    progress: &mut WriteProgress,
+    level: PhysDecodeLevel,
+    mut read: Wait<'a, A, D>,
+) -> Result<Input<'a, A, D>, EndReason> {
+    loop {
+        read = match read.step() {
+            ReadStep::Reply(reply) => {
+                let chunk = reply.chunk();
+                io.write_frame(chunk.bytes, chunk.destination, progress, level)
+                    .await?;
+                reply.written()
+            }
+            ReadStep::Read(mut space) => {
+                let (count, source) = io.read(space.space(), level).await?;
+                space.received(count, source)
+            }
+            ReadStep::Input(input) => return Ok(input),
+            ReadStep::Close(fault) => return Err(fault.into()),
+        };
     }
 }
 
@@ -367,19 +374,6 @@ fn now(clock: TokioClock) -> Now {
     Now {
         monotonic: clock.now(),
         wall: None,
-    }
-}
-
-/// The span for a step, naming the confirm the outstation awaits, if any
-fn confirm_wait_span(info: Option<ConfirmWaitInfo>) -> tracing::Span {
-    match info {
-        Some(ConfirmWaitInfo::Solicited(ecsn)) => {
-            tracing::info_span!("SolConfirmWait", "ecsn" = ecsn.value())
-        }
-        Some(ConfirmWaitInfo::Unsolicited(seq)) => {
-            tracing::info_span!("UnsolConfirmWait", "seq" = seq.value())
-        }
-        None => tracing::Span::none(),
     }
 }
 

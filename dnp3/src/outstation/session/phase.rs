@@ -6,6 +6,8 @@
 
 use std::num::NonZeroU16;
 
+use tracing::Instrument;
+
 use super::context::SessionContext;
 use super::response::Slots;
 use super::state::{
@@ -18,8 +20,9 @@ use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::BroadcastAction;
 use crate::outstation::traits::OutstationApplication;
 use crate::phys::PhysAddr;
+use crate::transport::real::reader::Receiver;
 use crate::transport::real::writer::{FrameFormatter, Transmission};
-use crate::transport::{FragmentAddr, Outbound, TransportData};
+use crate::transport::{FragmentAddr, Outbound};
 use crate::util::clock::MonotonicTime;
 
 /// Encapsulated outstation application-layer phase state machine.
@@ -48,63 +51,96 @@ impl Phase {
         }
     }
 
+    /// The span for the core's work, naming the confirm it awaits, if any
+    pub(super) fn span(&self) -> tracing::Span {
+        match self.confirm_wait_info() {
+            Some(ConfirmWaitInfo::Solicited(ecsn)) => {
+                tracing::info_span!("SolConfirmWait", "ecsn" = ecsn.value())
+            }
+            Some(ConfirmWaitInfo::Unsolicited(seq)) => {
+                tracing::info_span!("UnsolConfirmWait", "seq" = seq.value())
+            }
+            None => tracing::Span::none(),
+        }
+    }
+
     /// Drive timers and outbound staging, and have `formatter` ready with the next span of what
-    /// is staged, logged at `level`.
+    /// is staged, logged at `level`. Without a formatter, what is staged stays unformatted.
     ///
-    /// A returned [`PollOutcome::Transmit`] leaves its transmission staged, until
-    /// [`Self::written`] commits the post-send phase once its last span is written. Until then,
-    /// the next `poll` offers the same transmission from where it got, unless an input it
-    /// processes or [`Self::reset`] discards it first.
+    /// A returned [`PollOutcome::Transmit`] or [`PollOutcome::Staged`] leaves its transmission
+    /// staged, until [`Self::written`] commits the post-send phase once its last span is written.
+    /// Until then, the next `poll` offers the same transmission from where it got, unless
+    /// [`Self::reset`] discards it first.
     pub(super) fn poll<A: OutstationApplication, D: DatabaseAccess>(
         &mut self,
         slots: &mut Slots,
-        formatter: &mut FrameFormatter,
+        formatter: Option<&mut FrameFormatter>,
         level: CoreDecodeLevel,
         ctx: &mut SessionContext<A, D>,
     ) -> PollOutcome {
         let waiting = match self.begin(slots, ctx).on_poll(slots, ctx) {
             Active::Waiting(waiting) => waiting,
-            Active::Staged(mut staged) => match staged.kind.outbound(slots, ctx.destination) {
-                Some(outbound) => match formatter.prepare(&mut staged.frames, outbound, level) {
-                    Ok(len) => {
-                        self.state = State::Staged(staged);
-                        return PollOutcome::Transmit {
-                            len,
-                            destination: outbound.destination().phys,
-                        };
+            Active::Staged(mut staged) => {
+                let Some(formatter) = formatter else {
+                    self.state = State::Staged(staged);
+                    return PollOutcome::Staged;
+                };
+                match staged.kind.outbound(slots, ctx.destination) {
+                    Some(outbound) => {
+                        match formatter.prepare(&mut staged.frames, outbound, level) {
+                            Ok(len) => {
+                                self.state = State::Staged(staged);
+                                return PollOutcome::Transmit {
+                                    len,
+                                    destination: outbound.destination().phys,
+                                };
+                            }
+                            Err(err) => {
+                                tracing::error!("unable to format staged transmission: {err}");
+                                staged.kind.unstage()
+                            }
+                        }
                     }
-                    Err(err) => {
-                        tracing::error!("unable to format staged transmission: {err}");
+                    None => {
+                        tracing::error!("staged response missing from slot");
                         staged.kind.unstage()
                     }
-                },
-                None => {
-                    tracing::error!("staged response missing from slot");
-                    staged.kind.unstage()
                 }
-            },
+            }
         };
         let outcome = PollOutcome::Wait(waiting.deadline(ctx.state.unsolicited, ctx.keep_alive));
         self.state = State::Waiting(waiting);
         outcome
     }
 
-    /// Process one incoming fragment or link-layer message, leaving `self` in [`State::InFlight`]
-    /// while awaiting callbacks.
+    /// Process the fragment or link-layer message `receiver` has ready, if any, leaving `self` in
+    /// [`State::InFlight`] while awaiting callbacks. It's taken when the future is first polled.
+    ///
+    /// Input arrives only while waiting, so a processed input stages whatever answers it, and an
+    /// ignored one leaves the phase waiting.
     pub(super) async fn input<A: OutstationApplication, D: DatabaseAccess>(
         &mut self,
         slots: &mut Slots,
         ctx: &mut SessionContext<A, D>,
-        input: TransportData<'_>,
+        receiver: &mut Receiver,
         app_decode_level: AppDecodeLevel,
     ) {
-        let active = self.begin(slots, ctx);
-        let next = match ctx.receive(input, app_decode_level) {
-            // a processed input drops any staged transmission, before the await, so the input's
-            // future doesn't hold it
-            Some(intake) => Active::on_input(active.into_waiting(), slots, ctx, intake).await,
-            // an ignored one keeps it, with how far it got
-            None => active,
+        let Some(input) = receiver.pop() else {
+            return;
+        };
+        let span = self.span();
+        let waiting = self.begin(slots, ctx).into_waiting();
+        let intake = {
+            let _entered = span.enter();
+            ctx.receive(input, app_decode_level)
+        };
+        let next = match intake {
+            Some(intake) => {
+                Active::on_input(waiting, slots, ctx, intake)
+                    .instrument(span)
+                    .await
+            }
+            None => Active::Waiting(waiting),
         };
         self.state = next.into();
     }
@@ -153,6 +189,8 @@ impl Phase {
 /// Outcome of [`Phase::poll`] for [`super::core::OutstationCore`] to wrap into [`super::core::Output`].
 pub(super) enum PollOutcome {
     Wait(Option<MonotonicTime>),
+    /// a transmission is staged, but wasn't formatted
+    Staged,
     /// the next `len` bytes of the staged transmission are ready to write to `destination`
     Transmit {
         len: NonZeroU16,
