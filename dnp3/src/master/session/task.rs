@@ -58,17 +58,6 @@ impl<A: MasterApplication> MasterTask<A> {
     }
 }
 
-#[cfg(test)]
-impl<A: MasterApplication> MasterTask<A, crate::transport::mock::MockTransport> {
-    pub(crate) fn set_rx_frame_info(&mut self, info: crate::link::header::FrameInfo) {
-        self.driver.reader.set_rx_frame_info(info);
-    }
-
-    pub(crate) fn rx_frame_info(&self) -> crate::transport::mock::reader::RxFrameInfo {
-        self.driver.reader.rx_frame_info()
-    }
-}
-
 impl<A: MasterApplication, T: Transport> MasterTask<A, T> {
     /// A master running `core` on `clock`. The timers of the associations and polls added so far
     /// start now.
