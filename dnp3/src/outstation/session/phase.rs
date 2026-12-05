@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::future::Future;
 use std::num::NonZeroU16;
 
 use tracing::Instrument;
@@ -51,6 +52,15 @@ impl Phase {
         }
     }
 
+    /// Where the staged transmission has got, if one is staged
+    #[cfg(test)]
+    pub(super) fn transmission(&self) -> Option<Transmission> {
+        match &self.state {
+            State::Staged(staged) => Some(staged.frames),
+            State::Waiting(_) | State::InFlight => None,
+        }
+    }
+
     /// The span for the core's work, naming the confirm it awaits, if any
     pub(super) fn span(&self) -> tracing::Span {
         match self.confirm_wait_info() {
@@ -65,25 +75,29 @@ impl Phase {
     }
 
     /// Drive timers and outbound staging, and have `formatter` ready with the next span of what
-    /// is staged, logged at `level`. Without a formatter, what is staged stays unformatted.
+    /// is staged, logged at `level`. If `formatter` is instead what holds the transmission back,
+    /// what is staged stays unformatted, and a staged transmission returns what held it.
     ///
-    /// A returned [`PollOutcome::Transmit`] or [`PollOutcome::Staged`] leaves its transmission
+    /// A returned [`PollOutcome::Transmit`] or [`PollOutcome::Held`] leaves its transmission
     /// staged, until [`Self::written`] commits the post-send phase once its last span is written.
     /// Until then, the next `poll` offers the same transmission from where it got, unless
     /// [`Self::reset`] discards it first.
-    pub(super) fn poll<A: OutstationApplication, D: DatabaseAccess>(
+    pub(super) fn poll<A: OutstationApplication, D: DatabaseAccess, H>(
         &mut self,
         slots: &mut Slots,
-        formatter: Option<&mut FrameFormatter>,
+        formatter: Result<&mut FrameFormatter, H>,
         level: CoreDecodeLevel,
         ctx: &mut SessionContext<A, D>,
-    ) -> PollOutcome {
+    ) -> PollOutcome<H> {
         let waiting = match self.begin(slots, ctx).on_poll(slots, ctx) {
             Active::Waiting(waiting) => waiting,
             Active::Staged(mut staged) => {
-                let Some(formatter) = formatter else {
-                    self.state = State::Staged(staged);
-                    return PollOutcome::Staged;
+                let formatter = match formatter {
+                    Ok(formatter) => formatter,
+                    Err(held) => {
+                        self.state = State::Staged(staged);
+                        return PollOutcome::Held(held);
+                    }
                 };
                 match staged.kind.outbound(slots, ctx.destination) {
                     Some(outbound) => {
@@ -117,32 +131,28 @@ impl Phase {
     /// [`State::InFlight`] while awaiting callbacks. It's taken when the future is first polled.
     ///
     /// Input arrives only while waiting, so a processed input stages whatever answers it, and an
-    /// ignored one leaves the phase waiting.
-    pub(super) async fn input<A: OutstationApplication, D: DatabaseAccess>(
-        &mut self,
-        slots: &mut Slots,
-        ctx: &mut SessionContext<A, D>,
-        receiver: &mut Receiver,
+    /// ignored one leaves the phase waiting. The future logs in the span of the confirm awaited
+    /// when this is called, if any.
+    pub(super) fn input<'a, A: OutstationApplication, D: DatabaseAccess>(
+        &'a mut self,
+        slots: &'a mut Slots,
+        ctx: &'a mut SessionContext<A, D>,
+        receiver: &'a mut Receiver,
         app_decode_level: AppDecodeLevel,
-    ) {
-        let Some(input) = receiver.pop() else {
-            return;
-        };
+    ) -> impl Future<Output = ()> + 'a {
         let span = self.span();
-        let waiting = self.begin(slots, ctx).into_waiting();
-        let intake = {
-            let _entered = span.enter();
-            ctx.receive(input, app_decode_level)
-        };
-        let next = match intake {
-            Some(intake) => {
-                Active::on_input(waiting, slots, ctx, intake)
-                    .instrument(span)
-                    .await
-            }
-            None => Active::Waiting(waiting),
-        };
-        self.state = next.into();
+        async move {
+            let Some(input) = receiver.pop() else {
+                return;
+            };
+            let waiting = self.begin(slots, ctx).into_waiting();
+            let next = match ctx.receive(input, app_decode_level) {
+                Some(intake) => Active::on_input(waiting, slots, ctx, intake).await,
+                None => Active::Waiting(waiting),
+            };
+            self.state = next.into();
+        }
+        .instrument(span)
     }
 
     /// The span [`Self::poll`] returned was written at `now`. Returns true while the transmission
@@ -187,10 +197,10 @@ impl Phase {
 }
 
 /// Outcome of [`Phase::poll`] for [`super::core::OutstationCore`] to wrap into [`super::core::Output`].
-pub(super) enum PollOutcome {
+pub(super) enum PollOutcome<H> {
     Wait(Option<MonotonicTime>),
-    /// a transmission is staged, but wasn't formatted
-    Staged,
+    /// a transmission is staged, but `H` held it back, unformatted
+    Held(H),
     /// the next `len` bytes of the staged transmission are ready to write to `destination`
     Transmit {
         len: NonZeroU16,

@@ -41,6 +41,7 @@ use crate::outstation::traits::{
 use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer};
 use crate::transport::real::header as transport;
+use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence as TransportSequence;
 use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
@@ -239,7 +240,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
 
     let mut core = OutstationCore::new(
         &config,
-        LinkConfig::test(),
+        ReceiveConfig::stream(LinkConfig::test()),
         PhysAddr::NONE,
         db.clone(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -349,7 +350,7 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
     let info = RecordingInfo::default();
     let mut core = OutstationCore::new(
         &base_config(),
-        LinkConfig::test(),
+        ReceiveConfig::stream(LinkConfig::test()),
         PhysAddr::NONE,
         three_frames_of_events(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -418,7 +419,7 @@ fn every_frame_of_a_solicited_response_goes_to_the_master_that_asked() {
     config.respond_to_any_master = true;
     let mut core = OutstationCore::new(
         &config,
-        LinkConfig::test(),
+        ReceiveConfig::stream(LinkConfig::test()),
         PhysAddr::NONE,
         three_frames_of_events(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -455,7 +456,7 @@ fn begin_session_drops_a_half_written_transmission_and_starts_with_the_new_maste
     let remote = udp_peer(4);
     let mut core = OutstationCore::new(
         &config,
-        LinkConfig::test(),
+        ReceiveConfig::stream(LinkConfig::test()),
         remote,
         three_frames_of_events(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -482,7 +483,7 @@ fn begin_session_drops_a_half_written_transmission_and_starts_with_the_new_maste
     assert!(tx.written(clock.now()).is_some());
 
     let new_master = EndpointAddress::raw(2);
-    core.begin_session(new_master, false);
+    core.begin_session(new_master);
 
     // the null unsolicited response to the new master, with the first transport sequence
     let Output::Transmit(tx) = core.poll(clock.now()) else {
@@ -523,7 +524,7 @@ fn multi_fragment_continuation_updates_confirm_wait() {
 
     let mut core = OutstationCore::new(
         &config,
-        LinkConfig::test(),
+        ReceiveConfig::stream(LinkConfig::test()),
         PhysAddr::NONE,
         db,
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -587,7 +588,7 @@ fn static_final_continuation_fragment_does_not_hold_confirm_wait() {
 
     let mut core = OutstationCore::new(
         &config,
-        LinkConfig::test(),
+        ReceiveConfig::stream(LinkConfig::test()),
         PhysAddr::NONE,
         owner,
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -648,7 +649,7 @@ fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {
 
     let mut core = OutstationCore::new(
         &config,
-        LinkConfig::test(),
+        ReceiveConfig::stream(LinkConfig::test()),
         PhysAddr::NONE,
         db.clone(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -946,7 +947,7 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
     let callbacks = ReentrantCallbacks::new(db.clone(), called.clone());
     let mut core = OutstationCore::new(
         &config,
-        LinkConfig::test(),
+        ReceiveConfig::stream(LinkConfig::test()),
         PhysAddr::NONE,
         db.clone(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -1099,7 +1100,7 @@ fn new_stalled_write_task() -> (
 
     let task = OutstationTask::with_transport(
         Enabled::Yes,
-        LinkConfig::test(),
+        ReceiveConfig::stream(LinkConfig::test()),
         PhysAddr::NONE,
         setup,
         NullApplication,
@@ -1220,7 +1221,7 @@ fn input_dropped_during_an_operate_clears_the_repeat_history() {
     let app = StuckOperate::default();
     let mut core = OutstationCore::new(
         &base_config(),
-        LinkConfig::test(),
+        ReceiveConfig::stream(LinkConfig::test()),
         PhysAddr::NONE,
         new_db(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -1255,7 +1256,7 @@ fn a_reset_right_after_a_select_ends_its_selection() {
     let clock = TestClock::new();
     let mut core = OutstationCore::new(
         &base_config(),
-        LinkConfig::test(),
+        ReceiveConfig::stream(LinkConfig::test()),
         PhysAddr::NONE,
         new_db(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -1310,7 +1311,7 @@ fn core_runs_a_borrowed_application_that_is_not_send() {
         };
         let mut core = OutstationCore::new(
             &base_config(),
-            LinkConfig::test(),
+            ReceiveConfig::stream(LinkConfig::test()),
             PhysAddr::NONE,
             new_db(),
             DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -1332,7 +1333,7 @@ fn input_future_fits_its_budget() {
     let clock = TestClock::new();
     let mut core = OutstationCore::new(
         &base_config(),
-        LinkConfig::test(),
+        ReceiveConfig::stream(LinkConfig::test()),
         PhysAddr::NONE,
         new_db(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,

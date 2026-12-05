@@ -18,6 +18,7 @@ use crate::session::Session as AnySession;
 use crate::tcp::client::ClientTask;
 use crate::tcp::server_task::ServerRoute;
 use crate::tcp::TcpClient;
+use crate::transport::real::reader::ReceiveConfig;
 use crate::udp::task::UdpTask;
 use crate::udp::OutstationUdpConfig;
 use crate::util::lifecycle::Enabled;
@@ -170,7 +171,7 @@ impl PhysLayerKind {
                     let link_config = LinkConfig::stream(client.link_error_mode);
                     let session = Session::with_transport(
                         Enabled::No,
-                        link_config,
+                        ReceiveConfig::stream(link_config),
                         PhysAddr::NONE,
                         setup,
                         application,
@@ -185,7 +186,7 @@ impl PhysLayerKind {
                     let span = tracing::info_span!("dnp3-outstation-serial", "port" = ?port.path);
                     let session = Session::with_transport(
                         Enabled::Yes,
-                        LinkConfig::serial(),
+                        ReceiveConfig::stream(LinkConfig::serial()),
                         PhysAddr::NONE,
                         setup,
                         application,
@@ -200,7 +201,7 @@ impl PhysLayerKind {
                         tracing::info_span!("dnp3-outstation-udp", "endpoint" = ?config.local);
                     let session = Session::with_transport(
                         Enabled::Yes,
-                        config.link_config(),
+                        ReceiveConfig::udp(config.link_config()),
                         PhysAddr::from(config.remote),
                         setup,
                         application,
@@ -215,7 +216,7 @@ impl PhysLayerKind {
                     let (adapter, span) = {
                         let session = Session::with_transport(
                             Enabled::Yes,
-                            route.link_config,
+                            ReceiveConfig::stream(route.link_config),
                             PhysAddr::NONE,
                             setup,
                             application,

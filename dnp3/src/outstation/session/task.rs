@@ -13,12 +13,13 @@ use tokio::sync::Notify;
 
 use super::core::{Input, Output, OutstationCore, ReadStep, Transmit, Wait};
 use crate::decode::{DecodeLevel, PhysDecodeLevel};
-use crate::link::{EndpointAddress, LinkConfig};
+use crate::link::EndpointAddress;
 use crate::outstation::config::*;
 use crate::outstation::database::{DatabaseAccess, DatabaseHandle, DatabaseOwner, SilentDatabase};
 use crate::outstation::traits::OutstationApplication;
 use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer, WriteProgress};
+use crate::transport::real::reader::ReceiveConfig;
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::{MonotonicClock, MonotonicTime, Now, TokioClock};
 use crate::util::end::EndReason;
@@ -72,11 +73,11 @@ impl OutstationSetup {
 }
 
 impl<A: OutstationApplication> OutstationTask<A> {
-    /// The session of `setup`, over a transport with `link_config` whose remote is `remote`, such
-    /// as the remote of a UDP socket, or [`PhysAddr::NONE`] on a connection with one peer
+    /// The session of `setup`, over a transport read as `receive` says, whose remote is `remote`,
+    /// such as the remote of a UDP socket, or [`PhysAddr::NONE`] on a connection with one peer
     pub(crate) fn with_transport(
         initial_state: Enabled,
-        link_config: LinkConfig,
+        receive: ReceiveConfig,
         remote: PhysAddr,
         setup: OutstationSetup,
         application: A,
@@ -92,7 +93,7 @@ impl<A: OutstationApplication> OutstationTask<A> {
         let clock = TokioClock::new();
         let mut core = OutstationCore::new(
             &config,
-            link_config,
+            receive,
             remote,
             database,
             max_read_selection,
@@ -167,7 +168,7 @@ impl<A: OutstationApplication> OutstationTask<A> {
         cancel: C,
     ) -> Result<R, RunError> {
         let master = master.unwrap_or(self.master_address);
-        self.core.begin_session(master, io.is_datagram_socket());
+        self.core.begin_session(master);
         let mut task = std::mem::DropGuard::new(self, Self::reset);
         let mut cancel = pin!(cancel);
         // how much of the bytes being written this connection has taken

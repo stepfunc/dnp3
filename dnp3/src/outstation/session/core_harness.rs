@@ -52,6 +52,7 @@ use crate::outstation::tests::harness::{
 use crate::outstation::traits::OutstationApplication;
 use crate::outstation::BufferState;
 use crate::phys::PhysAddr;
+use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence;
 use crate::transport::real::writer::{format_segment, Position};
 use crate::transport::FragmentAddr;
@@ -242,7 +243,7 @@ impl CoreHarness {
         let max_read_selection = database.with_database(|db| db.max_read_selection());
         let mut core = OutstationCore::new(
             &config,
-            LinkConfig::test(),
+            ReceiveConfig::stream(LinkConfig::test()),
             PhysAddr::NONE,
             database,
             max_read_selection,

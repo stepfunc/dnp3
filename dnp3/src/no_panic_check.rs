@@ -42,7 +42,9 @@ use crate::master::{HeaderInfo, ReadHandler};
 use crate::phys::PhysAddr;
 use crate::transport::real::assembler::Assembler;
 use crate::transport::real::header::Header;
-use crate::transport::real::reader::{Next, Reader as TransportReader, ReceiveStep, Receiver};
+use crate::transport::real::reader::{
+    Next, Reader as TransportReader, ReceiveConfig, ReceiveStep, Receiver,
+};
 use crate::transport::TransportRead;
 
 /// the bytes of the file named by `DNP3_NO_PANIC_INPUT`, which the compiler can't know
@@ -492,8 +494,8 @@ fn read_arm(receiver: &mut Receiver, read: &Read) -> bool {
         match receiver.step(|event| {
             black_box(event);
         }) {
-            ReceiveStep::Reply => {
-                black_box(receiver.reply());
+            ReceiveStep::Reply(reply) => {
+                black_box((reply, receiver.source()));
                 receiver.reply_written();
             }
             ReceiveStep::Input => {
@@ -519,15 +521,20 @@ fn read_arm_steps(data: &[u8]) {
         return;
     };
     let datagram_socket = config & 0x04 != 0;
+    let link = link_config(*config);
+    let receive = if datagram_socket {
+        ReceiveConfig::udp(link)
+    } else {
+        ReceiveConfig::stream(link)
+    };
     let mut receiver = Receiver::new(
-        link_config(*config),
+        receive,
         LinkRole::Outstation {
             self_address: config & 0x10 != 0,
         },
         EndpointAddress::raw(u16::from_le_bytes([*local_0, *local_1])),
         usize::from(*size).saturating_mul(16),
     );
-    receiver.begin(datagram_socket);
     for read in reads(rest, datagram_socket) {
         black_box(read_arm(&mut receiver, &read));
     }

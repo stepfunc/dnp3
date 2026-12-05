@@ -255,6 +255,12 @@ impl FrameFormatter {
             .unwrap_or_default()
     }
 
+    /// The transport sequence number the next data frame takes
+    #[cfg(test)]
+    pub(crate) fn next_seq(&self) -> u8 {
+        self.seq.value()
+    }
+
     /// Start the sequence over, between communication sessions
     pub(crate) fn reset(&mut self) {
         self.seq.reset();

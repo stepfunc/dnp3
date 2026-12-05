@@ -1162,8 +1162,8 @@ mod tests {
         }
 
         /// Application whose `write_device_attr` signals entry and waits on a gate before
-        /// completing, used to test that an in-flight `handle_input` finishes before TCP
-        /// connection replacement or shutdown.
+        /// completing, used to test that input being handled finishes before TCP connection
+        /// replacement or shutdown.
         struct GatedAttrApp {
             started: Option<tokio::sync::oneshot::Sender<()>>,
             gate: Option<tokio::sync::oneshot::Receiver<bool>>,
@@ -1247,7 +1247,7 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn in_flight_handle_input_completes_before_new_connection_switches_session() {
+        async fn input_being_handled_completes_before_new_connection_switches_session() {
             watchdog(async {
                 let (mut fixture, started, gate) = spawn_with_gated_attr();
 
@@ -1257,11 +1257,11 @@ mod tests {
                     .expect(START, ConnectionState::Connected)
                     .await;
 
-                // Trigger an in-flight `handle_input` awaiting `write_device_attr`.
+                // Start handling input that awaits `write_device_attr`.
                 first.write_all(&write_attr_frame()).await.unwrap();
                 started.await.unwrap();
 
-                // Connect a second peer while `handle_input` is in flight.
+                // Connect a second peer while the input is being handled.
                 let (mut second, _) = fixture.peers.connect(LOOPBACK);
                 settle().await;
                 // Connection switch must wait for the in-flight callback to finish.
@@ -1290,7 +1290,7 @@ mod tests {
         }
 
         #[tokio::test(start_paused = true)]
-        async fn in_flight_handle_input_completes_before_shutdown_ends_session() {
+        async fn input_being_handled_completes_before_shutdown_ends_session() {
             watchdog(async {
                 let (mut fixture, started, gate) = spawn_with_gated_attr();
 
@@ -1303,7 +1303,7 @@ mod tests {
                 first.write_all(&write_attr_frame()).await.unwrap();
                 started.await.unwrap();
 
-                // Request shutdown while `handle_input` is in flight.
+                // Request shutdown while the input is being handled.
                 fixture.outstation.shutdown();
                 settle().await;
                 assert!(!fixture.outstation_task.is_finished());

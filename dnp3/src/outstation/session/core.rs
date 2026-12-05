@@ -13,15 +13,18 @@ use super::response::Slots;
 #[cfg(test)]
 use super::state::ConfirmWaitInfo;
 use crate::decode::CoreDecodeLevel;
+use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::error::LinkFault;
-use crate::link::{EndpointAddress, LinkConfig, LinkRole};
+use crate::link::{EndpointAddress, LinkRole};
 use crate::outstation::config::OutstationConfig;
 #[cfg(test)]
 use crate::outstation::database::Database;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
 use crate::phys::PhysAddr;
-use crate::transport::real::reader::{ReceiveStep, Receiver};
+use crate::transport::real::reader::{ReceiveConfig, ReceiveStep, Receiver};
+#[cfg(test)]
+use crate::transport::real::writer::Transmission;
 use crate::transport::real::writer::{Chunk, FrameFormatter};
 use crate::util::clock::{MonotonicTime, Now};
 
@@ -39,7 +42,7 @@ pub(super) struct OutstationCore<A: OutstationApplication, D: DatabaseAccess> {
 }
 
 impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
-    /// A core over the database `db` lends, receiving with `link_config`, whose timers start at
+    /// A core over the database `db` lends, receiving as `receive` says, whose timers start at
     /// `now`, logging nothing until [`Self::set_decode_level`]
     ///
     /// Unsolicited responses and link status requests go to the configured master at `remote`,
@@ -49,7 +52,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
     /// it while it still owns the database, so constructing the core never takes its lock.
     pub(super) fn new(
         config: &OutstationConfig,
-        link_config: LinkConfig,
+        receive: ReceiveConfig,
         remote: PhysAddr,
         db: D,
         max_read_selection: u16,
@@ -64,7 +67,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
             slots: Slots::new(config),
             formatter: FrameFormatter::new(role, config.outstation_address),
             receiver: Receiver::new(
-                link_config,
+                receive,
                 role,
                 config.outstation_address,
                 config.rx_buffer_size.value(),
@@ -81,15 +84,14 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
 
     /// Start a communication session with `master`, the link address it accepts requests from
     /// (unless it responds to any master) and sends unsolicited responses and link status requests
-    /// to, over a connection whose reads return whole datagrams if `datagram_socket`.
+    /// to.
     ///
     /// It drops any transmission staged in an earlier session, even one whose bytes weren't all
-    /// written, so none continues to another master. It doesn't touch the database: the reset when
-    /// a session ends re-arms it, and taking its lock here would make a session start wait behind
-    /// an application's transaction.
-    pub(super) fn begin_session(&mut self, master: EndpointAddress, datagram_socket: bool) {
+    /// written, and anything received in one, so none continues to another master. It doesn't
+    /// touch the database: the reset when a session ends re-arms it, and taking its lock here
+    /// would make a session start wait behind an application's transaction.
+    pub(super) fn begin_session(&mut self, master: EndpointAddress) {
         self.reset_session();
-        self.receiver.begin(datagram_socket);
         self.ctx.destination.link = master;
     }
 
@@ -102,16 +104,16 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
     /// sequence and database selection between communication sessions.
     pub(super) fn reset(&mut self) {
         self.reset_session();
-        self.receiver.reset();
         self.ctx.reset_database();
     }
 
-    /// Reset what a session's transmissions need: the phase, the staged responses, the transport
-    /// sequence and the session state
+    /// Reset what a session uses: the phase, the staged responses, the transport sequence, what
+    /// was received and the reply to it, and the session state
     fn reset_session(&mut self) {
         self.phase.reset();
         self.slots.clear();
         self.formatter.reset();
+        self.receiver.reset();
         self.ctx.state.reset();
     }
 
@@ -128,6 +130,13 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
         self.phase.confirm_wait_info()
     }
 
+    /// Where the staged transmission has got, if one is staged, and the transport sequence number
+    /// the next frame it formats takes
+    #[cfg(test)]
+    pub(super) fn formatting(&self) -> (Option<Transmission>, u8) {
+        (self.phase.transmission(), self.formatter.next_seq())
+    }
+
     /// Drive timers and outbound staging at `now`, returning either a [`Transmit`] token with the
     /// next bytes to write or a [`Wait`] token for the read arm, with the next timer deadline.
     ///
@@ -136,39 +145,44 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
     /// transmission logs or numbers comes before the reply. A transmission that has started
     /// offers its next bytes, or the same bytes again if they weren't written, before anything
     /// else.
+    ///
+    /// The tokens it returns log in the span of the confirm the core awaited when it was called,
+    /// if any, so a poll creates the span once for all of them.
     pub(super) fn poll(&mut self, now: Now) -> Output<'_, A, D> {
         self.ctx.enter(now.monotonic);
-        let _span = self.phase.span().entered();
+        let span = self.phase.span();
         let formatter = match self.receiver.reply() {
-            Some(_) => None,
-            None => Some(&mut self.formatter),
+            Some(reply) => Err(reply),
+            None => Ok(&mut self.formatter),
         };
-        match self
-            .phase
-            .poll(&mut self.slots, formatter, self.level, &mut self.ctx)
-        {
+        let outcome = span.in_scope(|| {
+            self.phase
+                .poll(&mut self.slots, formatter, self.level, &mut self.ctx)
+        });
+        match outcome {
             PollOutcome::Wait(deadline) => Output::Wait {
-                read: Wait { core: self },
+                read: Wait { core: self, span },
                 deadline,
             },
-            PollOutcome::Staged => Output::Transmit(Transmit {
+            PollOutcome::Held(reply) => Output::Transmit(Transmit {
                 core: self,
-                offer: Offer::Reply,
+                offer: Offer::Reply(reply),
+                span,
             }),
             PollOutcome::Transmit { len, destination } => Output::Transmit(Transmit {
                 core: self,
                 offer: Offer::Frame { len, destination },
+                span,
             }),
         }
     }
 
-    /// The link-layer reply waiting to be written, and where it goes
-    fn reply(&self) -> Chunk<'_> {
-        // a token offers the reply only while it waits
-        self.receiver.reply().unwrap_or(Chunk {
-            bytes: &[],
-            destination: PhysAddr::NONE,
-        })
+    /// The link-layer reply `frame`, and where it goes
+    fn reply<'a>(&self, frame: &'a [u8; LINK_HEADER_LENGTH]) -> Chunk<'a> {
+        Chunk {
+            bytes: frame,
+            destination: self.receiver.source(),
+        }
     }
 }
 
@@ -195,13 +209,14 @@ pub(super) enum Output<'a, A: OutstationApplication, D: DatabaseAccess> {
 pub(super) struct Transmit<'a, A: OutstationApplication, D: DatabaseAccess> {
     core: &'a mut OutstationCore<A, D>,
     offer: Offer,
+    span: tracing::Span,
 }
 
 /// What a [`Transmit`] offers
 #[derive(Copy, Clone)]
 enum Offer {
     /// the link-layer reply, ahead of the staged transmission
-    Reply,
+    Reply([u8; LINK_HEADER_LENGTH]),
     /// the next `len` bytes the formatter holds ready, for `destination`
     Frame {
         len: NonZeroU16,
@@ -212,11 +227,11 @@ enum Offer {
 impl<'a, A: OutstationApplication, D: DatabaseAccess> Transmit<'a, A, D> {
     /// The next bytes to write, and where to: the same on every call until [`Self::written`]
     pub(super) fn bytes(&self) -> Chunk<'_> {
-        match self.offer {
-            Offer::Reply => self.core.reply(),
+        match &self.offer {
+            Offer::Reply(frame) => self.core.reply(frame),
             Offer::Frame { len, destination } => Chunk {
-                bytes: self.core.formatter.bytes(len),
-                destination,
+                bytes: self.core.formatter.bytes(*len),
+                destination: *destination,
             },
         }
     }
@@ -234,11 +249,14 @@ impl<'a, A: OutstationApplication, D: DatabaseAccess> Transmit<'a, A, D> {
             ..
         } = &mut *self.core;
         match self.offer {
-            Offer::Reply => {
+            Offer::Reply(_) => {
                 receiver.reply_written();
                 Some(self.core)
             }
-            Offer::Frame { .. } => phase.written(ctx, now.monotonic).then_some(self.core),
+            Offer::Frame { .. } => self
+                .span
+                .in_scope(|| phase.written(ctx, now.monotonic))
+                .then_some(self.core),
         }
     }
 }
@@ -250,6 +268,7 @@ impl<'a, A: OutstationApplication, D: DatabaseAccess> Transmit<'a, A, D> {
 #[must_use]
 pub(super) struct Wait<'a, A: OutstationApplication, D: DatabaseAccess> {
     core: &'a mut OutstationCore<A, D>,
+    span: tracing::Span,
 }
 
 impl<'a, A: OutstationApplication, D: DatabaseAccess> Wait<'a, A, D> {
@@ -257,12 +276,11 @@ impl<'a, A: OutstationApplication, D: DatabaseAccess> Wait<'a, A, D> {
     /// then process the frames read so far, which may need a reply or complete an input, and read
     /// once none remain
     pub(super) fn step(self) -> ReadStep<'a, A, D> {
-        let core = self.core;
-        let _span = core.phase.span().entered();
-        match core.receiver.step_logged(core.level) {
-            ReceiveStep::Reply => ReadStep::Reply(Reply { core }),
+        let Self { core, span } = self;
+        match span.in_scope(|| core.receiver.step_logged(core.level)) {
+            ReceiveStep::Reply(frame) => ReadStep::Reply(Reply { core, frame, span }),
             ReceiveStep::Input => ReadStep::Input(Input { core }),
-            ReceiveStep::Read => ReadStep::Read(Read { core }),
+            ReceiveStep::Read => ReadStep::Read(Read { core, span }),
             ReceiveStep::Close(fault) => ReadStep::Close(fault),
         }
     }
@@ -285,18 +303,21 @@ pub(super) enum ReadStep<'a, A: OutstationApplication, D: DatabaseAccess> {
 #[must_use]
 pub(super) struct Reply<'a, A: OutstationApplication, D: DatabaseAccess> {
     core: &'a mut OutstationCore<A, D>,
+    frame: [u8; LINK_HEADER_LENGTH],
+    span: tracing::Span,
 }
 
 impl<'a, A: OutstationApplication, D: DatabaseAccess> Reply<'a, A, D> {
     /// The reply, and where it goes: the same on every call until [`Self::written`]
     pub(super) fn chunk(&self) -> Chunk<'_> {
-        self.core.reply()
+        self.core.reply(&self.frame)
     }
 
     /// The whole reply was written
     pub(super) fn written(self) -> Wait<'a, A, D> {
-        self.core.receiver.reply_written();
-        Wait { core: self.core }
+        let Self { core, span, .. } = self;
+        core.receiver.reply_written();
+        Wait { core, span }
     }
 }
 
@@ -304,6 +325,7 @@ impl<'a, A: OutstationApplication, D: DatabaseAccess> Reply<'a, A, D> {
 #[must_use]
 pub(super) struct Read<'a, A: OutstationApplication, D: DatabaseAccess> {
     core: &'a mut OutstationCore<A, D>,
+    span: tracing::Span,
 }
 
 impl<'a, A: OutstationApplication, D: DatabaseAccess> Read<'a, A, D> {
@@ -315,10 +337,11 @@ impl<'a, A: OutstationApplication, D: DatabaseAccess> Read<'a, A, D> {
     /// `count` bytes from `source` were read into [`Self::space`]. Reading nothing changes nothing,
     /// and a count larger than the space is ignored.
     pub(super) fn received(self, count: usize, source: PhysAddr) -> Wait<'a, A, D> {
-        if let Err(err) = self.core.receiver.received(count, source) {
-            tracing::error!("ignoring a read of {count} bytes: {err}");
+        let Self { core, span } = self;
+        if let Err(err) = core.receiver.received(count, source) {
+            span.in_scope(|| tracing::error!("ignoring a read of {count} bytes: {err}"));
         }
-        Wait { core: self.core }
+        Wait { core, span }
     }
 }
 

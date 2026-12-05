@@ -24,6 +24,7 @@ use crate::outstation::tests::harness::{
 };
 use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer};
+use crate::transport::real::reader::ReceiveConfig;
 use crate::util::end::IoFault;
 use crate::util::lifecycle::{Enabled, RunError};
 
@@ -94,7 +95,7 @@ impl LinkHarness {
         let (setup, handle) = OutstationSetup::new(config, database, level);
         let task = LinkTask::with_transport(
             Enabled::Yes,
-            LinkConfig::test(),
+            ReceiveConfig::stream(LinkConfig::test()),
             PhysAddr::NONE,
             setup,
             application,

@@ -15,7 +15,6 @@ use crate::phys::{PhysAddr, PhysLayer};
 use crate::transport::real::assembler::{Assembler, Discard};
 use crate::transport::real::display::SegmentDisplay;
 use crate::transport::real::header::Header;
-use crate::transport::real::writer::Chunk;
 use crate::transport::{LinkLayerMessage, LinkLayerMessageType, TransportData, TransportRead};
 use crate::util::end::EndReason;
 
@@ -70,6 +69,32 @@ impl Event<'_> {
     }
 }
 
+/// How a [`Receiver`] reads: the link layer's configuration, and whether the transport's reads
+/// return whole datagrams, which decides the space each read gets
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct ReceiveConfig {
+    link: LinkConfig,
+    datagram_socket: bool,
+}
+
+impl ReceiveConfig {
+    /// Read a stream, such as TCP, TLS or a serial port, with `link`
+    pub(crate) const fn stream(link: LinkConfig) -> Self {
+        Self {
+            link,
+            datagram_socket: false,
+        }
+    }
+
+    /// Read a UDP socket, whose reads return whole datagrams, with `link`
+    pub(crate) const fn udp(link: LinkConfig) -> Self {
+        Self {
+            link,
+            datagram_socket: true,
+        }
+    }
+}
+
 /// The receive side of a full stack: the [`Reader`], and the link-layer reply that goes on the
 /// wire before anything else
 ///
@@ -85,8 +110,8 @@ pub(crate) struct Receiver {
 /// What the caller of [`Receiver::step`] does next
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ReceiveStep {
-    /// write [`Receiver::reply`], then call [`Receiver::reply_written`]
-    Reply,
+    /// write this link-layer reply to [`Receiver::source`], then call [`Receiver::reply_written`]
+    Reply([u8; LINK_HEADER_LENGTH]),
     /// a fragment or link-layer message is ready for [`Receiver::pop`]
     Input,
     /// read into [`Receiver::space`], then report what was read to [`Receiver::received`]
@@ -97,22 +122,16 @@ pub(crate) enum ReceiveStep {
 
 impl Receiver {
     pub(crate) fn new(
-        link_config: LinkConfig,
+        config: ReceiveConfig,
         role: LinkRole,
         source: EndpointAddress,
         max_rx_buffer: usize,
     ) -> Self {
         Self {
-            reader: Reader::new(link_config, role, source, max_rx_buffer),
-            datagram_socket: false,
+            reader: Reader::new(config.link, role, source, max_rx_buffer),
+            datagram_socket: config.datagram_socket,
             reply: None,
         }
-    }
-
-    /// Start over on a new connection, whose reads return whole datagrams if `datagram_socket`
-    pub(crate) fn begin(&mut self, datagram_socket: bool) {
-        self.reset();
-        self.datagram_socket = datagram_socket;
     }
 
     /// Forget everything received on the connection, and the reply to it
@@ -131,13 +150,13 @@ impl Receiver {
 
     /// [`Self::step_logged`], passing what to log to `log`
     pub(crate) fn step<L: FnMut(Event<'_>)>(&mut self, log: L) -> ReceiveStep {
-        if self.reply.is_some() {
-            return ReceiveStep::Reply;
+        if let Some(reply) = self.reply {
+            return ReceiveStep::Reply(reply);
         }
         match self.reader.step(self.datagram_socket, log) {
             Next::Reply(reply) => {
                 self.reply = Some(reply.frame);
-                ReceiveStep::Reply
+                ReceiveStep::Reply(reply.frame)
             }
             Next::Input => ReceiveStep::Input,
             Next::Read(_) => ReceiveStep::Read,
@@ -145,12 +164,14 @@ impl Receiver {
         }
     }
 
-    /// The reply waiting to be written, and where it goes
-    pub(crate) fn reply(&self) -> Option<Chunk<'_>> {
-        self.reply.as_ref().map(|frame| Chunk {
-            bytes: frame,
-            destination: self.reader.source(),
-        })
+    /// The reply waiting to be written, if any
+    pub(crate) fn reply(&self) -> Option<[u8; LINK_HEADER_LENGTH]> {
+        self.reply
+    }
+
+    /// Where the bytes read so far came from, and so where a reply to them goes
+    pub(crate) fn source(&self) -> PhysAddr {
+        self.reader.source()
     }
 
     /// The whole reply was written

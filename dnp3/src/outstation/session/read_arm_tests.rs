@@ -6,7 +6,8 @@
 
 //! Tests of the outstation's read arm: the link-layer replies it writes and the input it yields
 //! when the driver drops it, or a token it returned, at any point; how a reply goes on the wire
-//! ahead of what the core transmits; and what the driver does with what the arm yields.
+//! ahead of what the core transmits; what the core forgets when a connection ends or a session
+//! starts; and what the driver does with what the arm yields.
 
 use std::net::SocketAddr;
 use std::pin::pin;
@@ -23,10 +24,10 @@ use super::task::{read_arm, OutstationSetup, OutstationTask};
 use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::{BufferSize, Period, Timeout};
 use crate::decode::{DecodeLevel, PhysDecodeLevel};
-use crate::link::constant::{MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
+use crate::link::constant::{LINK_HEADER_LENGTH, MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
 use crate::link::error::{FrameError, LinkFault, ParseError};
 use crate::link::header::{ControlField, Header};
-use crate::link::{test_data, EndpointAddress, LinkConfig, LinkErrorMode};
+use crate::link::{test_data, EndpointAddress, LinkConfig, LinkReadMode};
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{
     Add, BinaryInputConfig, DatabaseConfig, DatabaseHandle, DatabaseOwner, EventBufferConfig,
@@ -34,13 +35,19 @@ use crate::outstation::database::{
 };
 use crate::outstation::traits::{OutstationApplication, RestartDelay};
 use crate::outstation::OutstationHandle;
-use crate::phys::udp::UdpLayer;
 use crate::phys::{PhysAddr, PhysLayer, WriteProgress};
 use crate::transport::real::header as transport;
+use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence;
+use crate::transport::real::writer::Transmission;
+use crate::udp::OutstationUdpConfig;
 use crate::util::clock::{MonotonicTime, Now};
+use crate::util::div_ceil;
 use crate::util::lifecycle::{Enabled, RunError};
-use crate::util::test_support::{poll_once, watchdog, NullApplication};
+use crate::util::test_support::{
+    outstation_builder, outstation_config, poll_once, spawn_null_outstation, watchdog,
+    NullApplication, WallClockBound,
+};
 
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(10);
 const MASTER: EndpointAddress = EndpointAddress::raw(1);
@@ -118,8 +125,13 @@ fn base_config() -> OutstationConfig {
     config
 }
 
+/// How the cores read: a stream, or a UDP socket, with the test link configuration
+const STREAM: ReceiveConfig = ReceiveConfig::stream(LinkConfig::test());
+const UDP: ReceiveConfig = ReceiveConfig::udp(LinkConfig::test());
+
 fn new_core(
     config: &OutstationConfig,
+    receive: ReceiveConfig,
     remote: PhysAddr,
 ) -> OutstationCore<NullApplication, DatabaseHandle> {
     let db = DatabaseHandle::from_owner(DatabaseOwner::new(DatabaseConfig::new(
@@ -130,7 +142,7 @@ fn new_core(
     });
     OutstationCore::new(
         config,
-        LinkConfig::test(),
+        receive,
         remote,
         db,
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -209,7 +221,7 @@ impl ArmHarness {
     fn new(capacity: usize) -> Self {
         let (io, peer) = tokio::io::duplex(capacity);
         Self {
-            core: new_core(&base_config(), PhysAddr::NONE),
+            core: new_core(&base_config(), STREAM, PhysAddr::NONE),
             io: PhysLayer::duplex(io),
             peer,
             progress: WriteProgress::default(),
@@ -394,13 +406,13 @@ fn run_request(
     assert!(poll_once(pin!(input.handle(now))).is_ready());
 }
 
-/// A core configured for unsolicited responses, in a session over a datagram socket or not, whose
-/// remote is `remote`, which had its null unsolicited response confirmed and unsolicited responses
-/// enabled by the master at `remote`, and then sent binary input 0's event in an unsolicited
-/// response at `now`, whose transport header and data it returns, and which waits for its confirm
+/// A core configured for unsolicited responses, receiving as `receive` says, whose remote is
+/// `remote`, which had its null unsolicited response confirmed and unsolicited responses enabled by
+/// the master at `remote`, and then sent binary input 0's event in an unsolicited response at
+/// `now`, whose transport header and data it returns, and which waits for its confirm
 fn awaiting_unsolicited_confirm(
+    receive: ReceiveConfig,
     remote: PhysAddr,
-    datagram_socket: bool,
     now: Now,
 ) -> (
     OutstationCore<NullApplication, DatabaseHandle>,
@@ -408,8 +420,7 @@ fn awaiting_unsolicited_confirm(
 ) {
     let mut config = base_config();
     config.unsolicited = true;
-    let mut core = new_core(&config, remote);
-    core.begin_session(MASTER, datagram_socket);
+    let mut core = new_core(&config, receive, remote);
     let master = remote;
     assert_eq!(response(&mut core, now), [0xF0, 0x82, 0x80, 0x00]);
     run_request(&mut core, now, master, &[0xD0, 0x00]);
@@ -437,15 +448,14 @@ fn awaiting_unsolicited_confirm(
 const DELAY_MEASURE: [u8; 2] = [0xC1, 0x17];
 
 // catches a reply that doesn't resume where it stopped when a `Transmit` offers it, or that the
-// staged retry goes ahead of; a retry formatted before the reply is written, which would take its
-// transport sequence number too early; a confirm timer armed when the reply, not the retry, is
-// written; and an input lost, or delivered twice, when the reply that held it up finishes in a
-// transmission
+// staged retry goes ahead of; a reply that takes a transport sequence number, or a retry that
+// doesn't take the next one; a confirm timer armed when the reply, not the retry, is written; and an
+// input lost, or delivered twice, when the reply that held it up finishes in a transmission
 #[tokio::test(start_paused = true)]
 async fn a_stalled_reply_goes_out_before_the_retry_it_held_up_and_its_input_after() {
     watchdog(async {
         let start = at(Duration::ZERO);
-        let (mut core, unsolicited) = awaiting_unsolicited_confirm(PhysAddr::NONE, false, start);
+        let (mut core, unsolicited) = awaiting_unsolicited_confirm(STREAM, PhysAddr::NONE, start);
         let (io, mut peer) = tokio::io::duplex(15);
         let mut io = PhysLayer::duplex(io);
         let mut progress = WriteProgress::default();
@@ -529,6 +539,39 @@ async fn a_stalled_reply_goes_out_before_the_retry_it_held_up_and_its_input_afte
     .await;
 }
 
+// catches a staged transmission formatted while a link-layer reply goes ahead of it, which takes
+// its transport sequence number, and logs it, before the reply is written, though the reply still
+// goes first
+#[test]
+fn a_transmission_waits_unformatted_behind_a_reply() {
+    let _bound = WallClockBound::new();
+    let start = at(Duration::ZERO);
+    let (mut core, _) = awaiting_unsolicited_confirm(STREAM, PhysAddr::NONE, start);
+    let (_, seq) = core.formatting();
+
+    // a link status request, whose reply isn't written before the confirm times out
+    buffer(
+        &mut core,
+        start,
+        &from_master(REQUEST_LINK_STATUS),
+        PhysAddr::NONE,
+    );
+    {
+        let Output::Wait { read, .. } = core.poll(start) else {
+            panic!("expected the read arm");
+        };
+        assert!(matches!(read.step(), ReadStep::Reply(_)));
+    }
+    {
+        let Output::Transmit(tx) = core.poll(at(Duration::from_secs(5))) else {
+            panic!("expected the reply");
+        };
+        assert_eq!(tx.bytes().bytes, reply(LINK_STATUS));
+    }
+    // the retry is staged, but not formatted
+    assert_eq!(core.formatting(), (Some(Transmission::START), seq));
+}
+
 /// The UDP address of a peer on the local network, whose host part is `host`
 fn udp_peer(host: u8) -> PhysAddr {
     PhysAddr::from(SocketAddr::from(([192, 168, 0, host], 20000)))
@@ -539,10 +582,11 @@ fn udp_peer(host: u8) -> PhysAddr {
 // peer
 #[test]
 fn a_reply_to_one_udp_peer_goes_there_ahead_of_a_retry_to_the_configured_remote() {
+    let _bound = WallClockBound::new();
     let remote = udp_peer(1);
     let other = udp_peer(2);
     let start = at(Duration::ZERO);
-    let (mut core, _) = awaiting_unsolicited_confirm(remote, true, start);
+    let (mut core, _) = awaiting_unsolicited_confirm(UDP, remote, start);
 
     // another peer requests link status, and the reply isn't written before the retry is due
     buffer(&mut core, start, &from_master(REQUEST_LINK_STATUS), other);
@@ -567,20 +611,33 @@ fn a_reply_to_one_udp_peer_goes_there_ahead_of_a_retry_to_the_configured_remote(
     );
 }
 
-// catches a read arm whose space after an incomplete frame is too short for a full-size datagram,
-// which truncates it: the second request would be lost. The datagrams are those of the frame
-// reader's test of a UDP socket with a stream parser, here through the outstation's read arm
+// catches an outstation that the UDP builder doesn't tell it reads a datagram socket, whose read
+// space after an incomplete frame would be too short for a full-size datagram, which truncates it:
+// the second request would be lost. The datagrams are those of the frame reader's test of a UDP
+// socket with a stream parser, here through the task the builder makes
 #[tokio::test]
-async fn read_arm_on_a_udp_socket_with_a_stream_parser_reads_full_size_datagrams_after_part_of_a_frame(
-) {
+async fn udp_outstation_with_a_stream_parser_reads_full_size_datagrams_after_part_of_a_frame() {
     watchdog(async {
-        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let local = socket.local_addr().unwrap();
-        let mut io = PhysLayer::udp(UdpLayer::bound(socket));
-        let sender = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let master = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let reservation = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let local = reservation.local_addr().unwrap();
+        drop(reservation);
 
-        // two requests that each fill a frame, whose objects the core can't parse, so it answers
-        // each with its sequence and an error
+        // the smallest fragment size, which one frame carries
+        let mut config = outstation_config(OUTSTATION.raw_value(), MASTER.raw_value());
+        config.rx_buffer_size = BufferSize::min();
+        let udp = OutstationUdpConfig::new(local, master.local_addr().unwrap())
+            .read_mode(LinkReadMode::Stream);
+        let (_handle, task) = outstation_builder(config).udp(udp);
+        spawn_null_outstation(task);
+        // the null unsolicited response, sent once the socket is bound
+        let mut buffer = [0; MAX_LINK_FRAME_LENGTH];
+        let (count, _) = master.recv_from(&mut buffer).await.unwrap();
+        let (_, null_unsolicited) = test_data::user_data(&buffer[..count]).unwrap();
+        assert_eq!(null_unsolicited[1], 0x82);
+
+        // two requests that each fill a frame, whose objects the outstation can't parse, so it
+        // answers each with its sequence and an error
         let request = |seq: u8, fill: u8| {
             let mut request = vec![0xC0 | seq, 0x17];
             request.resize(MAX_APP_BYTES_PER_FRAME, fill);
@@ -590,7 +647,7 @@ async fn read_arm_on_a_udp_socket_with_a_stream_parser_reads_full_size_datagrams
         let second = request(2, 0xBB);
         let (first_start, first_end) = first.split_at_checked(283).unwrap();
         let (second_start, second_end) = second.split_at_checked(283).unwrap();
-        // the core ignores the ACKs; the first one is what would leave the space short
+        // the outstation ignores the ACKs; the first one is what would leave the space short
         let datagrams = [
             [test_data::ACK.bytes, first_start].concat(),
             [first_end, second_start].concat(),
@@ -598,40 +655,73 @@ async fn read_arm_on_a_udp_socket_with_a_stream_parser_reads_full_size_datagrams
         ];
         assert_eq!(datagrams[1].len(), MAX_LINK_FRAME_LENGTH);
         for datagram in datagrams {
-            sender.send_to(&datagram, local).await.unwrap();
+            master.send_to(&datagram, local).await.unwrap();
         }
 
-        // the smallest fragment size, which one frame carries
-        let mut config = base_config();
-        config.rx_buffer_size = BufferSize::min();
-        let mut core = OutstationCore::new(
-            &config,
-            LinkConfig::stream(LinkErrorMode::Discard),
-            PhysAddr::NONE,
-            DatabaseHandle::from_owner(DatabaseOwner::new(DatabaseConfig::new(
-                EventBufferConfig::all_types(10),
-            ))),
-            DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
-            NullApplication,
-            at(Duration::ZERO).monotonic,
-        );
-        core.begin_session(MASTER, true);
-        let now = at(Duration::ZERO);
-        let mut progress = WriteProgress::default();
         for seq in [0xC1, 0xC2] {
-            {
-                let Output::Wait { read, .. } = core.poll(now) else {
-                    panic!("expected the read arm");
-                };
-                let input = read_arm(&mut io, &mut progress, PhysDecodeLevel::Nothing, read)
-                    .await
-                    .unwrap();
-                input.handle(now).await;
-            }
-            assert_eq!(response(&mut core, now)[..2], [seq, 0x81]);
+            let (count, _) = master.recv_from(&mut buffer).await.unwrap();
+            let (_, response) = test_data::user_data(&buffer[..count]).unwrap();
+            assert_eq!(response[..2], [seq, 0x81]);
         }
     })
     .await;
+}
+
+/// A core that owes the ACK to confirmed user data carrying a request, which it holds until the
+/// ACK is written, and holds part of the frame that follows
+fn owing_an_ack() -> OutstationCore<NullApplication, DatabaseHandle> {
+    let now = at(Duration::ZERO);
+    let mut core = new_core(&base_config(), STREAM, PhysAddr::NONE);
+    let partial = from_master(REQUEST_LINK_STATUS);
+    let frames = [
+        &from_master(RESET_LINK_STATES)[..],
+        &confirmed(true, &REQUEST),
+        &partial[..5],
+    ]
+    .concat();
+    buffer(&mut core, now, &frames, PhysAddr::NONE);
+    let Output::Wait { read, .. } = core.poll(now) else {
+        panic!("expected the read arm");
+    };
+    let ReadStep::Reply(reset_ack) = read.step() else {
+        panic!("expected the ACK to the reset");
+    };
+    assert!(matches!(reset_ack.written().step(), ReadStep::Reply(_)));
+    core
+}
+
+/// The read arm asks for new bytes, and the frame they hold is the first it answers
+fn reads_only_new_frames(core: &mut OutstationCore<NullApplication, DatabaseHandle>) {
+    let now = at(Duration::ZERO);
+    buffer(core, now, &from_master(REQUEST_LINK_STATUS), PhysAddr::NONE);
+    let Output::Wait { read, .. } = core.poll(now) else {
+        panic!("expected the read arm");
+    };
+    let ReadStep::Reply(reply_token) = read.step() else {
+        panic!("expected the reply to the new frame");
+    };
+    assert_eq!(reply_token.chunk().bytes, reply(LINK_STATUS));
+}
+
+// catches a teardown that keeps what the connection received: the ACK, which the next connection
+// would get first, the request it held up, which the next connection would handle, or the part of
+// a frame, which the next connection's first frame would follow
+#[test]
+fn a_reset_forgets_an_owed_ack_the_request_it_holds_and_part_of_a_frame() {
+    let _bound = WallClockBound::new();
+    let mut core = owing_an_ack();
+    core.reset();
+    reads_only_new_frames(&mut core);
+}
+
+// catches a session start that keeps what an earlier connection received, as a core that no
+// teardown reset would
+#[test]
+fn a_session_start_forgets_an_owed_ack_the_request_it_holds_and_part_of_a_frame() {
+    let _bound = WallClockBound::new();
+    let mut core = owing_an_ack();
+    core.begin_session(MASTER);
+    reads_only_new_frames(&mut core);
 }
 
 // ---------- the driver ----------
@@ -658,7 +748,7 @@ fn new_task<A: OutstationApplication>(
     let (setup, handle) = OutstationSetup::new(config, database, DecodeLevel::nothing());
     let task = OutstationTask::with_transport(
         Enabled::Yes,
-        LinkConfig::test(),
+        ReceiveConfig::stream(LinkConfig::test()),
         PhysAddr::NONE,
         setup,
         application,
@@ -723,6 +813,78 @@ async fn a_replacement_drops_a_half_written_ack_and_the_input_it_held_up() {
     .await;
 }
 
+/// The next link frame `peer` receives
+async fn read_frame(peer: &mut DuplexStream) -> Vec<u8> {
+    let mut frame = vec![0; LINK_HEADER_LENGTH];
+    peer.read_exact(&mut frame).await.unwrap();
+    // the length counts 5 bytes of the header, and each block of 16 data bytes has a 2-byte CRC
+    let data = usize::from(frame[2]).checked_sub(5).unwrap();
+    let crcs = div_ceil::<16>(data).checked_mul(2).unwrap();
+    let mut rest = vec![0; data.checked_add(crcs).unwrap()];
+    peer.read_exact(&mut rest).await.unwrap();
+    frame.extend(rest);
+    frame
+}
+
+// catches a driver whose read arm and transmissions don't share the connection's write progress,
+// such as one that gives each wait a fresh one: the ACK the peer took part of before the confirm
+// timed out would go out again from its start, ahead of the retry
+#[tokio::test(start_paused = true)]
+async fn an_ack_cut_short_by_a_confirm_timeout_resumes_ahead_of_the_retry_and_the_response() {
+    watchdog(async {
+        let (mut task, handle) = new_task(true, NullApplication);
+        handle.transaction(|db| {
+            db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
+        });
+        let (stream, mut peer) = tokio::io::duplex(15);
+        let _driver = tokio::spawn(async move {
+            let mut phys = PhysLayer::duplex(stream);
+            task.run(&mut phys, None).await
+        });
+
+        // the null unsolicited response, confirmed, then unsolicited responses enabled for class 1
+        read_frame(&mut peer).await;
+        let confirm = segment(UNCONFIRMED_USER_DATA, true, true, 0, &[0xD0, 0x00]);
+        peer.write_all(&confirm).await.unwrap();
+        let enable = [0xC0, 0x14, 60, 2, 0x06];
+        peer.write_all(&segment(UNCONFIRMED_USER_DATA, true, true, 1, &enable))
+            .await
+            .unwrap();
+        let response = test_data::user_data(&read_frame(&mut peer).await).unwrap();
+        assert_eq!(response.1, [0xC0, 0x81, 0x80, 0x00]);
+        // binary input 0's event in an unsolicited response, which the peer doesn't confirm
+        handle.transaction(|db| {
+            db.update(
+                0,
+                &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
+                UpdateOptions::default(),
+            );
+        });
+        let unsolicited = test_data::user_data(&read_frame(&mut peer).await).unwrap();
+        assert_eq!(unsolicited.1[..2], [0xF1, 0x82]);
+
+        // the ACK to the confirmed request fits only in part, and the peer reads nothing more
+        // until the confirm has timed out and the retry is due
+        let frames = [
+            from_master(RESET_LINK_STATES),
+            confirmed(true, &DELAY_MEASURE),
+        ]
+        .concat();
+        peer.write_all(&frames).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(30)).await;
+
+        let ack = reply(ACK);
+        let mut acks = [0; 20];
+        peer.read_exact(&mut acks).await.unwrap();
+        assert_eq!(acks, [&ack[..], &ack[..]].concat()[..]);
+        let retry = test_data::user_data(&read_frame(&mut peer).await).unwrap();
+        assert_eq!(retry.1, unsolicited.1);
+        let response = test_data::user_data(&read_frame(&mut peer).await).unwrap();
+        assert_eq!(response.1[..2], [0xC1, 0x81]);
+    })
+    .await;
+}
+
 // catches a read arm that ignores the fault it reads under `LinkErrorMode::Close`, or a driver that
 // ends the session with another reason
 #[tokio::test(start_paused = true)]
@@ -746,7 +908,8 @@ async fn a_malformed_frame_ends_the_session_with_its_link_fault() {
 /// driver drops the arm, or the token it lends, at arbitrary points:
 ///
 /// - `a_reply_resumes_where_a_cancelled_arm_stopped`: the peer receives every byte of the reply
-///   once and in order, and the arm yields the input the reply answers once, after it.
+///   once and in order, and the arm yields the input the reply answers once, after it: once
+///   during the steps or, if not then, once when run to completion, and never after.
 /// - `a_transmission_follows_the_whole_reply`: a transmission staged while the reply waits goes
 ///   out after the rest of the reply, whose input, left ready by a dropped future that would have
 ///   handled it, is yielded once after that.
@@ -826,7 +989,7 @@ mod properties {
         fn new(capacity: usize) -> Self {
             let mut config = base_config();
             config.keep_alive = Some(Period::saturating(KEEP_ALIVE));
-            let mut core = new_core(&config, PhysAddr::NONE);
+            let mut core = new_core(&config, STREAM, PhysAddr::NONE);
             buffer(
                 &mut core,
                 at(START),
@@ -923,9 +1086,12 @@ mod properties {
 
     fn resume_after_cancellations(capacity: usize, steps: Vec<Step>) -> Result<(), TestCaseError> {
         let mut case = Case::new(capacity);
-        if case.steps(steps, true)? == 0 {
+        let mut yields = case.steps(steps, true)?;
+        if yields == 0 {
             case.until_input(true)?;
+            yields = 1;
         }
+        prop_assert_eq!(yields, 1);
         case.no_more_input()?;
         for _ in 0..2 {
             case.drain(16);
@@ -1020,100 +1186,63 @@ mod properties {
 
 #[cfg(feature = "enable-tls")]
 mod tls {
-    use std::net::Ipv4Addr;
-
-    use tokio_rustls::rustls::pki_types::{IpAddr, ServerName};
-    use tokio_rustls::{client, server, TlsAcceptor, TlsConnector};
-
     use super::*;
     use crate::phys::Socket;
-    use crate::tcp::tls::MinTlsVersion;
-    use crate::util::test_support::tls::{rustls_client, rustls_server};
+    use crate::util::test_support::tls::bounded_duplex;
 
-    // small enough that a single frame's ciphertext can't fit
-    const DUPLEX_CAPACITY: usize = 64;
+    // a frame whose ciphertext doesn't fit the duplex
     const FRAME: [u8; 292] = [0xAB; 292];
-
-    async fn with_timeout<F: std::future::Future>(future: F) -> F::Output {
-        tokio::time::timeout(Duration::from_secs(5), future)
-            .await
-            .expect("timed out")
-    }
-
-    async fn connect() -> (
-        client::TlsStream<DuplexStream>,
-        server::TlsStream<DuplexStream>,
-    ) {
-        let client_config = rustls_client(MinTlsVersion::V12.into());
-        let mut server_config = rustls_server(MinTlsVersion::V12.into());
-        // session tickets are written after the client handshake completes and would fill the
-        // duplex, stalling the server handshake
-        server_config.send_tls13_tickets = 0;
-
-        let (client_io, server_io) = tokio::io::duplex(DUPLEX_CAPACITY);
-        let connector = TlsConnector::from(Arc::new(client_config));
-        let acceptor = TlsAcceptor::from(Arc::new(server_config));
-        let server_name = ServerName::IpAddress(IpAddr::V4(Ipv4Addr::UNSPECIFIED.into()));
-        let (client, server) = with_timeout(async {
-            tokio::join!(
-                connector.connect(server_name, client_io),
-                acceptor.accept(server_io)
-            )
-        })
-        .await;
-        (client.unwrap(), server.unwrap())
-    }
 
     // catches a read arm that, resumed after it was dropped while flushing a reply, writes the
     // reply again, or that hands over the input before the flush completes
     #[tokio::test]
     async fn read_arm_resumes_a_cancelled_flush_of_a_reply() {
-        let (mut client, mut server) = connect().await;
-        // ciphertext the server hasn't read fills the duplex
-        assert!(matches!(
-            poll_once(pin!(client.write_all(&FRAME))),
-            Poll::Ready(Ok(()))
-        ));
-        let mut io = DuplexStream::into_tls_phys(tokio_rustls::TlsStream::from(client));
-        let now = at(Duration::ZERO);
-        let mut core = new_core(&base_config(), PhysAddr::NONE);
-        buffer(
-            &mut core,
-            now,
-            &from_master(REQUEST_LINK_STATUS),
-            PhysAddr::NONE,
-        );
-        let mut progress = WriteProgress::default();
+        watchdog(async {
+            let (mut client, mut server) = bounded_duplex().await;
+            // ciphertext the server hasn't read fills the duplex
+            assert!(matches!(
+                poll_once(pin!(client.write_all(&FRAME))),
+                Poll::Ready(Ok(()))
+            ));
+            let mut io = DuplexStream::into_tls_phys(tokio_rustls::TlsStream::from(client));
+            let now = at(Duration::ZERO);
+            let mut core = new_core(&base_config(), STREAM, PhysAddr::NONE);
+            buffer(
+                &mut core,
+                now,
+                &from_master(REQUEST_LINK_STATUS),
+                PhysAddr::NONE,
+            );
+            let mut progress = WriteProgress::default();
 
-        // rustls takes the reply, which can't be flushed until the server reads
-        {
+            // rustls takes the reply, which can't be flushed until the server reads
+            {
+                let Output::Wait { read, .. } = core.poll(now) else {
+                    panic!("expected the read arm");
+                };
+                let arm = read_arm(&mut io, &mut progress, PhysDecodeLevel::Nothing, read);
+                assert!(poll_once(pin!(arm)).is_pending());
+            }
+
+            let mut received = [0; FRAME.len() + 10];
             let Output::Wait { read, .. } = core.poll(now) else {
                 panic!("expected the read arm");
             };
-            let arm = read_arm(&mut io, &mut progress, PhysDecodeLevel::Nothing, read);
-            assert!(poll_once(pin!(arm)).is_pending());
-        }
-
-        let mut received = [0; FRAME.len() + 10];
-        let (input, read) = with_timeout(async {
-            let Output::Wait { read, .. } = core.poll(now) else {
-                panic!("expected the read arm");
-            };
-            tokio::join!(
+            let (input, read) = tokio::join!(
                 read_arm(&mut io, &mut progress, PhysDecodeLevel::Nothing, read),
                 server.read_exact(&mut received)
-            )
+            );
+            drop(input.unwrap());
+            read.unwrap();
+            assert_eq!(
+                received.as_slice(),
+                [&FRAME[..], &reply(LINK_STATUS)].concat()
+            );
+
+            // the flush didn't send the reply a second time
+            let mut more = [0; 1];
+            assert!(poll_once(pin!(server.read(&mut more))).is_pending());
         })
         .await;
-        drop(input.unwrap());
-        read.unwrap();
-        assert_eq!(
-            received.as_slice(),
-            [&FRAME[..], &reply(LINK_STATUS)].concat()
-        );
-
-        // the flush didn't send the reply a second time
-        let mut more = [0; 1];
-        assert!(poll_once(pin!(server.read(&mut more))).is_pending());
     }
 }
