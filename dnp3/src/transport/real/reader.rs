@@ -5,21 +5,67 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::decode::DecodeLevel;
-use crate::link::error::LinkFault;
-use crate::link::header::FrameType;
+use crate::link::error::{LinkFault, LogicError};
+use crate::link::header::{FrameInfo, FrameType};
+use crate::link::layer::{self, Layer, ReplyFrame};
 use crate::link::parser::FramePayload;
 use crate::link::{EndpointAddress, LinkConfig, LinkRole};
-use crate::phys::PhysLayer;
+use crate::phys::{PhysAddr, PhysLayer};
 use crate::transport::real::assembler::{Assembler, Discard};
 use crate::transport::real::display::SegmentDisplay;
 use crate::transport::real::header::Header;
 use crate::transport::{LinkLayerMessage, LinkLayerMessageType, TransportData, TransportRead};
 use crate::util::end::EndReason;
 
+/// The link and transport layers' receive side: what [`Reader::step`] reads frames into, and
+/// what they pass up
 pub(crate) struct Reader {
-    link: crate::link::layer::Layer,
+    link: Layer,
     assembler: Assembler,
     pending_link_layer_message: Option<LinkLayerMessage>,
+}
+
+/// What the caller of [`Reader::step`] does next
+pub(crate) enum Next<'a> {
+    /// queue this link-layer reply, which is written before anything else
+    Reply(ReplyFrame),
+    /// a fragment or link-layer message is ready to be taken
+    Input,
+    /// read into this space, then report what was read to [`Reader::received`]
+    Read(&'a mut [u8]),
+    /// a malformed frame closes the session, or the read buffer is in a bad state
+    Close(LinkFault),
+}
+
+/// What [`Reader::step`] reports, which [`Event::log`] logs
+#[derive(Copy, Clone)]
+pub(crate) enum Event<'a> {
+    /// what the link layer reports
+    Link(layer::Event<'a>),
+    /// a segment was read
+    Segment(Header, &'a [u8]),
+    /// a data frame without a transport header was ignored
+    NoTransportHeader,
+    /// the assembler discarded a segment or the series in progress
+    Discarded(Discard),
+}
+
+impl Event<'_> {
+    pub(crate) fn log(self, level: DecodeLevel) {
+        match self {
+            Self::Link(event) => event.log(level.link),
+            Self::Segment(header, data) => {
+                if level.transport.enabled() {
+                    tracing::info!(
+                        "TRANSPORT RX - {}",
+                        SegmentDisplay::new(header, data, level.transport)
+                    );
+                }
+            }
+            Self::NoTransportHeader => tracing::warn!("received link data frame with no payload"),
+            Self::Discarded(reason) => reason.log(),
+        }
+    }
 }
 
 impl Reader {
@@ -30,7 +76,7 @@ impl Reader {
         max_rx_buffer: usize,
     ) -> Self {
         Self {
-            link: crate::link::layer::Layer::new(link_config, max_rx_buffer, role, source),
+            link: Layer::new(link_config, max_rx_buffer, role, source),
             assembler: Assembler::new(max_rx_buffer),
             pending_link_layer_message: None,
         }
@@ -46,6 +92,74 @@ impl Reader {
         }
 
         self.assembler.peek().map(TransportData::Fragment)
+    }
+
+    /// Process the frames read so far until a frame needs a reply or something is ready to be
+    /// taken, passing what to log to `log`, and say what to do next
+    ///
+    /// Something already ready comes first, then the frames read so far, then a read. A frame is
+    /// passed up before its reply is returned, so a caller cancelled while it writes the reply,
+    /// which it does before taking anything, loses neither.
+    pub(crate) fn step<L: FnMut(Event<'_>)>(
+        &mut self,
+        payload: &mut FramePayload,
+        datagram_socket: bool,
+        mut log: L,
+    ) -> Next<'_> {
+        while self.peek().is_none() {
+            let frame = match self
+                .link
+                .next_frame(payload, |event| log(Event::Link(event)))
+            {
+                Ok(Some(frame)) => frame,
+                Ok(None) => {
+                    return match self.link.read_space(datagram_socket) {
+                        Ok(space) => Next::Read(space),
+                        Err(err) => Next::Close(err.into()),
+                    }
+                }
+                Err(err) => return Next::Close(err),
+            };
+            if let Some(info) = frame.info {
+                self.pass_up(info, payload.get(), &mut log);
+            }
+            if let Some(reply) = frame.reply {
+                return Next::Reply(reply);
+            }
+        }
+        Next::Input
+    }
+
+    /// Record that `count` bytes from `source` were read into the space [`Self::step`] lent
+    pub(crate) fn received(&mut self, count: usize, source: PhysAddr) -> Result<(), LogicError> {
+        self.link.received(count, source)
+    }
+
+    /// Assemble a frame's segment, or keep the link-layer message it carries
+    fn pass_up<L: FnMut(Event<'_>)>(&mut self, info: FrameInfo, payload: &[u8], log: &mut L) {
+        match info.frame_type {
+            FrameType::Data => match payload {
+                [transport, data @ ..] => {
+                    let header = Header::from_u8(*transport);
+                    log(Event::Segment(header, data));
+                    self.assembler
+                        .assemble(info, header, data, |reason| log(Event::Discarded(reason)));
+                }
+                [] => log(Event::NoTransportHeader),
+            },
+            FrameType::LinkStatusRequest => {
+                self.pending_link_layer_message = Some(LinkLayerMessage {
+                    source: info.source,
+                    message: LinkLayerMessageType::LinkStatusRequest,
+                });
+            }
+            FrameType::LinkStatusResponse => {
+                self.pending_link_layer_message = Some(LinkLayerMessage {
+                    source: info.source,
+                    message: LinkLayerMessageType::LinkStatusResponse,
+                });
+            }
+        }
     }
 }
 
@@ -66,45 +180,21 @@ impl TransportRead for Reader {
 
     async fn read(&mut self, io: &mut PhysLayer, level: DecodeLevel) -> Result<(), EndReason> {
         let mut payload = FramePayload::new();
-
         loop {
             // the reply to the last frame goes out before what that frame carried is returned
             io.finish_reply().await?;
-
-            if self.peek().is_some() {
-                return Ok(());
-            }
-
-            // the frame is assembled or stored below with nothing awaited, so it can't be lost
-            let info = self.link.read(io, level, &mut payload).await?;
-
-            match info.frame_type {
-                FrameType::Data => match payload.get() {
-                    [transport, data @ ..] => {
-                        let header = Header::from_u8(*transport);
-                        if level.transport.enabled() {
-                            tracing::info!(
-                                "TRANSPORT RX - {}",
-                                SegmentDisplay::new(header, data, level.transport)
-                            );
-                        }
-
-                        self.assembler.assemble(info, header, data, Discard::log);
-                    }
-                    [] => tracing::warn!("received link data frame with no payload"),
-                },
-                FrameType::LinkStatusRequest => {
-                    self.pending_link_layer_message = Some(LinkLayerMessage {
-                        source: info.source,
-                        message: LinkLayerMessageType::LinkStatusRequest,
-                    });
+            match self.step(&mut payload, io.is_datagram_socket(), |event| {
+                event.log(level)
+            }) {
+                Next::Reply(reply) => io
+                    .queue_reply(reply.frame, reply.destination, level.physical)
+                    .map_err(LinkFault::from)?,
+                Next::Input => return Ok(()),
+                Next::Read(space) => {
+                    let (count, source) = io.read(space, level.physical).await?;
+                    self.received(count, source).map_err(LinkFault::from)?;
                 }
-                FrameType::LinkStatusResponse => {
-                    self.pending_link_layer_message = Some(LinkLayerMessage {
-                        source: info.source,
-                        message: LinkLayerMessageType::LinkStatusResponse,
-                    });
-                }
+                Next::Close(err) => return Err(err.into()),
             }
         }
     }

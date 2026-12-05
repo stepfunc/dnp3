@@ -4,18 +4,19 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::decode::DecodeLevel;
+use crate::decode::LinkDecodeLevel;
+use crate::link::constant::{LINK_HEADER_LENGTH, MIN_HEADER_LENGTH_VALUE};
 use crate::link::display::LinkDisplay;
-use crate::link::error::LinkFault;
+use crate::link::error::{LinkFault, LogicError};
 use crate::link::format::header_bytes;
 use crate::link::function::Function;
 use crate::link::header::{
     AnyAddress, BroadcastConfirmMode, ControlField, FrameInfo, FrameType, Header,
 };
 use crate::link::parser::FramePayload;
+use crate::link::reader::{log_frame, log_partial_datagram, Reader, Step};
 use crate::link::{EndpointAddress, LinkConfig, LinkRole};
-use crate::phys::{PhysAddr, PhysLayer};
-use crate::util::end::EndReason;
+use crate::phys::PhysAddr;
 
 /// The secondary station state, owned by the peer that last reset the link
 enum SecondaryState {
@@ -30,12 +31,55 @@ pub(crate) struct Layer {
     role: LinkRole,
     local_address: EndpointAddress,
     secondary_state: SecondaryState,
-    reader: super::reader::Reader,
+    reader: Reader,
 }
 
 pub(crate) struct Reply {
     address: EndpointAddress,
     function: Function,
+}
+
+/// A frame [`Layer::next_frame`] processed
+pub(crate) struct Frame {
+    /// what the frame passes up, if anything
+    pub(crate) info: Option<FrameInfo>,
+    /// the reply the frame needs, if any
+    pub(crate) reply: Option<ReplyFrame>,
+}
+
+/// A formatted link-layer reply, and where it goes: where the frame it replies to came from
+#[derive(Copy, Clone)]
+pub(crate) struct ReplyFrame {
+    pub(crate) frame: [u8; LINK_HEADER_LENGTH],
+    pub(crate) destination: PhysAddr,
+}
+
+/// What [`Layer::next_frame`] reports, which [`Event::log`] logs
+#[derive(Copy, Clone)]
+pub(crate) enum Event<'a> {
+    /// a frame was read, with its payload
+    Received(Header, &'a [u8]),
+    /// a datagram of this length held no complete frame, so it was discarded
+    PartialDatagram(usize),
+    /// a frame was ignored
+    Ignored(Ignored),
+    /// a reply with this header was formatted
+    Replied(Header),
+}
+
+impl Event<'_> {
+    pub(crate) fn log(self, level: LinkDecodeLevel) {
+        match self {
+            Self::Received(header, payload) => log_frame(header, payload, level),
+            Self::PartialDatagram(length) => log_partial_datagram(length),
+            Self::Ignored(reason) => reason.log(),
+            Self::Replied(header) => {
+                if level.enabled() {
+                    tracing::info!("LINK TX - {}", LinkDisplay::new(header, &[], level));
+                }
+            }
+        }
+    }
 }
 
 /// Why the link layer ignored a frame
@@ -60,7 +104,7 @@ pub(crate) enum Ignored {
 }
 
 impl Ignored {
-    /// log the reason, which [`Layer::read`] passes to [`Layer::process_header`]
+    /// log the reason, which [`Layer::next_frame`] reports
     pub(crate) fn log(self) {
         match self {
             Self::OtherDestination(_) => tracing::debug!("{self}"),
@@ -119,7 +163,7 @@ impl Layer {
             role,
             local_address,
             secondary_state: SecondaryState::NotReset,
-            reader: super::reader::Reader::new(link_config, max_rx_fragment_size),
+            reader: Reader::new(link_config, max_rx_fragment_size),
         }
     }
 
@@ -132,34 +176,45 @@ impl Layer {
         self.reader.reset();
     }
 
-    /// Read until a frame passes data or a link-layer message up, returning its info with its
-    /// data in `payload`
-    ///
-    /// Nothing is awaited between consuming a frame and returning it, and a frame's reply is
-    /// queued in `io`, which writes it before the next frame is read or anything else is written.
-    /// Dropping the future therefore loses neither a frame nor a reply.
-    pub(crate) async fn read(
+    /// Process the next frame the reader holds, passing what to log to `log`, or return `None`
+    /// if it needs more bytes
+    pub(crate) fn next_frame<L: FnMut(Event<'_>)>(
         &mut self,
-        io: &mut PhysLayer,
-        level: DecodeLevel,
         payload: &mut FramePayload,
-    ) -> Result<FrameInfo, EndReason> {
-        loop {
-            io.finish_reply().await?;
-            let (header, addr) = self.reader.read_frame(io, payload, level).await?;
-            let (info, reply) = self.process_header(header, addr, Ignored::log);
-            if let Some(reply) = reply {
-                let header = self.get_header(reply);
-                if level.link.enabled() {
-                    tracing::info!("LINK TX - {}", LinkDisplay::new(header, &[], level.link));
-                }
-                io.queue_reply(Self::format_reply(header), addr, level.physical)
-                    .map_err(LinkFault::from)?;
+        mut log: L,
+    ) -> Result<Option<Frame>, LinkFault> {
+        let header = match self.reader.step(payload)? {
+            Step::Frame(header) => header,
+            Step::NeedData => return Ok(None),
+            Step::PartialDatagram(length) => {
+                log(Event::PartialDatagram(length));
+                return Ok(None);
             }
-            if let Some(info) = info {
-                return Ok(info);
+        };
+        log(Event::Received(header, payload.get()));
+        let source = self.reader.source();
+        let (info, reply) =
+            self.process_header(header, source, |reason| log(Event::Ignored(reason)));
+        let reply = reply.map(|reply| {
+            let header = self.get_header(reply);
+            log(Event::Replied(header));
+            ReplyFrame {
+                frame: Self::format_reply(header),
+                destination: source,
             }
-        }
+        });
+        Ok(Some(Frame { info, reply }))
+    }
+
+    /// The space to read more bytes into, which [`Reader::read_space`] describes
+    pub(crate) fn read_space(&mut self, datagram_socket: bool) -> Result<&mut [u8], LogicError> {
+        self.reader.read_space(datagram_socket)
+    }
+
+    /// Record that `count` bytes from `source` were read into [`Self::read_space`], as
+    /// [`Reader::received`] does
+    pub(crate) fn received(&mut self, count: usize, source: PhysAddr) -> Result<(), LogicError> {
+        self.reader.received(count, source)
     }
 
     pub(crate) fn get_header(&self, reply: Reply) -> Header {
@@ -170,8 +225,8 @@ impl Layer {
         )
     }
 
-    pub(crate) fn format_reply(header: Header) -> [u8; super::constant::LINK_HEADER_LENGTH] {
-        header_bytes(header, super::constant::MIN_HEADER_LENGTH_VALUE)
+    pub(crate) fn format_reply(header: Header) -> [u8; LINK_HEADER_LENGTH] {
+        header_bytes(header, MIN_HEADER_LENGTH_VALUE)
     }
 }
 
