@@ -104,8 +104,8 @@ impl<A: OutstationApplication> SessionAdapter<A> {
     }
 
     async fn run_one_session(&mut self, io: &mut PhysLayer) -> Result<NewSession, RunError> {
-        // Let any in-flight `handle_input` finish before switching to a new connection,
-        // while keeping writes and idle waits cancellable.
+        // Let input that is being handled finish before switching to a new connection, while
+        // keeping writes and idle waits cancellable.
         Ok(self
             .task
             .run_until(io, None, self.inbox.next())

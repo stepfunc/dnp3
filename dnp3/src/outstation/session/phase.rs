@@ -4,7 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::future::Future;
 use std::num::NonZeroU16;
+
+use tracing::Instrument;
 
 use super::context::SessionContext;
 use super::response::Slots;
@@ -18,8 +21,9 @@ use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::BroadcastAction;
 use crate::outstation::traits::OutstationApplication;
 use crate::phys::PhysAddr;
+use crate::transport::real::reader::Receiver;
 use crate::transport::real::writer::{FrameFormatter, Transmission};
-use crate::transport::{FragmentAddr, Outbound, TransportData};
+use crate::transport::{FragmentAddr, Outbound};
 use crate::util::clock::MonotonicTime;
 
 /// Encapsulated outstation application-layer phase state machine.
@@ -48,65 +52,107 @@ impl Phase {
         }
     }
 
+    /// Where the staged transmission has got, if one is staged
+    #[cfg(test)]
+    pub(super) fn transmission(&self) -> Option<Transmission> {
+        match &self.state {
+            State::Staged(staged) => Some(staged.frames),
+            State::Waiting(_) | State::InFlight => None,
+        }
+    }
+
+    /// The span for the core's work, naming the confirm it awaits, if any
+    pub(super) fn span(&self) -> tracing::Span {
+        match self.confirm_wait_info() {
+            Some(ConfirmWaitInfo::Solicited(ecsn)) => {
+                tracing::info_span!("SolConfirmWait", "ecsn" = ecsn.value())
+            }
+            Some(ConfirmWaitInfo::Unsolicited(seq)) => {
+                tracing::info_span!("UnsolConfirmWait", "seq" = seq.value())
+            }
+            None => tracing::Span::none(),
+        }
+    }
+
     /// Drive timers and outbound staging, and have `formatter` ready with the next span of what
-    /// is staged, logged at `level`.
+    /// is staged, logged at `level`. If `formatter` is instead what holds the transmission back,
+    /// what is staged stays unformatted, and a staged transmission returns what held it.
     ///
-    /// A returned [`PollOutcome::Transmit`] leaves its transmission staged, until
-    /// [`Self::written`] commits the post-send phase once its last span is written. Until then,
-    /// the next `poll` offers the same transmission from where it got, unless an input it
-    /// processes or [`Self::reset`] discards it first.
-    pub(super) fn poll<A: OutstationApplication, D: DatabaseAccess>(
+    /// A returned [`PollOutcome::Transmit`] or [`PollOutcome::Held`] leaves its transmission
+    /// staged, until [`Self::written`] commits the post-send phase once its last span is written.
+    /// Until then, the next `poll` offers the same transmission from where it got, unless
+    /// [`Self::reset`] discards it first.
+    pub(super) fn poll<A: OutstationApplication, D: DatabaseAccess, H>(
         &mut self,
         slots: &mut Slots,
-        formatter: &mut FrameFormatter,
+        formatter: Result<&mut FrameFormatter, H>,
         level: CoreDecodeLevel,
         ctx: &mut SessionContext<A, D>,
-    ) -> PollOutcome {
+    ) -> PollOutcome<H> {
         let waiting = match self.begin(slots, ctx).on_poll(slots, ctx) {
             Active::Waiting(waiting) => waiting,
-            Active::Staged(mut staged) => match staged.kind.outbound(slots, ctx.destination) {
-                Some(outbound) => match formatter.prepare(&mut staged.frames, outbound, level) {
-                    Ok(len) => {
+            Active::Staged(mut staged) => {
+                let formatter = match formatter {
+                    Ok(formatter) => formatter,
+                    Err(held) => {
                         self.state = State::Staged(staged);
-                        return PollOutcome::Transmit {
-                            len,
-                            destination: outbound.destination().phys,
-                        };
+                        return PollOutcome::Held(held);
                     }
-                    Err(err) => {
-                        tracing::error!("unable to format staged transmission: {err}");
+                };
+                match staged.kind.outbound(slots, ctx.destination) {
+                    Some(outbound) => {
+                        match formatter.prepare(&mut staged.frames, outbound, level) {
+                            Ok(len) => {
+                                self.state = State::Staged(staged);
+                                return PollOutcome::Transmit {
+                                    len,
+                                    destination: outbound.destination().phys,
+                                };
+                            }
+                            Err(err) => {
+                                tracing::error!("unable to format staged transmission: {err}");
+                                staged.kind.unstage()
+                            }
+                        }
+                    }
+                    None => {
+                        tracing::error!("staged response missing from slot");
                         staged.kind.unstage()
                     }
-                },
-                None => {
-                    tracing::error!("staged response missing from slot");
-                    staged.kind.unstage()
                 }
-            },
+            }
         };
         let outcome = PollOutcome::Wait(waiting.deadline(ctx.state.unsolicited, ctx.keep_alive));
         self.state = State::Waiting(waiting);
         outcome
     }
 
-    /// Process one incoming fragment or link-layer message, leaving `self` in [`State::InFlight`]
-    /// while awaiting callbacks.
-    pub(super) async fn input<A: OutstationApplication, D: DatabaseAccess>(
-        &mut self,
-        slots: &mut Slots,
-        ctx: &mut SessionContext<A, D>,
-        input: TransportData<'_>,
+    /// Process the fragment or link-layer message `receiver` has ready, if any, leaving `self` in
+    /// [`State::InFlight`] while awaiting callbacks. It's taken when the future is first polled.
+    ///
+    /// Input arrives only while waiting, so a processed input stages whatever answers it, and an
+    /// ignored one leaves the phase waiting. The future logs in the span of the confirm awaited
+    /// when this is called, if any.
+    pub(super) fn input<'a, A: OutstationApplication, D: DatabaseAccess>(
+        &'a mut self,
+        slots: &'a mut Slots,
+        ctx: &'a mut SessionContext<A, D>,
+        receiver: &'a mut Receiver,
         app_decode_level: AppDecodeLevel,
-    ) {
-        let active = self.begin(slots, ctx);
-        let next = match ctx.receive(input, app_decode_level) {
-            // a processed input drops any staged transmission, before the await, so the input's
-            // future doesn't hold it
-            Some(intake) => Active::on_input(active.into_waiting(), slots, ctx, intake).await,
-            // an ignored one keeps it, with how far it got
-            None => active,
-        };
-        self.state = next.into();
+    ) -> impl Future<Output = ()> + 'a {
+        let span = self.span();
+        async move {
+            let Some(input) = receiver.pop() else {
+                return;
+            };
+            let waiting = self.begin(slots, ctx).into_waiting();
+            let next = match ctx.receive(input, app_decode_level) {
+                Some(intake) => Active::on_input(waiting, slots, ctx, intake).await,
+                None => Active::Waiting(waiting),
+            };
+            self.state = next.into();
+        }
+        .instrument(span)
     }
 
     /// The span [`Self::poll`] returned was written at `now`. Returns true while the transmission
@@ -151,8 +197,10 @@ impl Phase {
 }
 
 /// Outcome of [`Phase::poll`] for [`super::core::OutstationCore`] to wrap into [`super::core::Output`].
-pub(super) enum PollOutcome {
+pub(super) enum PollOutcome<H> {
     Wait(Option<MonotonicTime>),
+    /// a transmission is staged, but `H` held it back, unformatted
+    Held(H),
     /// the next `len` bytes of the staged transmission are ready to write to `destination`
     Transmit {
         len: NonZeroU16,

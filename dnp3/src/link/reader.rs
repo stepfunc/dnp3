@@ -196,6 +196,11 @@ impl Reader {
         self.buffer.writable()
     }
 
+    /// The space the last [`Self::read_space`] lent, without moving the unread bytes again
+    pub(crate) fn space(&mut self) -> &mut [u8] {
+        self.buffer.writable().unwrap_or_default()
+    }
+
     /// Record that `count` bytes from `source` were read into [`Self::read_space`]
     ///
     /// Reading nothing changes nothing. A count larger than the space is rejected, leaving the

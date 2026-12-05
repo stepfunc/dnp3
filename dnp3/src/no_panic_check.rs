@@ -6,8 +6,8 @@
 
 //! Links the application parsers, the master's extraction, the transport assembler, the link
 //! frame reader (its read space and the checked count of bytes read into it, with any count),
-//! the link layer's header processing and the receive step that joins them into the test
-//! binary with input the compiler can't know, so that every function marked `no_panic`, here or
+//! the link layer's header processing, the receive step that joins them and the outstation's read
+//! arm over it into the test binary with input the compiler can't know, so that every function marked `no_panic`, here or
 //! in the crate, is checked for every input. The link fails if the optimizer can't remove every
 //! path to a panic from one of them. The receive step's diagnostics go to a closure that hands
 //! them to `black_box`, so `tracing` isn't checked.
@@ -42,7 +42,9 @@ use crate::master::{HeaderInfo, ReadHandler};
 use crate::phys::PhysAddr;
 use crate::transport::real::assembler::Assembler;
 use crate::transport::real::header::Header;
-use crate::transport::real::reader::{Next, Reader as TransportReader};
+use crate::transport::real::reader::{
+    Next, Reader as TransportReader, ReceiveConfig, ReceiveStep, Receiver,
+};
 use crate::transport::TransportRead;
 
 /// the bytes of the file named by `DNP3_NO_PANIC_INPUT`, which the compiler can't know
@@ -484,6 +486,60 @@ fn receive_steps(data: &[u8]) {
     }
 }
 
+/// The outstation's read arm over the frames read so far, until it lends space for a read, which
+/// takes `read`; replies are written and input is taken. Returns whether the read was accepted.
+#[no_panic::no_panic]
+fn read_arm(receiver: &mut Receiver, read: &Read) -> bool {
+    loop {
+        match receiver.step(|event| {
+            black_box(event);
+        }) {
+            ReceiveStep::Reply(reply) => {
+                black_box((reply, receiver.source()));
+                receiver.reply_written();
+            }
+            ReceiveStep::Input => {
+                black_box(receiver.pop().is_some());
+            }
+            ReceiveStep::Read => {
+                for (dest, src) in receiver.space().iter_mut().zip(read.chunk) {
+                    *dest = *src;
+                }
+                return receiver.received(read.count, read.source).is_ok();
+            }
+            ReceiveStep::Close(err) => {
+                black_box(err);
+                return false;
+            }
+        }
+    }
+}
+
+/// an outstation's read arm configured from the input, given reads from the input
+fn read_arm_steps(data: &[u8]) {
+    let [config, size, local_0, local_1, rest @ ..] = data else {
+        return;
+    };
+    let datagram_socket = config & 0x04 != 0;
+    let link = link_config(*config);
+    let receive = if datagram_socket {
+        ReceiveConfig::udp(link)
+    } else {
+        ReceiveConfig::stream(link)
+    };
+    let mut receiver = Receiver::new(
+        receive,
+        LinkRole::Outstation {
+            self_address: config & 0x10 != 0,
+        },
+        EndpointAddress::raw(u16::from_le_bytes([*local_0, *local_1])),
+        usize::from(*size).saturating_mul(16),
+    );
+    for read in reads(rest, datagram_socket) {
+        black_box(read_arm(&mut receiver, &read));
+    }
+}
+
 /// segments cut from the input, each with a source, broadcast mode and physical address from
 /// the input
 fn segments(mut data: &[u8]) {
@@ -531,6 +587,7 @@ fn parsers_with_unknown_input() {
     link_headers(&data);
     link_reader(&data);
     receive_steps(&data);
+    read_arm_steps(&data);
 
     let mut parser = Parser::new(LinkErrorMode::Discard);
     let mut payload = FramePayload::new();

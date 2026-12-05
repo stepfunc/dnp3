@@ -80,10 +80,16 @@ pub(crate) fn spawn_null_outstation(task: OutstationTask) {
 /// holds entity1's key and expects entity2's certificate, and the server the reverse
 #[cfg(feature = "enable-tls")]
 pub(crate) mod tls {
+    use std::net::Ipv4Addr;
     use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::Duration;
 
     use sfio_rustls_config::ProtocolVersions;
+    use tokio::io::DuplexStream;
     use tokio_rustls::rustls;
+    use tokio_rustls::rustls::pki_types::{IpAddr, ServerName};
+    use tokio_rustls::{client, server, TlsAcceptor, TlsConnector};
 
     use crate::tcp::tls::{MinTlsVersion, TlsClientConfig, TlsServerConfig};
 
@@ -147,6 +153,33 @@ pub(crate) mod tls {
             None,
         )
         .unwrap()
+    }
+
+    /// A TLS client and server that completed their handshake over a duplex whose buffers hold
+    /// 64 bytes, too few for the ciphertext of one link frame
+    pub(crate) async fn bounded_duplex() -> (
+        client::TlsStream<DuplexStream>,
+        server::TlsStream<DuplexStream>,
+    ) {
+        let client_config = rustls_client(MinTlsVersion::V12.into());
+        let mut server_config = rustls_server(MinTlsVersion::V12.into());
+        // session tickets are written after the client handshake completes and would fill the
+        // duplex, stalling the server handshake
+        server_config.send_tls13_tickets = 0;
+
+        let (client_io, server_io) = tokio::io::duplex(64);
+        let connector = TlsConnector::from(Arc::new(client_config));
+        let acceptor = TlsAcceptor::from(Arc::new(server_config));
+        let server_name = ServerName::IpAddress(IpAddr::V4(Ipv4Addr::UNSPECIFIED.into()));
+        let (client, server) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                connector.connect(server_name, client_io),
+                acceptor.accept(server_io)
+            )
+        })
+        .await
+        .expect("timed out");
+        (client.unwrap(), server.unwrap())
     }
 }
 
