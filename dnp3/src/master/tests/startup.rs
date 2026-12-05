@@ -4,461 +4,320 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+//! The association's startup: DISABLE_UNSOLICITED, the integrity poll and ENABLE_UNSOLICITED in
+//! order, skipping what the configuration leaves out, and the clear-restart procedure an
+//! outstation's DEVICE_RESTART starts
+
 use std::time::Duration;
 
-use crate::app::Sequence;
-use crate::app::{FunctionCode, RetryStrategy};
-use crate::app::{Iin, Iin1, Iin2};
+use crate::app::{FunctionCode, Iin, Iin1, Iin2, RetryStrategy, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorKind;
 use crate::master::request::{Classes, EventClasses};
+use crate::master::session::core_harness::{create_association, MasterHarness};
+use crate::master::tests::harness::requests::*;
 use crate::master::tests::harness::{AssocInfoEvent, ReadEvent};
 use crate::master::{ReadRequest, TaskType};
-use crate::util::test_support::watchdog;
 
-use super::harness::requests::*;
-use super::harness::{create_association, TestHarness};
+const DEVICE_RESTART: Iin = Iin::new(Iin1::new(0x80), Iin2::new(0x00));
 
-#[tokio::test]
-async fn master_startup_procedure() {
-    watchdog(async {
-        let config = AssociationConfig::default();
-        let mut seq = Sequence::default();
-        let mut harness = create_association(config).await;
+fn started(task_type: TaskType, function: FunctionCode, seq: u8) -> AssocInfoEvent {
+    AssocInfoEvent::TaskStart(task_type, function, Sequence::new(seq))
+}
 
-        assert_eq!(
-            harness.assoc_events.pop().as_slice(),
-            &[AssocInfoEvent::TaskStart(
-                TaskType::DisableUnsolicited,
-                FunctionCode::DisableUnsolicited,
-                Sequence::new(0)
-            )]
-        );
+fn succeeded(task_type: TaskType, function: FunctionCode, seq: u8) -> AssocInfoEvent {
+    AssocInfoEvent::TaskSuccess(task_type, function, Sequence::new(seq))
+}
 
-        harness
-            .expect_write_and_respond(disable_unsol_request(seq), empty_response(seq.increment()))
-            .await;
+const DISABLE_UNSOLICITED: (TaskType, FunctionCode) = (
+    TaskType::DisableUnsolicited,
+    FunctionCode::DisableUnsolicited,
+);
+const STARTUP_INTEGRITY: (TaskType, FunctionCode) =
+    (TaskType::StartupIntegrity, FunctionCode::Read);
+const ENABLE_UNSOLICITED: (TaskType, FunctionCode) =
+    (TaskType::EnableUnsolicited, FunctionCode::EnableUnsolicited);
 
-        assert_eq!(
-            harness.assoc_events.pop().as_slice(),
-            &[
-                AssocInfoEvent::TaskSuccess(
-                    TaskType::DisableUnsolicited,
-                    FunctionCode::DisableUnsolicited,
-                    Sequence::new(0)
-                ),
-                AssocInfoEvent::TaskStart(
-                    TaskType::StartupIntegrity,
-                    FunctionCode::Read,
-                    Sequence::new(1)
-                ),
-            ]
-        );
+// catches startup tasks out of order, or each one reported with the wrong type, function or
+// sequence, or the next one started before the one before succeeds
+#[test]
+fn master_startup_procedure() {
+    let mut seq = Sequence::default();
+    let mut harness = create_association(AssociationConfig::default());
+    let (disable, integrity, enable) = (DISABLE_UNSOLICITED, STARTUP_INTEGRITY, ENABLE_UNSOLICITED);
 
-        harness
-            .expect_write_and_respond(integrity_poll_request(seq), empty_response(seq.increment()))
-            .await;
+    assert_eq!(
+        harness.assoc_events.pop(),
+        [started(disable.0, disable.1, 0)]
+    );
 
-        assert_eq!(
-            harness.assoc_events.pop().as_slice(),
-            &[
-                AssocInfoEvent::TaskSuccess(
-                    TaskType::StartupIntegrity,
-                    FunctionCode::Read,
-                    Sequence::new(1)
-                ),
-                AssocInfoEvent::TaskStart(
-                    TaskType::EnableUnsolicited,
-                    FunctionCode::EnableUnsolicited,
-                    Sequence::new(2)
-                ),
-            ]
-        );
+    harness.expect_write_and_respond(
+        &disable_unsol_request(seq),
+        &empty_response(seq.increment()),
+    );
+    assert_eq!(
+        harness.assoc_events.pop(),
+        [
+            succeeded(disable.0, disable.1, 0),
+            started(integrity.0, integrity.1, 1),
+        ]
+    );
 
-        harness
-            .expect_write_and_respond(enable_unsol_request(seq), empty_response(seq.increment()))
-            .await;
+    harness.expect_write_and_respond(
+        &integrity_poll_request(seq),
+        &empty_response(seq.increment()),
+    );
+    assert_eq!(
+        harness.assoc_events.pop(),
+        [
+            succeeded(integrity.0, integrity.1, 1),
+            started(enable.0, enable.1, 2),
+        ]
+    );
 
-        assert_eq!(
-            harness.assoc_events.pop().as_slice(),
-            &[AssocInfoEvent::TaskSuccess(
-                TaskType::EnableUnsolicited,
-                FunctionCode::EnableUnsolicited,
-                Sequence::new(2)
-            ),]
-        );
-    })
-    .await;
+    harness.expect_write_and_respond(&enable_unsol_request(seq), &empty_response(seq.increment()));
+    assert_eq!(
+        harness.assoc_events.pop(),
+        [succeeded(enable.0, enable.1, 2)]
+    );
 }
 
 /// Respond to the request with this sequence with CON set, and expect the master to confirm it
-async fn respond_with_con(harness: &mut TestHarness, seq: &mut Sequence) {
+fn respond_with_con(harness: &mut MasterHarness, seq: &mut Sequence) {
     let current = seq.increment();
-    harness
-        .read_and_expect_write(
-            with_con(empty_response(current)),
-            solicited_confirm(current),
-        )
-        .await;
+    harness.read_and_expect_write(
+        &with_con(empty_response(current)),
+        &solicited_confirm(current),
+    );
 }
 
-#[tokio::test]
-async fn automatic_tasks_confirm_responses_with_con_before_the_next_request() {
-    watchdog(async {
-        let mut seq = Sequence::default();
-        let mut harness = create_association(AssociationConfig::default()).await;
+// catches an automatic task that sends its next request, or lets the next task start, before it
+// confirms a response that asks for a confirm, at startup and after a restart
+#[test]
+fn automatic_tasks_confirm_responses_with_con_before_the_next_request() {
+    let mut seq = Sequence::default();
+    let mut harness = create_association(AssociationConfig::default());
 
-        harness.expect_write(disable_unsol_request(seq)).await;
-        respond_with_con(&mut harness, &mut seq).await;
-        harness
-            .expect_write_and_respond(integrity_poll_request(seq), empty_response(seq.increment()))
-            .await;
-        harness.expect_write(enable_unsol_request(seq)).await;
-        respond_with_con(&mut harness, &mut seq).await;
+    harness.expect_write(&disable_unsol_request(seq));
+    respond_with_con(&mut harness, &mut seq);
+    harness.expect_write_and_respond(
+        &integrity_poll_request(seq),
+        &empty_response(seq.increment()),
+    );
+    harness.expect_write(&enable_unsol_request(seq));
+    respond_with_con(&mut harness, &mut seq);
 
-        // Unsolicited NULL response with DEVICE_RESTART IIN
-        harness
-            .read_and_expect_write(unsol_null(seq, true), unsol_confirm(seq))
-            .await;
-        harness.expect_write(clear_restart_iin(seq)).await;
-        respond_with_con(&mut harness, &mut seq).await;
-        harness
-            .expect_write_and_respond(integrity_poll_request(seq), empty_response(seq.increment()))
-            .await;
-        harness
-            .expect_write_and_respond(enable_unsol_request(seq), empty_response(seq.increment()))
-            .await;
-
-        harness.barrier().await;
-        harness.assert_no_events();
-    })
-    .await;
+    harness.read_and_expect_write(&unsol_null(seq, true), &unsol_confirm(seq));
+    harness.expect_write(&clear_restart_iin(seq));
+    respond_with_con(&mut harness, &mut seq);
+    harness.expect_write_and_respond(
+        &integrity_poll_request(seq),
+        &empty_response(seq.increment()),
+    );
+    harness.expect_write_and_respond(&enable_unsol_request(seq), &empty_response(seq.increment()));
 }
 
-#[tokio::test]
-async fn startup_continues_when_auto_tasks_return_iin2_errors() {
-    watchdog(async {
-        let config = AssociationConfig::default();
-        let mut seq = Sequence::default();
-        let mut harness = create_association(config).await;
+// catches a startup that stops when DISABLE_UNSOLICITED is rejected by IIN2, and an integrity
+// poll rejected by IIN2 without data that isn't counted as done, so startup doesn't go on
+#[test]
+fn startup_continues_when_auto_tasks_return_iin2_errors() {
+    let mut seq = Sequence::default();
+    let mut harness = create_association(AssociationConfig::default());
+    let (disable, integrity, enable) = (DISABLE_UNSOLICITED, STARTUP_INTEGRITY, ENABLE_UNSOLICITED);
+    assert_eq!(
+        harness.assoc_events.pop(),
+        [started(disable.0, disable.1, 0)]
+    );
 
-        assert_eq!(
-            harness.assoc_events.pop().as_slice(),
-            &[AssocInfoEvent::TaskStart(
-                TaskType::DisableUnsolicited,
-                FunctionCode::DisableUnsolicited,
-                Sequence::new(0)
-            )]
-        );
+    let iin = Iin::new(Iin1::default(), Iin2::NO_FUNC_CODE_SUPPORT);
+    harness.expect_write_and_respond(
+        &disable_unsol_request(seq),
+        &empty_response_custom_iin(seq.increment(), iin),
+    );
+    assert_eq!(
+        harness.assoc_events.pop(),
+        [
+            AssocInfoEvent::TaskFailure(disable.0, TaskErrorKind::RejectedByIin2(iin).into()),
+            started(integrity.0, integrity.1, 1),
+        ]
+    );
 
-        let iin = Iin::new(Iin1::default(), Iin2::NO_FUNC_CODE_SUPPORT);
-
-        harness
-            .expect_write_and_respond(
-                disable_unsol_request(seq),
-                empty_response_custom_iin(seq.increment(), iin),
-            )
-            .await;
-
-        assert_eq!(
-            harness.assoc_events.pop().as_slice(),
-            &[
-                AssocInfoEvent::TaskFailure(
-                    TaskType::DisableUnsolicited,
-                    TaskErrorKind::RejectedByIin2(iin).into(),
-                ),
-                // even though disable unsolicited fails, the master should continue performing the startup tasks
-                AssocInfoEvent::TaskStart(
-                    TaskType::StartupIntegrity,
-                    FunctionCode::Read,
-                    Sequence::new(1)
-                ),
-            ]
-        );
-
-        let iin = Iin::new(Iin1::default(), Iin2::PARAMETER_ERROR);
-
-        // a read with IIN2 errors and no data still completes the integrity scan, so startup continues
-        harness
-            .expect_write_and_respond(
-                integrity_poll_request(seq),
-                empty_response_custom_iin(seq.increment(), iin),
-            )
-            .await;
-
-        assert_eq!(
-            harness.assoc_events.pop().as_slice(),
-            &[
-                AssocInfoEvent::TaskSuccess(
-                    TaskType::StartupIntegrity,
-                    FunctionCode::Read,
-                    Sequence::new(1)
-                ),
-                AssocInfoEvent::TaskStart(
-                    TaskType::EnableUnsolicited,
-                    FunctionCode::EnableUnsolicited,
-                    Sequence::new(2)
-                ),
-            ]
-        );
-    })
-    .await;
+    let iin = Iin::new(Iin1::default(), Iin2::PARAMETER_ERROR);
+    harness.expect_write_and_respond(
+        &integrity_poll_request(seq),
+        &empty_response_custom_iin(seq.increment(), iin),
+    );
+    assert_eq!(
+        harness.assoc_events.pop(),
+        [
+            succeeded(integrity.0, integrity.1, 1),
+            started(enable.0, enable.1, 2),
+        ]
+    );
+    harness.expect_write(&enable_unsol_request(seq));
 }
 
-#[tokio::test]
-async fn master_startup_procedure_skips_integrity_poll_if_none() {
-    watchdog(async {
-        let config = AssociationConfig {
-            startup_integrity_classes: Classes::none(),
-            ..Default::default()
-        };
-        let mut seq = Sequence::default();
-        let mut harness = create_association(config).await;
+// catches an integrity poll sent with no classes configured, at startup or after a restart
+#[test]
+fn master_startup_procedure_skips_integrity_poll_if_none() {
+    let config = AssociationConfig {
+        startup_integrity_classes: Classes::none(),
+        ..Default::default()
+    };
+    let mut seq = Sequence::default();
+    let mut harness = create_association(config);
 
-        // Disable unsolicited
-        harness
-            .expect_write_and_respond(disable_unsol_request(seq), empty_response(seq.increment()))
-            .await;
+    harness.expect_write_and_respond(
+        &disable_unsol_request(seq),
+        &empty_response(seq.increment()),
+    );
+    harness.expect_write_and_respond(&enable_unsol_request(seq), &empty_response(seq.increment()));
 
-        // NO Integrity poll
-
-        // Enable unsolicited
-        harness
-            .expect_write_and_respond(enable_unsol_request(seq), empty_response(seq.increment()))
-            .await;
-
-        // Unsolicited NULL response with RESTART IIN
-        harness
-            .read_and_expect_write(unsol_null(seq, true), unsol_confirm(seq))
-            .await;
-
-        // Clear the restart flag
-        harness
-            .expect_write_and_respond(clear_restart_iin(seq), empty_response(seq.increment()))
-            .await;
-
-        // NO Integrity poll
-
-        // Enable unsolicited
-        harness
-            .expect_write_and_respond(enable_unsol_request(seq), empty_response(seq.increment()))
-            .await;
-    })
-    .await;
+    harness.read_and_expect_write(&unsol_null(seq, true), &unsol_confirm(seq));
+    harness.expect_write_and_respond(&clear_restart_iin(seq), &empty_response(seq.increment()));
+    harness.expect_write_and_respond(&enable_unsol_request(seq), &empty_response(seq.increment()));
 }
 
-#[tokio::test]
-async fn master_startup_procedure_skips_disable_unsol_if_none() {
-    watchdog(async {
-        let config = AssociationConfig {
-            disable_unsol_classes: EventClasses::none(),
-            enable_unsol_classes: EventClasses::none(),
-            ..Default::default()
-        };
-        let mut seq = Sequence::default();
-        let mut harness = create_association(config).await;
+// catches DISABLE_UNSOLICITED or ENABLE_UNSOLICITED sent with no classes configured
+#[test]
+fn master_startup_procedure_skips_disable_unsol_if_none() {
+    let config = AssociationConfig {
+        disable_unsol_classes: EventClasses::none(),
+        enable_unsol_classes: EventClasses::none(),
+        ..Default::default()
+    };
+    let mut seq = Sequence::default();
+    let mut harness = create_association(config);
 
-        harness
-            .expect_write_and_respond(integrity_poll_request(seq), empty_response(seq.increment()))
-            .await;
-    })
-    .await;
+    harness.expect_write_and_respond(
+        &integrity_poll_request(seq),
+        &empty_response(seq.increment()),
+    );
 }
 
-#[tokio::test]
-async fn clear_restart_iin_is_higher_priority() {
-    watchdog(async {
-        let config = AssociationConfig::default();
-        let mut seq = Sequence::default();
-        let mut harness = create_association(config).await;
+// catches a DEVICE_RESTART reported during startup that waits for the rest of startup instead of
+// clearing the restart as soon as DISABLE_UNSOLICITED completes
+#[test]
+fn clear_restart_iin_is_higher_priority() {
+    let mut seq = Sequence::default();
+    let mut harness = create_association(AssociationConfig::default());
 
-        // Disable unsolicited
-        harness.expect_write(disable_unsol_request(seq)).await;
+    harness.expect_write(&disable_unsol_request(seq));
+    // before DISABLE_UNSOLICITED is answered
+    harness.read_and_expect_write(&unsol_null(seq, true), &unsol_confirm(seq));
+    harness.process_response(&empty_response(seq.increment()));
 
-        // Never respond to it, send unsolicited NULL response with RESTART IIN
-        harness
-            .read_and_expect_write(unsol_null(seq, true), unsol_confirm(seq))
-            .await;
-
-        // Respond to the DISABLE_UNSOLICITED
-        harness
-            .process_response(empty_response(seq.increment()))
-            .await;
-
-        // Now clear the restart flag
-        harness
-            .expect_write_and_respond(clear_restart_iin(seq), empty_response(seq.increment()))
-            .await;
-
-        // Proceed with the rest of the startup sequence
-        harness
-            .expect_write_and_respond(integrity_poll_request(seq), empty_response(seq.increment()))
-            .await;
-        harness
-            .expect_write_and_respond(enable_unsol_request(seq), empty_response(seq.increment()))
-            .await;
-    })
-    .await;
+    harness.expect_write_and_respond(&clear_restart_iin(seq), &empty_response(seq.increment()));
+    harness.expect_write_and_respond(
+        &integrity_poll_request(seq),
+        &empty_response(seq.increment()),
+    );
+    harness.expect_write_and_respond(&enable_unsol_request(seq), &empty_response(seq.increment()));
 }
 
-#[tokio::test]
-async fn outstation_restart_procedure() {
-    watchdog(async {
-        let config = AssociationConfig::default();
-        let mut seq = Sequence::default();
-        let mut harness = create_association(config).await;
+// catches an outstation's DEVICE_RESTART after startup that doesn't clear the restart and run the
+// integrity poll and ENABLE_UNSOLICITED again
+#[test]
+fn outstation_restart_procedure() {
+    let mut seq = Sequence::default();
+    let mut harness = create_association(AssociationConfig::default());
+    harness.startup_procedure(&mut seq);
 
-        startup_procedure(&mut harness, &mut seq).await;
-
-        // Unsolicited NULL response with DEVICE_RESTART IIN
-        harness
-            .read_and_expect_write(unsol_null(seq, true), unsol_confirm(seq))
-            .await;
-
-        // Clear the restart flag
-        harness
-            .expect_write_and_respond(clear_restart_iin(seq), empty_response(seq.increment()))
-            .await;
-
-        // Integrity poll
-        harness
-            .expect_write_and_respond(integrity_poll_request(seq), empty_response(seq.increment()))
-            .await;
-        // Enable unsolicited
-        harness
-            .expect_write_and_respond(enable_unsol_request(seq), empty_response(seq.increment()))
-            .await;
-    })
-    .await;
+    harness.read_and_expect_write(&unsol_null(seq, true), &unsol_confirm(seq));
+    harness.expect_write_and_respond(&clear_restart_iin(seq), &empty_response(seq.increment()));
+    harness.expect_write_and_respond(
+        &integrity_poll_request(seq),
+        &empty_response(seq.increment()),
+    );
+    harness.expect_write_and_respond(&enable_unsol_request(seq), &empty_response(seq.increment()));
 }
 
-#[tokio::test]
-async fn detect_restart_in_read_response() {
-    watchdog(async {
-        let config = AssociationConfig::default();
-        let mut seq = Sequence::default();
-        let mut harness = create_association(config).await;
+// catches DEVICE_RESTART noticed only in unsolicited responses: a user read's response reports it
+// too, and the read still succeeds
+#[test]
+fn detect_restart_in_read_response() {
+    let mut seq = Sequence::default();
+    let mut harness = create_association(AssociationConfig::default());
+    harness.startup_procedure(&mut seq);
 
-        startup_procedure(&mut harness, &mut seq).await;
+    let read = harness.read(ReadRequest::new().add_classes(Classes::all()));
+    harness.expect_write_and_respond(
+        &integrity_poll_request(seq),
+        &empty_response_custom_iin(seq.increment(), DEVICE_RESTART),
+    );
+    assert_eq!(read.take(), Some(Ok(())));
 
-        // Spawn a task that sends an integrity scan
-        let assoc = harness.association.clone();
-        let read_task = tokio::spawn(async move {
-            assoc
-                .read(ReadRequest::new().add_classes(Classes::all()))
-                .await
-        });
-
-        // expect the integrity scan and respond with DEVICE_RESTART
-        harness
-            .expect_write_and_respond(
-                integrity_poll_request(seq),
-                empty_response_custom_iin(
-                    seq.increment(),
-                    Iin::new(Iin1::new(0x80), Iin2::new(0x00)),
-                ),
-            )
-            .await;
-
-        assert_eq!(read_task.await.unwrap(), Ok(()));
-
-        harness
-            .expect_write_and_respond(clear_restart_iin(seq), empty_response(seq.increment()))
-            .await;
-    })
-    .await;
+    harness.expect_write_and_respond(&clear_restart_iin(seq), &empty_response(seq.increment()));
+    harness.expect_write_and_respond(
+        &integrity_poll_request(seq),
+        &empty_response(seq.increment()),
+    );
+    harness.expect_write_and_respond(&enable_unsol_request(seq), &empty_response(seq.increment()));
 }
 
-#[tokio::test(start_paused = true)]
-async fn ignore_unsolicited_response_with_data_before_first_integrity_poll() {
-    watchdog(async {
-        let config = AssociationConfig::default();
-        let mut seq = Sequence::default();
-        let mut unsol_seq = Sequence::default();
-        let mut harness = create_association(config).await;
+// catches unsolicited data accepted, or confirmed, before the integrity poll after a restart
+// completes: the outstation would never repeat it, and the poll reports the current values
+#[test]
+fn ignore_unsolicited_response_with_data_before_first_integrity_poll() {
+    let mut seq = Sequence::default();
+    let mut unsol_seq = Sequence::default();
+    let mut harness = create_association(AssociationConfig::default());
+    harness.startup_procedure(&mut seq);
 
-        startup_procedure(&mut harness, &mut seq).await;
+    harness.read_and_expect_write(
+        &unsol_null(unsol_seq, true),
+        &unsol_confirm(unsol_seq.increment()),
+    );
+    harness.expect_write_and_respond(&clear_restart_iin(seq), &empty_response(seq.increment()));
+    // never answered
+    harness.expect_write(&integrity_poll_request(seq.increment()));
 
-        // Unsolicited NULL response with DEVICE_RESTART IIN
-        harness
-            .read_and_expect_write(
-                unsol_null(unsol_seq, true),
-                unsol_confirm(unsol_seq.increment()),
-            )
-            .await;
-
-        // Clear the restart flag
-        harness
-            .expect_write_and_respond(clear_restart_iin(seq), empty_response(seq.increment()))
-            .await;
-
-        // Integrity poll (never respond to)
-        harness
-            .expect_write(integrity_poll_request(seq.increment()))
-            .await;
-
-        // Send unsolicited with data
-        harness
-            .process_response(unsol_with_data(unsol_seq, 42, true))
-            .await;
-
-        // DO NOT CONFIRM AND IGNORE PAYLOAD
-        assert_eq!(harness.read_events.count(ReadEvent::AnalogInput), 0);
-        harness
-            .expect_write_and_respond(clear_restart_iin(seq), empty_response(seq.increment()))
-            .await;
-        harness
-            .expect_write_and_respond(integrity_poll_request(seq), empty_response(seq.increment()))
-            .await;
-        harness
-            .expect_write_and_respond(enable_unsol_request(seq), empty_response(seq.increment()))
-            .await;
-    })
-    .await;
+    harness.process_response(&unsol_with_data(unsol_seq, 42, true));
+    assert_eq!(harness.read_events.count(ReadEvent::AnalogInput), 0);
+    harness.assert_no_events();
+    // not confirmed: once the integrity poll times out, the next request clears the restart the
+    // response reported again
+    harness.advance_to_next_deadline();
+    harness.expect_write_at(Duration::from_secs(1), &clear_restart_iin(seq));
+    harness.process_response(&empty_response(seq.increment()));
+    // and the integrity poll is retried after its retry delay
+    harness.advance_to_next_deadline();
+    harness.expect_write_at(Duration::from_secs(2), &integrity_poll_request(seq));
+    harness.process_response(&empty_response(seq.increment()));
+    harness.expect_write_and_respond(&enable_unsol_request(seq), &empty_response(seq.increment()));
 }
 
-#[tokio::test(start_paused = true)]
-async fn master_startup_retry_procedure() {
-    watchdog(async {
-        let config = AssociationConfig {
-            auto_tasks_retry_strategy: RetryStrategy::new(
-                Duration::from_secs(1),
-                Duration::from_secs(3),
-            ),
-            ..Default::default()
-        };
-        let mut seq = Sequence::default();
-        let mut harness = create_association(config).await;
+// catches a startup task that isn't retried after it times out, or is retried before or after
+// the 1 s response timeout plus a retry delay that starts at 1 s and doubles
+#[test]
+fn master_startup_retry_procedure() {
+    let config = AssociationConfig {
+        auto_tasks_retry_strategy: RetryStrategy::new(
+            Duration::from_secs(1),
+            Duration::from_secs(3),
+        ),
+        ..Default::default()
+    };
+    let mut seq = Sequence::default();
+    let mut harness = create_association(config);
 
-        // First disable unsolicited
-        harness
-            .expect_write(disable_unsol_request(seq.increment()))
-            .await;
+    harness.expect_write_at(Duration::ZERO, &disable_unsol_request(seq.increment()));
 
-        // the 1 second response timeout, then the minimum retry delay
-        let first_attempt = tokio::time::Instant::now();
-        harness
-            .expect_write(disable_unsol_request(seq.increment()))
-            .await;
-        TestHarness::assert_elapsed(first_attempt, Duration::from_secs(2));
+    // the 1 second response timeout, then the minimum retry delay
+    harness.advance(Duration::from_secs(2));
+    harness.expect_write_at(
+        Duration::from_secs(2),
+        &disable_unsol_request(seq.increment()),
+    );
 
-        // the response timeout, then the doubled retry delay
-        let second_attempt = tokio::time::Instant::now();
-        harness
-            .expect_write_and_respond(disable_unsol_request(seq), empty_response(seq))
-            .await;
-        TestHarness::assert_elapsed(second_attempt, Duration::from_secs(3));
+    // the response timeout, then the doubled retry delay
+    harness.advance(Duration::from_secs(3));
+    harness.expect_write_at(Duration::from_secs(5), &disable_unsol_request(seq));
+    harness.process_response(&empty_response(seq.increment()));
 
-        seq.increment();
-
-        // continues on with the rest of the procedure
-        harness
-            .expect_write_and_respond(integrity_poll_request(seq), empty_response(seq.increment()))
-            .await;
-
-        harness
-            .expect_write_and_respond(enable_unsol_request(seq), empty_response(seq.increment()))
-            .await;
-    })
-    .await;
+    harness.expect_write_and_respond(
+        &integrity_poll_request(seq),
+        &empty_response(seq.increment()),
+    );
+    harness.expect_write_and_respond(&enable_unsol_request(seq), &empty_response(seq.increment()));
 }

@@ -36,20 +36,24 @@ use std::time::Duration;
 
 use super::core::{MasterCore, Output};
 use crate::app::parse::options::ParseOptions;
-use crate::app::{BufferSize, Period, Sequence, Timeout, Timestamp};
+use crate::app::{BufferSize, FunctionCode, Period, Permissions, Sequence, Timeout, Timestamp};
 use crate::decode::AppDecodeLevel;
 use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
-use crate::master::error::Refused;
+use crate::master::error::{AssociationErrorKind, PollErrorKind, Refused};
 use crate::master::poll::PollId;
+use crate::master::tasks::file::open::OpenFileRequest;
 use crate::master::test_fixtures::{fragment_addr, Slot, TestCompletions, TestSink};
 use crate::master::tests::harness::requests::{
     disable_unsol_request, empty_response, enable_unsol_request, integrity_poll_request,
 };
-use crate::master::tests::harness::{AssocInfoEventQueue, ReadEventQueue, TestApp, TestTime};
+use crate::master::tests::harness::{
+    AssocInfoEventQueue, ReadEventHandler, ReadEventQueue, TestApp, TestFileReader, TestTime,
+};
 use crate::master::{
-    CommandError, CommandHeaders, CommandMode, MasterConfig, ReadRequest, TaskError, TimeSyncError,
-    TimeSyncProcedure,
+    AuthKey, BlockNumber, CommandError, CommandHeaders, CommandMode, DeadBandHeader, DirReadConfig,
+    FileCredentials, FileError, FileHandle, FileInfo, FileMode, FileReadConfig, MasterConfig,
+    OpenFile, ReadRequest, Request, TaskError, TimeSyncError, TimeSyncProcedure,
 };
 use crate::transport::{to_response, Fragment, FragmentInfo, Outbound, TransportData};
 use crate::util::clock::{MonotonicTime, Now};
@@ -414,5 +418,248 @@ impl Drop for MasterHarness {
             None,
             "the test ended without examining everything the master sent"
         );
+    }
+}
+
+/// The requests the first block doesn't make, requests of the master's other associations, steps
+/// that add and remove associations, and what the master sent to other outstations
+impl MasterHarness {
+    pub(crate) fn read_with(
+        &mut self,
+        request: ReadRequest,
+        reader: ReadEventHandler,
+    ) -> Slot<Result<(), TaskError>> {
+        let reader = Box::new(reader);
+        self.request(|core, address, done| core.read_with(address, request, reader, done))
+    }
+
+    pub(crate) fn send_and_expect_empty_response(
+        &mut self,
+        function: FunctionCode,
+        request: Request,
+    ) -> Slot<Result<(), TaskError>> {
+        self.request(|core, address, done| {
+            core.expect_empty_response(address, function, request, done)
+        })
+    }
+
+    pub(crate) fn cold_restart(&mut self) -> Slot<Result<Duration, TaskError>> {
+        self.request(|core, address, done| core.cold_restart(address, done))
+    }
+
+    pub(crate) fn warm_restart(&mut self) -> Slot<Result<Duration, TaskError>> {
+        self.request(|core, address, done| core.warm_restart(address, done))
+    }
+
+    pub(crate) fn write_dead_bands(
+        &mut self,
+        headers: Vec<DeadBandHeader>,
+    ) -> Slot<Result<(), TaskError>> {
+        self.request(|core, address, done| core.write_dead_bands(address, headers, done))
+    }
+
+    pub(crate) fn check_link_status(&mut self) -> Slot<Result<(), TaskError>> {
+        self.request(|core, address, done| core.check_link_status(address, done))
+    }
+
+    pub(crate) fn get_file_auth_key(
+        &mut self,
+        credentials: FileCredentials,
+    ) -> Slot<Result<AuthKey, FileError>> {
+        self.request(|core, address, done| core.get_file_auth_key(address, credentials, done))
+    }
+
+    pub(crate) fn open_file(
+        &mut self,
+        file_name: &str,
+        auth_key: AuthKey,
+        permissions: Permissions,
+        file_size: u32,
+        file_mode: FileMode,
+        max_block_size: u16,
+    ) -> Slot<Result<OpenFile, FileError>> {
+        let request = OpenFileRequest {
+            file_name: file_name.to_string(),
+            auth_key,
+            file_size,
+            file_mode,
+            permissions,
+            max_block_size,
+        };
+        self.request(|core, address, done| core.open_file(address, request, done))
+    }
+
+    pub(crate) fn write_file_block(
+        &mut self,
+        handle: FileHandle,
+        block_number: BlockNumber,
+        block_data: Vec<u8>,
+    ) -> Slot<Result<(), FileError>> {
+        self.request(|core, address, done| {
+            core.write_file_block(address, handle, block_number, block_data, done)
+        })
+    }
+
+    pub(crate) fn close_file(&mut self, handle: FileHandle) -> Slot<Result<(), FileError>> {
+        self.request(|core, address, done| core.close_file(address, handle, done))
+    }
+
+    pub(crate) fn get_file_info(&mut self, file_path: &str) -> Slot<Result<FileInfo, FileError>> {
+        let path = file_path.to_string();
+        self.request(|core, address, done| core.get_file_info(address, path, done))
+    }
+
+    pub(crate) fn read_directory(
+        &mut self,
+        dir_path: &str,
+        config: DirReadConfig,
+        credentials: Option<FileCredentials>,
+    ) -> Slot<Result<Vec<FileInfo>, FileError>> {
+        let path = dir_path.to_string();
+        self.request(|core, address, done| {
+            core.read_directory(address, path, config, credentials, done)
+        })
+    }
+
+    /// Read the file at `path` into `reader`, which is told how the read ends, then run the core
+    /// until it waits; returns whether the core took the request
+    pub(crate) fn read_file(
+        &mut self,
+        path: &str,
+        config: FileReadConfig,
+        reader: TestFileReader,
+        credentials: Option<FileCredentials>,
+    ) -> Result<(), Refused> {
+        let admission = self.core.read_file(
+            self.address,
+            path.to_string(),
+            config,
+            credentials,
+            Box::new(reader),
+        );
+        self.run_until_idle(&mut Progress::new("read_file"));
+        admission
+    }
+
+    /// The requests of the association with the outstation at `address`, which the test added
+    pub(crate) fn association(&mut self, address: EndpointAddress) -> OtherAssociation<'_> {
+        OtherAssociation {
+            harness: self,
+            address,
+        }
+    }
+
+    /// Make a request of the association with `address` with `submit`, then run the core until it
+    /// waits
+    fn request_to<T, F>(&mut self, address: EndpointAddress, submit: F) -> Slot<T>
+    where
+        T: 'static,
+        F: FnOnce(&mut Core, EndpointAddress, TestSink<T>) -> Result<(), Refused>,
+    {
+        let (done, slot) = TestSink::kept();
+        // a refused request is completed at once, which its slot shows
+        let _admission = submit(&mut self.core, address, done);
+        self.run_until_idle(&mut Progress::new("request"));
+        slot
+    }
+
+    /// Add an association with the outstation at `address`, then run the core until it waits
+    pub(crate) fn add_association(
+        &mut self,
+        address: EndpointAddress,
+        config: AssociationConfig,
+        app: TestApp,
+    ) -> Result<(), AssociationErrorKind> {
+        let added = self
+            .core
+            .add_association(fragment_addr(address), config, app, self.now())
+            .map(|_| ());
+        self.run_until_idle(&mut Progress::new("add_association"));
+        added
+    }
+
+    /// Remove the association with the outstation at `address`, as the driver does when a handle
+    /// asks, then run the core until it waits
+    pub(crate) fn remove_association(&mut self, address: EndpointAddress) {
+        // the driver has no use for the application either
+        drop(self.core.remove_association(address));
+        self.run_until_idle(&mut Progress::new("remove_association"));
+    }
+
+    /// Like [`Self::add_poll`], returning why the core didn't add it
+    pub(crate) fn try_add_poll(
+        &mut self,
+        request: ReadRequest,
+        period: Duration,
+    ) -> Result<PollId, PollErrorKind> {
+        let added = self.core.add_poll(
+            self.address,
+            request,
+            Period::saturating(period),
+            self.now(),
+        );
+        self.run_until_idle(&mut Progress::new("add_poll"));
+        added
+    }
+
+    /// Demand the poll with `id`, then run the core until it waits
+    pub(crate) fn demand_poll(&mut self, id: PollId) {
+        self.core.demand_poll(id, self.now()).unwrap();
+        self.run_until_idle(&mut Progress::new("demand_poll"));
+    }
+
+    /// The next transmission the test hasn't looked at, which must be a fragment to the
+    /// association's outstation
+    pub(crate) fn pop_write(&mut self) -> Vec<u8> {
+        match self.sent.pop_front() {
+            Some(Transmission {
+                to,
+                sent: Sent::Fragment(bytes),
+                ..
+            }) if to == self.address => bytes,
+            x => panic!("expected a fragment to {}, but got: {x:?}", self.address),
+        }
+    }
+
+    /// Like [`Self::expect_write`], sent to the outstation at `to`
+    pub(crate) fn expect_write_to(&mut self, to: EndpointAddress, expected: &[u8]) {
+        let next = self.sent.pop_front().map(|x| (x.to, x.sent));
+        assert_eq!(next, Some((to, Sent::Fragment(expected.to_vec()))));
+    }
+
+    /// Expect the next transmission the test hasn't looked at to be a link status request to the
+    /// outstation at `to`
+    pub(crate) fn expect_link_status_to(&mut self, to: EndpointAddress) {
+        let next = self.sent.pop_front().map(|x| (x.to, x.sent));
+        assert_eq!(next, Some((to, Sent::LinkStatusRequest)));
+    }
+}
+
+/// The requests of one of the master's other associations
+pub(crate) struct OtherAssociation<'a> {
+    harness: &'a mut MasterHarness,
+    address: EndpointAddress,
+}
+
+impl OtherAssociation<'_> {
+    pub(crate) fn read(self, request: ReadRequest) -> Slot<Result<(), TaskError>> {
+        self.harness
+            .request_to(self.address, |core, address, done| {
+                core.read(address, request, done)
+            })
+    }
+
+    pub(crate) fn cold_restart(self) -> Slot<Result<Duration, TaskError>> {
+        self.harness
+            .request_to(self.address, |core, address, done| {
+                core.cold_restart(address, done)
+            })
+    }
+
+    pub(crate) fn check_link_status(self) -> Slot<Result<(), TaskError>> {
+        self.harness
+            .request_to(self.address, |core, address, done| {
+                core.check_link_status(address, done)
+            })
     }
 }

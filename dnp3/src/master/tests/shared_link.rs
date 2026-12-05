@@ -4,19 +4,20 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+//! Associations that share a link: a response from one outstation counts as activity on its own
+//! association, whichever association's task is waiting
+
 use std::time::Duration;
 
-use tokio::time::Instant;
-
 use crate::app::{Period, Sequence};
-use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorKind;
-use crate::master::tests::harness::create_association;
-use crate::master::tests::harness::requests::{class_scan_request, empty_response};
+use crate::master::session::core_harness::create_association;
+use crate::master::tests::harness::link::OTHER;
+use crate::master::tests::harness::requests::{class_0, class_0_request, empty_response};
 use crate::master::tests::harness::TestApp;
-use crate::master::{Classes, ReadRequest};
-use crate::util::test_support::watchdog;
+use crate::master::TaskError;
+use crate::util::test_support::named_case;
 
 const COLD_RESTART: u8 = 0x0D;
 
@@ -28,79 +29,59 @@ enum Kind {
     LinkStatus,
 }
 
-#[tokio::test(start_paused = true)]
-async fn response_from_another_outstation_during_any_task_refreshes_its_own_keep_alive() {
-    watchdog(async {
-        for kind in [Kind::NonRead, Kind::Read, Kind::LinkStatus] {
+// catches a response from an outstation that refreshes its keep-alive only while its own
+// association's task waits, or only for some kinds of task. Its keep-alive is due at 10 s unless
+// the response at 9 s refreshes it, so a link status request would go out as soon as the other
+// association's task times out at 14 s, ahead of the read made then
+#[test]
+fn response_from_another_outstation_during_any_task_refreshes_its_own_keep_alive() {
+    for kind in [Kind::NonRead, Kind::Read, Kind::LinkStatus] {
+        named_case(format!("{kind:?}"), || {
             // the harness outstation, which sends every response, has a 10 second keep-alive
             let config = AssociationConfig {
                 keep_alive: Some(Period::saturating(Duration::from_secs(10))),
                 ..AssociationConfig::quiet()
             };
-            let mut harness = create_association(config).await;
-            let start = Instant::now();
-
-            // a second outstation on the same link
-            let other = harness
-                .master
-                .add_association(
-                    EndpointAddress::try_new(2048).unwrap(),
-                    AssociationConfig::quiet(),
-                    TestApp::new(),
-                )
-                .await
+            let mut harness = create_association(config);
+            // a second outstation on the same link, which waits 5 s for a response
+            harness
+                .add_association(OTHER, AssociationConfig::quiet(), TestApp::new())
                 .unwrap();
 
-            tokio::time::advance(Duration::from_secs(9)).await;
+            harness.advance(Duration::from_secs(9));
 
             // while a request to the second outstation is outstanding, the harness outstation
-            // sends a response, which refreshes its keep-alive
-            let request = match kind {
-                Kind::NonRead => vec![0xC0, COLD_RESTART],
-                Kind::Read => class_scan_request(Classes::class0(), Sequence::new(0)),
-                Kind::LinkStatus => crate::transport::mock::writer::LINK_STATUS_REQUEST.to_vec(),
-            };
-            let task = tokio::spawn(async move {
-                match kind {
-                    Kind::NonRead => other.cold_restart().await.map(|_| ()),
-                    Kind::Read => {
-                        other
-                            .read(ReadRequest::new().add_classes(Classes::class0()))
-                            .await
-                    }
-                    Kind::LinkStatus => other.check_link_status().await,
+            // sends a response
+            let other = harness.association(OTHER);
+            let task: Box<dyn Fn() -> Option<Result<(), TaskError>>> = match kind {
+                Kind::NonRead => {
+                    let restart = other.cold_restart();
+                    Box::new(move || restart.take().map(|result| result.map(|_| ())))
                 }
-            });
-            harness.expect_write(request).await;
-            harness
-                .process_response(empty_response(Sequence::new(0)))
-                .await;
-            // the task ignores the response, which isn't from its outstation
-            assert_eq!(
-                task.await.unwrap(),
-                Err(TaskErrorKind::ResponseTimeout.into()),
-                "{kind:?}"
-            );
+                Kind::Read => {
+                    let read = other.read(class_0());
+                    Box::new(move || read.take())
+                }
+                Kind::LinkStatus => {
+                    let check = other.check_link_status();
+                    Box::new(move || check.take())
+                }
+            };
+            match kind {
+                Kind::NonRead => harness.expect_write_to(OTHER, &[0xC0, COLD_RESTART]),
+                Kind::Read => harness.expect_write_to(OTHER, &class_0_request(Sequence::new(0))),
+                Kind::LinkStatus => harness.expect_link_status_to(OTHER),
+            }
+            harness.process_response(&empty_response(Sequence::new(0)));
 
-            // so a read issued after the original keep-alive deadline runs at once, instead of
-            // waiting behind a link status request
-            tokio::time::advance(Duration::from_secs(11).saturating_sub(start.elapsed())).await;
-            let now = Instant::now();
-            let association = harness.association.clone();
-            let read = tokio::spawn(async move {
-                association
-                    .read(ReadRequest::new().add_classes(Classes::class0()))
-                    .await
-            });
-            harness
-                .expect_write_and_respond(
-                    class_scan_request(Classes::class0(), Sequence::new(0)),
-                    empty_response(Sequence::new(0)),
-                )
-                .await;
-            assert_eq!(read.await.unwrap(), Ok(()), "{kind:?}");
-            assert_eq!(now.elapsed(), Duration::ZERO, "{kind:?}");
-        }
-    })
-    .await;
+            // the task ignores the response, which isn't from its outstation
+            harness.advance(Duration::from_secs(5));
+            assert_eq!(task(), Some(Err(TaskErrorKind::ResponseTimeout.into())));
+
+            let read = harness.read(class_0());
+            harness.expect_write_at(Duration::from_secs(14), &class_0_request(Sequence::new(0)));
+            harness.process_response(&empty_response(Sequence::new(0)));
+            assert_eq!(read.take(), Some(Ok(())));
+        });
+    }
 }

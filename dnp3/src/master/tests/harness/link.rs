@@ -182,6 +182,15 @@ impl LinkHarness {
         assert_eq!(self.pop_write().await, request(OUTSTATION, seq, data));
     }
 
+    /// The application data of the master's next write, which must be one fragment to
+    /// `destination` in one frame
+    pub(crate) async fn pop_request_to(&mut self, destination: EndpointAddress) -> Vec<u8> {
+        let frame = self.pop_write().await;
+        let (segment, data) = test_data::user_data(&frame).expect("a frame without data");
+        assert_eq!(frame, request(destination, segment.seq.value(), &data));
+        data
+    }
+
     pub(crate) async fn read(&mut self, data: &[u8]) {
         self.io.read(data);
         assert_eq!(self.io.next_event().await, sfio_tokio_mock_io::Event::Read);
