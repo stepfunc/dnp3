@@ -15,7 +15,7 @@ use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorKind;
 use crate::master::request::EventClasses;
 use crate::master::session::core_harness::{
-    create_association, create_association_with_time, MasterHarness,
+    create_association, create_association_with_time, started_association, MasterHarness,
 };
 use crate::master::tests::harness::requests::{
     class_scan_request, clear_restart_iin, empty_response, empty_response_custom_iin,
@@ -60,9 +60,7 @@ fn class_2_scan_request(seq: Sequence) -> Vec<u8> {
 /// An association with `config` that has run the default startup sequence, then received and
 /// confirmed an unsolicited null response reporting `iin`
 fn started_and_reporting(config: AssociationConfig, iin: Iin) -> (MasterHarness, Sequence) {
-    let mut seq = Sequence::default();
-    let mut harness = create_association(config);
-    harness.startup_procedure(&mut seq);
+    let (mut harness, seq) = started_association(config);
     harness.respond_and_expect(&unsol_null_custom_iin(seq, iin), &unsol_confirm(seq));
     (harness, seq)
 }

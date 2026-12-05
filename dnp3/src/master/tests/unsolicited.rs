@@ -10,7 +10,7 @@
 
 use crate::app::{ControlField, Iin, Sequence};
 use crate::master::association::AssociationConfig;
-use crate::master::session::core_harness::{create_association, MasterHarness};
+use crate::master::session::core_harness::{started_association, MasterHarness};
 use crate::master::test_objects::{RELATIVE_TIME_EVENT, SYNCHRONIZED_CTO, TRUNCATED_ANALOG_EVENT};
 use crate::master::tests::harness::requests::{response, unsol_confirm, unsol_with_data};
 use crate::master::tests::harness::{AssocInfoEvent, ReadEvent};
@@ -32,14 +32,9 @@ fn fragment(events: &[ReadEvent]) -> Vec<ReadEvent> {
     fragment
 }
 
-/// A master whose association finished its startup, without the callbacks startup made
+/// A master whose association finished its startup, with the callbacks startup made examined
 fn started() -> MasterHarness {
-    let mut seq = Sequence::default();
-    let mut harness = create_association(AssociationConfig::default());
-    harness.startup_procedure(&mut seq);
-    harness.read_events.pop();
-    harness.assoc_events.pop();
-    harness
+    started_association(AssociationConfig::default()).0
 }
 
 /// Process an unsolicited response that the master must discard, then a valid one. The confirm of

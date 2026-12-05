@@ -19,7 +19,7 @@ use crate::app::{
 use crate::link::LinkErrorMode;
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorKind;
-use crate::master::session::core_harness::{create_association, MasterHarness};
+use crate::master::session::core_harness::{started_association, MasterHarness};
 use crate::master::test_fixtures::Slot;
 use crate::master::test_objects::{RELATIVE_TIME_EVENT, SYNCHRONIZED_CTO, TRUNCATED_ANALOG_EVENT};
 use crate::master::tests::harness::link::{fragment, master_config, LinkHarness, OUTSTATION};
@@ -63,17 +63,13 @@ fn rejected_by_object_unknown() -> TaskError {
 
 /// A master that ran the default startup procedure, and the sequence of its next request
 fn started() -> (MasterHarness, Sequence) {
-    let mut harness = create_association(AssociationConfig::default());
-    let mut seq = Sequence::default();
-    harness.startup_procedure(&mut seq);
-    (harness, seq)
+    started_association(AssociationConfig::default())
 }
 
-/// A class 0 read from a started master, sent and waiting for its response, with the read callbacks
-/// of the startup already examined; returns the read and the sequence of its response
+/// A class 0 read from a started master, sent and waiting for its response; returns the read and
+/// the sequence of its response
 fn start_read() -> (MasterHarness, Slot<Result<(), TaskError>>, Sequence) {
     let (mut harness, seq) = started();
-    harness.read_events.pop();
     let read = harness.read(class_0());
     harness.expect_write(&class_0_request(seq));
     (harness, read, seq)
@@ -186,7 +182,6 @@ fn multi_fragment_read_with_iin2_in_the_first_fragment_reads_every_fragment() {
 #[test]
 fn periodic_poll_with_iin2_and_no_data_fails() {
     let (mut harness, seq) = started();
-    harness.assoc_events.pop();
     harness.add_poll(class_0(), Duration::from_secs(1));
 
     harness.advance(Duration::from_secs(1));
@@ -294,8 +289,6 @@ fn read_with_a_count_of_objects_that_carry_no_data_is_malformed() {
 #[test]
 fn unsolicited_response_with_counted_event_objects_delivers_nothing() {
     let (mut harness, _) = started();
-    harness.read_events.pop();
-    harness.assoc_events.pop();
 
     let mut response = unsol_null_custom_iin(Sequence::new(0), Iin::default());
     response.extend_from_slice(COUNTED_EVENTS);

@@ -134,6 +134,28 @@ pub(crate) enum AssocInfoEvent {
     Unsolicited(bool, Sequence),
 }
 
+/// The start and success of each default startup task, the first with sequence number `seq`
+pub(crate) fn startup_events(seq: u8) -> Vec<AssocInfoEvent> {
+    [
+        (
+            TaskType::DisableUnsolicited,
+            FunctionCode::DisableUnsolicited,
+        ),
+        (TaskType::StartupIntegrity, FunctionCode::Read),
+        (TaskType::EnableUnsolicited, FunctionCode::EnableUnsolicited),
+    ]
+    .into_iter()
+    .zip(seq..)
+    .flat_map(|((task, function), seq)| {
+        let seq = Sequence::new(seq);
+        [
+            AssocInfoEvent::TaskStart(task, function, seq),
+            AssocInfoEvent::TaskSuccess(task, function, seq),
+        ]
+    })
+    .collect()
+}
+
 pub(crate) struct AssocInfoEventQueue(Arc<Mutex<Vec<AssocInfoEvent>>>);
 
 impl AssocInfoEventQueue {

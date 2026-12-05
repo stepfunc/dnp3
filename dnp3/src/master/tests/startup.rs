@@ -14,7 +14,9 @@ use crate::app::{FunctionCode, Iin, Iin1, Iin2, RetryStrategy, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorKind;
 use crate::master::request::{Classes, EventClasses};
-use crate::master::session::core_harness::{create_association, MasterHarness};
+use crate::master::session::core_harness::{
+    create_association, started_association, MasterHarness,
+};
 use crate::master::tests::harness::requests::*;
 use crate::master::tests::harness::{AssocInfoEvent, ReadEvent};
 use crate::master::{ReadRequest, TaskType};
@@ -219,9 +221,7 @@ fn clear_restart_iin_is_higher_priority() {
 // integrity poll and ENABLE_UNSOLICITED again
 #[test]
 fn outstation_restart_procedure() {
-    let mut seq = Sequence::default();
-    let mut harness = create_association(AssociationConfig::default());
-    harness.startup_procedure(&mut seq);
+    let (mut harness, mut seq) = started_association(AssociationConfig::default());
 
     harness.respond_and_expect(&unsol_null(seq, true), &unsol_confirm(seq));
     harness.expect_write_and_respond(&clear_restart_iin(seq), &empty_response(seq.increment()));
@@ -236,9 +236,7 @@ fn outstation_restart_procedure() {
 // too, and the read still succeeds
 #[test]
 fn detect_restart_in_read_response() {
-    let mut seq = Sequence::default();
-    let mut harness = create_association(AssociationConfig::default());
-    harness.startup_procedure(&mut seq);
+    let (mut harness, mut seq) = started_association(AssociationConfig::default());
 
     let read = harness.read(ReadRequest::new().add_classes(Classes::all()));
     harness.expect_write_and_respond(
@@ -259,10 +257,8 @@ fn detect_restart_in_read_response() {
 // completes: the outstation would never repeat it, and the poll reports the current values
 #[test]
 fn ignore_unsolicited_response_with_data_before_first_integrity_poll() {
-    let mut seq = Sequence::default();
+    let (mut harness, mut seq) = started_association(AssociationConfig::default());
     let mut unsol_seq = Sequence::default();
-    let mut harness = create_association(AssociationConfig::default());
-    harness.startup_procedure(&mut seq);
 
     harness.respond_and_expect(
         &unsol_null(unsol_seq, true),

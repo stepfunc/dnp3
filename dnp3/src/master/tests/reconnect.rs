@@ -15,7 +15,7 @@ use std::pin::pin;
 use tokio::io::AsyncReadExt;
 use tokio::sync::oneshot::error::TryRecvError;
 
-use crate::app::{FunctionCode, Sequence};
+use crate::app::Sequence;
 use crate::link::{EndpointAddress, LinkConfig};
 use crate::master::association::AssociationConfig;
 use crate::master::messages::RequestMsg;
@@ -27,9 +27,9 @@ use crate::master::tests::harness::requests::{
     disable_unsol_request, empty_response, enable_unsol_request, integrity_poll_request,
     unsol_confirm, unsol_with_data,
 };
-use crate::master::tests::harness::{AssocInfoEvent, ReadEvent, TestApp};
+use crate::master::tests::harness::{startup_events, AssocInfoEvent, ReadEvent, TestApp};
 use crate::master::{
-    Classes, MasterChannel, MasterChannelConfig, MasterConfig, ReadRequest, ReadType, TaskType,
+    Classes, MasterChannel, MasterChannelConfig, MasterConfig, ReadRequest, ReadType,
 };
 use crate::phys::PhysLayer;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
@@ -66,28 +66,6 @@ impl End {
             End::Disable => RunError::Stop(StopReason::Disable),
         }
     }
-}
-
-/// The start and success of each startup task, the first with sequence number `seq`
-fn startup_events(seq: u8) -> Vec<AssocInfoEvent> {
-    [
-        (
-            TaskType::DisableUnsolicited,
-            FunctionCode::DisableUnsolicited,
-        ),
-        (TaskType::StartupIntegrity, FunctionCode::Read),
-        (TaskType::EnableUnsolicited, FunctionCode::EnableUnsolicited),
-    ]
-    .into_iter()
-    .zip(seq..)
-    .flat_map(|((task, function), seq)| {
-        let seq = Sequence::new(seq);
-        [
-            AssocInfoEvent::TaskStart(task, function, seq),
-            AssocInfoEvent::TaskSuccess(task, function, seq),
-        ]
-    })
-    .collect()
 }
 
 fn unsolicited_analog() -> Vec<ReadEvent> {

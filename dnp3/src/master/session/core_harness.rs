@@ -50,12 +50,13 @@ use crate::master::tests::harness::requests::{
     disable_unsol_request, empty_response, enable_unsol_request, integrity_poll_request,
 };
 use crate::master::tests::harness::{
-    AssocInfoEventQueue, ReadEventHandler, ReadEventQueue, TestApp, TestFileReader, TestTime,
+    startup_events, AssocInfoEventQueue, ReadEvent, ReadEventHandler, ReadEventQueue, TestApp,
+    TestFileReader, TestTime,
 };
 use crate::master::{
     AuthKey, BlockNumber, CommandError, CommandHeaders, CommandMode, DeadBandHeader, DirReadConfig,
     FileCredentials, FileError, FileHandle, FileInfo, FileMode, FileReadConfig, MasterConfig,
-    OpenFile, ReadRequest, Request, TaskError, TimeSyncError, TimeSyncProcedure,
+    OpenFile, ReadRequest, ReadType, Request, TaskError, TimeSyncError, TimeSyncProcedure,
 };
 use crate::transport::{
     to_response, Fragment, FragmentInfo, LinkLayerMessage, LinkLayerMessageType, Outbound,
@@ -81,6 +82,25 @@ type Core = MasterCore<TestApp, TestCompletions>;
 /// for each response whatever `config` says
 pub(crate) fn create_association(config: AssociationConfig) -> MasterHarness {
     create_association_with_time(config, TestTime::Clock)
+}
+
+/// A master with an association with `config`, as [`create_association`] makes it, that finished
+/// the default startup, which [`MasterHarness::startup_procedure`] answers; checks the callbacks
+/// startup made, in order, and examines them, so the test sees only what follows. Returns the
+/// sequence of the association's next request
+pub(crate) fn started_association(config: AssociationConfig) -> (MasterHarness, Sequence) {
+    let mut harness = create_association(config);
+    let mut seq = Sequence::default();
+    harness.startup_procedure(&mut seq);
+    assert_eq!(
+        harness.read_events.pop(),
+        [
+            ReadEvent::BeginFragment(ReadType::StartupIntegrity),
+            ReadEvent::EndFragment(ReadType::StartupIntegrity),
+        ]
+    );
+    assert_eq!(harness.assoc_events.pop(), startup_events(0));
+    (harness, seq)
 }
 
 /// Like [`create_association`], with the association's application telling the time as `time`
