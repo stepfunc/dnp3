@@ -40,8 +40,10 @@ use crate::util::end::EndReason;
 /// session wouldn't advertise it in their IIN until a READ selected it again.
 ///
 /// Dropping the future of [`Input::handle`] while it awaits a callback leaves the core to recover
-/// at its next poll, which logs a warning and resets the session's state and the database, as
-/// ending the session does. The master's core drops its task in progress instead.
+/// at its next poll, which logs a warning, resets the session's protocol state and re-arms the
+/// database, but doesn't reset the stack: input it already received survives, and the read arm
+/// yields it next. A standalone driver that wants that input gone ends or abandons the session.
+/// The master's core drops its task in progress instead.
 pub(super) struct OutstationCore<A: OutstationApplication, D: DatabaseAccess> {
     phase: Phase,
     slots: Slots,
@@ -172,7 +174,9 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
     ///
     /// The timers it processes log in the span of the confirm the core awaited when it was called,
     /// if any. The tokens it returns log in the span of the confirm it awaits once they're
-    /// processed. A confirm wait has one span, built when the wait begins.
+    /// processed. The core keeps that span, and brings it in step with the awaited confirm at each
+    /// poll: a wait that a write begins or that input ends changes it at the next poll, so a
+    /// confirm wait has one span, from the first poll during the wait to the first poll after it.
     pub(super) fn poll(&mut self, now: Now) -> Output<'_, Self> {
         self.ctx.enter(now.monotonic);
         self.span.update(self.phase.confirm_wait_info());
@@ -215,7 +219,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> Core for OutstationCore<A, D> 
 }
 
 /// The span of the confirm the core awaits, if any, which what the core does for it logs in. It's
-/// built when the awaited confirm changes, so a wait has one span however often the core is polled
+/// rebuilt at a poll that finds the awaited confirm changed, so a wait has one span however often
+/// the core is polled
 struct ConfirmSpan {
     awaited: Option<ConfirmWaitInfo>,
     span: Span,
@@ -255,7 +260,7 @@ impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, OutstationCore<A
     ///
     /// The input is taken when the future is first polled, so dropping the future before then
     /// leaves it ready. Dropping it mid-await leaves the phase in flight, so the next `poll`
-    /// resets per-connection state and the database.
+    /// recovers, as [`OutstationCore`] describes.
     ///
     /// The core takes `now` when this is called, not when the future is first polled. It's not an
     /// `async fn`, which would keep `now` in its future for as long as it runs.
