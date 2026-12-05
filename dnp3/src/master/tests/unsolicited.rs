@@ -12,7 +12,9 @@ use crate::app::{ControlField, Iin, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::session::core_harness::{started_association, MasterHarness};
 use crate::master::test_objects::{RELATIVE_TIME_EVENT, SYNCHRONIZED_CTO, TRUNCATED_ANALOG_EVENT};
-use crate::master::tests::harness::requests::{response, unsol_confirm, unsol_with_data};
+use crate::master::tests::harness::requests::{
+    analog_event, response, unsol_confirm, unsol_with_data,
+};
 use crate::master::tests::harness::{AssocInfoEvent, ReadEvent};
 use crate::master::ReadType;
 use crate::util::test_support::named_case;
@@ -106,11 +108,13 @@ struct Processed<'a> {
     events: &'static [ReadEvent],
 }
 
-// catches a valid unsolicited response that isn't confirmed, or whose callbacks don't match its
-// headers: none for a null response, a binary input for relative time after a CTO, and one call
-// per header for empty relative time headers, which need no CTO
+// catches a valid unsolicited response that isn't confirmed, reported as another kind of read, or
+// whose callbacks don't match its headers: none for a null response, an analog input for an analog
+// event, a binary input for relative time after a CTO, and one call per header for empty relative
+// time headers, which need no CTO
 #[test]
 fn valid_unsolicited_responses_are_processed_and_confirmed() {
+    let analog = analog_event(0x00, 7);
     // g2v3 and g4v3 with a count of 0, with a one-byte then a two-byte count and prefix
     let empty_relative_time: [&[u8]; 4] = [
         &[0x02, 0x03, 0x17, 0x00],
@@ -123,6 +127,11 @@ fn valid_unsolicited_responses_are_processed_and_confirmed() {
             name: "null",
             objects: &[],
             events: &[],
+        },
+        Processed {
+            name: "an analog input event",
+            objects: &[&analog],
+            events: &[ReadEvent::AnalogInput],
         },
         Processed {
             name: "relative time after a CTO",

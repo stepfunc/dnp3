@@ -65,24 +65,6 @@ fn g20v1_restart_values(start: u16, count: u16) -> Vec<u8> {
     bytes
 }
 
-/// binary inputs 0 to `count - 1`, the first `events` of them updated to true with an event
-fn add_binaries(db: &mut Database, count: u16, events: u16) {
-    for index in 0..count {
-        db.add(
-            index,
-            Some(EventClass::Class1),
-            BinaryInputConfig::default(),
-        );
-    }
-    for index in 0..events {
-        db.update(
-            index,
-            &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
-            UpdateOptions::default(),
-        );
-    }
-}
-
 fn define_serial_number(db: &mut Database, value: &str) {
     db.define_attr(
         AttrProp::default(),

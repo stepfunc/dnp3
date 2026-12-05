@@ -12,6 +12,7 @@ use std::time::Duration;
 use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::FunctionCode;
 use crate::link::header::BroadcastConfirmMode;
+use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{
     Add, BinaryInputConfig, Database, EventClass, Update, UpdateOptions,
 };
@@ -56,23 +57,102 @@ fn probe(harness: &mut CoreHarness, seq: u8, iin1: u8) {
     harness.test_request_response(&record_current_time(seq), &solicited(seq, false, iin1, 0));
 }
 
+/// a DIRECT_OPERATE of g41v2 513 at index 7 with sequence `seq`, and its successful response, with
+/// CON if `con` and `iin1`
+fn direct_operate(seq: u8, con: bool, iin1: u8) -> (Vec<u8>, Vec<u8>) {
+    let request = g41v2_control(FunctionCode::DirectOperate, seq, 7);
+    (request, control_response(con, seq, iin1, status::SUCCESS))
+}
+
+/// A state where a request is answered without waiting for a confirm, so a repeat of the last
+/// request gets the stored response
+struct RepeatState {
+    name: &'static str,
+    config: fn() -> OutstationConfig,
+    /// how a new harness gets there
+    enter: fn(&mut CoreHarness),
+}
+
+fn stay_idle(_: &mut CoreHarness) {}
+
+const IDLE_AND_UNSOLICITED_CONFIRM_WAIT: [RepeatState; 2] = [
+    RepeatState {
+        name: "idle",
+        config: get_default_config,
+        enter: stay_idle,
+    },
+    RepeatState {
+        name: "unsolicited confirm wait",
+        config: get_default_unsolicited_config,
+        enter: enter_unsolicited_confirm_wait,
+    },
+];
+
+/// Run `test` on a new harness in idle, and on another in the unsolicited confirm wait
+fn in_idle_and_the_unsolicited_confirm_wait<F: Fn(&mut CoreHarness)>(test: F) {
+    for state in IDLE_AND_UNSOLICITED_CONFIRM_WAIT {
+        named_case(state.name, || {
+            let mut harness = new_harness((state.config)());
+            (state.enter)(&mut harness);
+            test(&mut harness);
+        });
+    }
+}
+
 // ---------- repeats and malformed requests ----------
 
-/// the malformed request replaces the last request, so the request before it is new again
+/// the malformed request becomes the last request, and its repeat is answered as before, so the
+/// request before it is new again, each time
 #[test]
-fn malformed_request_in_idle_replaces_the_repeat_history() {
-    let mut harness = new_harness(get_default_config());
+fn malformed_request_in_idle_or_the_unsolicited_confirm_wait_replaces_the_repeat_history() {
+    in_idle_and_the_unsolicited_confirm_wait(|harness| {
+        let (direct_operate, direct_operate_response) = direct_operate(3, false, iin1::RESTART);
+        let malformed_response = empty_response(4, iin2::PARAMETER_ERROR);
+        for _ in 0..2 {
+            harness.test_request_response(&direct_operate, &direct_operate_response);
+            harness.check_events(&operated(OperateType::DirectOperate));
 
-    let direct_operate = g41v2_control(FunctionCode::DirectOperate, 3, 7);
-    let direct_operate_response = control_response(false, 3, iin1::RESTART, 0);
-    for _ in 0..2 {
+            harness.test_request_response(&malformed(4), &malformed_response);
+            harness.test_request_response(&malformed(4), &malformed_response);
+        }
+    });
+}
+
+/// the unknown function code isn't a valid request, so the DIRECT_OPERATE is still the last
+/// request and its repeat isn't operated again
+#[test]
+fn unknown_function_in_idle_or_the_unsolicited_confirm_wait_keeps_the_repeat_history() {
+    in_idle_and_the_unsolicited_confirm_wait(|harness| {
+        let (direct_operate, direct_operate_response) = direct_operate(0, false, iin1::RESTART);
         harness.test_request_response(&direct_operate, &direct_operate_response);
         harness.check_events(&operated(OperateType::DirectOperate));
 
-        let malformed_response = empty_response(4, iin2::PARAMETER_ERROR);
-        harness.test_request_response(&malformed(4), &malformed_response);
-        harness.test_request_response(&malformed(4), &malformed_response);
-    }
+        harness.test_request_response(
+            &unknown_function(1),
+            &empty_response(1, iin2::NO_FUNC_CODE_SUPPORT),
+        );
+
+        harness.test_request_response(&direct_operate, &direct_operate_response);
+        harness.check_no_events();
+    });
+}
+
+/// the stored octets, not the IIN the outstation has now
+#[test]
+fn repeated_non_read_in_idle_or_the_unsolicited_confirm_wait_gets_the_stored_octets() {
+    in_idle_and_the_unsolicited_confirm_wait(|harness| {
+        let (direct_operate, direct_operate_response) = direct_operate(0, false, iin1::RESTART);
+        harness.test_request_response(&direct_operate, &direct_operate_response);
+        harness.check_events(&operated(OperateType::DirectOperate));
+
+        // a class 1 event sets IIN1.1 in the responses that follow
+        harness.transaction(add_binary_event);
+
+        harness.test_request_response(&direct_operate, &direct_operate_response);
+        harness.check_no_events();
+
+        probe(harness, 1, iin1::RESTART | iin1::CLASS_1);
+    });
 }
 
 /// a mandatory broadcast makes every response ask for a confirm, so the solicited confirm wait
@@ -83,8 +163,8 @@ fn malformed_request_in_the_solicited_confirm_wait_ends_it_and_replaces_the_repe
     broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0);
     harness.check_events(&[BROADCAST_PROCESSED]);
 
-    let direct_operate = g41v2_control(FunctionCode::DirectOperate, 3, 7);
-    let direct_operate_response = control_response(true, 3, iin1::RESTART | iin1::BROADCAST, 0);
+    let (direct_operate, direct_operate_response) =
+        direct_operate(3, true, iin1::RESTART | iin1::BROADCAST);
     harness.test_request_response(&direct_operate, &direct_operate_response);
     harness.check_events(&operated(OperateType::DirectOperate));
     harness.check_events(&[Event::EnterSolicitedConfirmWait(3)]);
@@ -118,43 +198,6 @@ fn malformed_request_in_the_solicited_confirm_wait_ends_it_and_replaces_the_repe
     probe(&mut harness, 5, iin1::RESTART);
 }
 
-/// the stored octets, not the IIN the outstation has now
-#[test]
-fn repeated_non_read_in_the_unsolicited_confirm_wait_gets_the_stored_octets() {
-    let mut harness = new_harness(get_default_unsolicited_config());
-    enter_unsolicited_confirm_wait(&mut harness);
-
-    let direct_operate = g41v2_control(FunctionCode::DirectOperate, 0, 7);
-    let direct_operate_response = control_response(false, 0, iin1::RESTART, 0);
-    harness.test_request_response(&direct_operate, &direct_operate_response);
-    harness.check_events(&operated(OperateType::DirectOperate));
-
-    harness.transaction(add_binary_event);
-
-    harness.test_request_response(&direct_operate, &direct_operate_response);
-
-    probe(&mut harness, 1, iin1::RESTART | iin1::CLASS_1);
-}
-
-#[test]
-fn unknown_function_in_the_unsolicited_confirm_wait_keeps_the_repeat_history() {
-    let mut harness = new_harness(get_default_unsolicited_config());
-    enter_unsolicited_confirm_wait(&mut harness);
-
-    let direct_operate = g41v2_control(FunctionCode::DirectOperate, 0, 7);
-    let direct_operate_response = control_response(false, 0, iin1::RESTART, 0);
-    harness.test_request_response(&direct_operate, &direct_operate_response);
-    harness.check_events(&operated(OperateType::DirectOperate));
-
-    harness.test_request_response(
-        &unknown_function(1),
-        &empty_response(1, iin2::NO_FUNC_CODE_SUPPORT),
-    );
-
-    // a repeat, so not operated again
-    harness.test_request_response(&direct_operate, &direct_operate_response);
-}
-
 /// The IIN2.0 reply carries the mandatory broadcast's CON, but the outstation doesn't wait for its
 /// confirm, and the request isn't the last request
 #[test]
@@ -163,8 +206,8 @@ fn unknown_function_in_the_solicited_confirm_wait_ends_it_and_keeps_the_repeat_h
     broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0);
     harness.check_events(&[BROADCAST_PROCESSED]);
 
-    let direct_operate = g41v2_control(FunctionCode::DirectOperate, 0, 7);
-    let direct_operate_response = control_response(true, 0, iin1::RESTART | iin1::BROADCAST, 0);
+    let (direct_operate, direct_operate_response) =
+        direct_operate(0, true, iin1::RESTART | iin1::BROADCAST);
     harness.test_request_response(&direct_operate, &direct_operate_response);
     harness.check_events(&operated(OperateType::DirectOperate));
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
@@ -198,8 +241,8 @@ fn repeated_non_read_in_the_solicited_confirm_wait_ends_it_and_waits_again() {
     broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0);
     harness.check_events(&[BROADCAST_PROCESSED]);
 
-    let direct_operate = g41v2_control(FunctionCode::DirectOperate, 0, 7);
-    let direct_operate_response = control_response(true, 0, iin1::RESTART | iin1::BROADCAST, 0);
+    let (direct_operate, direct_operate_response) =
+        direct_operate(0, true, iin1::RESTART | iin1::BROADCAST);
     harness.test_request_response(&direct_operate, &direct_operate_response);
     harness.check_events(&operated(OperateType::DirectOperate));
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
@@ -212,64 +255,6 @@ fn repeated_non_read_in_the_solicited_confirm_wait_ends_it_and_waits_again() {
 
     harness.confirm_solicited(0, 0..0, empty_buffer_state());
     probe(&mut harness, 1, iin1::RESTART);
-}
-
-/// the unknown function code isn't a valid request, so the DIRECT_OPERATE is still the last
-/// request and its repeat isn't operated again
-#[test]
-fn unknown_function_in_idle_keeps_the_repeat_history() {
-    let mut harness = new_harness(get_default_config());
-
-    let direct_operate = g41v2_control(FunctionCode::DirectOperate, 0, 7);
-    let direct_operate_response = control_response(false, 0, iin1::RESTART, 0);
-    harness.test_request_response(&direct_operate, &direct_operate_response);
-    harness.check_events(&operated(OperateType::DirectOperate));
-
-    harness.test_request_response(
-        &unknown_function(1),
-        &empty_response(1, iin2::NO_FUNC_CODE_SUPPORT),
-    );
-
-    // a repeat, so not operated again
-    harness.test_request_response(&direct_operate, &direct_operate_response);
-}
-
-#[test]
-fn malformed_request_in_the_unsolicited_confirm_wait_replaces_the_repeat_history() {
-    let mut harness = new_harness(get_default_unsolicited_config());
-    enter_unsolicited_confirm_wait(&mut harness);
-
-    let direct_operate = g41v2_control(FunctionCode::DirectOperate, 3, 7);
-    let direct_operate_response = control_response(false, 3, iin1::RESTART, 0);
-    harness.test_request_response(&direct_operate, &direct_operate_response);
-    harness.check_events(&operated(OperateType::DirectOperate));
-
-    // the malformed request becomes the last request, and its repeat is answered as before
-    let malformed_response = empty_response(4, iin2::PARAMETER_ERROR);
-    harness.test_request_response(&malformed(4), &malformed_response);
-    harness.test_request_response(&malformed(4), &malformed_response);
-
-    // so the DIRECT_OPERATE isn't a repeat
-    harness.test_request_response(&direct_operate, &direct_operate_response);
-    harness.check_events(&operated(OperateType::DirectOperate));
-}
-
-/// the stored octets, not the IIN the outstation has now
-#[test]
-fn repeated_non_read_in_idle_gets_the_stored_octets() {
-    let mut harness = new_harness(get_default_config());
-
-    let direct_operate = g41v2_control(FunctionCode::DirectOperate, 0, 7);
-    let direct_operate_response = control_response(false, 0, iin1::RESTART, 0);
-    harness.test_request_response(&direct_operate, &direct_operate_response);
-    harness.check_events(&operated(OperateType::DirectOperate));
-
-    // a class 1 event sets IIN1.1 in the responses that follow
-    harness.transaction(add_binary_event);
-
-    harness.test_request_response(&direct_operate, &direct_operate_response);
-
-    probe(&mut harness, 1, iin1::RESTART | iin1::CLASS_1);
 }
 
 /// the repeat gets the status of the original, without a selection, and isn't operated
@@ -389,8 +374,7 @@ fn repeated_non_read_in_idle_after_a_broadcast_leaves_the_broadcast_iin_for_the_
         named_case(format!("{mode:?}"), || {
             let mut harness = new_harness(get_default_config());
 
-            let direct_operate = g41v2_control(FunctionCode::DirectOperate, 0, 7);
-            let direct_operate_response = control_response(false, 0, iin1::RESTART, 0);
+            let (direct_operate, direct_operate_response) = direct_operate(0, false, iin1::RESTART);
             harness.test_request_response(&direct_operate, &direct_operate_response);
             harness.check_events(&operated(OperateType::DirectOperate));
 
@@ -419,8 +403,8 @@ fn repeated_non_read_in_idle_whose_response_asked_for_a_confirm_waits_for_it_aga
     broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 1);
     harness.check_events(&[BROADCAST_PROCESSED]);
 
-    let direct_operate = g41v2_control(FunctionCode::DirectOperate, 0, 7);
-    let direct_operate_response = control_response(true, 0, iin1::RESTART | iin1::BROADCAST, 0);
+    let (direct_operate, direct_operate_response) =
+        direct_operate(0, true, iin1::RESTART | iin1::BROADCAST);
     harness.test_request_response(&direct_operate, &direct_operate_response);
     harness.check_events(&operated(OperateType::DirectOperate));
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
@@ -440,8 +424,7 @@ fn repeated_non_read_in_idle_whose_response_asked_for_a_confirm_waits_for_it_aga
 fn confirms_in_idle_are_ignored_and_keep_the_repeat_history() {
     let mut harness = new_harness(get_default_config());
 
-    let direct_operate = g41v2_control(FunctionCode::DirectOperate, 0, 7);
-    let direct_operate_response = control_response(false, 0, iin1::RESTART, 0);
+    let (direct_operate, direct_operate_response) = direct_operate(0, false, iin1::RESTART);
     harness.test_request_response(&direct_operate, &direct_operate_response);
     harness.check_events(&operated(OperateType::DirectOperate));
 

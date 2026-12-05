@@ -17,58 +17,6 @@ use crate::outstation::tests::harness::*;
 use crate::outstation::traits::{BroadcastAction, OperateType};
 use crate::util::test_support::{named_case, watchdog};
 
-#[test]
-fn performs_direct_operate() {
-    let mut harness = new_harness(get_default_config());
-
-    harness.test_request_response(
-        &g41v2_control(FunctionCode::DirectOperate, 0, 7),
-        &g41v2_response(0, status::SUCCESS),
-    );
-
-    harness.check_events(&operated(OperateType::DirectOperate));
-}
-
-#[test]
-fn performs_direct_operate_no_ack() {
-    let mut harness = new_harness(get_default_config());
-
-    harness.send_and_process(&g41v2_control(FunctionCode::DirectOperateNoResponse, 0, 7));
-
-    harness.check_events(&operated(OperateType::DirectOperateNoAck));
-}
-
-#[test]
-fn performs_direct_operate_no_ack_via_broadcast() {
-    let mut harness = new_harness(get_default_config());
-
-    harness.send_broadcast(
-        BroadcastConfirmMode::Mandatory,
-        &g41v2_control(FunctionCode::DirectOperateNoResponse, 0, 7),
-    );
-
-    harness.check_events(&operated(OperateType::DirectOperateNoAck));
-    harness.check_events(&[Event::BroadcastReceived(
-        FunctionCode::DirectOperateNoResponse,
-        BroadcastAction::Processed,
-    )]);
-}
-
-#[test]
-fn broadcast_is_ignored_by_default() {
-    let mut harness = new_harness(get_library_default_config());
-
-    harness.send_broadcast(
-        BroadcastConfirmMode::Mandatory,
-        &g41v2_control(FunctionCode::DirectOperateNoResponse, 0, 7),
-    );
-
-    harness.check_events(&[Event::BroadcastReceived(
-        FunctionCode::DirectOperateNoResponse,
-        BroadcastAction::IgnoredByConfiguration,
-    )]);
-}
-
 /// The selection is timed from when the application answers the SELECT, not from when it arrived
 #[test]
 fn select_timeout_starts_when_a_slow_select_completes() {
@@ -300,59 +248,84 @@ fn request_with_65546_controls(seq: u8, function: FunctionCode) -> Vec<u8> {
     request
 }
 
-#[test]
-fn control_limits_hold_past_65535_controls_in_a_request() {
-    // (max_controls_per_request, how many of the 65,546 controls operate)
-    let cases = [(Some(10), 10), (Some(u16::MAX), 65535), (None, 65546)];
+/// A request of [`request_with_65546_controls`] with a limit on the controls per request
+struct LargeRequest {
+    name: &'static str,
+    function: FunctionCode,
+    limit: Option<u16>,
+    /// how many of the controls reach the handler, the first ones in the request
+    admitted: usize,
+}
 
-    for (limit, operates) in cases {
-        named_case(format!("limit {limit:?}"), || {
-            let mut config = get_default_config();
-            config.rx_buffer_size = BufferSize::new(400_000).unwrap();
-            config.max_controls_per_request = limit;
-            let mut harness = new_harness(config);
+const LARGE_REQUESTS: [LargeRequest; 5] = [
+    LargeRequest {
+        name: "DIRECT_OPERATE_NO_ACK, limit 10",
+        function: FunctionCode::DirectOperateNoResponse,
+        limit: Some(10),
+        admitted: 10,
+    },
+    LargeRequest {
+        name: "DIRECT_OPERATE_NO_ACK, limit 65,535",
+        function: FunctionCode::DirectOperateNoResponse,
+        limit: Some(u16::MAX),
+        admitted: 65535,
+    },
+    LargeRequest {
+        name: "DIRECT_OPERATE_NO_ACK, no limit",
+        function: FunctionCode::DirectOperateNoResponse,
+        limit: None,
+        admitted: 65546,
+    },
+    LargeRequest {
+        name: "SELECT, limit 10",
+        function: FunctionCode::Select,
+        limit: Some(10),
+        admitted: 10,
+    },
+    LargeRequest {
+        name: "DIRECT_OPERATE, limit 10",
+        function: FunctionCode::DirectOperate,
+        limit: Some(10),
+        admitted: 10,
+    },
+];
 
-            harness.send_and_process(&request_with_65546_controls(
-                0,
-                FunctionCode::DirectOperateNoResponse,
-            ));
-
-            assert_eq!(harness.next_event(), Event::BeginControls);
-            let mut count = 0;
-            loop {
-                match harness.next_event() {
-                    Event::Operate(_, OperateType::DirectOperateNoAck) => count += 1,
-                    Event::EndControls => break,
-                    x => panic!("unexpected event: {x:?}"),
-                }
-            }
-            assert_eq!(count, operates);
-        });
+/// The callback a control of g41v2 513 at `index` makes in a request with `function`
+fn control_event(function: FunctionCode, index: u16) -> Event {
+    let control = Control::G41V2(Group41Var2::new(513), index);
+    match function {
+        FunctionCode::Select => Event::Select(control),
+        FunctionCode::DirectOperate => Event::Operate(control, OperateType::DirectOperate),
+        _ => Event::Operate(control, OperateType::DirectOperateNoAck),
     }
 }
 
+// catches a limit counted in a u16 that wraps, so controls past the 65,535th are admitted again,
+// or a control passed to the handler as another kind or at another index than the request's
 #[test]
-fn control_limit_holds_past_65535_controls_in_a_select_or_direct_operate() {
-    for function in [FunctionCode::Select, FunctionCode::DirectOperate] {
-        let mut config = get_default_config();
-        config.rx_buffer_size = BufferSize::new(400_000).unwrap();
-        config.solicited_buffer_size = BufferSize::new(400_000).unwrap();
-        config.max_controls_per_request = Some(10);
-        let mut harness = new_harness(config);
+fn control_limits_hold_past_65535_controls_in_a_request() {
+    for case in LARGE_REQUESTS {
+        named_case(case.name, || {
+            let mut config = get_default_config();
+            config.rx_buffer_size = BufferSize::new(400_000).unwrap();
+            config.solicited_buffer_size = BufferSize::new(400_000).unwrap();
+            config.max_controls_per_request = case.limit;
+            let mut harness = new_harness(config);
 
-        harness.send_and_process(&request_with_65546_controls(0, function));
-        harness.next_response();
-
-        assert_eq!(harness.next_event(), Event::BeginControls);
-        let mut count = 0;
-        loop {
-            match harness.next_event() {
-                Event::Select(_) | Event::Operate(_, OperateType::DirectOperate) => count += 1,
-                Event::EndControls => break,
-                x => panic!("unexpected event: {x:?}"),
+            harness.send_and_process(&request_with_65546_controls(0, case.function));
+            if case.function != FunctionCode::DirectOperateNoResponse {
+                harness.next_response();
             }
-        }
-        assert_eq!(count, 10, "{function:?}");
+
+            // the indices of the request's two headers, in order
+            let indices = (0..u16::MAX).chain(0..11).take(case.admitted);
+            assert_eq!(harness.next_event(), Event::BeginControls);
+            for (position, index) in indices.enumerate() {
+                let expected = control_event(case.function, index);
+                assert_eq!(harness.next_event(), expected, "control {position}");
+            }
+            assert_eq!(harness.next_event(), Event::EndControls);
+        });
     }
 }
 
@@ -477,69 +450,75 @@ fn analog_control_response(seq: u8, iin2: u8, values: (f32, f64), statuses: [u8;
 #[test]
 fn direct_operate_answers_non_finite_analog_values_with_not_supported() {
     for values in NON_FINITE {
-        let mut harness = new_harness(get_default_config());
+        named_case(format!("{values:?}"), || {
+            let mut harness = new_harness(get_default_config());
 
-        // IIN2.2 because the first failure is NOT_SUPPORTED
-        harness.test_request_response(
-            &analog_control_request(0, FunctionCode::DirectOperate, values),
-            &analog_control_response(
-                0,
-                iin2::PARAMETER_ERROR,
-                values,
-                [
-                    status::SUCCESS,
-                    status::NOT_SUPPORTED,
-                    status::NOT_SUPPORTED,
-                ],
-            ),
-        );
+            // IIN2.2 because the first failure is NOT_SUPPORTED
+            harness.test_request_response(
+                &analog_control_request(0, FunctionCode::DirectOperate, values),
+                &analog_control_response(
+                    0,
+                    iin2::PARAMETER_ERROR,
+                    values,
+                    [
+                        status::SUCCESS,
+                        status::NOT_SUPPORTED,
+                        status::NOT_SUPPORTED,
+                    ],
+                ),
+            );
 
-        harness.check_events(&operated(OperateType::DirectOperate));
+            harness.check_events(&operated(OperateType::DirectOperate));
+        });
     }
 }
 
 #[test]
 fn select_answers_non_finite_analog_values_with_not_supported() {
     for values in NON_FINITE {
-        let mut harness = new_harness(get_default_config());
+        named_case(format!("{values:?}"), || {
+            let mut harness = new_harness(get_default_config());
 
-        harness.test_request_response(
-            &analog_control_request(0, FunctionCode::Select, values),
-            &analog_control_response(
-                0,
-                iin2::PARAMETER_ERROR,
-                values,
-                [
-                    status::SUCCESS,
-                    status::NOT_SUPPORTED,
-                    status::NOT_SUPPORTED,
-                ],
-            ),
-        );
+            harness.test_request_response(
+                &analog_control_request(0, FunctionCode::Select, values),
+                &analog_control_response(
+                    0,
+                    iin2::PARAMETER_ERROR,
+                    values,
+                    [
+                        status::SUCCESS,
+                        status::NOT_SUPPORTED,
+                        status::NOT_SUPPORTED,
+                    ],
+                ),
+            );
 
-        harness.check_events(&selected());
-        harness.check_no_events();
+            harness.check_events(&selected());
+            harness.check_no_events();
 
-        // the failed SELECT selects nothing, so the OPERATE can't reach the handler either
-        harness.test_request_response(
-            &analog_control_request(1, FunctionCode::Operate, values),
-            &analog_control_response(1, 0, values, [status::NO_SELECT; 3]),
-        );
+            // the failed SELECT selects nothing, so the OPERATE can't reach the handler either
+            harness.test_request_response(
+                &analog_control_request(1, FunctionCode::Operate, values),
+                &analog_control_response(1, 0, values, [status::NO_SELECT; 3]),
+            );
+        });
     }
 }
 
 #[test]
 fn direct_operate_no_ack_does_not_pass_non_finite_analog_values_to_the_handler() {
     for values in NON_FINITE {
-        let mut harness = new_harness(get_default_config());
+        named_case(format!("{values:?}"), || {
+            let mut harness = new_harness(get_default_config());
 
-        harness.send_and_process(&analog_control_request(
-            0,
-            FunctionCode::DirectOperateNoResponse,
-            values,
-        ));
+            harness.send_and_process(&analog_control_request(
+                0,
+                FunctionCode::DirectOperateNoResponse,
+                values,
+            ));
 
-        harness.check_events(&operated(OperateType::DirectOperateNoAck));
+            harness.check_events(&operated(OperateType::DirectOperateNoAck));
+        });
     }
 }
 
@@ -589,20 +568,19 @@ fn control_limit_applies_before_the_analog_value_check() {
     for (limit, statuses, iin2) in cases {
         for values in NON_FINITE {
             for function in [FunctionCode::Select, FunctionCode::DirectOperate] {
-                let mut config = get_default_config();
-                config.max_controls_per_request = Some(limit);
-                let mut harness = new_harness(config);
+                named_case(format!("limit {limit} {values:?} {function:?}"), || {
+                    let mut config = get_default_config();
+                    config.max_controls_per_request = Some(limit);
+                    let mut harness = new_harness(config);
 
-                harness.test_request_response(
-                    &analog_control_request(0, function, values),
-                    &analog_control_response(0, iin2, values, statuses),
-                );
+                    harness.test_request_response(
+                        &analog_control_request(0, function, values),
+                        &analog_control_response(0, iin2, values, statuses),
+                    );
 
-                let control = match function {
-                    FunctionCode::Select => Event::Select(G41V2_INDEX_7),
-                    _ => Event::Operate(G41V2_INDEX_7, OperateType::DirectOperate),
-                };
-                harness.check_events(&[Event::BeginControls, control, Event::EndControls]);
+                    let control = control_event(function, 7);
+                    harness.check_events(&[Event::BeginControls, control, Event::EndControls]);
+                });
             }
         }
     }

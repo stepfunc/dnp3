@@ -7,8 +7,6 @@
 //! READs that mix headers the outstation can answer with ones it can't, answered at once or
 //! deferred, and headers whose qualifier the variation can't take
 
-use crate::app::measurement::*;
-use crate::outstation::database::*;
 use crate::outstation::tests::harness::*;
 use crate::util::test_support::named_case;
 
@@ -33,25 +31,10 @@ fn supported_response() -> Vec<u8> {
     )
 }
 
-fn add_binary_inputs_with_events(db: &mut Database) {
-    for index in [0, 1] {
-        db.add(
-            index,
-            Some(EventClass::Class1),
-            BinaryInputConfig::default(),
-        );
-        db.update(
-            index,
-            &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
-            UpdateOptions::default(),
-        );
-    }
-}
-
 #[test]
 fn read_selects_its_supported_headers_and_reports_the_unsupported_ones() {
     let mut harness = new_harness(get_default_config());
-    harness.transaction(add_binary_inputs_with_events);
+    harness.transaction(|db| add_binaries(db, 2, 2));
     harness.test_request_response(READ_SUPPORTED_AND_UNSUPPORTED, &supported_response());
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
 }
@@ -61,7 +44,7 @@ fn read_selects_its_supported_headers_and_reports_the_unsupported_ones() {
 #[test]
 fn deferred_read_selects_its_supported_headers_and_reports_the_unsupported_ones() {
     let mut harness = new_unsolicited_harness(get_default_unsolicited_config(), default_database());
-    harness.transaction(add_binary_inputs_with_events);
+    harness.transaction(|db| add_binaries(db, 2, 2));
     harness.expect_response(&unsolicited(1, iin1::RESTART, &g2v1_events(0..2)));
     harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
 
@@ -77,7 +60,7 @@ fn deferred_read_selects_its_supported_headers_and_reports_the_unsupported_ones(
 #[test]
 fn read_of_a_variation_the_qualifier_cannot_carry_sets_parameter_error() {
     let mut harness = new_harness(get_default_config());
-    harness.transaction(add_binary_inputs_with_events);
+    harness.transaction(|db| add_binaries(db, 2, 2));
 
     let requests: [(&str, &[u8]); 6] = [
         (

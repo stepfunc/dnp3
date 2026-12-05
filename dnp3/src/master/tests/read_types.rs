@@ -125,19 +125,6 @@ fn single_read_reports_single_poll() {
     );
 }
 
-// catches an unsolicited response reported as another kind of read
-#[test]
-fn unsolicited_response_reports_unsolicited() {
-    let (mut harness, seq) = started_association(AssociationConfig::default());
-
-    harness.respond_and_expect(&unsol_with_data(seq, 7, false), &unsol_confirm(seq));
-
-    assert_eq!(
-        harness.read_events.pop(),
-        fragment_with_data(ReadType::Unsolicited)
-    );
-}
-
 // catches a read with its own handler whose response also, or only, reaches the association's
 // handler, or is reported as another kind of read, and a handler the handle or the driver drops, so
 // the response reaches the association's handler instead. On the Tokio driver, since the handle

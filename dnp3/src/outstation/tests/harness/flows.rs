@@ -63,6 +63,24 @@ pub(crate) fn add_binary_event(db: &mut Database) {
     );
 }
 
+/// class 1 binary inputs 0 to `count - 1`, the first `events` of them updated to true with an event
+pub(crate) fn add_binaries(db: &mut Database, count: u16, events: u16) {
+    for index in 0..count {
+        db.add(
+            index,
+            Some(EventClass::Class1),
+            BinaryInputConfig::default(),
+        );
+    }
+    for index in 0..events {
+        db.update(
+            index,
+            &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
+            UpdateOptions::default(),
+        );
+    }
+}
+
 /// a buffer with no events
 pub(crate) fn empty_buffer_state() -> BufferState {
     BufferState {
