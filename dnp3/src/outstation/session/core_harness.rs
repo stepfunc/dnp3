@@ -346,6 +346,10 @@ impl CoreHarness {
     fn collect(&mut self, frame: &[u8], ended: bool, partial: &mut Partial) {
         match test_data::user_data(frame) {
             None => {
+                assert_eq!(
+                    partial.frames, 0,
+                    "a link status request interrupted a response"
+                );
                 assert!(ended, "a link status request didn't end its transmission");
                 self.sent.push_back(Sent::LinkStatusRequest);
             }

@@ -409,22 +409,18 @@ fn every_frame_of_a_solicited_response_goes_to_the_master_that_asked() {
     };
     run_sync_input(&mut core, &clock, fragment_from(asked, &READ_CLASS_1));
 
-    let mut destinations = Vec::new();
-    loop {
+    let to_asked = (asked.link.raw_value().to_le_bytes().to_vec(), asked.phys);
+    // three offers, so a response that restarts fails here instead of running on
+    for continues in [true, true, false] {
         let Output::Transmit(tx) = core.poll(clock.now()) else {
             panic!("expected the next frame");
         };
         let (frame, phys) = offered(&tx);
-        destinations.push((frame[4..6].to_vec(), phys));
-        if tx.written(clock.now()).is_none() {
-            break;
-        }
+        assert_eq!((frame[4..6].to_vec(), phys), to_asked);
+        assert_eq!(tx.written(clock.now()).is_some(), continues);
         // too short to parse, from another master, so the core ignores it
         run_sync_input(&mut core, &clock, fragment_from(other, &[0xC0]));
     }
-
-    let to_asked = (asked.link.raw_value().to_le_bytes().to_vec(), asked.phys);
-    assert_eq!(destinations, vec![to_asked; 3]);
 }
 
 #[test]
