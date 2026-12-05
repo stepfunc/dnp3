@@ -10,8 +10,11 @@ use scursor::WriteCursor;
 
 use crate::app::format::free_format::FreeFormat;
 use crate::app::format::write::HeaderWriter;
-use crate::app::{FileStatus, FunctionCode, Group70Var4, Group70Var5};
-use crate::master::{FileAction, FileError, FileReader};
+use crate::app::{FileStatus, FunctionCode, Group70Var4, Group70Var5, Sequence};
+use crate::master::association::AssociationConfig;
+use crate::master::session::core_harness::{create_association, MasterHarness};
+use crate::master::tests::harness::AssocInfoEvent;
+use crate::master::{FileAction, FileError, FileReader, TaskError, TaskType};
 
 mod auth_file;
 mod close_file;
@@ -77,6 +80,26 @@ impl FileReader for RecordingReader {
     fn completed(&mut self) {
         self.record(ReaderEvent::Completed);
     }
+}
+
+/// A master with an association that runs no automatic tasks
+pub(super) fn quiet_association() -> MasterHarness {
+    create_association(AssociationConfig::quiet())
+}
+
+/// What the application's diagnostics see of a task of `task` whose only request had `function`
+/// and sequence 0, when it ends with `result`
+pub(super) fn task_events(
+    task: TaskType,
+    function: FunctionCode,
+    result: Result<(), TaskError>,
+) -> [AssocInfoEvent; 2] {
+    let seq = Sequence::new(0);
+    let end = match result {
+        Ok(()) => AssocInfoEvent::TaskSuccess(task, function, seq),
+        Err(err) => AssocInfoEvent::TaskFailure(task, err),
+    };
+    [AssocInfoEvent::TaskStart(task, function, seq), end]
 }
 
 pub(super) fn last_block(block: u32) -> u32 {

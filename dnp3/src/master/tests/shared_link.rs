@@ -12,7 +12,7 @@ use std::time::Duration;
 use crate::app::{Period, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorKind;
-use crate::master::session::core_harness::create_association;
+use crate::master::session::core_harness::{create_association, Sent, Transmission};
 use crate::master::tests::harness::link::OTHER;
 use crate::master::tests::harness::requests::{class_0, class_0_request, empty_response};
 use crate::master::tests::harness::TestApp;
@@ -70,7 +70,14 @@ fn response_from_another_outstation_during_any_task_refreshes_its_own_keep_alive
             match kind {
                 Kind::NonRead => harness.expect_write_to(OTHER, &[0xC0, COLD_RESTART]),
                 Kind::Read => harness.expect_write_to(OTHER, &class_0_request(Sequence::new(0))),
-                Kind::LinkStatus => harness.expect_link_status_to(OTHER),
+                Kind::LinkStatus => assert_eq!(
+                    harness.next_transmission(),
+                    Some(Transmission {
+                        to: OTHER,
+                        at: Duration::from_secs(9),
+                        sent: Sent::LinkStatusRequest,
+                    })
+                ),
             }
             harness.process_response(&empty_response(Sequence::new(0)));
 

@@ -8,6 +8,8 @@
 //! what the Tokio driver adds to the core: frames, the order of its reads and writes, how a session
 //! ends, and the configuration it installs
 
+use std::time::Duration;
+
 use tokio::task::JoinHandle;
 
 use crate::app::{BufferSize, Shutdown, Timeout};
@@ -140,6 +142,23 @@ impl LinkHarness {
         error_mode: LinkErrorMode,
         app: TestApp,
     ) -> Self {
+        Self::spawn(config, error_mode, app, association_config()).await
+    }
+
+    /// A harness whose association has `association` as it is, including its response timeout,
+    /// and whose application is `app`
+    pub(crate) async fn with_association(association: AssociationConfig, app: TestApp) -> Self {
+        Self::spawn(master_config(), LinkErrorMode::Discard, app, association).await
+    }
+
+    /// A master with `config` whose link handles malformed frames as `error_mode` says, with an
+    /// association with `association` whose application is `app`
+    async fn spawn(
+        config: MasterConfig,
+        error_mode: LinkErrorMode,
+        app: TestApp,
+        association: AssociationConfig,
+    ) -> Self {
         let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
         let task = MasterTask::new(
             Enabled::Yes,
@@ -149,7 +168,7 @@ impl LinkHarness {
         );
         let (io, session) = spawn_session(Session::new(task));
         let association = master
-            .add_association(OUTSTATION, association_config(), app)
+            .add_association(OUTSTATION, association, app)
             .await
             .unwrap();
         Self {
@@ -194,5 +213,11 @@ impl LinkHarness {
     pub(crate) async fn read(&mut self, data: &[u8]) {
         self.io.read(data);
         assert_eq!(self.io.next_event().await, sfio_tokio_mock_io::Event::Read);
+    }
+
+    /// Nothing happens on the connection for `duration`
+    pub(crate) async fn expect_idle_for(&mut self, duration: Duration) {
+        let next = tokio::time::timeout(duration, self.io.next_event()).await;
+        assert_eq!(next.ok(), None);
     }
 }

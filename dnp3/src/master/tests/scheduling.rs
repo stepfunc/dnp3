@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! How the master schedules the requests, automatic tasks, polls and keep-alives of its
-//! associations, over the real link and transport layers with a paused clock
+//! associations
 //!
 //! The rules these tests establish:
 //! - User requests (reads, commands and other API calls) of every association go before the
@@ -33,46 +33,39 @@
 //!   outstation. A malformed fragment, or a transport segment that doesn't complete a fragment,
 //!   doesn't restart it.
 //! - An unanswered keep-alive is sent again after each response timeout, until it's answered.
-//! - Between tasks the master sleeps until the next one is due. It doesn't spin, so the paused
-//!   clock keeps advancing; a test that would spin fails on the watchdog.
+//! - Between tasks the master waits until the next one is due. It doesn't keep asking to be
+//!   polled, which the harness's poll budget would fail.
+//!
+//! The tests run on the synchronous core harness, except two over the Tokio driver and the real
+//! link and transport layers: the keep-alive period's restart, which depends on frames and
+//! segments only those layers tell apart, and polls managed through their handles.
 
 use std::time::Duration;
 
-use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::app::{BufferSize, FunctionCode, Iin, Iin1, Iin2, Period, Sequence, Timeout, Variation};
-use crate::decode::DecodeLevel;
-use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode};
+use crate::app::{FunctionCode, Iin, Iin1, Iin2, Period, Sequence, Timeout, Variation};
+use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
-use crate::master::session::task::MasterTask;
-use crate::master::test_fixtures::{null, NullHandler};
+use crate::master::poll::PollId;
+use crate::master::session::core_harness::{
+    create_association_as_configured, MasterHarness, Sent as Transmitted, Transmission,
+};
+use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::link::{
-    app_data, fragment, header_only, segment, LINK_STATUS, MASTER, OTHER, OUTSTATION,
+    app_data, fragment, header_only, segment, LinkHarness, LINK_STATUS, OTHER, OUTSTATION,
     REQUEST_LINK_STATUS,
 };
 use crate::master::tests::harness::requests::{
     class_scan_request, empty_response, empty_response_custom_iin, unsol_null,
 };
-use crate::master::tests::harness::{barrier, expect_idle_for};
-use crate::master::{
-    AssociationHandle, Classes, EventClasses, MasterChannel, MasterChannelConfig, MasterConfig,
-    PollHandle, ReadRequest, TaskError,
-};
-use crate::phys::PhysLayer;
-use crate::util::lifecycle::Enabled;
-use crate::util::test_support::watchdog;
+use crate::master::tests::harness::{TestApp, TestTime};
+use crate::master::{Classes, EventClasses, ReadRequest, TaskError};
+use crate::util::test_support::{named_case, watchdog};
 
 /// Two outstations on one link
 const A: EndpointAddress = OUTSTATION;
 const B: EndpointAddress = OTHER;
-
-/// Longer than any test waits for a write, so a write that never comes fails the test
-const NO_WRITE_WITHIN: Duration = Duration::from_secs(3600);
-
-// link control bytes sent by the master (DIR = 1, PRM = 1)
-const MASTER_USER_DATA: u8 = 0xC4;
-const MASTER_REQUEST_LINK_STATUS: u8 = 0xC9;
 
 const fn secs(secs: u64) -> Duration {
     Duration::from_secs(secs)
@@ -82,7 +75,7 @@ const fn millis(millis: u64) -> Duration {
     Duration::from_millis(millis)
 }
 
-/// A frame the master wrote
+/// What the master sent
 #[derive(Clone, Debug, PartialEq)]
 enum Sent {
     /// An application request to an outstation: its function code and object headers, without
@@ -127,590 +120,572 @@ fn keep_alive(response_timeout: u64, keep_alive: Duration) -> AssociationConfig 
     }
 }
 
-/// A master with no associations, and the clock it's measured against
+/// How long [`Harness::wait_for_transmission`] waits for the master to send something
+const NEXT_WITHIN: Duration = Duration::from_secs(3600);
+
+/// A master whose associations' requests the test answers
 struct Harness {
-    master: MasterChannel<NullHandler>,
-    io: sfio_tokio_mock_io::Handle,
-    start: Instant,
-    /// The destination and sequence of the last request the master wrote
+    master: MasterHarness,
+    /// The destination and sequence of the last request the master sent
     last: Option<(EndpointAddress, Sequence)>,
 }
 
 impl Harness {
-    fn new() -> Self {
-        let (io, handle) = sfio_tokio_mock_io::mock();
-        let mut io = PhysLayer::mock(io);
-        let (channel, rx) = MasterChannel::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
-        let mut task = MasterTask::new(
-            Enabled::Yes,
-            LinkConfig::stream(LinkErrorMode::Discard),
-            MasterChannelConfig::new(
-                MasterConfig::new(MASTER)
-                    .tx_buffer_size(BufferSize::min())
-                    .rx_buffer_size(BufferSize::min()),
-            )
-            .decode_level(DecodeLevel::nothing()),
-            rx,
-        );
-        tokio::spawn(async move { task.run(&mut io).await });
+    /// A master with an association with [`A`] with `config`, added when the clock starts
+    fn new(config: AssociationConfig) -> Self {
         Self {
-            master: channel,
-            io: handle,
-            start: Instant::now(),
+            master: create_association_as_configured(config, TestTime::Clock),
             last: None,
         }
     }
 
-    async fn add(
-        &mut self,
-        address: EndpointAddress,
-        config: AssociationConfig,
-    ) -> AssociationHandle<NullHandler> {
-        self.master
-            .add_association(address, config, null())
-            .await
-            .unwrap()
-    }
-
-    /// The next frame the master writes, and when it writes it
-    async fn next(&mut self) -> (Duration, Sent) {
-        let event = tokio::time::timeout(NO_WRITE_WITHIN, self.io.next_event())
-            .await
-            .expect("the master didn't write");
-        let sfio_tokio_mock_io::Event::Write(frame) = event else {
-            panic!("expected a write, but got: {event:?}");
-        };
-        let destination = EndpointAddress::raw(u16::from_le_bytes([frame[4], frame[5]]));
-        let sent = match frame[3] {
-            MASTER_REQUEST_LINK_STATUS => Sent::LinkStatus(destination),
-            MASTER_USER_DATA => {
-                let data = app_data(&frame);
-                self.last = Some((destination, Sequence::new(data[0])));
-                Sent::Request(destination, data[1..].to_vec())
+    /// The next thing the master sends, when the clock reaches the time it's sent if it wasn't
+    /// sent already, and that time
+    fn next(&mut self) -> (Duration, Sent) {
+        let next = self.wait_for_transmission();
+        let sent = match next.sent {
+            Transmitted::LinkStatusRequest => Sent::LinkStatus(next.to),
+            Transmitted::Fragment(data) => {
+                self.last = Some((next.to, Sequence::new(data[0])));
+                Sent::Request(next.to, data[1..].to_vec())
             }
-            control => panic!("unexpected link control: {control:#04X}"),
         };
-        (self.start.elapsed(), sent)
+        (next.at, sent)
     }
 
-    async fn receive(&mut self, frame: &[u8]) {
-        self.io.read(frame);
-        assert_eq!(self.io.next_event().await, sfio_tokio_mock_io::Event::Read);
+    /// The next transmission. If there's none, move the clock to each deadline the core returns
+    /// until it transmits, as a driver sleeping until each one would, failing if it doesn't within
+    /// [`NEXT_WITHIN`]
+    fn wait_for_transmission(&mut self) -> Transmission {
+        let limit = self.master.elapsed().saturating_add(NEXT_WITHIN);
+        loop {
+            if let Some(next) = self.master.next_transmission() {
+                return next;
+            }
+            assert!(
+                self.master.elapsed() < limit,
+                "the master transmitted nothing"
+            );
+            self.master.advance_to_next_deadline();
+        }
     }
 
     /// Answer the last request with an empty response
-    async fn respond(&mut self) {
-        self.respond_with_iin(Iin::default()).await;
+    fn respond(&mut self) {
+        self.respond_with_iin(Iin::default());
     }
 
     /// Answer the last request with an empty response carrying `iin`
-    async fn respond_with_iin(&mut self, iin: Iin) {
+    fn respond_with_iin(&mut self, iin: Iin) {
         let (source, seq) = self.last.take().expect("no request to answer");
-        self.receive(&fragment(source, &empty_response_custom_iin(seq, iin)))
-            .await;
+        self.master
+            .process_response_from(source, &empty_response_custom_iin(seq, iin));
     }
 
-    /// The outstation at `source` answers a link status request
-    async fn reply_link_status(&mut self, source: EndpointAddress) {
-        self.receive(&header_only(source, LINK_STATUS)).await;
-    }
-
-    /// Wait until the master has processed the messages of the tasks spawned so far.
-    ///
-    /// On the single-threaded test runtime, the spawned tasks run and send their messages while
-    /// the first round trip waits, so they sit ahead of the second.
-    async fn settle(&mut self) {
-        for _ in 0..2 {
-            barrier(&mut self.master).await;
-        }
-    }
-}
-
-fn spawn_read(
-    association: &AssociationHandle<NullHandler>,
-    classes: Classes,
-) -> JoinHandle<Result<(), TaskError>> {
-    let association = association.clone();
-    tokio::spawn(async move {
-        association
+    /// Read `classes` from the outstation at `address`
+    fn read(&mut self, address: EndpointAddress, classes: Classes) -> Slot<Result<(), TaskError>> {
+        self.master
+            .association(address)
             .read(ReadRequest::new().add_classes(classes))
-            .await
-    })
+    }
+
+    fn add_poll(&mut self, address: EndpointAddress, classes: Classes, period: Duration) -> PollId {
+        self.master
+            .association(address)
+            .add_poll(ReadRequest::new().add_classes(classes), period)
+    }
 }
 
-async fn add_poll(
-    association: &mut AssociationHandle<NullHandler>,
-    classes: Classes,
-    period: Duration,
-) -> PollHandle<NullHandler> {
-    association
-        .add_poll(ReadRequest::new().add_classes(classes), period)
-        .await
-        .unwrap()
-}
-
-/// Expect the next writes, answering each request at once
-async fn expect_answered(harness: &mut Harness, expected: &[(Duration, Sent)]) {
+/// Expect the next transmissions, answering each at once
+fn expect_answered(harness: &mut Harness, expected: &[(Duration, Sent)]) {
     for expected in expected {
-        let next = harness.next().await;
+        let next = harness.next();
         assert_eq!(&next, expected);
         match next.1 {
-            Sent::Request(..) => harness.respond().await,
-            Sent::LinkStatus(destination) => harness.reply_link_status(destination).await,
+            Sent::Request(..) => harness.respond(),
+            Sent::LinkStatus(source) => harness.master.process_link_status_from(source),
         }
     }
 }
 
 // --- associations take turns ---
 
-#[tokio::test(start_paused = true)]
-async fn queued_user_requests_alternate_between_associations() {
-    watchdog(async {
-        let mut harness = Harness::new();
-        let a = harness.add(A, quiet(1)).await;
-        let b = harness.add(B, quiet(1)).await;
+// catches an association whose queued requests all run before another's, or out of order
+#[test]
+fn queued_user_requests_alternate_between_associations() {
+    let mut harness = Harness::new(quiet(1));
+    harness
+        .master
+        .add_association(B, quiet(1), TestApp::new())
+        .unwrap();
 
-        // the master is busy with a read of A, while three more reads of A and two of B queue up
-        let first = spawn_read(&a, class(0));
-        assert_eq!(harness.next().await, (secs(0), read(A, class(0))));
-        let mut reads = vec![first];
-        for (association, n) in [(&a, 1), (&a, 2), (&a, 3), (&b, 1), (&b, 2)] {
-            reads.push(spawn_read(association, class(n)));
-        }
-        harness.settle().await;
-        harness.respond().await;
+    // the master is busy with a read of A, while three more reads of A and two of B queue up
+    let mut reads = vec![harness.read(A, class(0))];
+    assert_eq!(harness.next(), (secs(0), read(A, class(0))));
+    for (association, n) in [(A, 1), (A, 2), (A, 3), (B, 1), (B, 2)] {
+        reads.push(harness.read(association, class(n)));
+    }
+    harness.respond();
 
+    expect_answered(
+        &mut harness,
+        &[
+            (secs(0), read(B, class(1))),
+            (secs(0), read(A, class(1))),
+            (secs(0), read(B, class(2))),
+            (secs(0), read(A, class(2))),
+            (secs(0), read(A, class(3))),
+        ],
+    );
+    for read in reads {
+        assert_eq!(read.take(), Some(Ok(())));
+    }
+}
+
+// catches a due automatic task or poll of any association that runs before a queued user request,
+// or a startup integrity scan that runs after its association's polls
+#[test]
+fn user_requests_of_every_association_go_before_auto_tasks_and_polls() {
+    let integrity = AssociationConfig {
+        startup_integrity_classes: class(0),
+        ..quiet(60)
+    };
+    let mut harness = Harness::new(integrity);
+    assert_eq!(harness.next(), (secs(0), read(A, class(0))));
+
+    // while A's startup integrity scan waits for its response: B is added, which has its own
+    // startup integrity scan to do, each association gets a poll and a queued read, and the polls
+    // fall due
+    harness
+        .master
+        .add_association(B, integrity, TestApp::new())
+        .unwrap();
+    harness.add_poll(A, class(1), secs(5));
+    harness.add_poll(B, class(2), secs(5));
+    let reads = [harness.read(A, class(3)), harness.read(B, class(3))];
+    harness.master.advance(secs(5));
+    harness.respond();
+
+    expect_answered(
+        &mut harness,
+        &[
+            // the user requests, A first because B was added behind it
+            (secs(5), read(A, class(3))),
+            (secs(5), read(B, class(3))),
+            // then A's poll and B's startup integrity scan, which goes before B's poll
+            (secs(5), read(A, class(1))),
+            (secs(5), read(B, class(0))),
+            (secs(5), read(B, class(2))),
+            // the next round of polls
+            (secs(10), read(A, class(1))),
+            (secs(10), read(B, class(2))),
+        ],
+    );
+    for read in reads {
+        assert_eq!(read.take(), Some(Ok(())));
+    }
+}
+
+// catches an association whose due polls all run before another's
+#[test]
+fn due_polls_alternate_between_associations_every_round() {
+    let mut harness = Harness::new(quiet(1));
+    harness
+        .master
+        .add_association(B, quiet(1), TestApp::new())
+        .unwrap();
+    harness.add_poll(A, class(1), secs(10));
+    harness.add_poll(A, class(2), secs(10));
+    harness.add_poll(B, class(1), secs(10));
+    harness.add_poll(B, class(2), secs(10));
+
+    for round in [secs(10), secs(20), secs(30)] {
         expect_answered(
             &mut harness,
             &[
-                (secs(0), read(B, class(1))),
-                (secs(0), read(A, class(1))),
-                (secs(0), read(B, class(2))),
-                (secs(0), read(A, class(2))),
-                (secs(0), read(A, class(3))),
+                (round, read(A, class(1))),
+                (round, read(B, class(1))),
+                (round, read(A, class(2))),
+                (round, read(B, class(2))),
             ],
-        )
-        .await;
-        for read in reads {
-            assert_eq!(read.await.unwrap(), Ok(()));
-        }
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn user_requests_of_every_association_go_before_auto_tasks_and_polls() {
-    watchdog(async {
-        let integrity = AssociationConfig {
-            startup_integrity_classes: class(0),
-            ..quiet(60)
-        };
-        let mut harness = Harness::new();
-        let mut a = harness.add(A, integrity).await;
-        assert_eq!(harness.next().await, (secs(0), read(A, class(0))));
-
-        // while A's startup integrity scan waits for its response: B is added, which has its own
-        // startup integrity scan to do, each association gets a poll and a queued read, and the
-        // polls fall due
-        let mut b = harness.add(B, integrity).await;
-        let _poll_a = add_poll(&mut a, class(1), secs(5)).await;
-        let _poll_b = add_poll(&mut b, class(2), secs(5)).await;
-        let reads = [spawn_read(&a, class(3)), spawn_read(&b, class(3))];
-        harness.settle().await;
-        tokio::time::advance(secs(5)).await;
-        harness.respond().await;
-
-        expect_answered(
-            &mut harness,
-            &[
-                // the user requests, A first because B was added behind it
-                (secs(5), read(A, class(3))),
-                (secs(5), read(B, class(3))),
-                // then A's poll and B's startup integrity scan, which goes before B's poll
-                (secs(5), read(A, class(1))),
-                (secs(5), read(B, class(0))),
-                (secs(5), read(B, class(2))),
-                // the next round of polls
-                (secs(10), read(A, class(1))),
-                (secs(10), read(B, class(2))),
-            ],
-        )
-        .await;
-        for read in reads {
-            assert_eq!(read.await.unwrap(), Ok(()));
-        }
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn due_polls_alternate_between_associations_every_round() {
-    watchdog(async {
-        let mut harness = Harness::new();
-        let mut a = harness.add(A, quiet(1)).await;
-        let mut b = harness.add(B, quiet(1)).await;
-        let _polls = [
-            add_poll(&mut a, class(1), secs(10)).await,
-            add_poll(&mut a, class(2), secs(10)).await,
-            add_poll(&mut b, class(1), secs(10)).await,
-            add_poll(&mut b, class(2), secs(10)).await,
-        ];
-
-        for round in [secs(10), secs(20), secs(30)] {
-            expect_answered(
-                &mut harness,
-                &[
-                    (round, read(A, class(1))),
-                    (round, read(B, class(1))),
-                    (round, read(A, class(2))),
-                    (round, read(B, class(2))),
-                ],
-            )
-            .await;
-        }
-    })
-    .await;
+        );
+    }
 }
 
 // --- polls ---
 
-#[tokio::test(start_paused = true)]
-async fn a_poll_runs_one_period_after_it_is_added_and_one_period_after_each_run_completes() {
-    watchdog(async {
-        let mut harness = Harness::new();
-        let mut a = harness.add(A, quiet(5)).await;
-        let _poll = add_poll(&mut a, class(1), secs(10)).await;
+// catches a poll whose next run is timed from when the last one started, or that runs at once
+#[test]
+fn a_poll_runs_one_period_after_it_is_added_and_one_period_after_each_run_completes() {
+    let mut harness = Harness::new(quiet(5));
+    harness.add_poll(A, class(1), secs(10));
 
-        expect_answered(&mut harness, &[(secs(10), read(A, class(1)))]).await;
+    expect_answered(&mut harness, &[(secs(10), read(A, class(1)))]);
 
-        // the outstation takes 3 seconds to answer, which pushes the next run back as much
-        assert_eq!(harness.next().await, (secs(20), read(A, class(1))));
-        tokio::time::advance(secs(3)).await;
-        harness.respond().await;
+    // the outstation takes 3 seconds to answer, which pushes the next run back as much
+    assert_eq!(harness.next(), (secs(20), read(A, class(1))));
+    harness.master.advance(secs(3));
+    harness.respond();
 
-        expect_answered(&mut harness, &[(secs(33), read(A, class(1)))]).await;
-        assert_eq!(harness.next().await, (secs(43), read(A, class(1))));
-    })
-    .await;
+    expect_answered(&mut harness, &[(secs(33), read(A, class(1)))]);
+    assert_eq!(harness.next(), (secs(43), read(A, class(1))));
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_failed_poll_runs_again_one_period_after_it_fails() {
-    watchdog(async {
-        let mut harness = Harness::new();
-        let mut a = harness.add(A, quiet(1)).await;
-        let _poll = add_poll(&mut a, class(1), secs(10)).await;
+// catches a failed poll retried before its period, whether it timed out or was rejected
+#[test]
+fn a_failed_poll_runs_again_one_period_after_it_fails() {
+    let mut harness = Harness::new(quiet(1));
+    harness.add_poll(A, class(1), secs(10));
 
-        // no response: the poll fails when the response times out
-        assert_eq!(harness.next().await, (secs(10), read(A, class(1))));
+    // no response: the poll fails when the response times out
+    assert_eq!(harness.next(), (secs(10), read(A, class(1))));
 
-        // a response with IIN2.1 (object unknown) and no data: the poll fails at once
-        assert_eq!(harness.next().await, (secs(21), read(A, class(1))));
-        harness
-            .respond_with_iin(Iin::new(Iin1::default(), Iin2::new(0x02)))
-            .await;
+    // a response with IIN2.1 (object unknown) and no data: the poll fails at once
+    assert_eq!(harness.next(), (secs(21), read(A, class(1))));
+    harness.respond_with_iin(Iin::new(Iin1::default(), Iin2::new(0x02)));
 
-        assert_eq!(harness.next().await, (secs(31), read(A, class(1))));
-    })
-    .await;
+    assert_eq!(harness.next(), (secs(31), read(A, class(1))));
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_poll_with_no_period_that_cannot_be_sent_does_not_hold_up_other_requests() {
-    watchdog(async {
-        let mut harness = Harness::new();
-        let a = harness.add(A, quiet(1)).await;
-        // more object headers than fit in the transmit buffer: its run fails before anything is
-        // written
-        let too_large = (0..100).fold(ReadRequest::new(), |request, _| {
-            request.add_one_byte_range(Variation::Group1Var2, 0, 1)
+// catches a poll with no period that fails before anything is written and is then due again at
+// once, so the master never gets to the user's read
+#[test]
+fn a_poll_with_no_period_that_cannot_be_sent_does_not_hold_up_other_requests() {
+    let mut harness = Harness::new(quiet(1));
+    // more object headers than fit in the transmit buffer: its run fails before anything is
+    // written
+    let too_large = (0..100).fold(ReadRequest::new(), |request, _| {
+        request.add_one_byte_range(Variation::Group1Var2, 0, 1)
+    });
+    harness.master.add_poll(too_large, Duration::ZERO);
+    // the poll runs and fails once its period is up
+    harness.master.advance(millis(1));
+
+    let user_read = harness.read(A, class(1));
+    assert_eq!(harness.next(), (millis(1), read(A, class(1))));
+    harness.respond();
+    assert_eq!(user_read.take(), Some(Ok(())));
+}
+
+// catches a demand that waits for the period, or leaves the period running from before the demand
+#[test]
+fn demanding_a_poll_runs_it_at_once_and_restarts_its_period() {
+    let mut harness = Harness::new(quiet(1));
+    let poll = harness.add_poll(A, class(1), secs(10));
+
+    harness.master.advance(secs(3));
+    harness.master.demand_poll(poll);
+    expect_answered(
+        &mut harness,
+        &[(secs(3), read(A, class(1))), (secs(13), read(A, class(1)))],
+    );
+}
+
+// catches a demand made while the poll runs that's dropped, or that waits for the period, whether
+// the run completes or times out
+#[test]
+fn demanding_a_poll_while_it_runs_runs_it_again_when_that_run_ends() {
+    // the response comes 2 seconds after the poll is demanded, or never and the run times out
+    let cases = [
+        ("completes", true, secs(12)),
+        ("times out", false, secs(15)),
+    ];
+    for (name, answered, ended) in cases {
+        named_case(name, || {
+            let mut harness = Harness::new(quiet(5));
+            let poll = harness.add_poll(A, class(1), secs(10));
+
+            assert_eq!(harness.next(), (secs(10), read(A, class(1))));
+            harness.master.demand_poll(poll);
+            if answered {
+                harness.master.advance(secs(2));
+                harness.respond();
+            }
+
+            expect_answered(
+                &mut harness,
+                &[
+                    (ended, read(A, class(1))),
+                    (ended.saturating_add(secs(10)), read(A, class(1))),
+                ],
+            );
         });
-        let _poll = a.add_poll(too_large, Duration::ZERO).await.unwrap();
-
-        let user_read = spawn_read(&a, class(1));
-        assert_eq!(harness.next().await.1, read(A, class(1)));
-        harness.respond().await;
-        assert_eq!(user_read.await.unwrap(), Ok(()));
-    })
-    .await;
+    }
 }
 
-#[tokio::test(start_paused = true)]
-async fn demanding_a_poll_runs_it_at_once_and_restarts_its_period() {
-    watchdog(async {
-        let mut harness = Harness::new();
-        let mut a = harness.add(A, quiet(1)).await;
-        let poll = add_poll(&mut a, class(1), secs(10)).await;
+// catches a removed poll that still runs
+#[test]
+fn a_removed_poll_never_runs_again() {
+    let mut harness = Harness::new(quiet(1));
+    let poll = harness.add_poll(A, class(1), secs(10));
 
-        tokio::time::advance(secs(3)).await;
-        poll.demand().await.unwrap();
-        expect_answered(
-            &mut harness,
-            &[(secs(3), read(A, class(1))), (secs(13), read(A, class(1)))],
-        )
-        .await;
-    })
-    .await;
+    expect_answered(&mut harness, &[(secs(10), read(A, class(1)))]);
+    harness.master.advance(secs(2));
+    harness.master.remove_poll(poll);
+    harness.master.expect_idle_for(secs(100));
 }
 
-#[tokio::test(start_paused = true)]
-async fn demanding_a_poll_while_it_runs_runs_it_again_when_that_run_completes() {
-    watchdog(async {
-        let mut harness = Harness::new();
-        let mut a = harness.add(A, quiet(5)).await;
-        let poll = add_poll(&mut a, class(1), secs(10)).await;
+// catches a master that runs the poll added first rather than the one due first, or polls due
+// together out of the order they were added
+#[test]
+fn the_poll_that_comes_due_first_runs_first_and_polls_due_together_run_in_the_order_added() {
+    let mut harness = Harness::new(quiet(1));
+    harness.add_poll(A, class(1), secs(10));
+    harness.add_poll(A, class(2), secs(4));
 
-        // the poll is demanded while it waits for its response, which comes 2 seconds later
-        assert_eq!(harness.next().await, (secs(10), read(A, class(1))));
-        poll.demand().await.unwrap();
-        harness.settle().await;
-        tokio::time::advance(secs(2)).await;
-        harness.respond().await;
-
-        expect_answered(
-            &mut harness,
-            &[(secs(12), read(A, class(1))), (secs(22), read(A, class(1)))],
-        )
-        .await;
-    })
-    .await;
+    expect_answered(
+        &mut harness,
+        &[
+            (secs(4), read(A, class(2))),
+            (secs(8), read(A, class(2))),
+            (secs(10), read(A, class(1))),
+            (secs(12), read(A, class(2))),
+            (secs(16), read(A, class(2))),
+            // both are due
+            (secs(20), read(A, class(1))),
+            (secs(20), read(A, class(2))),
+        ],
+    );
 }
 
-#[tokio::test(start_paused = true)]
-async fn demanding_a_poll_whose_run_then_times_out_runs_it_again_when_that_run_fails() {
-    watchdog(async {
-        let mut harness = Harness::new();
-        let mut a = harness.add(A, quiet(5)).await;
-        let poll = add_poll(&mut a, class(1), secs(10)).await;
+// catches polls that came due while the master was busy running in the order they came due
+// rather than the order they were added
+#[test]
+fn polls_already_due_when_the_master_becomes_free_run_in_the_order_added() {
+    let mut harness = Harness::new(quiet(10));
+    harness.add_poll(A, class(1), secs(10));
+    harness.add_poll(A, class(2), secs(4));
 
-        // the poll is demanded while it waits for a response that never comes
-        assert_eq!(harness.next().await, (secs(10), read(A, class(1))));
-        poll.demand().await.unwrap();
-        harness.settle().await;
+    // a user read keeps the master busy from 3 s to 12 s, while both polls come due: the second at
+    // 4 s, the first at 10 s
+    harness.master.advance(secs(3));
+    let user_read = harness.read(A, class(0));
+    assert_eq!(harness.next(), (secs(3), read(A, class(0))));
+    harness.master.advance(secs(9));
+    harness.respond();
+    assert_eq!(user_read.take(), Some(Ok(())));
 
-        expect_answered(
-            &mut harness,
-            &[(secs(15), read(A, class(1))), (secs(25), read(A, class(1)))],
-        )
-        .await;
-    })
-    .await;
+    expect_answered(
+        &mut harness,
+        &[
+            (secs(12), read(A, class(1))),
+            (secs(12), read(A, class(2))),
+            (secs(16), read(A, class(2))),
+            (secs(20), read(A, class(2))),
+            (secs(22), read(A, class(1))),
+        ],
+    );
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_removed_poll_never_runs_again() {
-    watchdog(async {
-        let mut harness = Harness::new();
-        let mut a = harness.add(A, quiet(1)).await;
-        let poll = add_poll(&mut a, class(1), secs(10)).await;
+// catches a keep-alive that goes before a due poll, or that's sent though the polls' responses
+// keep coming
+#[test]
+fn a_due_poll_goes_before_a_due_keep_alive() {
+    let mut harness = Harness::new(keep_alive(1, secs(10)));
+    harness.add_poll(A, class(1), secs(10));
 
-        expect_answered(&mut harness, &[(secs(10), read(A, class(1)))]).await;
-        tokio::time::advance(secs(2)).await;
-        poll.remove().await.unwrap();
-        expect_idle_for(&mut harness.io, secs(100)).await;
-    })
-    .await;
-}
+    // both are due, and the poll goes first. It isn't answered, so the keep-alive follows as soon
+    // as the poll times out
+    assert_eq!(harness.next(), (secs(10), read(A, class(1))));
+    assert_eq!(harness.next(), (secs(11), Sent::LinkStatus(A)));
+    harness.master.process_link_status_from(A);
 
-#[tokio::test(start_paused = true)]
-async fn the_poll_that_comes_due_first_runs_first_and_polls_due_together_run_in_the_order_added() {
-    watchdog(async {
-        let mut harness = Harness::new();
-        let mut a = harness.add(A, quiet(1)).await;
-        let _polls = [
-            add_poll(&mut a, class(1), secs(10)).await,
-            add_poll(&mut a, class(2), secs(4)).await,
-        ];
-
-        expect_answered(
-            &mut harness,
-            &[
-                (secs(4), read(A, class(2))),
-                (secs(8), read(A, class(2))),
-                (secs(10), read(A, class(1))),
-                (secs(12), read(A, class(2))),
-                (secs(16), read(A, class(2))),
-                // both are due
-                (secs(20), read(A, class(1))),
-                (secs(20), read(A, class(2))),
-            ],
-        )
-        .await;
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn polls_already_due_when_the_master_becomes_free_run_in_the_order_added() {
-    watchdog(async {
-        let mut harness = Harness::new();
-        let mut a = harness.add(A, quiet(10)).await;
-        let _polls = [
-            add_poll(&mut a, class(1), secs(10)).await,
-            add_poll(&mut a, class(2), secs(4)).await,
-        ];
-
-        // a user read keeps the master busy from 3 s to 12 s, while both polls come due: the
-        // second at 4 s, the first at 10 s
-        tokio::time::advance(secs(3)).await;
-        let user_read = spawn_read(&a, class(0));
-        assert_eq!(harness.next().await, (secs(3), read(A, class(0))));
-        tokio::time::advance(secs(9)).await;
-        harness.respond().await;
-        assert_eq!(user_read.await.unwrap(), Ok(()));
-
-        expect_answered(
-            &mut harness,
-            &[
-                (secs(12), read(A, class(1))),
-                (secs(12), read(A, class(2))),
-                (secs(16), read(A, class(2))),
-                (secs(20), read(A, class(2))),
-                (secs(22), read(A, class(1))),
-            ],
-        )
-        .await;
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_due_poll_goes_before_a_due_keep_alive() {
-    watchdog(async {
-        let mut harness = Harness::new();
-        let mut a = harness.add(A, keep_alive(1, secs(10))).await;
-        let _poll = add_poll(&mut a, class(1), secs(10)).await;
-
-        // both are due, and the poll goes first. It isn't answered, so the keep-alive follows as
-        // soon as the poll times out
-        assert_eq!(harness.next().await, (secs(10), read(A, class(1))));
-        assert_eq!(harness.next().await, (secs(11), Sent::LinkStatus(A)));
-        harness.reply_link_status(A).await;
-
-        // both are due again. While the outstation answers the polls, the keep-alive is never
-        // needed
-        expect_answered(
-            &mut harness,
-            &[(secs(21), read(A, class(1))), (secs(31), read(A, class(1)))],
-        )
-        .await;
-        assert_eq!(harness.next().await, (secs(41), read(A, class(1))));
-    })
-    .await;
+    // both are due again. While the outstation answers the polls, the keep-alive is never needed
+    expect_answered(
+        &mut harness,
+        &[(secs(21), read(A, class(1))), (secs(31), read(A, class(1)))],
+    );
+    assert_eq!(harness.next(), (secs(41), read(A, class(1))));
 }
 
 // --- keep-alive ---
 
-#[tokio::test(start_paused = true)]
-async fn keep_alive_requests_link_status_after_the_link_is_silent_for_the_timeout() {
-    watchdog(async {
-        let mut harness = Harness::new();
-        harness.add(A, keep_alive(1, secs(10))).await;
+// catches a keep-alive sent before the link is silent for the timeout, or timed from the request
+// rather than the reply
+#[test]
+fn keep_alive_requests_link_status_after_the_link_is_silent_for_the_timeout() {
+    let mut harness = Harness::new(keep_alive(1, secs(10)));
 
-        expect_answered(&mut harness, &[(secs(10), Sent::LinkStatus(A))]).await;
+    expect_answered(&mut harness, &[(secs(10), Sent::LinkStatus(A))]);
 
-        // the reply comes 500 ms late, and the period restarts from the reply
-        assert_eq!(harness.next().await, (secs(20), Sent::LinkStatus(A)));
-        tokio::time::advance(millis(500)).await;
-        harness.reply_link_status(A).await;
+    // the reply comes 500 ms late, and the period restarts from the reply
+    assert_eq!(harness.next(), (secs(20), Sent::LinkStatus(A)));
+    harness.master.advance(millis(500));
+    harness.master.process_link_status_from(A);
 
-        assert_eq!(harness.next().await, (millis(30_500), Sent::LinkStatus(A)));
-    })
-    .await;
+    assert_eq!(harness.next(), (millis(30_500), Sent::LinkStatus(A)));
 }
 
-#[tokio::test(start_paused = true)]
-async fn the_default_keep_alive_requests_link_status_after_60_seconds() {
-    watchdog(async {
-        let mut harness = Harness::new();
-        let config = AssociationConfig {
-            keep_alive: AssociationConfig::default().keep_alive,
-            ..quiet(1)
-        };
-        harness.add(A, config).await;
+// catches a default keep-alive other than 60 seconds
+#[test]
+fn the_default_keep_alive_requests_link_status_after_60_seconds() {
+    let config = AssociationConfig {
+        keep_alive: AssociationConfig::default().keep_alive,
+        ..quiet(1)
+    };
+    let mut harness = Harness::new(config);
 
-        assert_eq!(harness.next().await, (secs(60), Sent::LinkStatus(A)));
-    })
-    .await;
+    assert_eq!(harness.next(), (secs(60), Sent::LinkStatus(A)));
 }
 
+/// What the master wrote next over `harness`'s connection, and when since `start`
+async fn next_frame(harness: &mut LinkHarness, start: Instant) -> (Duration, Sent) {
+    // link control bytes sent by the master (DIR = 1, PRM = 1)
+    const MASTER_USER_DATA: u8 = 0xC4;
+    const MASTER_REQUEST_LINK_STATUS: u8 = 0xC9;
+
+    let frame = harness.pop_write().await;
+    let destination = EndpointAddress::raw(u16::from_le_bytes([frame[4], frame[5]]));
+    let sent = match frame[3] {
+        MASTER_REQUEST_LINK_STATUS => Sent::LinkStatus(destination),
+        MASTER_USER_DATA => Sent::Request(destination, app_data(&frame)[1..].to_vec()),
+        control => panic!("unexpected link control: {control:#04X}"),
+    };
+    (start.elapsed(), sent)
+}
+
+// catches a keep-alive period restarted by input the master can't use, or not restarted by a
+// link-layer message it receives: these are frames and segments only the real link and transport
+// layers tell apart
 #[tokio::test(start_paused = true)]
 async fn responses_and_link_layer_messages_from_the_outstation_restart_the_keep_alive_period() {
     watchdog(async {
-        let mut harness = Harness::new();
-        let a = harness.add(A, keep_alive(1, secs(10))).await;
+        let mut harness =
+            LinkHarness::with_association(keep_alive(1, secs(10)), TestApp::new()).await;
+        let start = Instant::now();
 
         // an unsolicited response, which the master confirms
         tokio::time::advance(secs(7)).await;
         harness
-            .receive(&fragment(A, &unsol_null(Sequence::new(0), false)))
+            .read(&fragment(A, &unsol_null(Sequence::new(0), false)))
             .await;
-        assert_eq!(harness.next().await, (secs(7), confirm(A)));
-        expect_answered(&mut harness, &[(secs(17), Sent::LinkStatus(A))]).await;
+        assert_eq!(next_frame(&mut harness, start).await, (secs(7), confirm(A)));
+        assert_eq!(
+            next_frame(&mut harness, start).await,
+            (secs(17), Sent::LinkStatus(A))
+        );
+        harness.read(&header_only(A, LINK_STATUS)).await;
 
         // the response to a user read
         tokio::time::advance(secs(3)).await;
-        let user_read = spawn_read(&a, class(0));
-        expect_answered(&mut harness, &[(secs(20), read(A, class(0)))]).await;
+        let association = harness.association.clone();
+        let user_read = tokio::spawn(async move {
+            association
+                .read(ReadRequest::new().add_classes(class(0)))
+                .await
+        });
+        assert_eq!(
+            next_frame(&mut harness, start).await,
+            (secs(20), read(A, class(0)))
+        );
+        harness
+            .read(&fragment(A, &empty_response(Sequence::new(0))))
+            .await;
         assert_eq!(user_read.await.unwrap(), Ok(()));
-        expect_answered(&mut harness, &[(secs(30), Sent::LinkStatus(A))]).await;
+        assert_eq!(
+            next_frame(&mut harness, start).await,
+            (secs(30), Sent::LinkStatus(A))
+        );
+        harness.read(&header_only(A, LINK_STATUS)).await;
 
         // a link-layer request, which the link layer answers
         tokio::time::advance(secs(4)).await;
-        harness.receive(&header_only(A, REQUEST_LINK_STATUS)).await;
-        let reply = match harness.io.next_event().await {
-            sfio_tokio_mock_io::Event::Write(frame) => frame,
-            x => panic!("expected the link status reply, but got: {x:?}"),
-        };
+        harness.read(&header_only(A, REQUEST_LINK_STATUS)).await;
+        let reply = harness.pop_write().await;
         assert_eq!(reply[3..8], [0x8B, 0x00, 0x04, 0x01, 0x00]);
-        expect_answered(&mut harness, &[(secs(44), Sent::LinkStatus(A))]).await;
+        assert_eq!(
+            next_frame(&mut harness, start).await,
+            (secs(44), Sent::LinkStatus(A))
+        );
+        harness.read(&header_only(A, LINK_STATUS)).await;
 
         // a malformed fragment doesn't count
         tokio::time::advance(secs(5)).await;
-        harness.receive(&fragment(A, &[0xC0, 0x81, 0x00])).await;
-        expect_answered(&mut harness, &[(secs(54), Sent::LinkStatus(A))]).await;
+        harness.read(&fragment(A, &[0xC0, 0x81, 0x00])).await;
+        assert_eq!(
+            next_frame(&mut harness, start).await,
+            (secs(54), Sent::LinkStatus(A))
+        );
+        harness.read(&header_only(A, LINK_STATUS)).await;
 
         // nor does a first segment that doesn't complete a fragment
         tokio::time::advance(secs(5)).await;
         let data = empty_response(Sequence::new(0));
-        harness.receive(&segment(A, true, false, 0, &data)).await;
-        assert_eq!(harness.next().await, (secs(64), Sent::LinkStatus(A)));
+        harness.read(&segment(A, true, false, 0, &data)).await;
+        assert_eq!(
+            next_frame(&mut harness, start).await,
+            (secs(64), Sent::LinkStatus(A))
+        );
     })
     .await;
 }
 
+// catches a driver that doesn't pass a poll's messages from its handle to the core as they are:
+// the tests above add, demand and remove polls on the core directly
 #[tokio::test(start_paused = true)]
-async fn an_unanswered_keep_alive_is_repeated_after_each_response_timeout() {
+async fn polls_are_added_demanded_and_removed_through_their_handles() {
     watchdog(async {
-        let mut harness = Harness::new();
-        harness.add(A, keep_alive(1, secs(10))).await;
+        let mut harness = LinkHarness::new().await;
+        let start = Instant::now();
+        let request = ReadRequest::new().add_classes(class(1));
+        let poll = harness
+            .association
+            .add_poll(request, secs(10))
+            .await
+            .unwrap();
 
-        assert_eq!(harness.next().await, (secs(10), Sent::LinkStatus(A)));
-        assert_eq!(harness.next().await, (secs(11), Sent::LinkStatus(A)));
-        expect_answered(&mut harness, &[(secs(12), Sent::LinkStatus(A))]).await;
-        assert_eq!(harness.next().await, (secs(22), Sent::LinkStatus(A)));
+        assert_eq!(
+            next_frame(&mut harness, start).await,
+            (secs(10), read(A, class(1)))
+        );
+        harness
+            .read(&fragment(A, &empty_response(Sequence::new(0))))
+            .await;
+
+        tokio::time::advance(secs(3)).await;
+        poll.demand().await.unwrap();
+        assert_eq!(
+            next_frame(&mut harness, start).await,
+            (secs(13), read(A, class(1)))
+        );
+        harness
+            .read(&fragment(A, &empty_response(Sequence::new(1))))
+            .await;
+
+        poll.remove().await.unwrap();
+        harness.expect_idle_for(secs(100)).await;
     })
     .await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn each_association_has_its_own_keep_alive() {
-    watchdog(async {
-        let mut harness = Harness::new();
-        harness.add(A, keep_alive(1, secs(10))).await;
-        tokio::time::advance(secs(4)).await;
-        harness.add(B, keep_alive(1, secs(3))).await;
+// catches an unanswered keep-alive that's never repeated, or repeated before the response timeout
+#[test]
+fn an_unanswered_keep_alive_is_repeated_after_each_response_timeout() {
+    let mut harness = Harness::new(keep_alive(1, secs(10)));
 
-        expect_answered(
-            &mut harness,
-            &[
-                (secs(7), Sent::LinkStatus(B)),
-                (secs(10), Sent::LinkStatus(A)),
-                (secs(10), Sent::LinkStatus(B)),
-                (secs(13), Sent::LinkStatus(B)),
-            ],
-        )
-        .await;
-    })
-    .await;
+    assert_eq!(harness.next(), (secs(10), Sent::LinkStatus(A)));
+    assert_eq!(harness.next(), (secs(11), Sent::LinkStatus(A)));
+    expect_answered(&mut harness, &[(secs(12), Sent::LinkStatus(A))]);
+    assert_eq!(harness.next(), (secs(22), Sent::LinkStatus(A)));
+}
+
+// catches associations that share one keep-alive timer
+#[test]
+fn each_association_has_its_own_keep_alive() {
+    let mut harness = Harness::new(keep_alive(1, secs(10)));
+    harness.master.advance(secs(4));
+    harness
+        .master
+        .add_association(B, keep_alive(1, secs(3)), TestApp::new())
+        .unwrap();
+
+    expect_answered(
+        &mut harness,
+        &[
+            (secs(7), Sent::LinkStatus(B)),
+            (secs(10), Sent::LinkStatus(A)),
+            (secs(10), Sent::LinkStatus(B)),
+            (secs(13), Sent::LinkStatus(B)),
+        ],
+    );
 }

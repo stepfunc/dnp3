@@ -34,7 +34,7 @@ use crate::master::error::{
 use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
 use crate::master::session::core_harness::{
-    create_association, create_association_with_time, MasterHarness,
+    create_association, create_association_with_time, MasterHarness, Sent, Transmission,
 };
 use crate::master::session::task::MasterTask;
 use crate::master::test_fixtures::Slot;
@@ -504,7 +504,14 @@ fn answer(harness: &mut MasterHarness, con: bool, response: Vec<u8>) {
 
 /// Take the next request, check its sequence and function code, and return it
 fn next_request(harness: &mut MasterHarness, seq: u8, function: FunctionCode) -> Vec<u8> {
-    let request = harness.pop_write();
+    let request = match harness.next_transmission() {
+        Some(Transmission {
+            to: OUTSTATION,
+            sent: Sent::Fragment(request),
+            ..
+        }) => request,
+        x => panic!("expected a request to the outstation, but got: {x:?}"),
+    };
     assert_eq!(request[..2], [0xC0 | seq, function.as_u8()]);
     request
 }

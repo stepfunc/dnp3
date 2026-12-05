@@ -8,20 +8,22 @@
 //!
 //! The harness owns a core with one association, whose application is the tests' [`TestApp`], and
 //! makes requests by calling the core's request methods, each with a sink whose result the test
-//! reads from a [`Slot`]. After every step it polls the core until the core waits, recording what
-//! the core transmits, in order, with its destination and the time it was sent. So a test sees
-//! every request, confirm and completion a step causes as soon as the step returns, and examines
-//! everything the master sent before the harness drops.
+//! reads from a [`Slot`]. Tests may add more associations and make requests of them through
+//! [`MasterHarness::association`]. After every step the harness polls the core until the core
+//! waits, recording what the core transmits, in order, with its destination and the time it was
+//! sent. So a test sees every request, confirm and completion a step causes as soon as the step
+//! returns, and examines everything the master sent before the harness drops.
 //!
 //! The test sees one addressed application fragment, or link status request, for each
 //! transmission, and hands the core response fragments as the transport would. Only
 //! [`MasterHarness::run_until_idle`], which collects transmissions, and
-//! [`MasterHarness::process_response_from`], which feeds input, know how the core transmits and
-//! receives, so a core that writes frames and reads bytes changes only those two.
+//! [`MasterHarness::receive`], which feeds input, know how the core transmits and receives, so a
+//! core that writes frames and reads bytes changes only those two.
 //!
 //! Time is a test clock that starts at zero and moves only when a test advances it. The harness
 //! reads it afresh for every call into the core, and polls the core only at the deadlines the core
-//! returned, as a driver sleeping until each one would.
+//! returned, as a driver sleeping until each one would. Examining what the master sent never moves
+//! the clock, so a request sent early or late can't hide behind an implicit wait.
 //!
 //! A step fails when the core stops making progress: when it is polled more than
 //! [`POLLS_PER_INSTANT`] times at one instant. A deadline already due when the core returns it is
@@ -55,7 +57,10 @@ use crate::master::{
     FileCredentials, FileError, FileHandle, FileInfo, FileMode, FileReadConfig, MasterConfig,
     OpenFile, ReadRequest, Request, TaskError, TimeSyncError, TimeSyncProcedure,
 };
-use crate::transport::{to_response, Fragment, FragmentInfo, Outbound, TransportData};
+use crate::transport::{
+    to_response, Fragment, FragmentInfo, LinkLayerMessage, LinkLayerMessageType, Outbound,
+    TransportData,
+};
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
 use crate::util::test_support::{poll_once, Progress, WallClockBound};
@@ -102,17 +107,17 @@ pub(crate) fn create_association_as_configured(
 
 /// What the master transmitted
 #[derive(Debug, PartialEq)]
-enum Sent {
+pub(crate) enum Sent {
     Fragment(Vec<u8>),
     LinkStatusRequest,
 }
 
 /// A transmission: what it was, the outstation it went to, and when on the test clock
 #[derive(Debug, PartialEq)]
-struct Transmission {
-    to: EndpointAddress,
-    at: Duration,
-    sent: Sent,
+pub(crate) struct Transmission {
+    pub(crate) to: EndpointAddress,
+    pub(crate) at: Duration,
+    pub(crate) sent: Sent,
 }
 
 /// The time on the test clock `elapsed` after it started, as the core sees it
@@ -140,7 +145,7 @@ pub(crate) struct MasterHarness {
     deadline: Option<MonotonicTime>,
     /// what the core transmitted that the test hasn't looked at yet, oldest first
     sent: VecDeque<Transmission>,
-    /// declared last, so it also bounds dropping the core
+    /// bounds dropping the core as well as the test
     _bound: WallClockBound,
 }
 
@@ -173,10 +178,19 @@ impl MasterHarness {
         harness
     }
 
-    // ---------- requests ----------
+    // ---------- requests of the association ----------
 
     pub(crate) fn read(&mut self, request: ReadRequest) -> Slot<Result<(), TaskError>> {
         self.request(|core, address, done| core.read(address, request, done))
+    }
+
+    pub(crate) fn read_with(
+        &mut self,
+        request: ReadRequest,
+        reader: ReadEventHandler,
+    ) -> Slot<Result<(), TaskError>> {
+        let reader = Box::new(reader);
+        self.request(|core, address, done| core.read_with(address, request, reader, done))
     }
 
     pub(crate) fn operate(
@@ -199,238 +213,6 @@ impl MasterHarness {
         procedure: TimeSyncProcedure,
     ) -> Slot<Result<(), TimeSyncError>> {
         self.request(|core, address, done| core.synchronize_time(address, procedure, done))
-    }
-
-    /// Make a request of the association with `submit`, then run the core until it waits
-    fn request<T, F>(&mut self, submit: F) -> Slot<T>
-    where
-        T: 'static,
-        F: FnOnce(&mut Core, EndpointAddress, TestSink<T>) -> Result<(), Refused>,
-    {
-        let (done, slot) = TestSink::kept();
-        // a refused request is completed at once, which its slot shows
-        let _admission = submit(&mut self.core, self.address, done);
-        self.run_until_idle(&mut Progress::new("request"));
-        slot
-    }
-
-    /// Add a poll of `request` to the association, then run the core until it waits
-    pub(crate) fn add_poll(&mut self, request: ReadRequest, period: Duration) -> PollId {
-        let id = self
-            .core
-            .add_poll(
-                self.address,
-                request,
-                Period::saturating(period),
-                self.now(),
-            )
-            .unwrap();
-        self.run_until_idle(&mut Progress::new("add_poll"));
-        id
-    }
-
-    // ---------- steps ----------
-
-    /// End the session for `reason`, as the driver does when communication is disabled or the
-    /// connection is lost, then run the core until it waits
-    pub(crate) fn end_session(&mut self, reason: EndReason) {
-        self.core.end_session(reason, self.now());
-        self.run_until_idle(&mut Progress::new("end_session"));
-    }
-
-    /// Hand the core `response` from the association's outstation, then run it until it waits
-    pub(crate) fn process_response(&mut self, response: &[u8]) {
-        self.process_response_from(self.address, response);
-    }
-
-    /// Hand the core `response` as one fragment from the outstation at `source`, as the transport
-    /// would, then run it until it waits
-    pub(crate) fn process_response_from(&mut self, source: EndpointAddress, response: &[u8]) {
-        // otherwise a request sent before the response it should wait for would look like one sent
-        // after it
-        assert_eq!(
-            self.sent.front(),
-            None,
-            "examine what the master sent before it receives a response"
-        );
-        let mut progress = Progress::new("handle_input");
-        let data = TransportData::Fragment(Fragment {
-            info: FragmentInfo::new(fragment_addr(source), None),
-            data: response,
-        });
-        let input = to_response(data, self.parse_options, DECODE_LEVEL);
-        {
-            let now = self.now();
-            let mut future = pin!(self.core.handle_input(input, now));
-            progress.poll_at(now.monotonic);
-            while poll_once(future.as_mut()).is_pending() {
-                progress.poll_at(now.monotonic);
-            }
-        }
-        self.run_until_idle(&mut progress);
-    }
-
-    /// Move the test clock ahead by `duration`, polling the core at each deadline it returns on the
-    /// way, as a driver sleeping until each deadline would. The core isn't polled at the end unless
-    /// a deadline falls there, since a driver would still be asleep
-    pub(crate) fn advance(&mut self, duration: Duration) {
-        let mut progress = Progress::new("advance");
-        let target = self.elapsed.saturating_add(duration);
-        while let Some(due) = self.deadline.filter(|due| due.to_elapsed() <= target) {
-            self.elapsed = self.elapsed.max(due.to_elapsed());
-            self.run_until_idle(&mut progress);
-        }
-        self.elapsed = target;
-    }
-
-    /// Move the test clock to the core's next deadline and run the core there, as a driver
-    /// sleeping until it would
-    pub(crate) fn advance_to_next_deadline(&mut self) {
-        let due = self.deadline.expect("the master waits without a deadline");
-        self.advance(due.to_elapsed().saturating_sub(self.elapsed));
-    }
-
-    /// How far the test clock has moved since the harness started
-    pub(crate) fn elapsed(&self) -> Duration {
-        self.elapsed
-    }
-
-    fn now(&self) -> Now {
-        at(self.elapsed)
-    }
-
-    /// Poll the core, recording each transmission and reporting it written at the time on the
-    /// clock then, until the core waits for a deadline not yet due, or none
-    fn run_until_idle(&mut self, progress: &mut Progress) {
-        loop {
-            let now = self.now();
-            progress.poll_at(now.monotonic);
-            match self.core.poll(now) {
-                Output::Wait(deadline) => {
-                    if Progress::waits(deadline, now.monotonic) {
-                        self.deadline = deadline;
-                        return;
-                    }
-                }
-                Output::Repoll => {}
-                Output::Transmit(tx) => {
-                    self.sent.push_back(collect(tx.outbound(), self.elapsed));
-                    tx.sent(at(self.elapsed));
-                }
-            }
-        }
-    }
-
-    // ---------- exchanges ----------
-
-    /// Answer the default startup tasks, DISABLE_UNSOLICITED, the integrity scan and
-    /// ENABLE_UNSOLICITED, starting with sequence `seq`, expecting each request as soon as the one
-    /// before is answered
-    pub(crate) fn startup_procedure(&mut self, seq: &mut Sequence) {
-        self.expect_write_and_respond(
-            &disable_unsol_request(*seq),
-            &empty_response(seq.increment()),
-        );
-        self.expect_write_and_respond(
-            &integrity_poll_request(*seq),
-            &empty_response(seq.increment()),
-        );
-        self.expect_write_and_respond(
-            &enable_unsol_request(*seq),
-            &empty_response(seq.increment()),
-        );
-    }
-
-    pub(crate) fn expect_write_and_respond(&mut self, expected: &[u8], response: &[u8]) {
-        self.expect_write(expected);
-        self.process_response(response);
-    }
-
-    pub(crate) fn read_and_expect_write(&mut self, response: &[u8], expected: &[u8]) {
-        self.process_response(response);
-        self.expect_write(expected);
-    }
-
-    // ---------- what the master sent ----------
-
-    /// Expect the next transmission the test hasn't looked at to be `expected`, sent to the
-    /// association's outstation
-    pub(crate) fn expect_write(&mut self, expected: &[u8]) {
-        let next = self.sent.pop_front().map(|x| (x.to, x.sent));
-        assert_eq!(
-            next,
-            Some((self.address, Sent::Fragment(expected.to_vec())))
-        );
-    }
-
-    /// Like [`Self::expect_write`], sent when the test clock read `at`
-    pub(crate) fn expect_write_at(&mut self, at: Duration, expected: &[u8]) {
-        let expected = Transmission {
-            to: self.address,
-            at,
-            sent: Sent::Fragment(expected.to_vec()),
-        };
-        assert_eq!(self.sent.pop_front(), Some(expected));
-    }
-
-    /// Expect the next transmission the test hasn't looked at to be a link status request to the
-    /// association's outstation, sent when the test clock read `at`
-    pub(crate) fn expect_link_status_at(&mut self, at: Duration) {
-        let expected = Transmission {
-            to: self.address,
-            at,
-            sent: Sent::LinkStatusRequest,
-        };
-        assert_eq!(self.sent.pop_front(), Some(expected));
-    }
-
-    /// The master sent nothing the test hasn't looked at
-    pub(crate) fn assert_no_events(&mut self) {
-        assert_eq!(self.sent.front(), None);
-    }
-
-    /// Run the core for `duration` and check that it sends nothing
-    pub(crate) fn expect_idle_for(&mut self, duration: Duration) {
-        self.advance(duration);
-        self.assert_no_events();
-    }
-}
-
-/// The transmission of `outbound`, sent `at` this time on the test clock
-fn collect(outbound: Outbound<'_>, at: Duration) -> Transmission {
-    let (to, sent) = match outbound {
-        Outbound::Fragment { destination, bytes } => {
-            (destination.link, Sent::Fragment(bytes.to_vec()))
-        }
-        Outbound::LinkStatusRequest { destination } => (destination.link, Sent::LinkStatusRequest),
-    };
-    Transmission { to, at, sent }
-}
-
-/// A test examines everything the master sent, unless it already failed
-impl Drop for MasterHarness {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            return;
-        }
-        assert_eq!(
-            self.sent.front(),
-            None,
-            "the test ended without examining everything the master sent"
-        );
-    }
-}
-
-/// The requests the first block doesn't make, requests of the master's other associations, steps
-/// that add and remove associations, and what the master sent to other outstations
-impl MasterHarness {
-    pub(crate) fn read_with(
-        &mut self,
-        request: ReadRequest,
-        reader: ReadEventHandler,
-    ) -> Slot<Result<(), TaskError>> {
-        let reader = Box::new(reader);
-        self.request(|core, address, done| core.read_with(address, request, reader, done))
     }
 
     pub(crate) fn send_and_expect_empty_response(
@@ -541,16 +323,17 @@ impl MasterHarness {
         admission
     }
 
-    /// The requests of the association with the outstation at `address`, which the test added
-    pub(crate) fn association(&mut self, address: EndpointAddress) -> OtherAssociation<'_> {
-        OtherAssociation {
-            harness: self,
-            address,
-        }
+    /// Make a request of the association with `submit`, then run the core until it waits
+    fn request<T, F>(&mut self, submit: F) -> Slot<T>
+    where
+        T: 'static,
+        F: FnOnce(&mut Core, EndpointAddress, TestSink<T>) -> Result<(), Refused>,
+    {
+        self.request_to(self.address, submit)
     }
 
-    /// Make a request of the association with `address` with `submit`, then run the core until it
-    /// waits
+    /// Make a request of the association with the outstation at `address` with `submit`, then run
+    /// the core until it waits
     fn request_to<T, F>(&mut self, address: EndpointAddress, submit: F) -> Slot<T>
     where
         T: 'static,
@@ -563,7 +346,53 @@ impl MasterHarness {
         slot
     }
 
-    /// Add an association with the outstation at `address`, then run the core until it waits
+    // ---------- polls ----------
+
+    /// Add a poll of `request` to the association, then run the core until it waits
+    pub(crate) fn add_poll(&mut self, request: ReadRequest, period: Duration) -> PollId {
+        self.try_add_poll(request, period).unwrap()
+    }
+
+    /// Like [`Self::add_poll`], returning why the core didn't add it
+    pub(crate) fn try_add_poll(
+        &mut self,
+        request: ReadRequest,
+        period: Duration,
+    ) -> Result<PollId, PollErrorKind> {
+        self.add_poll_to(self.address, request, period)
+    }
+
+    /// Add a poll of `request` to the association with the outstation at `address`, then run the
+    /// core until it waits
+    fn add_poll_to(
+        &mut self,
+        address: EndpointAddress,
+        request: ReadRequest,
+        period: Duration,
+    ) -> Result<PollId, PollErrorKind> {
+        let added = self
+            .core
+            .add_poll(address, request, Period::saturating(period), self.now());
+        self.run_until_idle(&mut Progress::new("add_poll"));
+        added
+    }
+
+    /// Demand the poll with `id`, then run the core until it waits
+    pub(crate) fn demand_poll(&mut self, id: PollId) {
+        self.core.demand_poll(id, self.now()).unwrap();
+        self.run_until_idle(&mut Progress::new("demand_poll"));
+    }
+
+    /// Remove the poll with `id`, then run the core until it waits
+    pub(crate) fn remove_poll(&mut self, id: PollId) {
+        self.core.remove_poll(id).unwrap();
+        self.run_until_idle(&mut Progress::new("remove_poll"));
+    }
+
+    // ---------- other associations ----------
+
+    /// Add an association with the outstation at `address`, with `config` as it is, whose
+    /// application is `app`, then run the core until it waits
     pub(crate) fn add_association(
         &mut self,
         address: EndpointAddress,
@@ -586,39 +415,169 @@ impl MasterHarness {
         self.run_until_idle(&mut Progress::new("remove_association"));
     }
 
-    /// Like [`Self::add_poll`], returning why the core didn't add it
-    pub(crate) fn try_add_poll(
-        &mut self,
-        request: ReadRequest,
-        period: Duration,
-    ) -> Result<PollId, PollErrorKind> {
-        let added = self.core.add_poll(
-            self.address,
-            request,
-            Period::saturating(period),
-            self.now(),
-        );
-        self.run_until_idle(&mut Progress::new("add_poll"));
-        added
-    }
-
-    /// Demand the poll with `id`, then run the core until it waits
-    pub(crate) fn demand_poll(&mut self, id: PollId) {
-        self.core.demand_poll(id, self.now()).unwrap();
-        self.run_until_idle(&mut Progress::new("demand_poll"));
-    }
-
-    /// The next transmission the test hasn't looked at, which must be a fragment to the
-    /// association's outstation
-    pub(crate) fn pop_write(&mut self) -> Vec<u8> {
-        match self.sent.pop_front() {
-            Some(Transmission {
-                to,
-                sent: Sent::Fragment(bytes),
-                ..
-            }) if to == self.address => bytes,
-            x => panic!("expected a fragment to {}, but got: {x:?}", self.address),
+    /// The requests and polls of the association with the outstation at `address`, which the test
+    /// added
+    pub(crate) fn association(&mut self, address: EndpointAddress) -> OtherAssociation<'_> {
+        OtherAssociation {
+            harness: self,
+            address,
         }
+    }
+
+    // ---------- steps ----------
+
+    /// End the session for `reason`, as the driver does when communication is disabled or the
+    /// connection is lost, then run the core until it waits
+    pub(crate) fn end_session(&mut self, reason: EndReason) {
+        self.core.end_session(reason, self.now());
+        self.run_until_idle(&mut Progress::new("end_session"));
+    }
+
+    /// Hand the core `response` from the association's outstation, then run it until it waits
+    pub(crate) fn process_response(&mut self, response: &[u8]) {
+        self.process_response_from(self.address, response);
+    }
+
+    /// Hand the core `response` as one fragment from the outstation at `source`, as the transport
+    /// would, then run it until it waits
+    pub(crate) fn process_response_from(&mut self, source: EndpointAddress, response: &[u8]) {
+        self.receive(TransportData::Fragment(Fragment {
+            info: FragmentInfo::new(fragment_addr(source), None),
+            data: response,
+        }));
+    }
+
+    /// Hand the core a link status reply from the outstation at `source`, as the transport would,
+    /// then run it until it waits
+    pub(crate) fn process_link_status_from(&mut self, source: EndpointAddress) {
+        self.receive(TransportData::LinkLayerMessage(LinkLayerMessage {
+            source,
+            message: LinkLayerMessageType::LinkStatusResponse,
+        }));
+    }
+
+    /// Hand the core what the transport received, then run it until it waits
+    fn receive(&mut self, data: TransportData<'_>) {
+        // otherwise a request sent before the response it should wait for would look like one sent
+        // after it
+        assert_eq!(
+            self.sent.front(),
+            None,
+            "examine what the master sent before it receives a response"
+        );
+        let mut progress = Progress::new("handle_input");
+        let input = to_response(data, self.parse_options, DECODE_LEVEL);
+        {
+            let now = self.now();
+            let mut future = pin!(self.core.handle_input(input, now));
+            progress.poll_at(now.monotonic);
+            while poll_once(future.as_mut()).is_pending() {
+                progress.poll_at(now.monotonic);
+            }
+        }
+        self.run_until_idle(&mut progress);
+    }
+
+    /// Poll the core now, as a driver woken by a handle message that doesn't involve the core
+    /// does, then run it until it waits
+    pub(crate) fn wake(&mut self) {
+        self.run_until_idle(&mut Progress::new("wake"));
+    }
+
+    // ---------- time ----------
+
+    /// Move the test clock ahead by `duration`, polling the core at each deadline it returns on the
+    /// way, as a driver sleeping until each deadline would. The core isn't polled at the end unless
+    /// a deadline falls there, since a driver would still be asleep
+    pub(crate) fn advance(&mut self, duration: Duration) {
+        let mut progress = Progress::new("advance");
+        let target = self.elapsed.saturating_add(duration);
+        while let Some(due) = self.deadline.filter(|due| due.to_elapsed() <= target) {
+            self.elapsed = self.elapsed.max(due.to_elapsed());
+            self.run_until_idle(&mut progress);
+        }
+        self.elapsed = target;
+    }
+
+    /// Move the test clock to the core's next deadline and run the core there, as a driver
+    /// sleeping until it would
+    pub(crate) fn advance_to_next_deadline(&mut self) {
+        let due = self.deadline.expect("the master waits without a deadline");
+        self.advance(due.to_elapsed().saturating_sub(self.elapsed));
+    }
+
+    /// How far the test clock has moved since the harness started
+    pub(crate) fn elapsed(&self) -> Duration {
+        self.elapsed
+    }
+
+    fn now(&self) -> Now {
+        at(self.elapsed)
+    }
+
+    /// Poll the core, recording each transmission and reporting it written at the time on the
+    /// clock then, until the core waits for a deadline not yet due, or none
+    fn run_until_idle(&mut self, progress: &mut Progress) {
+        loop {
+            let now = self.now();
+            progress.poll_at(now.monotonic);
+            match self.core.poll(now) {
+                Output::Wait(deadline) => {
+                    if Progress::waits(deadline, now.monotonic) {
+                        self.deadline = deadline;
+                        return;
+                    }
+                }
+                Output::Repoll => {}
+                Output::Transmit(tx) => {
+                    self.sent.push_back(collect(tx.outbound(), self.elapsed));
+                    tx.sent(at(self.elapsed));
+                }
+            }
+        }
+    }
+
+    // ---------- exchanges ----------
+
+    /// Answer the default startup tasks, DISABLE_UNSOLICITED, the integrity scan and
+    /// ENABLE_UNSOLICITED, starting with sequence `seq`, expecting each request as soon as the one
+    /// before is answered
+    pub(crate) fn startup_procedure(&mut self, seq: &mut Sequence) {
+        self.expect_write_and_respond(
+            &disable_unsol_request(*seq),
+            &empty_response(seq.increment()),
+        );
+        self.expect_write_and_respond(
+            &integrity_poll_request(*seq),
+            &empty_response(seq.increment()),
+        );
+        self.expect_write_and_respond(
+            &enable_unsol_request(*seq),
+            &empty_response(seq.increment()),
+        );
+    }
+
+    pub(crate) fn expect_write_and_respond(&mut self, expected: &[u8], response: &[u8]) {
+        self.expect_write(expected);
+        self.process_response(response);
+    }
+
+    pub(crate) fn read_and_expect_write(&mut self, response: &[u8], expected: &[u8]) {
+        self.process_response(response);
+        self.expect_write(expected);
+    }
+
+    // ---------- what the master sent ----------
+
+    /// The next transmission the test hasn't looked at, to any outstation, if there is one
+    pub(crate) fn next_transmission(&mut self) -> Option<Transmission> {
+        self.sent.pop_front()
+    }
+
+    /// Expect the next transmission the test hasn't looked at to be `expected`, sent to the
+    /// association's outstation
+    pub(crate) fn expect_write(&mut self, expected: &[u8]) {
+        self.expect_write_to(self.address, expected);
     }
 
     /// Like [`Self::expect_write`], sent to the outstation at `to`
@@ -627,15 +586,65 @@ impl MasterHarness {
         assert_eq!(next, Some((to, Sent::Fragment(expected.to_vec()))));
     }
 
+    /// Like [`Self::expect_write`], sent when the test clock read `at`
+    pub(crate) fn expect_write_at(&mut self, at: Duration, expected: &[u8]) {
+        let expected = Transmission {
+            to: self.address,
+            at,
+            sent: Sent::Fragment(expected.to_vec()),
+        };
+        assert_eq!(self.sent.pop_front(), Some(expected));
+    }
+
     /// Expect the next transmission the test hasn't looked at to be a link status request to the
-    /// outstation at `to`
-    pub(crate) fn expect_link_status_to(&mut self, to: EndpointAddress) {
-        let next = self.sent.pop_front().map(|x| (x.to, x.sent));
-        assert_eq!(next, Some((to, Sent::LinkStatusRequest)));
+    /// association's outstation, sent when the test clock read `at`
+    pub(crate) fn expect_link_status_at(&mut self, at: Duration) {
+        let expected = Transmission {
+            to: self.address,
+            at,
+            sent: Sent::LinkStatusRequest,
+        };
+        assert_eq!(self.sent.pop_front(), Some(expected));
+    }
+
+    /// The master sent nothing the test hasn't looked at
+    pub(crate) fn assert_no_events(&mut self) {
+        assert_eq!(self.sent.front(), None);
+    }
+
+    /// Run the core for `duration` and check that it sends nothing
+    pub(crate) fn expect_idle_for(&mut self, duration: Duration) {
+        self.advance(duration);
+        self.assert_no_events();
     }
 }
 
-/// The requests of one of the master's other associations
+/// The transmission of `outbound`, sent `at` this time on the test clock
+fn collect(outbound: Outbound<'_>, at: Duration) -> Transmission {
+    let (to, sent) = match outbound {
+        Outbound::Fragment { destination, bytes } => {
+            (destination.link, Sent::Fragment(bytes.to_vec()))
+        }
+        Outbound::LinkStatusRequest { destination } => (destination.link, Sent::LinkStatusRequest),
+    };
+    Transmission { to, at, sent }
+}
+
+/// A test examines everything the master sent, unless it already failed
+impl Drop for MasterHarness {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        assert_eq!(
+            self.sent.front(),
+            None,
+            "the test ended without examining everything the master sent"
+        );
+    }
+}
+
+/// The requests and polls of one of the master's other associations
 pub(crate) struct OtherAssociation<'a> {
     harness: &'a mut MasterHarness,
     address: EndpointAddress,
@@ -661,5 +670,12 @@ impl OtherAssociation<'_> {
             .request_to(self.address, |core, address, done| {
                 core.check_link_status(address, done)
             })
+    }
+
+    /// Add a poll of `request`, then run the core until it waits
+    pub(crate) fn add_poll(self, request: ReadRequest, period: Duration) -> PollId {
+        self.harness
+            .add_poll_to(self.address, request, period)
+            .unwrap()
     }
 }
