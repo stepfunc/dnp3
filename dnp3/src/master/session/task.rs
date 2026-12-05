@@ -414,7 +414,7 @@ mod tests {
     use crate::util::channel::request_queue;
     use crate::util::clock::MonotonicTime;
     use crate::util::test_support::{
-        poll_once, watchdog, MASTER_REPLY, MASTER_REQUEST, OUTSTATION_REQUEST,
+        poll_once, watchdog, WallClockBound, MASTER_REPLY, MASTER_REQUEST, OUTSTATION_REQUEST,
     };
 
     const MASTER: EndpointAddress = EndpointAddress::raw(1);
@@ -515,6 +515,47 @@ mod tests {
             assert!(poll_once(pin!(peer.read(&mut byte))).is_pending());
         })
         .await;
+    }
+
+    // catches a driver that, at a task boundary, also takes the handle messages queued while it
+    // takes those already queued, so handles that keep sending could hold up the tasks forever,
+    // or that takes only one of those already queued, leaving the rest behind the next task
+    #[test]
+    fn a_task_boundary_takes_the_messages_queued_then_and_leaves_those_queued_meanwhile() {
+        let _bound = WallClockBound::new();
+        let (sender, messages) = request_queue(NonZeroUsize::new(3).unwrap());
+        let mut control = TaskControl::<NullHandler> {
+            messages,
+            enabled: Enabled::Yes,
+            decode_level: DecodeLevel::nothing(),
+        };
+        let mut core = Core::new(&MasterConfig::new(MASTER), stream(), AssociationMap::new());
+        let (answered, answers) = std::sync::mpsc::channel();
+        // a request for the decode level, whose answer is recorded as `name`
+        let request = |name: &'static str| {
+            let answered = answered.clone();
+            let promise = Promise::callback(move |_| answered.send(name).unwrap());
+            Message::Master(MasterMsg::GetDecodeLevel(promise))
+        };
+        // the first answer queues a third request, as a handle's callback can
+        let third = request("third");
+        let queue = sender.clone();
+        let first_answered = answered.clone();
+        let first = Promise::callback(move |_| {
+            first_answered.send("first").unwrap();
+            queue.try_send_with(|| third).unwrap();
+        });
+        sender
+            .try_send_with(|| Message::Master(MasterMsg::GetDecodeLevel(first)))
+            .unwrap();
+        sender.try_send_with(|| request("second")).unwrap();
+
+        control
+            .process_queued(&mut core, TokioClock::new())
+            .unwrap();
+
+        assert_eq!(answers.try_iter().collect::<Vec<_>>(), ["first", "second"]);
+        assert_eq!(control.messages.queued(), 1);
     }
 
     // catches a decode level set while the master runs that the driver reports but doesn't pass
