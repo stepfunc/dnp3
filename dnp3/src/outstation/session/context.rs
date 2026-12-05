@@ -78,9 +78,15 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         self.now >= target
     }
 
+    /// Reset the session state and the database, as when a session ends
     pub(super) fn reset(&mut self) {
-        self.db.with_database(|db| db.reset());
+        self.reset_database();
         self.state.reset();
+    }
+
+    /// Re-arm the events and selections the session left in the database
+    pub(super) fn reset_database(&mut self) {
+        self.db.with_database(|db| db.reset());
     }
 
     pub(super) fn required_master_address(&self) -> Option<EndpointAddress> {

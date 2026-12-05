@@ -73,10 +73,12 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
     /// (unless it responds to any master) and sends unsolicited responses and link status requests
     /// to.
     ///
-    /// It resets first, so a transmission staged in an earlier session, even one whose bytes
-    /// weren't all written, never continues to another master.
+    /// It drops any transmission staged in an earlier session, even one whose bytes weren't all
+    /// written, so none continues to another master. It doesn't touch the database: the reset when
+    /// a session ends re-arms it, and taking its lock here would make a session start wait behind
+    /// an application's transaction.
     pub(super) fn begin_session(&mut self, master: EndpointAddress) {
-        self.reset();
+        self.reset_session();
         self.ctx.destination.link = master;
     }
 
@@ -88,10 +90,17 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
     /// Reset per-connection protocol state, the transport sequence and database selection between
     /// communication sessions.
     pub(super) fn reset(&mut self) {
+        self.reset_session();
+        self.ctx.reset_database();
+    }
+
+    /// Reset what a session's transmissions need: the phase, the staged responses, the transport
+    /// sequence and the session state
+    fn reset_session(&mut self) {
         self.phase.reset();
         self.slots.clear();
         self.formatter.reset();
-        self.ctx.reset();
+        self.ctx.state.reset();
     }
 
     /// Run `func` with the database, without telling anyone it changed: the core sees the change
