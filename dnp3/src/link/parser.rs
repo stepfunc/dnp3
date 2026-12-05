@@ -263,6 +263,66 @@ impl Parser {
 mod test {
     use super::super::test_data::*;
     use super::*;
+    use crate::util::test_support::{named_case, OUTSTATION_REQUEST};
+
+    // catches identities read from the wrong bytes or in the wrong byte order, which would route
+    // the connection to another master, and addresses outside the range of endpoints that aren't
+    // passed on as they are
+    #[test]
+    fn link_identity_is_the_header_addresses_as_they_are() {
+        // from the self address to a broadcast address
+        let mut header = [0x05, 0x64, 0x05, 0x49, 0xFF, 0xFF, 0xFC, 0xFF, 0, 0];
+        let [_, _, fields @ .., crc_0, crc_1] = &mut header;
+        let [len, control, dest_0, dest_1, src_0, src_1] = *fields;
+        [*crc_0, *crc_1] =
+            super::super::crc::calc_crc_with_0564(&[len, control, dest_0, dest_1, src_0, src_1])
+                .to_le_bytes();
+        assert_eq!(
+            LinkIdentity::from_header(&header),
+            Ok(LinkIdentity {
+                source: 0xFFFC,
+                destination: 0xFFFF,
+            })
+        );
+        assert_eq!(
+            LinkIdentity::from_header(&OUTSTATION_REQUEST),
+            Ok(LinkIdentity {
+                source: 1024,
+                destination: 1,
+            })
+        );
+    }
+
+    // catches a header accepted with either start octet wrong, a length too short to cover the
+    // header's fields, or a header CRC that doesn't match
+    #[test]
+    fn link_identity_rejects_a_malformed_header() {
+        let with = |index: usize, value: u8| {
+            let mut header = OUTSTATION_REQUEST;
+            header[index] = value;
+            header
+        };
+        let cases = [
+            ("start 1", with(0, 0x06), FrameError::UnexpectedStart1(0x06)),
+            ("start 2", with(1, 0x65), FrameError::UnexpectedStart2(0x65)),
+            (
+                "header CRC",
+                with(9, OUTSTATION_REQUEST[9] ^ 0xFF),
+                FrameError::BadHeaderCrc,
+            ),
+            // length 4 with a matching CRC
+            (
+                "length",
+                [0x05, 0x64, 0x04, 0xC0, 0x01, 0x00, 0x00, 0x04, 0x0E, 0x94],
+                FrameError::BadLength(4),
+            ),
+        ];
+        for (name, header, error) in cases {
+            named_case(name, || {
+                assert_eq!(LinkIdentity::from_header(&header), Err(error.into()));
+            });
+        }
+    }
 
     fn test_frame_parsing(parser: &mut Parser, frame: &TestFrame) {
         let mut cursor = ReadCursor::new(frame.bytes);

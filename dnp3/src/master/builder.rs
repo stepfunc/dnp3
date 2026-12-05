@@ -372,12 +372,19 @@ impl PhysLayerKind {
 mod tests {
     use super::*;
     use crate::app::{FunctionCode, Listener, MaybeAsync, Sequence, Shutdown};
+    use crate::link::constant::{MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
+    use crate::link::{test_data, LinkReadMode, LinkRole};
     use crate::master::messages::Message;
     use crate::master::poll::{PollId, PollMsg};
     use crate::master::test_fixtures::{null, NullHandler};
     use crate::master::{Classes, NoReader, ReadHandler, TaskType};
     use crate::tcp::{ClientConnectionHandler, ClientState, EndpointList};
-    use crate::util::test_support::watchdog;
+    use crate::transport::real::sequence::Sequence as TransportSequence;
+    use crate::transport::real::writer::fragment_frames;
+    use crate::util::test_support::{watchdog, MASTER_REPLY, OUTSTATION_REQUEST};
+
+    const MASTER: EndpointAddress = EndpointAddress::raw(1);
+    const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
     use std::marker::PhantomData;
     use tokio::net::TcpListener;
     use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -771,6 +778,96 @@ mod tests {
             drop(builder.tcp_client(TcpClient::with_handler(NeverConnect::create())));
             assert_eq!(answer.await.unwrap(), Err(Shutdown));
             assert_eq!(channel.enable().await, Err(Shutdown));
+        })
+        .await;
+    }
+
+    /// A frame from outstation 1024 to master 1 carrying an unsolicited response with sequence
+    /// `seq` and CON whose binary inputs fill the frame
+    fn full_unsolicited(seq: u8) -> Vec<u8> {
+        // g1v2 with 1-byte start and stop indices: binary inputs 0 to 239, each online
+        let mut fragment = vec![0xF0 | seq, 0x82, 0x00, 0x00, 0x01, 0x02, 0x00, 0x00, 239];
+        fragment.resize(MAX_APP_BYTES_PER_FRAME, 0x01);
+        let role = LinkRole::Outstation {
+            self_address: false,
+        };
+        let frame = fragment_frames(
+            role,
+            OUTSTATION,
+            MASTER,
+            &mut TransportSequence::default(),
+            &fragment,
+        );
+        assert_eq!(frame.len(), MAX_LINK_FRAME_LENGTH);
+        frame
+    }
+
+    // catches a master that the UDP builder doesn't tell it reads a datagram socket, whose read
+    // space after an incomplete frame would be too short for a full-size datagram, which truncates
+    // it: the tenth response would be lost and never confirmed. As the outstation's counterpart,
+    // through the task the builder makes
+    #[tokio::test]
+    async fn udp_master_with_a_stream_parser_reads_full_size_datagrams_after_part_of_a_frame() {
+        watchdog(async {
+            let outstation = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let master = {
+                let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+                socket.local_addr().unwrap()
+            };
+            let (mut builder, channel) = UdpMasterBuilder::<NullHandler>::new(config());
+            let destination = outstation.local_addr().unwrap();
+            let _association = builder
+                .add_association(OUTSTATION, destination, AssociationConfig::quiet(), null())
+                .unwrap()
+                .into_handle();
+            builder.enable();
+            let endpoint = UdpEndpoint::new(master).read_mode(LinkReadMode::Stream);
+            tokio::spawn(builder.udp(endpoint).run());
+            // a link status request, answered once the master is bound
+            let mut buffer = [0; MAX_LINK_FRAME_LENGTH];
+            loop {
+                outstation
+                    .send_to(&OUTSTATION_REQUEST, master)
+                    .await
+                    .unwrap();
+                let answer = tokio::time::timeout(
+                    Duration::from_millis(100),
+                    outstation.recv_from(&mut buffer),
+                )
+                .await;
+                if let Ok(answer) = answer {
+                    assert_eq!(&buffer[..answer.unwrap().0], MASTER_REPLY);
+                    break;
+                }
+            }
+
+            // the master ignores the ACKs. The first datagram fills its largest read, leaving
+            // part of a frame, after which a stream parser's space is a byte short of the second
+            let frames: Vec<Vec<u8>> = (0..10).map(full_unsolicited).collect();
+            let (ninth_start, ninth_end) = frames[8].split_at_checked(283).unwrap();
+            let (tenth_start, tenth_end) = frames[9].split_at_checked(283).unwrap();
+            let mut first = test_data::ACK.bytes.to_vec();
+            first.extend(frames[..8].concat());
+            first.extend(ninth_start);
+            let datagrams = [
+                first,
+                [ninth_end, tenth_start].concat(),
+                [tenth_end, test_data::ACK.bytes].concat(),
+            ];
+            assert_eq!(
+                datagrams.each_ref().map(|x| x.len()),
+                [2629, MAX_LINK_FRAME_LENGTH, 19]
+            );
+            for datagram in datagrams {
+                outstation.send_to(&datagram, master).await.unwrap();
+            }
+
+            for seq in 0..10u8 {
+                let (count, _) = outstation.recv_from(&mut buffer).await.unwrap();
+                let (_, confirm) = test_data::user_data(&buffer[..count]).unwrap();
+                assert_eq!(confirm, [0xD0 | seq, 0x00]);
+            }
+            drop(channel);
         })
         .await;
     }

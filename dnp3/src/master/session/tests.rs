@@ -18,7 +18,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
 
-use super::core::{MasterCore, Output};
+use super::core::{MasterCore, Output, ReadStep};
 use super::core_harness::{
     link_status_from, read_input, response_frames, stream, write_transmission,
 };
@@ -30,7 +30,7 @@ use crate::app::{
     BufferSize, FileStatus, FunctionCode, Group70Var4, Group70Var5, Period, ResponseHeader,
     RetryStrategy, Sequence, Timeout, Timestamp, Variation,
 };
-use crate::link::{test_data, EndpointAddress};
+use crate::link::{test_data, EndpointAddress, LinkConfig, LinkErrorMode};
 use crate::master::association::{AssociationConfig, AssociationMap};
 use crate::master::completion::Completions;
 use crate::master::error::{
@@ -51,11 +51,16 @@ use crate::master::{
     BlockNumber, DirReadConfig, FileAction, FileError, FileHandle, FileReadConfig, FileReader,
     MasterApplication, MasterConfig, NoReader, ReadHandler, ReadType, TaskError, TaskType,
 };
+use crate::phys::PhysAddr;
+use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence as TransportSequence;
-use crate::transport::real::writer::Transmission;
+use crate::transport::real::writer::{Chunk, Transmission};
+use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
-use crate::util::test_support::{poll_once, Sent, WallClockBound};
+use crate::util::test_support::{
+    poll_once, Sent, WallClockBound, MASTER_REPLY, MASTER_REQUEST, OUTSTATION_REQUEST,
+};
 
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
 const HANDLE: u32 = 7;
@@ -104,6 +109,11 @@ impl TestClock {
             wall: self.wall.get(),
         }
     }
+}
+
+/// How a UDP master receives
+fn udp() -> ReceiveConfig {
+    ReceiveConfig::udp(LinkConfig::datagram(LinkErrorMode::Discard))
 }
 
 /// The master's configuration: requests fit one frame
@@ -1963,4 +1973,195 @@ fn a_session_started_mid_request_drops_it_and_starts_over() {
         core.formatting(),
         (Some((FORTY_CROBS, Transmission::Next(249))), 1)
     );
+}
+
+/// The bytes of a chunk and where they go
+fn owned(chunk: Chunk<'_>) -> (Vec<u8>, PhysAddr) {
+    (chunk.bytes.to_vec(), chunk.destination)
+}
+
+/// Feed the read arm of `core` at `now` the bytes of `frame`, read from `source`, and leave the
+/// reply it needs unwritten, as a read arm a deadline or handle message interrupts does,
+/// returning the reply and where it goes
+fn hold_reply<A: MasterApplication, S: Completions>(
+    core: &mut MasterCore<A, S>,
+    now: Now,
+    frame: &[u8],
+    source: PhysAddr,
+) -> (Vec<u8>, PhysAddr) {
+    let Output::Wait { read, .. } = core.poll(now) else {
+        panic!("nothing to read");
+    };
+    let ReadStep::Read(mut space) = read.step() else {
+        panic!("expected a read");
+    };
+    let count = space
+        .space()
+        .iter_mut()
+        .zip(frame)
+        .map(|(dest, src)| *dest = *src)
+        .count();
+    let ReadStep::Reply(reply) = space.received(count, source).step() else {
+        panic!("expected a reply");
+    };
+    owned(reply.chunk())
+}
+
+// catches a request scheduled while a link-layer reply waits that goes ahead of the reply, that
+// formats its first frame behind the reply, taking a transport sequence number before the reply
+// is written, that loses the reply, or the input the reply held up
+#[test]
+fn a_held_reply_goes_ahead_of_a_newly_scheduled_request_whose_first_frame_waits_for_it() {
+    let _bound = WallClockBound::new();
+    let mut core = core(null());
+    let reply = hold_reply(&mut core, START, &OUTSTATION_REQUEST, PhysAddr::NONE);
+    assert_eq!(reply, (MASTER_REPLY.to_vec(), PhysAddr::NONE));
+    let _rx = queue_read(&mut core, class0());
+
+    let Output::Transmit(tx) = core.poll(START) else {
+        panic!("nothing to transmit");
+    };
+    assert_eq!(owned(tx.bytes()), reply);
+    // the READ, with sequence 0, class 0, is formatted, and none of its frames
+    assert_eq!(tx.formatting(), (Some((Some(5), Transmission::START)), 0));
+    let core = tx.written(START).unwrap();
+    assert_eq!(
+        send(core, START),
+        Sent::Fragment(vec![0xC0, 0x01, 0x3C, 0x01, 0x06])
+    );
+    // the link status request the reply answered is input once the reply is written
+    let Some(input) = read_input(core, START, &[]) else {
+        panic!("the link status request was lost");
+    };
+    assert!(matches!(
+        poll_once(pin!(input.handle(START))),
+        Poll::Ready(())
+    ));
+    assert_eq!(
+        poll(core, START),
+        Polled::Wait(Some(after(Timeout::default().into()).monotonic))
+    );
+}
+
+// catches a reply that holds up a request the core can't format, so the failure reaches its
+// requester, and the poll's end the driver's handle messages, only once the reply is written
+#[test]
+fn a_request_that_cannot_be_formatted_fails_at_once_while_a_reply_waits() {
+    let _bound = WallClockBound::new();
+    let mut core = core(null());
+    let reply = hold_reply(&mut core, START, &OUTSTATION_REQUEST, PhysAddr::NONE);
+    let mut rx = queue_read(
+        &mut core,
+        ReadRequest::new().add_all_objects(Variation::Group0(0)),
+    );
+
+    assert_eq!(poll(&mut core, START), Polled::Repoll);
+    let undefined = BadEncoding::UndefinedVariation(Variation::Group0(0));
+    assert_eq!(rx.try_recv(), Ok(Err(undefined.into())));
+    // with nothing to transmit, the read arm offers the reply
+    let Output::Wait { read, .. } = core.poll(START) else {
+        panic!("expected the read arm");
+    };
+    let ReadStep::Reply(token) = read.step() else {
+        panic!("the reply was lost");
+    };
+    assert_eq!(owned(token.chunk()), reply);
+}
+
+/// The UDP addresses of the association's outstation and of another peer
+fn udp_peers() -> (PhysAddr, PhysAddr) {
+    let addr = |port| PhysAddr::from(std::net::SocketAddr::from(([127, 0, 0, 1], port)));
+    (addr(20000), addr(20001))
+}
+
+// catches a reply sent to where the request after it goes rather than to the peer it answers, on
+// either path a reply goes out, and a request sent to the peer the reply went to
+#[test]
+fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outstation() {
+    let _bound = WallClockBound::new();
+    let (outstation, other) = udp_peers();
+    let mut core: MasterCore<_, PromiseFamily> =
+        MasterCore::new(&master_config(), udp(), AssociationMap::new());
+    core.begin_session(START, None);
+    let address = FragmentAddr {
+        link: OUTSTATION,
+        phys: outstation,
+    };
+    core.add_association(address, AssociationConfig::quiet(), null(), START)
+        .unwrap();
+    let reply = hold_reply(&mut core, START, &OUTSTATION_REQUEST, other);
+    assert_eq!(reply, (MASTER_REPLY.to_vec(), other));
+    let (promise, _rx) = Promise::one_shot();
+    core.check_link_status(OUTSTATION, promise).unwrap();
+
+    let Output::Transmit(tx) = core.poll(START) else {
+        panic!("nothing to transmit");
+    };
+    assert_eq!(owned(tx.bytes()), reply);
+    let core = tx.written(START).unwrap();
+    let Output::Transmit(tx) = core.poll(START) else {
+        panic!("nothing to transmit");
+    };
+    assert_eq!(
+        tx.bytes(),
+        Chunk {
+            bytes: &MASTER_REQUEST,
+            destination: outstation,
+        }
+    );
+}
+
+// catches a master that parses, buffers or answers what it reads between sessions: a link status
+// request would get a reply, a malformed frame would close the session, a fragment would be
+// input, and bytes kept would leave less space to read into
+#[test]
+fn between_sessions_the_read_arm_reads_and_discards_without_replying_or_closing() {
+    let _bound = WallClockBound::new();
+    let master = master_config();
+    let receive = ReceiveConfig::stream(LinkConfig::stream(LinkErrorMode::Close));
+    let mut core: MasterCore<_, PromiseFamily> =
+        MasterCore::new(&master, receive, AssociationMap::new());
+    core.begin_session(START, None);
+    core.add_association(
+        fragment_addr(OUTSTATION),
+        AssociationConfig::quiet(),
+        null(),
+        START,
+    )
+    .unwrap();
+    core.abandon();
+
+    let mut malformed = OUTSTATION_REQUEST;
+    malformed[9] ^= 0xFF;
+    let fragment = response_frames(
+        OUTSTATION,
+        &mut TransportSequence::default(),
+        &null_unsolicited(0),
+    );
+    let mut read = match core.poll(START) {
+        Output::Wait {
+            read,
+            deadline: None,
+        } => read,
+        _ => panic!("expected a wait without a deadline"),
+    };
+    let mut space = None;
+    for bytes in [&OUTSTATION_REQUEST[..], &malformed, &fragment] {
+        let ReadStep::Read(mut token) = read.step() else {
+            panic!("expected only reads");
+        };
+        let len = token.space().len();
+        assert_eq!(*space.get_or_insert(len), len);
+        let count = token
+            .space()
+            .iter_mut()
+            .zip(bytes)
+            .map(|(dest, src)| *dest = *src)
+            .count();
+        read = token.received(count, PhysAddr::NONE);
+    }
+    let ReadStep::Read(mut token) = read.step() else {
+        panic!("expected only reads");
+    };
+    assert_eq!(Some(token.space().len()), space);
 }
