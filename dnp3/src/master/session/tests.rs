@@ -1953,3 +1953,26 @@ fn a_session_that_ends_mid_request_fails_it_and_the_next_session_starts_over() {
         (Some((FORTY_CROBS, Transmission::Next(249))), 1)
     );
 }
+
+// catches a session start that keeps a request left partly written by a session that ended
+// without failing it, so the new session would go on with its remaining frames
+#[test]
+fn a_session_started_mid_request_drops_it_and_starts_over() {
+    let _bound = WallClockBound::new();
+    let mut core = multi_frame_core(null());
+    let _dropped = queue_forty_crobs(&mut core);
+    assert!(write_frame(&mut core, START).1);
+
+    let resumed = after(Duration::from_secs(1));
+    core.begin_session(resumed);
+    assert_eq!(core.formatting(), (None, 0));
+
+    let _rx = queue_forty_crobs(&mut core);
+    let (first, _) = write_frame(&mut core, resumed);
+    // FIR with sequence 0
+    assert_eq!(transport_header(&first), 0x40);
+    assert_eq!(
+        core.formatting(),
+        (Some((FORTY_CROBS, Transmission::Next(249))), 1)
+    );
+}

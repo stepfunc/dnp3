@@ -519,15 +519,17 @@ mod tests {
 
             let mut progress = WriteProgress::default();
             let level = PhysDecodeLevel::Nothing;
-            let mut received = [0; 20];
-            let (written, read) = tokio::join!(
-                write_frames(&mut io, &mut progress, level, TokioClock::new(), tx),
-                peer.read_exact(&mut received)
-            );
+            // the stream closes once the transmission is written, so the peer reads to its end
+            let write = async move {
+                let mut io = io;
+                write_frames(&mut io, &mut progress, level, TokioClock::new(), tx).await
+            };
+            let mut received = Vec::new();
+            let (written, read) = tokio::join!(write, peer.read_to_end(&mut received));
             written.unwrap();
             read.unwrap();
 
-            assert_eq!(received, [MASTER_REPLY, MASTER_REQUEST].concat()[..]);
+            assert_eq!(received, [MASTER_REPLY, MASTER_REQUEST].concat());
         })
         .await;
     }
