@@ -197,6 +197,34 @@ fn master_startup_procedure_skips_disable_unsol_if_none() {
     );
 }
 
+// catches DISABLE_UNSOLICITED or ENABLE_UNSOLICITED sent for every event class, or for the other
+// one's classes, instead of the classes configured for it
+#[test]
+fn master_startup_procedure_names_only_the_configured_classes() {
+    let disable = EventClasses::new(false, true, false);
+    let enable = EventClasses::new(true, false, true);
+    let config = AssociationConfig {
+        disable_unsol_classes: disable,
+        enable_unsol_classes: enable,
+        ..Default::default()
+    };
+    let mut seq = Sequence::default();
+    let mut harness = create_association(config);
+
+    harness.expect_write_and_respond(
+        &unsolicited_request(FunctionCode::DisableUnsolicited, disable, seq),
+        &empty_response(seq.increment()),
+    );
+    harness.expect_write_and_respond(
+        &integrity_poll_request(seq),
+        &empty_response(seq.increment()),
+    );
+    harness.expect_write_and_respond(
+        &unsolicited_request(FunctionCode::EnableUnsolicited, enable, seq),
+        &empty_response(seq.increment()),
+    );
+}
+
 // catches a DEVICE_RESTART reported during startup that waits for the rest of startup instead of
 // clearing the restart as soon as DISABLE_UNSOLICITED completes
 #[test]

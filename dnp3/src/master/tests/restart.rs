@@ -38,7 +38,7 @@ struct Case {
     expected: Result<Duration, TaskErrorKind>,
 }
 
-const CASES: [Case; 14] = [
+const CASES: [Case; 16] = [
     // g52v1 with a count of one: 2 seconds
     Case {
         restart: Restart::Cold,
@@ -50,6 +50,18 @@ const CASES: [Case; 14] = [
         restart: Restart::Warm,
         objects: &[52, 2, 0x07, 1, 0x02, 0x00],
         expected: Ok(Duration::from_millis(2)),
+    },
+    // the unit is the variation's, whatever the restart: g52v2 for a cold restart, 2 milliseconds
+    Case {
+        restart: Restart::Cold,
+        objects: &[52, 2, 0x07, 1, 0x02, 0x00],
+        expected: Ok(Duration::from_millis(2)),
+    },
+    // and g52v1 for a warm restart, 2 seconds
+    Case {
+        restart: Restart::Warm,
+        objects: &[52, 1, 0x07, 1, 0x02, 0x00],
+        expected: Ok(Duration::from_secs(2)),
     },
     // g52v1 with a 2-byte count of one: 3 seconds
     Case {
@@ -130,7 +142,7 @@ const CASES: [Case; 14] = [
 ];
 
 // catches a restart sent with the other function code, a time delay read with the wrong unit or
-// count width, and a response with anything but exactly one g52v1 or g52v2 with a count of one
+// count width, including a unit taken from the kind of restart instead of the variation, and a response with anything but exactly one g52v1 or g52v2 with a count of one
 // that isn't rejected, or rejected with the wrong error
 #[test]
 fn restart_returns_the_time_delay_of_the_response() {

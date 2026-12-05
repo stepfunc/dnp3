@@ -885,6 +885,64 @@ async fn file_and_directory_reads_through_the_handle_authenticate_first() {
     .await;
 }
 
+// catches a handle or driver that replaces only the caller's maximum file size of a file or a
+// directory read: the OPEN, which carries the block size, would still match, but a block past the
+// limit would be read. On the Tokio driver, since the tests above give the core the limits directly
+#[tokio::test(start_paused = true)]
+async fn file_and_directory_reads_through_the_handle_keep_the_maximum_file_size() {
+    watchdog(async {
+        let config = Ending::MaxFileSize.config();
+        for directory in [false, true] {
+            let mut harness = LinkHarness::new().await;
+            let association = harness.association.clone();
+            let reader = RecordingReader::default();
+            let file_reader = reader.clone().into();
+            // a directory read waits for its reply, so it runs as a task of its own
+            let read = tokio::spawn(async move {
+                if directory {
+                    let config = DirReadConfig::new()
+                        .max_block_size(config.max_block_size)
+                        .max_file_size(config.max_file_size);
+                    let entries = association.read_directory("f.txt", config, None).await;
+                    Some(entries.map(|entries| entries.len()))
+                } else {
+                    association
+                        .read_file("f.txt", config, file_reader, None)
+                        .await
+                        .unwrap();
+                    None
+                }
+            });
+
+            harness.expect_request(0, &open_request(0, 0)).await;
+            harness
+                .read(&fragment(
+                    OUTSTATION,
+                    &open_response(0, FileStatus::Success),
+                ))
+                .await;
+            harness.expect_request(1, &read_request(1, 0)).await;
+            harness
+                .read(&fragment(OUTSTATION, &Ending::MaxFileSize.response()))
+                .await;
+            harness
+                .expect_request(2, &close_request_bytes_for(0xC2, HANDLE))
+                .await;
+
+            let exceeded = FileError::from(FileErrorKind::MaxLengthExceeded);
+            let (told, returned) = if directory {
+                (vec![], Some(Err(exceeded)))
+            } else {
+                let told = vec![ReaderEvent::Opened(8), ReaderEvent::Aborted(exceeded)];
+                (told, None)
+            };
+            assert_eq!(reader.pop(), told, "directory {directory}");
+            assert_eq!(read.await.unwrap(), returned, "directory {directory}");
+        }
+    })
+    .await;
+}
+
 // catches a read request that a stopped master drops without telling the reader
 #[tokio::test(start_paused = true)]
 async fn file_read_requested_after_the_master_stops_aborts_the_reader_once() {

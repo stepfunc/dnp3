@@ -69,18 +69,23 @@ pub(crate) fn integrity_poll_request(seq: Sequence) -> Vec<u8> {
     class_scan_request(Classes::all(), seq)
 }
 
-/// `function`, ENABLE_UNSOLICITED or DISABLE_UNSOLICITED, for the three event classes
-fn unsolicited_request(function: FunctionCode, seq: Sequence) -> Vec<u8> {
-    let events = Classes::new(false, EventClasses::all());
-    request(seq, function, &class_headers(events))
+/// `function`, ENABLE_UNSOLICITED or DISABLE_UNSOLICITED, for the event classes `events`
+pub(crate) fn unsolicited_request(
+    function: FunctionCode,
+    events: EventClasses,
+    seq: Sequence,
+) -> Vec<u8> {
+    request(seq, function, &class_headers(Classes::new(false, events)))
 }
 
+/// DISABLE_UNSOLICITED for the three event classes
 pub(crate) fn disable_unsol_request(seq: Sequence) -> Vec<u8> {
-    unsolicited_request(FunctionCode::DisableUnsolicited, seq)
+    unsolicited_request(FunctionCode::DisableUnsolicited, EventClasses::all(), seq)
 }
 
+/// ENABLE_UNSOLICITED for the three event classes
 pub(crate) fn enable_unsol_request(seq: Sequence) -> Vec<u8> {
-    unsolicited_request(FunctionCode::EnableUnsolicited, seq)
+    unsolicited_request(FunctionCode::EnableUnsolicited, EventClasses::all(), seq)
 }
 
 /// A WRITE of IIN1.7 = 0, which clears the restart IIN: g80v1 with a 1-byte start-stop of 7 to 7
