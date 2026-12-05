@@ -6,14 +6,13 @@
 
 use std::cell::Cell;
 
-use crate::decode::DecodeLevel;
+use crate::decode::LinkDecodeLevel;
 use crate::link::display::LinkDisplay;
 use crate::link::error::{LinkFault, LogicError};
 use crate::link::header::Header;
 use crate::link::parser::{FramePayload, Parser};
 use crate::link::{LinkConfig, LinkReadMode};
-use crate::phys::{PhysAddr, PhysLayer};
-use crate::util::end::EndReason;
+use crate::phys::PhysAddr;
 
 use crate::link;
 use scursor::{ReadCursor, WriteCursor};
@@ -151,44 +150,6 @@ impl Reader {
         self.addr = PhysAddr::NONE;
     }
 
-    /**
-       Returns a future that keeps reading until a frame is received or an error is returned
-       This future can be dropped without losing any state.
-    */
-    pub(crate) async fn read_frame(
-        &mut self,
-        io: &mut PhysLayer,
-        payload: &mut FramePayload,
-        level: DecodeLevel,
-    ) -> Result<(Header, PhysAddr), EndReason> {
-        loop {
-            match self.step(payload)? {
-                Step::Frame(header) => {
-                    if level.link.enabled() {
-                        tracing::info!(
-                            "LINK RX - {}",
-                            LinkDisplay::new(header, payload.get(), level.link)
-                        );
-                    }
-                    return Ok((header, self.addr));
-                }
-                Step::NeedData => {}
-                Step::PartialDatagram(length) => {
-                    tracing::warn!("Partial datagram of length {length} did not contain a full link-layer frame. Resetting link-layer parser.");
-                }
-            }
-            let space = if io.is_datagram_socket() {
-                self.datagram_space()
-            } else {
-                self.write_space()
-            }
-            .map_err(LinkFault::from)?;
-            let (count, addr) = io.read(space, level.physical).await?;
-            self.wrote(count).map_err(LinkFault::from)?;
-            self.addr = addr;
-        }
-    }
-
     /// Parse the data in the buffer, and report what happened
     #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
     pub(crate) fn step(&mut self, payload: &mut FramePayload) -> Result<Step, LinkFault> {
@@ -220,31 +181,39 @@ impl Reader {
         }
     }
 
-    /// The space to read more data into, after moving the unread bytes to the start of the
-    /// buffer if it's full
+    /// The space to read more bytes into
+    ///
+    /// A datagram socket truncates a datagram that doesn't fit, so before each of its reads the
+    /// unread bytes move to the start of the buffer, lending it all the rest. That always has room
+    /// for the largest read: a stream parser leaves at most one incomplete frame unread, and a
+    /// datagram parser nothing. A stream takes what fits, so they move only once the buffer is
+    /// full.
     #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
-    pub(crate) fn write_space(&mut self) -> Result<&mut [u8], LogicError> {
-        if self.buffer.is_full() {
+    pub(crate) fn read_space(&mut self, datagram_socket: bool) -> Result<&mut [u8], LogicError> {
+        if datagram_socket || self.buffer.is_full() {
             self.buffer.shift_unread_bytes()?;
         }
         self.buffer.writable()
     }
 
-    /// The space to read a datagram into, after moving the unread bytes to the start of the buffer
+    /// Record that `count` bytes from `source` were read into [`Self::read_space`]
     ///
-    /// A datagram that doesn't fit is truncated, so this always leaves room for the largest read:
-    /// a stream reader's unread bytes are at most one incomplete frame, and a datagram reader's
-    /// buffer is empty.
+    /// Reading nothing changes nothing. A count larger than the space is rejected, leaving the
+    /// unread bytes and their source as they were.
     #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
-    pub(crate) fn datagram_space(&mut self) -> Result<&mut [u8], LogicError> {
-        self.buffer.shift_unread_bytes()?;
-        self.buffer.writable()
+    pub(crate) fn received(&mut self, count: usize, source: PhysAddr) -> Result<(), LogicError> {
+        if count == 0 {
+            return Ok(());
+        }
+        self.buffer.advance_write(count)?;
+        self.addr = source;
+        Ok(())
     }
 
-    /// Record that `count` bytes were read into [`Self::write_space`] or [`Self::datagram_space`]
-    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
-    pub(crate) fn wrote(&mut self, count: usize) -> Result<(), LogicError> {
-        self.buffer.advance_write(count)
+    /// Where the last bytes read came from, which is where the frames [`Self::step`] finds came
+    /// from
+    pub(crate) fn source(&self) -> PhysAddr {
+        self.addr
     }
 }
 
@@ -259,9 +228,26 @@ pub(crate) enum Step {
     PartialDatagram(usize),
 }
 
+// The receive step raises the frame reader's diagnostics, which keep this module as their target
+
+/// Log a frame [`Reader::step`] found
+pub(crate) fn log_frame(header: Header, payload: &[u8], level: LinkDecodeLevel) {
+    if level.enabled() {
+        tracing::info!("LINK RX - {}", LinkDisplay::new(header, payload, level));
+    }
+}
+
+/// Log a datagram that [`Reader::step`] discarded
+pub(crate) fn log_partial_datagram(length: usize) {
+    tracing::warn!("Partial datagram of length {length} did not contain a full link-layer frame. Resetting link-layer parser.");
+}
+
 #[cfg(test)]
 mod tests {
+    use std::net::SocketAddr;
+
     use super::*;
+    use crate::decode::PhysDecodeLevel;
     use crate::link::error::{FrameError, ParseError};
     use crate::link::header::AnyAddress;
     use crate::link::test_data::{
@@ -269,6 +255,8 @@ mod tests {
     };
     use crate::link::LinkErrorMode;
     use crate::phys::udp::UdpLayer;
+    use crate::phys::PhysLayer;
+    use crate::util::test_support::WallClockBound;
 
     #[test]
     fn read_buffer_rejects_advances_past_its_bounds() {
@@ -285,7 +273,7 @@ mod tests {
         assert_eq!(buffer.num_bytes_unread(), 0);
     }
 
-    async fn bound() -> (PhysLayer, std::net::SocketAddr) {
+    async fn bound() -> (PhysLayer, SocketAddr) {
         let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let local = socket.local_addr().unwrap();
         (PhysLayer::udp(UdpLayer::bound(socket)), local)
@@ -297,12 +285,25 @@ mod tests {
         (socket, addr)
     }
 
+    /// Read from `io` until the reader finds a frame, as the transport reader does, returning it
+    /// and where it came from
+    async fn read_frame(
+        reader: &mut Reader,
+        io: &mut PhysLayer,
+        payload: &mut FramePayload,
+    ) -> (Header, PhysAddr) {
+        loop {
+            if let Step::Frame(header) = reader.step(payload).unwrap() {
+                return (header, reader.source());
+            }
+            let space = reader.read_space(io.is_datagram_socket()).unwrap();
+            let (count, source) = io.read(space, PhysDecodeLevel::Nothing).await.unwrap();
+            reader.received(count, source).unwrap();
+        }
+    }
+
     async fn read(reader: &mut Reader, io: &mut PhysLayer) -> (Header, PhysAddr) {
-        let mut payload = FramePayload::new();
-        reader
-            .read_frame(io, &mut payload, DecodeLevel::nothing())
-            .await
-            .unwrap()
+        read_frame(reader, io, &mut FramePayload::new()).await
     }
 
     fn datagram_reader() -> Reader {
@@ -325,7 +326,7 @@ mod tests {
                 .collect::<Vec<_>>()
                 .concat();
             // the read buffer ends inside the last frame
-            let space = reader.datagram_space().unwrap().len();
+            let space = reader.read_space(true).unwrap().len();
             assert!(oversized.len() > space);
             assert!(oversized.len() - link::constant::MAX_LINK_FRAME_LENGTH < space);
             sender.send_to(&oversized, local).await.unwrap();
@@ -406,11 +407,11 @@ mod tests {
 
     /// read `chunk` into the reader
     fn load(reader: &mut Reader, chunk: &[u8]) -> Result<(), LogicError> {
-        let space = reader.write_space()?.get_mut(..chunk.len()).unwrap();
+        let space = reader.read_space(false)?.get_mut(..chunk.len()).unwrap();
         for (dest, src) in space.iter_mut().zip(chunk) {
             *dest = *src;
         }
-        reader.wrote(chunk.len())
+        reader.received(chunk.len(), PhysAddr::NONE)
     }
 
     /// read `chunk` into the reader, then step until it needs more data, adding the frames to
@@ -641,11 +642,10 @@ mod tests {
     /// the next frame, with its payload, and where it came from
     async fn next_frame(reader: &mut Reader, io: &mut PhysLayer) -> (Frame, PhysAddr) {
         let mut payload = FramePayload::new();
-        let read = reader.read_frame(io, &mut payload, DecodeLevel::nothing());
+        let read = read_frame(reader, io, &mut payload);
         let (header, addr) = tokio::time::timeout(std::time::Duration::from_secs(1), read)
             .await
-            .expect("no frame was read")
-            .unwrap();
+            .expect("no frame was read");
         ((header, payload.get().to_vec()), addr)
     }
 
@@ -722,9 +722,86 @@ mod tests {
         assert_eq!(reader.step(&mut payload), Ok(Step::NeedData));
         // the extra byte shows a datagram that filled the space wasn't truncated
         assert_eq!(
-            reader.datagram_space().unwrap().len(),
+            reader.read_space(true).unwrap().len(),
             link::constant::MAX_LINK_FRAME_LENGTH + 1
         );
+    }
+
+    #[test]
+    fn datagram_socket_reads_into_all_but_a_short_unread_tail_and_a_stream_after_the_tail() {
+        let _bound = WallClockBound::new();
+        let mut reader = udp_stream_reader();
+        let mut payload = FramePayload::new();
+        let size = reader.buffer.buffer.len();
+        load(&mut reader, &[ACK.bytes, &ACK.bytes[..1]].concat()).unwrap();
+        assert_eq!(reader.step(&mut payload), Ok(Step::Frame(ACK.header)));
+        assert_eq!(reader.step(&mut payload), Ok(Step::NeedData));
+
+        assert_eq!(
+            reader.read_space(false).unwrap().len(),
+            size - ACK.bytes.len() - 1
+        );
+        assert_eq!(reader.read_space(true).unwrap().len(), size - 1);
+    }
+
+    fn udp_addr(port: u16) -> PhysAddr {
+        PhysAddr::from(SocketAddr::from(([127, 0, 0, 1], port)))
+    }
+
+    /// A datagram reader that read two frames from port 1 and took the first, then lent the
+    /// space for the next read, and the space's length
+    fn holding_a_frame_from_port_1() -> (Reader, usize) {
+        let mut reader = datagram_reader();
+        let mut payload = FramePayload::new();
+        let datagram = [RESET_LINK.bytes, ACK.bytes].concat();
+        let space = reader.read_space(true).unwrap();
+        for (dest, src) in space.iter_mut().zip(&datagram) {
+            *dest = *src;
+        }
+        reader.received(datagram.len(), udp_addr(1)).unwrap();
+        assert_eq!(
+            reader.step(&mut payload),
+            Ok(Step::Frame(RESET_LINK.header))
+        );
+        let space = reader.read_space(true).unwrap().len();
+        (reader, space)
+    }
+
+    /// the reader's next frame came from port 1, and then it holds nothing
+    fn next_frame_is_from_port_1(reader: &mut Reader) {
+        let mut payload = FramePayload::new();
+        assert_eq!(reader.step(&mut payload), Ok(Step::Frame(ACK.header)));
+        assert_eq!(reader.source(), udp_addr(1));
+        assert_eq!(reader.step(&mut payload), Ok(Step::NeedData));
+    }
+
+    #[test]
+    fn reading_nothing_changes_neither_the_unread_bytes_nor_their_source() {
+        let _bound = WallClockBound::new();
+        let (mut reader, _) = holding_a_frame_from_port_1();
+        let unread = (reader.buffer.begin, reader.buffer.end);
+
+        assert_eq!(reader.received(0, udp_addr(2)), Ok(()));
+        assert_eq!((reader.buffer.begin, reader.buffer.end), unread);
+        next_frame_is_from_port_1(&mut reader);
+    }
+
+    #[test]
+    fn count_larger_than_the_space_changes_neither_the_unread_bytes_nor_their_source() {
+        let _bound = WallClockBound::new();
+        let (mut reader, space) = holding_a_frame_from_port_1();
+        let unread = (reader.buffer.begin, reader.buffer.end);
+
+        assert_eq!(
+            reader.received(space + 1, udp_addr(2)),
+            Err(LogicError::Size)
+        );
+        assert_eq!(
+            reader.received(usize::MAX, udp_addr(2)),
+            Err(LogicError::Size)
+        );
+        assert_eq!((reader.buffer.begin, reader.buffer.end), unread);
+        next_frame_is_from_port_1(&mut reader);
     }
 
     /// The frames a stream reader for `fragment_size` reads from `input` when every read fills
@@ -743,7 +820,7 @@ mod tests {
             if reader.buffer.is_full() && reader.buffer.num_bytes_unread() > 0 {
                 full_with_partial_frame = true;
             }
-            let space = reader.write_space().unwrap().len();
+            let space = reader.read_space(false).unwrap().len();
             assert_ne!(space, 0);
             let (chunk, tail) = rest.split_at_checked(space.min(rest.len())).unwrap();
             feed(&mut reader, &mut payload, chunk, &mut frames).unwrap();
@@ -1002,7 +1079,7 @@ mod tests {
                 if rest.is_empty() {
                     break;
                 }
-                let space = reader.write_space().unwrap().len();
+                let space = reader.read_space(false).unwrap().len();
                 assert_ne!(space, 0);
                 let (chunk, tail) = rest
                     .split_at_checked(space.min(*read).min(rest.len()))
