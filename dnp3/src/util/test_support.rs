@@ -7,8 +7,7 @@
 //! Test support shared across the crate: the configuration every property runs with
 //! ([`proptest_config`]), the wall-clock watchdog and the paused runtime, the wall-clock bound of a
 //! synchronous test ([`WallClockBound`]) and the poll budget of a synchronous core harness
-//! ([`Progress`]), where it stops as it moves its clock ([`Stop`]) and what it records the core
-//! sending ([`Sent`]), table rows that name themselves
+//! ([`Progress`]) and what it records the core sending ([`Sent`]), table rows that name themselves
 //! when they fail ([`named_case`]), polling a future once, link frames, outstation and TLS
 //! configurations, and timelines of the states a listener reports
 
@@ -357,27 +356,6 @@ impl Progress {
     /// budget
     pub(crate) fn waits(deadline: Option<MonotonicTime>, now: MonotonicTime) -> bool {
         deadline.is_none_or(|due| due > now)
-    }
-}
-
-/// Where a synchronous core harness moving its test clock toward a target stops next
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub(crate) enum Stop {
-    /// the core's deadline, due by the target, where the harness polls the core, as a driver
-    /// sleeping until it would
-    Deadline(MonotonicTime),
-    /// the target itself, where the harness doesn't poll the core, since a driver would still be
-    /// asleep
-    Target,
-}
-
-impl Stop {
-    /// The next stop toward `target` of a harness whose core last returned `deadline`
-    pub(crate) fn next(deadline: Option<MonotonicTime>, target: MonotonicTime) -> Self {
-        match deadline {
-            Some(due) if due <= target => Self::Deadline(due),
-            _ => Self::Target,
-        }
     }
 }
 

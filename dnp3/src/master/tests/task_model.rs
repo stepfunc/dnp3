@@ -1292,6 +1292,8 @@ fn the_model_accepts_the_master_and_rejects_known_wrong_outcomes() {
     let task = Task::User(Kind::Read);
     let mut run = execute(task, &read_with_a_rejected_fragment());
     run.check().unwrap();
+    // the read ends with its last fragment, which arrives after two waits of a TICK
+    let ended = millis(14);
 
     // the model's expectation, written out
     let read = ReadType::SinglePoll;
@@ -1320,10 +1322,7 @@ fn the_model_accepts_the_master_and_rejects_known_wrong_outcomes() {
             ..StepObs::default()
         }
     );
-    assert_eq!(
-        run.reply,
-        ReplyObs::Done(Reply::Read(Ok(())), millis(2 * TICK))
-    );
+    assert_eq!(run.reply, ReplyObs::Done(Reply::Read(Ok(())), ended));
     assert_eq!(
         run.probe,
         StepObs {
@@ -1352,7 +1351,7 @@ fn the_model_accepts_the_master_and_rejects_known_wrong_outcomes() {
     // failing the read for the request error, though it returned data
     let rejected = TaskErrorKind::RejectedByIin2(Iin::new(Iin1::new(0), Iin2::new(0x02))).into();
     run.observed[2].info = vec![AssocInfoEvent::TaskFailure(TaskType::UserRead, rejected)];
-    run.reply = ReplyObs::Done(Reply::Read(Err(rejected)), millis(2 * TICK));
+    run.reply = ReplyObs::Done(Reply::Read(Err(rejected)), ended);
     run.check().unwrap_err();
 }
 

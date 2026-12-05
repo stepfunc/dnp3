@@ -6,10 +6,6 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use scursor::WriteCursor;
-
-use crate::app::format::free_format::FreeFormat;
-use crate::app::format::write::HeaderWriter;
 use crate::app::{FileStatus, FunctionCode, Group70Var4, Group70Var5, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorKind;
@@ -181,17 +177,4 @@ pub(super) fn file_transport_response(
             file_data,
         },
     )
-}
-
-pub(crate) fn request<T: FreeFormat>(function: FunctionCode, seq: u8, variation: &T) -> Vec<u8> {
-    let mut response = [fir_and_fin(seq), function.as_u8()].to_vec();
-
-    let mut buffer: [u8; 64] = [0; 64];
-    let mut cursor = WriteCursor::new(&mut buffer);
-    let mut writer = HeaderWriter::new(&mut cursor);
-    writer.write_free_format(variation).unwrap();
-
-    response.extend_from_slice(cursor.written());
-
-    response
 }

@@ -12,27 +12,27 @@ use std::num::NonZeroUsize;
 use std::pin::pin;
 use std::time::Duration;
 
+use tokio::spawn;
 use tokio::sync::oneshot;
 
-use crate::app::{
-    FileStatus, FunctionCode, Group70Var3, Group70Var5, Iin, Iin1, Iin2, ObjectParseError,
-    Permissions, Sequence, Shutdown, Timestamp,
-};
+use crate::app::{FileStatus, FunctionCode, Iin, Iin1, Iin2, ObjectParseError, Sequence, Shutdown};
 use crate::link::EndpointAddress;
 use crate::master::error::TaskErrorKind;
 use crate::master::file::FileErrorKind;
 use crate::master::session::core_harness::MasterHarness;
 use crate::master::tasks::file::directory::DirectoryResult;
-use crate::master::tasks::file::REQUEST_ID;
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::file::auth_file::{auth_response, AUTH_REQUEST};
 use crate::master::tests::file::close_file::close_request_bytes_for;
 use crate::master::tests::file::{ReaderEvent, RecordingReader};
 use crate::master::tests::harness::link::{fragment, LinkHarness, OUTSTATION};
-use crate::master::tests::harness::requests::{empty_response, empty_response_custom_iin};
+use crate::master::tests::harness::requests::{
+    empty_response, empty_response_custom_iin, open_file_request, read_file_block_request,
+    OpenFields,
+};
 use crate::master::tests::harness::{TestApp, TestFileReader};
 use crate::master::{
-    AssociationHandle, Channel, DirReadConfig, FileAction, FileCredentials, FileError, FileMode,
+    AssociationHandle, Channel, DirReadConfig, FileAction, FileCredentials, FileError,
     FileReadConfig, TaskError, TaskType,
 };
 use crate::util::end::EndReason;
@@ -86,33 +86,19 @@ fn credentials() -> FileCredentials {
     }
 }
 
+/// The request to open "f.txt" to read with blocks of up to 256 bytes
 fn open_request(seq: u8, auth_key: u32) -> Vec<u8> {
-    super::request(
-        FunctionCode::OpenFile,
-        seq,
-        &Group70Var3 {
-            time_of_creation: Timestamp::zero(),
-            permissions: Permissions::default(),
-            auth_key,
-            file_size: 0,
-            mode: FileMode::Read,
-            max_block_size: 256,
-            request_id: REQUEST_ID,
-            file_name: "f.txt",
-        },
-    )
+    let open = OpenFields {
+        auth_key,
+        file_size: 0,
+        mode: 1,
+        max_block_size: 256,
+    };
+    open_file_request(seq, "f.txt", open)
 }
 
 fn read_request(seq: u8, block: u32) -> Vec<u8> {
-    super::request(
-        FunctionCode::Read,
-        seq,
-        &Group70Var5 {
-            file_handle: HANDLE,
-            block_number: block,
-            file_data: &[],
-        },
-    )
+    read_file_block_request(seq, HANDLE, block)
 }
 
 fn open_response(seq: u8, status: FileStatus) -> Vec<u8> {
@@ -865,7 +851,7 @@ async fn file_and_directory_reads_through_the_handle_authenticate_first() {
             let mut harness = LinkHarness::new().await;
             let association = harness.association.clone();
             // a directory read waits for its reply, so it runs as a task of its own
-            let _read = tokio::spawn(async move {
+            let _read = spawn(async move {
                 if directory {
                     let config = DirReadConfig::default();
                     let _entries = association
@@ -898,7 +884,7 @@ async fn file_and_directory_reads_through_the_handle_keep_the_maximum_file_size(
             let reader = RecordingReader::default();
             let file_reader = reader.clone().into();
             // a directory read waits for its reply, so it runs as a task of its own
-            let read = tokio::spawn(async move {
+            let read = spawn(async move {
                 if directory {
                     let config = DirReadConfig::new()
                         .max_block_size(config.max_block_size)

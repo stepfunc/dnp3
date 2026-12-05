@@ -64,7 +64,7 @@ use crate::transport::{
 };
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
-use crate::util::test_support::{poll_once, Progress, Sent, Stop, WallClockBound};
+use crate::util::test_support::{poll_once, Progress, Sent, WallClockBound};
 
 /// The address of the association's outstation
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
@@ -511,13 +511,14 @@ impl MasterHarness {
     }
 
     fn step(&mut self, target: Duration, progress: &mut Progress) -> bool {
-        match Stop::next(self.deadline, MonotonicTime::from_elapsed(target)) {
-            Stop::Deadline(due) => {
+        let target_time = MonotonicTime::from_elapsed(target);
+        match self.deadline.filter(|due| *due <= target_time) {
+            Some(due) => {
                 self.elapsed = self.elapsed.max(due.to_elapsed());
                 self.run_until_idle(progress);
                 false
             }
-            Stop::Target => {
+            None => {
                 self.elapsed = self.elapsed.max(target);
                 true
             }
@@ -614,7 +615,7 @@ impl MasterHarness {
     }
 
     /// Like [`Self::expect_write`], for a link status request
-    pub(crate) fn expect_link_status(&mut self) {
+    pub(crate) fn expect_link_status_request(&mut self) {
         self.expect_sent(self.address, Sent::LinkStatusRequest);
     }
 
@@ -633,11 +634,19 @@ impl MasterHarness {
         assert_eq!(self.sent.front(), None);
     }
 
-    /// Run the core for `duration` and check that it sends nothing, not even a link status request.
-    /// Unlike the outstation harness's, it leaves the callbacks to the test
+    /// Run the core for `duration` and check that it sends nothing, not even a link status request,
+    /// and makes no read or association callback meanwhile. Unlike the outstation harness's, it
+    /// leaves callbacks made before it to the test
     pub(crate) fn expect_silence_for(&mut self, duration: Duration) {
+        let callbacks = self.callbacks_received();
         self.advance(duration);
         self.expect_nothing_sent();
+        assert_eq!(self.callbacks_received(), callbacks);
+    }
+
+    /// How many read and association callbacks the test hasn't popped yet
+    fn callbacks_received(&self) -> (usize, usize) {
+        (self.read_events.len(), self.assoc_events.len())
     }
 }
 

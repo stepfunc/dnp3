@@ -4,15 +4,13 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::{
-    FileStatus, FunctionCode, Group70Var2, Group70Var3, PermissionSet, Permissions, Sequence,
-    Timestamp,
-};
+use crate::app::{FileStatus, FunctionCode, Group70Var2, PermissionSet, Permissions, Sequence};
 
 use crate::master::error::TaskErrorKind;
 use crate::master::file::FileErrorKind;
-use crate::master::tasks::file::REQUEST_ID;
-use crate::master::tests::harness::requests::free_format_response;
+use crate::master::tests::harness::requests::{
+    free_format_response, open_file_request, OpenFields,
+};
 use crate::master::{AuthKey, FileHandle, FileMode, OpenFile, TaskType};
 
 // catches a request that misplaces any of its fields, and an open file taken from the wrong fields
@@ -109,18 +107,11 @@ fn open_fails_on_a_bad_status_or_an_unexpected_variation() {
 /// The request to open "test.txt", 42 bytes, to write with blocks of up to 512 bytes, with
 /// sequence 0
 fn write_request() -> Vec<u8> {
-    super::request(
-        FunctionCode::OpenFile,
-        0,
-        &Group70Var3 {
-            time_of_creation: Timestamp::zero(),
-            permissions: Permissions::default(),
-            auth_key: AuthKey::none().into(),
-            file_size: 42,
-            mode: FileMode::Write,
-            max_block_size: 512,
-            request_id: REQUEST_ID,
-            file_name: "test.txt",
-        },
-    )
+    let open = OpenFields {
+        auth_key: 0,
+        file_size: 42,
+        mode: 2,
+        max_block_size: 512,
+    };
+    open_file_request(0, "test.txt", open)
 }

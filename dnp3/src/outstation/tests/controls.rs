@@ -306,14 +306,19 @@ fn control_event(function: FunctionCode, index: u16) -> Event {
 fn control_limits_hold_past_65535_controls_in_a_request() {
     for case in LARGE_REQUESTS {
         named_case(case.name, || {
+            let responds = case.function != FunctionCode::DirectOperateNoResponse;
             let mut config = get_default_config();
             config.rx_buffer_size = BufferSize::new(400_000).unwrap();
-            config.solicited_buffer_size = BufferSize::new(400_000).unwrap();
+            // only a response echoes the controls; a no-ack keeps the default transmit buffers,
+            // so its request is admitted by the receive buffer alone
+            if responds {
+                config.solicited_buffer_size = BufferSize::new(400_000).unwrap();
+            }
             config.max_controls_per_request = case.limit;
             let mut harness = new_harness(config);
 
             harness.send_and_process(&request_with_65546_controls(0, case.function));
-            if case.function != FunctionCode::DirectOperateNoResponse {
+            if responds {
                 harness.next_response();
             }
 

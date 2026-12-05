@@ -19,11 +19,11 @@ use crate::master::session::core_harness::{
 };
 use crate::master::tests::harness::requests::{
     class, class_scan_request, clear_restart_iin, empty_response, empty_response_custom_iin,
-    enable_unsol_request, integrity_poll_request, response, solicited_confirm, unsol_confirm,
-    unsol_null, unsol_null_custom_iin,
+    enable_unsol_request, integrity_poll_request, record_current_time, response, solicited_confirm,
+    unsol_confirm, unsol_null, unsol_null_custom_iin, write_last_recorded_time,
 };
 use crate::master::tests::harness::{AssocInfoEvent, TestTime};
-use crate::master::tests::time_sync::{record_current_time, write_last_recorded_time, NEED_TIME};
+use crate::master::tests::time_sync::NEED_TIME;
 use crate::master::{Classes, TaskType, TimeSyncProcedure};
 use crate::util::test_support::named_case;
 
@@ -54,7 +54,7 @@ fn started_and_reporting(config: AssociationConfig, iin: Iin) -> (MasterHarness,
 /// Nothing is sent until the default keep-alive, 60 seconds after the outstation was last heard
 fn expect_nothing_until_the_keep_alive(harness: &mut MasterHarness) {
     harness.advance(secs(60));
-    harness.expect_link_status();
+    harness.expect_link_status_request();
 }
 
 // catches an integrity scan started by EVENT_BUFFER_OVERFLOW whatever the config says, or never

@@ -11,16 +11,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use scursor::WriteCursor;
-
 use super::harness::link::{LinkHarness, MASTER, OTHER, OUTSTATION};
 use super::harness::requests::*;
 use super::harness::{AssocInfoEvent, TestTime};
-use crate::app::format::write::start_request;
-use crate::app::variations::{Group50Var1, Group50Var3};
 use crate::app::{
-    ControlField, FunctionCode, Iin, Iin1, Iin2, ObjectParseError, RetryStrategy, Sequence,
-    Timestamp,
+    FunctionCode, Iin, Iin1, Iin2, ObjectParseError, RetryStrategy, Sequence, Timestamp,
 };
 use crate::decode::DecodeLevel;
 use crate::link::{LinkConfig, LinkErrorMode};
@@ -29,7 +24,7 @@ use crate::master::error::{TaskErrorKind, TimeSyncErrorKind};
 use crate::master::session::core::MasterCore;
 use crate::master::session::core_harness::{create_association_with_time, MasterHarness};
 use crate::master::session::task::MasterTask;
-use crate::master::test_fixtures::{fragment_addr, SYSTEM_TIME};
+use crate::master::test_fixtures::fragment_addr;
 use crate::master::{
     EventClasses, MasterApplication, MasterChannel, MasterChannelConfig, MasterConfig, NoReader,
     ReadHandler, ReadRequest, TaskError, TaskType, TimeSyncProcedure,
@@ -70,43 +65,6 @@ fn harness_without_time(
         create_association_with_time(config(auto_time_sync), time),
         count,
     )
-}
-
-fn empty_request(function: FunctionCode, seq: Sequence) -> Vec<u8> {
-    let mut buffer = [0; 2];
-    let mut cursor = WriteCursor::new(&mut buffer);
-    start_request(ControlField::request(seq), function, &mut cursor).unwrap();
-    cursor.written().to_vec()
-}
-
-pub(super) fn record_current_time(seq: Sequence) -> Vec<u8> {
-    empty_request(FunctionCode::RecordCurrentTime, seq)
-}
-
-fn delay_measure(seq: Sequence) -> Vec<u8> {
-    empty_request(FunctionCode::DelayMeasure, seq)
-}
-
-pub(super) fn write_last_recorded_time(seq: Sequence) -> Vec<u8> {
-    let mut buffer = [0; 32];
-    let mut cursor = WriteCursor::new(&mut buffer);
-    let mut writer =
-        start_request(ControlField::request(seq), FunctionCode::Write, &mut cursor).unwrap();
-    writer
-        .write_count_of_one(Group50Var3 { time: SYSTEM_TIME })
-        .unwrap();
-    cursor.written().to_vec()
-}
-
-fn write_absolute_time(seq: Sequence) -> Vec<u8> {
-    let mut buffer = [0; 32];
-    let mut cursor = WriteCursor::new(&mut buffer);
-    let mut writer =
-        start_request(ControlField::request(seq), FunctionCode::Write, &mut cursor).unwrap();
-    writer
-        .write_count_of_one(Group50Var1 { time: SYSTEM_TIME })
-        .unwrap();
-    cursor.written().to_vec()
 }
 
 /// An empty response with sequence `seq` that carries `objects`
@@ -531,7 +489,7 @@ fn sync_time_then_finish_startup(harness: &mut MasterHarness, seq: &mut Sequence
     );
 
     harness.advance(KEEP_ALIVE);
-    harness.expect_link_status();
+    harness.expect_link_status_request();
 }
 
 // catches a startup that runs the integrity scan before the time sync the outstation asked for

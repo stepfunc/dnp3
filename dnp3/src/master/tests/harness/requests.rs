@@ -4,17 +4,18 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! The requests the master suites expect the master to send, and the responses they answer them
-//! with
+//! Requests the master suites expect the master to send, and responses they answer them with
 //!
-//! The requests are written byte for byte, not with the writers the master uses, so a writer that
-//! puts a header in the wrong place or order fails the suites as well as its own unit tests.
+//! Every request here is written byte for byte, not with the writers the master uses, so a writer
+//! that puts a header in the wrong place or order fails the suites as well as its own unit tests.
+//! A response is only a stimulus, so a free-format one is written with the master's writer.
 
 use scursor::WriteCursor;
 
 use crate::app::format::free_format::FreeFormat;
 use crate::app::format::write::HeaderWriter;
 use crate::app::{ControlField, FunctionCode, Iin, Iin1, Iin2, Sequence};
+use crate::master::test_fixtures::SYSTEM_TIME;
 use crate::master::{Classes, EventClasses, ReadRequest};
 
 /// A request from the master with sequence `seq`, in one fragment, with `function` and `objects`
@@ -64,9 +65,14 @@ pub(crate) fn class_0_request(seq: Sequence) -> Vec<u8> {
     class_scan_request(class(0), seq)
 }
 
-/// A READ of every class, as the default startup integrity scan sends
+/// A READ of every class, as the default startup integrity scan sends: g60v2, v3, v4 and then v1,
+/// each for all objects
 pub(crate) fn integrity_poll_request(seq: Sequence) -> Vec<u8> {
-    class_scan_request(Classes::all(), seq)
+    request(
+        seq,
+        FunctionCode::Read,
+        &[60, 2, 0x06, 60, 3, 0x06, 60, 4, 0x06, 60, 1, 0x06],
+    )
 }
 
 /// `function`, ENABLE_UNSOLICITED or DISABLE_UNSOLICITED, for the event classes `events`
@@ -78,19 +84,111 @@ pub(crate) fn unsolicited_request(
     request(seq, function, &class_headers(Classes::new(false, events)))
 }
 
-/// DISABLE_UNSOLICITED for the three event classes
+/// The g60 headers of the three event classes, each for all objects
+const ALL_EVENT_CLASSES: [u8; 9] = [60, 2, 0x06, 60, 3, 0x06, 60, 4, 0x06];
+
+/// DISABLE_UNSOLICITED for the three event classes, as the master sends by default
 pub(crate) fn disable_unsol_request(seq: Sequence) -> Vec<u8> {
-    unsolicited_request(FunctionCode::DisableUnsolicited, EventClasses::all(), seq)
+    request(seq, FunctionCode::DisableUnsolicited, &ALL_EVENT_CLASSES)
 }
 
-/// ENABLE_UNSOLICITED for the three event classes
+/// ENABLE_UNSOLICITED for the three event classes, as the master sends by default
 pub(crate) fn enable_unsol_request(seq: Sequence) -> Vec<u8> {
-    unsolicited_request(FunctionCode::EnableUnsolicited, EventClasses::all(), seq)
+    request(seq, FunctionCode::EnableUnsolicited, &ALL_EVENT_CLASSES)
 }
 
 /// A WRITE of IIN1.7 = 0, which clears the restart IIN: g80v1 with a 1-byte start-stop of 7 to 7
 pub(crate) fn clear_restart_iin(seq: Sequence) -> Vec<u8> {
     request(seq, FunctionCode::Write, &[80, 1, 0x00, 7, 7, 0x00])
+}
+
+/// RECORD_CURRENT_TIME, which has no objects
+pub(crate) fn record_current_time(seq: Sequence) -> Vec<u8> {
+    request(seq, FunctionCode::RecordCurrentTime, &[])
+}
+
+/// DELAY_MEASURE, which has no objects
+pub(crate) fn delay_measure(seq: Sequence) -> Vec<u8> {
+    request(seq, FunctionCode::DelayMeasure, &[])
+}
+
+/// A WRITE of [`SYSTEM_TIME`] as the last recorded time, g50v3
+pub(crate) fn write_last_recorded_time(seq: Sequence) -> Vec<u8> {
+    write_system_time(seq, 3)
+}
+
+/// A WRITE of [`SYSTEM_TIME`] as the absolute time, g50v1
+pub(crate) fn write_absolute_time(seq: Sequence) -> Vec<u8> {
+    write_system_time(seq, 1)
+}
+
+/// A WRITE of [`SYSTEM_TIME`] as g50 `variation`, with a one-byte count of one: its 48 bits, least
+/// significant byte first
+fn write_system_time(seq: Sequence, variation: u8) -> Vec<u8> {
+    let mut objects = vec![50, variation, 0x07, 1];
+    objects.extend_from_slice(&SYSTEM_TIME.raw_value().to_le_bytes()[..6]);
+    request(seq, FunctionCode::Write, &objects)
+}
+
+/// `function` with one CROB that latches output 3 on, pulsed once for 1000 ms on and 1000 ms off:
+/// g12v1 with a two-byte count of one and a two-byte index
+pub(crate) fn latch_on_3_request(function: FunctionCode, seq: u8) -> Vec<u8> {
+    let crob = [
+        12, 1, 0x28, 1, 0, 3, 0, // header, count and index
+        0x03, 1, 0xE8, 0x03, 0, 0, 0xE8, 0x03, 0, 0, 0x00, // LATCH_ON, count, on, off, status
+    ];
+    request(Sequence::new(seq), function, &crob)
+}
+
+/// OPEN_FILE of `name` with the master's request ID, no time of creation and no permissions:
+/// one g70v3 in free format, whose fixed fields end 26 bytes in, where the name starts
+pub(crate) fn open_file_request(seq: u8, name: &str, open: OpenFields) -> Vec<u8> {
+    let name_size = u16::try_from(name.len()).unwrap();
+    let mut object = Vec::new();
+    object.extend_from_slice(&26u16.to_le_bytes());
+    object.extend_from_slice(&name_size.to_le_bytes());
+    object.extend_from_slice(&[0; 6]); // time of creation
+    object.extend_from_slice(&[0; 2]); // permissions
+    object.extend_from_slice(&open.auth_key.to_le_bytes());
+    object.extend_from_slice(&open.file_size.to_le_bytes());
+    object.extend_from_slice(&open.mode.to_le_bytes());
+    object.extend_from_slice(&open.max_block_size.to_le_bytes());
+    object.extend_from_slice(b"SF"); // the request ID
+    object.extend_from_slice(name.as_bytes());
+    request(
+        Sequence::new(seq),
+        FunctionCode::OpenFile,
+        &free_format(70, 3, &object),
+    )
+}
+
+/// The fields of an [`open_file_request`] a test chooses
+pub(crate) struct OpenFields {
+    pub(crate) auth_key: u32,
+    pub(crate) file_size: u32,
+    /// 1 to read, 2 to write
+    pub(crate) mode: u16,
+    pub(crate) max_block_size: u16,
+}
+
+/// A READ of `block` of the file with `handle`: one g70v5 in free format, without data
+pub(crate) fn read_file_block_request(seq: u8, handle: u32, block: u32) -> Vec<u8> {
+    let mut object = handle.to_le_bytes().to_vec();
+    object.extend_from_slice(&block.to_le_bytes());
+    request(
+        Sequence::new(seq),
+        FunctionCode::Read,
+        &free_format(70, 5, &object),
+    )
+}
+
+/// One object of `group` and `variation` with a one-byte count of one and its two-byte size
+fn free_format(group: u8, variation: u8, object: &[u8]) -> Vec<u8> {
+    let size = u16::try_from(object.len()).unwrap();
+    let mut header = vec![group, variation, 0x5B, 1];
+    header.extend_from_slice(&size.to_le_bytes());
+    header.extend_from_slice(object);
+    header
 }
 
 pub(crate) fn solicited_confirm(seq: Sequence) -> Vec<u8> {

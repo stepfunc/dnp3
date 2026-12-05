@@ -12,7 +12,6 @@ use std::time::Duration;
 use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::FunctionCode;
 use crate::link::header::BroadcastConfirmMode;
-use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{
     Add, BinaryInputConfig, Database, EventClass, Update, UpdateOptions,
 };
@@ -64,39 +63,16 @@ fn direct_operate(seq: u8, con: bool, iin1: u8) -> (Vec<u8>, Vec<u8>) {
     (request, control_response(con, seq, iin1, status::SUCCESS))
 }
 
-/// A state where a request is answered without waiting for a confirm, so a repeat of the last
-/// request gets the stored response
-struct RepeatState {
-    name: &'static str,
-    config: fn() -> OutstationConfig,
-    /// how a new harness gets there
-    enter: fn(&mut CoreHarness),
-}
-
-fn stay_idle(_: &mut CoreHarness) {}
-
-const IDLE_AND_UNSOLICITED_CONFIRM_WAIT: [RepeatState; 2] = [
-    RepeatState {
-        name: "idle",
-        config: get_default_config,
-        enter: stay_idle,
-    },
-    RepeatState {
-        name: "unsolicited confirm wait",
-        config: get_default_unsolicited_config,
-        enter: enter_unsolicited_confirm_wait,
-    },
-];
-
-/// Run `test` on a new harness in idle, and on another in the unsolicited confirm wait
+/// Run `test` on a new harness in idle, and on another in the unsolicited confirm wait: the states
+/// where a request is answered without waiting for a confirm, so a repeat of the last request gets
+/// the stored response
 fn in_idle_and_the_unsolicited_confirm_wait<F: Fn(&mut CoreHarness)>(test: F) {
-    for state in IDLE_AND_UNSOLICITED_CONFIRM_WAIT {
-        named_case(state.name, || {
-            let mut harness = new_harness((state.config)());
-            (state.enter)(&mut harness);
-            test(&mut harness);
-        });
-    }
+    named_case("idle", || test(&mut new_harness(get_default_config())));
+    named_case("unsolicited confirm wait", || {
+        let mut harness = new_harness(get_default_unsolicited_config());
+        enter_unsolicited_confirm_wait(&mut harness);
+        test(&mut harness);
+    });
 }
 
 // ---------- repeats and malformed requests ----------

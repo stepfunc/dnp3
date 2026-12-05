@@ -44,6 +44,11 @@ impl ReadEventQueue {
         std::mem::take(&mut *guard)
     }
 
+    /// How many callbacks were received since the last [`Self::pop`]
+    pub(crate) fn len(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+
     /// How many of the callbacks received since the last [`Self::pop`] are `event`, leaving them
     /// in the queue
     pub(crate) fn count(&self, event: ReadEvent) -> usize {
@@ -162,6 +167,11 @@ impl AssocInfoEventQueue {
     pub(crate) fn pop(&mut self) -> Vec<AssocInfoEvent> {
         let mut guard = self.0.lock().unwrap();
         std::mem::take(&mut *guard)
+    }
+
+    /// How many callbacks were received since the last [`Self::pop`]
+    pub(crate) fn len(&self) -> usize {
+        self.0.lock().unwrap().len()
     }
 }
 

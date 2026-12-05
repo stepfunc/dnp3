@@ -57,7 +57,7 @@ use crate::transport::real::sequence::Sequence;
 use crate::transport::real::writer::{format_segment, Position};
 use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
-use crate::util::test_support::{poll_once, Progress, Sent, Stop, WallClockBound};
+use crate::util::test_support::{poll_once, Progress, Sent, WallClockBound};
 use crate::util::{chunks, div_ceil};
 
 /// the decode level the core logs at: requests and responses in the most detail, frames not at all
@@ -336,17 +336,18 @@ impl CoreHarness {
     }
 
     /// Move the test clock one step toward `target`: to the core's next deadline if it's due by
-    /// then, polling the core there, and otherwise to `target`, without polling it; returns whether
-    /// the clock reached `target`. A callback the poll makes may move the clock past the deadline,
-    /// as a slow application would
+    /// then, polling the core there, and otherwise to `target`, without polling it. Returns whether
+    /// the clock reached `target` without polling, so a deadline at `target` itself is polled and
+    /// returns false. A callback the poll makes may move the clock past the deadline, as a slow
+    /// application would
     fn step(&mut self, target: MonotonicTime, progress: &mut Progress) -> bool {
-        match Stop::next(self.deadline, target) {
-            Stop::Deadline(due) => {
+        match self.deadline.filter(|due| *due <= target) {
+            Some(due) => {
                 self.set_time(due);
                 self.run_until_idle(progress);
                 false
             }
-            Stop::Target => {
+            None => {
                 self.set_time(target);
                 true
             }
@@ -464,7 +465,7 @@ impl CoreHarness {
     }
 
     /// Run the core for `duration` and check that it sends nothing, not even a link status request,
-    /// and makes no callbacks
+    /// and that no callback is left that the test hasn't examined, whether made before or during it
     pub(crate) fn expect_silence_for(&mut self, duration: Duration) {
         self.advance(duration);
         self.expect_nothing_sent();
