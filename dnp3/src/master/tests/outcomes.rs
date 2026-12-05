@@ -7,6 +7,10 @@
 //! The outcome of every kind of task with a response, as its requester and the
 //! application's diagnostics see it, for each way the task can end, and how responses that don't
 //! belong to the task are handled while it waits
+//!
+//! The tables run on the synchronous core harness. How the Tokio driver ends a session, drains
+//! the handles' queue at shutdown, and fails a task whose write fails runs on the driver, at the
+//! end of the file.
 
 use std::io::ErrorKind;
 use std::pin::pin;
@@ -15,42 +19,51 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::task::JoinHandle;
-use tokio::time::Instant;
 
 use crate::app::attr::{var, AttrSet, BadAttribute, OwnedAttrValue, OwnedAttribute};
 use crate::app::control::{Group12Var1, OpType};
 use crate::app::{
     ControlField, FileStatus, FileType, FunctionCode, Group70Var2, Group70Var6, Group70Var7, Iin,
-    Iin1, Iin2, ObjectParseError, Permissions, Sequence, Timestamp, Variation,
+    Iin1, Iin2, ObjectParseError, PermissionSet, Permissions, Sequence, Timestamp, Variation,
 };
-use crate::link::EndpointAddress;
+use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode};
 use crate::master::association::AssociationConfig;
 use crate::master::error::{
     AssociationErrorKind, BadEncoding, CommandResponseError, PollErrorKind, TaskErrorKind,
 };
 use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
+use crate::master::session::core_harness::{
+    create_association, create_association_with_time, MasterHarness, Sent, Transmission,
+};
+use crate::master::session::task::MasterTask;
+use crate::master::test_fixtures::Slot;
 use crate::master::tests::file::{
     file_status_response, file_transport_response, last_block, response as file_response,
     ReaderEvent, RecordingReader,
 };
+use crate::master::tests::harness::link::{fragment, master_config, LinkHarness};
 use crate::master::tests::harness::requests::{
-    analog_event, disable_unsol_request, empty_response, empty_response_custom_iin,
-    integrity_poll_request, response, solicited_confirm, unsol_confirm, unsol_with_data, with_con,
+    analog_event, class_0, class_0_request, disable_unsol_request, empty_response,
+    empty_response_custom_iin, integrity_poll_request, response, solicited_confirm, unsol_confirm,
+    unsol_with_data, with_con,
 };
 use crate::master::tests::harness::{
-    create_association, create_association_with_time, AssocInfoEvent, Entry, Gate, Log, ReadEvent,
-    TestApp, TestFileReader, TestHarness, TestTime,
+    barrier, AssocInfoEvent, AssocInfoEventQueue, Entry, Gate, Log, ReadEvent, TestApp,
+    TestFileReader, TestTime,
 };
 use crate::master::{
     AssociationHandle, AuthKey, BlockNumber, Classes, CommandBuilder, CommandError, CommandHeaders,
-    CommandMode, CommandSupport, DeadBandHeader, DirReadConfig, FileCredentials, FileError,
-    FileHandle, FileMode, FileReadConfig, MasterChannel, OpenFile, ReadRequest, ReadType, Request,
-    TaskError, TaskType, TimeSyncError, TimeSyncProcedure,
+    CommandMode, CommandSupport, DeadBandHeader, DirReadConfig, EventClasses, FileCredentials,
+    FileError, FileHandle, FileMode, FileReadConfig, MasterChannel, MasterChannelConfig,
+    MasterConfig, OpenFile, ReadRequest, ReadType, Request, TaskError, TaskType, TimeSyncError,
+    TimeSyncProcedure,
 };
-use crate::util::end::IoFault;
-use crate::util::lifecycle::{RunError, StopReason};
-use crate::util::test_support::{poll_once, watchdog};
+use crate::phys::PhysLayer;
+use crate::util::channel::DEFAULT_QUEUE_SIZE;
+use crate::util::end::{EndReason, IoFault};
+use crate::util::lifecycle::{Enabled, RunError, StopReason};
+use crate::util::test_support::{named_case, poll_once, watchdog};
 
 pub(super) const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
 pub(super) const OTHER: EndpointAddress = EndpointAddress::raw(2048);
@@ -69,6 +82,56 @@ fn echo(request: &[u8]) -> Vec<u8> {
     let mut response = vec![0xC0 | (request[0] & 0x0F), 0x81, 0x00, 0x00];
     response.extend_from_slice(&request[2..]);
     response
+}
+
+/// The request of [`Kind::EmptyResponse`]
+fn immediate_freeze() -> Request {
+    Request::new().add_all_objects(Variation::Group20Var0)
+}
+
+/// The headers of [`Kind::DeadBands`]
+fn dead_bands() -> Vec<DeadBandHeader> {
+    vec![DeadBandHeader::group34_var1_u8(vec![(1, 100)])]
+}
+
+/// The credentials of [`Kind::AuthFile`]
+fn credentials() -> FileCredentials {
+    FileCredentials {
+        user_name: "user".to_string(),
+        password: "pass".to_string(),
+    }
+}
+
+// The arguments of the file requests. Each request has its own path, and none of the arguments is
+// a default, so a handle or driver that drops one, or replaces it with a constant, makes another
+// request than the core harness does
+const OPEN_PATH: &str = "open.txt";
+const OPEN_AUTH_KEY: u32 = 0x01020304;
+const OPEN_FILE_SIZE: u32 = 0x0A0B0C0D;
+const OPEN_MAX_BLOCK_SIZE: u16 = 0x0E0F;
+const INFO_PATH: &str = "info.txt";
+const DIRECTORY_PATH: &str = "dir";
+
+/// The permissions of [`Kind::OpenFile`]
+fn open_permissions() -> Permissions {
+    Permissions::same(PermissionSet::all())
+}
+
+/// The block of [`Kind::WriteFileBlock`]: the last, block 2
+fn final_block() -> BlockNumber {
+    let mut block = BlockNumber::default();
+    block.increment().unwrap();
+    block.increment().unwrap();
+    block.set_last();
+    block
+}
+
+/// The limits of [`Kind::ReadDirectory`]
+fn directory_config() -> DirReadConfig {
+    DirReadConfig {
+        max_block_size: 300,
+        max_file_size: 100,
+    }
 }
 
 /// The kinds of task that wait for a response, as requested through the API
@@ -122,16 +185,26 @@ pub(super) enum Reply {
     Directory(Result<usize, FileError>),
 }
 
+/// The result of a request made of the core harness, as a [`Reply`] once the core completes it
+pub(super) struct Pending(Box<dyn Fn() -> Option<Reply>>);
+
+impl Pending {
+    fn new<T: 'static>(slot: Slot<T>, reply: fn(T) -> Reply) -> Self {
+        Self(Box::new(move || slot.take().map(reply)))
+    }
+
+    pub(super) fn take(&self) -> Option<Reply> {
+        (self.0)()
+    }
+}
+
 impl Kind {
-    pub(super) fn spawn(self, mut association: AssociationHandle<TestApp>) -> JoinHandle<Reply> {
+    /// Make the request through `association` on the Tokio driver
+    fn spawn(self, mut association: AssociationHandle<TestApp>) -> JoinHandle<Reply> {
         tokio::spawn(async move {
             let association = &mut association;
             match self {
-                Kind::Read => Reply::Read(
-                    association
-                        .read(ReadRequest::new().add_classes(Classes::class0()))
-                        .await,
-                ),
+                Kind::Read => Reply::Read(association.read(class_0()).await),
                 Kind::DirectOperate => Reply::Command(
                     association
                         .operate(CommandMode::DirectOperate, crob())
@@ -147,36 +220,29 @@ impl Kind {
                     association
                         .send_and_expect_empty_response(
                             FunctionCode::ImmediateFreeze,
-                            Request::new().add_all_objects(Variation::Group20Var0),
+                            immediate_freeze(),
                         )
                         .await,
                 ),
-                Kind::DeadBands => Reply::Write(
-                    association
-                        .write_dead_bands(vec![DeadBandHeader::group34_var1_u8(vec![(1, 100)])])
-                        .await,
-                ),
+                Kind::DeadBands => Reply::Write(association.write_dead_bands(dead_bands()).await),
                 Kind::TimeSync => {
                     Reply::TimeSync(association.synchronize_time(TimeSyncProcedure::Lan).await)
                 }
                 Kind::AuthFile => Reply::AuthKey(
                     association
-                        .get_file_auth_key(FileCredentials {
-                            user_name: "user".to_string(),
-                            password: "pass".to_string(),
-                        })
+                        .get_file_auth_key(credentials())
                         .await
                         .map(u32::from),
                 ),
                 Kind::OpenFile => Reply::Open(
                     association
                         .open_file(
-                            "f.txt",
-                            AuthKey::none(),
-                            Permissions::default(),
-                            0,
-                            FileMode::Read,
-                            1024,
+                            OPEN_PATH,
+                            AuthKey::new(OPEN_AUTH_KEY),
+                            open_permissions(),
+                            OPEN_FILE_SIZE,
+                            FileMode::Append,
+                            OPEN_MAX_BLOCK_SIZE,
                         )
                         .await,
                 ),
@@ -185,27 +251,79 @@ impl Kind {
                 }
                 Kind::WriteFileBlock => Reply::File(
                     association
-                        .write_file_block(
-                            FileHandle::new(HANDLE),
-                            BlockNumber::default(),
-                            vec![1, 2, 3],
-                        )
+                        .write_file_block(FileHandle::new(HANDLE), final_block(), vec![1, 2, 3])
                         .await,
                 ),
                 Kind::GetFileInfo => Reply::Info(
                     association
-                        .get_file_info("f.txt")
+                        .get_file_info(INFO_PATH)
                         .await
                         .map(|info| (info.name, info.size)),
                 ),
                 Kind::ReadDirectory => Reply::Directory(
                     association
-                        .read_directory("dir", DirReadConfig::default(), None)
+                        .read_directory(DIRECTORY_PATH, directory_config(), None)
                         .await
                         .map(|entries| entries.len()),
                 ),
             }
         })
+    }
+
+    /// Make the same request as [`Self::spawn`] of the core harness's association
+    pub(super) fn request(self, harness: &mut MasterHarness) -> Pending {
+        match self {
+            Kind::Read => Pending::new(harness.read(class_0()), Reply::Read),
+            Kind::DirectOperate => Pending::new(
+                harness.operate(CommandMode::DirectOperate, crob()),
+                Reply::Command,
+            ),
+            Kind::SelectBeforeOperate => Pending::new(
+                harness.operate(CommandMode::SelectBeforeOperate, crob()),
+                Reply::Command,
+            ),
+            Kind::ColdRestart => Pending::new(harness.cold_restart(), Reply::Restart),
+            Kind::EmptyResponse => Pending::new(
+                harness.send_and_expect_empty_response(
+                    FunctionCode::ImmediateFreeze,
+                    immediate_freeze(),
+                ),
+                Reply::Write,
+            ),
+            Kind::DeadBands => Pending::new(harness.write_dead_bands(dead_bands()), Reply::Write),
+            Kind::TimeSync => Pending::new(
+                harness.synchronize_time(TimeSyncProcedure::Lan),
+                Reply::TimeSync,
+            ),
+            Kind::AuthFile => Pending::new(harness.get_file_auth_key(credentials()), |result| {
+                Reply::AuthKey(result.map(u32::from))
+            }),
+            Kind::OpenFile => Pending::new(
+                harness.open_file(
+                    OPEN_PATH,
+                    AuthKey::new(OPEN_AUTH_KEY),
+                    open_permissions(),
+                    OPEN_FILE_SIZE,
+                    FileMode::Append,
+                    OPEN_MAX_BLOCK_SIZE,
+                ),
+                Reply::Open,
+            ),
+            Kind::CloseFile => {
+                Pending::new(harness.close_file(FileHandle::new(HANDLE)), Reply::File)
+            }
+            Kind::WriteFileBlock => Pending::new(
+                harness.write_file_block(FileHandle::new(HANDLE), final_block(), vec![1, 2, 3]),
+                Reply::File,
+            ),
+            Kind::GetFileInfo => Pending::new(harness.get_file_info(INFO_PATH), |result| {
+                Reply::Info(result.map(|info| (info.name, info.size)))
+            }),
+            Kind::ReadDirectory => Pending::new(
+                harness.read_directory(DIRECTORY_PATH, directory_config(), None),
+                |result| Reply::Directory(result.map(|entries| entries.len())),
+            ),
+        }
     }
 
     pub(super) fn task_type(self) -> TaskType {
@@ -355,8 +473,8 @@ impl Kind {
 
     /// Answer the first request, and any requests after it, until the task succeeds, with CON set
     /// in every response if `con`. Returns the sequence number of the last request.
-    async fn finish(self, harness: &mut TestHarness, request: &[u8], con: bool) -> Sequence {
-        answer(harness, con, self.first_response(request)).await;
+    fn finish(self, harness: &mut MasterHarness, request: &[u8], con: bool) -> Sequence {
+        answer(harness, con, self.first_response(request));
         match self {
             Kind::Read
             | Kind::DirectOperate
@@ -369,55 +487,55 @@ impl Kind {
             | Kind::WriteFileBlock
             | Kind::GetFileInfo => Sequence::new(0),
             Kind::SelectBeforeOperate => {
-                let operate = next_request(harness, 1, FunctionCode::Operate).await;
-                answer(harness, con, echo(&operate)).await;
+                let operate = next_request(harness, 1, FunctionCode::Operate);
+                answer(harness, con, echo(&operate));
                 Sequence::new(1)
             }
             Kind::TimeSync => {
-                next_request(harness, 1, FunctionCode::Write).await;
-                answer(harness, con, empty_response(Sequence::new(1))).await;
+                next_request(harness, 1, FunctionCode::Write);
+                answer(harness, con, empty_response(Sequence::new(1)));
                 Sequence::new(1)
             }
             Kind::ReadDirectory => {
-                next_request(harness, 1, FunctionCode::Read).await;
+                next_request(harness, 1, FunctionCode::Read);
                 answer(
                     harness,
                     con,
                     file_transport_response(1, HANDLE, last_block(0), &[]),
-                )
-                .await;
-                next_request(harness, 2, FunctionCode::CloseFile).await;
+                );
+                next_request(harness, 2, FunctionCode::CloseFile);
                 answer(
                     harness,
                     con,
                     file_status_response(2, HANDLE, 0, 0, FileStatus::Success),
-                )
-                .await;
+                );
                 Sequence::new(2)
             }
         }
     }
 }
 
-async fn respond(harness: &mut TestHarness, response: Vec<u8>) {
-    harness.process_response(response).await;
-}
-
 /// Respond, with CON set if `con`, and check that the master confirms a response with CON before it
 /// writes anything else
-async fn answer(harness: &mut TestHarness, con: bool, response: Vec<u8>) {
+fn answer(harness: &mut MasterHarness, con: bool, response: Vec<u8>) {
     if !con {
-        respond(harness, response).await;
+        harness.process_response(&response);
         return;
     }
     let seq = ControlField::from(response[0]).seq;
-    respond(harness, with_con(response)).await;
-    assert_eq!(harness.pop_write().await, solicited_confirm(seq));
+    harness.read_and_expect_write(&with_con(response), &solicited_confirm(seq));
 }
 
-/// Wait for the next request, check its sequence and function code, and return it
-async fn next_request(harness: &mut TestHarness, seq: u8, function: FunctionCode) -> Vec<u8> {
-    let request = harness.pop_write().await;
+/// Take the next request, check its sequence and function code, and return it
+fn next_request(harness: &mut MasterHarness, seq: u8, function: FunctionCode) -> Vec<u8> {
+    let request = match harness.next_transmission() {
+        Some(Transmission {
+            to: OUTSTATION,
+            sent: Sent::Fragment(request),
+            ..
+        }) => request,
+        x => panic!("expected a request to the outstation, but got: {x:?}"),
+    };
     assert_eq!(request[..2], [0xC0 | seq, function.as_u8()]);
     request
 }
@@ -425,17 +543,16 @@ async fn next_request(harness: &mut TestHarness, seq: u8, function: FunctionCode
 /// A task that has sent its first request
 struct Started {
     kind: Kind,
-    harness: TestHarness,
-    reply: JoinHandle<Reply>,
+    harness: MasterHarness,
+    reply: Pending,
     request: Vec<u8>,
 }
 
-async fn start(kind: Kind) -> Started {
-    let mut harness =
-        create_association_with_time(AssociationConfig::quiet(), TestTime::Fixed).await;
-    let reply = kind.spawn(harness.association.clone());
-    let request = next_request(&mut harness, 0, kind.function()).await;
-    assert_eq!(harness.assoc_events.pop(), [kind.start_event()], "{kind:?}");
+fn start(kind: Kind) -> Started {
+    let mut harness = create_association_with_time(AssociationConfig::quiet(), TestTime::Fixed);
+    let reply = kind.request(&mut harness);
+    let request = next_request(&mut harness, 0, kind.function());
+    assert_eq!(harness.assoc_events.pop(), [kind.start_event()]);
     Started {
         kind,
         harness,
@@ -445,118 +562,109 @@ async fn start(kind: Kind) -> Started {
 }
 
 impl Started {
-    async fn reply(&mut self) -> Reply {
-        (&mut self.reply).await.unwrap()
-    }
-
-    /// Check that the task ended with this error and the master kept running
-    async fn expect_failure(&mut self, err: TaskErrorKind) {
-        let kind = self.kind;
-        assert_eq!(self.reply().await, kind.failed(err), "{kind:?}");
-        self.harness.barrier().await;
+    /// Check that the task ended with this error
+    fn expect_failure(&mut self, err: TaskErrorKind) {
+        assert_eq!(self.reply.take(), Some(self.kind.failed(err)));
         assert_eq!(
             self.harness.assoc_events.pop(),
-            [kind.failure_event(err)],
-            "{kind:?}"
+            [self.kind.failure_event(err)]
         );
-        assert!(!self.harness.task.is_finished(), "{kind:?}");
     }
 
     /// Check that the task is still waiting for its response, and nothing was written
-    async fn expect_waiting(&mut self) {
-        let kind = self.kind;
-        self.harness.barrier().await;
-        assert!(!self.reply.is_finished(), "{kind:?}");
-        assert_eq!(self.harness.io.pop_event(), None, "{kind:?}");
-        assert_eq!(self.harness.assoc_events.pop(), [], "{kind:?}");
+    fn expect_waiting(&mut self) {
+        assert_eq!(self.reply.take(), None);
+        self.harness.assert_no_events();
+        assert_eq!(self.harness.assoc_events.pop(), []);
     }
 
     /// Answer the task and check that it succeeds
-    async fn expect_success(&mut self) {
-        self.expect_success_with(false).await;
+    fn expect_success(&mut self) {
+        self.expect_success_with(false);
     }
 
     /// Answer the task, with CON set in every response if `con`, and check that it succeeds
-    async fn expect_success_with(&mut self, con: bool) {
+    fn expect_success_with(&mut self, con: bool) {
         let kind = self.kind;
-        let request = self.request.clone();
-        let last = kind.finish(&mut self.harness, &request, con).await;
-        assert_eq!(self.reply().await, kind.ok(), "{kind:?}");
-        self.harness.barrier().await;
-        assert_eq!(
-            self.harness.assoc_events.pop(),
-            [kind.success_event(last)],
-            "{kind:?}"
-        );
+        let last = kind.finish(&mut self.harness, &self.request, con);
+        assert_eq!(self.reply.take(), Some(kind.ok()));
+        assert_eq!(self.harness.assoc_events.pop(), [kind.success_event(last)]);
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn every_task_succeeds_and_reports_its_type_and_sequence() {
-    watchdog(async {
-        for kind in KINDS {
-            start(kind).await.expect_success().await;
-        }
-    })
-    .await;
+/// Run `test` on a started task of every kind
+fn for_every_kind<F: Fn(Started)>(test: F) {
+    for kind in KINDS {
+        named_case(format!("{kind:?}"), || test(start(kind)));
+    }
 }
 
-#[tokio::test(start_paused = true)]
-async fn every_task_times_out_one_response_timeout_after_its_request() {
-    watchdog(async {
+// catches a task that doesn't complete its requester on success, reports itself with the wrong
+// type or function, or its success with the wrong sequence, and a response with CON that a task
+// doesn't confirm, or confirms after its next request
+#[test]
+fn every_task_succeeds_confirming_each_response_with_con_before_its_next_request() {
+    for con in [false, true] {
         for kind in KINDS {
-            let mut started = start(kind).await;
-            let now = Instant::now();
-            started.expect_failure(TaskErrorKind::ResponseTimeout).await;
-            TestHarness::assert_elapsed(now, Duration::from_secs(1));
+            named_case(format!("{kind:?} con: {con}"), || {
+                start(kind).expect_success_with(con);
+            });
         }
-    })
-    .await;
+    }
 }
 
-#[tokio::test(start_paused = true)]
-async fn every_task_fails_when_its_response_is_rejected_by_iin2() {
-    watchdog(async {
-        for kind in KINDS {
-            let mut started = start(kind).await;
-            respond(
-                &mut started.harness,
-                empty_response_custom_iin(Sequence::new(0), REJECTED),
-            )
-            .await;
-            started
-                .expect_failure(TaskErrorKind::RejectedByIin2(REJECTED))
-                .await;
-        }
-    })
-    .await;
+// catches a response timeout counted from anything but the request, or not enforced
+#[test]
+fn every_task_times_out_one_response_timeout_after_its_request() {
+    for_every_kind(|mut started| {
+        started.harness.advance(Duration::from_millis(999));
+        started.expect_waiting();
+        started.harness.advance(Duration::from_millis(1));
+        started.expect_failure(TaskErrorKind::ResponseTimeout);
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn every_task_fails_on_a_response_without_fin_or_con() {
-    watchdog(async {
+// catches a response with IIN2 errors that a task accepts, fails with another error, or doesn't
+// confirm when it asks for a confirm
+#[test]
+fn every_task_fails_when_its_response_is_rejected_by_iin2() {
+    for con in [false, true] {
         for kind in KINDS {
-            let mut started = start(kind).await;
-            // FIR, but neither FIN nor CON
-            respond(&mut started.harness, vec![0x80, 0x81, 0x00, 0x00]).await;
-            let err = if kind.is_read() {
-                TaskErrorKind::NonFinWithoutCon
-            } else {
-                TaskErrorKind::MultiFragmentResponse
-            };
-            started.expect_failure(err).await;
+            named_case(format!("{kind:?} con: {con}"), || {
+                let mut started = start(kind);
+                let response = empty_response_custom_iin(Sequence::new(0), REJECTED);
+                answer(&mut started.harness, con, response);
+                started.expect_failure(TaskErrorKind::RejectedByIin2(REJECTED));
+                started.harness.assert_no_events();
+            });
         }
-    })
-    .await;
+    }
 }
 
-/// A parseable response with the wrong objects is still confirmed if it has CON
-#[tokio::test(start_paused = true)]
-async fn every_task_fails_on_a_response_with_unexpected_objects() {
-    watchdog(async {
-        for con in [false, true] {
-            for kind in KINDS.into_iter().filter(|kind| !kind.is_read()) {
-                let mut started = start(kind).await;
+// catches a first fragment without FIN or CON that a task accepts, or fails with the wrong error:
+// a read expects more fragments, other tasks expect one
+#[test]
+fn every_task_fails_on_a_response_without_fin_or_con() {
+    for_every_kind(|mut started| {
+        // FIR, but neither FIN nor CON
+        started.harness.process_response(&[0x80, 0x81, 0x00, 0x00]);
+        let err = if started.kind.is_read() {
+            TaskErrorKind::NonFinWithoutCon
+        } else {
+            TaskErrorKind::MultiFragmentResponse
+        };
+        started.expect_failure(err);
+    });
+}
+
+// catches a parseable response with the wrong objects that a task accepts, or doesn't confirm when
+// it asks for a confirm
+#[test]
+fn every_task_fails_on_a_response_with_unexpected_objects() {
+    for con in [false, true] {
+        for kind in KINDS.into_iter().filter(|kind| !kind.is_read()) {
+            named_case(format!("{kind:?} con: {con}"), || {
+                let mut started = start(kind);
                 let expects_objects =
                     !matches!(kind, Kind::EmptyResponse | Kind::DeadBands | Kind::TimeSync);
                 let response = if expects_objects {
@@ -565,7 +673,7 @@ async fn every_task_fails_on_a_response_with_unexpected_objects() {
                     // a g52v1 time delay
                     vec![0xC0, 0x81, 0x00, 0x00, 52, 1, 0x07, 1, 0x02, 0x00]
                 };
-                answer(&mut started.harness, con, response).await;
+                answer(&mut started.harness, con, response);
                 let unexpected = TaskErrorKind::UnexpectedResponseHeaders;
                 let reply = match kind {
                     Kind::DirectOperate | Kind::SelectBeforeOperate => {
@@ -573,283 +681,634 @@ async fn every_task_fails_on_a_response_with_unexpected_objects() {
                     }
                     _ => kind.failed(unexpected),
                 };
-                assert_eq!(started.reply().await, reply, "{kind:?} con: {con}");
-                started.harness.barrier().await;
+                assert_eq!(started.reply.take(), Some(reply));
                 assert_eq!(
                     started.harness.assoc_events.pop(),
-                    [kind.failure_event(unexpected)],
-                    "{kind:?} con: {con}"
+                    [kind.failure_event(unexpected)]
                 );
-                assert_eq!(started.harness.io.pop_event(), None, "{kind:?} con: {con}");
-            }
+                started.harness.assert_no_events();
+            });
         }
-    })
-    .await;
+    }
 }
 
-#[tokio::test(start_paused = true)]
-async fn every_task_confirms_responses_with_con_before_its_next_request() {
-    watchdog(async {
-        for con in [false, true] {
-            for kind in KINDS {
-                let mut started = start(kind).await;
-                started.expect_success_with(con).await;
-                started.harness.barrier().await;
-                assert_eq!(started.harness.io.pop_event(), None, "{kind:?} con: {con}");
-            }
-        }
-    })
-    .await;
+// catches a response with CON that is confirmed although its objects don't parse
+#[test]
+fn no_task_confirms_a_response_with_con_whose_objects_do_not_parse() {
+    for_every_kind(|mut started| {
+        // a valid fragment whose object header is cut short after its group
+        let response = with_con(vec![0xC0, 0x81, 0x00, 0x00, 0x01]);
+        started.harness.process_response(&response);
+        started.expect_failure(ObjectParseError::InsufficientBytes.into());
+        started.harness.assert_no_events();
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn every_task_confirms_a_response_with_con_rejected_by_iin2() {
-    watchdog(async {
-        for kind in KINDS {
-            let mut started = start(kind).await;
-            let response = empty_response_custom_iin(Sequence::new(0), REJECTED);
-            answer(&mut started.harness, true, response).await;
-            started
-                .expect_failure(TaskErrorKind::RejectedByIin2(REJECTED))
-                .await;
-            assert_eq!(started.harness.io.pop_event(), None, "{kind:?}");
-        }
-    })
-    .await;
-}
-
-/// The response was handled, but a task isn't complete until its confirm is written
-#[tokio::test(start_paused = true)]
-async fn every_task_fails_with_an_io_error_when_its_confirm_write_fails() {
-    watchdog(async {
-        let err = IoFault::from(ErrorKind::BrokenPipe);
-        for kind in KINDS {
-            let mut started = start(kind).await;
-            let response = with_con(kind.first_response(&started.request));
-            started.harness.io.read(&response);
-            started.harness.io.write_error(ErrorKind::BrokenPipe);
-
-            assert_eq!(
-                started.reply().await,
-                kind.failed(TaskErrorKind::Io(err)),
-                "{kind:?}"
-            );
-            assert_eq!(
-                (&mut started.harness.task).await.unwrap(),
-                RunError::Io(err),
-                "{kind:?}"
-            );
-            assert_eq!(
-                started.harness.assoc_events.pop(),
-                [kind.failure_event(TaskErrorKind::Io(err))],
-                "{kind:?}"
-            );
-        }
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn no_task_confirms_a_response_with_con_whose_objects_do_not_parse() {
-    watchdog(async {
-        for kind in KINDS {
-            let mut started = start(kind).await;
-            // a valid fragment whose object header is cut short after its group
-            let response = with_con(vec![0xC0, 0x81, 0x00, 0x00, 0x01]);
-            respond(&mut started.harness, response).await;
-            started
-                .expect_failure(ObjectParseError::InsufficientBytes.into())
-                .await;
-            assert_eq!(started.harness.io.pop_event(), None, "{kind:?}");
-        }
-    })
-    .await;
-}
-
-/// A task whose response must have one object header fails if it has two, here the expected
-/// header twice. The response is still confirmed if it has CON.
-#[tokio::test(start_paused = true)]
-async fn every_single_header_task_fails_on_a_response_with_two_headers() {
-    watchdog(async {
-        for con in [false, true] {
-            for kind in KINDS.into_iter().filter(|kind| kind.expects_one_header()) {
-                let mut started = start(kind).await;
+// catches a task whose response must have one object header that accepts two, here the expected
+// header twice, or doesn't confirm the response when it asks for a confirm
+#[test]
+fn every_single_header_task_fails_on_a_response_with_two_headers() {
+    for con in [false, true] {
+        for kind in KINDS.into_iter().filter(|kind| kind.expects_one_header()) {
+            named_case(format!("{kind:?} con: {con}"), || {
+                let mut started = start(kind);
                 let mut response = kind.first_response(&started.request);
                 let header = response[4..].to_vec();
                 response.extend_from_slice(&header);
-                answer(&mut started.harness, con, response).await;
+                answer(&mut started.harness, con, response);
 
                 let err = TaskErrorKind::UnexpectedResponseHeaders;
-                assert_eq!(
-                    started.reply().await,
-                    kind.failed(err),
-                    "{kind:?} con: {con}"
-                );
-                started.harness.barrier().await;
+                assert_eq!(started.reply.take(), Some(kind.failed(err)));
                 assert_eq!(
                     started.harness.assoc_events.pop(),
-                    [kind.failure_event(err)],
-                    "{kind:?} con: {con}"
+                    [kind.failure_event(err)]
                 );
-                assert_eq!(started.harness.io.pop_event(), None, "{kind:?} con: {con}");
-            }
+                started.harness.assert_no_events();
+            });
         }
-    })
-    .await;
+    }
 }
 
 /// Fragments that aren't valid responses: one too short for the IIN, and a solicited response with
 /// the UNS bit
 pub(super) const MALFORMED: [&[u8]; 2] = [&[0xC0, 0x81, 0x00], &[0xD0, 0x81, 0x00, 0x00]];
 
-#[tokio::test(start_paused = true)]
-async fn every_task_fails_on_a_malformed_fragment_from_its_outstation() {
-    watchdog(async {
+// catches a malformed fragment from the task's outstation that the task ignores, or fails with
+// another error
+#[test]
+fn every_task_fails_on_a_malformed_fragment_from_its_outstation() {
+    for fragment in MALFORMED {
+        for kind in KINDS {
+            named_case(format!("{kind:?} {fragment:?}"), || {
+                let mut started = start(kind);
+                started.harness.process_response(fragment);
+                started.expect_failure(TaskErrorKind::Transport);
+            });
+        }
+    }
+}
+
+// catches a malformed fragment from another outstation that fails the task
+#[test]
+fn every_task_ignores_malformed_fragments_from_other_outstations() {
+    for_every_kind(|mut started| {
         for fragment in MALFORMED {
-            for kind in KINDS {
-                let mut started = start(kind).await;
-                respond(&mut started.harness, fragment.to_vec()).await;
-                started.expect_failure(TaskErrorKind::Transport).await;
-            }
+            started.harness.process_response_from(OTHER, fragment);
         }
-    })
-    .await;
+        started.expect_waiting();
+        started.expect_success();
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn every_task_ignores_malformed_fragments_from_other_outstations() {
-    watchdog(async {
-        for kind in KINDS {
-            let mut started = start(kind).await;
-            let harness = &mut started.harness;
-            harness.set_source(OTHER);
-            for fragment in MALFORMED {
-                respond(harness, fragment.to_vec()).await;
-            }
-            harness.set_source(OUTSTATION);
-            started.expect_waiting().await;
-            started.expect_success().await;
+// catches a malformed fragment from another outstation that restarts the task's response timeout
+#[test]
+fn malformed_fragments_from_other_outstations_do_not_extend_any_task_deadline() {
+    for_every_kind(|mut started| {
+        for fragment in MALFORMED {
+            started.harness.advance(Duration::from_millis(250));
+            started.harness.process_response_from(OTHER, fragment);
         }
-    })
-    .await;
+        started.harness.advance(Duration::from_millis(499));
+        started.expect_waiting();
+        started.harness.advance(Duration::from_millis(1));
+        started.expect_failure(TaskErrorKind::ResponseTimeout);
+    });
 }
 
-#[tokio::test(start_paused = true)]
-async fn malformed_fragments_from_other_outstations_do_not_extend_any_task_deadline() {
-    watchdog(async {
+// catches a task, or a request queued behind it, that fails with another error than the reason
+// the session ends, or isn't failed at all, for each reason the driver ends a session with
+#[test]
+fn every_task_fails_with_the_reason_its_session_ends() {
+    let reset = IoFault::from(ErrorKind::ConnectionReset);
+    let reasons = [
+        (EndReason::Disabled, TaskErrorKind::Disabled),
+        (EndReason::Shutdown, TaskErrorKind::Shutdown),
+        (EndReason::Io(reset), TaskErrorKind::Io(reset)),
+    ];
+    for (reason, err) in reasons {
         for kind in KINDS {
-            let mut started = start(kind).await;
-            let now = Instant::now();
-            let harness = &mut started.harness;
-            harness.set_source(OTHER);
-            for fragment in MALFORMED {
-                tokio::time::advance(Duration::from_millis(250)).await;
-                respond(harness, fragment.to_vec()).await;
-            }
-            harness.set_source(OUTSTATION);
-            let err = TaskErrorKind::ResponseTimeout;
-            assert_eq!(started.reply().await, kind.failed(err), "{kind:?}");
-            assert_eq!(now.elapsed(), Duration::from_secs(1), "{kind:?}");
-            started.harness.barrier().await;
-            assert_eq!(
-                started.harness.assoc_events.pop(),
-                [kind.failure_event(err)],
-                "{kind:?}"
-            );
+            named_case(format!("{kind:?} {reason:?}"), || {
+                let mut started = start(kind);
+                let queued = started.harness.read(class_0());
+
+                started.harness.end_session(reason);
+                started.expect_failure(err);
+                assert_eq!(queued.take(), Some(Err(err.into())));
+                started.harness.assert_no_events();
+            });
         }
-    })
-    .await;
+    }
 }
 
-#[tokio::test(start_paused = true)]
-async fn every_task_fails_with_disabled_when_the_channel_is_disabled() {
-    watchdog(async {
-        for kind in KINDS {
-            let mut started = start(kind).await;
-            started.harness.master.disable().await.unwrap();
-            assert_eq!(
-                started.reply().await,
-                kind.failed(TaskErrorKind::Disabled),
-                "{kind:?}"
-            );
-            assert_eq!(
-                (&mut started.harness.task).await.unwrap(),
-                RunError::Stop(StopReason::Disable),
-                "{kind:?}"
-            );
-            assert_eq!(
-                started.harness.assoc_events.pop(),
-                [kind.failure_event(TaskErrorKind::Disabled)],
-                "{kind:?}"
-            );
+// catches an automatic task, the DISABLE_UNSOLICITED that starts up the association or the
+// integrity poll after it, that isn't failed with the reason its session ends, or is reported as
+// another type
+#[test]
+fn automatic_tasks_fail_with_the_reason_their_session_ends() {
+    let reasons = [
+        (EndReason::Disabled, TaskErrorKind::Disabled),
+        (EndReason::Shutdown, TaskErrorKind::Shutdown),
+    ];
+    for (reason, err) in reasons {
+        for integrity in [false, true] {
+            named_case(format!("{reason:?} integrity: {integrity}"), || {
+                let config = AssociationConfig {
+                    disable_unsol_classes: EventClasses::all(),
+                    startup_integrity_classes: Classes::all(),
+                    ..AssociationConfig::quiet()
+                };
+                let mut harness = create_association(config);
+                harness.expect_write(&disable_unsol_request(Sequence::new(0)));
+                let disable_unsol = AssocInfoEvent::TaskStart(
+                    TaskType::DisableUnsolicited,
+                    FunctionCode::DisableUnsolicited,
+                    Sequence::new(0),
+                );
+                let task_type = if integrity {
+                    harness.process_response(&empty_response(Sequence::new(0)));
+                    harness.expect_write(&integrity_poll_request(Sequence::new(1)));
+                    assert_eq!(
+                        harness.assoc_events.pop(),
+                        [
+                            disable_unsol,
+                            AssocInfoEvent::TaskSuccess(
+                                TaskType::DisableUnsolicited,
+                                FunctionCode::DisableUnsolicited,
+                                Sequence::new(0),
+                            ),
+                            AssocInfoEvent::TaskStart(
+                                TaskType::StartupIntegrity,
+                                FunctionCode::Read,
+                                Sequence::new(1)
+                            ),
+                        ]
+                    );
+                    TaskType::StartupIntegrity
+                } else {
+                    assert_eq!(harness.assoc_events.pop(), [disable_unsol]);
+                    TaskType::DisableUnsolicited
+                };
+
+                harness.end_session(reason);
+                assert_eq!(
+                    harness.assoc_events.pop(),
+                    [AssocInfoEvent::TaskFailure(task_type, err.into())]
+                );
+                harness.assert_no_events();
+            });
         }
-    })
-    .await;
+    }
 }
 
-#[tokio::test(start_paused = true)]
-async fn every_task_fails_with_shutdown_when_the_master_shuts_down() {
-    watchdog(async {
-        for kind in KINDS {
-            let mut started = start(kind).await;
-            // the requester holds a handle to the master, so it has to go away first
-            started.reply.abort();
-            assert!((&mut started.reply).await.is_err(), "{kind:?}");
-            drop(started.harness.association);
-            drop(started.harness.master);
-            assert_eq!(
-                (&mut started.harness.task).await.unwrap(),
-                RunError::Stop(StopReason::Shutdown),
-                "{kind:?}"
-            );
-            assert_eq!(
-                started.harness.assoc_events.pop(),
-                [kind.failure_event(TaskErrorKind::Shutdown)],
-                "{kind:?}"
-            );
-        }
-    })
-    .await;
+// catches removing an association that leaves its queued requests unanswered or fails them with
+// another error, or tells the file reader of a queued read twice, once more when the task in
+// progress ends
+#[test]
+fn queued_tasks_fail_with_no_such_association_when_the_association_is_removed() {
+    let mut harness = create_association_with_time(AssociationConfig::quiet(), TestTime::Fixed);
+    let _running = harness.operate(CommandMode::DirectOperate, crob());
+    next_request(&mut harness, 0, FunctionCode::DirectOperate);
+
+    let queued_command = harness.operate(CommandMode::SelectBeforeOperate, crob());
+    let queued_read = harness.read(class_0());
+    let queued_link_status = harness.check_link_status();
+    let queued_time_sync = harness.synchronize_time(TimeSyncProcedure::Lan);
+    let reader = RecordingReader::default();
+    harness
+        .read_file(
+            "f.txt",
+            FileReadConfig::default(),
+            reader.clone().into(),
+            None,
+        )
+        .unwrap();
+    harness.assoc_events.pop();
+
+    harness.remove_association(OUTSTATION);
+
+    let err = TaskErrorKind::NoSuchAssociation(OUTSTATION);
+    assert_eq!(queued_command.take(), Some(Err(err.into())));
+    assert_eq!(queued_read.take(), Some(Err(err.into())));
+    assert_eq!(queued_link_status.take(), Some(Err(err.into())));
+    assert_eq!(queued_time_sync.take(), Some(Err(err.into())));
+    assert_eq!(reader.pop(), [ReaderEvent::Aborted(err.into())]);
+    assert_eq!(harness.assoc_events.pop(), []);
+
+    // past the running task's response timeout
+    harness.advance(Duration::from_secs(2));
+    assert_eq!(reader.pop(), []);
 }
 
-#[tokio::test(start_paused = true)]
-async fn every_task_fails_with_an_io_error_when_the_connection_drops() {
-    watchdog(async {
-        let err = IoFault::from(ErrorKind::ConnectionReset);
+// catches a task whose association was removed while it waits that takes its response, or
+// confirms it: its association no longer exists
+#[test]
+fn every_task_fails_with_no_such_association_when_removed_while_it_waits() {
+    for con in [false, true] {
         for kind in KINDS {
-            let mut started = start(kind).await;
-            // queued directly, so that the receiver tells a completed promise from a dropped one
-            let (promise, queued) = Promise::one_shot();
-            started
-                .harness
-                .association
-                .send_request(RequestMsg::Read(
-                    ReadRequest::new().add_classes(Classes::class0()),
-                    promise,
-                ))
-                .await
-                .unwrap();
-            started.harness.barrier().await;
+            named_case(format!("{kind:?} con: {con}"), || {
+                let mut started = start(kind);
+                started.harness.remove_association(OUTSTATION);
+                let response = kind.first_response(&started.request);
+                let response = if con { with_con(response) } else { response };
+                started.harness.process_response(&response);
 
-            started.harness.io.read_error(ErrorKind::ConnectionReset);
+                let err = TaskErrorKind::NoSuchAssociation(OUTSTATION);
+                assert_eq!(started.reply.take(), Some(kind.failed(err)));
+                assert_eq!(started.harness.read_events.pop(), []);
+                assert_eq!(started.harness.assoc_events.pop(), []);
+                started.harness.assert_no_events();
+            });
+        }
+    }
+}
+
+// catches a request or poll for a removed association that is queued, or fails with another
+// error, and a removal that leaves the master unable to serve the associations it still has
+#[test]
+fn requests_to_a_removed_association_fail_with_no_such_association() {
+    let mut harness = create_association_with_time(AssociationConfig::quiet(), TestTime::Fixed);
+    harness.remove_association(OUTSTATION);
+
+    let err = TaskErrorKind::NoSuchAssociation(OUTSTATION);
+    for kind in KINDS {
+        named_case(format!("{kind:?}"), || {
+            assert_eq!(kind.request(&mut harness).take(), Some(kind.failed(err)));
+        });
+    }
+    let poll = harness.try_add_poll(class_0(), Duration::from_secs(1));
+    assert_eq!(
+        poll.err(),
+        Some(PollErrorKind::NoSuchAssociation(OUTSTATION))
+    );
+    assert_eq!(harness.assoc_events.pop(), []);
+
+    // the master still serves another association, and the first thing it writes is that
+    // association's request
+    harness
+        .add_association(OTHER, AssociationConfig::quiet(), TestApp::new())
+        .unwrap();
+    let read = harness.association(OTHER).read(class_0());
+    harness.expect_write_to(OTHER, &class_0_request(Sequence::new(0)));
+    harness.process_response_from(OTHER, &empty_response(Sequence::new(0)));
+    assert_eq!(read.take(), Some(Ok(())));
+}
+
+// catches a second association added for an address in use, which would take the first one's
+// responses or replace it
+#[test]
+fn adding_an_association_fails_for_a_used_address() {
+    let mut started = start(Kind::Read);
+    let log = Log::default();
+    let duplicate = started.harness.add_association(
+        OUTSTATION,
+        AssociationConfig::quiet(),
+        TestApp::new().log(log.clone()),
+    );
+    assert_eq!(
+        duplicate,
+        Err(AssociationErrorKind::DuplicateAddress(OUTSTATION))
+    );
+
+    // the existing association still handles its outstation
+    started.expect_success();
+    assert_eq!(
+        started.harness.read_events.pop(),
+        [
+            ReadEvent::BeginFragment(ReadType::SinglePoll),
+            ReadEvent::EndFragment(ReadType::SinglePoll),
+        ]
+    );
+    assert_eq!(log.pop(), []);
+}
+
+// catches a response with the wrong sequence that a task takes, or that fails it
+#[test]
+fn every_task_ignores_a_response_with_the_wrong_sequence() {
+    for_every_kind(|mut started| {
+        started
+            .harness
+            .process_response(&empty_response(Sequence::new(1)));
+        started.expect_waiting();
+        started.expect_success();
+    });
+}
+
+// catches an unsolicited response during a task that isn't processed or confirmed, or that the
+// task takes as its response
+#[test]
+fn every_task_processes_and_confirms_unsolicited_responses_while_waiting() {
+    for_every_kind(|mut started| {
+        let harness = &mut started.harness;
+        harness.read_and_expect_write(
+            &unsol_with_data(Sequence::new(5), 7, false),
+            &unsol_confirm(Sequence::new(5)),
+        );
+        assert_eq!(
+            harness.read_events.pop(),
+            [
+                ReadEvent::BeginFragment(ReadType::Unsolicited),
+                ReadEvent::AnalogInput,
+                ReadEvent::EndFragment(ReadType::Unsolicited),
+            ]
+        );
+        assert_eq!(
+            harness.assoc_events.pop(),
+            [AssocInfoEvent::Unsolicited(false, Sequence::new(5))]
+        );
+        started.expect_waiting();
+        started.expect_success();
+    });
+}
+
+// catches fragments from another outstation that a task takes as its own, an unsolicited response
+// processed by the wrong association or not confirmed to its outstation, and one from an address
+// without an association that is processed or confirmed
+#[test]
+fn every_task_attributes_fragments_from_other_outstations_to_them() {
+    for_every_kind(|mut started| {
+        let other = Log::default();
+        let harness = &mut started.harness;
+        harness
+            .add_association(
+                OTHER,
+                AssociationConfig::quiet(),
+                TestApp::new().log(other.clone()),
+            )
+            .unwrap();
+
+        // a solicited response with the expected sequence, from another outstation
+        harness.process_response_from(OTHER, &empty_response(Sequence::new(0)));
+        // an unsolicited response from another outstation is processed by its association
+        harness.process_response_from(OTHER, &unsol_with_data(Sequence::new(3), 7, false));
+        harness.expect_write_to(OTHER, &unsol_confirm(Sequence::new(3)));
+        // and one from an address without an association is neither processed nor confirmed
+        harness.process_response_from(UNKNOWN, &unsol_with_data(Sequence::new(4), 7, false));
+        harness.process_response_from(UNKNOWN, &empty_response(Sequence::new(0)));
+
+        started.expect_waiting();
+        assert_eq!(started.harness.read_events.pop(), []);
+        assert_eq!(
+            other.pop(),
+            [
+                Entry::Read(ReadEvent::BeginFragment(ReadType::Unsolicited)),
+                Entry::Read(ReadEvent::AnalogInput),
+                Entry::Read(ReadEvent::EndFragment(ReadType::Unsolicited)),
+                Entry::Info(AssocInfoEvent::Unsolicited(false, Sequence::new(3))),
+            ]
+        );
+        started.expect_success();
+        assert_eq!(other.pop(), []);
+    });
+}
+
+/// A read response fragment with one analog input event
+fn read_fragment(seq: Sequence, fir: bool, fin: bool, con: bool) -> Vec<u8> {
+    response(
+        ControlField::response(seq, fir, fin, con),
+        Iin::default(),
+        &analog_event(0x01, 7),
+    )
+}
+
+// catches a read that doesn't expect the next sequence after each fragment, takes a repeated
+// fragment, reports an unsolicited response between fragments inside the read's callbacks, or
+// reaches another association
+#[test]
+fn read_callbacks_and_sequence_numbers_follow_the_fragments_in_order() {
+    let mut harness = create_association(AssociationConfig::quiet());
+    let log = Log::default();
+    harness
+        .add_association(
+            OTHER,
+            AssociationConfig::quiet(),
+            TestApp::new().log(log.clone()),
+        )
+        .unwrap();
+
+    let read = harness.association(OTHER).read(class_0());
+    harness.expect_write_to(OTHER, &class_0_request(Sequence::new(0)));
+
+    // the first fragment asks for a confirm, and the next one has the next sequence number
+    harness.process_response_from(OTHER, &read_fragment(Sequence::new(0), true, false, true));
+    harness.expect_write_to(OTHER, &solicited_confirm(Sequence::new(0)));
+    // an unsolicited response between fragments is processed on its own
+    harness.process_response_from(OTHER, &unsol_with_data(Sequence::new(9), 7, false));
+    harness.expect_write_to(OTHER, &unsol_confirm(Sequence::new(9)));
+    // a fragment that repeats the first sequence number is ignored
+    harness.process_response_from(OTHER, &read_fragment(Sequence::new(0), false, true, false));
+    harness.process_response_from(OTHER, &read_fragment(Sequence::new(1), false, true, false));
+
+    assert_eq!(read.take(), Some(Ok(())));
+    assert_eq!(
+        log.pop(),
+        [
+            Entry::Info(AssocInfoEvent::TaskStart(
+                TaskType::UserRead,
+                FunctionCode::Read,
+                Sequence::new(0)
+            )),
+            Entry::Read(ReadEvent::BeginFragment(ReadType::SinglePoll)),
+            Entry::Read(ReadEvent::AnalogInput),
+            Entry::Read(ReadEvent::EndFragment(ReadType::SinglePoll)),
+            Entry::Read(ReadEvent::BeginFragment(ReadType::Unsolicited)),
+            Entry::Read(ReadEvent::AnalogInput),
+            Entry::Read(ReadEvent::EndFragment(ReadType::Unsolicited)),
+            Entry::Info(AssocInfoEvent::Unsolicited(false, Sequence::new(9))),
+            Entry::Read(ReadEvent::BeginFragment(ReadType::SinglePoll)),
+            Entry::Read(ReadEvent::AnalogInput),
+            Entry::Read(ReadEvent::EndFragment(ReadType::SinglePoll)),
+            Entry::Info(AssocInfoEvent::TaskSuccess(
+                TaskType::UserRead,
+                FunctionCode::Read,
+                Sequence::new(1)
+            )),
+        ]
+    );
+    // nothing reached the harness association
+    assert_eq!(harness.read_events.pop(), []);
+    assert_eq!(harness.assoc_events.pop(), []);
+}
+
+// catches a read that takes a first fragment without FIR
+#[test]
+fn read_fails_if_the_first_fragment_is_not_fir() {
+    let mut started = start(Kind::Read);
+    started
+        .harness
+        .process_response(&read_fragment(Sequence::new(0), false, true, false));
+    started.expect_failure(TaskErrorKind::NeverReceivedFir);
+}
+
+// catches a read that takes a later fragment with FIR
+#[test]
+fn read_fails_if_a_later_fragment_is_fir() {
+    let mut started = start(Kind::Read);
+    let harness = &mut started.harness;
+    harness.read_and_expect_write(
+        &read_fragment(Sequence::new(0), true, false, true),
+        &solicited_confirm(Sequence::new(0)),
+    );
+    harness.process_response(&read_fragment(Sequence::new(1), true, true, false));
+    harness.read_events.pop();
+    started.expect_failure(TaskErrorKind::UnexpectedFir);
+}
+
+// catches a read's response timeout counted from its request rather than its last fragment
+#[test]
+fn read_times_out_one_response_timeout_after_the_last_fragment() {
+    let mut started = start(Kind::Read);
+    started.harness.advance(Duration::from_millis(500));
+    started.harness.read_and_expect_write(
+        &read_fragment(Sequence::new(0), true, false, true),
+        &solicited_confirm(Sequence::new(0)),
+    );
+
+    started.harness.advance(Duration::from_millis(999));
+    started.expect_waiting();
+    started.harness.advance(Duration::from_millis(1));
+    started.expect_failure(TaskErrorKind::ResponseTimeout);
+}
+
+// catches an OPERATE that doesn't wait a response timeout for its response, or waits only what
+// remains of the SELECT's
+#[test]
+fn select_before_operate_times_out_waiting_for_the_operate_response() {
+    let mut started = start(Kind::SelectBeforeOperate);
+    started.harness.advance(Duration::from_millis(500));
+    let echo = echo(&started.request);
+    started.harness.process_response(&echo);
+    next_request(&mut started.harness, 1, FunctionCode::Operate);
+
+    started.harness.advance(Duration::from_millis(999));
+    started.expect_waiting();
+    started.harness.advance(Duration::from_millis(1));
+    started.expect_failure(TaskErrorKind::ResponseTimeout);
+}
+
+// catches an attribute write whose variation can't carry a value that is sent instead of rejected
+#[test]
+fn writing_an_attribute_whose_variation_cannot_carry_a_value_sends_nothing() {
+    let mut harness = create_association(AssociationConfig::quiet());
+
+    for variation in [
+        0,
+        var::ALL_ATTRIBUTES_REQUEST,
+        var::LIST_OF_ATTRIBUTE_VARIATIONS,
+    ] {
+        named_case(variation, || {
+            let headers = Request::new().add_attribute(OwnedAttribute::new(
+                AttrSet::Default,
+                variation,
+                OwnedAttrValue::UnsignedInt(0),
+            ));
+            let result = harness.send_and_expect_empty_response(FunctionCode::Write, headers);
+            let err = BadEncoding::Attribute(BadAttribute::BadVariation(variation));
+            assert_eq!(result.take(), Some(Err(err.into())));
+            harness.assert_no_events();
+        });
+    }
+}
+
+// catches a read of g0v0, which has no defined meaning, that is sent instead of rejected, as a
+// read, as a request expecting an empty response, or as a poll
+#[test]
+fn reading_group0_var0_sends_nothing() {
+    let mut harness = create_association(AssociationConfig::quiet());
+    let g0v0 = Variation::Group0(0);
+    let err: TaskError = BadEncoding::UndefinedVariation(g0v0).into();
+
+    let read = harness.read(ReadRequest::new().add_all_objects(g0v0));
+    assert_eq!(read.take(), Some(Err(err)));
+    harness.assert_no_events();
+
+    let request = Request::new().add_all_objects(g0v0);
+    let result = harness.send_and_expect_empty_response(FunctionCode::Read, request);
+    assert_eq!(result.take(), Some(Err(err)));
+    harness.assert_no_events();
+
+    let poll = harness.add_poll(
+        ReadRequest::new().add_all_objects(g0v0),
+        Duration::from_secs(3600),
+    );
+    harness.assoc_events.pop();
+    harness.demand_poll(poll);
+    harness.expect_idle_for(Duration::from_secs(1));
+    assert_eq!(
+        harness.assoc_events.pop(),
+        [
+            AssocInfoEvent::TaskStart(TaskType::PeriodicPoll, FunctionCode::Read, Sequence::new(2)),
+            AssocInfoEvent::TaskFailure(TaskType::PeriodicPoll, err),
+        ]
+    );
+}
+
+// ---------- on the Tokio driver ----------
+
+/// A master over the real link and transport whose association, with the fixed system time,
+/// reports its tasks to the returned queue
+async fn link_harness_with_fixed_time() -> (LinkHarness, AssocInfoEventQueue) {
+    let app = TestApp::new().time(TestTime::Fixed);
+    let events = app.assoc_events();
+    let harness = LinkHarness::create(master_config(), LinkErrorMode::Discard, app).await;
+    (harness, events)
+}
+
+/// Take the master's next request, which must go to `destination`, check its sequence and
+/// function code, and return it
+async fn next_link_request(
+    harness: &mut LinkHarness,
+    destination: EndpointAddress,
+    seq: u8,
+    function: FunctionCode,
+) -> Vec<u8> {
+    let request = harness.pop_request_to(destination).await;
+    assert_eq!(request[..2], [0xC0 | seq, function.as_u8()]);
+    request
+}
+
+/// Read `request` through `association`, as a task the test can wait for
+fn spawn_read(
+    association: AssociationHandle<TestApp>,
+    request: ReadRequest,
+) -> JoinHandle<Result<(), TaskError>> {
+    tokio::spawn(async move { association.read(request).await })
+}
+
+// catches a task completed once its response is handled, before the confirm the response asks for
+// is written, so a failed confirm write leaves it reported as a success. On the Tokio driver, which
+// does the write. Also catches a handle or driver that drops an argument of any kind of request,
+// or replaces it with a constant: the request must be the one the core harness sends
+#[tokio::test(start_paused = true)]
+async fn every_task_fails_with_an_io_error_when_its_confirm_write_fails() {
+    watchdog(async {
+        let err = IoFault::from(ErrorKind::BrokenPipe);
+        for kind in KINDS {
+            let (mut harness, mut events) = link_harness_with_fixed_time().await;
+            let reply = kind.spawn(harness.association.clone());
+            let request = harness.pop_request_to(OUTSTATION).await;
+            // what the core sends for the same arguments, without the handle and the driver
+            assert_eq!(request, start(kind).request, "{kind:?}");
+
+            let response = with_con(kind.first_response(&request));
+            harness.io.read(&fragment(OUTSTATION, &response));
+            harness.io.write_error(ErrorKind::BrokenPipe);
+
             assert_eq!(
-                started.reply().await,
+                reply.await.unwrap(),
                 kind.failed(TaskErrorKind::Io(err)),
                 "{kind:?}"
             );
             assert_eq!(
-                queued.await,
-                Ok(Err(TaskErrorKind::Io(err).into())),
-                "{kind:?}"
-            );
-            assert_eq!(
-                (&mut started.harness.task).await.unwrap(),
+                harness.session.await.unwrap().0,
                 RunError::Io(err),
                 "{kind:?}"
             );
             assert_eq!(
-                started.harness.assoc_events.pop(),
-                [kind.failure_event(TaskErrorKind::Io(err))],
+                events.pop(),
+                [
+                    kind.start_event(),
+                    kind.failure_event(TaskErrorKind::Io(err))
+                ],
                 "{kind:?}"
             );
         }
@@ -857,10 +1316,115 @@ async fn every_task_fails_with_an_io_error_when_the_connection_drops() {
     .await;
 }
 
+// catches a driver that doesn't end the session when the connection drops, or doesn't fail the
+// task in progress and the queued requests with the I/O error. On the Tokio driver, which reads
+// the connection
+#[tokio::test(start_paused = true)]
+async fn a_dropped_connection_fails_the_task_in_progress_and_the_queued_requests_with_its_error() {
+    watchdog(async {
+        let err = IoFault::from(ErrorKind::ConnectionReset);
+        let (mut harness, mut events) = LinkHarness::reporting().await;
+        let running = spawn_read(harness.association.clone(), class_0());
+        next_link_request(&mut harness, OUTSTATION, 0, FunctionCode::Read).await;
+        // queued directly, so that the receiver tells a completed promise from a dropped one
+        let (promise, queued) = Promise::one_shot();
+        harness
+            .association
+            .send_request(RequestMsg::Read(class_0(), promise))
+            .await
+            .unwrap();
+        barrier(&mut harness.master).await;
+
+        harness.io.read_error(ErrorKind::ConnectionReset);
+        let failed = Err(TaskErrorKind::Io(err).into());
+        assert_eq!(running.await.unwrap(), failed);
+        assert_eq!(queued.await, Ok(failed));
+        assert_eq!(harness.session.await.unwrap().0, RunError::Io(err));
+        assert_eq!(
+            events.pop(),
+            [
+                Kind::Read.start_event(),
+                Kind::Read.failure_event(TaskErrorKind::Io(err))
+            ]
+        );
+    })
+    .await;
+}
+
+// catches a driver that ends the session when a task fails, as a reader that reports a fragment
+// whose application header doesn't parse as a fault of the connection would. On the Tokio driver,
+// which reads the fragment
+#[tokio::test(start_paused = true)]
+async fn a_task_failed_by_a_malformed_fragment_leaves_the_session_running() {
+    watchdog(async {
+        let mut harness = LinkHarness::new().await;
+        let read = spawn_read(harness.association.clone(), class_0());
+        harness
+            .expect_request(0, &class_0_request(Sequence::new(0)))
+            .await;
+        harness.read(&fragment(OUTSTATION, MALFORMED[0])).await;
+        assert_eq!(read.await.unwrap(), Err(TaskErrorKind::Transport.into()));
+
+        let read = spawn_read(harness.association.clone(), class_0());
+        harness
+            .expect_request(1, &class_0_request(Sequence::new(1)))
+            .await;
+        harness
+            .read(&fragment(OUTSTATION, &empty_response(Sequence::new(1))))
+            .await;
+        assert_eq!(read.await.unwrap(), Ok(()));
+        assert!(!harness.session.is_finished());
+    })
+    .await;
+}
+
+// catches a driver that doesn't report a refused association or poll to the handle that asked
+// for it, or doesn't remove the association a handle asks it to, and a handle that removes another
+// association than its own. On the Tokio driver, which takes these messages from the handles
+#[tokio::test(start_paused = true)]
+async fn the_driver_adds_and_removes_associations_as_the_handles_ask() {
+    watchdog(async {
+        for via_association in [false, true] {
+            let harness = LinkHarness::new().await;
+            let duplicate = harness
+                .master
+                .add_association(OUTSTATION, AssociationConfig::quiet(), TestApp::new())
+                .await;
+            assert_eq!(
+                duplicate.err(),
+                Some(AssociationErrorKind::DuplicateAddress(OUTSTATION).into())
+            );
+
+            let stale = harness.association.clone();
+            if via_association {
+                harness.association.clone().remove().await.unwrap();
+            } else {
+                harness.master.remove_association(OUTSTATION).await.unwrap();
+            }
+            let err = TaskErrorKind::NoSuchAssociation(OUTSTATION);
+            assert_eq!(
+                stale.read(class_0()).await,
+                Err(err.into()),
+                "{via_association}"
+            );
+            let poll = stale.add_poll(class_0(), Duration::from_secs(1)).await;
+            assert_eq!(
+                poll.err(),
+                Some(PollErrorKind::NoSuchAssociation(OUTSTATION).into()),
+                "{via_association}"
+            );
+        }
+    })
+    .await;
+}
+
+// catches a shutdown, here when the last handle is dropped, that drops the promises of the task in
+// progress, of the requests its association queued, or of the file reader, instead of failing
+// them with `Shutdown`. On the Tokio driver, which ends the session and drains its queue
 #[tokio::test(start_paused = true)]
 async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
     watchdog(async {
-        let mut harness = create_association(AssociationConfig::quiet()).await;
+        let (mut harness, mut events) = LinkHarness::reporting().await;
 
         // tasks queued directly, so that no requester holds a handle to the master and the
         // receivers tell a completed promise from a dropped one
@@ -874,7 +1438,7 @@ async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
             ))
             .await
             .unwrap();
-        next_request(&mut harness, 0, FunctionCode::DirectOperate).await;
+        next_link_request(&mut harness, OUTSTATION, 0, FunctionCode::DirectOperate).await;
 
         let (promise, queued_command) = Promise::one_shot();
         harness
@@ -889,10 +1453,7 @@ async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
         let (promise, queued_read) = Promise::one_shot();
         harness
             .association
-            .send_request(RequestMsg::Read(
-                ReadRequest::new().add_classes(Classes::class0()),
-                promise,
-            ))
+            .send_request(RequestMsg::Read(class_0(), promise))
             .await
             .unwrap();
         let (promise, queued_link_status) = Promise::one_shot();
@@ -912,12 +1473,18 @@ async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
             )
             .await
             .unwrap();
-        harness.barrier().await;
+        barrier(&mut harness.master).await;
 
-        drop(harness.association);
-        drop(harness.master);
+        let LinkHarness {
+            master,
+            association,
+            session,
+            ..
+        } = harness;
+        drop(association);
+        drop(master);
         assert_eq!(
-            (&mut harness.task).await.unwrap(),
+            session.await.unwrap().0,
             RunError::Stop(StopReason::Shutdown)
         );
 
@@ -934,7 +1501,7 @@ async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
             [ReaderEvent::Aborted(TaskErrorKind::Shutdown.into())]
         );
         assert_eq!(
-            harness.assoc_events.pop(),
+            events.pop(),
             [
                 AssocInfoEvent::TaskStart(
                     TaskType::Command,
@@ -948,647 +1515,38 @@ async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
     .await;
 }
 
+// catches a completion that fails when its requester has gone away, as one that panics on an
+// abandoned receiver would: the session would end in a panic instead of shutting down. On the
+// Tokio driver, whose promises complete the requesters
 #[tokio::test(start_paused = true)]
-async fn queued_tasks_fail_with_no_such_association_when_the_association_is_removed() {
+async fn the_last_handle_dropped_after_the_requester_went_away_shuts_the_session_down() {
     watchdog(async {
-        let mut harness =
-            create_association_with_time(AssociationConfig::quiet(), TestTime::Fixed).await;
+        let (mut harness, mut events) = LinkHarness::reporting().await;
+        let read = spawn_read(harness.association.clone(), class_0());
+        next_link_request(&mut harness, OUTSTATION, 0, FunctionCode::Read).await;
+        // the requester holds a handle to the master, so it goes away first
+        read.abort();
+        assert_eq!(read.await.err().map(|err| err.is_cancelled()), Some(true));
 
-        let (promise, _running) = Promise::one_shot();
-        harness
-            .association
-            .send_request(RequestMsg::Operate(
-                CommandMode::DirectOperate,
-                crob(),
-                promise,
-            ))
-            .await
-            .unwrap();
-        next_request(&mut harness, 0, FunctionCode::DirectOperate).await;
-
-        // tasks queued directly, so that the receivers tell a completed promise from a dropped one
-        let (promise, queued_command) = Promise::one_shot();
-        harness
-            .association
-            .send_request(RequestMsg::Operate(
-                CommandMode::SelectBeforeOperate,
-                crob(),
-                promise,
-            ))
-            .await
-            .unwrap();
-        let (promise, queued_read) = Promise::one_shot();
-        harness
-            .association
-            .send_request(RequestMsg::Read(
-                ReadRequest::new().add_classes(Classes::class0()),
-                promise,
-            ))
-            .await
-            .unwrap();
-        let (promise, queued_link_status) = Promise::one_shot();
-        harness
-            .association
-            .send_request(RequestMsg::CheckLinkStatus(promise))
-            .await
-            .unwrap();
-        let (promise, queued_time_sync) = Promise::one_shot();
-        harness
-            .association
-            .send_request(RequestMsg::SynchronizeTime(TimeSyncProcedure::Lan, promise))
-            .await
-            .unwrap();
-        let reader = RecordingReader::default();
-        harness
-            .association
-            .read_file(
-                "f.txt",
-                FileReadConfig::default(),
-                reader.clone().into(),
-                None,
-            )
-            .await
-            .unwrap();
-        harness.barrier().await;
-        harness.assoc_events.pop();
-
-        harness.master.remove_association(OUTSTATION).await.unwrap();
-        harness.barrier().await;
-
-        let err = TaskErrorKind::NoSuchAssociation(OUTSTATION);
-        assert_eq!(queued_command.await, Ok(Err(err.into())));
-        assert_eq!(queued_read.await, Ok(Err(err.into())));
-        assert_eq!(queued_link_status.await, Ok(Err(err.into())));
-        assert_eq!(queued_time_sync.await, Ok(Err(err.into())));
-        assert_eq!(reader.pop(), [ReaderEvent::Aborted(err.into())]);
-        assert_eq!(harness.assoc_events.pop(), []);
-        assert!(!harness.task.is_finished());
-
-        // the reader isn't told again once the running task ends
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        harness.barrier().await;
-        assert_eq!(reader.pop(), []);
-        assert!(!harness.task.is_finished());
-    })
-    .await;
-}
-
-/// A response with CON isn't confirmed either, since it's for an association that no longer exists
-#[tokio::test(start_paused = true)]
-async fn every_task_fails_with_no_such_association_when_removed_while_it_waits() {
-    watchdog(async {
-        for con in [false, true] {
-            for kind in KINDS {
-                let mut started = start(kind).await;
-                started
-                    .harness
-                    .master
-                    .remove_association(OUTSTATION)
-                    .await
-                    .unwrap();
-                started.harness.barrier().await;
-                let response = kind.first_response(&started.request);
-                let response = if con { with_con(response) } else { response };
-                respond(&mut started.harness, response).await;
-
-                let err = TaskErrorKind::NoSuchAssociation(OUTSTATION);
-                assert_eq!(
-                    started.reply().await,
-                    kind.failed(err),
-                    "{kind:?} con: {con}"
-                );
-                started.harness.barrier().await;
-                assert_eq!(started.harness.read_events.pop(), [], "{kind:?} con: {con}");
-                assert_eq!(
-                    started.harness.assoc_events.pop(),
-                    [],
-                    "{kind:?} con: {con}"
-                );
-                assert_eq!(started.harness.io.pop_event(), None, "{kind:?} con: {con}");
-                assert!(!started.harness.task.is_finished(), "{kind:?} con: {con}");
-            }
-        }
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn requests_to_a_removed_association_fail_with_no_such_association() {
-    watchdog(async {
-        for via_handle in [false, true] {
-            let mut harness =
-                create_association_with_time(AssociationConfig::quiet(), TestTime::Fixed).await;
-            let stale = harness.association.clone();
-            if via_handle {
-                harness.association.clone().remove().await.unwrap();
-            } else {
-                harness.master.remove_association(OUTSTATION).await.unwrap();
-            }
-            harness.barrier().await;
-
-            let err = TaskErrorKind::NoSuchAssociation(OUTSTATION);
-            for kind in KINDS {
-                let reply = kind.spawn(stale.clone()).await.unwrap();
-                assert_eq!(reply, kind.failed(err), "{kind:?} {via_handle}");
-            }
-            let poll = stale
-                .add_poll(
-                    ReadRequest::new().add_classes(Classes::class0()),
-                    Duration::from_secs(1),
-                )
-                .await;
-            assert_eq!(
-                poll.err(),
-                Some(PollErrorKind::NoSuchAssociation(OUTSTATION).into()),
-                "{via_handle}"
-            );
-            assert_eq!(harness.assoc_events.pop(), [], "{via_handle}");
-
-            // the master still serves another association, and the first thing it writes is that
-            // association's request
-            let log = Log::default();
-            let other = harness
-                .master
-                .add_association(
-                    OTHER,
-                    AssociationConfig::quiet(),
-                    TestApp::new().log(log.clone()),
-                )
-                .await
-                .unwrap();
-            harness.set_source(OTHER);
-            let read = tokio::spawn(async move {
-                other
-                    .read(ReadRequest::new().add_classes(Classes::class0()))
-                    .await
-            });
-            next_request(&mut harness, 0, FunctionCode::Read).await;
-            respond(&mut harness, empty_response(Sequence::new(0))).await;
-            assert_eq!(read.await.unwrap(), Ok(()), "{via_handle}");
-        }
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn adding_an_association_fails_for_a_used_address() {
-    watchdog(async {
-        let mut started = start(Kind::Read).await;
-        let log = Log::default();
-        let duplicate = started
-            .harness
-            .master
-            .add_association(
-                OUTSTATION,
-                AssociationConfig::quiet(),
-                TestApp::new().log(log.clone()),
-            )
-            .await;
+        let LinkHarness {
+            master,
+            association,
+            session,
+            ..
+        } = harness;
+        drop(association);
+        drop(master);
         assert_eq!(
-            duplicate.err(),
-            Some(AssociationErrorKind::DuplicateAddress(OUTSTATION).into())
+            session.await.unwrap().0,
+            RunError::Stop(StopReason::Shutdown)
         );
-
-        // the existing association still handles its outstation
-        started.expect_success().await;
         assert_eq!(
-            started.harness.read_events.pop(),
+            events.pop(),
             [
-                ReadEvent::BeginFragment(ReadType::SinglePoll),
-                ReadEvent::EndFragment(ReadType::SinglePoll),
+                Kind::Read.start_event(),
+                Kind::Read.failure_event(TaskErrorKind::Shutdown)
             ]
         );
-        assert_eq!(log.pop(), []);
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn every_task_ignores_a_response_with_the_wrong_sequence() {
-    watchdog(async {
-        for kind in KINDS {
-            let mut started = start(kind).await;
-            respond(&mut started.harness, empty_response(Sequence::new(1))).await;
-            started.expect_waiting().await;
-            started.expect_success().await;
-        }
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn every_task_processes_and_confirms_unsolicited_responses_while_waiting() {
-    watchdog(async {
-        for kind in KINDS {
-            let mut started = start(kind).await;
-            let harness = &mut started.harness;
-            respond(harness, unsol_with_data(Sequence::new(5), 7, false)).await;
-            harness.expect_write(unsol_confirm(Sequence::new(5))).await;
-            harness.barrier().await;
-            assert_eq!(
-                harness.read_events.pop(),
-                [
-                    ReadEvent::BeginFragment(ReadType::Unsolicited),
-                    ReadEvent::AnalogInput,
-                    ReadEvent::EndFragment(ReadType::Unsolicited),
-                ],
-                "{kind:?}"
-            );
-            assert_eq!(
-                harness.assoc_events.pop(),
-                [AssocInfoEvent::Unsolicited(false, Sequence::new(5))],
-                "{kind:?}"
-            );
-            started.expect_waiting().await;
-            started.expect_success().await;
-        }
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn every_task_attributes_fragments_from_other_outstations_to_them() {
-    watchdog(async {
-        for kind in KINDS {
-            let mut started = start(kind).await;
-            let other = Log::default();
-            let harness = &mut started.harness;
-            harness
-                .master
-                .add_association(
-                    OTHER,
-                    AssociationConfig::quiet(),
-                    TestApp::new().log(other.clone()),
-                )
-                .await
-                .unwrap();
-
-            // a solicited response with the expected sequence, from another outstation
-            harness.set_source(OTHER);
-            respond(harness, empty_response(Sequence::new(0))).await;
-            // an unsolicited response from another outstation is processed by its association
-            respond(harness, unsol_with_data(Sequence::new(3), 7, false)).await;
-            harness.expect_write(unsol_confirm(Sequence::new(3))).await;
-            // and one from an address without an association is neither processed nor confirmed
-            harness.set_source(UNKNOWN);
-            respond(harness, unsol_with_data(Sequence::new(4), 7, false)).await;
-            respond(harness, empty_response(Sequence::new(0))).await;
-            harness.set_source(OUTSTATION);
-
-            started.expect_waiting().await;
-            assert_eq!(started.harness.read_events.pop(), [], "{kind:?}");
-            assert_eq!(
-                other.pop(),
-                [
-                    Entry::Read(ReadEvent::BeginFragment(ReadType::Unsolicited)),
-                    Entry::Read(ReadEvent::AnalogInput),
-                    Entry::Read(ReadEvent::EndFragment(ReadType::Unsolicited)),
-                    Entry::Info(AssocInfoEvent::Unsolicited(false, Sequence::new(3))),
-                ],
-                "{kind:?}"
-            );
-            started.expect_success().await;
-            assert_eq!(other.pop(), [], "{kind:?}");
-        }
-    })
-    .await;
-}
-
-/// The callbacks of one association, in the order they were made
-/// A read response fragment with one analog input event
-fn read_fragment(seq: Sequence, fir: bool, fin: bool, con: bool) -> Vec<u8> {
-    response(
-        ControlField::response(seq, fir, fin, con),
-        Iin::default(),
-        &analog_event(0x01, 7),
-    )
-}
-
-#[tokio::test(start_paused = true)]
-async fn read_callbacks_and_sequence_numbers_follow_the_fragments_in_order() {
-    watchdog(async {
-        let mut harness = create_association(AssociationConfig::quiet()).await;
-        let log = Log::default();
-        let association = harness
-            .master
-            .add_association(
-                OTHER,
-                AssociationConfig::quiet(),
-                TestApp::new().log(log.clone()),
-            )
-            .await
-            .unwrap();
-        harness.set_source(OTHER);
-
-        let read = tokio::spawn(async move {
-            association
-                .read(ReadRequest::new().add_classes(Classes::class0()))
-                .await
-        });
-        next_request(&mut harness, 0, FunctionCode::Read).await;
-
-        // the first fragment asks for a confirm, and the next one has the next sequence number
-        respond(
-            &mut harness,
-            read_fragment(Sequence::new(0), true, false, true),
-        )
-        .await;
-        harness
-            .expect_write(solicited_confirm(Sequence::new(0)))
-            .await;
-        // an unsolicited response between fragments is processed on its own
-        respond(&mut harness, unsol_with_data(Sequence::new(9), 7, false)).await;
-        harness.expect_write(unsol_confirm(Sequence::new(9))).await;
-        // a fragment that repeats the first sequence number is ignored
-        respond(
-            &mut harness,
-            read_fragment(Sequence::new(0), false, true, false),
-        )
-        .await;
-        respond(
-            &mut harness,
-            read_fragment(Sequence::new(1), false, true, false),
-        )
-        .await;
-
-        assert_eq!(read.await.unwrap(), Ok(()));
-        assert_eq!(
-            log.pop(),
-            [
-                Entry::Info(AssocInfoEvent::TaskStart(
-                    TaskType::UserRead,
-                    FunctionCode::Read,
-                    Sequence::new(0)
-                )),
-                Entry::Read(ReadEvent::BeginFragment(ReadType::SinglePoll)),
-                Entry::Read(ReadEvent::AnalogInput),
-                Entry::Read(ReadEvent::EndFragment(ReadType::SinglePoll)),
-                Entry::Read(ReadEvent::BeginFragment(ReadType::Unsolicited)),
-                Entry::Read(ReadEvent::AnalogInput),
-                Entry::Read(ReadEvent::EndFragment(ReadType::Unsolicited)),
-                Entry::Info(AssocInfoEvent::Unsolicited(false, Sequence::new(9))),
-                Entry::Read(ReadEvent::BeginFragment(ReadType::SinglePoll)),
-                Entry::Read(ReadEvent::AnalogInput),
-                Entry::Read(ReadEvent::EndFragment(ReadType::SinglePoll)),
-                Entry::Info(AssocInfoEvent::TaskSuccess(
-                    TaskType::UserRead,
-                    FunctionCode::Read,
-                    Sequence::new(1)
-                )),
-            ]
-        );
-        // nothing reached the harness association
-        assert_eq!(harness.read_events.pop(), []);
-        assert_eq!(harness.assoc_events.pop(), []);
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn read_fails_if_the_first_fragment_is_not_fir() {
-    watchdog(async {
-        let mut started = start(Kind::Read).await;
-        respond(
-            &mut started.harness,
-            read_fragment(Sequence::new(0), false, true, false),
-        )
-        .await;
-        started
-            .expect_failure(TaskErrorKind::NeverReceivedFir)
-            .await;
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn read_fails_if_a_later_fragment_is_fir() {
-    watchdog(async {
-        let mut started = start(Kind::Read).await;
-        let harness = &mut started.harness;
-        respond(harness, read_fragment(Sequence::new(0), true, false, true)).await;
-        harness
-            .expect_write(solicited_confirm(Sequence::new(0)))
-            .await;
-        respond(harness, read_fragment(Sequence::new(1), true, true, false)).await;
-        harness.read_events.pop();
-        started.expect_failure(TaskErrorKind::UnexpectedFir).await;
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn read_times_out_one_response_timeout_after_the_last_fragment() {
-    watchdog(async {
-        let mut started = start(Kind::Read).await;
-        tokio::time::advance(Duration::from_millis(500)).await;
-        let harness = &mut started.harness;
-        respond(harness, read_fragment(Sequence::new(0), true, false, true)).await;
-        harness
-            .expect_write(solicited_confirm(Sequence::new(0)))
-            .await;
-        let now = Instant::now();
-        started.expect_failure(TaskErrorKind::ResponseTimeout).await;
-        TestHarness::assert_elapsed(now, Duration::from_secs(1));
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn select_before_operate_times_out_waiting_for_the_operate_response() {
-    watchdog(async {
-        let mut started = start(Kind::SelectBeforeOperate).await;
-        let echo = echo(&started.request);
-        respond(&mut started.harness, echo).await;
-        next_request(&mut started.harness, 1, FunctionCode::Operate).await;
-        let now = Instant::now();
-        started.expect_failure(TaskErrorKind::ResponseTimeout).await;
-        TestHarness::assert_elapsed(now, Duration::from_secs(1));
-    })
-    .await;
-}
-
-/// Disable or shut down the master while an automatic task waits for its response: the
-/// DISABLE_UNSOLICITED that starts up the association, or the integrity poll after it
-async fn interrupt_auto_task(integrity: bool, disable: bool) {
-    let config = AssociationConfig {
-        disable_unsol_classes: crate::master::EventClasses::all(),
-        startup_integrity_classes: Classes::all(),
-        ..AssociationConfig::quiet()
-    };
-    let mut harness = create_association(config).await;
-    harness
-        .expect_write(disable_unsol_request(Sequence::new(0)))
-        .await;
-    let disable_unsol = AssocInfoEvent::TaskStart(
-        TaskType::DisableUnsolicited,
-        FunctionCode::DisableUnsolicited,
-        Sequence::new(0),
-    );
-    let task_type = if integrity {
-        respond(&mut harness, empty_response(Sequence::new(0))).await;
-        harness
-            .expect_write(integrity_poll_request(Sequence::new(1)))
-            .await;
-        assert_eq!(
-            harness.assoc_events.pop(),
-            [
-                disable_unsol,
-                AssocInfoEvent::TaskSuccess(
-                    TaskType::DisableUnsolicited,
-                    FunctionCode::DisableUnsolicited,
-                    Sequence::new(0),
-                ),
-                AssocInfoEvent::TaskStart(
-                    TaskType::StartupIntegrity,
-                    FunctionCode::Read,
-                    Sequence::new(1)
-                ),
-            ]
-        );
-        TaskType::StartupIntegrity
-    } else {
-        assert_eq!(harness.assoc_events.pop(), [disable_unsol]);
-        TaskType::DisableUnsolicited
-    };
-
-    let (stop, err) = if disable {
-        harness.master.disable().await.unwrap();
-        (StopReason::Disable, TaskErrorKind::Disabled)
-    } else {
-        drop(harness.association);
-        drop(harness.master);
-        (StopReason::Shutdown, TaskErrorKind::Shutdown)
-    };
-    assert_eq!((&mut harness.task).await.unwrap(), RunError::Stop(stop));
-    assert_eq!(
-        harness.assoc_events.pop(),
-        [AssocInfoEvent::TaskFailure(task_type, err.into())]
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn automatic_tasks_fail_with_disabled_when_the_channel_is_disabled() {
-    watchdog(async {
-        interrupt_auto_task(false, true).await;
-        interrupt_auto_task(true, true).await;
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn automatic_tasks_fail_with_shutdown_when_the_master_shuts_down() {
-    watchdog(async {
-        interrupt_auto_task(false, false).await;
-        interrupt_auto_task(true, false).await;
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn writing_an_attribute_whose_variation_cannot_carry_a_value_sends_nothing() {
-    watchdog(async {
-        let mut harness = create_association(AssociationConfig::quiet()).await;
-
-        for variation in [
-            0,
-            var::ALL_ATTRIBUTES_REQUEST,
-            var::LIST_OF_ATTRIBUTE_VARIATIONS,
-        ] {
-            let headers = Request::new().add_attribute(OwnedAttribute::new(
-                AttrSet::Default,
-                variation,
-                OwnedAttrValue::UnsignedInt(0),
-            ));
-            assert_eq!(
-                harness
-                    .association
-                    .send_and_expect_empty_response(FunctionCode::Write, headers)
-                    .await,
-                Err(BadEncoding::Attribute(BadAttribute::BadVariation(variation)).into())
-            );
-            harness.assert_no_events();
-        }
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn reading_group0_var0_sends_nothing() {
-    watchdog(async {
-        let mut harness = create_association(AssociationConfig::quiet()).await;
-        let g0v0 = Variation::Group0(0);
-        let err: TaskError = BadEncoding::UndefinedVariation(g0v0).into();
-
-        assert_eq!(
-            harness
-                .association
-                .read(ReadRequest::new().add_all_objects(g0v0))
-                .await,
-            Err(err)
-        );
-        harness.assert_no_events();
-
-        assert_eq!(
-            harness
-                .association
-                .send_and_expect_empty_response(
-                    FunctionCode::Read,
-                    Request::new().add_all_objects(g0v0)
-                )
-                .await,
-            Err(err)
-        );
-        harness.assert_no_events();
-
-        let poll = harness
-            .association
-            .add_poll(
-                ReadRequest::new().add_all_objects(g0v0),
-                Duration::from_secs(3600),
-            )
-            .await
-            .unwrap();
-        harness.assoc_events.pop();
-        poll.demand().await.unwrap();
-        harness.expect_idle_for(Duration::from_secs(1)).await;
-        assert_eq!(
-            harness.assoc_events.pop(),
-            [
-                AssocInfoEvent::TaskStart(
-                    TaskType::PeriodicPoll,
-                    FunctionCode::Read,
-                    Sequence::new(2)
-                ),
-                AssocInfoEvent::TaskFailure(TaskType::PeriodicPoll, err),
-            ]
-        );
-    })
-    .await;
-}
-
-// catches `shutdown` that isn't wired to the task: every handle is still alive here
-#[tokio::test(start_paused = true)]
-async fn every_task_fails_with_shutdown_when_shutdown_is_requested() {
-    watchdog(async {
-        for kind in KINDS {
-            let mut started = start(kind).await;
-            started.harness.master.shutdown();
-            assert_eq!(
-                started.reply().await,
-                kind.failed(TaskErrorKind::Shutdown),
-                "{kind:?}"
-            );
-            assert_eq!(
-                (&mut started.harness.task).await.unwrap(),
-                RunError::Stop(StopReason::Shutdown),
-                "{kind:?}"
-            );
-            assert_eq!(
-                started.harness.assoc_events.pop(),
-                [kind.failure_event(TaskErrorKind::Shutdown)],
-                "{kind:?}"
-            );
-        }
     })
     .await;
 }
@@ -1597,7 +1555,7 @@ async fn every_task_fails_with_shutdown_when_shutdown_is_requested() {
 #[tokio::test(start_paused = true)]
 async fn shutdown_lets_a_pending_end_fragment_complete_before_the_session_ends() {
     watchdog(async {
-        let mut harness = create_association(AssociationConfig::quiet()).await;
+        let mut harness = LinkHarness::new().await;
         let (entered_tx, entered) = tokio::sync::oneshot::channel();
         let (open, gate) = tokio::sync::oneshot::channel();
         let (finished_tx, mut finished) = tokio::sync::oneshot::channel();
@@ -1611,28 +1569,24 @@ async fn shutdown_lets_a_pending_end_fragment_complete_before_the_session_ends()
             .add_association(OTHER, AssociationConfig::quiet(), TestApp::new().gate(gate))
             .await
             .unwrap();
-        harness.set_source(OTHER);
 
-        let read = tokio::spawn(async move {
-            association
-                .read(ReadRequest::new().add_classes(Classes::class0()))
-                .await
-        });
-        next_request(&mut harness, 0, FunctionCode::Read).await;
-        respond(
-            &mut harness,
-            read_fragment(Sequence::new(0), true, true, false),
-        )
-        .await;
+        let read = spawn_read(association, class_0());
+        next_link_request(&mut harness, OTHER, 0, FunctionCode::Read).await;
+        harness
+            .read(&fragment(
+                OTHER,
+                &read_fragment(Sequence::new(0), true, true, false),
+            ))
+            .await;
         entered.await.unwrap();
 
         harness.master.shutdown();
         tokio::time::sleep(Duration::from_secs(1)).await;
-        assert!(!harness.task.is_finished());
+        assert!(!harness.session.is_finished());
 
         open.send(()).unwrap();
         assert_eq!(
-            (&mut harness.task).await.unwrap(),
+            harness.session.await.unwrap().0,
             RunError::Stop(StopReason::Shutdown)
         );
         assert_eq!(finished.try_recv(), Ok(()));
@@ -1646,38 +1600,27 @@ async fn shutdown_lets_a_pending_end_fragment_complete_before_the_session_ends()
 #[tokio::test(start_paused = true)]
 async fn shutdown_during_a_stalled_write_ends_the_session_without_a_link_error() {
     watchdog(async {
-        let (master, rx) = MasterChannel::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
-        let mut task = crate::master::session::task::MasterTask::new(
-            crate::util::lifecycle::Enabled::Yes,
-            crate::link::LinkConfig::test(),
-            crate::master::MasterChannelConfig::new(crate::master::MasterConfig::new(
-                EndpointAddress::raw(1),
-            )),
+        let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
+        let mut task = MasterTask::new(
+            Enabled::Yes,
+            LinkConfig::test(),
+            MasterChannelConfig::new(MasterConfig::new(EndpointAddress::raw(1))),
             rx,
         );
         // smaller than any request, so the first write stalls
         let (stream, _peer) = tokio::io::duplex(4);
-        let mut phys = crate::phys::PhysLayer::duplex(stream);
+        let mut phys = PhysLayer::duplex(stream);
         let run = tokio::spawn(async move {
             let err = task.run(&mut phys).await;
             task.finish().await;
             err
         });
 
-        let log = Log::default();
         let association = master
-            .add_association(
-                OUTSTATION,
-                AssociationConfig::quiet(),
-                TestApp::new().log(log.clone()),
-            )
+            .add_association(OUTSTATION, AssociationConfig::quiet(), TestApp::new())
             .await
             .unwrap();
-        let read = tokio::spawn(async move {
-            association
-                .read(ReadRequest::new().add_classes(Classes::class0()))
-                .await
-        });
+        let read = spawn_read(association, class_0());
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert!(!run.is_finished());
 
@@ -1693,14 +1636,9 @@ async fn shutdown_during_a_stalled_write_ends_the_session_without_a_link_error()
 #[tokio::test(start_paused = true)]
 async fn shutdown_fails_queued_requests_before_those_of_the_associations() {
     watchdog(async {
-        let mut harness = create_association(AssociationConfig::quiet()).await;
-        let association = harness.association.clone();
-        let running = tokio::spawn(async move {
-            association
-                .read(ReadRequest::new().add_classes(Classes::class0()))
-                .await
-        });
-        next_request(&mut harness, 0, FunctionCode::Read).await;
+        let mut harness = LinkHarness::new().await;
+        let running = spawn_read(harness.association.clone(), class_0());
+        next_link_request(&mut harness, OUTSTATION, 0, FunctionCode::Read).await;
 
         let aborted = Arc::new(Mutex::new(Vec::new()));
         let association = harness.association.clone();
@@ -1716,13 +1654,13 @@ async fn shutdown_fails_queued_requests_before_those_of_the_associations() {
         };
         // waits behind the running read in its association's queue
         read_file('a').await;
-        harness.barrier().await;
+        barrier(&mut harness.master).await;
         // still in the request queue when the shutdown is seen: queuing it doesn't yield
         read_file('q').await;
         harness.master.shutdown();
 
         assert_eq!(
-            (&mut harness.task).await.unwrap(),
+            harness.session.await.unwrap().0,
             RunError::Stop(StopReason::Shutdown)
         );
         let shutdown: FileError = TaskErrorKind::Shutdown.into();
@@ -1737,8 +1675,8 @@ async fn shutdown_fails_queued_requests_before_those_of_the_associations() {
 #[tokio::test(start_paused = true)]
 async fn a_directory_read_drained_at_shutdown_fails_with_the_shutdown() {
     watchdog(async {
-        let mut harness = create_association(AssociationConfig::quiet()).await;
-        harness.barrier().await;
+        let mut harness = LinkHarness::new().await;
+        barrier(&mut harness.master).await;
 
         let association = harness.association.clone();
         let mut read = pin!(association.read_directory("dir", DirReadConfig::default(), None));
@@ -1747,7 +1685,7 @@ async fn a_directory_read_drained_at_shutdown_fails_with_the_shutdown() {
         harness.master.shutdown();
 
         assert_eq!(
-            (&mut harness.task).await.unwrap(),
+            harness.session.await.unwrap().0,
             RunError::Stop(StopReason::Shutdown)
         );
         let entries = read.await.map(|entries| entries.len());
@@ -1761,7 +1699,7 @@ async fn a_directory_read_drained_at_shutdown_fails_with_the_shutdown() {
 #[tokio::test(start_paused = true)]
 async fn a_shutdown_requested_by_a_task_callback_starts_no_other_task() {
     watchdog(async {
-        let mut harness = create_association(AssociationConfig::quiet()).await;
+        let mut harness = LinkHarness::new().await;
         let app = TestApp::new().shutdown_on_failure(harness.master.clone());
         let mut events = app.assoc_events();
         let other = harness
@@ -1769,13 +1707,8 @@ async fn a_shutdown_requested_by_a_task_callback_starts_no_other_task() {
             .add_association(OTHER, AssociationConfig::quiet(), app)
             .await
             .unwrap();
-        let association = harness.association.clone();
-        let _running = tokio::spawn(async move {
-            association
-                .read(ReadRequest::new().add_classes(Classes::class0()))
-                .await
-        });
-        next_request(&mut harness, 0, FunctionCode::Read).await;
+        let _running = spawn_read(harness.association.clone(), class_0());
+        next_link_request(&mut harness, OUTSTATION, 0, FunctionCode::Read).await;
         // neither can be formatted, so the first fails without waiting. Both wait in the other
         // association's queue for the running read
         let _reads = tokio::spawn(async move {
@@ -1783,11 +1716,13 @@ async fn a_shutdown_requested_by_a_task_callback_starts_no_other_task() {
             tokio::join!(read(), read())
         });
         tokio::task::yield_now().await;
-        harness.barrier().await;
+        barrier(&mut harness.master).await;
 
-        respond(&mut harness, empty_response(Sequence::new(0))).await;
+        harness
+            .read(&fragment(OUTSTATION, &empty_response(Sequence::new(0))))
+            .await;
         assert_eq!(
-            (&mut harness.task).await.unwrap(),
+            harness.session.await.unwrap().0,
             RunError::Stop(StopReason::Shutdown)
         );
         let starts: Vec<_> = events
@@ -1813,7 +1748,7 @@ async fn a_shutdown_requested_by_a_task_callback_starts_no_other_task() {
 #[tokio::test(start_paused = true)]
 async fn a_shutdown_requested_as_the_link_fails_ends_the_session_with_shutdown() {
     watchdog(async {
-        let mut harness = create_association(AssociationConfig::quiet()).await;
+        let mut harness = LinkHarness::new().await;
         let app = TestApp::new().shutdown_on_failure(harness.master.clone());
         let other = harness
             .master
@@ -1821,24 +1756,16 @@ async fn a_shutdown_requested_as_the_link_fails_ends_the_session_with_shutdown()
             .await
             .unwrap();
         let _poll = other
-            .add_poll(
-                ReadRequest::new().add_classes(Classes::class0()),
-                Duration::from_secs(1),
-            )
+            .add_poll(class_0(), Duration::from_secs(1))
             .await
             .unwrap();
-        next_request(&mut harness, 0, FunctionCode::Read).await;
-        let association = harness.association.clone();
-        let queued = tokio::spawn(async move {
-            association
-                .read(ReadRequest::new().add_classes(Classes::class0()))
-                .await
-        });
-        harness.barrier().await;
+        next_link_request(&mut harness, OTHER, 0, FunctionCode::Read).await;
+        let queued = spawn_read(harness.association.clone(), class_0());
+        barrier(&mut harness.master).await;
 
         harness.io.read_error(ErrorKind::ConnectionReset);
         assert_eq!(
-            (&mut harness.task).await.unwrap(),
+            harness.session.await.unwrap().0,
             RunError::Stop(StopReason::Shutdown)
         );
         assert_eq!(queued.await.unwrap(), Err(TaskErrorKind::Shutdown.into()));
@@ -1851,7 +1778,7 @@ async fn a_shutdown_requested_as_the_link_fails_ends_the_session_with_shutdown()
 #[tokio::test(start_paused = true)]
 async fn a_shutdown_requested_by_a_task_callback_runs_no_scheduler_callback() {
     watchdog(async {
-        let mut harness = create_association(AssociationConfig::quiet()).await;
+        let mut harness = LinkHarness::new().await;
         let time_requests = Arc::new(AtomicUsize::new(0));
         let app = TestApp::new()
             .time(TestTime::None(time_requests.clone()))
@@ -1861,19 +1788,14 @@ async fn a_shutdown_requested_by_a_task_callback_runs_no_scheduler_callback() {
             .add_association(OTHER, AssociationConfig::quiet(), app)
             .await
             .unwrap();
-        let reader = association.clone();
-        let read = tokio::spawn(async move {
-            reader
-                .read(ReadRequest::new().add_classes(Classes::class0()))
-                .await
-        });
-        next_request(&mut harness, 0, FunctionCode::Read).await;
+        let read = spawn_read(association.clone(), class_0());
+        next_link_request(&mut harness, OTHER, 0, FunctionCode::Read).await;
         // waits behind the read, which times out
         let sync =
             tokio::spawn(async move { association.synchronize_time(TimeSyncProcedure::Lan).await });
 
         assert_eq!(
-            (&mut harness.task).await.unwrap(),
+            harness.session.await.unwrap().0,
             RunError::Stop(StopReason::Shutdown)
         );
         assert_eq!(

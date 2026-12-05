@@ -4,15 +4,17 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+//! COLD_RESTART and WARM_RESTART: the time delay each returns, and the responses they reject
+
 use std::time::Duration;
 
 use crate::app::{ControlField, Iin, ObjectParseError, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorKind;
-
-use super::harness::create_association;
-use super::harness::requests::response;
-use crate::util::test_support::watchdog;
+use crate::master::session::core_harness::create_association;
+use crate::master::tests::harness::link::{fragment, LinkHarness, OUTSTATION};
+use crate::master::tests::harness::requests::response;
+use crate::util::test_support::{named_case, watchdog};
 
 #[derive(Copy, Clone, Debug)]
 enum Restart {
@@ -127,43 +129,56 @@ const CASES: [Case; 14] = [
     },
 ];
 
-#[tokio::test]
-async fn restart_returns_the_time_delay_of_the_response() {
-    watchdog(async {
-        for case in CASES {
-            let mut harness = create_association(AssociationConfig::quiet()).await;
-            let association = harness.association.clone();
-            let restart = tokio::spawn(async move {
-                match case.restart {
-                    Restart::Cold => association.cold_restart().await,
-                    Restart::Warm => association.warm_restart().await,
-                }
-            });
+// catches a restart sent with the other function code, a time delay read with the wrong unit or
+// count width, and a response with anything but exactly one g52v1 or g52v2 with a count of one
+// that isn't rejected, or rejected with the wrong error
+#[test]
+fn restart_returns_the_time_delay_of_the_response() {
+    for case in CASES {
+        named_case(format!("{:?} {:?}", case.restart, case.objects), || {
+            let mut harness = create_association(AssociationConfig::quiet());
+            let restart = match case.restart {
+                Restart::Cold => harness.cold_restart(),
+                Restart::Warm => harness.warm_restart(),
+            };
 
             let seq = Sequence::default();
-            harness
-                .expect_write_and_respond(
-                    vec![0xC0, case.restart.function()],
-                    response(
-                        ControlField::response(seq, true, true, false),
-                        Iin::default(),
-                        case.objects,
-                    ),
-                )
-                .await;
-
-            assert_eq!(
-                restart.await.unwrap(),
-                case.expected.map_err(Into::into),
-                "{:?} {:?}",
-                case.restart,
-                case.objects
+            harness.expect_write_and_respond(
+                &[0xC0, case.restart.function()],
+                &response(
+                    ControlField::response(seq, true, true, false),
+                    Iin::default(),
+                    case.objects,
+                ),
             );
 
+            assert_eq!(restart.take(), Some(case.expected.map_err(Into::into)));
             // nothing else is sent once the master has processed the response
-            harness.barrier().await;
             harness.assert_no_events();
-        }
+        });
+    }
+}
+
+// catches a WARM_RESTART requested through the handle that is sent as a COLD_RESTART, or whose
+// delay is read as seconds. On the Tokio driver, since the handle and the driver choose the
+// request the core makes
+#[tokio::test(start_paused = true)]
+async fn warm_restart_through_the_handle_is_a_warm_restart() {
+    watchdog(async {
+        let mut harness = LinkHarness::new().await;
+        let association = harness.association.clone();
+        let restart = tokio::spawn(async move { association.warm_restart().await });
+
+        harness.expect_request(0, &[0xC0, 0x0E]).await;
+        let seq = Sequence::default();
+        // g52v2 with a count of one: 2 milliseconds
+        let delay = response(
+            ControlField::response(seq, true, true, false),
+            Iin::default(),
+            &[52, 2, 0x07, 1, 0x02, 0x00],
+        );
+        harness.read(&fragment(OUTSTATION, &delay)).await;
+        assert_eq!(restart.await.unwrap(), Ok(Duration::from_millis(2)));
     })
     .await;
 }

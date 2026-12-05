@@ -15,8 +15,6 @@ use crate::link::{EndpointAddress, LinkConfig, LinkRole};
 use crate::phys::PhysLayer;
 use crate::util::end::EndReason;
 
-#[cfg(test)]
-pub(crate) mod mock;
 pub(crate) mod real;
 
 pub(crate) use real::RealTransport;

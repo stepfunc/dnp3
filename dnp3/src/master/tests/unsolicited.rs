@@ -10,15 +10,12 @@
 
 use crate::app::{ControlField, Iin, Sequence};
 use crate::master::association::AssociationConfig;
+use crate::master::session::core_harness::{create_association, MasterHarness};
 use crate::master::test_objects::{RELATIVE_TIME_EVENT, SYNCHRONIZED_CTO, TRUNCATED_ANALOG_EVENT};
-use crate::master::tests::harness::{AssocInfoEvent, ReadEvent, TestHarness};
+use crate::master::tests::harness::requests::{response, unsol_confirm, unsol_with_data};
+use crate::master::tests::harness::{AssocInfoEvent, ReadEvent};
 use crate::master::ReadType;
-
-use super::harness::create_association;
-use super::harness::requests::{
-    response, startup_procedure, unsol_confirm, unsol_null, unsol_with_data,
-};
-use crate::util::test_support::watchdog;
+use crate::util::test_support::named_case;
 
 fn unsol_with_objects(seq: Sequence, objects: &[&[u8]]) -> Vec<u8> {
     response(
@@ -35,10 +32,11 @@ fn fragment(events: &[ReadEvent]) -> Vec<ReadEvent> {
     fragment
 }
 
-async fn started() -> TestHarness {
+/// A master whose association finished its startup, without the callbacks startup made
+fn started() -> MasterHarness {
     let mut seq = Sequence::default();
-    let mut harness = create_association(AssociationConfig::default()).await;
-    startup_procedure(&mut harness, &mut seq).await;
+    let mut harness = create_association(AssociationConfig::default());
+    harness.startup_procedure(&mut seq);
     harness.read_events.pop();
     harness.assoc_events.pop();
     harness
@@ -46,13 +44,11 @@ async fn started() -> TestHarness {
 
 /// Process an unsolicited response that the master must discard, then a valid one. The confirm of
 /// the valid one is the next write, so the discarded one wasn't confirmed
-async fn expect_discarded(harness: &mut TestHarness, response: Vec<u8>) {
-    harness.process_response(response).await;
+fn expect_discarded(harness: &mut MasterHarness, response: &[u8]) {
+    harness.process_response(response);
 
     let next = Sequence::new(10);
-    harness
-        .read_and_expect_write(unsol_with_data(next, 42, false), unsol_confirm(next))
-        .await;
+    harness.read_and_expect_write(&unsol_with_data(next, 42, false), &unsol_confirm(next));
 
     assert_eq!(
         harness.read_events.pop(),
@@ -60,272 +56,235 @@ async fn expect_discarded(harness: &mut TestHarness, response: Vec<u8>) {
     );
     assert_eq!(
         harness.assoc_events.pop(),
-        vec![AssocInfoEvent::Unsolicited(false, next)]
+        [AssocInfoEvent::Unsolicited(false, next)]
     );
 }
 
-#[tokio::test]
-async fn malformed_unsolicited_response_is_discarded_without_confirm() {
-    watchdog(async {
-        let mut harness = started().await;
-        let seq = Sequence::new(3);
-        let response = unsol_with_objects(seq, &[TRUNCATED_ANALOG_EVENT]);
-
-        harness.process_response(response.clone()).await;
-        // the outstation's retry isn't a duplicate of an accepted response, so it's discarded too
-        expect_discarded(&mut harness, response).await;
-    })
-    .await;
+/// An unsolicited response that must be discarded, and how often the outstation sends it
+struct Discarded {
+    name: &'static str,
+    response: Vec<u8>,
+    sends: usize,
 }
 
-#[tokio::test]
-async fn unsolicited_relative_time_without_cto_is_discarded_without_confirm() {
-    watchdog(async {
-        let mut harness = started().await;
-        let seq = Sequence::new(3);
-        let response = unsol_with_objects(seq, &[RELATIVE_TIME_EVENT]);
+// catches an invalid unsolicited response that is confirmed, or delivers any of its measurements,
+// including the valid ones before the header that makes it invalid, and an outstation's retry of
+// one taken for a duplicate of an accepted response
+#[test]
+fn invalid_unsolicited_responses_are_discarded_without_confirm() {
+    let seq = Sequence::new(3);
+    let mut valid_then_invalid = unsol_with_data(seq, 42, false);
+    valid_then_invalid.extend_from_slice(RELATIVE_TIME_EVENT);
+    let cases = [
+        Discarded {
+            name: "malformed, then retried",
+            response: unsol_with_objects(seq, &[TRUNCATED_ANALOG_EVENT]),
+            sends: 2,
+        },
+        Discarded {
+            name: "relative time without a CTO, then retried",
+            response: unsol_with_objects(seq, &[RELATIVE_TIME_EVENT]),
+            sends: 2,
+        },
+        Discarded {
+            name: "valid measurements, then relative time without a CTO",
+            response: valid_then_invalid,
+            sends: 1,
+        },
+    ];
 
-        harness.process_response(response.clone()).await;
-        expect_discarded(&mut harness, response).await;
-    })
-    .await;
+    for case in cases {
+        named_case(case.name, || {
+            let mut harness = started();
+            for _ in 1..case.sends {
+                harness.process_response(&case.response);
+            }
+            expect_discarded(&mut harness, &case.response);
+        });
+    }
 }
 
-#[tokio::test]
-async fn unsolicited_relative_time_after_cto_is_processed_and_confirmed() {
-    watchdog(async {
-        let mut harness = started().await;
-        let seq = Sequence::new(3);
-
-        harness
-            .read_and_expect_write(
-                unsol_with_objects(seq, &[SYNCHRONIZED_CTO, RELATIVE_TIME_EVENT]),
-                unsol_confirm(seq),
-            )
-            .await;
-
-        assert_eq!(
-            harness.read_events.pop(),
-            fragment(&[ReadEvent::BinaryInput])
-        );
-        assert_eq!(
-            harness.assoc_events.pop(),
-            vec![AssocInfoEvent::Unsolicited(false, seq)]
-        );
-    })
-    .await;
+/// A valid unsolicited response's objects, and the callbacks they make
+struct Processed<'a> {
+    name: &'static str,
+    objects: &'a [&'a [u8]],
+    events: &'static [ReadEvent],
 }
 
-#[tokio::test]
-async fn duplicate_unsolicited_response_is_confirmed_without_processing() {
-    watchdog(async {
-        let mut harness = started().await;
-        let seq = Sequence::new(3);
+// catches a valid unsolicited response that isn't confirmed, or whose callbacks don't match its
+// headers: none for a null response, a binary input for relative time after a CTO, and one call
+// per header for empty relative time headers, which need no CTO
+#[test]
+fn valid_unsolicited_responses_are_processed_and_confirmed() {
+    // g2v3 and g4v3 with a count of 0, with a one-byte then a two-byte count and prefix
+    let empty_relative_time: [&[u8]; 4] = [
+        &[0x02, 0x03, 0x17, 0x00],
+        &[0x04, 0x03, 0x17, 0x00],
+        &[0x02, 0x03, 0x28, 0x00, 0x00],
+        &[0x04, 0x03, 0x28, 0x00, 0x00],
+    ];
+    let cases = [
+        Processed {
+            name: "null",
+            objects: &[],
+            events: &[],
+        },
+        Processed {
+            name: "relative time after a CTO",
+            objects: &[SYNCHRONIZED_CTO, RELATIVE_TIME_EVENT],
+            events: &[ReadEvent::BinaryInput],
+        },
+        Processed {
+            name: "empty relative time headers without a CTO",
+            objects: &empty_relative_time,
+            events: &[
+                ReadEvent::BinaryInput,
+                ReadEvent::DoubleBitBinaryInput,
+                ReadEvent::BinaryInput,
+                ReadEvent::DoubleBitBinaryInput,
+            ],
+        },
+    ];
 
-        harness
-            .read_and_expect_write(unsol_with_data(seq, 42, false), unsol_confirm(seq))
-            .await;
-        harness
-            .read_and_expect_write(unsol_with_data(seq, 42, false), unsol_confirm(seq))
-            .await;
+    for case in cases {
+        named_case(case.name, || {
+            let mut harness = started();
+            let seq = Sequence::new(3);
 
-        assert_eq!(
-            harness.read_events.pop(),
-            fragment(&[ReadEvent::AnalogInput])
-        );
-        assert_eq!(
-            harness.assoc_events.pop(),
-            vec![
-                AssocInfoEvent::Unsolicited(false, seq),
-                AssocInfoEvent::Unsolicited(true, seq)
-            ]
-        );
-
-        // the same sequence with different data, then the same data with a different sequence, aren't
-        // duplicates
-        let next = Sequence::new(4);
-        for (seq, value) in [(seq, 43), (next, 43)] {
             harness
-                .read_and_expect_write(unsol_with_data(seq, value, false), unsol_confirm(seq))
-                .await;
+                .read_and_expect_write(&unsol_with_objects(seq, case.objects), &unsol_confirm(seq));
+
+            assert_eq!(harness.read_events.pop(), fragment(case.events));
+            assert_eq!(
+                harness.assoc_events.pop(),
+                [AssocInfoEvent::Unsolicited(false, seq)]
+            );
+        });
+    }
+}
+
+// catches a duplicate that is processed again or not confirmed, and a response taken for a
+// duplicate when only its sequence or only its data matches the last one accepted
+#[test]
+fn duplicate_unsolicited_response_is_confirmed_without_processing() {
+    let mut harness = started();
+    let seq = Sequence::new(3);
+
+    harness.read_and_expect_write(&unsol_with_data(seq, 42, false), &unsol_confirm(seq));
+    harness.read_and_expect_write(&unsol_with_data(seq, 42, false), &unsol_confirm(seq));
+
+    assert_eq!(
+        harness.read_events.pop(),
+        fragment(&[ReadEvent::AnalogInput])
+    );
+    assert_eq!(
+        harness.assoc_events.pop(),
+        [
+            AssocInfoEvent::Unsolicited(false, seq),
+            AssocInfoEvent::Unsolicited(true, seq)
+        ]
+    );
+
+    // the same sequence with different data, then the same data with a different sequence, aren't
+    // duplicates
+    let next = Sequence::new(4);
+    for (seq, value) in [(seq, 43), (next, 43)] {
+        named_case(format!("{seq:?} {value}"), || {
+            harness.read_and_expect_write(&unsol_with_data(seq, value, false), &unsol_confirm(seq));
             assert_eq!(
                 harness.read_events.pop(),
-                fragment(&[ReadEvent::AnalogInput]),
-                "{seq:?} {value}"
+                fragment(&[ReadEvent::AnalogInput])
             );
             assert_eq!(
                 harness.assoc_events.pop(),
-                vec![AssocInfoEvent::Unsolicited(false, seq)],
-                "{seq:?} {value}"
+                [AssocInfoEvent::Unsolicited(false, seq)]
             );
-        }
-    })
-    .await;
+        });
+    }
 }
 
-#[tokio::test]
-async fn null_unsolicited_response_is_confirmed() {
-    watchdog(async {
-        let mut harness = started().await;
-        let seq = Sequence::new(3);
+// catches an invalid response that replaces the last accepted one, so a retry of the accepted one
+// is processed again instead of confirmed as a duplicate
+#[test]
+fn invalid_unsolicited_response_does_not_replace_the_last_accepted_one() {
+    let mut harness = started();
+    let accepted = Sequence::new(3);
 
-        harness
-            .read_and_expect_write(unsol_null(seq, false), unsol_confirm(seq))
-            .await;
+    harness.read_and_expect_write(
+        &unsol_with_data(accepted, 42, false),
+        &unsol_confirm(accepted),
+    );
+    harness.process_response(&unsol_with_objects(
+        Sequence::new(4),
+        &[TRUNCATED_ANALOG_EVENT],
+    ));
+    // the next write confirms the duplicate, so the invalid response wasn't confirmed
+    harness.read_and_expect_write(
+        &unsol_with_data(accepted, 42, false),
+        &unsol_confirm(accepted),
+    );
 
-        assert_eq!(harness.read_events.pop(), fragment(&[]));
-        assert_eq!(
-            harness.assoc_events.pop(),
-            vec![AssocInfoEvent::Unsolicited(false, seq)]
-        );
-    })
-    .await;
+    assert_eq!(
+        harness.read_events.pop(),
+        fragment(&[ReadEvent::AnalogInput])
+    );
+    assert_eq!(
+        harness.assoc_events.pop(),
+        [
+            AssocInfoEvent::Unsolicited(false, accepted),
+            AssocInfoEvent::Unsolicited(true, accepted)
+        ]
+    );
 }
 
-#[tokio::test]
-async fn invalid_unsolicited_response_does_not_replace_the_last_accepted_one() {
-    watchdog(async {
-        let mut harness = started().await;
-        let accepted = Sequence::new(3);
+// catches a CTO kept from one unsolicited response for the relative times of the next
+#[test]
+fn cto_in_a_previous_unsolicited_response_does_not_apply() {
+    let mut harness = started();
+    let seq = Sequence::new(3);
 
-        harness
-            .read_and_expect_write(
-                unsol_with_data(accepted, 42, false),
-                unsol_confirm(accepted),
-            )
-            .await;
-        harness
-            .process_response(unsol_with_objects(
-                Sequence::new(4),
-                &[TRUNCATED_ANALOG_EVENT],
-            ))
-            .await;
-        // the next write confirms the duplicate, so the invalid response wasn't confirmed
-        harness
-            .read_and_expect_write(
-                unsol_with_data(accepted, 42, false),
-                unsol_confirm(accepted),
-            )
-            .await;
+    harness.read_and_expect_write(
+        &unsol_with_objects(seq, &[SYNCHRONIZED_CTO]),
+        &unsol_confirm(seq),
+    );
+    assert_eq!(harness.read_events.pop(), fragment(&[]));
+    assert_eq!(
+        harness.assoc_events.pop(),
+        [AssocInfoEvent::Unsolicited(false, seq)]
+    );
 
-        assert_eq!(
-            harness.read_events.pop(),
-            fragment(&[ReadEvent::AnalogInput])
-        );
-        assert_eq!(
-            harness.assoc_events.pop(),
-            vec![
-                AssocInfoEvent::Unsolicited(false, accepted),
-                AssocInfoEvent::Unsolicited(true, accepted)
-            ]
-        );
-    })
-    .await;
+    expect_discarded(
+        &mut harness,
+        &unsol_with_objects(Sequence::new(4), &[RELATIVE_TIME_EVENT]),
+    );
 }
 
-#[tokio::test]
-async fn cto_in_a_previous_unsolicited_response_does_not_apply() {
-    watchdog(async {
-        let mut harness = started().await;
-        let seq = Sequence::new(3);
+// catches an unsolicited response without CON that is confirmed, or isn't processed
+#[test]
+fn unsolicited_response_without_con_is_processed_without_confirm() {
+    let mut harness = started();
+    let seq = Sequence::new(3);
+    let mut response = unsol_with_data(seq, 42, false);
+    let control = ControlField::from(response[0]);
+    response[0] = ControlField {
+        con: false,
+        ..control
+    }
+    .to_u8();
 
-        harness
-            .read_and_expect_write(
-                unsol_with_objects(seq, &[SYNCHRONIZED_CTO]),
-                unsol_confirm(seq),
-            )
-            .await;
-        assert_eq!(harness.read_events.pop(), fragment(&[]));
-        assert_eq!(
-            harness.assoc_events.pop(),
-            vec![AssocInfoEvent::Unsolicited(false, seq)]
-        );
+    harness.process_response(&response);
+    // the next write confirms the next response, so the first one wasn't confirmed
+    let next = Sequence::new(4);
+    harness.read_and_expect_write(&unsol_with_data(next, 43, false), &unsol_confirm(next));
 
-        expect_discarded(
-            &mut harness,
-            unsol_with_objects(Sequence::new(4), &[RELATIVE_TIME_EVENT]),
-        )
-        .await;
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn valid_measurements_before_relative_time_without_cto_are_not_delivered() {
-    watchdog(async {
-        let mut harness = started().await;
-        let mut response = unsol_with_data(Sequence::new(3), 42, false);
-        response.extend_from_slice(RELATIVE_TIME_EVENT);
-
-        expect_discarded(&mut harness, response).await;
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn unsolicited_response_without_con_is_processed_without_confirm() {
-    watchdog(async {
-        let mut harness = started().await;
-        let seq = Sequence::new(3);
-        let mut response = unsol_with_data(seq, 42, false);
-        let control = ControlField::from(response[0]);
-        response[0] = ControlField {
-            con: false,
-            ..control
-        }
-        .to_u8();
-
-        harness.process_response(response).await;
-        // the next write confirms the next response, so the first one wasn't confirmed
-        let next = Sequence::new(4);
-        harness
-            .read_and_expect_write(unsol_with_data(next, 43, false), unsol_confirm(next))
-            .await;
-
-        let mut events = fragment(&[ReadEvent::AnalogInput]);
-        events.extend(fragment(&[ReadEvent::AnalogInput]));
-        assert_eq!(harness.read_events.pop(), events);
-        assert_eq!(
-            harness.assoc_events.pop(),
-            vec![
-                AssocInfoEvent::Unsolicited(false, seq),
-                AssocInfoEvent::Unsolicited(false, next)
-            ]
-        );
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn unsolicited_empty_relative_time_headers_without_cto_are_processed_and_confirmed() {
-    watchdog(async {
-        let mut harness = started().await;
-        let seq = Sequence::new(3);
-        // g2v3 and g4v3 with a count of 0, with a one-byte then a two-byte count and prefix
-        let objects: [&[u8]; 4] = [
-            &[0x02, 0x03, 0x17, 0x00],
-            &[0x04, 0x03, 0x17, 0x00],
-            &[0x02, 0x03, 0x28, 0x00, 0x00],
-            &[0x04, 0x03, 0x28, 0x00, 0x00],
-        ];
-
-        harness
-            .read_and_expect_write(unsol_with_objects(seq, &objects), unsol_confirm(seq))
-            .await;
-
-        assert_eq!(
-            harness.read_events.pop(),
-            fragment(&[
-                ReadEvent::BinaryInput,
-                ReadEvent::DoubleBitBinaryInput,
-                ReadEvent::BinaryInput,
-                ReadEvent::DoubleBitBinaryInput,
-            ])
-        );
-        assert_eq!(
-            harness.assoc_events.pop(),
-            vec![AssocInfoEvent::Unsolicited(false, seq)]
-        );
-    })
-    .await;
+    let mut events = fragment(&[ReadEvent::AnalogInput]);
+    events.extend(fragment(&[ReadEvent::AnalogInput]));
+    assert_eq!(harness.read_events.pop(), events);
+    assert_eq!(
+        harness.assoc_events.pop(),
+        [
+            AssocInfoEvent::Unsolicited(false, seq),
+            AssocInfoEvent::Unsolicited(false, next)
+        ]
+    );
 }

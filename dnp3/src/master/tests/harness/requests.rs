@@ -11,36 +11,6 @@ use crate::app::{ControlField, FunctionCode, Iin, Iin1, Iin2, ResponseFunction};
 use crate::master::{Classes, ReadRequest};
 
 use scursor::WriteCursor;
-use sfio_tokio_mock_io::Event;
-
-pub(crate) async fn startup_procedure(harness: &mut super::TestHarness, seq: &mut Sequence) {
-    // Disable unsolicited
-    assert_eq!(
-        harness.io.next_event().await,
-        Event::Write(disable_unsol_request(*seq))
-    );
-    harness
-        .process_response(empty_response(seq.increment()))
-        .await;
-
-    // Integrity poll
-    assert_eq!(
-        harness.io.next_event().await,
-        Event::Write(integrity_poll_request(*seq))
-    );
-    harness
-        .process_response(empty_response(seq.increment()))
-        .await;
-
-    // Enable unsolicited
-    assert_eq!(
-        harness.io.next_event().await,
-        Event::Write(enable_unsol_request(*seq))
-    );
-    harness
-        .process_response(empty_response(seq.increment()))
-        .await;
-}
 
 pub(crate) fn disable_unsol_request(seq: Sequence) -> Vec<u8> {
     // DISABLE_UNSOLICITED request

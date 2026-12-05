@@ -498,4 +498,11 @@ mod tests {
         assert_eq!(block.bottom_bits(), BlockNumber::MAX_VALUE);
         assert!(block.is_last());
     }
+
+    // catches the write or append code parsed as a reserved mode, or as another mode
+    #[test]
+    fn file_mode_parses_the_write_and_append_codes() {
+        assert_eq!(FileMode::new(2), FileMode::Write);
+        assert_eq!(FileMode::new(3), FileMode::Append);
+    }
 }
