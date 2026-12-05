@@ -45,7 +45,6 @@ use crate::transport::real::writer::Transmission;
 use crate::udp::OutstationUdpConfig;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::div_ceil;
-use crate::util::end::EndReason;
 use crate::util::lifecycle::{Enabled, RunError};
 use crate::util::test_support::{
     outstation_builder, outstation_config, poll_once, spawn_null_outstation, watchdog,
@@ -711,7 +710,7 @@ fn reads_only_new_frames(core: &mut OutstationCore<NullApplication, DatabaseHand
 fn a_session_end_forgets_an_owed_ack_the_request_it_holds_and_part_of_a_frame() {
     let _bound = WallClockBound::new();
     let mut core = owing_an_ack();
-    core.end_session(EndReason::Disabled, at(Duration::ZERO));
+    core.end_session();
     reads_only_new_frames(&mut core);
 }
 

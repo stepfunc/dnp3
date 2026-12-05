@@ -26,7 +26,6 @@ use crate::transport::real::token::{Core, Input, Output};
 #[cfg(test)]
 use crate::transport::real::writer::Transmission;
 use crate::util::clock::{MonotonicTime, Now};
-use crate::util::end::EndReason;
 
 /// Sans-I/O DNP3 outstation: the application-layer protocol state machine, with its transport and
 /// link layers.
@@ -110,25 +109,19 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
         self.ctx.config.outstation_address
     }
 
-    /// End the session, whose connection ended for `reason` at `now`: forget its protocol state,
-    /// what was received and the reply to it, and the transport sequence, and re-arm the
-    /// database, so events sent but not confirmed are sent again in the next session. The
-    /// outstation has nothing to report, so it needs neither the reason nor the time, which it
-    /// takes so both cores end a session alike.
-    pub(super) fn end_session(&mut self, _reason: EndReason, _now: Now) {
-        self.reset();
+    /// End the session, whose connection ended: forget its protocol state, what was received and
+    /// the reply to it, and the transport sequence, and re-arm the database, so events sent but
+    /// not confirmed are sent again in the next session. The outstation has nothing to report, so
+    /// unlike the master's, it needs neither why the connection ended nor when.
+    pub(super) fn end_session(&mut self) {
+        self.reset_session();
+        self.ctx.reset_database();
     }
 
     /// Drop the session, as when its connection is replaced or its driver dropped, as
     /// [`Self::end_session`] ends it
     pub(super) fn abandon(&mut self) {
-        self.reset();
-    }
-
-    /// Forget the session and re-arm the database
-    fn reset(&mut self) {
-        self.reset_session();
-        self.ctx.reset_database();
+        self.end_session();
     }
 
     /// Reset what a session uses: the phase, the staged responses, the transport sequence, what

@@ -187,8 +187,7 @@ impl<A: OutstationApplication> OutstationTask<A> {
                 Ok(ControlFlow::Continue(())) => {}
                 Ok(ControlFlow::Break(val)) => return Ok(val),
                 Err(err) => {
-                    let OutstationTask { core, driver, .. } = DropGuard::dismiss(task);
-                    core.end_session(err.into(), now(driver.clock));
+                    DropGuard::dismiss(task).core.end_session();
                     return Err(err);
                 }
             }

@@ -46,7 +46,6 @@ use crate::transport::real::sequence::Sequence as TransportSequence;
 use crate::transport::real::token::{Input, Output, Transmit};
 use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
-use crate::util::end::EndReason;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::test_support::{poll_once, watchdog, NullApplication, WallClockBound};
 
@@ -1312,7 +1311,7 @@ fn a_session_end_right_after_a_select_ends_its_selection() {
         &clock,
         input_fragment(&control_request(0, FunctionCode::Select)),
     );
-    core.end_session(EndReason::Disabled, clock.now());
+    core.end_session();
 
     run_sync_input(
         &mut core,

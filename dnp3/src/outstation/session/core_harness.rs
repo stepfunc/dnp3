@@ -30,7 +30,6 @@
 //! [`POLLS_PER_INSTANT`]: crate::util::test_support::POLLS_PER_INSTANT
 
 use std::collections::VecDeque;
-use std::io::ErrorKind;
 use std::ops::Range;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,7 +59,6 @@ use crate::transport::real::writer::fragment_frames;
 use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::div_ceil;
-use crate::util::end::{EndReason, IoFault};
 use crate::util::test_support::{feed, poll_once, FrameCollector, Progress, Sent, WallClockBound};
 
 /// the decode level the core logs at: requests and responses in the most detail, frames not at all
@@ -323,9 +321,7 @@ impl CoreHarness {
     /// End the session as a lost connection does, then run the core until it waits, so whatever
     /// it sends at the start of the new connection is there to expect
     pub(crate) fn reconnect(&mut self) {
-        let lost = EndReason::Io(IoFault::from(ErrorKind::ConnectionReset));
-        let now = at(read_clock(&self.application_data));
-        self.core.end_session(lost, now);
+        self.core.end_session();
         self.run_until_idle(&mut Progress::new("reconnect"));
     }
 
