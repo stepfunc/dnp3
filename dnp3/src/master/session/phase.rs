@@ -8,6 +8,8 @@
 //! `AwaitFirst` and `Assembly`, plus the wait for a link status response (clause 9). The
 //! unsolicited reception states run per outstation, in `Association`.
 
+use std::future::Future;
+
 use tracing::{Instrument, Span};
 
 use super::read::ReadOutcome;
@@ -169,35 +171,30 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     /// with `options` and logging it at `level`, in the span of the task the phase holds. It's
     /// taken when the future is first polled. The phase is idle while it awaits callbacks: if the
     /// future is dropped, the task it holds is dropped with it, and its span
-    pub(super) async fn input(
-        &mut self,
-        associations: &mut AssociationMap<A, S>,
-        receiver: &mut Receiver,
+    pub(super) fn input<'a>(
+        &'a mut self,
+        associations: &'a mut AssociationMap<A, S>,
+        receiver: &'a mut Receiver,
         options: ParseOptions,
         level: AppDecodeLevel,
-    ) {
-        if let State::Idle = self.state {
+    ) -> impl Future<Output = ()> + 'a {
+        let span = self.span().clone();
+        async move {
             let Some(input) = take_input(associations, receiver, options, level) else {
                 return;
             };
-            self.state = on_idle_input(associations, input).await.with(Span::none());
-            return;
+            if let State::Idle = self.state {
+                self.state = on_idle_input(associations, input).await.with(Span::none());
+                return;
+            }
+            // unreachable unless waiting: input comes only out of the read arm, which `poll`
+            // offers only while idle or waiting
+            let Some((waiting, span)) = self.take_waiting() else {
+                return;
+            };
+            self.state = waiting.on_input(associations, input).await.with(span);
         }
-        // unreachable unless waiting: input comes only out of the read arm, which `poll` offers
-        // only while idle or waiting
-        let Some((waiting, span)) = self.take_waiting() else {
-            return;
-        };
-        let Some(input) = span.in_scope(|| take_input(associations, receiver, options, level))
-        else {
-            self.state = State::Waiting(waiting, span);
-            return;
-        };
-        let next = waiting
-            .on_input(associations, input)
-            .instrument(span.clone())
-            .await;
-        self.state = next.with(span);
+        .instrument(span)
     }
 
     /// The frame [`Self::poll`] returned was written at `now`. Returns true while the
