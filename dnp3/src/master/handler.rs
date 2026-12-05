@@ -21,6 +21,7 @@ use crate::master::poll::{PollHandle, PollId, PollMsg};
 use crate::master::promise::Promise;
 use crate::master::request::{CommandHeaders, CommandMode, ReadRequest, TimeSyncProcedure};
 use crate::master::tasks::file::open::OpenFileRequest;
+use crate::master::tasks::file::read::FileReaderType;
 use crate::master::{
     AuthKey, BlockNumber, DeadBandHeader, DirReadConfig, FileCredentials, FileError, FileHandle,
     FileInfo, FileMode, FileReadConfig, FileReader, OpenFile, ReadHandler, Request,
@@ -682,7 +683,7 @@ impl<A: MasterApplication> AssociationHandle<A> {
             path,
             config,
             credentials,
-            promise,
+            FileReaderType::directory(promise),
         ))
         .await?;
         self.channel.sender.reply(rx).await

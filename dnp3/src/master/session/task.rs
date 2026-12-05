@@ -129,7 +129,7 @@ impl<A: MasterApplication, T: Transport> MasterTask<A, T> {
     pub(crate) async fn process_next_message(&mut self) -> Result<(), StopReason> {
         self.driver
             .control
-            .next_message(&mut self.core, self.driver.clock, false)
+            .next_message(&mut self.core, self.driver.clock)
             .await
     }
 
@@ -256,7 +256,7 @@ impl<A: MasterApplication, T: Transport> Driver<A, T> {
         // biased, so a handle message, and with it a shutdown, wins over input or a deadline
         tokio::select! {
             biased;
-            res = self.control.next_message(core, self.clock, true) => {
+            res = self.control.next_message(core, self.clock) => {
                 res?;
                 return Ok(());
             }
@@ -289,13 +289,12 @@ impl<A: MasterApplication> TaskControl<A> {
         &mut self,
         core: &mut Core<A>,
         clock: TokioClock,
-        is_connected: bool,
     ) -> Result<(), StopReason> {
         let message = self.messages.receive().await?;
-        self.process(message, core, Now::read(&clock), is_connected)
+        self.process(message, core, Now::read(&clock))
     }
 
-    /// Process the handle messages queued now without waiting, while connected, each at the time
+    /// Process the handle messages queued now without waiting, during a session, each at the time
     /// it's received on `clock`. Those queued meanwhile wait, so handles that keep sending can't
     /// hold up the tasks
     fn process_queued(&mut self, core: &mut Core<A>, clock: TokioClock) -> Result<(), StopReason> {
@@ -303,24 +302,23 @@ impl<A: MasterApplication> TaskControl<A> {
             let Some(message) = self.messages.try_receive() else {
                 return Ok(());
             };
-            self.process(message, core, Now::read(&clock), true)?;
+            self.process(message, core, Now::read(&clock))?;
         }
         Ok(())
     }
 
-    /// Process a handle message received `now`. While connected, a master message that leaves
-    /// communication disabled stops the session
+    /// Process a handle message received `now`. During a session, a master message that leaves
+    /// communication disabled stops it
     fn process(
         &mut self,
         message: Message<A>,
         core: &mut Core<A>,
         now: Now,
-        is_connected: bool,
     ) -> Result<(), StopReason> {
         match message {
             Message::Master(msg) => {
                 self.process_master_message(msg, core, now);
-                if is_connected && self.enabled != Enabled::Yes {
+                if core.is_online() && self.enabled != Enabled::Yes {
                     return Err(StopReason::Disable);
                 }
             }
@@ -347,6 +345,7 @@ impl<A: MasterApplication> TaskControl<A> {
                 );
             }
             MasterMsg::RemoveAssociation(address) => {
+                // the driver has no use for the application
                 core.remove_association(address);
             }
             MasterMsg::SetDecodeLevel(level) => {
@@ -388,8 +387,8 @@ fn process_request<A: MasterApplication>(
         R::CloseFile(handle, done) => core.close_file(address, handle, done),
         R::GetFileInfo(path, done) => core.get_file_info(address, path, done),
         R::ReadFile(task) => core.read_file(address, task),
-        R::ReadDirectory(path, config, credentials, done) => {
-            core.read_directory(address, path, config, credentials, done)
+        R::ReadDirectory(path, config, credentials, reader) => {
+            core.read_directory(address, path, config, credentials, reader)
         }
     };
     if let Err(refused) = result {

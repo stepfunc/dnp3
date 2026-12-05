@@ -25,7 +25,7 @@ use crate::master::tasks::deadbands::DeadBandsRequest;
 use crate::master::tasks::empty_response::EmptyResponseRequest;
 use crate::master::tasks::file::authenticate::AuthFileRequest;
 use crate::master::tasks::file::close::CloseFileRequest;
-use crate::master::tasks::file::directory::{DirectoryReader, DirectoryResult};
+use crate::master::tasks::file::directory::DirectoryResult;
 use crate::master::tasks::file::get_info::GetFileInfoRequest;
 use crate::master::tasks::file::open::OpenFileRequest;
 use crate::master::tasks::file::read::{FileReadTask, FileReaderType};
@@ -33,7 +33,7 @@ use crate::master::tasks::file::write_block::WriteBlockRequest;
 use crate::master::tasks::read::SingleReadTask;
 use crate::master::tasks::restart::RestartType;
 use crate::master::tasks::time::PendingTimeSync;
-use crate::master::tasks::{OneShot, QueuedTask, Task, TaskSink};
+use crate::master::tasks::{OneShot, Task, TaskSink};
 use crate::master::{
     AuthKey, BlockNumber, DeadBandHeader, DirReadConfig, FileCredentials, FileError, FileHandle,
     FileInfo, MasterApplication, OpenFile, Request, TaskError,
@@ -109,6 +109,11 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         self.associations.disconnect();
     }
 
+    /// Whether the master is communicating: from [`Self::begin_session`] until the session ends
+    pub(super) fn is_online(&self) -> bool {
+        self.associations.is_online()
+    }
+
     /// Add an association at `now`, unless the master has one with its address, returning it so
     /// polls can be added to it
     pub(crate) fn add_association(
@@ -143,10 +148,11 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         self.associations.remove_poll(id)
     }
 
-    /// Remove the association with `address`, failing its queued requests. Its task in progress,
-    /// if any, fails when it next needs the association
-    pub(super) fn remove_association(&mut self, address: EndpointAddress) {
-        self.associations.remove(address);
+    /// Remove the association with `address`, failing its queued requests, and return its
+    /// application, or `None` if the master has no such association. Its task in progress, if
+    /// any, fails when it next needs the association
+    pub(super) fn remove_association(&mut self, address: EndpointAddress) -> Option<A> {
+        self.associations.remove(address)
     }
 
     pub(super) fn read(
@@ -156,7 +162,7 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         done: TaskSink<S>,
     ) -> Result<(), Refused> {
         let task = SingleReadTask::new(request, done);
-        self.enqueue(address, Task::from(task).into())
+        self.associations.enqueue(address, Task::from(task).into())
     }
 
     /// Read `request`, delivering its measurements to `reader` instead of the application. The
@@ -169,7 +175,7 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         done: TaskSink<S>,
     ) -> Result<(), Refused> {
         let task = SingleReadTask::new_with_custom_handler(request, reader, done);
-        self.enqueue(address, Task::from(task).into())
+        self.associations.enqueue(address, Task::from(task).into())
     }
 
     /// Send `request` with `function`, expecting an empty response
@@ -181,7 +187,7 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         done: TaskSink<S>,
     ) -> Result<(), Refused> {
         let task = OneShot::new(EmptyResponseRequest::new(function, request), done);
-        self.enqueue(address, Task::from(task).into())
+        self.associations.enqueue(address, Task::from(task).into())
     }
 
     pub(super) fn operate(
@@ -192,7 +198,7 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         done: S::Sink<Result<(), CommandError>>,
     ) -> Result<(), Refused> {
         let task = CommandTask::from_mode(mode, headers, done);
-        self.enqueue(address, Task::from(task).into())
+        self.associations.enqueue(address, Task::from(task).into())
     }
 
     /// Operate with `DIRECT_OPERATE_NO_ACK`, which completes once it's written
@@ -203,7 +209,7 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         done: TaskSink<S>,
     ) -> Result<(), Refused> {
         let task = CommandNoAckTask::new(headers, done);
-        self.enqueue(address, Task::from(task).into())
+        self.associations.enqueue(address, Task::from(task).into())
     }
 
     pub(super) fn cold_restart(
@@ -212,7 +218,7 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         done: S::Sink<Result<Duration, TaskError>>,
     ) -> Result<(), Refused> {
         let task = OneShot::new(RestartType::ColdRestart, done);
-        self.enqueue(address, Task::from(task).into())
+        self.associations.enqueue(address, Task::from(task).into())
     }
 
     pub(super) fn warm_restart(
@@ -221,7 +227,7 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         done: S::Sink<Result<Duration, TaskError>>,
     ) -> Result<(), Refused> {
         let task = OneShot::new(RestartType::WarmRestart, done);
-        self.enqueue(address, Task::from(task).into())
+        self.associations.enqueue(address, Task::from(task).into())
     }
 
     pub(super) fn synchronize_time(
@@ -230,7 +236,8 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         procedure: TimeSyncProcedure,
         done: S::Sink<Result<(), TimeSyncError>>,
     ) -> Result<(), Refused> {
-        self.enqueue(address, PendingTimeSync::user(procedure, done).into())
+        let task = PendingTimeSync::user(procedure, done);
+        self.associations.enqueue(address, task.into())
     }
 
     pub(super) fn write_dead_bands(
@@ -240,7 +247,7 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         done: TaskSink<S>,
     ) -> Result<(), Refused> {
         let task = OneShot::new(DeadBandsRequest::new(headers), done);
-        self.enqueue(address, Task::from(task).into())
+        self.associations.enqueue(address, Task::from(task).into())
     }
 
     /// Send a link status request, which completes when the link answers
@@ -249,7 +256,8 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         address: EndpointAddress,
         done: TaskSink<S>,
     ) -> Result<(), Refused> {
-        self.enqueue(address, Task::LinkStatus(Some(done)).into())
+        self.associations
+            .enqueue(address, Task::LinkStatus(Some(done)).into())
     }
 
     pub(super) fn get_file_auth_key(
@@ -259,7 +267,7 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         done: S::Sink<Result<AuthKey, FileError>>,
     ) -> Result<(), Refused> {
         let task = OneShot::new(AuthFileRequest { credentials }, done);
-        self.enqueue(address, Task::from(task).into())
+        self.associations.enqueue(address, Task::from(task).into())
     }
 
     pub(super) fn open_file(
@@ -269,7 +277,7 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         done: S::Sink<Result<OpenFile, FileError>>,
     ) -> Result<(), Refused> {
         let task = OneShot::new(request, done);
-        self.enqueue(address, Task::from(task).into())
+        self.associations.enqueue(address, Task::from(task).into())
     }
 
     pub(super) fn write_file_block(
@@ -285,7 +293,8 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
             block_number,
             block_data,
         };
-        self.enqueue(address, Task::from(OneShot::new(request, done)).into())
+        self.associations
+            .enqueue(address, Task::from(OneShot::new(request, done)).into())
     }
 
     pub(super) fn close_file(
@@ -295,7 +304,7 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         done: S::Sink<Result<(), FileError>>,
     ) -> Result<(), Refused> {
         let task = OneShot::new(CloseFileRequest { handle }, done);
-        self.enqueue(address, Task::from(task).into())
+        self.associations.enqueue(address, Task::from(task).into())
     }
 
     pub(super) fn get_file_info(
@@ -305,7 +314,7 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         done: S::Sink<Result<FileInfo, FileError>>,
     ) -> Result<(), Refused> {
         let task = OneShot::new(GetFileInfoRequest::new(file_path), done);
-        self.enqueue(address, Task::from(task).into())
+        self.associations.enqueue(address, Task::from(task).into())
     }
 
     /// Read a file, whose reader is already in `task`, so a request dropped before it gets here
@@ -315,37 +324,21 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         address: EndpointAddress,
         task: FileReadTask<A::FileReader, S::Sink<DirectoryResult>>,
     ) -> Result<(), Refused> {
-        self.enqueue(address, Task::from(task).into())
+        self.associations.enqueue(address, Task::from(task).into())
     }
 
-    /// Read the listing of a directory, which needs none of the application's file readers
+    /// Read the listing of a directory, which needs none of the application's file readers. Its
+    /// requester is already in `reader`, so a request dropped before it gets here still tells it
     pub(super) fn read_directory(
         &mut self,
         address: EndpointAddress,
         dir_path: String,
         config: DirReadConfig,
         credentials: Option<FileCredentials>,
-        done: S::Sink<Result<Vec<FileInfo>, FileError>>,
+        reader: FileReaderType<A::FileReader, S::Sink<DirectoryResult>>,
     ) -> Result<(), Refused> {
-        let reader = FileReaderType::directory(DirectoryReader::new(done));
         let task = FileReadTask::start(dir_path, config.into(), reader, credentials);
-        self.enqueue(address, Task::from(task).into())
-    }
-
-    /// Queue a user request on the association with `address`, or refuse it if the master has no
-    /// such association, isn't communicating, or the association's queue is full, checked in that
-    /// order. A refused request is completed with the matching error before this returns
-    fn enqueue(&mut self, address: EndpointAddress, task: QueuedTask<A, S>) -> Result<(), Refused> {
-        match self.associations.admit(address) {
-            Ok(association) => {
-                association.queue_request(task);
-                Ok(())
-            }
-            Err(refused) => {
-                task.on_task_error(refused.task_error(address));
-                Err(refused)
-            }
-        }
+        self.associations.enqueue(address, Task::from(task).into())
     }
 
     /// The tracing span of the task in progress, or none
@@ -360,7 +353,7 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
     /// Between sessions, it waits with no deadline: a poll that falls due waits for the next
     /// session, rather than waking the driver until then.
     pub(super) fn poll(&mut self, now: Now) -> Output<'_, A, S> {
-        if !self.associations.is_online() {
+        if !self.is_online() {
             return Output::Wait(None);
         }
         self.associations.enter(now);
@@ -391,7 +384,11 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         input: TransportResponse<'a>,
         now: Now,
     ) -> impl Future<Output = ()> + 'a {
-        self.associations.enter(now);
+        // offline, entering would run what the last task left for the next session, such as
+        // telling the requester of a time sync that failed to start
+        if self.is_online() {
+            self.associations.enter(now);
+        }
         self.phase.input(&mut self.associations, input)
     }
 }

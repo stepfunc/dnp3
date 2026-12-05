@@ -536,11 +536,6 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         self.request_queue.len() >= self.config.max_queued_user_requests
     }
 
-    /// Queue a user request the map admitted
-    pub(crate) fn queue_request(&mut self, task: QueuedTask<A, S>) {
-        self.request_queue.push_back(task);
-    }
-
     /// Fail the queued requests, in the order they were queued
     fn fail_queued_requests(&mut self, err: TaskErrorKind) {
         while let Some(task) = self.request_queue.pop_front() {
@@ -1142,7 +1137,9 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         }
     }
 
-    pub(crate) fn remove(&mut self, address: EndpointAddress) {
+    /// Remove the association with `address`, failing its queued requests, and return its
+    /// application
+    pub(crate) fn remove(&mut self, address: EndpointAddress) -> Option<A> {
         // the next entry, which tells the requester of a time sync that failed to start, won't
         // find the association
         match self.deferred.take() {
@@ -1151,18 +1148,35 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
             }
             other => self.deferred = other,
         }
-        if let Some(mut association) = self.map.remove(&address) {
-            association.fail_queued_requests(TaskErrorKind::NoSuchAssociation(address));
-        }
         self.priority.retain(|x| *x != address);
+        let mut association = self.map.remove(&address)?;
+        association.fail_queued_requests(TaskErrorKind::NoSuchAssociation(address));
+        Some(association.app)
+    }
+
+    /// Queue a user request on the association with `address`, or refuse it if the master has no
+    /// such association, isn't communicating, or the association's queue is full, checked in that
+    /// order. A refused request is completed with the matching error before this returns
+    pub(crate) fn enqueue(
+        &mut self,
+        address: EndpointAddress,
+        task: QueuedTask<A, S>,
+    ) -> Result<(), Refused> {
+        match self.admit(address) {
+            Ok(association) => {
+                association.request_queue.push_back(task);
+                Ok(())
+            }
+            Err(refused) => {
+                task.on_task_error(refused.task_error(address));
+                Err(refused)
+            }
+        }
     }
 
     /// The association with `address`, if it can queue another user request: the master must be
     /// communicating, and the association's queue have room
-    pub(crate) fn admit(
-        &mut self,
-        address: EndpointAddress,
-    ) -> Result<&mut Association<A, S>, Refused> {
+    fn admit(&mut self, address: EndpointAddress) -> Result<&mut Association<A, S>, Refused> {
         let association = self
             .map
             .get_mut(&address)

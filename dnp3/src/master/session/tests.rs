@@ -38,6 +38,7 @@ use crate::master::promise::{Promise, PromiseFamily};
 use crate::master::request::{
     Classes, CommandBuilder, CommandSupport, ReadRequest, TimeSyncProcedure,
 };
+use crate::master::tasks::file::read::FileReaderType;
 use crate::master::test_fixtures::{fragment_addr, null, TestCompletions, TestSink};
 use crate::master::{
     DirReadConfig, FileAction, FileError, FileReadConfig, FileReader, MasterApplication, NoReader,
@@ -1323,8 +1324,8 @@ fn a_directory_read_completes_with_its_last_block_before_the_file_is_closed() {
     let log = Log::default();
     let mut core = logged_core(&log, AssociationConfig::quiet());
     let config = DirReadConfig::default();
-    let sink = log.sink("directory");
-    core.read_directory(OUTSTATION, "dir".to_string(), config, None, sink)
+    let reader = FileReaderType::directory(log.sink("directory"));
+    core.read_directory(OUTSTATION, "dir".to_string(), config, None, reader)
         .unwrap();
 
     send(&mut core, START);
@@ -1399,8 +1400,8 @@ fn a_request_refused_when_queued_completes_at_once_without_task_callbacks() {
 
 // catches a session end that leaves the task in progress or the queued requests unreported, fails
 // them out of order or for another reason, reports the queued ones to the application as tasks,
-// or doesn't carry the polls over to the next session: their deadlines, and a demand made between
-// sessions
+// or doesn't carry the polls over to the next session: their deadlines, and a demand made while a
+// user read ran
 #[test]
 fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next() {
     let _bound = WallClockBound::new();
@@ -1416,6 +1417,7 @@ fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next
     }
     send(&mut core, START);
     assert_eq!(log.take(), [Event::Start(TaskType::UserRead)]);
+    core.demand_poll(demanded, START).unwrap();
 
     core.end_session(EndReason::Disabled, after(Duration::from_secs(1)));
     assert_eq!(
@@ -1428,10 +1430,9 @@ fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next
         ]
     );
 
-    core.demand_poll(demanded, after(Duration::from_secs(2)))
-        .unwrap();
     let resumed = after(Duration::from_secs(3));
     core.begin_session(resumed);
+    // the demanded poll runs at once
     send(&mut core, resumed);
     receive(&mut core, &empty_response(1), resumed);
     assert_eq!(poll(&mut core, resumed), Polled::Repoll);
@@ -1442,9 +1443,28 @@ fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next
     );
 }
 
+// catches a session that starts the timers again when it begins: the keep-alive would wait a full
+// period from the new session instead of keeping its deadline
+#[test]
+fn a_new_session_keeps_the_keep_alive_deadline() {
+    let _bound = WallClockBound::new();
+    let period = Period::saturating(Duration::from_secs(10));
+    let config = AssociationConfig::quiet().keep_alive(Some(period));
+    let mut core = core_with::<_, TestCompletions>(null(), config);
+
+    core.end_session(EndReason::Disabled, after(Duration::from_secs(1)));
+    let resumed = after(Duration::from_secs(3));
+    core.begin_session(resumed);
+    assert_eq!(
+        poll(&mut core, resumed),
+        Polled::Wait(Some(after(Duration::from_secs(10)).monotonic))
+    );
+}
+
 // catches a core that schedules, queues requests or handles input between sessions: an overdue
 // poll would start, or wake the driver at once again and again, a request would wait for a
-// session that may never come, and an unsolicited response would be delivered
+// session that may never come, an unsolicited response would be delivered, and the requester of a
+// time sync that failed to start just before a dropped driver would be told by the input
 #[test]
 fn between_sessions_the_core_waits_without_a_deadline_refuses_requests_and_ignores_input() {
     let _bound = WallClockBound::new();
@@ -1452,7 +1472,12 @@ fn between_sessions_the_core_waits_without_a_deadline_refuses_requests_and_ignor
     let mut core = logged_core(&log, AssociationConfig::quiet());
     let (request, period) = class0_poll(Duration::from_secs(1));
     core.add_poll(OUTSTATION, request, period, START).unwrap();
-    core.end_session(EndReason::Disabled, START);
+    // without a wall time, it fails to start, and its requester is told at the next entry
+    core.synchronize_time(OUTSTATION, TimeSyncProcedure::Lan, log.sink("sync"))
+        .unwrap();
+    assert_eq!(poll(&mut core, START), Polled::Repoll);
+    assert_eq!(log.take(), []);
+    core.abandon();
 
     let overdue = after(Duration::from_secs(5));
     assert_eq!(poll(&mut core, overdue), Polled::Wait(None));
@@ -1542,7 +1567,8 @@ fn a_poll_id_paired_with_another_association_is_not_found() {
 }
 
 // catches a start that starts the timer of every poll, including one demanded before: it would
-// wait a period after the start instead of running at once
+// wait a period after the start instead of running at once. Also catches a first session that
+// doesn't start the master, which would leave the timers of the other polls unstarted
 #[test]
 fn a_poll_demanded_before_the_master_starts_runs_when_it_starts() {
     let _bound = WallClockBound::new();
@@ -1554,12 +1580,21 @@ fn a_poll_demanded_before_the_master_starts_runs_when_it_starts() {
         START,
     )
     .unwrap();
-    let id = add_class0_poll(&mut core, OUTSTATION);
+    let (request, period) = class0_poll(Duration::from_secs(100));
+    let id = core.add_poll(OUTSTATION, request, period, START).unwrap();
     core.demand_poll(id, START).unwrap();
+    add_class0_poll(&mut core, OUTSTATION);
 
     let started = after(Duration::from_secs(5));
     core.begin_session(started);
-    assert_eq!(poll(&mut core, started), Polled::Transmit);
+    send(&mut core, started);
+    receive(&mut core, &empty_response(0), started);
+    assert_eq!(poll(&mut core, started), Polled::Repoll);
+    // the other poll is due one period after the start
+    assert_eq!(
+        poll(&mut core, started),
+        Polled::Wait(Some(after(Duration::from_secs(15)).monotonic))
+    );
 }
 
 /// The request staged at `now`, left staged

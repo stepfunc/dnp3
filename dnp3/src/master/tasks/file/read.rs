@@ -35,10 +35,10 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReaderType<F, D> {
         }
     }
 
-    /// The reader of a directory read
-    pub(crate) fn directory(reader: DirectoryReader<D>) -> Self {
+    /// The reader of a directory read, which reports to `done`
+    pub(crate) fn directory(done: D) -> Self {
         Self {
-            inner: Some(Reader::Directory(Box::new(reader))),
+            inner: Some(Reader::Directory(Box::new(DirectoryReader::new(done)))),
         }
     }
 
@@ -423,7 +423,7 @@ mod tests {
         let entries = cursor.written().to_vec();
 
         let (promise, mut reply) = Promise::one_shot();
-        let reader = FileReaderType::directory(DirectoryReader::new(promise));
+        let reader = FileReaderType::directory(promise);
         let mut task: FileReadTask<NoReader, _> = FileReadTask::start(
             "dir".to_string(),
             DirReadConfig::default().into(),

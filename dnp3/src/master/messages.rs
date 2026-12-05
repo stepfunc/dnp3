@@ -15,7 +15,7 @@ use crate::master::promise::Promise;
 use crate::master::request::{CommandHeaders, CommandMode, ReadRequest, TimeSyncProcedure};
 use crate::master::tasks::file::directory::DirectoryResult;
 use crate::master::tasks::file::open::OpenFileRequest;
-use crate::master::tasks::file::read::FileReadTask;
+use crate::master::tasks::file::read::{FileReadTask, FileReaderType};
 use crate::master::{
     AssociationConfig, AuthKey, BlockNumber, DeadBandHeader, DirReadConfig, FileCredentials,
     FileError, FileHandle, FileInfo, MasterApplication, OpenFile, Request,
@@ -86,10 +86,12 @@ pub(crate) enum RequestMsg<A: MasterApplication> {
     /// a file read, already holding its reader, so the reader is told if the message is dropped
     /// before it reaches the master
     ReadFile(FileReadTask<A::FileReader, Promise<DirectoryResult>>),
+    /// a directory read, already holding the reader that tells its requester, so the requester
+    /// is told if the message is dropped before it reaches the master
     ReadDirectory(
         String,
         DirReadConfig,
         Option<FileCredentials>,
-        Promise<Result<Vec<FileInfo>, FileError>>,
+        FileReaderType<A::FileReader, Promise<DirectoryResult>>,
     ),
 }

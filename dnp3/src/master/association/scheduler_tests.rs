@@ -790,7 +790,7 @@ impl System {
     fn new() -> Self {
         let time = MonotonicTime::from_elapsed(Duration::ZERO);
         let mut map = AssociationMap::new();
-        map.start(Now {
+        map.begin_session(Now {
             monotonic: time,
             wall: None,
         });
@@ -842,8 +842,9 @@ impl System {
     fn queue_request(&mut self, index: usize) {
         let (done, reply) = TestSink::kept();
         let task = SingleReadTask::new(ReadRequest::new().add_classes(Classes::all()), done);
-        self.association(index)
-            .queue_request(Task::from(task).into());
+        self.map
+            .enqueue(self.addresses[index], Task::from(task).into())
+            .unwrap();
         self.requests.push(reply);
     }
 

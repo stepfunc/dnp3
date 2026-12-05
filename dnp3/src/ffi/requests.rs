@@ -27,6 +27,7 @@ use crate::master::build_task;
 use crate::master::error::{CommandError, TaskError, TimeSyncError};
 use crate::master::messages::{MasterMsg, Message, RequestMsg};
 use crate::master::promise::Promise;
+use crate::master::tasks::file::read::FileReaderType;
 use crate::master::{
     AuthKey, BlockNumber, CommandHeaders, CommandMode, DeadBandHeader, DirReadConfig,
     FileCredentials, FileError, FileHandle, FileInfo, FileMode, FileReadConfig, MasterApplication,
@@ -50,9 +51,9 @@ pub trait Completion<T>: FnOnce(T) + Send + Sync + 'static {}
 impl<T, F: FnOnce(T) + Send + Sync + 'static> Completion<T> for F {}
 
 /// Queue the message `build` makes if the queue has room, building it only then
-fn try_queue<A: MasterApplication>(
+fn try_queue<A: MasterApplication, B: FnOnce() -> Message<A>>(
     channel: &Requests<A>,
-    build: impl FnOnce() -> Message<A>,
+    build: B,
 ) -> Result<(), Refused> {
     channel
         .0
@@ -64,7 +65,7 @@ fn try_queue<A: MasterApplication>(
         })
 }
 
-fn promise<T: Send + 'static, C: Completion<T>>(make: impl FnOnce() -> C) -> Promise<T> {
+fn promise<T: Send + 'static, C: Completion<T>, M: FnOnce() -> C>(make: M) -> Promise<T> {
     Promise::callback(make())
 }
 
@@ -89,11 +90,11 @@ pub fn set_decode_level<A: MasterApplication>(
 }
 
 /// See [`AssociationHandle::read`](crate::master::AssociationHandle::read)
-pub fn read<A: MasterApplication, C: Completion<Result<(), TaskError>>>(
+pub fn read<A: MasterApplication, C: Completion<Result<(), TaskError>>, M: FnOnce() -> C>(
     channel: &Requests<A>,
     address: EndpointAddress,
     request: ReadRequest,
-    make: impl FnOnce() -> C,
+    make: M,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
         RequestMsg::Read(request, promise(make))
@@ -101,12 +102,16 @@ pub fn read<A: MasterApplication, C: Completion<Result<(), TaskError>>>(
 }
 
 /// See [`AssociationHandle::read_with`](crate::master::AssociationHandle::read_with)
-pub fn read_with_handler<A: MasterApplication, C: Completion<Result<(), TaskError>>>(
+pub fn read_with_handler<
+    A: MasterApplication,
+    C: Completion<Result<(), TaskError>>,
+    M: FnOnce() -> C,
+>(
     channel: &Requests<A>,
     address: EndpointAddress,
     request: ReadRequest,
     reader: A::RequestReader,
-    make: impl FnOnce() -> C,
+    make: M,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
         RequestMsg::ReadWith(request, Box::new(reader), promise(make))
@@ -117,12 +122,13 @@ pub fn read_with_handler<A: MasterApplication, C: Completion<Result<(), TaskErro
 pub fn send_and_expect_empty_response<
     A: MasterApplication,
     C: Completion<Result<(), TaskError>>,
+    M: FnOnce() -> C,
 >(
     channel: &Requests<A>,
     address: EndpointAddress,
     function: FunctionCode,
     request: Request,
-    make: impl FnOnce() -> C,
+    make: M,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
         RequestMsg::ExpectEmptyResponse(function, request, promise(make))
@@ -130,12 +136,12 @@ pub fn send_and_expect_empty_response<
 }
 
 /// See [`AssociationHandle::operate`](crate::master::AssociationHandle::operate)
-pub fn operate<A: MasterApplication, C: Completion<Result<(), CommandError>>>(
+pub fn operate<A: MasterApplication, C: Completion<Result<(), CommandError>>, M: FnOnce() -> C>(
     channel: &Requests<A>,
     address: EndpointAddress,
     mode: CommandMode,
     headers: CommandHeaders,
-    make: impl FnOnce() -> C,
+    make: M,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
         RequestMsg::Operate(mode, headers, promise(make))
@@ -143,11 +149,15 @@ pub fn operate<A: MasterApplication, C: Completion<Result<(), CommandError>>>(
 }
 
 /// See [`AssociationHandle::operate_no_ack`](crate::master::AssociationHandle::operate_no_ack)
-pub fn operate_no_ack<A: MasterApplication, C: Completion<Result<(), TaskError>>>(
+pub fn operate_no_ack<
+    A: MasterApplication,
+    C: Completion<Result<(), TaskError>>,
+    M: FnOnce() -> C,
+>(
     channel: &Requests<A>,
     address: EndpointAddress,
     headers: CommandHeaders,
-    make: impl FnOnce() -> C,
+    make: M,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
         RequestMsg::OperateNoAck(headers, promise(make))
@@ -155,29 +165,41 @@ pub fn operate_no_ack<A: MasterApplication, C: Completion<Result<(), TaskError>>
 }
 
 /// See [`AssociationHandle::cold_restart`](crate::master::AssociationHandle::cold_restart)
-pub fn cold_restart<A: MasterApplication, C: Completion<Result<Duration, TaskError>>>(
+pub fn cold_restart<
+    A: MasterApplication,
+    C: Completion<Result<Duration, TaskError>>,
+    M: FnOnce() -> C,
+>(
     channel: &Requests<A>,
     address: EndpointAddress,
-    make: impl FnOnce() -> C,
+    make: M,
 ) -> Result<(), Refused> {
     try_request(channel, address, || RequestMsg::ColdRestart(promise(make)))
 }
 
 /// See [`AssociationHandle::warm_restart`](crate::master::AssociationHandle::warm_restart)
-pub fn warm_restart<A: MasterApplication, C: Completion<Result<Duration, TaskError>>>(
+pub fn warm_restart<
+    A: MasterApplication,
+    C: Completion<Result<Duration, TaskError>>,
+    M: FnOnce() -> C,
+>(
     channel: &Requests<A>,
     address: EndpointAddress,
-    make: impl FnOnce() -> C,
+    make: M,
 ) -> Result<(), Refused> {
     try_request(channel, address, || RequestMsg::WarmRestart(promise(make)))
 }
 
 /// See [`AssociationHandle::synchronize_time`](crate::master::AssociationHandle::synchronize_time)
-pub fn synchronize_time<A: MasterApplication, C: Completion<Result<(), TimeSyncError>>>(
+pub fn synchronize_time<
+    A: MasterApplication,
+    C: Completion<Result<(), TimeSyncError>>,
+    M: FnOnce() -> C,
+>(
     channel: &Requests<A>,
     address: EndpointAddress,
     procedure: TimeSyncProcedure,
-    make: impl FnOnce() -> C,
+    make: M,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
         RequestMsg::SynchronizeTime(procedure, promise(make))
@@ -185,11 +207,16 @@ pub fn synchronize_time<A: MasterApplication, C: Completion<Result<(), TimeSyncE
 }
 
 /// See [`AssociationHandle::write_dead_bands`](crate::master::AssociationHandle::write_dead_bands)
-pub fn write_dead_bands<A: MasterApplication, C: Completion<Result<(), TaskError>>>(
+pub fn write_dead_bands<
+    A: MasterApplication,
+    C: Completion<Result<(), TaskError>>,
+    H: FnOnce() -> Vec<DeadBandHeader>,
+    M: FnOnce() -> C,
+>(
     channel: &Requests<A>,
     address: EndpointAddress,
-    headers: impl FnOnce() -> Vec<DeadBandHeader>,
-    make: impl FnOnce() -> C,
+    headers: H,
+    make: M,
 ) -> Result<(), Refused> {
     // built only once queued, so a refused request leaves the caller's builder as it was
     try_request(channel, address, || {
@@ -198,10 +225,14 @@ pub fn write_dead_bands<A: MasterApplication, C: Completion<Result<(), TaskError
 }
 
 /// See [`AssociationHandle::check_link_status`](crate::master::AssociationHandle::check_link_status)
-pub fn check_link_status<A: MasterApplication, C: Completion<Result<(), TaskError>>>(
+pub fn check_link_status<
+    A: MasterApplication,
+    C: Completion<Result<(), TaskError>>,
+    M: FnOnce() -> C,
+>(
     channel: &Requests<A>,
     address: EndpointAddress,
-    make: impl FnOnce() -> C,
+    make: M,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
         RequestMsg::CheckLinkStatus(promise(make))
@@ -209,11 +240,15 @@ pub fn check_link_status<A: MasterApplication, C: Completion<Result<(), TaskErro
 }
 
 /// See [`AssociationHandle::get_file_auth_key`](crate::master::AssociationHandle::get_file_auth_key)
-pub fn get_file_auth_key<A: MasterApplication, C: Completion<Result<AuthKey, FileError>>>(
+pub fn get_file_auth_key<
+    A: MasterApplication,
+    C: Completion<Result<AuthKey, FileError>>,
+    M: FnOnce() -> C,
+>(
     channel: &Requests<A>,
     address: EndpointAddress,
     credentials: FileCredentials,
-    make: impl FnOnce() -> C,
+    make: M,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
         RequestMsg::GetFileAuthKey(credentials, promise(make))
@@ -238,11 +273,15 @@ pub struct OpenFileRequest {
 }
 
 /// See [`AssociationHandle::open_file`](crate::master::AssociationHandle::open_file)
-pub fn open_file<A: MasterApplication, C: Completion<Result<OpenFile, FileError>>>(
+pub fn open_file<
+    A: MasterApplication,
+    C: Completion<Result<OpenFile, FileError>>,
+    M: FnOnce() -> C,
+>(
     channel: &Requests<A>,
     address: EndpointAddress,
     request: OpenFileRequest,
-    make: impl FnOnce() -> C,
+    make: M,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
         let request = crate::master::tasks::file::open::OpenFileRequest {
@@ -258,13 +297,18 @@ pub fn open_file<A: MasterApplication, C: Completion<Result<OpenFile, FileError>
 }
 
 /// See [`AssociationHandle::write_file_block`](crate::master::AssociationHandle::write_file_block)
-pub fn write_file_block<A: MasterApplication, C: Completion<Result<(), FileError>>>(
+pub fn write_file_block<
+    A: MasterApplication,
+    C: Completion<Result<(), FileError>>,
+    D: FnOnce() -> Vec<u8>,
+    M: FnOnce() -> C,
+>(
     channel: &Requests<A>,
     address: EndpointAddress,
     handle: FileHandle,
     block_number: BlockNumber,
-    block_data: impl FnOnce() -> Vec<u8>,
-    make: impl FnOnce() -> C,
+    block_data: D,
+    make: M,
 ) -> Result<(), Refused> {
     // copied only once queued, so a refused request holds no copy of the block
     try_request(channel, address, || {
@@ -273,11 +317,11 @@ pub fn write_file_block<A: MasterApplication, C: Completion<Result<(), FileError
 }
 
 /// See [`AssociationHandle::close_file`](crate::master::AssociationHandle::close_file)
-pub fn close_file<A: MasterApplication, C: Completion<Result<(), FileError>>>(
+pub fn close_file<A: MasterApplication, C: Completion<Result<(), FileError>>, M: FnOnce() -> C>(
     channel: &Requests<A>,
     address: EndpointAddress,
     handle: FileHandle,
-    make: impl FnOnce() -> C,
+    make: M,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
         RequestMsg::CloseFile(handle, promise(make))
@@ -285,11 +329,15 @@ pub fn close_file<A: MasterApplication, C: Completion<Result<(), FileError>>>(
 }
 
 /// See [`AssociationHandle::get_file_info`](crate::master::AssociationHandle::get_file_info)
-pub fn get_file_info<A: MasterApplication, C: Completion<Result<FileInfo, FileError>>>(
+pub fn get_file_info<
+    A: MasterApplication,
+    C: Completion<Result<FileInfo, FileError>>,
+    M: FnOnce() -> C,
+>(
     channel: &Requests<A>,
     address: EndpointAddress,
     file_path: String,
-    make: impl FnOnce() -> C,
+    make: M,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
         RequestMsg::GetFileInfo(file_path, promise(make))
@@ -297,16 +345,21 @@ pub fn get_file_info<A: MasterApplication, C: Completion<Result<FileInfo, FileEr
 }
 
 /// See [`AssociationHandle::read_directory`](crate::master::AssociationHandle::read_directory)
-pub fn read_directory<A: MasterApplication, C: Completion<Result<Vec<FileInfo>, FileError>>>(
+pub fn read_directory<
+    A: MasterApplication,
+    C: Completion<Result<Vec<FileInfo>, FileError>>,
+    M: FnOnce() -> C,
+>(
     channel: &Requests<A>,
     address: EndpointAddress,
     dir_path: String,
     config: DirReadConfig,
     credentials: Option<FileCredentials>,
-    make: impl FnOnce() -> C,
+    make: M,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        RequestMsg::ReadDirectory(dir_path, config, credentials, promise(make))
+        let reader = FileReaderType::directory(promise(make));
+        RequestMsg::ReadDirectory(dir_path, config, credentials, reader)
     })
 }
 
