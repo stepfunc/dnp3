@@ -34,6 +34,7 @@ use crate::transport::mock::MockTransport;
 use crate::util::clock::TokioClock;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 
+pub(crate) mod link;
 pub(crate) mod requests;
 
 pub(crate) async fn create_association(config: AssociationConfig) -> TestHarness {

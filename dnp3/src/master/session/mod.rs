@@ -13,6 +13,8 @@
 //! tracing span of the task in progress.
 
 pub(crate) mod core;
+#[cfg(test)]
+pub(crate) mod core_harness;
 mod phase;
 pub(crate) mod read;
 mod started;

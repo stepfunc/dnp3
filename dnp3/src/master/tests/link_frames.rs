@@ -12,135 +12,22 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::app::{BufferSize, FunctionCode, Sequence, Timeout};
-use crate::decode::DecodeLevel;
+use crate::app::{FunctionCode, Sequence};
 use crate::link::error::{FrameError, LinkFault, ParseError};
-use crate::link::header::{ControlField, Header};
-use crate::link::{test_data, LinkConfig};
-use crate::link::{EndpointAddress, LinkErrorMode};
-use crate::master::association::AssociationConfig;
+use crate::link::LinkErrorMode;
 use crate::master::error::TaskErrorKind;
-use crate::master::session::task::MasterTask;
+use crate::master::tests::harness::link::{
+    app_data, association_config, fragment, header_only, master_config, segment, LinkHarness,
+    LINK_STATUS, OTHER, OUTSTATION, REQUEST_LINK_STATUS,
+};
 use crate::master::tests::harness::requests::{empty_response, unsol_null, unsol_with_data};
-use crate::master::tests::harness::{
-    barrier, AssocInfoEvent, AssocInfoEventQueue, ReadEvent, TestApp,
-};
-use crate::master::{
-    AssociationHandle, Classes, MasterChannel, MasterChannelConfig, MasterConfig, ReadRequest,
-    ReadType, TaskError, TaskType,
-};
-use crate::phys::PhysLayer;
-use crate::util::lifecycle::{Enabled, RunError};
+use crate::master::tests::harness::{barrier, AssocInfoEvent, ReadEvent, TestApp};
+use crate::master::{AssociationHandle, Classes, ReadRequest, ReadType, TaskError, TaskType};
+use crate::util::lifecycle::RunError;
 use crate::util::test_support::watchdog;
-
-pub(super) const MASTER: EndpointAddress = EndpointAddress::raw(1);
-pub(super) const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
-pub(super) const OTHER: EndpointAddress = EndpointAddress::raw(2048);
 
 const STEP: Duration = Duration::from_millis(250);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(1);
-
-// link control bytes sent by an outstation (DIR = 0)
-pub(super) const LINK_STATUS: u8 = 0x0B;
-pub(super) const REQUEST_LINK_STATUS: u8 = 0x49;
-
-/// A data frame from an outstation to the master carrying one transport segment
-pub(super) fn segment(
-    source: EndpointAddress,
-    fir: bool,
-    fin: bool,
-    seq: u8,
-    data: &[u8],
-) -> Vec<u8> {
-    let header = Header::unconfirmed_user_data(false, MASTER.wrap(), source.wrap());
-    test_data::data_frame(header, test_data::segment(fir, fin, seq), data)
-}
-
-/// A whole fragment from the outstation in one segment
-pub(super) fn fragment(source: EndpointAddress, data: &[u8]) -> Vec<u8> {
-    segment(source, true, true, 0, data)
-}
-
-pub(super) fn header_only(source: EndpointAddress, control: u8) -> Vec<u8> {
-    test_data::header_only(Header::new(
-        ControlField::from(control),
-        MASTER.wrap(),
-        source.wrap(),
-    ))
-}
-
-/// The application data of a frame written by the master, which carries a single segment
-pub(super) fn app_data(frame: &[u8]) -> &[u8] {
-    // 10 header bytes, the transport header, then the data and its 2-byte CRC
-    &frame[11..frame.len().saturating_sub(2)]
-}
-
-struct Harness {
-    task: JoinHandle<RunError>,
-    master: MasterChannel<TestApp>,
-    association: AssociationHandle<TestApp>,
-    io: sfio_tokio_mock_io::Handle,
-}
-
-impl Harness {
-    async fn new() -> Self {
-        Self::create(TestApp::new(), LinkErrorMode::Discard).await
-    }
-
-    /// A harness whose association reports its tasks to the returned queue
-    async fn reporting() -> (Self, AssocInfoEventQueue) {
-        let app = TestApp::new();
-        let events = app.assoc_events();
-        (Self::create(app, LinkErrorMode::Discard).await, events)
-    }
-
-    async fn create(app: TestApp, error_mode: LinkErrorMode) -> Self {
-        let (io, handle) = sfio_tokio_mock_io::mock();
-        let mut io = PhysLayer::mock(io);
-        let (master, rx) = MasterChannel::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
-        let mut task = MasterTask::new(
-            Enabled::Yes,
-            LinkConfig::stream(error_mode),
-            MasterChannelConfig::new(
-                MasterConfig::new(MASTER)
-                    .tx_buffer_size(BufferSize::min())
-                    .rx_buffer_size(BufferSize::min()),
-            )
-            .decode_level(DecodeLevel::nothing()),
-            rx,
-        );
-        let task = tokio::spawn(async move { task.run(&mut io).await });
-        let association = master
-            .add_association(OUTSTATION, config(), app)
-            .await
-            .unwrap();
-        Self {
-            task,
-            master,
-            association,
-            io: handle,
-        }
-    }
-
-    async fn pop_write(&mut self) -> Vec<u8> {
-        match self.io.next_event().await {
-            sfio_tokio_mock_io::Event::Write(data) => data,
-            x => panic!("expected a write, but got: {x:?}"),
-        }
-    }
-
-    async fn read(&mut self, data: &[u8]) {
-        self.io.read(data);
-        assert_eq!(self.io.next_event().await, sfio_tokio_mock_io::Event::Read);
-    }
-}
-
-fn config() -> AssociationConfig {
-    AssociationConfig {
-        response_timeout: Timeout::from_secs(1).unwrap(),
-        ..AssociationConfig::quiet()
-    }
-}
 
 /// The kinds of task, which each compute their response deadline
 #[derive(Copy, Clone, Debug)]
@@ -231,7 +118,7 @@ enum Trickle {
 /// Every step, the master processes an API message and receives part of a frame. Neither moves
 /// the deadline, which is measured from the request.
 async fn deadline_holds(kind: Kind, trickle: Trickle) {
-    let mut harness = Harness::new().await;
+    let mut harness = LinkHarness::new().await;
     let task = kind.spawn(harness.association.clone());
     harness.pop_write().await;
     let start = Instant::now();
@@ -265,7 +152,7 @@ async fn deadline_holds(kind: Kind, trickle: Trickle) {
         elapsed >= RESPONSE_TIMEOUT && elapsed <= RESPONSE_TIMEOUT.saturating_add(STEP),
         "{kind:?} {trickle:?}: {elapsed:?}"
     );
-    assert!(!harness.task.is_finished());
+    assert!(!harness.session.is_finished());
 }
 
 #[tokio::test(start_paused = true)]
@@ -290,7 +177,7 @@ async fn api_messages_and_partial_link_frames_do_not_extend_the_response_deadlin
 
 /// Start a link status request, returning the frame the master wrote
 async fn start_link_status(
-    harness: &mut Harness,
+    harness: &mut LinkHarness,
 ) -> (Vec<u8>, JoinHandle<(Result<(), TaskError>, Instant)>) {
     let task = Kind::LinkStatus.spawn(harness.association.clone());
     let request = harness.pop_write().await;
@@ -300,7 +187,7 @@ async fn start_link_status(
 #[tokio::test(start_paused = true)]
 async fn link_status_request_succeeds_on_a_link_status_response() {
     watchdog(async {
-        let mut harness = Harness::new().await;
+        let mut harness = LinkHarness::new().await;
         let (request, task) = start_link_status(&mut harness).await;
         // REQUEST_LINK_STATUS from the master to the outstation
         assert_eq!(request[3..8], [0xC9, 0x00, 0x04, 0x01, 0x00]);
@@ -323,7 +210,7 @@ const WRONG_FRAMES: [WrongFrame; 2] = [WrongFrame::OtherSource, WrongFrame::Requ
 
 impl WrongFrame {
     /// Deliver the frame to the master, checking any reply it writes
-    async fn deliver(self, harness: &mut Harness) {
+    async fn deliver(self, harness: &mut LinkHarness) {
         match self {
             WrongFrame::OtherSource => harness.read(&header_only(OTHER, LINK_STATUS)).await,
             WrongFrame::Request => {
@@ -341,7 +228,7 @@ impl WrongFrame {
 async fn link_status_request_ignores_other_link_layer_messages_and_times_out() {
     watchdog(async {
         for frame in WRONG_FRAMES {
-            let mut harness = Harness::new().await;
+            let mut harness = LinkHarness::new().await;
             let (_, task) = start_link_status(&mut harness).await;
             frame.deliver(&mut harness).await;
             barrier(&mut harness.master).await;
@@ -359,7 +246,7 @@ async fn link_status_request_ignores_other_link_layer_messages_and_times_out() {
 #[tokio::test(start_paused = true)]
 async fn link_status_request_succeeds_on_the_reply_after_other_link_layer_messages() {
     watchdog(async {
-        let mut harness = Harness::new().await;
+        let mut harness = LinkHarness::new().await;
         let (_, task) = start_link_status(&mut harness).await;
         for frame in WRONG_FRAMES {
             frame.deliver(&mut harness).await;
@@ -375,7 +262,7 @@ async fn link_status_request_succeeds_on_the_reply_after_other_link_layer_messag
 #[tokio::test(start_paused = true)]
 async fn link_status_request_fails_on_a_fragment() {
     watchdog(async {
-        let mut harness = Harness::new().await;
+        let mut harness = LinkHarness::new().await;
 
         // a solicited response
         let (_, task) = start_link_status(&mut harness).await;
@@ -427,7 +314,8 @@ async fn link_status_request_fails_on_a_fragment() {
 #[tokio::test(start_paused = true)]
 async fn a_task_fails_with_the_link_fault_that_ends_the_session() {
     watchdog(async {
-        let mut harness = Harness::create(TestApp::new(), LinkErrorMode::Close).await;
+        let mut harness =
+            LinkHarness::create(master_config(), LinkErrorMode::Close, TestApp::new()).await;
         let task = Kind::Read.spawn(harness.association.clone());
         harness.pop_write().await;
 
@@ -437,7 +325,7 @@ async fn a_task_fails_with_the_link_fault_that_ends_the_session() {
             task.await.unwrap().0,
             Err(TaskErrorKind::Link(fault).into())
         );
-        assert_eq!(harness.task.await.unwrap(), RunError::Link(fault));
+        assert_eq!(harness.session.await.unwrap().0, RunError::Link(fault));
     })
     .await;
 }
@@ -446,7 +334,7 @@ async fn a_task_fails_with_the_link_fault_that_ends_the_session() {
 async fn application_tasks_ignore_link_layer_messages() {
     watchdog(async {
         for kind in [Kind::Read, Kind::NonRead] {
-            let mut harness = Harness::new().await;
+            let mut harness = LinkHarness::new().await;
             let task = kind.spawn(harness.association.clone());
             harness.pop_write().await;
 
@@ -472,7 +360,7 @@ async fn tasks_ignore_malformed_fragments_from_other_outstations() {
     watchdog(async {
         for kind in KINDS {
             for malformed in MALFORMED {
-                let (mut harness, mut info) = Harness::reporting().await;
+                let (mut harness, mut info) = LinkHarness::reporting().await;
                 let task = kind.spawn(harness.association.clone());
                 harness.pop_write().await;
                 barrier(&mut harness.master).await;
@@ -502,7 +390,7 @@ async fn tasks_ignore_malformed_fragments_from_other_outstations() {
 async fn malformed_fragments_from_other_outstations_do_not_extend_the_response_deadline() {
     watchdog(async {
         for kind in KINDS {
-            let (mut harness, mut info) = Harness::reporting().await;
+            let (mut harness, mut info) = LinkHarness::reporting().await;
             let task = kind.spawn(harness.association.clone());
             harness.pop_write().await;
             let start = Instant::now();
@@ -520,7 +408,7 @@ async fn malformed_fragments_from_other_outstations_do_not_extend_the_response_d
                 "{kind:?}"
             );
             assert_eq!(completed, start + RESPONSE_TIMEOUT, "{kind:?}");
-            assert!(!harness.task.is_finished(), "{kind:?}");
+            assert!(!harness.session.is_finished(), "{kind:?}");
             barrier(&mut harness.master).await;
             let mut events = kind.start_events();
             events.extend(kind.end_events(result));
@@ -533,13 +421,13 @@ async fn malformed_fragments_from_other_outstations_do_not_extend_the_response_d
 #[tokio::test(start_paused = true)]
 async fn link_status_request_processes_responses_from_another_outstation_and_keeps_waiting() {
     watchdog(async {
-        let mut harness = Harness::new().await;
+        let mut harness = LinkHarness::new().await;
         let app = TestApp::new();
         let mut read_events = app.read_events();
         let mut info_events = app.assoc_events();
         harness
             .master
-            .add_association(OTHER, config(), app)
+            .add_association(OTHER, association_config(), app)
             .await
             .unwrap();
         let (_, task) = start_link_status(&mut harness).await;
