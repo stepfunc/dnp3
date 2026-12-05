@@ -19,7 +19,7 @@ use crate::master::session::task::MasterTask;
 use crate::master::tests::harness::{AssocInfoEventQueue, TestApp};
 use crate::master::{AssociationHandle, MasterChannel, MasterChannelConfig, MasterConfig};
 use crate::phys::PhysLayer;
-use crate::session::Session;
+use crate::session::{Session, SessionSettings};
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 
@@ -98,7 +98,7 @@ fn spawn_session(mut task: LinkTask) -> (sfio_tokio_mock_io::Handle, Running) {
     let session = tokio::spawn(async move {
         let mut io = PhysLayer::mock(io);
         let err = match task.wait_for_enabled().await {
-            Ok(()) => task.run(&mut io).await,
+            Ok(()) => task.run(&mut io, SessionSettings::default()).await,
             Err(Shutdown) => RunError::Stop(StopReason::Shutdown),
         };
         if err == RunError::Stop(StopReason::Shutdown) {
