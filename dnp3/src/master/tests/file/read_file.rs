@@ -798,7 +798,7 @@ async fn the_next_block_waits_for_the_reader_to_handle_the_last_one() {
         hold_first_block(&mut harness, &reader).await;
 
         // held past the response timeout, the master writes nothing and doesn't fail the read
-        harness.expect_idle_for(Duration::from_secs(5)).await;
+        harness.expect_silence_for(Duration::from_secs(5)).await;
         assert_eq!(reader.pop(), []);
 
         release.send(()).unwrap();

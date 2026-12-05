@@ -34,7 +34,7 @@ use crate::master::error::{
 use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
 use crate::master::session::core_harness::{
-    create_association, create_association_with_time, MasterHarness, Sent, Transmission,
+    create_association, create_association_with_time, MasterHarness, Transmission,
 };
 use crate::master::session::task::MasterTask;
 use crate::master::test_fixtures::Slot;
@@ -63,7 +63,7 @@ use crate::phys::PhysLayer;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::end::{EndReason, IoFault};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
-use crate::util::test_support::{named_case, poll_once, watchdog};
+use crate::util::test_support::{named_case, poll_once, watchdog, Sent};
 
 pub(super) const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
 pub(super) const OTHER: EndpointAddress = EndpointAddress::raw(2048);
@@ -523,7 +523,7 @@ fn answer(harness: &mut MasterHarness, con: bool, response: Vec<u8>) {
         return;
     }
     let seq = ControlField::from(response[0]).seq;
-    harness.read_and_expect_write(&with_con(response), &solicited_confirm(seq));
+    harness.respond_and_expect(&with_con(response), &solicited_confirm(seq));
 }
 
 /// Take the next request, check its sequence and function code, and return it
@@ -574,7 +574,7 @@ impl Started {
     /// Check that the task is still waiting for its response, and nothing was written
     fn expect_waiting(&mut self) {
         assert_eq!(self.reply.take(), None);
-        self.harness.assert_no_events();
+        self.harness.expect_nothing_sent();
         assert_eq!(self.harness.assoc_events.pop(), []);
     }
 
@@ -635,7 +635,7 @@ fn every_task_fails_when_its_response_is_rejected_by_iin2() {
                 let response = empty_response_custom_iin(Sequence::new(0), REJECTED);
                 answer(&mut started.harness, con, response);
                 started.expect_failure(TaskErrorKind::RejectedByIin2(REJECTED));
-                started.harness.assert_no_events();
+                started.harness.expect_nothing_sent();
             });
         }
     }
@@ -686,7 +686,7 @@ fn every_task_fails_on_a_response_with_unexpected_objects() {
                     started.harness.assoc_events.pop(),
                     [kind.failure_event(unexpected)]
                 );
-                started.harness.assert_no_events();
+                started.harness.expect_nothing_sent();
             });
         }
     }
@@ -700,7 +700,7 @@ fn no_task_confirms_a_response_with_con_whose_objects_do_not_parse() {
         let response = with_con(vec![0xC0, 0x81, 0x00, 0x00, 0x01]);
         started.harness.process_response(&response);
         started.expect_failure(ObjectParseError::InsufficientBytes.into());
-        started.harness.assert_no_events();
+        started.harness.expect_nothing_sent();
     });
 }
 
@@ -723,7 +723,7 @@ fn every_single_header_task_fails_on_a_response_with_two_headers() {
                     started.harness.assoc_events.pop(),
                     [kind.failure_event(err)]
                 );
-                started.harness.assert_no_events();
+                started.harness.expect_nothing_sent();
             });
         }
     }
@@ -794,7 +794,7 @@ fn every_task_fails_with_the_reason_its_session_ends() {
                 started.harness.end_session(reason);
                 started.expect_failure(err);
                 assert_eq!(queued.take(), Some(Err(err.into())));
-                started.harness.assert_no_events();
+                started.harness.expect_nothing_sent();
             });
         }
     }
@@ -854,7 +854,7 @@ fn automatic_tasks_fail_with_the_reason_their_session_ends() {
                     harness.assoc_events.pop(),
                     [AssocInfoEvent::TaskFailure(task_type, err.into())]
                 );
-                harness.assert_no_events();
+                harness.expect_nothing_sent();
             });
         }
     }
@@ -916,7 +916,7 @@ fn every_task_fails_with_no_such_association_when_removed_while_it_waits() {
                 assert_eq!(started.reply.take(), Some(kind.failed(err)));
                 assert_eq!(started.harness.read_events.pop(), []);
                 assert_eq!(started.harness.assoc_events.pop(), []);
-                started.harness.assert_no_events();
+                started.harness.expect_nothing_sent();
             });
         }
     }
@@ -999,7 +999,7 @@ fn every_task_ignores_a_response_with_the_wrong_sequence() {
 fn every_task_processes_and_confirms_unsolicited_responses_while_waiting() {
     for_every_kind(|mut started| {
         let harness = &mut started.harness;
-        harness.read_and_expect_write(
+        harness.respond_and_expect(
             &unsol_with_data(Sequence::new(5), 7, false),
             &unsol_confirm(Sequence::new(5)),
         );
@@ -1144,7 +1144,7 @@ fn read_fails_if_the_first_fragment_is_not_fir() {
 fn read_fails_if_a_later_fragment_is_fir() {
     let mut started = start(Kind::Read);
     let harness = &mut started.harness;
-    harness.read_and_expect_write(
+    harness.respond_and_expect(
         &read_fragment(Sequence::new(0), true, false, true),
         &solicited_confirm(Sequence::new(0)),
     );
@@ -1158,7 +1158,7 @@ fn read_fails_if_a_later_fragment_is_fir() {
 fn read_times_out_one_response_timeout_after_the_last_fragment() {
     let mut started = start(Kind::Read);
     started.harness.advance(Duration::from_millis(500));
-    started.harness.read_and_expect_write(
+    started.harness.respond_and_expect(
         &read_fragment(Sequence::new(0), true, false, true),
         &solicited_confirm(Sequence::new(0)),
     );
@@ -1204,7 +1204,7 @@ fn writing_an_attribute_whose_variation_cannot_carry_a_value_sends_nothing() {
             let result = harness.send_and_expect_empty_response(FunctionCode::Write, headers);
             let err = BadEncoding::Attribute(BadAttribute::BadVariation(variation));
             assert_eq!(result.take(), Some(Err(err.into())));
-            harness.assert_no_events();
+            harness.expect_nothing_sent();
         });
     }
 }
@@ -1219,12 +1219,12 @@ fn reading_group0_var0_sends_nothing() {
 
     let read = harness.read(ReadRequest::new().add_all_objects(g0v0));
     assert_eq!(read.take(), Some(Err(err)));
-    harness.assert_no_events();
+    harness.expect_nothing_sent();
 
     let request = Request::new().add_all_objects(g0v0);
     let result = harness.send_and_expect_empty_response(FunctionCode::Read, request);
     assert_eq!(result.take(), Some(Err(err)));
-    harness.assert_no_events();
+    harness.expect_nothing_sent();
 
     let poll = harness.add_poll(
         ReadRequest::new().add_all_objects(g0v0),
@@ -1232,7 +1232,7 @@ fn reading_group0_var0_sends_nothing() {
     );
     harness.assoc_events.pop();
     harness.demand_poll(poll);
-    harness.expect_idle_for(Duration::from_secs(1));
+    harness.expect_silence_for(Duration::from_secs(1));
     assert_eq!(
         harness.assoc_events.pop(),
         [

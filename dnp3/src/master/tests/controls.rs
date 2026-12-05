@@ -133,7 +133,7 @@ fn queued_tasks_run_back_to_back_after_operate_no_ack_and_ignore_its_sequence() 
     let blocker = start_blocker(&mut harness);
     let no_ack = harness.operate_no_ack(crob());
     let read = harness.read(class_0());
-    harness.assert_no_events();
+    harness.expect_nothing_sent();
 
     harness.process_response(&command_response(0));
     assert_eq!(blocker.take(), Some(Ok(())));
@@ -181,7 +181,7 @@ fn response_to_operate_no_ack_while_idle_is_ignored() {
     harness.assoc_events.pop();
 
     harness.process_response(&empty_response(Sequence::new(0)));
-    harness.assert_no_events();
+    harness.expect_nothing_sent();
     assert_eq!(harness.assoc_events.pop(), []);
 
     operate_no_ack(&mut harness, 1);
@@ -201,7 +201,7 @@ fn operate_no_ack_fails_if_the_request_does_not_fit() {
 
     let result = harness.operate_no_ack(builder.build());
     assert_eq!(result.take(), Some(Err(TaskErrorKind::WriteError.into())));
-    harness.assert_no_events();
+    harness.expect_nothing_sent();
     assert_eq!(
         harness.assoc_events.pop(),
         [
@@ -229,7 +229,7 @@ fn queued_operate_no_ack_fails_when_the_session_ends_and_one_made_after_is_refus
         refused.take(),
         Some(Err(TaskErrorKind::NoConnection.into()))
     );
-    harness.assert_no_events();
+    harness.expect_nothing_sent();
 }
 
 /// Codes whose fields encode to a byte that parses back to a different `ControlCode`
@@ -307,14 +307,14 @@ fn non_canonical_control_codes_are_rejected_before_anything_is_sent() {
             for headers in requests_containing(code) {
                 let result = harness.operate(mode, headers);
                 assert_eq!(result.take(), Some(Err(expected.into())));
-                harness.assert_no_events();
+                harness.expect_nothing_sent();
             }
         }
 
         for headers in requests_containing(code) {
             let result = harness.operate_no_ack(headers);
             assert_eq!(result.take(), Some(Err(expected.into())));
-            harness.assert_no_events();
+            harness.expect_nothing_sent();
         }
     }
 }

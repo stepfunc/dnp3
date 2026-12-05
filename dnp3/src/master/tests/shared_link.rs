@@ -12,12 +12,12 @@ use std::time::Duration;
 use crate::app::{Period, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorKind;
-use crate::master::session::core_harness::{create_association, Sent, Transmission};
+use crate::master::session::core_harness::{create_association, Transmission};
 use crate::master::tests::harness::link::OTHER;
 use crate::master::tests::harness::requests::{class_0, class_0_request, empty_response};
 use crate::master::tests::harness::TestApp;
 use crate::master::TaskError;
-use crate::util::test_support::named_case;
+use crate::util::test_support::{named_case, Sent};
 
 const COLD_RESTART: u8 = 0x0D;
 
@@ -89,7 +89,7 @@ fn response_from_another_outstation_during_any_task_refreshes_its_own_keep_alive
             assert_eq!(task(), Some(Err(TaskErrorKind::ResponseTimeout.into())));
 
             let read = harness.read(class_0());
-            harness.expect_write_at(Duration::from_secs(14), &class_0_request(Sequence::new(0)));
+            harness.expect_write(&class_0_request(Sequence::new(0)));
             harness.process_response(&empty_response(Sequence::new(0)));
             assert_eq!(read.take(), Some(Ok(())));
         });

@@ -260,7 +260,7 @@ fn an_assignment_during_an_unsolicited_confirm_wait_leaves_that_response_alone()
 
     // the next event is in class 2, which unsolicited responses don't report
     harness.transaction(change(0, false));
-    harness.expect_silence(Duration::from_secs(10));
+    harness.expect_silence_for(Duration::from_secs(10));
     harness.test_request_response(
         &read_class_3(2),
         &solicited(2, false, iin1::RESTART | iin1::CLASS_2, 0),

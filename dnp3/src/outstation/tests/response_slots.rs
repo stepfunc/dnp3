@@ -244,10 +244,10 @@ fn no_ack_request_clears_the_response_and_the_next_request_rebuilds_it() {
     let no_ack = g41v2_control(FunctionCode::DirectOperateNoResponse, 1, 7);
     harness.send_and_process(&no_ack);
     harness.check_events(&operated(OperateType::DirectOperateNoAck));
-    harness.expect_no_response();
+    harness.expect_nothing_sent();
     harness.send_and_process(&no_ack);
     harness.check_no_events();
-    harness.expect_no_response();
+    harness.expect_nothing_sent();
 
     // the DELAY_MEASURE isn't the last request any more, so it's answered again
     set_processing_delay(&harness, 0x5678);

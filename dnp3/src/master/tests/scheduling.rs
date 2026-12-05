@@ -49,9 +49,7 @@ use crate::app::{FunctionCode, Iin, Iin1, Iin2, Period, Sequence, Timeout, Varia
 use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
 use crate::master::poll::PollId;
-use crate::master::session::core_harness::{
-    create_association_as_configured, MasterHarness, Sent as Transmitted,
-};
+use crate::master::session::core_harness::{create_association_as_configured, MasterHarness};
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::link::{
     app_data, fragment, header_only, segment, LinkHarness, LINK_STATUS, OTHER, OUTSTATION,
@@ -62,7 +60,7 @@ use crate::master::tests::harness::requests::{
 };
 use crate::master::tests::harness::{TestApp, TestTime};
 use crate::master::{Classes, EventClasses, ReadRequest, TaskError};
-use crate::util::test_support::{named_case, watchdog};
+use crate::util::test_support::{named_case, watchdog, Sent as Transmitted};
 
 /// Two outstations on one link
 const A: EndpointAddress = OUTSTATION;
@@ -407,7 +405,7 @@ fn a_removed_poll_never_runs_again() {
     expect_answered(&mut harness, &[(secs(10), read(A, class(1)))]);
     harness.master.advance(secs(2));
     harness.master.remove_poll(poll);
-    harness.master.expect_idle_for(secs(100));
+    harness.master.expect_silence_for(secs(100));
 }
 
 // catches a master that runs the poll added first rather than the one due first, or polls due
@@ -641,7 +639,7 @@ async fn polls_are_added_demanded_and_removed_through_their_handles() {
             .await;
 
         poll.remove().await.unwrap();
-        harness.expect_idle_for(secs(100)).await;
+        harness.expect_silence_for(secs(100)).await;
     })
     .await;
 }

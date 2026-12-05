@@ -48,7 +48,7 @@ fn expect_discarded(harness: &mut MasterHarness, response: &[u8]) {
     harness.process_response(response);
 
     let next = Sequence::new(10);
-    harness.read_and_expect_write(&unsol_with_data(next, 42, false), &unsol_confirm(next));
+    harness.respond_and_expect(&unsol_with_data(next, 42, false), &unsol_confirm(next));
 
     assert_eq!(
         harness.read_events.pop(),
@@ -151,8 +151,7 @@ fn valid_unsolicited_responses_are_processed_and_confirmed() {
             let mut harness = started();
             let seq = Sequence::new(3);
 
-            harness
-                .read_and_expect_write(&unsol_with_objects(seq, case.objects), &unsol_confirm(seq));
+            harness.respond_and_expect(&unsol_with_objects(seq, case.objects), &unsol_confirm(seq));
 
             assert_eq!(harness.read_events.pop(), fragment(case.events));
             assert_eq!(
@@ -170,8 +169,8 @@ fn duplicate_unsolicited_response_is_confirmed_without_processing() {
     let mut harness = started();
     let seq = Sequence::new(3);
 
-    harness.read_and_expect_write(&unsol_with_data(seq, 42, false), &unsol_confirm(seq));
-    harness.read_and_expect_write(&unsol_with_data(seq, 42, false), &unsol_confirm(seq));
+    harness.respond_and_expect(&unsol_with_data(seq, 42, false), &unsol_confirm(seq));
+    harness.respond_and_expect(&unsol_with_data(seq, 42, false), &unsol_confirm(seq));
 
     assert_eq!(
         harness.read_events.pop(),
@@ -190,7 +189,7 @@ fn duplicate_unsolicited_response_is_confirmed_without_processing() {
     let next = Sequence::new(4);
     for (seq, value) in [(seq, 43), (next, 43)] {
         named_case(format!("{seq:?} {value}"), || {
-            harness.read_and_expect_write(&unsol_with_data(seq, value, false), &unsol_confirm(seq));
+            harness.respond_and_expect(&unsol_with_data(seq, value, false), &unsol_confirm(seq));
             assert_eq!(
                 harness.read_events.pop(),
                 fragment(&[ReadEvent::AnalogInput])
@@ -210,7 +209,7 @@ fn invalid_unsolicited_response_does_not_replace_the_last_accepted_one() {
     let mut harness = started();
     let accepted = Sequence::new(3);
 
-    harness.read_and_expect_write(
+    harness.respond_and_expect(
         &unsol_with_data(accepted, 42, false),
         &unsol_confirm(accepted),
     );
@@ -219,7 +218,7 @@ fn invalid_unsolicited_response_does_not_replace_the_last_accepted_one() {
         &[TRUNCATED_ANALOG_EVENT],
     ));
     // the next write confirms the duplicate, so the invalid response wasn't confirmed
-    harness.read_and_expect_write(
+    harness.respond_and_expect(
         &unsol_with_data(accepted, 42, false),
         &unsol_confirm(accepted),
     );
@@ -243,7 +242,7 @@ fn cto_in_a_previous_unsolicited_response_does_not_apply() {
     let mut harness = started();
     let seq = Sequence::new(3);
 
-    harness.read_and_expect_write(
+    harness.respond_and_expect(
         &unsol_with_objects(seq, &[SYNCHRONIZED_CTO]),
         &unsol_confirm(seq),
     );
@@ -275,7 +274,7 @@ fn unsolicited_response_without_con_is_processed_without_confirm() {
     harness.process_response(&response);
     // the next write confirms the next response, so the first one wasn't confirmed
     let next = Sequence::new(4);
-    harness.read_and_expect_write(&unsol_with_data(next, 43, false), &unsol_confirm(next));
+    harness.respond_and_expect(&unsol_with_data(next, 43, false), &unsol_confirm(next));
 
     let mut events = fragment(&[ReadEvent::AnalogInput]);
     events.extend(fragment(&[ReadEvent::AnalogInput]));

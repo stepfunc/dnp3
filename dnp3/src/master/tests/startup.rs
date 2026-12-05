@@ -85,7 +85,7 @@ fn master_startup_procedure() {
 /// Respond to the request with this sequence with CON set, and expect the master to confirm it
 fn respond_with_con(harness: &mut MasterHarness, seq: &mut Sequence) {
     let current = seq.increment();
-    harness.read_and_expect_write(
+    harness.respond_and_expect(
         &with_con(empty_response(current)),
         &solicited_confirm(current),
     );
@@ -107,7 +107,7 @@ fn automatic_tasks_confirm_responses_with_con_before_the_next_request() {
     harness.expect_write(&enable_unsol_request(seq));
     respond_with_con(&mut harness, &mut seq);
 
-    harness.read_and_expect_write(&unsol_null(seq, true), &unsol_confirm(seq));
+    harness.respond_and_expect(&unsol_null(seq, true), &unsol_confirm(seq));
     harness.expect_write(&clear_restart_iin(seq));
     respond_with_con(&mut harness, &mut seq);
     harness.expect_write_and_respond(
@@ -173,7 +173,7 @@ fn master_startup_procedure_skips_integrity_poll_if_none() {
     );
     harness.expect_write_and_respond(&enable_unsol_request(seq), &empty_response(seq.increment()));
 
-    harness.read_and_expect_write(&unsol_null(seq, true), &unsol_confirm(seq));
+    harness.respond_and_expect(&unsol_null(seq, true), &unsol_confirm(seq));
     harness.expect_write_and_respond(&clear_restart_iin(seq), &empty_response(seq.increment()));
     harness.expect_write_and_respond(&enable_unsol_request(seq), &empty_response(seq.increment()));
 }
@@ -204,7 +204,7 @@ fn clear_restart_iin_is_higher_priority() {
 
     harness.expect_write(&disable_unsol_request(seq));
     // before DISABLE_UNSOLICITED is answered
-    harness.read_and_expect_write(&unsol_null(seq, true), &unsol_confirm(seq));
+    harness.respond_and_expect(&unsol_null(seq, true), &unsol_confirm(seq));
     harness.process_response(&empty_response(seq.increment()));
 
     harness.expect_write_and_respond(&clear_restart_iin(seq), &empty_response(seq.increment()));
@@ -223,7 +223,7 @@ fn outstation_restart_procedure() {
     let mut harness = create_association(AssociationConfig::default());
     harness.startup_procedure(&mut seq);
 
-    harness.read_and_expect_write(&unsol_null(seq, true), &unsol_confirm(seq));
+    harness.respond_and_expect(&unsol_null(seq, true), &unsol_confirm(seq));
     harness.expect_write_and_respond(&clear_restart_iin(seq), &empty_response(seq.increment()));
     harness.expect_write_and_respond(
         &integrity_poll_request(seq),
@@ -264,7 +264,7 @@ fn ignore_unsolicited_response_with_data_before_first_integrity_poll() {
     let mut harness = create_association(AssociationConfig::default());
     harness.startup_procedure(&mut seq);
 
-    harness.read_and_expect_write(
+    harness.respond_and_expect(
         &unsol_null(unsol_seq, true),
         &unsol_confirm(unsol_seq.increment()),
     );
@@ -274,15 +274,17 @@ fn ignore_unsolicited_response_with_data_before_first_integrity_poll() {
 
     harness.process_response(&unsol_with_data(unsol_seq, 42, true));
     assert_eq!(harness.read_events.count(ReadEvent::AnalogInput), 0);
-    harness.assert_no_events();
+    harness.expect_nothing_sent();
     // not confirmed: once the integrity poll times out, the next request clears the restart the
     // response reported again
     harness.advance_to_next_deadline();
-    harness.expect_write_at(Duration::from_secs(1), &clear_restart_iin(seq));
+    assert_eq!(harness.elapsed(), Duration::from_secs(1));
+    harness.expect_write(&clear_restart_iin(seq));
     harness.process_response(&empty_response(seq.increment()));
     // and the integrity poll is retried after its retry delay
     harness.advance_to_next_deadline();
-    harness.expect_write_at(Duration::from_secs(2), &integrity_poll_request(seq));
+    assert_eq!(harness.elapsed(), Duration::from_secs(2));
+    harness.expect_write(&integrity_poll_request(seq));
     harness.process_response(&empty_response(seq.increment()));
     harness.expect_write_and_respond(&enable_unsol_request(seq), &empty_response(seq.increment()));
 }
@@ -301,18 +303,15 @@ fn master_startup_retry_procedure() {
     let mut seq = Sequence::default();
     let mut harness = create_association(config);
 
-    harness.expect_write_at(Duration::ZERO, &disable_unsol_request(seq.increment()));
+    harness.expect_write(&disable_unsol_request(seq.increment()));
 
     // the 1 second response timeout, then the minimum retry delay
     harness.advance(Duration::from_secs(2));
-    harness.expect_write_at(
-        Duration::from_secs(2),
-        &disable_unsol_request(seq.increment()),
-    );
+    harness.expect_write(&disable_unsol_request(seq.increment()));
 
     // the response timeout, then the doubled retry delay
     harness.advance(Duration::from_secs(3));
-    harness.expect_write_at(Duration::from_secs(5), &disable_unsol_request(seq));
+    harness.expect_write(&disable_unsol_request(seq));
     harness.process_response(&empty_response(seq.increment()));
 
     harness.expect_write_and_respond(

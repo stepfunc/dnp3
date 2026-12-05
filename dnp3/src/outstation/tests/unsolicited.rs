@@ -68,7 +68,7 @@ fn unsolicited_responses_report_only_the_enabled_classes() {
                 db.add(1, Some(EventClass::Class2), BinaryInputConfig::default());
                 update_binary(db, 0);
             });
-            harness.expect_silence(UNSOLICITED_SILENCE);
+            harness.expect_silence_for(UNSOLICITED_SILENCE);
 
             harness.transaction(|db| update_binary(db, 1));
             // IIN1.1 for the class 1 event, and the class 2 event at index 1
@@ -144,7 +144,7 @@ fn events_of_one_update_are_sent_in_a_series_and_cleared_by_the_confirm_of_each_
     let mut fragments = 0;
     let mut more = true;
     while more {
-        let (seq, indices, more_events) = g32v1_fragment(&harness.expect_write());
+        let (seq, indices, more_events) = g32v1_fragment(&harness.next_response());
         harness.check_events(&[Event::EnterUnsolicitedConfirmWait(seq)]);
 
         // each point has one event, and the events were created in the order of the indices

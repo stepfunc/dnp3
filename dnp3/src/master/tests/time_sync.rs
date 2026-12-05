@@ -128,7 +128,7 @@ fn response_with(seq: Sequence, objects: &[u8]) -> Vec<u8> {
 
 /// Report NEED_TIME in an unsolicited null response
 fn report_need_time(harness: &mut MasterHarness, unsol_seq: Sequence) {
-    harness.read_and_expect_write(
+    harness.respond_and_expect(
         &unsol_null_custom_iin(unsol_seq, NEED_TIME),
         &unsol_confirm(unsol_seq),
     );
@@ -201,7 +201,7 @@ fn auto_time_sync_completes_and_is_not_repeated() {
                     AssocInfoEvent::TaskSuccess(TaskType::TimeSync, first, Sequence::new(1)),
                 ]
             );
-            harness.expect_idle_for(QUIET);
+            harness.expect_silence_for(QUIET);
         });
     }
 }
@@ -221,14 +221,14 @@ fn auto_time_sync_retries_after_the_backoff_when_the_outstation_still_needs_time
     );
 
     harness.advance(SECOND);
-    harness.expect_write_at(SECOND, &record_current_time(seq));
+    harness.expect_write(&record_current_time(seq));
     harness.process_response(&empty_response(seq.increment()));
     harness.expect_write_and_respond(
         &write_last_recorded_time(seq),
         &empty_response(seq.increment()),
     );
 
-    harness.expect_idle_for(QUIET);
+    harness.expect_silence_for(QUIET);
 }
 
 // catches an automatic time sync without the system time that sends a request, isn't reported as
@@ -260,13 +260,13 @@ fn auto_time_sync_without_system_time_reports_failure_and_retries_with_a_growing
         assert_eq!(count.load(Ordering::SeqCst), attempts, "at {at} s");
         assert_eq!(harness.assoc_events.pop(), attempt, "at {at} s");
     }
-    harness.assert_no_events();
+    harness.expect_nothing_sent();
 
     // no attempt between the 7 s one and the next backoff
     harness.advance(Duration::from_millis(500));
     assert_eq!(count.load(Ordering::SeqCst), 4);
     assert_eq!(harness.assoc_events.pop(), []);
-    harness.assert_no_events();
+    harness.expect_nothing_sent();
 }
 
 // catches a requested time sync that sends the wrong requests for its procedure, or whose
@@ -282,7 +282,7 @@ fn user_time_sync_completes_the_request() {
             complete_time_sync(&mut harness, procedure, &mut seq);
 
             assert_eq!(sync.take(), Some(Ok(())));
-            harness.expect_idle_for(QUIET);
+            harness.expect_silence_for(QUIET);
         });
     }
 }
@@ -363,7 +363,7 @@ fn user_time_sync_timeout_is_reported_to_the_caller_and_not_retried() {
         sync.take(),
         Some(Err(TaskErrorKind::ResponseTimeout.into()))
     );
-    harness.expect_idle_for(QUIET);
+    harness.expect_silence_for(QUIET);
 }
 
 // catches a requested time sync without the system time that sends a request, isn't reported to
@@ -378,7 +378,7 @@ fn user_time_sync_without_system_time_fails_without_scheduling_a_retry() {
         Some(Err(TaskErrorKind::SystemTimeNotAvailable.into()))
     );
 
-    harness.expect_idle_for(QUIET);
+    harness.expect_silence_for(QUIET);
     assert_eq!(count.load(Ordering::SeqCst), 1);
 }
 
@@ -426,7 +426,7 @@ fn user_time_sync_that_still_needs_time_fails_and_starts_the_auto_time_sync() {
             ),
         ]
     );
-    harness.expect_idle_for(QUIET);
+    harness.expect_silence_for(QUIET);
 }
 
 // catches a delay measure response that doesn't parse reported as anything but its parse error,
@@ -452,7 +452,7 @@ fn user_non_lan_time_sync_fails_with_the_cause_when_the_delay_measure_response_d
 
             let err: TaskErrorKind = cause.into();
             assert_eq!(sync.take(), Some(Err(err.into())));
-            harness.expect_idle_for(QUIET);
+            harness.expect_silence_for(QUIET);
             assert_eq!(
                 harness.assoc_events.pop(),
                 [
@@ -498,7 +498,7 @@ fn user_time_sync_fails_when_the_write_response_has_objects() {
                 harness.expect_write_and_respond(&write, &response_with(seq, objects));
 
                 assert_eq!(sync.take(), Some(Err(err.into())));
-                harness.expect_idle_for(QUIET);
+                harness.expect_silence_for(QUIET);
                 assert_eq!(
                     harness.assoc_events.pop(),
                     [
@@ -541,7 +541,7 @@ fn sync_time_then_finish_startup(harness: &mut MasterHarness, seq: &mut Sequence
     );
 
     harness.advance(KEEP_ALIVE);
-    harness.expect_link_status_at(KEEP_ALIVE);
+    harness.expect_link_status();
 }
 
 // catches a startup that runs the integrity scan before the time sync the outstation asked for
@@ -566,7 +566,7 @@ fn auto_time_sync_runs_before_the_integrity_scan_after_a_restart() {
     harness.startup_procedure(&mut seq);
 
     // the outstation restarts and needs the time
-    harness.read_and_expect_write(
+    harness.respond_and_expect(
         &unsol_null_custom_iin(Sequence::default(), DEVICE_RESTART_AND_NEED_TIME),
         &unsol_confirm(Sequence::default()),
     );
@@ -600,12 +600,14 @@ fn add_class_3_poll(harness: &mut MasterHarness, period: Duration) {
     harness.add_poll(ReadRequest::new().add_classes(class_3()), period);
 }
 
-/// Expect the startup integrity scan when the clock reads `at`, then answer it, ENABLE_UNSOLICITED,
-/// and the event scan that the response to ENABLE_UNSOLICITED asks for, expecting each request as
-/// soon as the one before is answered
-fn finish_startup(harness: &mut MasterHarness, seq: &mut Sequence, at: Duration) {
-    harness.expect_write_at(at, &integrity_poll_request(*seq));
-    harness.process_response(&empty_response(seq.increment()));
+/// Expect the startup integrity scan now, then answer it, ENABLE_UNSOLICITED, and the event scan
+/// that the response to ENABLE_UNSOLICITED asks for, expecting each request as soon as the one
+/// before is answered
+fn finish_startup(harness: &mut MasterHarness, seq: &mut Sequence) {
+    harness.expect_write_and_respond(
+        &integrity_poll_request(*seq),
+        &empty_response(seq.increment()),
+    );
     harness.expect_write_and_respond(
         &enable_unsol_request(*seq),
         &empty_response_custom_iin(seq.increment(), CLASS_1_EVENTS),
@@ -632,12 +634,12 @@ fn auto_time_sync_without_system_time_does_not_hold_up_the_association() {
     );
 
     // the time sync fails without a request, and the rest of the startup goes ahead of its retry
-    finish_startup(&mut harness, &mut seq, Duration::ZERO);
+    finish_startup(&mut harness, &mut seq);
     assert_eq!(count.load(Ordering::SeqCst), 1);
 
     // the poll runs on its schedule, while the time sync retries on its own after 1 and 2 s
     harness.advance(Duration::from_secs(5));
-    harness.expect_write_at(Duration::from_secs(5), &class_scan_request(class_3(), seq));
+    harness.expect_write(&class_scan_request(class_3(), seq));
     harness.process_response(&empty_response(seq.increment()));
     assert_eq!(count.load(Ordering::SeqCst), 3);
 }
@@ -660,19 +662,19 @@ fn auto_time_sync_that_times_out_does_not_hold_up_the_association() {
 
     // the rest of the startup goes as soon as the time sync times out, ahead of its retry
     harness.advance(SECOND);
-    finish_startup(&mut harness, &mut seq, SECOND);
+    finish_startup(&mut harness, &mut seq);
 
     // the time sync retries after its 1 s backoff, and times out again
     harness.advance(SECOND);
-    harness.expect_write_at(Duration::from_secs(2), &record_current_time(seq));
+    harness.expect_write(&record_current_time(seq));
     seq.increment();
 
     // the poll runs on its schedule while the time sync waits 2 s for its next retry
     harness.advance(Duration::from_secs(2));
-    harness.expect_write_at(Duration::from_secs(4), &class_scan_request(class_3(), seq));
+    harness.expect_write(&class_scan_request(class_3(), seq));
     harness.process_response(&empty_response(seq.increment()));
     harness.advance(SECOND);
-    harness.expect_write_at(Duration::from_secs(5), &record_current_time(seq));
+    harness.expect_write(&record_current_time(seq));
     harness.process_response(&empty_response(seq.increment()));
     harness.expect_write_and_respond(
         &write_last_recorded_time(seq),

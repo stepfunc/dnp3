@@ -84,7 +84,7 @@ fn start_read() -> (MasterHarness, Slot<Result<(), TaskError>>, Sequence) {
 fn read_with_iin2_and_data_delivers_the_data_and_succeeds() {
     let (mut harness, read, seq) = start_read();
 
-    harness.read_and_expect_write(
+    harness.respond_and_expect(
         &read_response(seq, true, true, Iin2::OBJECT_UNKNOWN, Some(42)),
         &solicited_confirm(seq),
     );
@@ -167,7 +167,7 @@ fn multi_fragment_read_with_iin2_in_the_first_fragment_reads_every_fragment() {
         named_case(case.name, || {
             let (mut harness, read, first) = start_read();
 
-            harness.read_and_expect_write(
+            harness.respond_and_expect(
                 &read_response(first, false, true, case.iin2, case.first),
                 &solicited_confirm(first),
             );
@@ -190,7 +190,7 @@ fn periodic_poll_with_iin2_and_no_data_fails() {
     harness.add_poll(class_0(), Duration::from_secs(1));
 
     harness.advance(Duration::from_secs(1));
-    harness.expect_write_at(Duration::from_secs(1), &class_0_request(seq));
+    harness.expect_write(&class_0_request(seq));
     harness.process_response(&read_response(seq, true, false, Iin2::OBJECT_UNKNOWN, None));
 
     let err = rejected_by_object_unknown();
@@ -221,7 +221,7 @@ fn expect_read_rejected(con: bool, objects: &[&[u8]], expected: TaskError) {
 
     assert_eq!(read.take(), Some(Err(expected)));
     assert_eq!(harness.read_events.pop(), []);
-    harness.assert_no_events();
+    harness.expect_nothing_sent();
 }
 
 // catches a malformed response whose valid objects are delivered before its error is found, that
@@ -302,7 +302,7 @@ fn unsolicited_response_with_counted_event_objects_delivers_nothing() {
     harness.process_response(&response);
     // a malformed unsolicited response isn't confirmed, so the next write confirms a valid one
     let next = Sequence::new(1);
-    harness.read_and_expect_write(
+    harness.respond_and_expect(
         &unsol_null_custom_iin(next, Iin::default()),
         &unsol_confirm(next),
     );
@@ -328,7 +328,7 @@ fn read_with_relative_time_after_cto_succeeds() {
     let mut response = read_response(seq, true, true, Iin2::default(), None);
     response.extend_from_slice(SYNCHRONIZED_CTO);
     response.extend_from_slice(RELATIVE_TIME_EVENT);
-    harness.read_and_expect_write(&response, &solicited_confirm(seq));
+    harness.respond_and_expect(&response, &solicited_confirm(seq));
 
     assert_eq!(read.take(), Some(Ok(())));
     assert_eq!(
@@ -349,7 +349,7 @@ fn multi_fragment_read_with_cto_only_in_the_first_fragment_fails() {
 
     let mut response = read_response(first, false, true, Iin2::default(), Some(1));
     response.extend_from_slice(SYNCHRONIZED_CTO);
-    harness.read_and_expect_write(&response, &solicited_confirm(first));
+    harness.respond_and_expect(&response, &solicited_confirm(first));
 
     let mut response = continued_response(after(first), true, None);
     response.extend_from_slice(RELATIVE_TIME_EVENT);
@@ -368,7 +368,7 @@ fn multi_fragment_read_with_cto_only_in_the_first_fragment_fails() {
             ReadEvent::EndFragment(ReadType::SinglePoll),
         ]
     );
-    harness.assert_no_events();
+    harness.expect_nothing_sent();
 }
 
 // catches g34v0 start-stop headers, which carry no objects, rejected or taken for deadbands, with
@@ -386,7 +386,7 @@ fn read_with_g34v0_start_stop_headers_ignores_them_and_processes_the_rest() {
             response.extend_from_slice(header);
             // g34v1 with a 1-byte start-stop of index 3, a deadband of 0x1234
             response.extend_from_slice(&[34, 1, 0x00, 3, 3, 0x34, 0x12]);
-            harness.read_and_expect_write(&response, &solicited_confirm(seq));
+            harness.respond_and_expect(&response, &solicited_confirm(seq));
 
             assert_eq!(read.take(), Some(Ok(())));
             assert_eq!(
@@ -411,7 +411,7 @@ fn read_with_empty_relative_time_headers_without_cto_passes_them_to_the_handler(
     // g2v3 and g4v3 with a count of 0, with a one-byte then a two-byte count and prefix
     response.extend_from_slice(&[0x02, 0x03, 0x17, 0x00, 0x04, 0x03, 0x17, 0x00]);
     response.extend_from_slice(&[0x02, 0x03, 0x28, 0x00, 0x00, 0x04, 0x03, 0x28, 0x00, 0x00]);
-    harness.read_and_expect_write(&response, &solicited_confirm(seq));
+    harness.respond_and_expect(&response, &solicited_confirm(seq));
 
     assert_eq!(read.take(), Some(Ok(())));
     assert_eq!(

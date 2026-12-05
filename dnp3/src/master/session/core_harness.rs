@@ -63,7 +63,7 @@ use crate::transport::{
 };
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
-use crate::util::test_support::{poll_once, Progress, WallClockBound};
+use crate::util::test_support::{poll_once, Progress, Sent, WallClockBound};
 
 /// The address of the association's outstation
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
@@ -103,13 +103,6 @@ pub(crate) fn create_association_as_configured(
     time: TestTime,
 ) -> MasterHarness {
     MasterHarness::new(config, TestApp::new().time(time))
-}
-
-/// What the master transmitted
-#[derive(Debug, PartialEq)]
-pub(crate) enum Sent {
-    Fragment(Vec<u8>),
-    LinkStatusRequest,
 }
 
 /// A transmission: what it was, the outstation it went to, and when on the test clock
@@ -551,12 +544,14 @@ impl MasterHarness {
         );
     }
 
+    /// Expect `expected` sent now, then answer it with `response`
     pub(crate) fn expect_write_and_respond(&mut self, expected: &[u8], response: &[u8]) {
         self.expect_write(expected);
         self.process_response(response);
     }
 
-    pub(crate) fn read_and_expect_write(&mut self, response: &[u8], expected: &[u8]) {
+    /// Hand the core `response`, then expect `expected` sent at once
+    pub(crate) fn respond_and_expect(&mut self, response: &[u8], expected: &[u8]) {
         self.process_response(response);
         self.expect_write(expected);
     }
@@ -569,47 +564,42 @@ impl MasterHarness {
     }
 
     /// Expect the next transmission the test hasn't looked at to be `expected`, sent to the
-    /// association's outstation
+    /// association's outstation at the time the test clock reads now. A request sent at an earlier
+    /// deadline that a test moved the clock past fails as one sent late does
     pub(crate) fn expect_write(&mut self, expected: &[u8]) {
         self.expect_write_to(self.address, expected);
     }
 
     /// Like [`Self::expect_write`], sent to the outstation at `to`
     pub(crate) fn expect_write_to(&mut self, to: EndpointAddress, expected: &[u8]) {
-        let next = self.sent.pop_front().map(|x| (x.to, x.sent));
-        assert_eq!(next, Some((to, Sent::Fragment(expected.to_vec()))));
+        self.expect_sent(to, Sent::Fragment(expected.to_vec()));
     }
 
-    /// Like [`Self::expect_write`], sent when the test clock read `at`
-    pub(crate) fn expect_write_at(&mut self, at: Duration, expected: &[u8]) {
-        let expected = Transmission {
-            to: self.address,
-            at,
-            sent: Sent::Fragment(expected.to_vec()),
-        };
-        assert_eq!(self.sent.pop_front(), Some(expected));
+    /// Like [`Self::expect_write`], for a link status request
+    pub(crate) fn expect_link_status(&mut self) {
+        self.expect_sent(self.address, Sent::LinkStatusRequest);
     }
 
-    /// Expect the next transmission the test hasn't looked at to be a link status request to the
-    /// association's outstation, sent when the test clock read `at`
-    pub(crate) fn expect_link_status_at(&mut self, at: Duration) {
+    /// Expect the next transmission the test hasn't looked at to be `sent` to `to`, now
+    fn expect_sent(&mut self, to: EndpointAddress, sent: Sent) {
         let expected = Transmission {
-            to: self.address,
-            at,
-            sent: Sent::LinkStatusRequest,
+            to,
+            at: self.elapsed,
+            sent,
         };
         assert_eq!(self.sent.pop_front(), Some(expected));
     }
 
     /// The master sent nothing the test hasn't looked at
-    pub(crate) fn assert_no_events(&mut self) {
+    pub(crate) fn expect_nothing_sent(&mut self) {
         assert_eq!(self.sent.front(), None);
     }
 
-    /// Run the core for `duration` and check that it sends nothing
-    pub(crate) fn expect_idle_for(&mut self, duration: Duration) {
+    /// Run the core for `duration` and check that it sends nothing, not even a link status request.
+    /// Unlike the outstation harness's, it leaves the callbacks to the test
+    pub(crate) fn expect_silence_for(&mut self, duration: Duration) {
         self.advance(duration);
-        self.assert_no_events();
+        self.expect_nothing_sent();
     }
 }
 

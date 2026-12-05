@@ -182,7 +182,7 @@ fn unknown_function_in_the_solicited_confirm_wait_ends_it_and_keeps_the_repeat_h
 
     // idle ignores the confirm of the IIN2.0 reply
     harness.send_and_process(&confirm(1));
-    harness.expect_no_response();
+    harness.expect_nothing_sent();
     harness.check_no_events();
 
     harness.test_request_response(&direct_operate, &direct_operate_response);
@@ -290,7 +290,7 @@ fn fragment_that_is_not_a_request_in_the_solicited_confirm_wait_continues_the_wa
 
     // FIR = 0
     harness.send_and_process(&[0x40, 0x01, 60, 2, 0x06]);
-    harness.expect_no_response();
+    harness.expect_nothing_sent();
     harness.check_no_events();
 
     harness.confirm_solicited(0, 0..1, empty_buffer_state());
@@ -317,7 +317,7 @@ fn unknown_function_reply_in_idle_reports_a_mandatory_broadcast_without_waiting_
 
     // idle ignores the confirm, so the broadcast is still reported
     harness.send_and_process(&confirm(1));
-    harness.expect_no_response();
+    harness.expect_nothing_sent();
     harness.check_no_events();
 
     harness.test_request_response(
@@ -368,7 +368,7 @@ fn malformed_request_in_the_unsolicited_confirm_wait_reports_a_mandatory_broadca
     );
 
     harness.send_and_process(&confirm(1));
-    harness.expect_no_response();
+    harness.expect_nothing_sent();
     harness.check_no_events();
 
     probe(&mut harness, 2, iin1::RESTART);
@@ -447,7 +447,7 @@ fn confirms_in_idle_are_ignored_and_keep_the_repeat_history() {
 
     for request in [confirm(0), unsolicited_confirm(0), confirm(1)] {
         harness.send_and_process(&request);
-        harness.expect_no_response();
+        harness.expect_nothing_sent();
         harness.check_no_events();
     }
 
@@ -476,7 +476,7 @@ fn solicited_confirm_of_an_unknown_function_reply_in_the_unsolicited_confirm_wai
     );
 
     harness.send_and_process(&confirm(1));
-    harness.expect_no_response();
+    harness.expect_nothing_sent();
     harness.check_no_events();
 
     // still reported, and the confirm of the response that reports it now clears it
@@ -485,7 +485,7 @@ fn solicited_confirm_of_an_unknown_function_reply_in_the_unsolicited_confirm_wai
         &solicited(2, true, iin1::RESTART | iin1::BROADCAST, 0),
     );
     harness.send_and_process(&confirm(2));
-    harness.expect_no_response();
+    harness.expect_nothing_sent();
     harness.check_no_events();
 
     probe(&mut harness, 3, iin1::RESTART);
@@ -551,7 +551,7 @@ fn discarded_select_in_the_solicited_confirm_wait_continues_the_wait_and_keeps_t
     select_in_the_solicited_confirm_wait(&mut harness);
 
     harness.send_and_process(&g41v2_control(FunctionCode::Select, 0, 8));
-    harness.expect_no_response();
+    harness.expect_nothing_sent();
     harness.check_no_events();
 
     harness.confirm_solicited(0, 0..0, empty_buffer_state());
@@ -580,7 +580,7 @@ fn discarded_select_and_confirms_in_the_unsolicited_confirm_wait_keep_the_select
         unsolicited_confirm(5).to_vec(),
     ] {
         harness.send_and_process(&request);
-        harness.expect_no_response();
+        harness.expect_nothing_sent();
         harness.check_no_events();
     }
 
@@ -651,7 +651,7 @@ fn select_retry_after_a_deferred_read_in_the_unsolicited_confirm_wait_does_not_r
 
     // a READ that is deferred
     harness.send_and_process(&read_class_0(5));
-    harness.expect_no_response();
+    harness.expect_nothing_sent();
 
     // the retry of the SELECT repeats its response
     harness.test_request_response(
@@ -672,7 +672,7 @@ fn read_in_the_unsolicited_confirm_wait_replaces_the_deferred_read() {
 
     for seq in [1, 2] {
         harness.send_and_process(&read_class_0(seq));
-        harness.expect_no_response();
+        harness.expect_nothing_sent();
     }
 
     harness.send_and_process(&unsolicited_confirm(0));
@@ -721,7 +721,7 @@ fn requests_in_the_unsolicited_confirm_wait_discard_the_deferred_read() {
             harness.check_events(&operated(OperateType::DirectOperate));
 
             harness.send_and_process(&read_class_0(1));
-            harness.expect_no_response();
+            harness.expect_nothing_sent();
 
             harness.test_request_response(request, &expected);
 
@@ -745,7 +745,7 @@ fn read_after_disable_unsolicited_in_the_unsolicited_confirm_wait_is_answered_at
 
     // deferred until the wait times out, without a retry
     harness.send_and_process(&read_class_1(1));
-    harness.expect_no_response();
+    harness.expect_nothing_sent();
     harness.advance_to_next_deadline();
     harness.expect_response(&g2v1_response(1, iin1::RESTART, 0, 0..1));
     harness.check_events(&[
@@ -764,7 +764,7 @@ fn disable_unsolicited_in_the_unsolicited_confirm_wait_is_the_last_request() {
     enter_unsolicited_confirm_wait(&mut harness);
 
     harness.send_and_process(&read_class_0(1));
-    harness.expect_no_response();
+    harness.expect_nothing_sent();
 
     let disable = disable_unsolicited(2, [true; 3]);
     harness.test_request_response(&disable, &empty_response(2, 0));
@@ -886,7 +886,7 @@ fn requests_in_the_unsolicited_confirm_wait_are_not_reported_to_the_information_
 
     harness.test_request_response(&record_current_time(1), &empty_response(1, 0));
     harness.send_and_process(&read_class_0(2));
-    harness.expect_no_response();
+    harness.expect_nothing_sent();
     harness.send_and_process(&confirm(1));
     harness.check_no_events();
 
@@ -1139,7 +1139,7 @@ fn new_request_in_the_solicited_confirm_wait_is_answered_before_a_due_unsolicite
 
             // which clears the class 2 event and leaves the class 1 event
             harness.confirm_unsolicited(1, 1..2, class_1_binaries(1));
-            harness.expect_silence(SILENCE);
+            harness.expect_silence_for(SILENCE);
         });
     }
 }
@@ -1159,7 +1159,7 @@ fn disable_unsolicited_in_the_solicited_confirm_wait_is_processed_before_a_due_u
     ]);
 
     // the class 2 event is never reported unsolicited
-    harness.expect_silence(SILENCE);
+    harness.expect_silence_for(SILENCE);
     harness.test_request_response(
         &record_current_time(3),
         &solicited(3, false, iin1::RESTART | iin1::CLASS_1 | iin1::CLASS_2, 0),
@@ -1194,7 +1194,7 @@ fn reads_in_the_solicited_confirm_wait_are_answered_before_a_due_unsolicited_res
     harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
 
     harness.confirm_unsolicited(1, 1..2, empty_buffer_state());
-    harness.expect_silence(SILENCE);
+    harness.expect_silence_for(SILENCE);
 }
 
 #[test]
@@ -1213,7 +1213,7 @@ fn broadcast_disable_unsolicited_in_the_solicited_confirm_wait_is_processed_befo
     ]);
 
     // the class 2 event is never reported unsolicited
-    harness.expect_silence(SILENCE);
+    harness.expect_silence_for(SILENCE);
     harness.test_request_response(
         &record_current_time(3),
         &solicited(
@@ -1242,7 +1242,7 @@ fn request_in_the_solicited_confirm_wait_of_a_deferred_read_is_answered_before_a
     harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
 
     harness.send_and_process(&read_class_1(1));
-    harness.expect_no_response();
+    harness.expect_nothing_sent();
     harness.confirm_unsolicited(1, 1..2, class_1_binaries(1));
     harness.expect_response(&g2v1_response(1, iin1::RESTART, 0, 0..1));
     harness.check_events(&[Event::EnterSolicitedConfirmWait(1)]);

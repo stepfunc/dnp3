@@ -47,12 +47,13 @@ use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
 use crate::master::error::{CommandResponseError, TaskErrorKind};
 use crate::master::session::core_harness::{
-    create_association_with_time, MasterHarness, Sent, Transmission,
+    create_association_with_time, MasterHarness, Transmission,
 };
 use crate::master::tests::harness::requests::{analog_event, response};
 use crate::master::tests::harness::{AssocInfoEvent, Entry, Log, ReadEvent, TestApp, TestTime};
 use crate::master::tests::outcomes::{Kind, Pending, Reply, MALFORMED, OTHER, OUTSTATION, UNKNOWN};
 use crate::master::{Classes, ReadType, TaskType};
+use crate::util::test_support::Sent;
 
 /// The response timeout the harness configures, in milliseconds
 const TIMEOUT: u64 = 1000;

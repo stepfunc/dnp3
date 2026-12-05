@@ -63,15 +63,14 @@ fn started_and_reporting(config: AssociationConfig, iin: Iin) -> (MasterHarness,
     let mut seq = Sequence::default();
     let mut harness = create_association(config);
     harness.startup_procedure(&mut seq);
-    harness.read_and_expect_write(&unsol_null_custom_iin(seq, iin), &unsol_confirm(seq));
+    harness.respond_and_expect(&unsol_null_custom_iin(seq, iin), &unsol_confirm(seq));
     (harness, seq)
 }
 
 /// Nothing is sent until the default keep-alive, 60 seconds after the outstation was last heard
 fn expect_nothing_until_the_keep_alive(harness: &mut MasterHarness) {
-    let keep_alive = harness.elapsed().saturating_add(secs(60));
     harness.advance(secs(60));
-    harness.expect_link_status_at(keep_alive);
+    harness.expect_link_status();
 }
 
 // catches an integrity scan started by EVENT_BUFFER_OVERFLOW whatever the config says, or never
@@ -184,7 +183,7 @@ fn rejected_clear_restart_retries_after_the_backoff() {
 
     // the master retries after the minimum retry delay
     harness.advance(secs(1));
-    harness.expect_write_at(secs(1), &clear_restart_iin(seq));
+    harness.expect_write(&clear_restart_iin(seq));
     harness.process_response(&empty_response(seq.increment()));
 }
 
@@ -208,7 +207,7 @@ fn rejected_enable_unsolicited_with_restart_iin_is_repeated_after_the_restart_is
     // the restart starts the sequence over, so ENABLE_UNSOLICITED is sent again
     harness.expect_write_and_respond(&enable_unsol_request(seq), &empty_response(seq.increment()));
 
-    harness.expect_idle_for(secs(60));
+    harness.expect_silence_for(secs(60));
 }
 
 /// The response timeout set by the harness plus the default minimum retry delay
@@ -217,10 +216,9 @@ const TIMEOUT_AND_FIRST_RETRY: Duration = Duration::from_secs(2);
 /// Let `request`, sent at once, go unanswered, and expect the master to send `retry` exactly
 /// [`TIMEOUT_AND_FIRST_RETRY`] later
 fn expect_retry(harness: &mut MasterHarness, request: &[u8], retry: &[u8]) {
-    let sent = harness.elapsed();
-    harness.expect_write_at(sent, request);
+    harness.expect_write(request);
     harness.advance(TIMEOUT_AND_FIRST_RETRY);
-    harness.expect_write_at(sent.saturating_add(TIMEOUT_AND_FIRST_RETRY), retry);
+    harness.expect_write(retry);
 }
 
 /// An auto task whose first request goes unanswered
@@ -291,7 +289,7 @@ fn auto_tasks_retry_after_the_backoff_on_timeout() {
             let mut harness = create_association_with_time(case.config, TestTime::Fixed);
 
             if let Some(iin) = case.trigger {
-                harness.read_and_expect_write(
+                harness.respond_and_expect(
                     &unsol_null_custom_iin(Sequence::default(), iin),
                     &unsol_confirm(Sequence::default()),
                 );
@@ -305,11 +303,11 @@ fn auto_tasks_retry_after_the_backoff_on_timeout() {
             harness.process_response(&empty_response(seq.increment()));
             // the rest of the task follows the retry without delay
             for request in case.then {
-                harness.expect_write_at(TIMEOUT_AND_FIRST_RETRY, &request(seq));
+                harness.expect_write(&request(seq));
                 harness.process_response(&empty_response(seq.increment()));
             }
 
-            harness.expect_idle_for(secs(60));
+            harness.expect_silence_for(secs(60));
         });
     }
 }
@@ -321,7 +319,7 @@ fn clear_restart_backoff_grows_on_timeouts_and_resets_after_success() {
     let mut unsol_seq = Sequence::default();
     let mut harness = create_association(AssociationConfig::quiet());
 
-    harness.read_and_expect_write(&unsol_null(unsol_seq, true), &unsol_confirm(unsol_seq));
+    harness.respond_and_expect(&unsol_null(unsol_seq, true), &unsol_confirm(unsol_seq));
     unsol_seq.increment();
 
     // a timeout, then the minimum retry delay: sent at 0 s, then 2 s
@@ -333,12 +331,12 @@ fn clear_restart_backoff_grows_on_timeouts_and_resets_after_success() {
     seq.increment();
     // the retry times out too, at 3 s, and the delay doubles
     harness.advance(secs(3));
-    harness.expect_write_at(secs(5), &clear_restart_iin(seq));
+    harness.expect_write(&clear_restart_iin(seq));
     harness.process_response(&empty_response(seq.increment()));
-    harness.expect_idle_for(secs(60));
+    harness.expect_silence_for(secs(60));
 
     // a new restart starts over from the minimum retry delay
-    harness.read_and_expect_write(&unsol_null(unsol_seq, true), &unsol_confirm(unsol_seq));
+    harness.respond_and_expect(&unsol_null(unsol_seq, true), &unsol_confirm(unsol_seq));
     expect_retry(
         &mut harness,
         &clear_restart_iin(seq.increment()),
@@ -346,7 +344,7 @@ fn clear_restart_backoff_grows_on_timeouts_and_resets_after_success() {
     );
     harness.process_response(&empty_response(seq));
 
-    harness.expect_idle_for(secs(60));
+    harness.expect_silence_for(secs(60));
 }
 
 // catches a clear restart repeated after the outstation rejects it without reporting the restart
@@ -354,7 +352,7 @@ fn clear_restart_backoff_grows_on_timeouts_and_resets_after_success() {
 fn clear_restart_rejected_without_restart_iin_is_not_repeated() {
     let mut seq = Sequence::default();
     let mut harness = create_association(AssociationConfig::quiet());
-    harness.read_and_expect_write(
+    harness.respond_and_expect(
         &unsol_null(Sequence::default(), true),
         &unsol_confirm(Sequence::default()),
     );
@@ -367,7 +365,7 @@ fn clear_restart_rejected_without_restart_iin_is_not_repeated() {
         ),
     );
 
-    harness.expect_idle_for(secs(60));
+    harness.expect_silence_for(secs(60));
 }
 
 /// g2v1 with an 8-bit count of 1: index 0, flags 0x81
@@ -396,7 +394,7 @@ fn class_1_scan_started(seq: Sequence) -> MasterHarness {
         ..AssociationConfig::quiet()
     };
     let mut harness = create_association(config);
-    harness.read_and_expect_write(
+    harness.respond_and_expect(
         &unsol_null_custom_iin(Sequence::default(), CLASS_1_EVENTS),
         &unsol_confirm(Sequence::default()),
     );
@@ -420,7 +418,7 @@ fn event_scan_whose_response_still_reports_events_runs_again_at_once() {
     );
     harness.expect_write_and_respond(&class_2_scan_request(seq), &empty_response(seq.increment()));
 
-    harness.expect_idle_for(secs(60));
+    harness.expect_silence_for(secs(60));
 }
 
 // catches an event scan repeated after a response that returns no events, or that rejects part of
@@ -440,7 +438,7 @@ fn event_scan_is_not_repeated_after_a_response_without_events_or_with_a_request_
         ("PARAMETER_ERROR in an earlier fragment", |harness, seq| {
             let parameter_error = Iin::new(CLASS_1_EVENTS.iin1, Iin2::PARAMETER_ERROR);
             let first = seq.increment();
-            harness.read_and_expect_write(
+            harness.respond_and_expect(
                 &event_fragment(first, true, false, parameter_error),
                 &solicited_confirm(first),
             );
@@ -457,7 +455,7 @@ fn event_scan_is_not_repeated_after_a_response_without_events_or_with_a_request_
             let mut seq = Sequence::default();
             let mut harness = class_1_scan_started(seq);
             answer(&mut harness, &mut seq);
-            harness.expect_idle_for(secs(60));
+            harness.expect_silence_for(secs(60));
         });
     }
 }
@@ -473,7 +471,7 @@ fn event_scan_with_iin2_bits_other_than_request_errors_runs_again_at_once() {
     harness.process_response(&event_response(seq.increment(), config_corrupt));
     harness.expect_write_and_respond(&class_1_scan_request(seq), &empty_response(seq.increment()));
 
-    harness.expect_idle_for(secs(60));
+    harness.expect_silence_for(secs(60));
 }
 
 /// Expect the request with the next sequence at once, and answer it with an empty response
@@ -513,7 +511,7 @@ fn restart_iin_in_integrity_or_enable_unsolicited_response_starts_the_sequence_o
     answer(&mut harness, &mut seq, integrity_poll_request, none);
     answer(&mut harness, &mut seq, enable_unsol_request, none);
 
-    harness.expect_idle_for(secs(60));
+    harness.expect_silence_for(secs(60));
 }
 
 // catches a clear restart answered with the restart bit still set that's reported as a success,
@@ -522,7 +520,7 @@ fn restart_iin_in_integrity_or_enable_unsolicited_response_starts_the_sequence_o
 fn clear_restart_answered_with_restart_iin_reports_failure_and_retries_after_the_backoff() {
     let mut seq = Sequence::default();
     let mut harness = create_association(AssociationConfig::quiet());
-    harness.read_and_expect_write(
+    harness.respond_and_expect(
         &unsol_null(Sequence::default(), true),
         &unsol_confirm(Sequence::default()),
     );
@@ -534,9 +532,9 @@ fn clear_restart_answered_with_restart_iin_reports_failure_and_retries_after_the
     );
 
     harness.advance(secs(1));
-    harness.expect_write_at(secs(1), &clear_restart_iin(seq));
+    harness.expect_write(&clear_restart_iin(seq));
     harness.process_response(&empty_response(seq.increment()));
-    harness.expect_idle_for(secs(60));
+    harness.expect_silence_for(secs(60));
 
     assert_eq!(
         harness.assoc_events.pop(),

@@ -154,7 +154,7 @@ fn restart_returns_the_time_delay_of_the_response() {
 
             assert_eq!(restart.take(), Some(case.expected.map_err(Into::into)));
             // nothing else is sent once the master has processed the response
-            harness.assert_no_events();
+            harness.expect_nothing_sent();
         });
     }
 }

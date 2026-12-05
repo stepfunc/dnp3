@@ -67,7 +67,7 @@ fn deferred_read_selects_its_supported_headers_and_reports_the_unsupported_ones(
 
     // deferred until the unsolicited confirm wait ends, here by its timeout
     harness.send_and_process(READ_SUPPORTED_AND_UNSUPPORTED);
-    harness.expect_no_response();
+    harness.expect_nothing_sent();
     harness.advance_to_next_deadline();
     harness.check_events(&[Event::UnsolicitedConfirmTimeout(1, false)]);
     harness.expect_response(&supported_response());

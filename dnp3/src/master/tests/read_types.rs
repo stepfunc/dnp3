@@ -81,7 +81,7 @@ fn event_scan_reports_periodic_poll() {
     };
     let (mut harness, mut seq) = started(config);
 
-    harness.read_and_expect_write(
+    harness.respond_and_expect(
         &unsol_null_custom_iin(seq, CLASS_1_EVENTS),
         &unsol_confirm(seq),
     );
@@ -112,7 +112,7 @@ fn periodic_poll_reports_periodic_poll() {
     harness.add_poll(class_0(), SECOND);
 
     harness.advance(SECOND);
-    harness.expect_write_at(SECOND, &class_0_request(seq));
+    harness.expect_write(&class_0_request(seq));
     harness.process_response(&response_with_data(seq.increment()));
 
     assert_eq!(
@@ -141,7 +141,7 @@ fn single_read_reports_single_poll() {
 fn unsolicited_response_reports_unsolicited() {
     let (mut harness, seq) = started(AssociationConfig::default());
 
-    harness.read_and_expect_write(&unsol_with_data(seq, 7, false), &unsol_confirm(seq));
+    harness.respond_and_expect(&unsol_with_data(seq, 7, false), &unsol_confirm(seq));
 
     assert_eq!(
         harness.read_events.pop(),

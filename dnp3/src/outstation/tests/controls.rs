@@ -341,7 +341,7 @@ fn control_limit_holds_past_65535_controls_in_a_select_or_direct_operate() {
         let mut harness = new_harness(config);
 
         harness.send_and_process(&request_with_65546_controls(0, function));
-        harness.expect_write();
+        harness.next_response();
 
         assert_eq!(harness.next_event(), Event::BeginControls);
         let mut count = 0;
@@ -371,7 +371,7 @@ fn broadcast_direct_operate_no_ack_ends_the_selection() {
         BroadcastConfirmMode::Optional,
         &counted_g41v2_request(5, FunctionCode::DirectOperateNoResponse, 1),
     );
-    harness.expect_no_response();
+    harness.expect_nothing_sent();
     harness.check_events(&g41v2_operate_events(1, OperateType::DirectOperateNoAck));
     harness.check_events(&[Event::BroadcastReceived(
         FunctionCode::DirectOperateNoResponse,

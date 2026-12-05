@@ -888,7 +888,7 @@ impl Run {
         let ms = self.model.advance(advance);
         self.harness.advance(Duration::from_millis(ms));
         // no timer is running: nothing is sent and the clock moved by exactly `ms`
-        self.harness.expect_no_response();
+        self.harness.expect_nothing_sent();
         self.harness.check_no_events();
         assert_eq!(
             self.harness.elapsed(),

@@ -216,7 +216,7 @@ impl LinkHarness {
     }
 
     /// Nothing happens on the connection for `duration`
-    pub(crate) async fn expect_idle_for(&mut self, duration: Duration) {
+    pub(crate) async fn expect_silence_for(&mut self, duration: Duration) {
         let next = tokio::time::timeout(duration, self.io.next_event()).await;
         assert_eq!(next.ok(), None);
     }

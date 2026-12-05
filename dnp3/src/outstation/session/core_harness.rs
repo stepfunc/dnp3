@@ -57,7 +57,7 @@ use crate::transport::real::sequence::Sequence;
 use crate::transport::real::writer::{format_segment, Position};
 use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
-use crate::util::test_support::{poll_once, Progress, WallClockBound};
+use crate::util::test_support::{poll_once, Progress, Sent, WallClockBound};
 use crate::util::{chunks, div_ceil};
 
 /// the decode level the core logs at: requests and responses in the most detail, frames not at all
@@ -66,13 +66,6 @@ const DECODE_LEVEL: CoreDecodeLevel = CoreDecodeLevel {
     transport: TransportDecodeLevel::Nothing,
     link: LinkDecodeLevel::Nothing,
 };
-
-/// What the outstation transmitted
-#[derive(Debug, PartialEq)]
-pub(crate) enum Sent {
-    Fragment(Vec<u8>),
-    LinkStatusRequest,
-}
 
 /// An outstation core with the mock application, its database and its test clock
 pub(crate) struct CoreHarness {
@@ -456,10 +449,11 @@ impl CoreHarness {
         self.test_request_response(ENABLE_UNSOLICITED_SEQ_0, &empty_response(0, 0));
     }
 
-    /// Run the core for `duration` and check that it sends nothing and makes no callbacks
-    pub(crate) fn expect_silence(&mut self, duration: Duration) {
+    /// Run the core for `duration` and check that it sends nothing, not even a link status request,
+    /// and makes no callbacks
+    pub(crate) fn expect_silence_for(&mut self, duration: Duration) {
         self.advance(duration);
-        self.expect_no_response();
+        self.expect_nothing_sent();
         self.check_no_events();
     }
 
@@ -520,7 +514,8 @@ impl CoreHarness {
         assert_eq!(self.pop_response().as_deref(), Some(response));
     }
 
-    pub(crate) fn expect_write(&mut self) -> Vec<u8> {
+    /// The next response the outstation sent that the test hasn't looked at, which must be there
+    pub(crate) fn next_response(&mut self) -> Vec<u8> {
         self.pop_response().expect("a response")
     }
 
@@ -528,7 +523,9 @@ impl CoreHarness {
         assert_eq!(self.sent.pop_front(), Some(Sent::LinkStatusRequest));
     }
 
-    pub(crate) fn expect_no_response(&mut self) {
+    /// The outstation sent nothing the test hasn't looked at, neither a response nor a link status
+    /// request
+    pub(crate) fn expect_nothing_sent(&mut self) {
         assert_eq!(self.sent.front(), None);
     }
 
