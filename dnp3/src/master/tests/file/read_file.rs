@@ -29,7 +29,7 @@ use crate::master::tests::file::auth_file::{auth_response, AUTH_REQUEST};
 use crate::master::tests::file::close_file::close_request_bytes_for;
 use crate::master::tests::file::{ReaderEvent, RecordingReader};
 use crate::master::tests::harness::link::{fragment, LinkHarness, OUTSTATION};
-use crate::master::tests::harness::requests::empty_response_custom_iin;
+use crate::master::tests::harness::requests::{empty_response, empty_response_custom_iin};
 use crate::master::tests::harness::{TestApp, TestFileReader};
 use crate::master::{
     AssociationHandle, Channel, DirReadConfig, FileAction, FileCredentials, FileError, FileMode,
@@ -124,7 +124,7 @@ const UNPARSEABLE: ObjectParseError = ObjectParseError::UnknownGroupVariation(70
 
 /// A response whose object header is a variation of g70 that doesn't exist
 fn unparseable_response(seq: u8) -> Vec<u8> {
-    let mut response = super::no_object_response(seq);
+    let mut response = empty_response(Sequence::new(seq));
     response.extend_from_slice(&[70, 99]);
     response
 }
@@ -301,7 +301,7 @@ impl OpenFailure {
                 open_response(0, FileStatus::FileNotFound),
             ),
             Self::OpenVariation => (open_request(0, 0), auth_response(0, 7)),
-            Self::NoObjectHeader => (open_request(0, 0), super::no_object_response(0)),
+            Self::NoObjectHeader => (open_request(0, 0), empty_response(Sequence::new(0))),
             Self::AuthUnparseable => (AUTH_REQUEST.to_vec(), unparseable_response(0)),
             Self::OpenUnparseable => (open_request(0, 0), unparseable_response(0)),
         };
@@ -414,7 +414,7 @@ impl Ending {
             Self::Handle => {
                 super::file_transport_response(1, HANDLE + 1, super::last_block(0), b"data")
             }
-            Self::NoObjectHeader => super::no_object_response(1),
+            Self::NoObjectHeader => empty_response(Sequence::new(1)),
             Self::Unparseable => unparseable_response(1),
             Self::MaxFileSize | Self::ReaderAbort => {
                 super::file_transport_response(1, HANDLE, 0, b"data")
@@ -478,7 +478,7 @@ fn close_responses(seq: u8) -> [(&'static str, Vec<u8>, Outcome); 6] {
         ),
         (
             "close without an object header",
-            super::no_object_response(seq),
+            empty_response(Sequence::new(seq)),
             unexpected(),
         ),
         (

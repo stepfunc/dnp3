@@ -15,7 +15,7 @@ use crate::master::session::core_harness::{create_association, started_associati
 use crate::master::tests::harness::link::{fragment, LinkHarness, OUTSTATION};
 use crate::master::tests::harness::requests::*;
 use crate::master::tests::harness::{ReadEvent, ReadEventHandler, TestApp};
-use crate::master::{Classes, ReadType};
+use crate::master::ReadType;
 use crate::util::test_support::watchdog;
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -83,9 +83,8 @@ fn event_scan_reports_periodic_poll() {
         ]
     );
 
-    let class1 = Classes::new(false, EventClasses::new(true, false, false));
     harness.expect_write_and_respond(
-        &class_scan_request(class1, seq),
+        &class_scan_request(class(1), seq),
         &response_with_data(seq.increment()),
     );
 

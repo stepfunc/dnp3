@@ -31,8 +31,8 @@ use crate::master::session::core_harness::{create_association_with_time, MasterH
 use crate::master::session::task::MasterTask;
 use crate::master::test_fixtures::{fragment_addr, SYSTEM_TIME};
 use crate::master::{
-    Classes, EventClasses, MasterApplication, MasterChannel, MasterChannelConfig, MasterConfig,
-    NoReader, ReadHandler, ReadRequest, TaskError, TaskType, TimeSyncProcedure,
+    EventClasses, MasterApplication, MasterChannel, MasterChannelConfig, MasterConfig, NoReader,
+    ReadHandler, ReadRequest, TaskError, TaskType, TimeSyncProcedure,
 };
 use crate::phys::PhysLayer;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
@@ -107,16 +107,6 @@ fn write_absolute_time(seq: Sequence) -> Vec<u8> {
         .write_count_of_one(Group50Var1 { time: SYSTEM_TIME })
         .unwrap();
     cursor.written().to_vec()
-}
-
-fn delay_measure_response(seq: Sequence, delay_ms: u16) -> Vec<u8> {
-    let [low, high] = delay_ms.to_le_bytes();
-    // g52v2 with a count of one
-    response(
-        ControlField::response(seq, true, true, false),
-        Iin::default(),
-        &[52, 2, 0x07, 1, low, high],
-    )
 }
 
 /// An empty response with sequence `seq` that carries `objects`
@@ -587,17 +577,9 @@ fn busy_harness(time: TestTime) -> MasterHarness {
     create_association_with_time(config, time)
 }
 
-fn class_1() -> Classes {
-    Classes::new(false, EventClasses::new(true, false, false))
-}
-
-fn class_3() -> Classes {
-    Classes::new(false, EventClasses::new(false, false, true))
-}
-
 /// Add a poll of class 3 events
 fn add_class_3_poll(harness: &mut MasterHarness, period: Duration) {
-    harness.add_poll(ReadRequest::new().add_classes(class_3()), period);
+    harness.add_poll(ReadRequest::new().add_classes(class(3)), period);
 }
 
 /// Expect the startup integrity scan now, then answer it, ENABLE_UNSOLICITED, and the event scan
@@ -613,7 +595,7 @@ fn finish_startup(harness: &mut MasterHarness, seq: &mut Sequence) {
         &empty_response_custom_iin(seq.increment(), CLASS_1_EVENTS),
     );
     harness.expect_write_and_respond(
-        &class_scan_request(class_1(), *seq),
+        &class_scan_request(class(1), *seq),
         &empty_response(seq.increment()),
     );
 }
@@ -639,7 +621,7 @@ fn auto_time_sync_without_system_time_does_not_hold_up_the_association() {
 
     // the poll runs on its schedule, while the time sync retries on its own after 1 and 2 s
     harness.advance(Duration::from_secs(5));
-    harness.expect_write(&class_scan_request(class_3(), seq));
+    harness.expect_write(&class_scan_request(class(3), seq));
     harness.process_response(&empty_response(seq.increment()));
     assert_eq!(count.load(Ordering::SeqCst), 3);
 }
@@ -671,7 +653,7 @@ fn auto_time_sync_that_times_out_does_not_hold_up_the_association() {
 
     // the poll runs on its schedule while the time sync waits 2 s for its next retry
     harness.advance(Duration::from_secs(2));
-    harness.expect_write(&class_scan_request(class_3(), seq));
+    harness.expect_write(&class_scan_request(class(3), seq));
     harness.process_response(&empty_response(seq.increment()));
     harness.advance(SECOND);
     harness.expect_write(&record_current_time(seq));

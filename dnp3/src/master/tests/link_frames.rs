@@ -17,8 +17,8 @@ use crate::link::error::{FrameError, LinkFault, ParseError};
 use crate::link::LinkErrorMode;
 use crate::master::error::TaskErrorKind;
 use crate::master::tests::harness::link::{
-    app_data, association_config, fragment, header_only, master_config, segment, LinkHarness,
-    LINK_STATUS, OTHER, OUTSTATION, REQUEST_LINK_STATUS,
+    association_config, fragment, header_only, master_config, segment, LinkHarness, LINK_STATUS,
+    OTHER, OUTSTATION, REQUEST_LINK_STATUS,
 };
 use crate::master::tests::harness::requests::{empty_response, unsol_null, unsol_with_data};
 use crate::master::tests::harness::{barrier, AssocInfoEvent, ReadEvent, TestApp};
@@ -299,8 +299,7 @@ async fn link_status_request_fails_on_a_fragment() {
         harness
             .read(&fragment(OUTSTATION, &unsol_null(Sequence::new(3), false)))
             .await;
-        let confirm = harness.pop_write().await;
-        assert_eq!(app_data(&confirm), [0xD3, 0x00]);
+        assert_eq!(harness.pop_request_to(OUTSTATION).await, [0xD3, 0x00]);
         assert_eq!(
             task.await.unwrap().0,
             Err(TaskErrorKind::UnexpectedResponseHeaders.into())
@@ -443,10 +442,7 @@ async fn link_status_request_processes_responses_from_another_outstation_and_kee
                 &unsol_with_data(Sequence::new(3), 7, false),
             ))
             .await;
-        let confirm = harness.pop_write().await;
-        // unconfirmed user data from the master to the other outstation
-        assert_eq!(confirm[3..8], [0xC4, 0x00, 0x08, 0x01, 0x00]);
-        assert_eq!(app_data(&confirm), [0xD3, 0x00]);
+        assert_eq!(harness.pop_request_to(OTHER).await, [0xD3, 0x00]);
         barrier(&mut harness.master).await;
         assert_eq!(
             read_events.pop(),

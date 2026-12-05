@@ -5,11 +5,14 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::{
-    FileStatus, FunctionCode, Group70Var2, Group70Var3, PermissionSet, Permissions, Timestamp,
+    FileStatus, FunctionCode, Group70Var2, Group70Var3, PermissionSet, Permissions, Sequence,
+    Timestamp,
 };
+
 use crate::master::error::TaskErrorKind;
 use crate::master::file::FileErrorKind;
 use crate::master::tasks::file::REQUEST_ID;
+use crate::master::tests::harness::requests::free_format_response;
 use crate::master::{AuthKey, FileHandle, FileMode, OpenFile, TaskType};
 
 // catches a request that misplaces any of its fields, and an open file taken from the wrong fields
@@ -73,8 +76,8 @@ fn open_fails_on_a_bad_status_or_an_unexpected_variation() {
         ),
         (
             "unexpected variation",
-            super::response(
-                0,
+            free_format_response(
+                Sequence::new(0),
                 &Group70Var2 {
                     auth_key: 1,
                     user_name: "",

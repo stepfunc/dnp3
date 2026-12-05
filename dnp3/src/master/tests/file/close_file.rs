@@ -4,11 +4,12 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::{FileStatus, FunctionCode, Group70Var5};
+use crate::app::{FileStatus, FunctionCode, Group70Var5, Sequence};
 use crate::master::error::TaskErrorKind;
 use crate::master::file::FileErrorKind;
 use crate::master::session::core_harness::MasterHarness;
 use crate::master::test_fixtures::Slot;
+use crate::master::tests::harness::requests::free_format_response;
 use crate::master::{FileError, FileHandle, TaskType};
 
 /// Every byte of it differs, so a handle written in the wrong byte order shows
@@ -81,8 +82,8 @@ fn close_fails_on_a_response_that_does_not_confirm_it() {
         ),
         (
             "unexpected variation",
-            super::response(
-                0,
+            free_format_response(
+                Sequence::new(0),
                 &Group70Var5 {
                     file_handle: HANDLE,
                     block_number: 0,

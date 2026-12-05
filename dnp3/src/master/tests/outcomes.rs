@@ -39,14 +39,13 @@ use crate::master::session::core_harness::{
 use crate::master::session::task::MasterTask;
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::file::{
-    file_status_response, file_transport_response, last_block, response as file_response,
-    ReaderEvent, RecordingReader,
+    file_status_response, file_transport_response, last_block, ReaderEvent, RecordingReader,
 };
 use crate::master::tests::harness::link::{fragment, master_config, LinkHarness};
 use crate::master::tests::harness::requests::{
     analog_event, class_0, class_0_request, disable_unsol_request, empty_response,
-    empty_response_custom_iin, integrity_poll_request, response, solicited_confirm, unsol_confirm,
-    unsol_with_data, with_con,
+    empty_response_custom_iin, free_format_response, integrity_poll_request, response,
+    solicited_confirm, unsol_confirm, unsol_with_data, with_con,
 };
 use crate::master::tests::harness::{
     barrier, AssocInfoEvent, AssocInfoEventQueue, Entry, Gate, Log, ReadEvent, TestApp,
@@ -418,8 +417,8 @@ impl Kind {
             }
             Kind::DirectOperate | Kind::SelectBeforeOperate => echo(request),
             Kind::ColdRestart => vec![0xC0, 0x81, 0x00, 0x00, 52, 1, 0x07, 1, 0x02, 0x00],
-            Kind::AuthFile => file_response(
-                0,
+            Kind::AuthFile => free_format_response(
+                Sequence::new(0),
                 &Group70Var2 {
                     auth_key: 42,
                     user_name: "",
@@ -428,8 +427,8 @@ impl Kind {
             ),
             Kind::OpenFile => file_status_response(0, HANDLE, 8, 512, FileStatus::Success),
             Kind::CloseFile => file_status_response(0, HANDLE, 0, 0, FileStatus::Success),
-            Kind::WriteFileBlock => file_response(
-                0,
+            Kind::WriteFileBlock => free_format_response(
+                Sequence::new(0),
                 &Group70Var6 {
                     file_handle: HANDLE,
                     block_number: 0,
@@ -437,8 +436,8 @@ impl Kind {
                     text: "",
                 },
             ),
-            Kind::GetFileInfo => file_response(
-                0,
+            Kind::GetFileInfo => free_format_response(
+                Sequence::new(0),
                 &Group70Var7 {
                     file_type: FileType::File,
                     file_size: 1234,

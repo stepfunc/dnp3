@@ -18,7 +18,7 @@ use crate::master::session::core_harness::{
     create_association, create_association_with_time, started_association, MasterHarness,
 };
 use crate::master::tests::harness::requests::{
-    class_scan_request, clear_restart_iin, empty_response, empty_response_custom_iin,
+    class, class_scan_request, clear_restart_iin, empty_response, empty_response_custom_iin,
     enable_unsol_request, integrity_poll_request, response, solicited_confirm, unsol_confirm,
     unsol_null, unsol_null_custom_iin,
 };
@@ -41,20 +41,6 @@ type Request = fn(Sequence) -> Vec<u8>;
 
 const fn secs(secs: u64) -> Duration {
     Duration::from_secs(secs)
-}
-
-fn class_1_scan_request(seq: Sequence) -> Vec<u8> {
-    class_scan_request(
-        Classes::new(false, EventClasses::new(true, false, false)),
-        seq,
-    )
-}
-
-fn class_2_scan_request(seq: Sequence) -> Vec<u8> {
-    class_scan_request(
-        Classes::new(false, EventClasses::new(false, true, false)),
-        seq,
-    )
 }
 
 /// An association with `config` that has run the default startup sequence, then received and
@@ -113,7 +99,10 @@ fn events_available_start_a_scan_only_of_the_configured_classes() {
             };
             let (mut harness, seq) = started_and_reporting(config, CLASS_1_EVENTS);
             if scans {
-                harness.expect_write_and_respond(&class_1_scan_request(seq), &empty_response(seq));
+                harness.expect_write_and_respond(
+                    &class_scan_request(class(1), seq),
+                    &empty_response(seq),
+                );
             }
             expect_nothing_until_the_keep_alive(&mut harness);
         });
@@ -251,7 +240,7 @@ fn retry_cases() -> [RetryCase; 4] {
                 ..AssociationConfig::quiet()
             },
             trigger: Some(CLASS_1_EVENTS),
-            request: class_1_scan_request,
+            request: |seq| class_scan_request(class(1), seq),
             then: &[],
         },
         RetryCase {
@@ -396,7 +385,7 @@ fn class_1_scan_started(seq: Sequence) -> MasterHarness {
         &unsol_null_custom_iin(Sequence::default(), CLASS_1_EVENTS),
         &unsol_confirm(Sequence::default()),
     );
-    harness.expect_write(&class_1_scan_request(seq));
+    harness.expect_write(&class_scan_request(class(1), seq));
     harness
 }
 
@@ -411,10 +400,13 @@ fn event_scan_whose_response_still_reports_events_runs_again_at_once() {
     harness.process_response(&event_response(seq.increment(), CLASS_1_EVENTS));
     // the scan runs again at once, reading the classes the last response reported
     harness.expect_write_and_respond(
-        &class_1_scan_request(seq),
+        &class_scan_request(class(1), seq),
         &event_response(seq.increment(), CLASS_2_EVENTS),
     );
-    harness.expect_write_and_respond(&class_2_scan_request(seq), &empty_response(seq.increment()));
+    harness.expect_write_and_respond(
+        &class_scan_request(class(2), seq),
+        &empty_response(seq.increment()),
+    );
 
     harness.expect_silence_for(secs(60));
 }
@@ -467,7 +459,10 @@ fn event_scan_with_iin2_bits_other_than_request_errors_runs_again_at_once() {
     // the outstation returns events and reports more, along with a corrupt configuration
     let config_corrupt = Iin::new(CLASS_1_EVENTS.iin1, Iin2::CONFIG_CORRUPT);
     harness.process_response(&event_response(seq.increment(), config_corrupt));
-    harness.expect_write_and_respond(&class_1_scan_request(seq), &empty_response(seq.increment()));
+    harness.expect_write_and_respond(
+        &class_scan_request(class(1), seq),
+        &empty_response(seq.increment()),
+    );
 
     harness.expect_silence_for(secs(60));
 }

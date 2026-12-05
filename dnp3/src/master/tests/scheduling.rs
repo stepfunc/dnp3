@@ -46,20 +46,20 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::app::{FunctionCode, Iin, Iin1, Iin2, Period, Sequence, Timeout, Variation};
-use crate::link::EndpointAddress;
+use crate::link::{test_data, EndpointAddress};
 use crate::master::association::AssociationConfig;
 use crate::master::poll::PollId;
 use crate::master::session::core_harness::{create_association_as_configured, MasterHarness};
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::link::{
-    app_data, fragment, header_only, segment, LinkHarness, LINK_STATUS, OTHER, OUTSTATION,
+    fragment, header_only, segment, LinkHarness, LINK_STATUS, OTHER, OUTSTATION,
     REQUEST_LINK_STATUS,
 };
 use crate::master::tests::harness::requests::{
-    class_scan_request, empty_response, empty_response_custom_iin, unsol_null,
+    class, class_scan_request, empty_response, empty_response_custom_iin, unsol_null,
 };
 use crate::master::tests::harness::{TestApp, TestTime};
-use crate::master::{Classes, EventClasses, ReadRequest, TaskError};
+use crate::master::{Classes, ReadRequest, TaskError};
 use crate::util::test_support::{named_case, watchdog, Sent as Transmitted};
 
 /// Two outstations on one link
@@ -82,14 +82,6 @@ enum Sent {
     Request(EndpointAddress, Vec<u8>),
     /// `REQUEST_LINK_STATUS` to an outstation
     LinkStatus(EndpointAddress),
-}
-
-/// One event class (1-3), or class 0 for 0
-fn class(class: u8) -> Classes {
-    Classes::new(
-        class == 0,
-        EventClasses::new(class == 1, class == 2, class == 3),
-    )
 }
 
 /// A read of `classes` sent to `destination`
@@ -521,7 +513,10 @@ async fn next_frame(harness: &mut LinkHarness, start: Instant) -> (Duration, Sen
     let destination = EndpointAddress::raw(u16::from_le_bytes([frame[4], frame[5]]));
     let sent = match frame[3] {
         MASTER_REQUEST_LINK_STATUS => Sent::LinkStatus(destination),
-        MASTER_USER_DATA => Sent::Request(destination, app_data(&frame)[1..].to_vec()),
+        MASTER_USER_DATA => {
+            let (_, data) = test_data::user_data(&frame).expect("a frame without data");
+            Sent::Request(destination, data[1..].to_vec())
+        }
         control => panic!("unexpected link control: {control:#04X}"),
     };
     (start.elapsed(), sent)
