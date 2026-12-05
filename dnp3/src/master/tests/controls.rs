@@ -446,6 +446,18 @@ fn forty_crobs() -> CommandHeaders {
     builder.build()
 }
 
+/// The DIRECT_OPERATE of [`forty_crobs`] with sequence 0: a g12v1 header with a two-byte count of
+/// 40, then each CROB with its two-byte index, latching on once for 1000 ms on and 1000 ms off
+fn forty_crobs_request() -> Vec<u8> {
+    // FIR, FIN and sequence 0, DIRECT_OPERATE
+    let mut request = vec![0xC0, 0x05, 12, 1, 0x28, 40, 0];
+    for index in 0..40 {
+        request.extend([index, 0]);
+        request.extend([0x03, 1, 0xE8, 0x03, 0, 0, 0xE8, 0x03, 0, 0, 0x00]);
+    }
+    request
+}
+
 // catches a driver that doesn't write a request spanning frames frame by frame as the core offers
 // them, such as one whose write progress carries over from one frame to the next, and a command
 // whose request goes out in parts that don't make up the whole
@@ -468,9 +480,7 @@ async fn a_command_spanning_frames_is_written_frame_by_frame_and_completes_on_it
             assert_eq!(frame, request_segment(OUTSTATION, fir, fin, seq, &data));
             request.extend(data);
         }
-        assert_eq!(request.len(), 527);
-        // FIR, FIN and sequence 0, DIRECT_OPERATE
-        assert_eq!(request[..2], [0xC0, 0x05]);
+        assert_eq!(request, forty_crobs_request());
 
         let response = echo(0, forty_crobs());
         let segments: Vec<&[u8]> = chunks::<_, MAX_APP_BYTES_PER_FRAME>(&response).collect();

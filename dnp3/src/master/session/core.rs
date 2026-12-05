@@ -8,8 +8,6 @@ use std::future::Future;
 use std::num::NonZeroU16;
 use std::time::Duration;
 
-#[cfg(test)]
-use super::phase::Payload;
 use super::phase::{Phase, PollOutcome};
 use crate::app::{FunctionCode, Period};
 use crate::decode::CoreDecodeLevel;
@@ -71,21 +69,27 @@ pub(crate) struct MasterCore<A: MasterApplication, S: Completions> {
 }
 
 impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
-    /// A core with `config`'s address and transmit buffer, logging nothing until
-    /// [`Self::set_decode_level`]
-    pub(crate) fn new(config: &MasterConfig) -> Self {
+    /// A core with `config`'s address and transmit buffer, and `associations` with their polls,
+    /// logging nothing until [`Self::set_decode_level`]
+    pub(crate) fn new(config: &MasterConfig, associations: AssociationMap<A, S>) -> Self {
         Self {
             phase: Phase::new(),
             tx: config.tx_buffer_size.create_buffer(),
             formatter: FrameFormatter::new(LinkRole::Master, config.master_address),
             level: CoreDecodeLevel::default(),
-            associations: AssociationMap::new(),
+            associations,
         }
     }
 
     /// Log what is sent at `level` from now on
     pub(crate) fn set_decode_level(&mut self, level: CoreDecodeLevel) {
         self.level = level;
+    }
+
+    /// The level [`Self::set_decode_level`] last set
+    #[cfg(test)]
+    pub(super) fn decode_level(&self) -> CoreDecodeLevel {
+        self.level
     }
 
     #[cfg(test)]
@@ -101,9 +105,12 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
     }
 
     /// Start communicating at `now`, once a connection is up, starting the master if it hasn't.
-    /// Poll deadlines and demands carry over from the session before, and the transport sequence
-    /// starts over
+    /// Poll deadlines and demands carry over from the session before, while a transmission left
+    /// partly written is dropped and the transport sequence starts over
     pub(super) fn begin_session(&mut self, now: Now) {
+        // a no-op after `end_session` or `abandon`, so no transmission crosses into the session
+        // however the last one ended
+        self.phase.abandon();
         self.formatter.reset();
         self.associations.begin_session(now);
     }
@@ -375,11 +382,18 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         self.phase.span().clone()
     }
 
-    /// What the transmission being sent sends and how far its frames have got, if one is, and the
-    /// transport sequence number the next frame it formats takes
+    /// The length of the fragment the transmission being sent carries, or none for a link status
+    /// request, and how far its frames have got, if one is being sent, and the transport sequence
+    /// number the next frame it formats takes
     #[cfg(test)]
-    pub(super) fn formatting(&self) -> (Option<(Payload, Transmission)>, u8) {
+    pub(super) fn formatting(&self) -> (Option<(Option<usize>, Transmission)>, u8) {
         (self.phase.transmission(), self.formatter.next_seq())
+    }
+
+    /// The buffer a transmission's fragment is formatted into, which its frames are formatted from
+    #[cfg(test)]
+    pub(super) fn tx_buffer(&mut self) -> &mut Buffer {
+        &mut self.tx
     }
 
     /// Drive the task in progress at `now`, or start the next one, returning a [`Transmit`]
@@ -481,6 +495,12 @@ impl<'a, A: MasterApplication, S: Completions> Transmit<'a, A, S> {
     /// The tracing span of the task that transmits, or none
     pub(super) fn span(&self) -> tracing::Span {
         self.core.span()
+    }
+
+    /// What [`MasterCore::formatting`] says while the core is borrowed
+    #[cfg(test)]
+    pub(super) fn formatting(&self) -> (Option<(Option<usize>, Transmission)>, u8) {
+        self.core.formatting()
     }
 
     /// All of the bytes were written at `now`. After the last bytes of a transmission, commit it,

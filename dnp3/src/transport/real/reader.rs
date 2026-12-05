@@ -660,10 +660,10 @@ mod tests {
             assert_eq!(h.pop(), None);
         }
 
-        // catches a frame write that doesn't finish the reply a dropped read left first, which
-        // would put the frame in the middle of the reply
+        // catches a reply a dropped read left that finishing doesn't complete, which would put
+        // the frame the master writes after it in the middle of the reply
         #[tokio::test(start_paused = true)]
-        async fn a_frame_write_finishes_a_cancelled_reply_first() {
+        async fn a_frame_written_after_finishing_a_cancelled_reply_follows_it() {
             let mut h = Duplex::cancel_ack(15, 1).await;
             let acks = ack().repeat(2);
             let (full, rest) = acks.split_at_checked(15).unwrap();
@@ -683,12 +683,17 @@ mod tests {
             let mut progress = WriteProgress::default();
             let (written, read) = tokio::time::timeout(Duration::from_secs(1), async {
                 tokio::join!(
-                    h.io.write_frame(
-                        &response,
-                        PhysAddr::NONE,
-                        &mut progress,
-                        PhysDecodeLevel::Nothing
-                    ),
+                    // as the master writes a transmission
+                    async {
+                        h.io.finish_reply().await?;
+                        h.io.write_frame(
+                            &response,
+                            PhysAddr::NONE,
+                            &mut progress,
+                            PhysDecodeLevel::Nothing,
+                        )
+                        .await
+                    },
                     h.peer.read_exact(&mut received)
                 )
             })

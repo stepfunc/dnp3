@@ -73,11 +73,12 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         }
     }
 
-    /// What the transmission being sent sends and how far its frames have got, if one is
+    /// The length of the fragment the transmission being sent carries, or none for a link status
+    /// request, and how far its frames have got, if one is being sent
     #[cfg(test)]
-    pub(super) fn transmission(&self) -> Option<(Payload, Transmission)> {
+    pub(super) fn transmission(&self) -> Option<(Option<usize>, Transmission)> {
         match &self.state {
-            State::Sending(sending) => Some((sending.payload, sending.frames)),
+            State::Sending(sending) => Some((sending.staged.fragment_len(), sending.frames)),
             State::Waiting(_) | State::Staged(_) => None,
         }
     }
@@ -125,16 +126,15 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
                 }
             },
         };
-        let payload = match self.span.in_scope(|| staged.serialize(tx)) {
-            Ok(payload) => payload,
+        let len = match self.span.in_scope(|| staged.serialize(tx)) {
+            Ok(len) => len,
             Err(err) => {
                 self.span.in_scope(|| staged.fail_format(associations, err));
                 return PollOutcome::Repoll;
             }
         };
         let sending = Sending {
-            staged,
-            payload,
+            staged: staged.formatted(len),
             frames: Transmission::START,
         };
         self.offer(sending, tx, formatter, level, associations)
@@ -174,7 +174,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     fn start(
         &mut self,
         associations: &mut AssociationMap<A, S>,
-    ) -> Result<StagedTx<A, S>, PollOutcome> {
+    ) -> Result<StagedTx<A, S, Unformatted>, PollOutcome> {
         self.span = tracing::Span::none();
         let task = match associations.next_task() {
             Ok(Next::Now(task)) => task,
@@ -253,7 +253,7 @@ enum State<A: MasterApplication, S: Completions> {
     /// No transmission staged
     Waiting(Waiting<A, S>),
     /// A transmission not yet formatted
-    Staged(StagedTx<A, S>),
+    Staged(StagedTx<A, S, Unformatted>),
     /// A transmission formatted into the transmit buffer, whose frames are being written
     Sending(Sending<A, S>),
 }
@@ -277,7 +277,12 @@ impl<A: MasterApplication, S: Completions> State<A, S> {
         associations: &mut AssociationMap<A, S>,
     ) -> Self {
         match confirm {
-            Some(control) => Self::Staged(StagedTx::Confirm { to, control, then }),
+            Some(control) => Self::Staged(StagedTx::Confirm {
+                to,
+                control,
+                then,
+                len: (),
+            }),
             // input ran the application's callbacks since the master was entered
             None => then.proceed(associations, NextRun::FromNextEntry),
         }
@@ -288,9 +293,14 @@ impl<A: MasterApplication, S: Completions> State<A, S> {
 fn request<A: MasterApplication, S: Completions>(
     task: Started<SolicitedTask<A, S>>,
     associations: &mut AssociationMap<A, S>,
-) -> Option<StagedTx<A, S>> {
+) -> Option<StagedTx<A, S, Unformatted>> {
     match next_request(associations, task.meta.dest()) {
-        Ok((seq, timeout)) => Some(StagedTx::Request { task, seq, timeout }),
+        Ok((seq, timeout)) => Some(StagedTx::Request {
+            task,
+            seq,
+            timeout,
+            len: (),
+        }),
         Err(err) => {
             task.fail(associations, err);
             None
@@ -512,8 +522,7 @@ impl<A: MasterApplication, S: Completions> Started<SolicitedTask<A, S>> {
 /// in the phase while its frames are written, until [`Phase::written`] commits it after the last
 /// one.
 struct Sending<A: MasterApplication, S: Completions> {
-    staged: StagedTx<A, S>,
-    payload: Payload,
+    staged: StagedTx<A, S, usize>,
     frames: Transmission,
 }
 
@@ -527,12 +536,12 @@ impl<A: MasterApplication, S: Completions> Sending<A, S> {
     ) -> Result<PollOutcome, LinkFault> {
         let destination = self.staged.destination();
         // every fragment the master sends starts with an application header, so none is empty
-        let outbound = match self.payload {
-            Payload::Fragment { len } => Outbound::Fragment {
+        let outbound = match self.staged.fragment_len() {
+            Some(len) => Outbound::Fragment {
                 destination,
                 bytes: tx.get(len).ok_or(LogicError::Read)?,
             },
-            Payload::LinkStatus => Outbound::LinkStatusRequest { destination },
+            None => Outbound::LinkStatusRequest { destination },
         };
         let len = formatter.prepare(&mut self.frames, outbound, level)?;
         Ok(PollOutcome::Transmit {
@@ -542,28 +551,27 @@ impl<A: MasterApplication, S: Completions> Sending<A, S> {
     }
 }
 
-/// What a formatted transmission sends
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(super) enum Payload {
-    /// the fragment in the first `len` bytes of the transmit buffer
-    Fragment { len: usize },
-    /// a link status request, which carries no fragment
-    LinkStatus,
-}
+/// The length of a staged transmission's fragment before it's formatted: none yet
+type Unformatted = ();
 
 /// A transmission and what follows once it's written. It stays in the phase while its frames are
 /// written, until [`Phase::written`] commits it.
-enum StagedTx<A: MasterApplication, S: Completions> {
+///
+/// Each variant that carries a fragment has its length `L`: [`Unformatted`] until it's formatted
+/// into the transmit buffer, then the `usize` it takes there. A link status request carries none.
+enum StagedTx<A: MasterApplication, S: Completions, L> {
     /// a request whose response the task waits for, for up to `timeout` after it's written
     Request {
         task: Started<SolicitedTask<A, S>>,
         seq: Sequence,
         timeout: Timeout,
+        len: L,
     },
     /// a command that completes once it's written
     NoResponse {
         task: Started<CommandNoAckTask<TaskSink<S>>>,
         seq: Sequence,
+        len: L,
     },
     LinkStatus {
         check: LinkCheck<TaskSink<S>>,
@@ -573,10 +581,11 @@ enum StagedTx<A: MasterApplication, S: Completions> {
         to: FragmentAddr,
         control: ControlField,
         then: Then<A, S>,
+        len: L,
     },
 }
 
-impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
+impl<A: MasterApplication, S: Completions> StagedTx<A, S, Unformatted> {
     /// The first transmission of a task the scheduler returned. Returns nothing if the task failed
     /// to start, which was reported
     fn first(task: AssociationTask<A, S>, associations: &mut AssociationMap<A, S>) -> Option<Self> {
@@ -609,7 +618,7 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
         let meta = TaskMeta::start(dest, TaskType::Command, task.function(), associations);
         let task = Started { task, meta };
         match next_request(associations, dest) {
-            Ok((seq, _)) => Some(Self::NoResponse { task, seq }),
+            Ok((seq, _)) => Some(Self::NoResponse { task, seq, len: () }),
             Err(err) => {
                 task.fail(associations, err);
                 None
@@ -635,37 +644,39 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
         }
     }
 
-    /// Where the transmission goes
-    fn destination(&self) -> FragmentAddr {
+    /// Format the transmission's fragment, if it has one, into `tx`, returning its length, which
+    /// [`Self::formatted`] ignores for a link status request
+    fn serialize(&self, tx: &mut Buffer) -> Result<usize, TaskErrorKind> {
         match self {
-            Self::Request { task, .. } => task.meta.dest(),
-            Self::NoResponse { task, .. } => task.meta.dest(),
-            Self::Confirm { to, .. } => *to,
-            Self::LinkStatus { check, .. } => check.dest,
+            Self::Request { task, seq, .. } => format(tx, *seq, &task.task),
+            Self::NoResponse { task, seq, .. } => format(tx, *seq, &task.task),
+            Self::Confirm { control, .. } => format_confirm(tx, *control),
+            Self::LinkStatus { .. } => Ok(0),
         }
     }
 
-    /// Format the transmission's fragment, if it has one, into `tx`
-    fn serialize(&self, tx: &mut Buffer) -> Result<Payload, TaskErrorKind> {
-        let len = match self {
-            Self::Request { task, seq, .. } => format(tx, *seq, &task.task)?,
-            Self::NoResponse { task, seq } => format(tx, *seq, &task.task)?,
-            Self::Confirm { control, .. } => {
-                let mut cursor = tx.write_cursor();
-                write::start_request(*control, FunctionCode::Confirm, &mut cursor)?;
-                cursor.written().len()
-            }
-            Self::LinkStatus { .. } => return Ok(Payload::LinkStatus),
-        };
-        Ok(Payload::Fragment { len })
-    }
-
-    fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
+    /// The transmission, its fragment formatted with `len` bytes, or the link status request, which
+    /// carries none
+    fn formatted(self, len: usize) -> StagedTx<A, S, usize> {
         match self {
-            Self::Request { task, .. } => task.fail(associations, err),
-            Self::NoResponse { task, .. } => task.fail(associations, err),
-            Self::LinkStatus { check, .. } => check.fail(err),
-            Self::Confirm { then, .. } => then.fail(associations, err),
+            Self::Request {
+                task, seq, timeout, ..
+            } => StagedTx::Request {
+                task,
+                seq,
+                timeout,
+                len,
+            },
+            Self::NoResponse { task, seq, .. } => StagedTx::NoResponse { task, seq, len },
+            Self::LinkStatus { check, timeout } => StagedTx::LinkStatus { check, timeout },
+            Self::Confirm {
+                to, control, then, ..
+            } => StagedTx::Confirm {
+                to,
+                control,
+                then,
+                len,
+            },
         }
     }
 
@@ -684,16 +695,30 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
             staged => staged.fail(associations, err),
         }
     }
+}
+
+impl<A: MasterApplication, S: Completions> StagedTx<A, S, usize> {
+    /// The length of the fragment the transmission carries, or none for a link status request
+    fn fragment_len(&self) -> Option<usize> {
+        match self {
+            Self::Request { len, .. }
+            | Self::NoResponse { len, .. }
+            | Self::Confirm { len, .. } => Some(*len),
+            Self::LinkStatus { .. } => None,
+        }
+    }
 
     /// Commit the transition once this transmission is written
     fn on_sent(self, associations: &mut AssociationMap<A, S>) -> State<A, S> {
         match self {
-            Self::Request { task, seq, timeout } => State::Waiting(Waiting::AwaitFirst {
+            Self::Request {
+                task, seq, timeout, ..
+            } => State::Waiting(Waiting::AwaitFirst {
                 task,
                 seq,
                 deadline: Deadline::after_write(timeout, associations.now()),
             }),
-            Self::NoResponse { task, seq } => {
+            Self::NoResponse { task, seq, .. } => {
                 task.complete(associations, seq);
                 State::finished()
             }
@@ -705,6 +730,34 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
             Self::Confirm { then, .. } => then.proceed(associations, NextRun::FromEntry),
         }
     }
+}
+
+impl<A: MasterApplication, S: Completions, L> StagedTx<A, S, L> {
+    /// Where the transmission goes
+    fn destination(&self) -> FragmentAddr {
+        match self {
+            Self::Request { task, .. } => task.meta.dest(),
+            Self::NoResponse { task, .. } => task.meta.dest(),
+            Self::Confirm { to, .. } => *to,
+            Self::LinkStatus { check, .. } => check.dest,
+        }
+    }
+
+    fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
+        match self {
+            Self::Request { task, .. } => task.fail(associations, err),
+            Self::NoResponse { task, .. } => task.fail(associations, err),
+            Self::LinkStatus { check, .. } => check.fail(err),
+            Self::Confirm { then, .. } => then.fail(associations, err),
+        }
+    }
+}
+
+/// Format a confirm with `control` into `tx`, returning its length
+fn format_confirm(tx: &mut Buffer, control: ControlField) -> Result<usize, TaskErrorKind> {
+    let mut cursor = tx.write_cursor();
+    write::start_request(control, FunctionCode::Confirm, &mut cursor)?;
+    Ok(cursor.written().len())
 }
 
 /// Format a request with `seq` into `tx`, returning its length

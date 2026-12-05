@@ -20,7 +20,6 @@ use tokio::sync::oneshot::error::TryRecvError;
 
 use super::core::{MasterCore, Output};
 use super::core_harness::write_transmission;
-use super::phase::Payload;
 use crate::app::control::{Group12Var1, OpType};
 use crate::app::gen::count::CountVariation;
 use crate::app::parse::options::ParseOptions;
@@ -29,8 +28,8 @@ use crate::app::{
     BufferSize, FileStatus, FunctionCode, Group70Var4, Group70Var5, Period, ResponseHeader,
     RetryStrategy, Sequence, Timeout, Timestamp, Variation,
 };
-use crate::link::EndpointAddress;
-use crate::master::association::AssociationConfig;
+use crate::link::{test_data, EndpointAddress};
+use crate::master::association::{AssociationConfig, AssociationMap};
 use crate::master::completion::Completions;
 use crate::master::error::{
     BadEncoding, CommandError, PollErrorKind, Refused, TaskErrorKind, TimeSyncError,
@@ -47,8 +46,8 @@ use crate::master::tests::harness::requests::{
     delay_measure_response, empty_response, free_format_response,
 };
 use crate::master::{
-    DirReadConfig, FileAction, FileError, FileReadConfig, FileReader, MasterApplication,
-    MasterConfig, NoReader, ReadHandler, ReadType, TaskError, TaskType,
+    BlockNumber, DirReadConfig, FileAction, FileError, FileHandle, FileReadConfig, FileReader,
+    MasterApplication, MasterConfig, NoReader, ReadHandler, ReadType, TaskError, TaskType,
 };
 use crate::transport::real::writer::Transmission;
 use crate::transport::{LinkLayerMessage, LinkLayerMessageType, TransportResponse};
@@ -131,7 +130,7 @@ fn core_configured<A: MasterApplication, S: Completions>(
     app: A,
     config: AssociationConfig,
 ) -> MasterCore<A, S> {
-    let mut core = MasterCore::new(master);
+    let mut core = MasterCore::new(master, AssociationMap::new());
     core.begin_session(START);
     core.add_association(fragment_addr(OUTSTATION), config, app, START)
         .unwrap();
@@ -946,7 +945,7 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
     let time_sync = AssociationConfig::quiet()
         .auto_time_sync(Some(TimeSyncProcedure::Lan))
         .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
-    let mut core = MasterCore::<_, TestCompletions>::new(&master_config());
+    let mut core = MasterCore::<_, TestCompletions>::new(&master_config(), AssociationMap::new());
     core.begin_session(START);
     for address in [1, 2] {
         let address = EndpointAddress::raw(address);
@@ -1681,7 +1680,7 @@ fn a_poll_id_paired_with_another_association_is_not_found() {
 #[test]
 fn a_poll_demanded_before_the_master_starts_runs_when_it_starts() {
     let _bound = WallClockBound::new();
-    let mut core = MasterCore::<_, TestCompletions>::new(&master_config());
+    let mut core = MasterCore::<_, TestCompletions>::new(&master_config(), AssociationMap::new());
     core.add_association(
         fragment_addr(OUTSTATION),
         AssociationConfig::quiet(),
@@ -1753,7 +1752,7 @@ fn forty_crobs() -> CommandHeaders {
 }
 
 /// The length of [`forty_crobs`]' request
-const FORTY_CROBS: Payload = Payload::Fragment { len: 527 };
+const FORTY_CROBS: Option<usize> = Some(527);
 
 /// A core with one quiet association, whose application is `app`, and a transmit buffer that
 /// holds requests of several frames
@@ -1805,7 +1804,8 @@ fn transport_header(frame: &[u8]) -> u8 {
 }
 
 // catches a request formatted again from its task for each frame, which starts it over at its
-// first frame, and one whose formatted request isn't kept while its frames go out
+// first frame, or formats it again whole for each, and one whose formatted request isn't kept
+// while its frames go out
 #[test]
 fn a_request_is_formatted_once_and_its_frames_offered_from_the_formatted_request() {
     let _bound = WallClockBound::new();
@@ -1825,8 +1825,17 @@ fn a_request_is_formatted_once_and_its_frames_offered_from_the_formatted_request
         (Some((FORTY_CROBS, Transmission::Next(249))), 1)
     );
 
+    // a byte of the second frame's part of the formatted request changed in place, which only a
+    // request formatted once keeps: the index of CROB 20
+    let mut expected = core.tx_buffer().get(527).unwrap().to_vec();
+    expected[267] = 0xAA;
+    let mut cursor = core.tx_buffer().write_cursor();
+    cursor.seek_to(267).unwrap();
+    cursor.write_u8(0xAA).unwrap();
+
     let (second, more) = write_frame(&mut core, START);
     assert_eq!((transport_header(&second), more), (0x01, true));
+    assert_eq!(test_data::user_data(&second).unwrap().1, expected[249..498]);
     assert_eq!(
         core.formatting(),
         (Some((FORTY_CROBS, Transmission::Next(498))), 2)
@@ -1866,7 +1875,8 @@ fn a_dropped_middle_frame_is_offered_again_and_the_response_timer_starts_after_t
     assert_eq!(poll(&mut core, written), Polled::Wait(Some(deadline)));
 }
 
-// catches a command without acknowledgement completed by the write of its first frame
+// catches a command without acknowledgement completed by the write of its first frame, or by
+// the poll that offers its last frame instead of that frame's write
 #[test]
 fn a_command_without_acknowledgement_completes_once_its_last_frame_is_written() {
     let _bound = WallClockBound::new();
@@ -1879,9 +1889,42 @@ fn a_command_without_acknowledgement_completes_once_its_last_frame_is_written() 
         assert!(write_frame(&mut core, START).1);
         assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
     }
-    assert!(!write_frame(&mut core, START).1);
+    let Output::Transmit(last) = core.poll(START) else {
+        panic!("nothing to transmit");
+    };
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+    assert!(last.written(START).is_none());
     assert_eq!(rx.try_recv(), Ok(Ok(())));
     assert_eq!(poll(&mut core, START), Polled::Repoll);
+}
+
+// catches a collector whose frame budget is what the default transmit buffer holds, which would
+// reject a valid request in more frames from a master with a larger buffer
+#[test]
+fn a_request_in_more_frames_than_the_default_buffer_holds_is_collected_whole() {
+    let _bound = WallClockBound::new();
+    let master =
+        MasterConfig::new(EndpointAddress::raw(1)).tx_buffer_size(BufferSize::new(4096).unwrap());
+    let mut core: MasterCore<_, PromiseFamily> =
+        core_configured(&master, null(), AssociationConfig::quiet());
+    let block = vec![0x55; 3000];
+    let (promise, _rx) = Promise::one_shot();
+    core.write_file_block(
+        OUTSTATION,
+        FileHandle::new(HANDLE),
+        BlockNumber::default(),
+        block.clone(),
+        promise,
+    )
+    .unwrap();
+
+    // FIR, FIN and sequence 0, WRITE, then one g70v5 of 3008 bytes: the handle, block 0 and the
+    // data, in 13 frames
+    let mut expected = vec![0xC0, 0x02, 70, 5, 0x5B, 0x01, 0xC0, 0x0B];
+    expected.extend(HANDLE.to_le_bytes());
+    expected.extend([0, 0, 0, 0]);
+    expected.extend(block);
+    assert_eq!(send(&mut core, START), Sent::Fragment(expected));
 }
 
 // catches a session end that leaves a request partly written in place, so the next session would

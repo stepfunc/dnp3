@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use tracing::Instrument;
 
-use super::association::AssociationEntry;
+use super::association::{AssociationEntry, AssociationMap};
 use super::handler::UdpMasterChannel;
 use super::handler::{AssociationHandle, Channel, MasterChannel, MasterChannelConfig};
 use super::messages::Message;
@@ -111,13 +111,14 @@ impl<A: MasterApplication> std::fmt::Debug for MasterTask<A> {
     }
 }
 
-/// What a master builder gathers before it has a connection: the core the master runs, with the
-/// associations and polls added to it, whose timers start when the master does
+/// What a master builder gathers before it has a connection: the associations and polls added to
+/// it, whose timers start when the master does, and what the core the master runs is built with
+/// once it runs
 struct Setup<A: MasterApplication> {
     rx: RequestReceiver<Message<A>>,
     config: MasterChannelConfig,
     enabled: Enabled,
-    core: MasterCore<A, PromiseFamily>,
+    associations: AssociationMap<A, PromiseFamily>,
 }
 
 /// The time associations and polls are added at before the master runs. The core ignores it until
@@ -275,12 +276,11 @@ impl<A: MasterApplication> MasterTask<A> {
 
 impl<A: MasterApplication> Setup<A> {
     fn new(config: MasterChannelConfig, rx: RequestReceiver<Message<A>>) -> Self {
-        let core = MasterCore::new(&config.master);
         Self {
             rx,
             config,
             enabled: Enabled::No,
-            core,
+            associations: AssociationMap::new(),
         }
     }
 
@@ -292,8 +292,8 @@ impl<A: MasterApplication> Setup<A> {
         app: A,
     ) -> Result<AssociationBuilder<'_, A>, AssociationError> {
         let entry = self
-            .core
-            .add_association(address, config, app, BEFORE_RUN)?;
+            .associations
+            .register(address, config, app, BEFORE_RUN)?;
         Ok(AssociationBuilder {
             handle: AssociationHandle::new(address.link, channel.clone()),
             entry,
@@ -304,12 +304,14 @@ impl<A: MasterApplication> Setup<A> {
         MasterTask { setup: self, phys }
     }
 
-    /// The master task, running the core, whose timers start now
+    /// The master task, running a core built with the associations, whose timers start now. It's
+    /// built here, in the first poll of the master's future, so the future holds the core once
     fn into_inner(self, link_config: LinkConfig) -> InnerMasterTask<A> {
+        let core = MasterCore::new(&self.config.master, self.associations);
         InnerMasterTask::with_transport(
             self.enabled,
             TokioClock::new(),
-            self.core,
+            core,
             link_config,
             self.config,
             self.rx,

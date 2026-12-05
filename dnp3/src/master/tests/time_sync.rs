@@ -19,7 +19,7 @@ use crate::app::{
 };
 use crate::decode::DecodeLevel;
 use crate::link::{LinkConfig, LinkErrorMode};
-use crate::master::association::AssociationConfig;
+use crate::master::association::{AssociationConfig, AssociationMap};
 use crate::master::error::{TaskErrorKind, TimeSyncErrorKind};
 use crate::master::session::core::MasterCore;
 use crate::master::session::core_harness::{create_association_with_time, MasterHarness};
@@ -664,7 +664,7 @@ async fn time_syncs_that_keep_failing_to_start_do_not_hold_up_handle_requests() 
         let clock = TokioClock::new();
         let channel_config = MasterChannelConfig::new(MasterConfig::new(MASTER))
             .decode_level(DecodeLevel::nothing());
-        let mut core = MasterCore::new(&channel_config.master);
+        let mut core = MasterCore::new(&channel_config.master, AssociationMap::new());
         for address in [OUTSTATION, OTHER] {
             let app = SlowFailures { slow: slow.clone() };
             core.add_association(fragment_addr(address), config, app, Now::read(&clock))

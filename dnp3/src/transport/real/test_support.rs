@@ -10,6 +10,7 @@
 use std::time::Duration;
 
 use crate::decode::{CoreDecodeLevel, DecodeLevel};
+use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::{AnyAddress, ControlField, Header};
 use crate::link::{test_data, LinkConfig};
 use crate::link::{EndpointAddress, LinkRole};
@@ -20,6 +21,7 @@ use crate::transport::real::RealTransport;
 use crate::transport::{
     FragmentAddr, LinkLayerMessageType, Outbound, Transport, TransportData, TransportRead,
 };
+use crate::util::div_ceil;
 
 pub(super) const MASTER: EndpointAddress = EndpointAddress::raw(1);
 pub(super) const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
@@ -101,11 +103,16 @@ pub(super) fn link_status_request_to(link: EndpointAddress) -> Outbound<'static>
     }
 }
 
-/// the frames `formatter` has ready, one after the other, for `outbound`, as a driver writes them
+/// the frames `formatter` has ready, one after the other, for `outbound`, as a driver writes them,
+/// failing once there are more than its bytes can occupy
 pub(super) fn frames(formatter: &mut FrameFormatter, outbound: Outbound<'_>) -> Vec<Vec<u8>> {
+    let most = match outbound {
+        Outbound::Fragment { bytes, .. } => div_ceil::<MAX_APP_BYTES_PER_FRAME>(bytes.len()).max(1),
+        Outbound::LinkStatusRequest { .. } => 1,
+    };
     let mut tx = Transmission::START;
     let mut frames = Vec::new();
-    loop {
+    for _ in 0..most {
         let len = formatter
             .prepare(&mut tx, outbound, CoreDecodeLevel::default())
             .unwrap();
@@ -115,6 +122,7 @@ pub(super) fn frames(formatter: &mut FrameFormatter, outbound: Outbound<'_>) -> 
             None => return frames,
         }
     }
+    panic!("the formatter offered more than {most} frames");
 }
 
 /// the bytes written to the mock since the last call

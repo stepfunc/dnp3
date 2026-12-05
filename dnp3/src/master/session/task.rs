@@ -12,6 +12,7 @@ use super::core::{MasterCore, Output, Transmit};
 use crate::decode::{DecodeLevel, PhysDecodeLevel};
 use crate::link::error::LinkFault;
 use crate::link::{EndpointAddress, LinkConfig};
+use crate::master::association::AssociationMap;
 use crate::master::completion::Complete;
 use crate::master::messages::{MasterMsg, Message, RequestMsg};
 use crate::master::poll::PollMsg;
@@ -42,7 +43,7 @@ impl<A: MasterApplication> MasterTask<A> {
         config: MasterChannelConfig,
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
-        let core = MasterCore::new(&config.master);
+        let core = MasterCore::new(&config.master, AssociationMap::new());
         Self::with_transport(
             initial_state,
             TokioClock::new(),
@@ -233,7 +234,8 @@ impl<A: MasterApplication, T: Transport> Driver<A, T> {
         // other handle messages: the transmission borrows the core, and with it the associations
         // they update. Biased, so a shutdown already requested writes nothing. One race covers all
         // the frames of a transmission: they only continue what was formatted, and never reach the
-        // scheduler
+        // scheduler. The core formatted and logged the first frame before this race, so a shutdown
+        // requested from the task's start callback leaves TX logs of a frame never written
         let level = self.control.decode_level.physical;
         let write_result = tokio::select! {
             biased;
@@ -280,8 +282,9 @@ impl<A: MasterApplication, T: Transport> Driver<A, T> {
 /// they're written, until the last bytes of the transmission are
 ///
 /// `progress` records how much of the bytes being written the stream took, so a dropped call
-/// followed by another resumes them where it stopped. Each write first finishes a link-layer
-/// reply a dropped read left.
+/// followed by another resumes them where it stopped. The frames follow any link-layer reply a
+/// dropped read left, which is finished first: no read runs between the frames of a
+/// transmission, so none can queue another.
 async fn write_frames<A: MasterApplication>(
     io: &mut PhysLayer,
     progress: &mut WriteProgress,
@@ -289,6 +292,7 @@ async fn write_frames<A: MasterApplication>(
     clock: TokioClock,
     mut tx: Transmit<'_, A, PromiseFamily>,
 ) -> Result<(), std::io::Error> {
+    io.finish_reply().await?;
     loop {
         let chunk = tx.bytes();
         io.write_frame(chunk.bytes, chunk.destination, progress, level)
@@ -298,6 +302,8 @@ async fn write_frames<A: MasterApplication>(
         let Some(core) = tx.written(now) else {
             return Ok(());
         };
+        // unreachable otherwise: `written` returns the core only after a frame that isn't the
+        // last, and the transmission's next frame comes from the fragment already formatted
         let Output::Transmit(next) = core.poll(now) else {
             return Ok(());
         };
@@ -452,5 +458,111 @@ fn process_poll_message<A: MasterApplication>(msg: PollMsg, core: &mut Core<A>, 
                 tracing::debug!("{err}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+    use std::pin::pin;
+    use std::time::Duration;
+
+    use tokio::io::AsyncReadExt;
+
+    use super::*;
+    use crate::decode::{AppDecodeLevel, CoreDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
+    use crate::link::EndpointAddress;
+    use crate::master::association::AssociationConfig;
+    use crate::master::messages::Message;
+    use crate::master::promise::Promise;
+    use crate::master::test_fixtures::{fragment_addr, null, NullHandler};
+    use crate::master::MasterConfig;
+    use crate::phys::PhysAddr;
+    use crate::util::channel::request_queue;
+    use crate::util::test_support::{poll_once, watchdog, MASTER_REPLY, MASTER_REQUEST};
+
+    const START: Now = Now {
+        monotonic: MonotonicTime::from_elapsed(Duration::ZERO),
+        wall: None,
+    };
+
+    // catches a transmission written without first finishing the link-layer reply a dropped read
+    // left, which would put the request in the middle of the reply
+    #[tokio::test]
+    async fn a_transmission_follows_the_reply_a_dropped_read_left() {
+        watchdog(async {
+            // the stream holds 4 bytes, so a dropped write leaves the reply partly written
+            let (local, mut peer) = tokio::io::duplex(4);
+            let mut io = PhysLayer::duplex(local);
+            io.queue_reply(MASTER_REPLY, PhysAddr::NONE, PhysDecodeLevel::Nothing)
+                .unwrap();
+            assert!(poll_once(pin!(io.finish_reply())).is_pending());
+
+            let outstation = EndpointAddress::raw(1024);
+            let mut core = Core::new(
+                &MasterConfig::new(EndpointAddress::raw(1)),
+                AssociationMap::new(),
+            );
+            core.begin_session(START);
+            core.add_association(
+                fragment_addr(outstation),
+                AssociationConfig::quiet(),
+                null(),
+                START,
+            )
+            .unwrap();
+            let (promise, _rx) = Promise::one_shot();
+            core.check_link_status(outstation, promise).unwrap();
+            let Output::Transmit(tx) = core.poll(START) else {
+                panic!("nothing to transmit");
+            };
+
+            let mut progress = WriteProgress::default();
+            let level = PhysDecodeLevel::Nothing;
+            let mut received = [0; 20];
+            let (written, read) = tokio::join!(
+                write_frames(&mut io, &mut progress, level, TokioClock::new(), tx),
+                peer.read_exact(&mut received)
+            );
+            written.unwrap();
+            read.unwrap();
+
+            assert_eq!(received, [MASTER_REPLY, MASTER_REQUEST].concat()[..]);
+        })
+        .await;
+    }
+
+    // catches a decode level set while the master runs that the driver reports but doesn't pass
+    // to the core, which would go on logging what it sends at the old level
+    #[test]
+    fn a_decode_level_set_while_running_reaches_the_core() {
+        let (_sender, messages) = request_queue(NonZeroUsize::MIN);
+        let mut control = TaskControl::<NullHandler> {
+            messages,
+            enabled: Enabled::Yes,
+            decode_level: DecodeLevel::nothing(),
+        };
+        let mut core = Core::new(
+            &MasterConfig::new(EndpointAddress::raw(1)),
+            AssociationMap::new(),
+        );
+        let level = DecodeLevel::new(
+            AppDecodeLevel::ObjectHeaders,
+            TransportDecodeLevel::Header,
+            LinkDecodeLevel::Payload,
+            PhysDecodeLevel::Data,
+        );
+
+        let set = Message::Master(MasterMsg::SetDecodeLevel(level));
+        control.process(set, &mut core, START).unwrap();
+
+        assert_eq!(
+            core.decode_level(),
+            CoreDecodeLevel {
+                application: AppDecodeLevel::ObjectHeaders,
+                transport: TransportDecodeLevel::Header,
+                link: LinkDecodeLevel::Payload,
+            }
+        );
     }
 }

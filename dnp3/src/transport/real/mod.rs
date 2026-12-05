@@ -62,6 +62,8 @@ mod tests {
         test_data::data_frame(header, test_data::segment(true, true, seq), data)
     }
 
+    // catches a link status request that takes a transport sequence number, which only data
+    // frames carry
     #[test]
     fn master_formats_frames_from_the_master() {
         let mut formatter = FrameFormatter::new(LinkRole::Master, MASTER);
@@ -83,6 +85,10 @@ mod tests {
                 OUTSTATION.wrap(),
                 MASTER
             )]
+        );
+        assert_eq!(
+            frames(&mut formatter, fragment(OUTSTATION, &[4])),
+            [fragment_frame(true, OUTSTATION.wrap(), MASTER, 1, &[4])]
         );
     }
 

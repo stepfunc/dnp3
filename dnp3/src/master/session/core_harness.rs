@@ -28,9 +28,9 @@
 //!
 //! A step fails when the core stops making progress: when it is polled more than
 //! [`POLLS_PER_INSTANT`] times at one instant, not counting the polls for the frames after the
-//! first of a transmission, which are bounded by the most frames a request needs. A deadline
-//! already due when the core returns it is polled at once, as a driver would, so a core that keeps
-//! returning one uses up that budget too. A step also fails when the core stops offering frames
+//! first of a transmission, which are bounded by the frames its formatted fragment occupies. A
+//! deadline already due when the core returns it is polled at once, as a driver would, so a core
+//! that keeps returning one uses up that budget too. A step also fails when the core stops offering frames
 //! with a transmission partly written, or when the end of a transmission that `written` reports
 //! disagrees with the frame's FIN. The harness also bounds the test's wall-clock time, for a call
 //! that never returns.
@@ -47,7 +47,7 @@ use crate::app::{BufferSize, FunctionCode, Period, Permissions, Sequence, Timeou
 use crate::decode::AppDecodeLevel;
 use crate::link::constant::{LINK_HEADER_LENGTH, MAX_APP_BYTES_PER_FRAME};
 use crate::link::{test_data, EndpointAddress};
-use crate::master::association::AssociationConfig;
+use crate::master::association::{AssociationConfig, AssociationMap};
 use crate::master::completion::Completions;
 use crate::master::error::{AssociationErrorKind, PollErrorKind, Refused};
 use crate::master::poll::PollId;
@@ -178,7 +178,7 @@ impl MasterHarness {
         let master = MasterConfig::new(EndpointAddress::raw(1)).tx_buffer_size(BufferSize::min());
         let read_events = app.read_events();
         let assoc_events = app.assoc_events();
-        let mut core = MasterCore::new(&master);
+        let mut core = MasterCore::new(&master, AssociationMap::new());
         let start = at(Duration::ZERO);
         core.begin_session(start);
         core.add_association(fragment_addr(OUTSTATION), config, app, start)
@@ -662,9 +662,6 @@ impl MasterHarness {
     }
 }
 
-/// The most frames a request takes: one in the largest transmit buffer
-const MAX_FRAMES_PER_REQUEST: usize = div_ceil::<MAX_APP_BYTES_PER_FRAME>(2048);
-
 /// The link control field of each frame the master sends: DIR and PRM set, and the function of
 /// unconfirmed user data or of a link status request
 const UNCONFIRMED_USER_DATA: u8 = 0xC4;
@@ -673,14 +670,21 @@ const REQUEST_LINK_STATUS: u8 = 0xC9;
 /// Write each frame of the transmission whose first frame `tx` offers at `now`, polling the core
 /// at `now` for the frames after the first, as a driver writing them would, and return the
 /// outstation the transmission went to and what its frames carry: a fragment collected from its
-/// segments, or a link status request
+/// segments, or a link status request. Fails once there are more frames than the fragment the core
+/// formatted can occupy
 pub(super) fn write_transmission<A: MasterApplication, S: Completions>(
     mut tx: Transmit<'_, A, S>,
     now: Now,
 ) -> (EndpointAddress, Sent) {
+    let most = match tx.formatting().0 {
+        Some((Some(len), _)) => div_ceil::<MAX_APP_BYTES_PER_FRAME>(len),
+        // a link status request
+        Some((None, _)) => 1,
+        None => panic!("the master offered a frame of nothing it's sending"),
+    };
     let mut to = None;
     let mut fragment = Vec::new();
-    for count in 1..=MAX_FRAMES_PER_REQUEST {
+    for count in 1..=most {
         let frame = tx.bytes().bytes.to_vec();
         let core = tx.written(now);
         let ended = core.is_none();
@@ -716,7 +720,7 @@ pub(super) fn write_transmission<A: MasterApplication, S: Completions>(
         };
         tx = next;
     }
-    panic!("a transmission took more than {MAX_FRAMES_PER_REQUEST} frames");
+    panic!("a transmission took more than the {most} frames its fragment occupies");
 }
 
 /// A test examines everything the master sent, unless it already failed
