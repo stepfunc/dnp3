@@ -80,11 +80,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
         self.ctx.destination.link = master;
     }
 
-    /// The master address of the outstation's configuration
-    pub(super) fn configured_master_address(&self) -> EndpointAddress {
-        self.ctx.config.master_address
-    }
-
     /// The outstation's own link address
     pub(super) fn outstation_address(&self) -> EndpointAddress {
         self.ctx.config.outstation_address

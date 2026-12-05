@@ -102,7 +102,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
 pub(super) struct SessionConfig {
     pub(super) outstation_address: EndpointAddress,
-    pub(super) master_address: EndpointAddress,
     pub(super) confirm_timeout: Timeout,
     pub(super) select_timeout: Timeout,
     pub(super) broadcast: bool,
@@ -116,7 +115,6 @@ impl From<&OutstationConfig> for SessionConfig {
     fn from(config: &OutstationConfig) -> Self {
         SessionConfig {
             outstation_address: config.outstation_address,
-            master_address: config.master_address,
             confirm_timeout: config.confirm_timeout,
             select_timeout: config.select_timeout,
             broadcast: config.broadcast,

@@ -58,7 +58,6 @@ struct Connected {
     phys: PhysLayer,
     addr: SocketAddr,
     hostname: Option<Arc<String>>,
-    settings: SessionSettings,
 }
 
 impl<S: RoleSession> ClientTask<S> {
@@ -118,9 +117,6 @@ impl ClientLink {
                     phys,
                     addr,
                     hostname,
-                    settings: SessionSettings {
-                        master_address: self.master_address,
-                    },
                 });
             }
         }
@@ -257,10 +253,13 @@ impl<S: RoleSession> Connection for ClientTask<S> {
     async fn open(&mut self) -> Result<(PhysLayer, Self::Peer, SessionSettings), OpenError> {
         let shutdown = self.session.shutdown_listener();
         let connected = self.link.open(shutdown).await?;
+        let settings = SessionSettings {
+            master_address: self.link.master_address,
+        };
         Ok((
             connected.phys,
             (connected.addr, connected.hostname),
-            connected.settings,
+            settings,
         ))
     }
 

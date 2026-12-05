@@ -33,6 +33,9 @@ use crate::util::shutdown::ShutdownListener;
 /// [`DatabaseHandle`].
 pub(crate) struct OutstationTask<A: OutstationApplication> {
     core: OutstationCore<A, SilentDatabase>,
+    /// The configured master address, which a communication session uses unless its connection
+    /// supplies another
+    master_address: EndpointAddress,
     driver: Driver,
 }
 
@@ -111,6 +114,7 @@ impl<A: OutstationApplication> OutstationTask<A> {
         core.set_decode_level(decode_level.into());
         Self {
             core,
+            master_address: config.master_address,
             driver: Driver {
                 clock,
                 reader,
@@ -175,7 +179,7 @@ impl<A: OutstationApplication> OutstationTask<A> {
         master: Option<EndpointAddress>,
         cancel: C,
     ) -> Result<R, RunError> {
-        let master = master.unwrap_or(self.core.configured_master_address());
+        let master = master.unwrap_or(self.master_address);
         self.core.begin_session(master);
         let mut task = std::mem::DropGuard::new(self, Self::reset);
         let mut cancel = pin!(cancel);
@@ -183,7 +187,7 @@ impl<A: OutstationApplication> OutstationTask<A> {
         let mut progress = WriteProgress::default();
         // unlike the master's, every step writes or waits, and both see a shutdown
         loop {
-            let OutstationTask { core, driver } = &mut *task;
+            let OutstationTask { core, driver, .. } = &mut *task;
             if let ControlFlow::Break(val) =
                 driver.step(io, core, &mut progress, &mut cancel).await?
             {
