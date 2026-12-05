@@ -14,14 +14,11 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
-use scursor::WriteCursor;
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
 
 use super::core::{MasterCore, Output};
 use crate::app::control::{Group12Var1, OpType};
-use crate::app::format::free_format::FreeFormat;
-use crate::app::format::write::HeaderWriter;
 use crate::app::gen::count::CountVariation;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
@@ -40,6 +37,9 @@ use crate::master::request::{
 };
 use crate::master::tasks::file::directory::DirectoryResult;
 use crate::master::test_fixtures::{fragment_addr, null, TestCompletions, TestSink};
+use crate::master::tests::harness::requests::{
+    delay_measure_response, empty_response, free_format_response,
+};
 use crate::master::{
     DirReadConfig, FileAction, FileError, FileReadConfig, FileReader, MasterApplication, NoReader,
     ReadHandler, ReadType, TaskError, TaskType,
@@ -133,21 +133,10 @@ fn poll<A: MasterApplication, S: Completions>(core: &mut MasterCore<A, S>, now: 
     }
 }
 
-/// A response with sequence `seq` that carries one free-format object
-fn response<T: FreeFormat>(seq: u8, object: &T) -> Vec<u8> {
-    let mut buffer = [0; 64];
-    let mut cursor = WriteCursor::new(&mut buffer);
-    cursor.write_bytes(&[0xC0 | seq, 0x81, 0x00, 0x00]).unwrap();
-    HeaderWriter::new(&mut cursor)
-        .write_free_format(object)
-        .unwrap();
-    cursor.written().to_vec()
-}
-
 /// The OPEN response that grants the file
 fn open_response(seq: u8) -> Vec<u8> {
-    response(
-        seq,
+    free_format_response(
+        Sequence::new(seq),
         &Group70Var4 {
             file_handle: HANDLE,
             file_size: 3,
@@ -161,8 +150,8 @@ fn open_response(seq: u8) -> Vec<u8> {
 
 /// The READ response with the file's one block
 fn last_block_response(seq: u8) -> Vec<u8> {
-    response(
-        seq,
+    free_format_response(
+        Sequence::new(seq),
         &Group70Var5 {
             file_handle: HANDLE,
             block_number: 0x8000_0000,
@@ -389,17 +378,6 @@ fn send_request<A: MasterApplication, S: Completions>(
     (function, time)
 }
 
-/// The response with sequence `seq` to a delay measurement, with the outstation's delay
-fn delay_response(seq: u8, delay_ms: u16) -> Vec<u8> {
-    let [low, high] = delay_ms.to_le_bytes();
-    vec![0xC0 | seq, 0x81, 0x00, 0x00, 52, 2, 0x07, 0x01, low, high]
-}
-
-/// An empty response with sequence `seq`
-fn empty_response(seq: u8) -> Vec<u8> {
-    vec![0xC0 | seq, 0x81, 0x00, 0x00]
-}
-
 // catches a time sync that reuses the wall time it read at the start, or gives the application a
 // time that isn't the clock's
 #[test]
@@ -415,7 +393,11 @@ fn non_lan_time_sync_writes_the_wall_time_read_after_the_delay_measurement() {
     );
     clock.wall.set(Some(SECOND_WALL_TIME));
     clock.advance(Duration::from_millis(200));
-    receive(&mut core, &delay_response(0, 100), clock.now());
+    receive(
+        &mut core,
+        &delay_measure_response(Sequence::new(0), 100),
+        clock.now(),
+    );
     // half of the 200 ms round trip less the outstation's 100 ms
     let expected = SECOND_WALL_TIME.checked_add(Duration::from_millis(50));
     assert_eq!(
@@ -439,7 +421,11 @@ fn non_lan_time_sync_fails_when_the_clock_has_no_wall_time_after_the_delay_measu
     );
     clock.wall.set(None);
     clock.advance(Duration::from_millis(200));
-    receive(&mut core, &delay_response(0, 100), clock.now());
+    receive(
+        &mut core,
+        &delay_measure_response(Sequence::new(0), 100),
+        clock.now(),
+    );
     assert_eq!(
         rx.try_recv().unwrap(),
         Err(TaskErrorKind::SystemTimeNotAvailable.into())
@@ -461,7 +447,7 @@ fn lan_time_sync_records_the_wall_time_of_the_clock() {
     );
     clock.advance(Duration::from_millis(200));
     clock.wall.set(Some(SECOND_WALL_TIME));
-    receive(&mut core, &empty_response(0), clock.now());
+    receive(&mut core, &empty_response(Sequence::new(0)), clock.now());
     assert_eq!(
         send_request(&mut core, clock.now()),
         (FunctionCode::Write, Some(FIRST_WALL_TIME))
@@ -637,7 +623,7 @@ fn a_task_completed_by_its_response_ends_with_a_repoll() {
     let mut rx = queue_read(&mut core, ReadRequest::new().add_classes(Classes::class0()));
 
     send(&mut core, START);
-    receive(&mut core, &empty_response(0), START);
+    receive(&mut core, &empty_response(Sequence::new(0)), START);
     assert_eq!(rx.try_recv(), Ok(Ok(())));
     assert_eq!(poll(&mut core, START), Polled::Repoll);
     assert_eq!(poll(&mut core, START), Polled::Wait(None));
@@ -780,7 +766,7 @@ fn after_a_poll_with_slow_reads(response: &[u8]) -> Polled {
 fn a_periodic_poll_runs_again_one_period_after_its_read_callbacks() {
     let _bound = WallClockBound::new();
     assert_eq!(
-        after_a_poll_with_slow_reads(&empty_response(0)),
+        after_a_poll_with_slow_reads(&empty_response(Sequence::new(0))),
         Polled::Wait(Some(after(Duration::from_secs(25)).monotonic))
     );
 }
@@ -919,7 +905,7 @@ fn a_periodic_poll_that_cannot_be_formatted_never_runs_again() {
     );
     // the other poll still runs, with the sequence after the one the failed poll took
     send(&mut core, after(period));
-    receive(&mut core, &empty_response(1), after(period));
+    receive(&mut core, &empty_response(Sequence::new(1)), after(period));
     assert_eq!(poll(&mut core, after(period)), Polled::Repoll);
     assert_eq!(
         poll(&mut core, after(period)),
@@ -1017,7 +1003,11 @@ fn an_automatic_time_sync_that_fails_on_a_response_retries_from_after_the_callba
         (FunctionCode::DelayMeasure, None)
     );
     clock.wall.set(None);
-    receive(&mut core, &delay_response(0, 0), clock.now());
+    receive(
+        &mut core,
+        &delay_measure_response(Sequence::new(0), 0),
+        clock.now(),
+    );
     assert_eq!(poll(&mut core, clock.now()), Polled::Repoll);
     let after_callbacks = MonotonicTime::from_elapsed(Duration::from_secs(5));
     assert_eq!(
@@ -1241,7 +1231,11 @@ fn a_restart_completes_before_its_success_is_reported() {
     core.cold_restart(OUTSTATION, log.sink("restart")).unwrap();
 
     send(&mut core, START);
-    receive(&mut core, &delay_response(0, 100), START);
+    receive(
+        &mut core,
+        &delay_measure_response(Sequence::new(0), 100),
+        START,
+    );
     assert_eq!(
         log.take(),
         [
@@ -1289,7 +1283,7 @@ fn a_user_time_sync_completes_before_its_success_is_reported() {
     };
 
     send(&mut core, now);
-    receive(&mut core, &empty_response(0), now);
+    receive(&mut core, &empty_response(Sequence::new(0)), now);
     assert_eq!(
         log.take(),
         [
@@ -1532,7 +1526,7 @@ fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next
     core.begin_session(resumed);
     // the demanded poll runs at once
     send(&mut core, resumed);
-    receive(&mut core, &empty_response(1), resumed);
+    receive(&mut core, &empty_response(Sequence::new(1)), resumed);
     assert_eq!(poll(&mut core, resumed), Polled::Repoll);
     // the other poll is still due one period after it was added
     assert_eq!(
@@ -1686,7 +1680,7 @@ fn a_poll_demanded_before_the_master_starts_runs_when_it_starts() {
     let started = after(Duration::from_secs(5));
     core.begin_session(started);
     send(&mut core, started);
-    receive(&mut core, &empty_response(0), started);
+    receive(&mut core, &empty_response(Sequence::new(0)), started);
     assert_eq!(poll(&mut core, started), Polled::Repoll);
     // the other poll is due one period after the start
     assert_eq!(

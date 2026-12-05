@@ -4,9 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::{FileStatus, FunctionCode, Group70Var2};
+use crate::app::{FileStatus, FunctionCode, Group70Var2, Sequence};
 use crate::master::error::TaskErrorKind;
 use crate::master::file::FileErrorKind;
+use crate::master::tests::harness::requests::free_format_response;
 use crate::master::{FileCredentials, TaskType};
 
 /// AUTHENTICATE_FILE request for user "user" and password "pass" with sequence 0
@@ -50,8 +51,8 @@ fn auth_sends_the_credentials_and_fails_without_an_auth_key() {
 }
 
 pub(super) fn auth_response(seq: u8, auth_key: u32) -> Vec<u8> {
-    super::response(
-        seq,
+    free_format_response(
+        Sequence::new(seq),
         &Group70Var2 {
             auth_key,
             user_name: "",

@@ -44,6 +44,11 @@ impl ReadEventQueue {
         std::mem::take(&mut *guard)
     }
 
+    /// How many callbacks were received since the last [`Self::pop`]
+    pub(crate) fn len(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+
     /// How many of the callbacks received since the last [`Self::pop`] are `event`, leaving them
     /// in the queue
     pub(crate) fn count(&self, event: ReadEvent) -> usize {
@@ -134,12 +139,39 @@ pub(crate) enum AssocInfoEvent {
     Unsolicited(bool, Sequence),
 }
 
+/// The start and success of each default startup task, the first with sequence number `seq`
+pub(crate) fn startup_events(seq: u8) -> Vec<AssocInfoEvent> {
+    [
+        (
+            TaskType::DisableUnsolicited,
+            FunctionCode::DisableUnsolicited,
+        ),
+        (TaskType::StartupIntegrity, FunctionCode::Read),
+        (TaskType::EnableUnsolicited, FunctionCode::EnableUnsolicited),
+    ]
+    .into_iter()
+    .zip(seq..)
+    .flat_map(|((task, function), seq)| {
+        let seq = Sequence::new(seq);
+        [
+            AssocInfoEvent::TaskStart(task, function, seq),
+            AssocInfoEvent::TaskSuccess(task, function, seq),
+        ]
+    })
+    .collect()
+}
+
 pub(crate) struct AssocInfoEventQueue(Arc<Mutex<Vec<AssocInfoEvent>>>);
 
 impl AssocInfoEventQueue {
     pub(crate) fn pop(&mut self) -> Vec<AssocInfoEvent> {
         let mut guard = self.0.lock().unwrap();
         std::mem::take(&mut *guard)
+    }
+
+    /// How many callbacks were received since the last [`Self::pop`]
+    pub(crate) fn len(&self) -> usize {
+        self.0.lock().unwrap().len()
     }
 }
 

@@ -126,7 +126,7 @@ fn class_0_read_uses_a_static_selection_per_installed_type() {
             });
 
             harness.send_and_process(&read_request(header::CLASS_0, count));
-            let response = harness.expect_write();
+            let response = harness.next_response();
             assert_eq!(response[..4], empty_response(0, iin2));
         });
     }
@@ -162,7 +162,7 @@ fn check_deferred_read(limit: Option<u16>, points: Points, request: &[u8], respo
     harness.transaction(points);
 
     harness.send_and_process(request);
-    harness.expect_no_response();
+    harness.expect_nothing_sent();
 
     harness.advance_to_next_deadline();
     harness.check_events(&[Event::UnsolicitedConfirmTimeout(1, false)]);

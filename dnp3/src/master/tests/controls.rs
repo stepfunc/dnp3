@@ -14,7 +14,7 @@ use sfio_tokio_mock_io::Event;
 use tokio::time::Instant;
 
 use crate::app::control::{ControlCode, Group12Var1, Group41Var1, OpType, TripCloseCode};
-use crate::app::format::write::{start_request, start_response};
+use crate::app::format::write::start_response;
 use crate::app::{BufferSize, ControlField, FunctionCode, Iin, ResponseFunction, Sequence};
 use crate::link::LinkErrorMode;
 use crate::master::association::AssociationConfig;
@@ -25,7 +25,7 @@ use crate::master::session::core_harness::{create_association, MasterHarness};
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::link::{fragment, master_config, LinkHarness, OUTSTATION};
 use crate::master::tests::harness::requests::{
-    class_0, class_0_request, empty_response, unsol_confirm, unsol_with_data,
+    class_0, class_0_request, empty_response, latch_on_3_request, unsol_confirm, unsol_with_data,
 };
 use crate::master::tests::harness::{barrier, AssocInfoEvent, ReadEvent, TestApp};
 use crate::master::{
@@ -40,15 +40,6 @@ const NO_ACK: FunctionCode = FunctionCode::DirectOperateNoResponse;
 /// A CROB that latches output 3 on
 fn crob() -> CommandHeaders {
     CommandBuilder::single_header_u16(Group12Var1::from_op_type(OpType::LatchOn), 3)
-}
-
-fn command_request(function: FunctionCode, seq: u8) -> Vec<u8> {
-    let mut buffer = [0; 64];
-    let mut cursor = WriteCursor::new(&mut buffer);
-    let control = ControlField::request(Sequence::new(seq));
-    let mut writer = start_request(control, function, &mut cursor).unwrap();
-    crob().write(&mut writer).unwrap();
-    cursor.written().to_vec()
 }
 
 /// The response that echoes [`crob`]
@@ -73,14 +64,14 @@ fn quiet_association() -> MasterHarness {
 /// Start a DIRECT_OPERATE whose response is held back, so that later requests queue behind it
 fn start_blocker(harness: &mut MasterHarness) -> Slot<Result<(), CommandError>> {
     let blocker = harness.operate(CommandMode::DirectOperate, crob());
-    harness.expect_write(&command_request(FunctionCode::DirectOperate, 0));
+    harness.expect_write(&latch_on_3_request(FunctionCode::DirectOperate, 0));
     blocker
 }
 
 /// Operate [`crob`] without acknowledgement, expecting it written with `seq` and complete at once
 fn operate_no_ack(harness: &mut MasterHarness, seq: u8) {
     let result = harness.operate_no_ack(crob());
-    harness.expect_write(&command_request(NO_ACK, seq));
+    harness.expect_write(&latch_on_3_request(NO_ACK, seq));
     assert_eq!(result.take(), Some(Ok(())));
 }
 
@@ -89,7 +80,7 @@ fn operate_no_ack(harness: &mut MasterHarness, seq: u8) {
 #[test]
 fn operate_no_ack_sends_function_code_6_and_completes_once_written() {
     let mut harness = quiet_association();
-    assert_eq!(&command_request(NO_ACK, 0)[..2], &[0xC0, 0x06]);
+    assert_eq!(&latch_on_3_request(NO_ACK, 0)[..2], &[0xC0, 0x06]);
 
     operate_no_ack(&mut harness, 0);
 
@@ -119,7 +110,7 @@ fn operate_no_ack_does_not_delay_the_next_task() {
     operate_no_ack(&mut harness, 2);
     let operate = harness.operate(CommandMode::DirectOperate, crob());
     harness.expect_write_and_respond(
-        &command_request(FunctionCode::DirectOperate, 3),
+        &latch_on_3_request(FunctionCode::DirectOperate, 3),
         &command_response(3),
     );
     assert_eq!(operate.take(), Some(Ok(())));
@@ -133,11 +124,11 @@ fn queued_tasks_run_back_to_back_after_operate_no_ack_and_ignore_its_sequence() 
     let blocker = start_blocker(&mut harness);
     let no_ack = harness.operate_no_ack(crob());
     let read = harness.read(class_0());
-    harness.assert_no_events();
+    harness.expect_nothing_sent();
 
     harness.process_response(&command_response(0));
     assert_eq!(blocker.take(), Some(Ok(())));
-    harness.expect_write(&command_request(NO_ACK, 1));
+    harness.expect_write(&latch_on_3_request(NO_ACK, 1));
     harness.expect_write(&class_0_request(Sequence::new(2)));
     assert_eq!(no_ack.take(), Some(Ok(())));
 
@@ -168,7 +159,7 @@ fn requests_beyond_the_queue_limit_fail_with_too_many_requests() {
 
     harness.process_response(&command_response(0));
     assert_eq!(blocker.take(), Some(Ok(())));
-    harness.expect_write(&command_request(NO_ACK, 1));
+    harness.expect_write(&latch_on_3_request(NO_ACK, 1));
     assert_eq!(queued.take(), Some(Ok(())));
 }
 
@@ -181,7 +172,7 @@ fn response_to_operate_no_ack_while_idle_is_ignored() {
     harness.assoc_events.pop();
 
     harness.process_response(&empty_response(Sequence::new(0)));
-    harness.assert_no_events();
+    harness.expect_nothing_sent();
     assert_eq!(harness.assoc_events.pop(), []);
 
     operate_no_ack(&mut harness, 1);
@@ -201,7 +192,7 @@ fn operate_no_ack_fails_if_the_request_does_not_fit() {
 
     let result = harness.operate_no_ack(builder.build());
     assert_eq!(result.take(), Some(Err(TaskErrorKind::WriteError.into())));
-    harness.assert_no_events();
+    harness.expect_nothing_sent();
     assert_eq!(
         harness.assoc_events.pop(),
         [
@@ -229,7 +220,7 @@ fn queued_operate_no_ack_fails_when_the_session_ends_and_one_made_after_is_refus
         refused.take(),
         Some(Err(TaskErrorKind::NoConnection.into()))
     );
-    harness.assert_no_events();
+    harness.expect_nothing_sent();
 }
 
 /// Codes whose fields encode to a byte that parses back to a different `ControlCode`
@@ -307,14 +298,14 @@ fn non_canonical_control_codes_are_rejected_before_anything_is_sent() {
             for headers in requests_containing(code) {
                 let result = harness.operate(mode, headers);
                 assert_eq!(result.take(), Some(Err(expected.into())));
-                harness.assert_no_events();
+                harness.expect_nothing_sent();
             }
         }
 
         for headers in requests_containing(code) {
             let result = harness.operate_no_ack(headers);
             assert_eq!(result.take(), Some(Err(expected.into())));
-            harness.assert_no_events();
+            harness.expect_nothing_sent();
         }
     }
 }
@@ -336,7 +327,7 @@ async fn unsolicited_response_already_readable_is_processed_after_a_queued_batch
                 .await
         });
         harness
-            .expect_request(0, &command_request(FunctionCode::DirectOperate, 0))
+            .expect_request(0, &latch_on_3_request(FunctionCode::DirectOperate, 0))
             .await;
 
         let mut batch = Vec::new();
@@ -359,7 +350,7 @@ async fn unsolicited_response_already_readable_is_processed_after_a_queued_batch
         assert_eq!(harness.io.next_event().await, Event::Read);
         for seq in 1..=3 {
             harness
-                .expect_request(seq, &command_request(NO_ACK, seq))
+                .expect_request(seq, &latch_on_3_request(NO_ACK, seq))
                 .await;
         }
         for mut rx in batch {
@@ -416,7 +407,7 @@ async fn disabling_fails_the_queued_operate_no_ack_and_one_made_while_disabled_i
                 .await
         });
         harness
-            .expect_request(0, &command_request(FunctionCode::DirectOperate, 0))
+            .expect_request(0, &latch_on_3_request(FunctionCode::DirectOperate, 0))
             .await;
         let (promise, mut no_ack) = Promise::one_shot();
         harness

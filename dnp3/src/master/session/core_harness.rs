@@ -50,12 +50,13 @@ use crate::master::tests::harness::requests::{
     disable_unsol_request, empty_response, enable_unsol_request, integrity_poll_request,
 };
 use crate::master::tests::harness::{
-    AssocInfoEventQueue, ReadEventHandler, ReadEventQueue, TestApp, TestFileReader, TestTime,
+    startup_events, AssocInfoEventQueue, ReadEvent, ReadEventHandler, ReadEventQueue, TestApp,
+    TestFileReader, TestTime,
 };
 use crate::master::{
     AuthKey, BlockNumber, CommandError, CommandHeaders, CommandMode, DeadBandHeader, DirReadConfig,
     FileCredentials, FileError, FileHandle, FileInfo, FileMode, FileReadConfig, MasterConfig,
-    OpenFile, ReadRequest, Request, TaskError, TimeSyncError, TimeSyncProcedure,
+    OpenFile, ReadRequest, ReadType, Request, TaskError, TimeSyncError, TimeSyncProcedure,
 };
 use crate::transport::{
     to_response, Fragment, FragmentInfo, LinkLayerMessage, LinkLayerMessageType, Outbound,
@@ -63,7 +64,7 @@ use crate::transport::{
 };
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
-use crate::util::test_support::{poll_once, Progress, WallClockBound};
+use crate::util::test_support::{poll_once, Progress, Sent, WallClockBound};
 
 /// The address of the association's outstation
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
@@ -81,6 +82,25 @@ type Core = MasterCore<TestApp, TestCompletions>;
 /// for each response whatever `config` says
 pub(crate) fn create_association(config: AssociationConfig) -> MasterHarness {
     create_association_with_time(config, TestTime::Clock)
+}
+
+/// A master with an association with `config`, as [`create_association`] makes it, that finished
+/// the default startup, which [`MasterHarness::startup_procedure`] answers; checks the callbacks
+/// startup made, in order, and examines them, so the test sees only what follows. Returns the
+/// sequence of the association's next request
+pub(crate) fn started_association(config: AssociationConfig) -> (MasterHarness, Sequence) {
+    let mut harness = create_association(config);
+    let mut seq = Sequence::default();
+    harness.startup_procedure(&mut seq);
+    assert_eq!(
+        harness.read_events.pop(),
+        [
+            ReadEvent::BeginFragment(ReadType::StartupIntegrity),
+            ReadEvent::EndFragment(ReadType::StartupIntegrity),
+        ]
+    );
+    assert_eq!(harness.assoc_events.pop(), startup_events(0));
+    (harness, seq)
 }
 
 /// Like [`create_association`], with the association's application telling the time as `time`
@@ -103,13 +123,6 @@ pub(crate) fn create_association_as_configured(
     time: TestTime,
 ) -> MasterHarness {
     MasterHarness::new(config, TestApp::new().time(time))
-}
-
-/// What the master transmitted
-#[derive(Debug, PartialEq)]
-pub(crate) enum Sent {
-    Fragment(Vec<u8>),
-    LinkStatusRequest,
 }
 
 /// A transmission: what it was, the outstation it went to, and when on the test clock
@@ -486,11 +499,30 @@ impl MasterHarness {
     pub(crate) fn advance(&mut self, duration: Duration) {
         let mut progress = Progress::new("advance");
         let target = self.elapsed.saturating_add(duration);
-        while let Some(due) = self.deadline.filter(|due| due.to_elapsed() <= target) {
-            self.elapsed = self.elapsed.max(due.to_elapsed());
-            self.run_until_idle(&mut progress);
+        while !self.step(target, &mut progress) {}
+    }
+
+    /// Move the test clock one step toward `target`, the time since the clock started: to the
+    /// core's next deadline if it's due by then, polling the core there, and otherwise to `target`,
+    /// without polling it. Returns whether the clock reached `target` without polling, so a test
+    /// can look at what each poll did on the way
+    pub(crate) fn step_toward(&mut self, target: Duration) -> bool {
+        self.step(target, &mut Progress::new("step_toward"))
+    }
+
+    fn step(&mut self, target: Duration, progress: &mut Progress) -> bool {
+        let target_time = MonotonicTime::from_elapsed(target);
+        match self.deadline.filter(|due| *due <= target_time) {
+            Some(due) => {
+                self.elapsed = self.elapsed.max(due.to_elapsed());
+                self.run_until_idle(progress);
+                false
+            }
+            None => {
+                self.elapsed = self.elapsed.max(target);
+                true
+            }
         }
-        self.elapsed = target;
     }
 
     /// Move the test clock to the core's next deadline and run the core there, as a driver
@@ -551,12 +583,14 @@ impl MasterHarness {
         );
     }
 
+    /// Expect `expected` sent now, then answer it with `response`
     pub(crate) fn expect_write_and_respond(&mut self, expected: &[u8], response: &[u8]) {
         self.expect_write(expected);
         self.process_response(response);
     }
 
-    pub(crate) fn read_and_expect_write(&mut self, response: &[u8], expected: &[u8]) {
+    /// Hand the core `response`, then expect `expected` sent at once
+    pub(crate) fn respond_and_expect(&mut self, response: &[u8], expected: &[u8]) {
         self.process_response(response);
         self.expect_write(expected);
     }
@@ -569,47 +603,50 @@ impl MasterHarness {
     }
 
     /// Expect the next transmission the test hasn't looked at to be `expected`, sent to the
-    /// association's outstation
+    /// association's outstation at the time the test clock reads now. A request sent at an earlier
+    /// deadline that a test moved the clock past fails as one sent late does
     pub(crate) fn expect_write(&mut self, expected: &[u8]) {
         self.expect_write_to(self.address, expected);
     }
 
     /// Like [`Self::expect_write`], sent to the outstation at `to`
     pub(crate) fn expect_write_to(&mut self, to: EndpointAddress, expected: &[u8]) {
-        let next = self.sent.pop_front().map(|x| (x.to, x.sent));
-        assert_eq!(next, Some((to, Sent::Fragment(expected.to_vec()))));
+        self.expect_sent(to, Sent::Fragment(expected.to_vec()));
     }
 
-    /// Like [`Self::expect_write`], sent when the test clock read `at`
-    pub(crate) fn expect_write_at(&mut self, at: Duration, expected: &[u8]) {
-        let expected = Transmission {
-            to: self.address,
-            at,
-            sent: Sent::Fragment(expected.to_vec()),
-        };
-        assert_eq!(self.sent.pop_front(), Some(expected));
+    /// Like [`Self::expect_write`], for a link status request
+    pub(crate) fn expect_link_status_request(&mut self) {
+        self.expect_sent(self.address, Sent::LinkStatusRequest);
     }
 
-    /// Expect the next transmission the test hasn't looked at to be a link status request to the
-    /// association's outstation, sent when the test clock read `at`
-    pub(crate) fn expect_link_status_at(&mut self, at: Duration) {
+    /// Expect the next transmission the test hasn't looked at to be `sent` to `to`, now
+    fn expect_sent(&mut self, to: EndpointAddress, sent: Sent) {
         let expected = Transmission {
-            to: self.address,
-            at,
-            sent: Sent::LinkStatusRequest,
+            to,
+            at: self.elapsed,
+            sent,
         };
         assert_eq!(self.sent.pop_front(), Some(expected));
     }
 
     /// The master sent nothing the test hasn't looked at
-    pub(crate) fn assert_no_events(&mut self) {
+    pub(crate) fn expect_nothing_sent(&mut self) {
         assert_eq!(self.sent.front(), None);
     }
 
-    /// Run the core for `duration` and check that it sends nothing
-    pub(crate) fn expect_idle_for(&mut self, duration: Duration) {
+    /// Run the core for `duration` and check that it sends nothing, not even a link status request,
+    /// and makes no read or association callback meanwhile. Unlike the outstation harness's, it
+    /// leaves callbacks made before it to the test
+    pub(crate) fn expect_silence_for(&mut self, duration: Duration) {
+        let callbacks = self.callbacks_received();
         self.advance(duration);
-        self.assert_no_events();
+        self.expect_nothing_sent();
+        assert_eq!(self.callbacks_received(), callbacks);
+    }
+
+    /// How many read and association callbacks the test hasn't popped yet
+    fn callbacks_received(&self) -> (usize, usize) {
+        (self.read_events.len(), self.assoc_events.len())
     }
 }
 

@@ -6,15 +6,12 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use scursor::WriteCursor;
-
-use crate::app::format::free_format::FreeFormat;
-use crate::app::format::write::HeaderWriter;
 use crate::app::{FileStatus, FunctionCode, Group70Var4, Group70Var5, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorKind;
 use crate::master::session::core_harness::{create_association, MasterHarness};
 use crate::master::test_fixtures::Slot;
+use crate::master::tests::harness::requests::free_format_response;
 use crate::master::tests::harness::AssocInfoEvent;
 use crate::master::{FileAction, FileError, FileReader, TaskError, TaskType};
 use crate::util::test_support::named_case;
@@ -153,8 +150,8 @@ pub(super) fn file_status_response(
     max_block_size: u16,
     status_code: FileStatus,
 ) -> Vec<u8> {
-    response(
-        seq,
+    free_format_response(
+        Sequence::new(seq),
         &Group70Var4 {
             file_handle,
             file_size,
@@ -172,42 +169,12 @@ pub(super) fn file_transport_response(
     block_number: u32,
     file_data: &[u8],
 ) -> Vec<u8> {
-    response(
-        seq,
+    free_format_response(
+        Sequence::new(seq),
         &Group70Var5 {
             file_handle,
             block_number,
             file_data,
         },
     )
-}
-
-pub(super) fn no_object_response(seq: u8) -> Vec<u8> {
-    [fir_and_fin(seq), 0x81, 0x00, 0x00].to_vec()
-}
-
-pub(crate) fn response<T: FreeFormat>(seq: u8, variation: &T) -> Vec<u8> {
-    let mut response = [fir_and_fin(seq), 0x81, 0x00, 0x00].to_vec();
-
-    let mut buffer: [u8; 64] = [0; 64];
-    let mut cursor = WriteCursor::new(&mut buffer);
-    let mut writer = HeaderWriter::new(&mut cursor);
-    writer.write_free_format(variation).unwrap();
-
-    response.extend_from_slice(cursor.written());
-
-    response
-}
-
-pub(crate) fn request<T: FreeFormat>(function: FunctionCode, seq: u8, variation: &T) -> Vec<u8> {
-    let mut response = [fir_and_fin(seq), function.as_u8()].to_vec();
-
-    let mut buffer: [u8; 64] = [0; 64];
-    let mut cursor = WriteCursor::new(&mut buffer);
-    let mut writer = HeaderWriter::new(&mut cursor);
-    writer.write_free_format(variation).unwrap();
-
-    response.extend_from_slice(cursor.written());
-
-    response
 }

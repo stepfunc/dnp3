@@ -47,12 +47,13 @@ use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
 use crate::master::error::{CommandResponseError, TaskErrorKind};
 use crate::master::session::core_harness::{
-    create_association_with_time, MasterHarness, Sent, Transmission,
+    create_association_with_time, MasterHarness, Transmission,
 };
 use crate::master::tests::harness::requests::{analog_event, response};
 use crate::master::tests::harness::{AssocInfoEvent, Entry, Log, ReadEvent, TestApp, TestTime};
 use crate::master::tests::outcomes::{Kind, Pending, Reply, MALFORMED, OTHER, OUTSTATION, UNKNOWN};
 use crate::master::{Classes, ReadType, TaskType};
+use crate::util::test_support::Sent;
 
 /// The response timeout the harness configures, in milliseconds
 const TIMEOUT: u64 = 1000;
@@ -62,6 +63,10 @@ const TICK: u64 = 7;
 const FINAL_WAIT: u64 = 143 * TICK;
 
 const RESTART: u8 = 0x80;
+
+const fn millis(ms: u64) -> Duration {
+    Duration::from_millis(ms)
+}
 const BAD_REQUEST_ERRORS: u8 = 0x07;
 
 /// The task under test
@@ -894,8 +899,8 @@ enum ReplyObs {
     None,
     /// no reply yet
     Pending,
-    /// the reply, and the milliseconds since the task started
-    Done(Reply, u64),
+    /// the reply, and the time since the task started
+    Done(Reply, Duration),
 }
 
 /// A case run against the master, with the model's expected outcome for every step
@@ -918,7 +923,7 @@ impl Run {
             return Err(TestCaseError::fail("the task never ended"));
         };
         let expected = match self.task {
-            Task::User(kind) => ReplyObs::Done(ending.end.reply(kind), ending.time),
+            Task::User(kind) => ReplyObs::Done(ending.end.reply(kind), millis(ending.time)),
             Task::StartupIntegrity => ReplyObs::None,
         };
         prop_assert_eq!(&self.reply, &expected);
@@ -985,12 +990,11 @@ impl Master {
         self.note_reply();
     }
 
-    /// Wait `ms` milliseconds, noting to the millisecond the time the requester's reply arrives:
-    /// a reply that arrives during a millisecond, as at a deadline that isn't on a whole
-    /// millisecond, is noted at its end
+    /// Wait `ms` milliseconds, noting the exact time the requester's reply arrives: the master is
+    /// polled only at its deadlines, and the reply is looked for after each
     fn wait(&mut self, ms: u64) {
-        for _ in 0..ms {
-            self.harness.advance(Duration::from_millis(1));
+        let target = self.harness.elapsed().saturating_add(millis(ms));
+        while !self.harness.step_toward(target) {
             self.note_reply();
         }
     }
@@ -1000,8 +1004,7 @@ impl Master {
         let Some(reply) = self.pending.as_ref().and_then(Pending::take) else {
             return;
         };
-        let elapsed = self.harness.elapsed().as_millis();
-        self.reply = ReplyObs::Done(reply, u64::try_from(elapsed).unwrap());
+        self.reply = ReplyObs::Done(reply, self.harness.elapsed());
         self.pending = None;
     }
 
@@ -1289,6 +1292,8 @@ fn the_model_accepts_the_master_and_rejects_known_wrong_outcomes() {
     let task = Task::User(Kind::Read);
     let mut run = execute(task, &read_with_a_rejected_fragment());
     run.check().unwrap();
+    // the read ends with its last fragment, which arrives after two waits of a TICK
+    let ended = millis(14);
 
     // the model's expectation, written out
     let read = ReadType::SinglePoll;
@@ -1317,7 +1322,7 @@ fn the_model_accepts_the_master_and_rejects_known_wrong_outcomes() {
             ..StepObs::default()
         }
     );
-    assert_eq!(run.reply, ReplyObs::Done(Reply::Read(Ok(())), 2 * TICK));
+    assert_eq!(run.reply, ReplyObs::Done(Reply::Read(Ok(())), ended));
     assert_eq!(
         run.probe,
         StepObs {
@@ -1346,7 +1351,7 @@ fn the_model_accepts_the_master_and_rejects_known_wrong_outcomes() {
     // failing the read for the request error, though it returned data
     let rejected = TaskErrorKind::RejectedByIin2(Iin::new(Iin1::new(0), Iin2::new(0x02))).into();
     run.observed[2].info = vec![AssocInfoEvent::TaskFailure(TaskType::UserRead, rejected)];
-    run.reply = ReplyObs::Done(Reply::Read(Err(rejected)), 2 * TICK);
+    run.reply = ReplyObs::Done(Reply::Read(Err(rejected)), ended);
     run.check().unwrap_err();
 }
 
@@ -1382,7 +1387,7 @@ fn a_read_fragment_breaking_a_fir_rule_and_the_fin_con_rule_fails_for_the_fir_ru
         run.reply,
         ReplyObs::Done(
             Reply::Read(Err(TaskErrorKind::NeverReceivedFir.into())),
-            TICK
+            millis(TICK)
         )
     );
 
@@ -1390,7 +1395,7 @@ fn a_read_fragment_breaking_a_fir_rule_and_the_fin_con_rule_fails_for_the_fir_ru
     run.observed[1].info = vec![failed(TaskErrorKind::NonFinWithoutCon)];
     run.reply = ReplyObs::Done(
         Reply::Read(Err(TaskErrorKind::NonFinWithoutCon.into())),
-        TICK,
+        millis(TICK),
     );
     run.check().unwrap_err();
 }
@@ -1426,13 +1431,13 @@ fn a_rejected_response_with_malformed_objects_fails_as_rejected() {
     );
     assert_eq!(
         run.reply,
-        ReplyObs::Done(Reply::Restart(Err(rejected)), TICK)
+        ReplyObs::Done(Reply::Restart(Err(rejected)), millis(TICK))
     );
 
     // failing it for the malformed objects instead
     let malformed = ObjectParseError::InsufficientBytes.into();
     run.observed[1].info = vec![failed(malformed)];
-    run.reply = ReplyObs::Done(Reply::Restart(Err(malformed)), TICK);
+    run.reply = ReplyObs::Done(Reply::Restart(Err(malformed)), millis(TICK));
     run.check().unwrap_err();
 }
 
@@ -1498,7 +1503,10 @@ fn the_model_rejects_a_missing_confirm_of_a_control_response() {
     let mut run = execute(task, &[response]);
     run.check().unwrap();
     assert_eq!(run.observed[1].writes, vec![Write::Confirm(0)]);
-    assert_eq!(run.reply, ReplyObs::Done(Reply::Command(Ok(())), TICK));
+    assert_eq!(
+        run.reply,
+        ReplyObs::Done(Reply::Command(Ok(())), millis(TICK))
+    );
 
     run.observed[1].writes.clear();
     run.check().unwrap_err();

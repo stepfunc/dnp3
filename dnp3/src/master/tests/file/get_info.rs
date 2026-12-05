@@ -6,12 +6,13 @@
 
 use crate::app::{
     FileStatus, FileType, FunctionCode, Group70Var2, Group70Var7, PermissionSet, Permissions,
-    Timestamp,
+    Sequence, Timestamp,
 };
 use crate::master::error::TaskErrorKind;
 use crate::master::file::FileErrorKind;
 use crate::master::session::core_harness::MasterHarness;
 use crate::master::test_fixtures::Slot;
+use crate::master::tests::harness::requests::free_format_response;
 use crate::master::{FileError, FileInfo, TaskType};
 
 /// GET_FILE_INFO of "f.txt" with sequence 0
@@ -41,8 +42,8 @@ fn get_info_with_response(
 #[test]
 fn get_info_sends_the_file_name_and_returns_the_information() {
     let mut harness = super::quiet_association();
-    let response = super::response(
-        0,
+    let response = free_format_response(
+        Sequence::new(0),
         &Group70Var7 {
             file_type: FileType::File,
             file_size: 1234,
@@ -84,8 +85,8 @@ fn get_info_fails_on_a_response_without_the_information() {
         ),
         (
             "unexpected variation",
-            super::response(
-                0,
+            free_format_response(
+                Sequence::new(0),
                 &Group70Var2 {
                     auth_key: 1,
                     user_name: "",

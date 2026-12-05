@@ -113,12 +113,12 @@ impl Requester {
         let request = [&[control, function], objects].concat();
         self.harness.send_and_process(&request);
         let iin2 = if responds(function) {
-            let response = self.harness.expect_write();
+            let response = self.harness.next_response();
             assert_eq!(response[0], control);
             assert_eq!(response[1], 0x81);
             Some(Iin2::new(response[3]))
         } else {
-            self.harness.expect_no_response();
+            self.harness.expect_nothing_sent();
             None
         };
         let events = self

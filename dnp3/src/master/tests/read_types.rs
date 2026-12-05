@@ -11,11 +11,11 @@ use std::time::Duration;
 use crate::app::{ControlField, Iin, Iin1, Iin2, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::request::EventClasses;
-use crate::master::session::core_harness::{create_association, MasterHarness};
+use crate::master::session::core_harness::{create_association, started_association};
 use crate::master::tests::harness::link::{fragment, LinkHarness, OUTSTATION};
 use crate::master::tests::harness::requests::*;
 use crate::master::tests::harness::{ReadEvent, ReadEventHandler, TestApp};
-use crate::master::{Classes, ReadType};
+use crate::master::ReadType;
 use crate::util::test_support::watchdog;
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -37,16 +37,6 @@ fn fragment_with_data(read_type: ReadType) -> Vec<ReadEvent> {
         ReadEvent::AnalogInput,
         ReadEvent::EndFragment(read_type),
     ]
-}
-
-/// A master with an association with `config` that finished its startup, without the callbacks
-/// startup made; returns the sequence of its next request
-fn started(config: AssociationConfig) -> (MasterHarness, Sequence) {
-    let mut seq = Sequence::default();
-    let mut harness = create_association(config);
-    harness.startup_procedure(&mut seq);
-    harness.read_events.pop();
-    (harness, seq)
 }
 
 // catches the startup integrity poll's response reported as another kind of read
@@ -79,9 +69,9 @@ fn event_scan_reports_periodic_poll() {
         event_scan_on_events_available: EventClasses::all(),
         ..Default::default()
     };
-    let (mut harness, mut seq) = started(config);
+    let (mut harness, mut seq) = started_association(config);
 
-    harness.read_and_expect_write(
+    harness.respond_and_expect(
         &unsol_null_custom_iin(seq, CLASS_1_EVENTS),
         &unsol_confirm(seq),
     );
@@ -93,9 +83,8 @@ fn event_scan_reports_periodic_poll() {
         ]
     );
 
-    let class1 = Classes::new(false, EventClasses::new(true, false, false));
     harness.expect_write_and_respond(
-        &class_scan_request(class1, seq),
+        &class_scan_request(class(1), seq),
         &response_with_data(seq.increment()),
     );
 
@@ -108,11 +97,11 @@ fn event_scan_reports_periodic_poll() {
 // catches a periodic poll's response reported as another kind of read
 #[test]
 fn periodic_poll_reports_periodic_poll() {
-    let (mut harness, mut seq) = started(AssociationConfig::default());
+    let (mut harness, mut seq) = started_association(AssociationConfig::default());
     harness.add_poll(class_0(), SECOND);
 
     harness.advance(SECOND);
-    harness.expect_write_at(SECOND, &class_0_request(seq));
+    harness.expect_write(&class_0_request(seq));
     harness.process_response(&response_with_data(seq.increment()));
 
     assert_eq!(
@@ -124,7 +113,7 @@ fn periodic_poll_reports_periodic_poll() {
 // catches a user read's response reported as another kind of read
 #[test]
 fn single_read_reports_single_poll() {
-    let (mut harness, mut seq) = started(AssociationConfig::default());
+    let (mut harness, mut seq) = started_association(AssociationConfig::default());
 
     let read = harness.read(class_0());
     harness.expect_write_and_respond(&class_0_request(seq), &response_with_data(seq.increment()));
@@ -133,19 +122,6 @@ fn single_read_reports_single_poll() {
     assert_eq!(
         harness.read_events.pop(),
         fragment_with_data(ReadType::SinglePoll)
-    );
-}
-
-// catches an unsolicited response reported as another kind of read
-#[test]
-fn unsolicited_response_reports_unsolicited() {
-    let (mut harness, seq) = started(AssociationConfig::default());
-
-    harness.read_and_expect_write(&unsol_with_data(seq, 7, false), &unsol_confirm(seq));
-
-    assert_eq!(
-        harness.read_events.pop(),
-        fragment_with_data(ReadType::Unsolicited)
     );
 }
 

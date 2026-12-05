@@ -7,9 +7,9 @@
 //! Test support shared across the crate: the configuration every property runs with
 //! ([`proptest_config`]), the wall-clock watchdog and the paused runtime, the wall-clock bound of a
 //! synchronous test ([`WallClockBound`]) and the poll budget of a synchronous core harness
-//! ([`Progress`]), table rows that name themselves when they fail ([`named_case`]), polling a
-//! future once,
-//! link frames, outstation and TLS configurations, and timelines of the states a listener reports
+//! ([`Progress`]) and what it records the core sending ([`Sent`]), table rows that name themselves
+//! when they fail ([`named_case`]), polling a future once, link frames, outstation and TLS
+//! configurations, and timelines of the states a listener reports
 
 use std::fmt::{Debug, Display};
 use std::future::Future;
@@ -51,6 +51,14 @@ pub(crate) const ACK_FROM_OUTSTATION: [u8; 10] =
 /// the link header of unconfirmed user data from outstation 1024 to master 1 holding 5 bytes
 pub(crate) const NULL_UNSOLICITED_HEADER: [u8; 10] =
     [0x05, 0x64, 0x0A, 0x44, 0x01, 0x00, 0x00, 0x04, 0x67, 0x88];
+
+/// What a synchronous core harness recorded its core transmitting: an application fragment, or a
+/// link status request
+#[derive(Debug, PartialEq)]
+pub(crate) enum Sent {
+    Fragment(Vec<u8>),
+    LinkStatusRequest,
+}
 
 /// An outstation application that keeps every default
 pub(crate) struct NullApplication;

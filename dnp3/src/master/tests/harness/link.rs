@@ -58,12 +58,6 @@ pub(crate) fn header_only(source: EndpointAddress, control: u8) -> Vec<u8> {
     ))
 }
 
-/// The application data of a frame written by the master, which carries a single segment
-pub(crate) fn app_data(frame: &[u8]) -> &[u8] {
-    // 10 header bytes, the transport header, then the data and its 2-byte CRC
-    &frame[11..frame.len().saturating_sub(2)]
-}
-
 /// A whole fragment from the master to `destination` in one segment with transport sequence `seq`
 fn request(destination: EndpointAddress, seq: u8, data: &[u8]) -> Vec<u8> {
     let header = Header::unconfirmed_user_data(true, destination.wrap(), MASTER.wrap());
@@ -216,7 +210,7 @@ impl LinkHarness {
     }
 
     /// Nothing happens on the connection for `duration`
-    pub(crate) async fn expect_idle_for(&mut self, duration: Duration) {
+    pub(crate) async fn expect_silence_for(&mut self, duration: Duration) {
         let next = tokio::time::timeout(duration, self.io.next_event()).await;
         assert_eq!(next.ok(), None);
     }

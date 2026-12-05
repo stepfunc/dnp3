@@ -10,9 +10,11 @@
 
 use crate::app::{ControlField, Iin, Sequence};
 use crate::master::association::AssociationConfig;
-use crate::master::session::core_harness::{create_association, MasterHarness};
+use crate::master::session::core_harness::{started_association, MasterHarness};
 use crate::master::test_objects::{RELATIVE_TIME_EVENT, SYNCHRONIZED_CTO, TRUNCATED_ANALOG_EVENT};
-use crate::master::tests::harness::requests::{response, unsol_confirm, unsol_with_data};
+use crate::master::tests::harness::requests::{
+    analog_event, response, unsol_confirm, unsol_with_data,
+};
 use crate::master::tests::harness::{AssocInfoEvent, ReadEvent};
 use crate::master::ReadType;
 use crate::util::test_support::named_case;
@@ -32,14 +34,9 @@ fn fragment(events: &[ReadEvent]) -> Vec<ReadEvent> {
     fragment
 }
 
-/// A master whose association finished its startup, without the callbacks startup made
+/// A master whose association finished its startup, with the callbacks startup made examined
 fn started() -> MasterHarness {
-    let mut seq = Sequence::default();
-    let mut harness = create_association(AssociationConfig::default());
-    harness.startup_procedure(&mut seq);
-    harness.read_events.pop();
-    harness.assoc_events.pop();
-    harness
+    started_association(AssociationConfig::default()).0
 }
 
 /// Process an unsolicited response that the master must discard, then a valid one. The confirm of
@@ -48,7 +45,7 @@ fn expect_discarded(harness: &mut MasterHarness, response: &[u8]) {
     harness.process_response(response);
 
     let next = Sequence::new(10);
-    harness.read_and_expect_write(&unsol_with_data(next, 42, false), &unsol_confirm(next));
+    harness.respond_and_expect(&unsol_with_data(next, 42, false), &unsol_confirm(next));
 
     assert_eq!(
         harness.read_events.pop(),
@@ -111,11 +108,13 @@ struct Processed<'a> {
     events: &'static [ReadEvent],
 }
 
-// catches a valid unsolicited response that isn't confirmed, or whose callbacks don't match its
-// headers: none for a null response, a binary input for relative time after a CTO, and one call
-// per header for empty relative time headers, which need no CTO
+// catches a valid unsolicited response that isn't confirmed, reported as another kind of read, or
+// whose callbacks don't match its headers: none for a null response, an analog input for an analog
+// event, a binary input for relative time after a CTO, and one call per header for empty relative
+// time headers, which need no CTO
 #[test]
 fn valid_unsolicited_responses_are_processed_and_confirmed() {
+    let analog = analog_event(0x00, 7);
     // g2v3 and g4v3 with a count of 0, with a one-byte then a two-byte count and prefix
     let empty_relative_time: [&[u8]; 4] = [
         &[0x02, 0x03, 0x17, 0x00],
@@ -128,6 +127,11 @@ fn valid_unsolicited_responses_are_processed_and_confirmed() {
             name: "null",
             objects: &[],
             events: &[],
+        },
+        Processed {
+            name: "an analog input event",
+            objects: &[&analog],
+            events: &[ReadEvent::AnalogInput],
         },
         Processed {
             name: "relative time after a CTO",
@@ -151,8 +155,7 @@ fn valid_unsolicited_responses_are_processed_and_confirmed() {
             let mut harness = started();
             let seq = Sequence::new(3);
 
-            harness
-                .read_and_expect_write(&unsol_with_objects(seq, case.objects), &unsol_confirm(seq));
+            harness.respond_and_expect(&unsol_with_objects(seq, case.objects), &unsol_confirm(seq));
 
             assert_eq!(harness.read_events.pop(), fragment(case.events));
             assert_eq!(
@@ -170,8 +173,8 @@ fn duplicate_unsolicited_response_is_confirmed_without_processing() {
     let mut harness = started();
     let seq = Sequence::new(3);
 
-    harness.read_and_expect_write(&unsol_with_data(seq, 42, false), &unsol_confirm(seq));
-    harness.read_and_expect_write(&unsol_with_data(seq, 42, false), &unsol_confirm(seq));
+    harness.respond_and_expect(&unsol_with_data(seq, 42, false), &unsol_confirm(seq));
+    harness.respond_and_expect(&unsol_with_data(seq, 42, false), &unsol_confirm(seq));
 
     assert_eq!(
         harness.read_events.pop(),
@@ -190,7 +193,7 @@ fn duplicate_unsolicited_response_is_confirmed_without_processing() {
     let next = Sequence::new(4);
     for (seq, value) in [(seq, 43), (next, 43)] {
         named_case(format!("{seq:?} {value}"), || {
-            harness.read_and_expect_write(&unsol_with_data(seq, value, false), &unsol_confirm(seq));
+            harness.respond_and_expect(&unsol_with_data(seq, value, false), &unsol_confirm(seq));
             assert_eq!(
                 harness.read_events.pop(),
                 fragment(&[ReadEvent::AnalogInput])
@@ -210,7 +213,7 @@ fn invalid_unsolicited_response_does_not_replace_the_last_accepted_one() {
     let mut harness = started();
     let accepted = Sequence::new(3);
 
-    harness.read_and_expect_write(
+    harness.respond_and_expect(
         &unsol_with_data(accepted, 42, false),
         &unsol_confirm(accepted),
     );
@@ -219,7 +222,7 @@ fn invalid_unsolicited_response_does_not_replace_the_last_accepted_one() {
         &[TRUNCATED_ANALOG_EVENT],
     ));
     // the next write confirms the duplicate, so the invalid response wasn't confirmed
-    harness.read_and_expect_write(
+    harness.respond_and_expect(
         &unsol_with_data(accepted, 42, false),
         &unsol_confirm(accepted),
     );
@@ -243,7 +246,7 @@ fn cto_in_a_previous_unsolicited_response_does_not_apply() {
     let mut harness = started();
     let seq = Sequence::new(3);
 
-    harness.read_and_expect_write(
+    harness.respond_and_expect(
         &unsol_with_objects(seq, &[SYNCHRONIZED_CTO]),
         &unsol_confirm(seq),
     );
@@ -275,7 +278,7 @@ fn unsolicited_response_without_con_is_processed_without_confirm() {
     harness.process_response(&response);
     // the next write confirms the next response, so the first one wasn't confirmed
     let next = Sequence::new(4);
-    harness.read_and_expect_write(&unsol_with_data(next, 43, false), &unsol_confirm(next));
+    harness.respond_and_expect(&unsol_with_data(next, 43, false), &unsol_confirm(next));
 
     let mut events = fragment(&[ReadEvent::AnalogInput]);
     events.extend(fragment(&[ReadEvent::AnalogInput]));

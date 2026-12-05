@@ -8,7 +8,6 @@
 //! bytes of the response it repeats, whatever was built in either slot since
 
 use crate::app::control::CommandStatus;
-use crate::app::measurement::*;
 use crate::app::{BufferSize, FunctionCode};
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::*;
@@ -31,24 +30,6 @@ fn select_that_does_not_fit(seq: u8) -> Vec<u8> {
     select
 }
 
-/// class 1 binary inputs 0 to `count - 1`, each updated to true with an event
-fn add_binary_events(db: &mut Database, count: u16) {
-    for index in 0..count {
-        db.add(
-            index,
-            Some(EventClass::Class1),
-            BinaryInputConfig::default(),
-        );
-    }
-    for index in 0..count {
-        db.update(
-            index,
-            &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
-            UpdateOptions::default(),
-        );
-    }
-}
-
 fn set_processing_delay(harness: &CoreHarness, delay: u16) {
     harness.application_data.lock().unwrap().processing_delay = delay;
 }
@@ -69,7 +50,7 @@ fn events_database() -> DatabaseConfig {
 fn two_fragment_harness() -> (CoreHarness, Vec<u8>, Vec<u8>) {
     let mut harness = new_harness_with(min_fragment_config(), events_database());
     let count = EVENTS_IN_MIN_FRAGMENT + 1;
-    harness.transaction(|db| add_binary_events(db, count));
+    harness.transaction(|db| add_binaries(db, count, count));
 
     let first = with_objects(
         response_header(FIR_CON, iin1::RESTART | iin1::CLASS_1, 0),
@@ -101,7 +82,7 @@ fn partial_unsolicited_response_is_resent_byte_for_byte() {
     let mut harness = new_unsolicited_harness(config, events_database());
 
     let count = EVENTS_IN_MIN_FRAGMENT + 1;
-    harness.transaction(|db| add_binary_events(db, count));
+    harness.transaction(|db| add_binaries(db, count, count));
     let first = unsolicited(1, iin1::RESTART | iin1::CLASS_1, &g2v1_events(0..count - 1));
     assert_eq!(first.len(), <BufferSize>::MIN);
     harness.expect_response(&first);
@@ -244,10 +225,10 @@ fn no_ack_request_clears_the_response_and_the_next_request_rebuilds_it() {
     let no_ack = g41v2_control(FunctionCode::DirectOperateNoResponse, 1, 7);
     harness.send_and_process(&no_ack);
     harness.check_events(&operated(OperateType::DirectOperateNoAck));
-    harness.expect_no_response();
+    harness.expect_nothing_sent();
     harness.send_and_process(&no_ack);
     harness.check_no_events();
-    harness.expect_no_response();
+    harness.expect_nothing_sent();
 
     // the DELAY_MEASURE isn't the last request any more, so it's answered again
     set_processing_delay(&harness, 0x5678);

@@ -68,7 +68,7 @@ fn outstation_without_keep_alive_sends_nothing_while_idle_and_still_answers() {
     let mut harness = new_harness(without_keep_alive(get_default_config()));
 
     harness.advance(LONG_IDLE);
-    harness.expect_no_response();
+    harness.expect_nothing_sent();
     harness.check_no_events();
 
     harness.test_request_response(&read_class_0(0), &empty_response(0, 0));
