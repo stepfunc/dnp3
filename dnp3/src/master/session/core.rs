@@ -5,11 +5,15 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::future::Future;
+use std::num::NonZeroU16;
 use std::time::Duration;
 
+#[cfg(test)]
+use super::phase::Payload;
 use super::phase::{Phase, PollOutcome};
-use crate::app::{BufferSize, FunctionCode, Period};
-use crate::link::EndpointAddress;
+use crate::app::{FunctionCode, Period};
+use crate::decode::CoreDecodeLevel;
+use crate::link::{EndpointAddress, LinkRole};
 use crate::master::association::{AssociationConfig, AssociationEntry, AssociationMap};
 use crate::master::completion::Completions;
 use crate::master::error::{
@@ -36,15 +40,19 @@ use crate::master::tasks::time::PendingTimeSync;
 use crate::master::tasks::{OneShot, Task, TaskSink};
 use crate::master::{
     AuthKey, BlockNumber, DeadBandHeader, DirReadConfig, FileCredentials, FileError, FileHandle,
-    FileInfo, FileReadConfig, MasterApplication, OpenFile, Request, TaskError,
+    FileInfo, FileReadConfig, MasterApplication, MasterConfig, OpenFile, Request, TaskError,
 };
-use crate::transport::{FragmentAddr, Outbound, TransportResponse};
+use crate::phys::PhysAddr;
+#[cfg(test)]
+use crate::transport::real::writer::Transmission;
+use crate::transport::real::writer::{Chunk, FrameFormatter};
+use crate::transport::{FragmentAddr, TransportResponse};
 use crate::util::buffer::Buffer;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
 
 /// Sans-I/O DNP3 master application layer: the associations, their scheduler, the task in
-/// progress and the transmit buffer.
+/// progress, the transmit buffer and the formatter of the link frames that carry it.
 ///
 /// It has no clock: the driver passes the time into each call. Nor does it know how requesters
 /// wait for their results: each request carries a sink of the family `S`, which the core
@@ -57,16 +65,27 @@ use crate::util::end::EndReason;
 pub(crate) struct MasterCore<A: MasterApplication, S: Completions> {
     phase: Phase<A, S>,
     tx: Buffer,
+    formatter: FrameFormatter,
+    level: CoreDecodeLevel,
     associations: AssociationMap<A, S>,
 }
 
 impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
-    pub(crate) fn new(tx_buffer_size: BufferSize<249, 2048>) -> Self {
+    /// A core with `config`'s address and transmit buffer, logging nothing until
+    /// [`Self::set_decode_level`]
+    pub(crate) fn new(config: &MasterConfig) -> Self {
         Self {
             phase: Phase::new(),
-            tx: tx_buffer_size.create_buffer(),
+            tx: config.tx_buffer_size.create_buffer(),
+            formatter: FrameFormatter::new(LinkRole::Master, config.master_address),
+            level: CoreDecodeLevel::default(),
             associations: AssociationMap::new(),
         }
+    }
+
+    /// Log what is sent at `level` from now on
+    pub(crate) fn set_decode_level(&mut self, level: CoreDecodeLevel) {
+        self.level = level;
     }
 
     #[cfg(test)]
@@ -82,8 +101,10 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
     }
 
     /// Start communicating at `now`, once a connection is up, starting the master if it hasn't.
-    /// Poll deadlines and demands carry over from the session before
+    /// Poll deadlines and demands carry over from the session before, and the transport sequence
+    /// starts over
     pub(super) fn begin_session(&mut self, now: Now) {
+        self.formatter.reset();
         self.associations.begin_session(now);
     }
 
@@ -354,9 +375,20 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         self.phase.span().clone()
     }
 
+    /// What the transmission being sent sends and how far its frames have got, if one is, and the
+    /// transport sequence number the next frame it formats takes
+    #[cfg(test)]
+    pub(super) fn formatting(&self) -> (Option<(Payload, Transmission)>, u8) {
+        (self.phase.transmission(), self.formatter.next_seq())
+    }
+
     /// Drive the task in progress at `now`, or start the next one, returning a [`Transmit`]
-    /// borrow token to write, the deadline to wait on, or [`Output::Repoll`] when a task ended
-    /// without either.
+    /// borrow token with the next bytes to write, the deadline to wait on, or [`Output::Repoll`]
+    /// when a task ended without either.
+    ///
+    /// A transmission is formatted once, when it's first polled, and its frames one per poll. A
+    /// transmission that has started offers its next frame, or the same frame again if it wasn't
+    /// written, before anything else.
     ///
     /// Between sessions, it waits with no deadline: a poll that falls due waits for the next
     /// session, rather than waking the driver until then.
@@ -365,13 +397,19 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
             return Output::Wait(None);
         }
         self.associations.enter(now);
-        match self.phase.poll(&mut self.tx, &mut self.associations) {
+        let outcome = self.phase.poll(
+            &mut self.tx,
+            &mut self.formatter,
+            self.level,
+            &mut self.associations,
+        );
+        match outcome {
             PollOutcome::Repoll => Output::Repoll,
             PollOutcome::Wait(deadline) => Output::Wait(deadline),
-            PollOutcome::Transmit(outbound) => Output::Transmit(Transmit {
-                outbound,
-                phase: &mut self.phase,
-                associations: &mut self.associations,
+            PollOutcome::Transmit { len, destination } => Output::Transmit(Transmit {
+                core: self,
+                len,
+                destination,
             }),
         }
     }
@@ -404,7 +442,7 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
 /// Output of [`MasterCore::poll`].
 #[must_use]
 pub(super) enum Output<'a, A: MasterApplication, S: Completions> {
-    /// Transmit this payload, then call [`Transmit::sent`] once the write completes.
+    /// Write these bytes, then call [`Transmit::written`] once the write completes.
     Transmit(Transmit<'a, A, S>),
     /// Wait for input or a handle message, until this deadline if there is one: a response's,
     /// or, when no task is due, the time the next one is.
@@ -417,34 +455,46 @@ pub(super) enum Output<'a, A: MasterApplication, S: Completions> {
     Repoll,
 }
 
-/// Borrow token representing an outbound transmission in progress.
+/// Borrow token for the next bytes of a transmission to write.
 ///
 /// Holding `Transmit<'_, A, S>` borrows the [`MasterCore`], statically preventing `handle_input` or
-/// another `poll` while a write is underway. Call [`Self::sent`] once the write completes, or fail
-/// the task with [`MasterCore::fail_active`] if the write fails. Dropping `Transmit` without calling
-/// [`Self::sent`] leaves the transmission staged, so the next `poll` offers it again.
+/// another `poll` while a write is underway. Call [`Self::written`] once the write completes, or
+/// fail the task with [`MasterCore::fail_active`] if the write fails. Dropping `Transmit` without
+/// calling [`Self::written`] changes nothing, so the next `poll` offers the same bytes again.
 #[must_use]
 pub(super) struct Transmit<'a, A: MasterApplication, S: Completions> {
-    outbound: Outbound<'a>,
-    phase: &'a mut Phase<A, S>,
-    associations: &'a mut AssociationMap<A, S>,
+    core: &'a mut MasterCore<A, S>,
+    /// how many bytes the formatter holds ready
+    len: NonZeroU16,
+    destination: PhysAddr,
 }
 
 impl<'a, A: MasterApplication, S: Completions> Transmit<'a, A, S> {
-    /// The payload to write to the transport.
-    pub(super) fn outbound(&self) -> Outbound<'a> {
-        self.outbound
+    /// The next bytes to write, and where to: the same on every call until [`Self::written`]
+    pub(super) fn bytes(&self) -> Chunk<'_> {
+        Chunk {
+            bytes: self.core.formatter.bytes(self.len),
+            destination: self.destination,
+        }
     }
 
     /// The tracing span of the task that transmits, or none
     pub(super) fn span(&self) -> tracing::Span {
-        self.phase.span().clone()
+        self.core.span()
     }
 
-    /// Commit the state transition once the write completes at `now`, which starts the wait for
-    /// a response.
-    pub(super) fn sent(self, now: Now) {
-        self.associations.enter(now);
-        self.phase.sent(self.associations);
+    /// All of the bytes were written at `now`. After the last bytes of a transmission, commit it,
+    /// which starts the wait for a response, completes a command that expects none, or goes on
+    /// from a confirm.
+    ///
+    /// Returns the core while the transmission has bytes left, so the caller can poll it for the
+    /// next.
+    pub(super) fn written(self, now: Now) -> Option<&'a mut MasterCore<A, S>> {
+        let MasterCore {
+            phase,
+            associations,
+            ..
+        } = &mut *self.core;
+        phase.written(associations, now).then_some(self.core)
     }
 }

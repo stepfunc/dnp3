@@ -9,7 +9,7 @@ use std::mem::DropGuard;
 use tracing::Instrument;
 
 use super::core::{MasterCore, Output, Transmit};
-use crate::decode::DecodeLevel;
+use crate::decode::{DecodeLevel, PhysDecodeLevel};
 use crate::link::error::LinkFault;
 use crate::link::{EndpointAddress, LinkConfig};
 use crate::master::completion::Complete;
@@ -17,8 +17,8 @@ use crate::master::messages::{MasterMsg, Message, RequestMsg};
 use crate::master::poll::PollMsg;
 use crate::master::promise::PromiseFamily;
 use crate::master::{MasterApplication, MasterChannelConfig};
-use crate::phys::PhysLayer;
-use crate::transport::{RealTransport, Transport, TransportReader, TransportWriter};
+use crate::phys::{PhysLayer, WriteProgress};
+use crate::transport::{RealTransport, Transport, TransportReader};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::{MonotonicTime, Now, TokioClock};
 use crate::util::end::EndReason;
@@ -42,7 +42,7 @@ impl<A: MasterApplication> MasterTask<A> {
         config: MasterChannelConfig,
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
-        let core = MasterCore::new(config.master.tx_buffer_size);
+        let core = MasterCore::new(&config.master);
         Self::with_transport(
             initial_state,
             TokioClock::new(),
@@ -69,20 +69,20 @@ impl<A: MasterApplication, T: Transport> MasterTask<A, T> {
         config: MasterChannelConfig,
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
-        let (mut reader, writer) = crate::transport::create_transport_layer(
+        let mut reader = crate::transport::create_transport_layer(
             link_config,
             crate::link::LinkRole::Master,
             config.master.master_address,
             config.master.rx_buffer_size.value(),
         );
         reader.set_parse_options(config.master.parse_options());
+        core.set_decode_level(config.decode_level.into());
         core.start(Now::read(&clock));
         Self {
             core,
             driver: Driver {
                 clock,
                 reader,
-                writer,
                 control: TaskControl {
                     messages,
                     enabled,
@@ -151,7 +151,6 @@ impl<A: MasterApplication, T: Transport> MasterTask<A, T> {
 struct Driver<A: MasterApplication, T: Transport> {
     clock: TokioClock,
     reader: TransportReader<T>,
-    writer: TransportWriter<T>,
     control: TaskControl<A>,
 }
 
@@ -159,13 +158,15 @@ impl<A: MasterApplication, T: Transport> Driver<A, T> {
     /// Run a session of the core until an error or shutdown, then end it with that
     async fn run(&mut self, io: &mut PhysLayer, core: &mut Core<A>) -> RunError {
         core.begin_session(self.now());
+        // how much of the bytes being written this connection has taken
+        let mut progress = WriteProgress::default();
         loop {
             // a write or a wait sees a shutdown, but a task can end without either (a request
             // that can't be formatted), and tasks that keep doing so would never reach them
             if let Err(err) = self.check_shutdown() {
                 return self.end(core, err);
             }
-            if let Err(err) = self.step(io, core).await {
+            if let Err(err) = self.step(io, &mut progress, core).await {
                 return self.end(core, err);
             }
         }
@@ -197,11 +198,19 @@ impl<A: MasterApplication, T: Transport> Driver<A, T> {
     }
 
     /// Poll the core, and write what it stages or wait, in the span of its task
-    async fn step(&mut self, io: &mut PhysLayer, core: &mut Core<A>) -> Result<(), RunError> {
+    ///
+    /// `progress` is how much of the bytes the connection has taken, kept from one step to the
+    /// next.
+    async fn step(
+        &mut self,
+        io: &mut PhysLayer,
+        progress: &mut WriteProgress,
+        core: &mut Core<A>,
+    ) -> Result<(), RunError> {
         match core.poll(self.now()) {
             Output::Transmit(tx) => {
                 let span = tx.span();
-                self.transmit(io, tx).instrument(span).await
+                self.transmit(io, progress, tx).instrument(span).await
             }
             Output::Wait(deadline) => {
                 let span = core.span();
@@ -213,25 +222,27 @@ impl<A: MasterApplication, T: Transport> Driver<A, T> {
         }
     }
 
+    /// Write the transmission whose first bytes `tx` offers, starting where `progress` says
     async fn transmit(
         &mut self,
         io: &mut PhysLayer,
+        progress: &mut WriteProgress,
         tx: Transmit<'_, A, PromiseFamily>,
     ) -> Result<(), RunError> {
-        let write = self
-            .writer
-            .write_outbound(io, self.control.decode_level, tx.outbound());
         // a write can block on a peer that stops reading. Unlike the outstation's, it can't process
-        // other handle messages: the fragment borrows the core, and with it the associations they
-        // update. Biased, so a shutdown already requested writes nothing
-        tokio::select! {
+        // other handle messages: the transmission borrows the core, and with it the associations
+        // they update. Biased, so a shutdown already requested writes nothing. One race covers all
+        // the frames of a transmission: they only continue what was formatted, and never reach the
+        // scheduler
+        let level = self.control.decode_level.physical;
+        let write_result = tokio::select! {
             biased;
             _ = self.control.messages.wait_for_shutdown() => {
                 return Err(RunError::Stop(StopReason::Shutdown));
             }
-            res = write => res?,
-        }
-        tx.sent(self.now());
+            res = write_frames(io, progress, level, self.clock, tx) => res,
+        };
+        write_result.map_err(EndReason::from)?;
         Ok(())
     }
 
@@ -261,8 +272,36 @@ impl<A: MasterApplication, T: Transport> Driver<A, T> {
     }
 
     fn reset(&mut self) {
-        self.writer.reset();
         self.reader.reset();
+    }
+}
+
+/// Write the bytes `tx` offers and those the core offers after them, telling the core each time
+/// they're written, until the last bytes of the transmission are
+///
+/// `progress` records how much of the bytes being written the stream took, so a dropped call
+/// followed by another resumes them where it stopped. Each write first finishes a link-layer
+/// reply a dropped read left.
+async fn write_frames<A: MasterApplication>(
+    io: &mut PhysLayer,
+    progress: &mut WriteProgress,
+    level: PhysDecodeLevel,
+    clock: TokioClock,
+    mut tx: Transmit<'_, A, PromiseFamily>,
+) -> Result<(), std::io::Error> {
+    loop {
+        let chunk = tx.bytes();
+        io.write_frame(chunk.bytes, chunk.destination, progress, level)
+            .await?;
+        // nothing runs between the write and the next poll, so they share one reading
+        let now = Now::read(&clock);
+        let Some(core) = tx.written(now) else {
+            return Ok(());
+        };
+        let Output::Transmit(next) = core.poll(now) else {
+            return Ok(());
+        };
+        tx = next;
     }
 }
 
@@ -341,6 +380,7 @@ impl<A: MasterApplication> TaskControl<A> {
             }
             MasterMsg::SetDecodeLevel(level) => {
                 self.decode_level = level;
+                core.set_decode_level(level.into());
             }
             MasterMsg::GetDecodeLevel(promise) => {
                 promise.complete(Ok(self.decode_level));

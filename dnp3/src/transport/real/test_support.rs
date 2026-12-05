@@ -4,20 +4,21 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! Frames, a mock-I/O harness and delivered items shared by the transport reader and writer tests
+//! Frames, a mock-I/O harness and delivered items shared by the transport reader and formatter
+//! tests
 
 use std::time::Duration;
 
-use crate::decode::DecodeLevel;
+use crate::decode::{CoreDecodeLevel, DecodeLevel};
 use crate::link::header::{AnyAddress, ControlField, Header};
 use crate::link::{test_data, LinkConfig};
 use crate::link::{EndpointAddress, LinkRole};
 use crate::phys::{PhysAddr, PhysLayer};
 use crate::transport::real::reader::Reader;
-use crate::transport::real::writer::Writer;
+use crate::transport::real::writer::{FrameFormatter, Transmission};
 use crate::transport::real::RealTransport;
 use crate::transport::{
-    FragmentAddr, LinkLayerMessageType, Transport, TransportData, TransportRead, TransportWrite,
+    FragmentAddr, LinkLayerMessageType, Outbound, Transport, TransportData, TransportRead,
 };
 
 pub(super) const MASTER: EndpointAddress = EndpointAddress::raw(1);
@@ -33,11 +34,11 @@ pub(super) const REQUEST_LINK_STATUS: u8 = 0x49;
 pub(super) const ACK: u8 = 0x00;
 pub(super) const LINK_STATUS: u8 = 0x0B;
 
-pub(super) fn master() -> (Reader, Writer) {
+pub(super) fn master() -> Reader {
     RealTransport::new(LinkConfig::test(), LinkRole::Master, MASTER, 2048)
 }
 
-pub(super) fn outstation(self_address: bool) -> (Reader, Writer) {
+pub(super) fn outstation(self_address: bool) -> Reader {
     RealTransport::new(
         LinkConfig::test(),
         LinkRole::Outstation { self_address },
@@ -77,6 +78,43 @@ pub(super) fn segment(fir: bool, fin: bool, seq: u8, data: &[u8]) -> Vec<u8> {
 /// a link status request from the master to the outstation
 pub(super) fn link_status_request() -> Vec<u8> {
     header_only(true, REQUEST_LINK_STATUS, OUTSTATION.wrap(), MASTER)
+}
+
+/// `fragment` to the remote at `link`, with no physical address
+pub(super) fn fragment(link: EndpointAddress, fragment: &[u8]) -> Outbound<'_> {
+    Outbound::Fragment {
+        destination: FragmentAddr {
+            link,
+            phys: PhysAddr::NONE,
+        },
+        bytes: fragment,
+    }
+}
+
+/// a link status request to the remote at `link`, with no physical address
+pub(super) fn link_status_request_to(link: EndpointAddress) -> Outbound<'static> {
+    Outbound::LinkStatusRequest {
+        destination: FragmentAddr {
+            link,
+            phys: PhysAddr::NONE,
+        },
+    }
+}
+
+/// the frames `formatter` has ready, one after the other, for `outbound`, as a driver writes them
+pub(super) fn frames(formatter: &mut FrameFormatter, outbound: Outbound<'_>) -> Vec<Vec<u8>> {
+    let mut tx = Transmission::START;
+    let mut frames = Vec::new();
+    loop {
+        let len = formatter
+            .prepare(&mut tx, outbound, CoreDecodeLevel::default())
+            .unwrap();
+        frames.push(formatter.bytes(len).to_vec());
+        match tx.written() {
+            Some(next) => tx = next,
+            None => return frames,
+        }
+    }
 }
 
 /// the bytes written to the mock since the last call
@@ -121,20 +159,18 @@ impl From<TransportData<'_>> for Item {
     }
 }
 
-/// a transport reader and writer on mock I/O
+/// a transport reader on mock I/O
 pub(super) struct Harness {
     pub(super) reader: Reader,
-    writer: Writer,
     io: PhysLayer,
     handle: sfio_tokio_mock_io::Handle,
 }
 
 impl Harness {
-    pub(super) fn new((reader, writer): (Reader, Writer)) -> Self {
+    pub(super) fn new(reader: Reader) -> Self {
         let (io, handle) = sfio_tokio_mock_io::mock();
         Self {
             reader,
-            writer,
             io: PhysLayer::mock(io),
             handle,
         }
@@ -165,28 +201,6 @@ impl Harness {
         } else {
             None
         }
-    }
-
-    pub(super) async fn write(&mut self, destination: EndpointAddress, fragment: &[u8]) {
-        let destination = FragmentAddr {
-            link: destination,
-            phys: PhysAddr::NONE,
-        };
-        self.writer
-            .write(&mut self.io, DecodeLevel::nothing(), destination, fragment)
-            .await
-            .unwrap();
-    }
-
-    pub(super) async fn write_link_status_request(&mut self, destination: EndpointAddress) {
-        let destination = FragmentAddr {
-            link: destination,
-            phys: PhysAddr::NONE,
-        };
-        self.writer
-            .write_link_status_request(&mut self.io, destination, DecodeLevel::nothing())
-            .await
-            .unwrap();
     }
 
     /// the bytes written since the last call

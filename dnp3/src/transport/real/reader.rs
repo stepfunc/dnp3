@@ -507,8 +507,8 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
         use super::*;
-        use crate::phys::PhysAddr;
-        use crate::transport::{FragmentAddr, TransportWrite};
+        use crate::decode::PhysDecodeLevel;
+        use crate::phys::{PhysAddr, WriteProgress};
         use crate::util::test_support::poll_once;
 
         const FRAGMENT: [u8; 1] = [0xAA];
@@ -660,23 +660,15 @@ mod tests {
             assert_eq!(h.pop(), None);
         }
 
+        // catches a frame write that doesn't finish the reply a dropped read left first, which
+        // would put the frame in the middle of the reply
         #[tokio::test(start_paused = true)]
-        async fn writer_finishes_a_cancelled_reply_before_writing() {
+        async fn a_frame_write_finishes_a_cancelled_reply_first() {
             let mut h = Duplex::cancel_ack(15, 1).await;
             let acks = ack().repeat(2);
             let (full, rest) = acks.split_at_checked(15).unwrap();
             assert_eq!(h.received(full.len()).await, full);
 
-            let mut writer = crate::transport::real::writer::Writer::new(
-                LinkRole::Outstation {
-                    self_address: false,
-                },
-                OUTSTATION,
-            );
-            let destination = FragmentAddr {
-                link: MASTER,
-                phys: PhysAddr::NONE,
-            };
             let response = data_frame(
                 crate::link::header::Header::unconfirmed_user_data(
                     false,
@@ -688,9 +680,15 @@ mod tests {
             );
             let expected = [rest, &response].concat();
             let mut received = vec![0; expected.len()];
+            let mut progress = WriteProgress::default();
             let (written, read) = tokio::time::timeout(Duration::from_secs(1), async {
                 tokio::join!(
-                    writer.write(&mut h.io, DecodeLevel::nothing(), destination, &FRAGMENT),
+                    h.io.write_frame(
+                        &response,
+                        PhysAddr::NONE,
+                        &mut progress,
+                        PhysDecodeLevel::Nothing
+                    ),
                     h.peer.read_exact(&mut received)
                 )
             })

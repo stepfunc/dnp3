@@ -8,37 +8,20 @@ use std::num::{NonZeroU16, NonZeroUsize};
 
 use scursor::WriteCursor;
 
-use crate::decode::{CoreDecodeLevel, DecodeLevel, LinkDecodeLevel};
+use crate::app::parse::options::ParseOptions;
+use crate::app::parse::parser::ParsedFragment;
+use crate::decode::{AppDecodeLevel, CoreDecodeLevel, LinkDecodeLevel};
 use crate::link::constant::{LINK_HEADER_LENGTH, MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
 use crate::link::display::LinkDisplay;
 use crate::link::error::{LinkFault, LogicError};
 use crate::link::format::{format_data_frame, format_header_only, FrameData, Payload};
 use crate::link::header::Header as LinkHeader;
 use crate::link::{EndpointAddress, LinkRole};
-use crate::phys::{PhysAddr, PhysLayer};
+use crate::phys::PhysAddr;
 use crate::transport::real::display::SegmentDisplay;
 use crate::transport::real::header::Header;
 use crate::transport::real::sequence::Sequence;
-use crate::transport::{log_fragment, FragmentAddr, Outbound, TransportWrite};
-use crate::util::end::EndReason;
-
-pub(crate) struct Writer {
-    role: LinkRole,
-    local_address: EndpointAddress,
-    seq: Sequence,
-    buffer: [u8; MAX_LINK_FRAME_LENGTH],
-}
-
-impl Writer {
-    pub(crate) fn new(role: LinkRole, local_address: EndpointAddress) -> Self {
-        Self {
-            role,
-            local_address,
-            seq: Sequence::default(),
-            buffer: [0; MAX_LINK_FRAME_LENGTH],
-        }
-    }
-}
+use crate::transport::Outbound;
 
 /// where a segment falls in its fragment
 #[derive(Copy, Clone)]
@@ -285,70 +268,12 @@ fn frame_len(frame: &[u8]) -> Result<NonZeroU16, LogicError> {
         .ok_or(LogicError::Size)
 }
 
-impl TransportWrite for Writer {
-    fn reset(&mut self) {
-        self.seq.reset();
-    }
-
-    async fn write(
-        &mut self,
-        io: &mut PhysLayer,
-        level: DecodeLevel,
-        destination: FragmentAddr,
-        fragment: &[u8],
-    ) -> Result<(), EndReason> {
-        let mut chunks = crate::util::chunks::<_, { MAX_APP_BYTES_PER_FRAME }>(fragment).peekable();
-
-        let mut first = true;
-        while let Some(chunk) = chunks.next() {
-            let mut cursor = WriteCursor::new(&mut self.buffer);
-            let last = chunks.peek().is_none();
-            let (header, data) = format_segment(
-                self.role,
-                self.local_address,
-                destination.link,
-                &mut self.seq,
-                Position { first, last },
-                chunk,
-                &mut cursor,
-            )?;
-            first = false;
-            if level.transport.enabled() {
-                tracing::info!(
-                    "TRANSPORT TX - {}",
-                    SegmentDisplay::new(header, chunk, level.transport)
-                );
-            }
-            if level.link.enabled() {
-                tracing::info!("LINK TX - {}", data.to_link_display(level.link));
-            }
-            io.write(data.frame, destination.phys, level.physical)
-                .await?;
+/// Log a fragment that is about to be sent at `level`
+fn log_fragment(level: AppDecodeLevel, fragment: &[u8]) {
+    if level.enabled() {
+        match ParsedFragment::parse(ParseOptions::parse_everything(), fragment) {
+            Ok(parsed) => tracing::info!("APP TX - {}", parsed.display(level)),
+            Err(err) => tracing::error!("error decoding transmitted fragment: {err}"),
         }
-
-        Ok(())
-    }
-
-    async fn write_link_status_request(
-        &mut self,
-        io: &mut PhysLayer,
-        destination: FragmentAddr,
-        level: DecodeLevel,
-    ) -> Result<(), EndReason> {
-        let mut cursor = WriteCursor::new(&mut self.buffer);
-        let header = LinkHeader::request_link_status(
-            self.role.dir_bit(),
-            destination.link,
-            self.local_address,
-        );
-
-        let data = format_header_only(header, &mut cursor).map_err(LinkFault::from)?;
-        if level.link.enabled() {
-            tracing::info!("LINK TX - {}", data.to_link_display(level.link));
-        }
-        io.write(data.frame, destination.phys, level.physical)
-            .await?;
-
-        Ok(())
     }
 }

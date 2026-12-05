@@ -4,10 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::decode::LinkDecodeLevel;
 use crate::link::constant;
 use crate::link::crc::{calc_crc, calc_crc_with_0564};
-use crate::link::display::LinkDisplay;
 use crate::link::error::LogicError;
 use crate::link::header::Header;
 
@@ -40,16 +38,11 @@ impl<'a> Payload<'a> {
 pub(crate) struct FrameData<'a> {
     pub(crate) frame: &'a [u8],
     header: Header,
-    payload_only: &'a [u8],
 }
 
 impl FrameData<'_> {
     pub(crate) fn header(&self) -> Header {
         self.header
-    }
-
-    pub(crate) fn to_link_display(&self, level: LinkDecodeLevel) -> LinkDisplay<'_> {
-        LinkDisplay::new(self.header, self.payload_only, level)
     }
 }
 
@@ -136,23 +129,13 @@ fn format_frame<'a>(
 
     cursor.write_bytes(&header_bytes(header, length))?;
 
-    let end_header = cursor.position();
-
-    match payload {
-        Some(payload) => {
-            format_payload(payload, cursor)?;
-            Ok(FrameData {
-                header,
-                frame: cursor.written_since(start)?,
-                payload_only: cursor.written_since(end_header)?,
-            })
-        }
-        None => Ok(FrameData {
-            header,
-            frame: cursor.written_since(start)?,
-            payload_only: &[],
-        }),
+    if let Some(payload) = payload {
+        format_payload(payload, cursor)?;
     }
+    Ok(FrameData {
+        header,
+        frame: cursor.written_since(start)?,
+    })
 }
 
 #[cfg(test)]
@@ -194,7 +177,6 @@ mod test {
         let mut buffer = [0; constant::MAX_LINK_FRAME_LENGTH];
         let mut cursor = WriteCursor::new(&mut buffer);
         let data = format_header_only(ACK.header, &mut cursor).unwrap();
-        assert!(data.payload_only.is_empty());
         assert_eq!(data.frame, ACK.bytes);
     }
 

@@ -60,8 +60,19 @@ pub(crate) fn header_only(source: EndpointAddress, control: u8) -> Vec<u8> {
 
 /// A whole fragment from the master to `destination` in one segment with transport sequence `seq`
 fn request(destination: EndpointAddress, seq: u8, data: &[u8]) -> Vec<u8> {
+    request_segment(destination, true, true, seq, data)
+}
+
+/// A data frame from the master to `destination` carrying one transport segment
+pub(crate) fn request_segment(
+    destination: EndpointAddress,
+    fir: bool,
+    fin: bool,
+    seq: u8,
+    data: &[u8],
+) -> Vec<u8> {
     let header = Header::unconfirmed_user_data(true, destination.wrap(), MASTER.wrap());
-    test_data::data_frame(header, test_data::segment(true, true, seq), data)
+    test_data::data_frame(header, test_data::segment(fir, fin, seq), data)
 }
 
 /// The master's protocol settings, with the smallest buffers

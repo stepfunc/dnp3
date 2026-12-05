@@ -664,7 +664,7 @@ async fn time_syncs_that_keep_failing_to_start_do_not_hold_up_handle_requests() 
         let clock = TokioClock::new();
         let channel_config = MasterChannelConfig::new(MasterConfig::new(MASTER))
             .decode_level(DecodeLevel::nothing());
-        let mut core = MasterCore::new(channel_config.master.tx_buffer_size);
+        let mut core = MasterCore::new(&channel_config.master);
         for address in [OUTSTATION, OTHER] {
             let app = SlowFailures { slow: slow.clone() };
             core.add_association(fragment_addr(address), config, app, Now::read(&clock))

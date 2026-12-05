@@ -8,11 +8,15 @@
 //! `AwaitFirst` and `Assembly`, plus the wait for a link status response (clause 9). The
 //! unsolicited reception states run per outstation, in `Association`.
 
+use std::num::NonZeroU16;
+
 use super::read::ReadOutcome;
 use super::started::{LinkCheck, NextRun, Started, TaskMeta};
 use crate::app::format::write;
 use crate::app::parse::parser::Response;
 use crate::app::{ControlField, FunctionCode, Sequence, Timeout};
+use crate::decode::CoreDecodeLevel;
+use crate::link::error::{LinkFault, LogicError};
 use crate::master::association::{AssociationMap, Next, StartFailed};
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorKind;
@@ -23,6 +27,8 @@ use crate::master::tasks::{
     SolicitedTask, Task, TaskSink,
 };
 use crate::master::{MasterApplication, TaskType};
+use crate::phys::PhysAddr;
+use crate::transport::real::writer::{FrameFormatter, Transmission};
 use crate::transport::{
     FragmentAddr, LinkLayerMessage, LinkLayerMessageType, Outbound, TransportResponse,
     TransportResponseError,
@@ -63,25 +69,44 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         match self.take() {
             State::Waiting(waiting) => waiting.fail(associations, err),
             State::Staged(staged) => staged.fail(associations, err),
+            State::Sending(sending) => sending.staged.fail(associations, err),
         }
     }
 
-    /// Report a task that ended, expire a passed deadline, or start the next task, and stage what
-    /// to transmit. A task that ends here, and a time sync that fails to start, return
-    /// [`PollOutcome::Repoll`] at once.
+    /// What the transmission being sent sends and how far its frames have got, if one is
+    #[cfg(test)]
+    pub(super) fn transmission(&self) -> Option<(Payload, Transmission)> {
+        match &self.state {
+            State::Sending(sending) => Some((sending.payload, sending.frames)),
+            State::Waiting(_) | State::Staged(_) => None,
+        }
+    }
+
+    /// Report a task that ended, expire a passed deadline, or start the next task, and have
+    /// `formatter` ready with the next frame of what is staged, logged at `level`. A task that ends
+    /// here, and a time sync that fails to start, return [`PollOutcome::Repoll`] at once.
     ///
-    /// A returned [`PollOutcome::Transmit`] leaves its transmission staged while the transmit
-    /// token is held, until [`Self::sent`] commits the post-send phase. If the token is dropped
-    /// instead, the next `poll` offers the transmission again.
-    pub(super) fn poll<'a>(
+    /// A staged transmission is formatted into `tx` once, the first time it's polled: a request
+    /// that can't be formatted fails its task then. Its frames are then formatted from `tx`, one
+    /// per poll. A returned [`PollOutcome::Transmit`] leaves the transmission in the phase until
+    /// [`Self::written`] commits the post-send phase once its last frame is written. Until then,
+    /// the next `poll` offers its frames from where they got, the same frame again if it wasn't
+    /// written.
+    pub(super) fn poll(
         &mut self,
-        tx: &'a mut Buffer,
+        tx: &mut Buffer,
+        formatter: &mut FrameFormatter,
+        level: CoreDecodeLevel,
         associations: &mut AssociationMap<A, S>,
-    ) -> PollOutcome<'a> {
+    ) -> PollOutcome {
         let staged = match self.take() {
             State::Waiting(Waiting::Finished) => {
                 self.span = tracing::Span::none();
                 return PollOutcome::Repoll;
+            }
+            // a transmission that has started offers its next frame, from where it got
+            State::Sending(sending) => {
+                return self.offer(sending, tx, formatter, level, associations)
             }
             State::Staged(staged) => staged,
             State::Waiting(waiting) => match waiting.deadline() {
@@ -100,14 +125,45 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
                 }
             },
         };
-        let _span = self.span.enter();
-        match staged.outbound(tx) {
-            Ok(outbound) => {
-                self.state = State::Staged(staged);
-                PollOutcome::Transmit(outbound)
-            }
+        let payload = match self.span.in_scope(|| staged.serialize(tx)) {
+            Ok(payload) => payload,
             Err(err) => {
-                staged.fail_format(associations, err);
+                self.span.in_scope(|| staged.fail_format(associations, err));
+                return PollOutcome::Repoll;
+            }
+        };
+        let sending = Sending {
+            staged,
+            payload,
+            frames: Transmission::START,
+        };
+        self.offer(sending, tx, formatter, level, associations)
+    }
+
+    /// Have `formatter` ready with the next frame of `sending`, from the fragment `tx` holds, and
+    /// keep it in the phase until its last frame is written
+    fn offer(
+        &mut self,
+        mut sending: Sending<A, S>,
+        tx: &Buffer,
+        formatter: &mut FrameFormatter,
+        level: CoreDecodeLevel,
+        associations: &mut AssociationMap<A, S>,
+    ) -> PollOutcome {
+        let _span = self.span.enter();
+        match sending.next_frame(tx, formatter, level) {
+            Ok(outcome) => {
+                self.state = State::Sending(sending);
+                outcome
+            }
+            // unreachable: the fragment is what the serializer wrote into `tx`, and a frame of it
+            // fits the formatter's buffer. Like the outstation's, the transmission is dropped,
+            // failing its task with the fault, and the session goes on
+            Err(fault) => {
+                tracing::error!("unable to format staged transmission: {fault}");
+                sending
+                    .staged
+                    .fail(associations, TaskErrorKind::Link(fault));
                 PollOutcome::Repoll
             }
         }
@@ -115,10 +171,10 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
 
     /// Run the scheduler, staging the first request of the task it starts in that task's span,
     /// or return what the driver does instead
-    fn start<'a>(
+    fn start(
         &mut self,
         associations: &mut AssociationMap<A, S>,
-    ) -> Result<StagedTx<A, S>, PollOutcome<'a>> {
+    ) -> Result<StagedTx<A, S>, PollOutcome> {
         self.span = tracing::Span::none();
         let task = match associations.next_task() {
             Ok(Next::Now(task)) => task,
@@ -146,22 +202,33 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
             return;
         }
         credit_link_activity(associations, &input);
-        self.state = match self.take() {
-            State::Waiting(waiting) => waiting.on_input(associations, input).await,
-            State::Staged(staged) => {
+        let waiting = match self.take() {
+            State::Waiting(waiting) => waiting,
+            staged => {
                 tracing::warn!("ignoring input while a transmission is staged");
-                State::Staged(staged)
+                self.state = staged;
+                return;
             }
         };
+        self.state = waiting.on_input(associations, input).await;
     }
 
-    /// Commit the post-send transition once the transmission [`Self::poll`] returned finishes
-    /// writing. The transmit token's borrow keeps the phase staged until then.
-    pub(super) fn sent(&mut self, associations: &mut AssociationMap<A, S>) {
+    /// The frame [`Self::poll`] returned was written at `now`. Returns true while the
+    /// transmission continues; after its last frame, commits the post-send transition. The
+    /// transmit token's borrow keeps the transmission in the phase until then.
+    pub(super) fn written(&mut self, associations: &mut AssociationMap<A, S>, now: Now) -> bool {
+        if let State::Sending(sending) = &mut self.state {
+            if let Some(next) = sending.frames.written() {
+                sending.frames = next;
+                return true;
+            }
+        }
+        associations.enter(now);
         self.state = match self.take() {
-            State::Staged(staged) => staged.on_sent(associations),
-            waiting => waiting,
+            State::Sending(sending) => sending.staged.on_sent(associations),
+            state => state,
         };
+        false
     }
 
     /// Take the state out, leaving the phase idle until it's put back
@@ -172,8 +239,12 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
 
 /// Outcome of [`Phase::poll`] for [`super::core::MasterCore`] to wrap into
 /// [`super::core::Output`]
-pub(super) enum PollOutcome<'a> {
-    Transmit(Outbound<'a>),
+pub(super) enum PollOutcome {
+    /// the next `len` bytes the formatter holds ready, for `destination`
+    Transmit {
+        len: NonZeroU16,
+        destination: PhysAddr,
+    },
     Wait(Option<MonotonicTime>),
     Repoll,
 }
@@ -181,7 +252,10 @@ pub(super) enum PollOutcome<'a> {
 enum State<A: MasterApplication, S: Completions> {
     /// No transmission staged
     Waiting(Waiting<A, S>),
+    /// A transmission not yet formatted
     Staged(StagedTx<A, S>),
+    /// A transmission formatted into the transmit buffer, whose frames are being written
+    Sending(Sending<A, S>),
 }
 
 impl<A: MasterApplication, S: Completions> State<A, S> {
@@ -434,8 +508,51 @@ impl<A: MasterApplication, S: Completions> Started<SolicitedTask<A, S>> {
     }
 }
 
-/// A transmission and what follows once it's written. It stays in the phase while a write is
-/// underway, until [`Phase::sent`] commits it.
+/// A transmission formatted into the transmit buffer, and how far its frames have got. It stays
+/// in the phase while its frames are written, until [`Phase::written`] commits it after the last
+/// one.
+struct Sending<A: MasterApplication, S: Completions> {
+    staged: StagedTx<A, S>,
+    payload: Payload,
+    frames: Transmission,
+}
+
+impl<A: MasterApplication, S: Completions> Sending<A, S> {
+    /// Have `formatter` ready with the next frame, from the fragment `tx` holds, logged at `level`
+    fn next_frame(
+        &mut self,
+        tx: &Buffer,
+        formatter: &mut FrameFormatter,
+        level: CoreDecodeLevel,
+    ) -> Result<PollOutcome, LinkFault> {
+        let destination = self.staged.destination();
+        // every fragment the master sends starts with an application header, so none is empty
+        let outbound = match self.payload {
+            Payload::Fragment { len } => Outbound::Fragment {
+                destination,
+                bytes: tx.get(len).ok_or(LogicError::Read)?,
+            },
+            Payload::LinkStatus => Outbound::LinkStatusRequest { destination },
+        };
+        let len = formatter.prepare(&mut self.frames, outbound, level)?;
+        Ok(PollOutcome::Transmit {
+            len,
+            destination: destination.phys,
+        })
+    }
+}
+
+/// What a formatted transmission sends
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum Payload {
+    /// the fragment in the first `len` bytes of the transmit buffer
+    Fragment { len: usize },
+    /// a link status request, which carries no fragment
+    LinkStatus,
+}
+
+/// A transmission and what follows once it's written. It stays in the phase while its frames are
+/// written, until [`Phase::written`] commits it.
 enum StagedTx<A: MasterApplication, S: Completions> {
     /// a request whose response the task waits for, for up to `timeout` after it's written
     Request {
@@ -518,24 +635,29 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
         }
     }
 
-    /// Format the transmission into `tx`
-    fn outbound<'a>(&self, tx: &'a mut Buffer) -> Result<Outbound<'a>, TaskErrorKind> {
-        let (destination, len) = match self {
-            Self::Request { task, seq, .. } => (task.meta.dest(), format(tx, *seq, &task.task)?),
-            Self::NoResponse { task, seq } => (task.meta.dest(), format(tx, *seq, &task.task)?),
-            Self::Confirm { to, control, .. } => {
+    /// Where the transmission goes
+    fn destination(&self) -> FragmentAddr {
+        match self {
+            Self::Request { task, .. } => task.meta.dest(),
+            Self::NoResponse { task, .. } => task.meta.dest(),
+            Self::Confirm { to, .. } => *to,
+            Self::LinkStatus { check, .. } => check.dest,
+        }
+    }
+
+    /// Format the transmission's fragment, if it has one, into `tx`
+    fn serialize(&self, tx: &mut Buffer) -> Result<Payload, TaskErrorKind> {
+        let len = match self {
+            Self::Request { task, seq, .. } => format(tx, *seq, &task.task)?,
+            Self::NoResponse { task, seq } => format(tx, *seq, &task.task)?,
+            Self::Confirm { control, .. } => {
                 let mut cursor = tx.write_cursor();
                 write::start_request(*control, FunctionCode::Confirm, &mut cursor)?;
-                (*to, cursor.written().len())
+                cursor.written().len()
             }
-            Self::LinkStatus { check, .. } => {
-                return Ok(Outbound::LinkStatusRequest {
-                    destination: check.dest,
-                });
-            }
+            Self::LinkStatus { .. } => return Ok(Payload::LinkStatus),
         };
-        let bytes = tx.get(len).ok_or(TaskErrorKind::WriteError)?;
-        Ok(Outbound::Fragment { destination, bytes })
+        Ok(Payload::Fragment { len })
     }
 
     fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {

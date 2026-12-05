@@ -275,7 +275,7 @@ impl<A: MasterApplication> MasterTask<A> {
 
 impl<A: MasterApplication> Setup<A> {
     fn new(config: MasterChannelConfig, rx: RequestReceiver<Message<A>>) -> Self {
-        let core = MasterCore::new(config.master.tx_buffer_size);
+        let core = MasterCore::new(&config.master);
         Self {
             rx,
             config,
