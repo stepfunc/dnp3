@@ -85,7 +85,7 @@ pub(crate) struct CoreHarness {
     /// the deadline the core returned when it last waited
     deadline: Option<MonotonicTime>,
     events: EventReceiver,
-    /// declared last, so it still bounds the checks the harness makes when it drops
+    /// declared last, so it also bounds dropping the core
     _bound: WallClockBound,
 }
 
