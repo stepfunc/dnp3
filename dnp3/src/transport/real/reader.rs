@@ -6,8 +6,6 @@
 
 use std::num::NonZeroU16;
 
-use tracing::Span;
-
 use crate::decode::CoreDecodeLevel;
 use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::error::{LinkFault, LogicError};
@@ -21,7 +19,6 @@ use crate::transport::real::display::SegmentDisplay;
 use crate::transport::real::header::Header;
 use crate::transport::real::writer::{Chunk, FrameFormatter, Transmission};
 use crate::transport::{LinkLayerMessage, LinkLayerMessageType, Outbound, TransportData};
-use crate::util::clock::Now;
 
 /// What [`Receiver::step`] reports, which [`Event::log`] logs
 #[derive(Copy, Clone)]
@@ -185,126 +182,6 @@ pub(crate) enum Offer {
     },
 }
 
-/// A core's token for the next bytes of a transmission to write
-pub(crate) trait TransmitToken: Sized {
-    /// The bytes to write, and where to: the same on every call until [`Self::next`]
-    fn bytes(&self) -> Chunk<'_>;
-
-    /// All of the bytes were written at `now`: the token for the transmission's next bytes, or
-    /// `None` once it has no more
-    fn next(self, now: Now) -> Option<Self>;
-}
-
-/// A core's token for input from the read arm, which borrows the core: the [`Wait`], [`Reply`]
-/// and [`Read`] tokens of the read arm wrap it, and it comes out of the read arm when the stack
-/// has input for the core
-pub(crate) trait ReadInput {
-    /// The core's stack, and the span its diagnostics log in
-    fn parts(&mut self) -> (&mut Stack, &Span);
-
-    /// Whether the core processes what is read. Bytes read while it doesn't are discarded unparsed
-    fn online(&self) -> bool;
-}
-
-/// Borrow token for the read arm: the driver steps it until it has input for the core.
-///
-/// Dropping it, or any token a step returns, loses nothing: a link-layer reply keeps its place,
-/// ready input stays ready, and the bytes read so far stay buffered.
-#[must_use]
-pub(crate) struct Wait<I>(I);
-
-impl<I: ReadInput> Wait<I> {
-    /// The read arm of the core `input` borrows
-    pub(crate) fn new(input: I) -> Self {
-        Self(input)
-    }
-
-    /// What the read arm does next: write a link-layer reply, then hand over input that is ready,
-    /// then process the frames read so far, which may need a reply or complete an input, and read
-    /// once none remain. While the core doesn't process input, it only reads.
-    pub(crate) fn step(self) -> ReadStep<I> {
-        let Self(mut input) = self;
-        let online = input.online();
-        let (stack, span) = input.parts();
-        let level = stack.level;
-        let step = if online {
-            span.in_scope(|| stack.receiver.step_logged(level))
-        } else {
-            stack.receiver.prepare_read()
-        };
-        match step {
-            ReceiveStep::Reply(frame) => ReadStep::Reply(Reply { input, frame }),
-            ReceiveStep::Input => ReadStep::Input(input),
-            ReceiveStep::Read => ReadStep::Read(Read(input)),
-            ReceiveStep::Close(fault) => ReadStep::Close(fault),
-        }
-    }
-}
-
-/// What [`Wait::step`] says the read arm does next
-#[must_use]
-pub(crate) enum ReadStep<I> {
-    /// write a link-layer reply
-    Reply(Reply<I>),
-    /// read more bytes
-    Read(Read<I>),
-    /// a fragment or link-layer message is ready for the core
-    Input(I),
-    /// a malformed frame ends the session
-    Close(LinkFault),
-}
-
-/// Borrow token for a link-layer reply to write
-#[must_use]
-pub(crate) struct Reply<I> {
-    input: I,
-    frame: [u8; LINK_HEADER_LENGTH],
-}
-
-impl<I: ReadInput> Reply<I> {
-    /// The reply, and where it goes: where the bytes it answers came from, the same on every call
-    /// until [`Self::written`]
-    pub(crate) fn chunk(&mut self) -> Chunk<'_> {
-        Chunk {
-            bytes: &self.frame,
-            destination: self.input.parts().0.receiver.source(),
-        }
-    }
-
-    /// The whole reply was written
-    pub(crate) fn written(self) -> Wait<I> {
-        let Self { mut input, .. } = self;
-        input.parts().0.receiver.reply_written();
-        Wait(input)
-    }
-}
-
-/// Borrow token for a read
-#[must_use]
-pub(crate) struct Read<I>(I);
-
-impl<I: ReadInput> Read<I> {
-    /// The space to read into
-    pub(crate) fn space(&mut self) -> &mut [u8] {
-        self.0.parts().0.receiver.space()
-    }
-
-    /// `count` bytes from `source` were read into [`Self::space`]. Reading nothing changes nothing,
-    /// and a count larger than the space is logged and ignored, which a driver can't cause, so it
-    /// doesn't end the session. While the core doesn't process input, the bytes are discarded,
-    /// changing neither what the stack received nor where it came from.
-    pub(crate) fn received(self, count: usize, source: PhysAddr) -> Wait<I> {
-        let Self(mut input) = self;
-        if input.online() {
-            let (stack, span) = input.parts();
-            if let Err(err) = stack.receiver.received(count, source) {
-                span.in_scope(|| tracing::error!("ignoring a read of {count} bytes: {err}"));
-            }
-        }
-        Wait(input)
-    }
-}
-
 /// The link and transport layers' receive side, and the link-layer reply that goes on the wire
 /// before anything else
 ///
@@ -395,7 +272,7 @@ impl Receiver {
     }
 
     /// Prepare the space for the next read, which always has room for the largest supported read
-    fn prepare_read(&mut self) -> ReceiveStep {
+    pub(crate) fn prepare_read(&mut self) -> ReceiveStep {
         match self.link.prepare_read(self.datagram_socket) {
             Ok(()) => ReceiveStep::Read,
             Err(err) => ReceiveStep::Close(err.into()),

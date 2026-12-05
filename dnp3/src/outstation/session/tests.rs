@@ -30,7 +30,7 @@ use crate::outstation::database::{
     DatabaseHandle, DatabaseOwner, EventBinaryInputVariation, EventBufferConfig, EventClass,
     Update, UpdateOptions,
 };
-use crate::outstation::session::core::{Input, Output, OutstationCore, Transmit};
+use crate::outstation::session::core::OutstationCore;
 use crate::outstation::session::core_harness::{read_input, request_frames};
 use crate::outstation::session::state::ConfirmWaitInfo;
 use crate::outstation::session::task::{OutstationSetup, OutstationTask};
@@ -43,6 +43,7 @@ use crate::phys::{PhysAddr, PhysLayer};
 use crate::transport::real::header as transport;
 use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence as TransportSequence;
+use crate::transport::real::token::{Input, Output, Transmit};
 use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
@@ -168,7 +169,7 @@ fn read_request<'a, A: OutstationApplication, D: DatabaseAccess>(
     core: &'a mut OutstationCore<A, D>,
     clock: &TestClock,
     request: Request<'_>,
-) -> Input<'a, A, D> {
+) -> Input<'a, OutstationCore<A, D>> {
     let frames = request_frames(
         request.source.link,
         request.destination,
@@ -211,7 +212,7 @@ fn send_expect_fragment<A: OutstationApplication, D: DatabaseAccess>(
 /// The transport header and data of the frame a `Transmit` offers, which must carry a response
 /// to the master
 fn response_segment<A: OutstationApplication, D: DatabaseAccess>(
-    tx: &Transmit<'_, A, D>,
+    tx: &Transmit<'_, OutstationCore<A, D>>,
 ) -> (transport::Header, Vec<u8>) {
     let frame = tx.bytes().bytes;
     assert_eq!(frame[4..6], MASTER.raw_value().to_le_bytes());
@@ -220,7 +221,7 @@ fn response_segment<A: OutstationApplication, D: DatabaseAccess>(
 
 /// The fragment a `Transmit` offers in a single frame, which must be a response to the master
 fn outbound_fragment<A: OutstationApplication, D: DatabaseAccess>(
-    tx: &Transmit<'_, A, D>,
+    tx: &Transmit<'_, OutstationCore<A, D>>,
 ) -> Vec<u8> {
     let (header, data) = response_segment(tx);
     assert!(header.fir && header.fin);
@@ -302,7 +303,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
 
 /// The bytes and destination of the frame a `Transmit` offers
 fn offered<A: OutstationApplication, D: DatabaseAccess>(
-    tx: &Transmit<'_, A, D>,
+    tx: &Transmit<'_, OutstationCore<A, D>>,
 ) -> (Vec<u8>, PhysAddr) {
     let chunk = tx.bytes();
     (chunk.bytes.to_vec(), chunk.destination)

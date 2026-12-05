@@ -18,7 +18,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
 
-use super::core::{MasterCore, Output, ReadStep};
+use super::core::MasterCore;
 use super::core_harness::{
     link_status_from, read_input, response_frames, stream, write_transmission,
 };
@@ -54,6 +54,7 @@ use crate::master::{
 use crate::phys::PhysAddr;
 use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence as TransportSequence;
+use crate::transport::real::token::{Output, ReadStep};
 use crate::transport::real::writer::{Chunk, Transmission};
 use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
@@ -162,7 +163,7 @@ fn poll<A: MasterApplication, S: Completions>(core: &mut MasterCore<A, S>, now: 
     match core.poll(now) {
         Output::Transmit(_) => Polled::Transmit,
         Output::Wait { deadline, .. } => Polled::Wait(deadline),
-        Output::Repoll => Polled::Repoll,
+        Output::Repoll(()) => Polled::Repoll,
     }
 }
 
@@ -197,7 +198,7 @@ fn last_block_response(seq: u8) -> Vec<u8> {
 fn send<A: MasterApplication, S: Completions>(core: &mut MasterCore<A, S>, now: Now) -> Sent {
     match core.poll(now) {
         Output::Transmit(tx) => write_transmission(tx, now).1,
-        Output::Wait { .. } | Output::Repoll => panic!("nothing to transmit"),
+        Output::Wait { .. } | Output::Repoll(()) => panic!("nothing to transmit"),
     }
 }
 
@@ -2023,7 +2024,10 @@ fn a_held_reply_goes_ahead_of_a_newly_scheduled_request_whose_first_frame_waits_
     };
     assert_eq!(owned(tx.bytes()), reply);
     // the READ, with sequence 0, class 0, is formatted, and none of its frames
-    assert_eq!(tx.formatting(), (Some((Some(5), Transmission::START)), 0));
+    assert_eq!(
+        tx.core().formatting(),
+        (Some((Some(5), Transmission::START)), 0)
+    );
     let core = tx.written(START).unwrap();
     assert_eq!(
         send(core, START),

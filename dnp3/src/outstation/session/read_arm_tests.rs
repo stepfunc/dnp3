@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
-use super::core::{Output, OutstationCore, ReadStep};
+use super::core::OutstationCore;
 use super::core_harness::{read_input, request_frames};
 use super::task::{OutstationSetup, OutstationTask};
 use crate::app::measurement::{BinaryInput, Flags, Time};
@@ -40,6 +40,7 @@ use crate::session::io::read_arm;
 use crate::transport::real::header as transport;
 use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence;
+use crate::transport::real::token::{Output, ReadStep};
 use crate::transport::real::writer::Transmission;
 use crate::udp::OutstationUdpConfig;
 use crate::util::clock::{MonotonicTime, Now};

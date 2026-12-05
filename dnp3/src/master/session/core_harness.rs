@@ -41,7 +41,7 @@ use std::collections::VecDeque;
 use std::pin::pin;
 use std::time::Duration;
 
-use super::core::{Input, MasterCore, Output, ReadStep, Transmit};
+use super::core::MasterCore;
 use crate::app::{BufferSize, FunctionCode, Period, Permissions, Sequence, Timeout, Timestamp};
 use crate::decode::{AppDecodeLevel, CoreDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
 use crate::link::constant::{LINK_HEADER_LENGTH, MAX_APP_BYTES_PER_FRAME};
@@ -69,6 +69,7 @@ use crate::master::{
 use crate::phys::PhysAddr;
 use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence as TransportSequence;
+use crate::transport::real::token::{Input, Output, ReadStep, Transmit};
 use crate::transport::real::writer::fragment_frames;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::div_ceil;
@@ -567,7 +568,7 @@ impl MasterHarness {
                         return;
                     }
                 }
-                Output::Repoll => {}
+                Output::Repoll(()) => {}
                 Output::Transmit(tx) => {
                     let (to, sent) = write_transmission(tx, now);
                     self.sent.push_back(Transmission {
@@ -699,7 +700,7 @@ pub(super) fn read_input<'a, A: MasterApplication, S: Completions>(
     core: &'a mut MasterCore<A, S>,
     now: Now,
     mut bytes: &[u8],
-) -> Option<Input<'a, A, S>> {
+) -> Option<Input<'a, MasterCore<A, S>>> {
     let Output::Wait { mut read, .. } = core.poll(now) else {
         panic!("the master had something to send before the bytes arrived");
     };
@@ -736,10 +737,10 @@ const REQUEST_LINK_STATUS: u8 = 0xC9;
 /// segments, or a link status request. Fails once there are more frames than the fragment the core
 /// formatted can occupy
 pub(super) fn write_transmission<A: MasterApplication, S: Completions>(
-    mut tx: Transmit<'_, A, S>,
+    mut tx: Transmit<'_, MasterCore<A, S>>,
     now: Now,
 ) -> (EndpointAddress, Sent) {
-    let most = match tx.formatting().0 {
+    let most = match tx.core().formatting().0 {
         Some((Some(len), _)) => div_ceil::<MAX_APP_BYTES_PER_FRAME>(len),
         // a link status request
         Some((None, _)) => 1,

@@ -59,19 +59,6 @@ impl Phase {
         }
     }
 
-    /// The span for the core's work, naming the confirm it awaits, if any
-    pub(super) fn span(&self) -> tracing::Span {
-        match self.confirm_wait_info() {
-            Some(ConfirmWaitInfo::Solicited(ecsn)) => {
-                tracing::info_span!("SolConfirmWait", "ecsn" = ecsn.value())
-            }
-            Some(ConfirmWaitInfo::Unsolicited(seq)) => {
-                tracing::info_span!("UnsolConfirmWait", "seq" = seq.value())
-            }
-            None => tracing::Span::none(),
-        }
-    }
-
     /// Drive timers and outbound staging, and have `stack` offer its link-layer reply or the next
     /// span of what is staged.
     ///

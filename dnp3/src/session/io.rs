@@ -9,7 +9,7 @@
 
 use crate::decode::PhysDecodeLevel;
 use crate::phys::{PhysLayer, WriteProgress};
-use crate::transport::real::reader::{ReadInput, ReadStep, TransmitToken, Wait};
+use crate::transport::real::token::{Core, Input, ReadStep, Transmit, Wait};
 use crate::util::clock::Now;
 use crate::util::end::EndReason;
 
@@ -19,12 +19,12 @@ use crate::util::end::EndReason;
 /// Dropping it at any point loses nothing: a reply keeps its place in the core and `progress`
 /// how much of it the stream took, ready input stays in the core, and the bytes read so far stay
 /// buffered there.
-pub(crate) async fn read_arm<I: ReadInput>(
+pub(crate) async fn read_arm<'a, C: Core>(
     io: &mut PhysLayer,
     progress: &mut WriteProgress,
     level: PhysDecodeLevel,
-    mut read: Wait<I>,
-) -> Result<I, EndReason> {
+    mut read: Wait<'a, C>,
+) -> Result<Input<'a, C>, EndReason> {
     loop {
         read = match read.step() {
             ReadStep::Reply(mut reply) => {
@@ -48,12 +48,12 @@ pub(crate) async fn read_arm<I: ReadInput>(
 ///
 /// `progress` records how much of the bytes being written the stream took, so a dropped call
 /// followed by another resumes them where it stopped.
-pub(crate) async fn write_frames<T: TransmitToken, N: Fn() -> Now>(
+pub(crate) async fn write_frames<C: Core, N: Fn() -> Now>(
     io: &mut PhysLayer,
     progress: &mut WriteProgress,
     level: PhysDecodeLevel,
     now: N,
-    mut tx: T,
+    mut tx: Transmit<'_, C>,
 ) -> Result<(), std::io::Error> {
     loop {
         let chunk = tx.bytes();

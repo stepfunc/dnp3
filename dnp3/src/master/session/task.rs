@@ -6,7 +6,7 @@
 
 use std::mem::DropGuard;
 
-use super::core::{MasterCore, Output, Transmit};
+use super::core::MasterCore;
 use crate::decode::DecodeLevel;
 use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::EndpointAddress;
@@ -19,6 +19,7 @@ use crate::master::{MasterApplication, MasterChannelConfig};
 use crate::phys::{PhysLayer, WriteProgress};
 use crate::session::io::{read_arm, write_frames};
 use crate::transport::real::reader::ReceiveConfig;
+use crate::transport::real::token::{Output, Transmit};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::{Now, TokioClock};
 use crate::util::end::EndReason;
@@ -186,7 +187,7 @@ impl<A: MasterApplication> Driver<A> {
             Output::Wait { read, deadline } => (read, deadline),
             // tasks that keep ending without a write or a wait never reach the wait's handle
             // messages, so take the ones already queued here
-            Output::Repoll => return Ok(self.control.process_queued(core, self.clock)?),
+            Output::Repoll(()) => return Ok(self.control.process_queued(core, self.clock)?),
         };
         let level = self.control.decode_level.physical;
         // biased, so a handle message, and with it a shutdown, wins over input or a deadline. The
@@ -213,7 +214,7 @@ impl<A: MasterApplication> Driver<A> {
         &mut self,
         io: &mut PhysLayer,
         progress: &mut WriteProgress,
-        tx: Transmit<'_, A, PromiseFamily>,
+        tx: Transmit<'_, Core<A>>,
     ) -> Result<(), RunError> {
         // a write can block on a peer that stops reading. Unlike the outstation's, it can't process
         // other handle messages: the transmission borrows the core, and with it the associations

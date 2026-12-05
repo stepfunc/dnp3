@@ -36,7 +36,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::core::{Input, Output, OutstationCore, ReadStep};
+use super::core::OutstationCore;
 use crate::app::control::CommandStatus;
 use crate::decode::{AppDecodeLevel, CoreDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
@@ -54,6 +54,7 @@ use crate::outstation::BufferState;
 use crate::phys::PhysAddr;
 use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence;
+use crate::transport::real::token::{Input, Output, ReadStep};
 use crate::transport::real::writer::fragment_frames;
 use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
@@ -139,7 +140,7 @@ pub(super) fn read_input<'a, A: OutstationApplication, D: DatabaseAccess>(
     now: Now,
     mut bytes: &[u8],
     source: PhysAddr,
-) -> Option<Input<'a, A, D>> {
+) -> Option<Input<'a, OutstationCore<A, D>>> {
     let Output::Wait { mut read, .. } = core.poll(now) else {
         panic!("the outstation had something to send before the bytes arrived");
     };
