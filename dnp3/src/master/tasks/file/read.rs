@@ -29,9 +29,9 @@ pub(crate) struct FileReaderType<F: FileReader, D: Complete<DirectoryResult>> {
 
 impl<F: FileReader, D: Complete<DirectoryResult>> FileReaderType<F, D> {
     /// The user's reader
-    pub(crate) fn user(reader: F) -> Self {
+    pub(crate) fn user(reader: Box<F>) -> Self {
         Self {
-            inner: Some(Reader::User(Box::new(reader))),
+            inner: Some(Reader::User(reader)),
         }
     }
 

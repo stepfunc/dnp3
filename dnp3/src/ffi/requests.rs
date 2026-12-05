@@ -23,11 +23,9 @@ use tokio::sync::mpsc::error::TrySendError;
 use crate::app::{FunctionCode, Permissions};
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
-use crate::master::build_task;
 use crate::master::error::{CommandError, TaskError, TimeSyncError};
 use crate::master::messages::{MasterMsg, Message, RequestMsg};
 use crate::master::promise::Promise;
-use crate::master::tasks::file::read::FileReaderType;
 use crate::master::{
     AuthKey, BlockNumber, CommandHeaders, CommandMode, DeadBandHeader, DirReadConfig,
     FileCredentials, FileError, FileHandle, FileInfo, FileMode, FileReadConfig, MasterApplication,
@@ -358,15 +356,14 @@ pub fn read_directory<
     make: M,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        let reader = FileReaderType::directory(promise(make));
-        RequestMsg::ReadDirectory(dir_path, config, credentials, reader)
+        RequestMsg::read_directory(dir_path, config, credentials, promise(make))
     })
 }
 
 /// See [`AssociationHandle::read_file`](crate::master::AssociationHandle::read_file)
 ///
-/// The task that reports `aborted` when it's dropped is built only once the request has a slot,
-/// so a refused request never reports it.
+/// The reader is armed to report `aborted` if the request is dropped, but only once the request
+/// has a slot, so a refused request never calls it.
 pub fn read_file<A: MasterApplication>(
     channel: &Requests<A>,
     address: EndpointAddress,
@@ -376,7 +373,102 @@ pub fn read_file<A: MasterApplication>(
     credentials: Option<FileCredentials>,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        let task = build_task::read_file(remote_file_path, config, reader, credentials);
-        RequestMsg::ReadFile(task)
+        RequestMsg::read_file(remote_file_path, config, credentials, Box::new(reader))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::future::Future;
+    use std::num::NonZeroUsize;
+    use std::rc::Rc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::master::{Channel, FileAction, FileReader, NoReader, ReadHandler};
+    use crate::util::channel::request_queue;
+    use crate::util::test_support::WallClockBound;
+
+    const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
+
+    /// A file reader that counts the calls it gets
+    struct CountingReader(Rc<Cell<usize>>);
+
+    impl CountingReader {
+        fn count(&self) {
+            self.0.set(self.0.get().saturating_add(1));
+        }
+    }
+
+    impl FileReader for CountingReader {
+        fn opened(&mut self, _size: u32) -> FileAction {
+            self.count();
+            FileAction::Continue
+        }
+
+        fn block_received(
+            &mut self,
+            _block_num: u32,
+            _data: &[u8],
+        ) -> impl Future<Output = FileAction> {
+            self.count();
+            std::future::ready(FileAction::Continue)
+        }
+
+        fn aborted(&mut self, _err: FileError) {
+            self.count();
+        }
+
+        fn completed(&mut self) {
+            self.count();
+        }
+    }
+
+    struct CountingApp;
+
+    impl ReadHandler for CountingApp {}
+
+    impl MasterApplication for CountingApp {
+        type RequestReader = NoReader;
+        type FileReader = CountingReader;
+    }
+
+    // catches a file or directory read armed to report its drop before it has a slot: refused, it
+    // would call the reader or the completion, though the binding was already told of the refusal
+    #[test]
+    fn a_file_read_refused_by_the_queue_calls_neither_its_reader_nor_its_completion() {
+        let _bound = WallClockBound::new();
+        let (sender, _receiver) = request_queue(NonZeroUsize::MIN);
+        let channel: Requests<CountingApp> = Requests(Channel { sender });
+        let calls = Rc::new(Cell::new(0));
+        // the binding's completion is `Send`, so it can't count into `calls`
+        let completions = Arc::new(AtomicUsize::new(0));
+        let read_file = || {
+            let reader = CountingReader(calls.clone());
+            let config = FileReadConfig::default();
+            read_file(&channel, OUTSTATION, "f".to_string(), config, reader, None)
+        };
+        let read_directory = || {
+            let completions = completions.clone();
+            let make = move || {
+                move |_result| {
+                    completions.fetch_add(1, Ordering::Relaxed);
+                }
+            };
+            let config = DirReadConfig::default();
+            read_directory(&channel, OUTSTATION, "d".to_string(), config, None, make)
+        };
+        // takes the queue's only slot
+        set_decode_level(&channel, DecodeLevel::nothing()).unwrap();
+
+        assert_eq!(read_file(), Err(Refused::QueueFull));
+        assert_eq!(read_directory(), Err(Refused::QueueFull));
+        channel.shutdown();
+        assert_eq!(read_file(), Err(Refused::Shutdown));
+        assert_eq!(read_directory(), Err(Refused::Shutdown));
+        assert_eq!(calls.get(), 0);
+        assert_eq!(completions.load(Ordering::Relaxed), 0);
+    }
 }

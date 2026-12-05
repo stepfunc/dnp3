@@ -29,7 +29,6 @@ use crate::master::error::{
 };
 use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
-use crate::master::tasks::file::read::FileReaderType;
 use crate::master::tests::file::{
     file_status_response, file_transport_response, last_block, response as file_response,
     ReaderEvent, RecordingReader,
@@ -1748,12 +1747,8 @@ async fn a_directory_read_drained_at_shutdown_reports_it_to_its_callback() {
                 .unwrap()
                 .push(result.map(|entries| entries.len()));
         });
-        let request = RequestMsg::ReadDirectory(
-            "dir".to_string(),
-            DirReadConfig::default(),
-            None,
-            FileReaderType::directory(done),
-        );
+        let config = DirReadConfig::default();
+        let request = RequestMsg::read_directory("dir".to_string(), config, None, done);
         // still in the request queue when the shutdown is seen: queuing it doesn't yield
         harness.association.send_request(request).await.unwrap();
         harness.master.shutdown();

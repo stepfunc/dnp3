@@ -14,14 +14,12 @@ use crate::app::parse::options::ParseOptions;
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
-use crate::master::build_task;
 use crate::master::error::{AssociationError, CommandError, PollError, TaskError, TimeSyncError};
 use crate::master::messages::{MasterMsg, Message, RequestMsg};
 use crate::master::poll::{PollHandle, PollId, PollMsg};
 use crate::master::promise::Promise;
 use crate::master::request::{CommandHeaders, CommandMode, ReadRequest, TimeSyncProcedure};
 use crate::master::tasks::file::open::OpenFileRequest;
-use crate::master::tasks::file::read::FileReaderType;
 use crate::master::{
     AuthKey, BlockNumber, DeadBandHeader, DirReadConfig, FileCredentials, FileError, FileHandle,
     FileInfo, FileMode, FileReadConfig, FileReader, OpenFile, ReadHandler, Request,
@@ -660,8 +658,9 @@ impl<A: MasterApplication> AssociationHandle<A> {
         credentials: Option<FileCredentials>,
     ) -> Result<(), Shutdown> {
         let path = remote_file_path.to_string();
-        let task = build_task::read_file(path, config, reader, credentials);
-        self.send_request(RequestMsg::ReadFile(task)).await
+        // armed before waiting for room, so a cancelled call still tells the reader
+        let request = RequestMsg::read_file(path, config, credentials, Box::new(reader));
+        self.send_request(request).await
     }
 
     /// Read a file directory
@@ -679,13 +678,8 @@ impl<A: MasterApplication> AssociationHandle<A> {
     ) -> Result<Vec<FileInfo>, FileError> {
         let (promise, rx) = Promise::one_shot();
         let path = dir_path.to_string();
-        self.send_request(RequestMsg::ReadDirectory(
-            path,
-            config,
-            credentials,
-            FileReaderType::directory(promise),
-        ))
-        .await?;
+        let request = RequestMsg::read_directory(path, config, credentials, promise);
+        self.send_request(request).await?;
         self.channel.sender.reply(rx).await
     }
 
