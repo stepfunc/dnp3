@@ -298,35 +298,25 @@ impl PhysLayer {
             tracing::info!("PHYS TX - {}", PhysDisplay::new(level, frame));
         }
 
-        self.write_resumable(frame, addr, progress).await
-    }
-
-    /// Write `bytes` to `addr`: a datagram whole or not at all, and a stream from where
-    /// `progress` says, flushing a TLS stream afterwards
-    async fn write_resumable(
-        &mut self,
-        bytes: &[u8],
-        addr: PhysAddr,
-        progress: &mut WriteProgress,
-    ) -> Result<(), std::io::Error> {
+        // a TLS stream is flushed afterwards
         match self {
-            Self::Tcp(x) => progress.write(x, bytes, false).await,
+            Self::Tcp(x) => progress.write(x, frame, false).await,
             Self::Udp(x) => {
                 // kept while the send is pending, so a dropped send doesn't log the frame again
-                x.write_all(bytes, addr).await?;
+                x.write_all(frame, addr).await?;
                 *progress = WriteProgress::default();
                 Ok(())
             }
             #[cfg(feature = "enable-tls")]
-            Self::Tls(x) => progress.write(x.as_mut(), bytes, true).await,
+            Self::Tls(x) => progress.write(x.as_mut(), frame, true).await,
             #[cfg(feature = "serial")]
-            Self::Serial(x) => progress.write(x, bytes, false).await,
+            Self::Serial(x) => progress.write(x, frame, false).await,
             #[cfg(test)]
-            Self::Mock(x) => progress.write(x, bytes, false).await,
+            Self::Mock(x) => progress.write(x, frame, false).await,
             #[cfg(test)]
-            Self::Duplex(x) => progress.write(x, bytes, false).await,
+            Self::Duplex(x) => progress.write(x, frame, false).await,
             #[cfg(all(test, feature = "enable-tls"))]
-            Self::TlsDuplex(x) => progress.write(x.as_mut(), bytes, true).await,
+            Self::TlsDuplex(x) => progress.write(x.as_mut(), frame, true).await,
         }
     }
 }

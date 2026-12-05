@@ -427,7 +427,8 @@ mod tests {
 
     // catches a driver whose read arm doesn't write with the connection's write progress: a
     // handle message that interrupts a link-layer reply part way would have the request it queues
-    // start the reply over, so the peer would get its first bytes twice
+    // start the reply over, so the peer would get its first bytes twice. And one that writes
+    // anything after the request, such as the request again
     #[tokio::test(start_paused = true)]
     async fn a_request_follows_the_whole_reply_a_handle_message_interrupted() {
         watchdog(async {
@@ -450,6 +451,11 @@ mod tests {
                 assert!(poll_once(check.as_mut()).is_pending());
                 let mut received = [0; 20];
                 peer.read_exact(&mut received).await.unwrap();
+                // the master keeps running, waiting for the response, and writes nothing more
+                let mut byte = [0];
+                let more =
+                    tokio::time::timeout(Duration::from_millis(100), peer.read(&mut byte)).await;
+                assert!(more.is_err(), "unexpected {more:?}");
                 received
             };
             let received = tokio::select! {

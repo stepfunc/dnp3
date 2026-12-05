@@ -371,7 +371,7 @@ impl PhysLayerKind {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{FunctionCode, Listener, MaybeAsync, Sequence, Shutdown};
+    use crate::app::{FunctionCode, Listener, MaybeAsync, Sequence, Shutdown, Timeout};
     use crate::link::constant::{MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
     use crate::link::{test_data, LinkReadMode, LinkRole};
     use crate::master::messages::Message;
@@ -813,8 +813,11 @@ mod tests {
             let outstation = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
             let (mut builder, channel) = UdpMasterBuilder::<NullHandler>::new(config());
             let destination = outstation.local_addr().unwrap();
-            // whose one startup request disables unsolicited responses
-            let startup = AssociationConfig::quiet().disable_unsol_classes(EventClasses::all());
+            // whose one startup request disables unsolicited responses, and which outlasts the
+            // watchdog, so a stalled test can't see the request again
+            let startup = AssociationConfig::quiet()
+                .disable_unsol_classes(EventClasses::all())
+                .response_timeout(Timeout::from_secs(60).unwrap());
             let _association = builder
                 .add_association(OUTSTATION, destination, startup, null())
                 .unwrap()

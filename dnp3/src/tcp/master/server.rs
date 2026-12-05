@@ -1135,15 +1135,12 @@ mod tests {
     async fn the_identifying_header_is_answered_once_before_the_frame_that_follows_it() {
         let mut fixture = Fixture::new(true).await;
         fixture.expect_event(Event::Accept).await;
-        fixture.stream.write_all(&OUTSTATION_REQUEST).await.unwrap();
+        // the header and, in the same write, a reset of the link, which the master answers with
+        // an ACK. The identifier reads only the header, so the reset waits on the socket
+        let frames = [OUTSTATION_REQUEST.as_slice(), &reset_link_from_outstation()].concat();
+        fixture.stream.write_all(&frames).await.unwrap();
         fixture.expect_event(Event::AcceptLinkId(1024, 1)).await;
         fixture.expect_event(Event::StartWithLinkId(1024, 1)).await;
-        // a reset of the link, which the master answers with an ACK, sent before the session runs
-        fixture
-            .stream
-            .write_all(&reset_link_from_outstation())
-            .await
-            .unwrap();
         fixture.enable_channel().await;
         fixture
             .expect_bytes(&[MASTER_REPLY.as_slice(), &ack_from_master()].concat())
