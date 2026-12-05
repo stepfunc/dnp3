@@ -7,159 +7,22 @@
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
 
 use crate::app::measurement::{
     AnalogInput, AnalogInputDeadBand, BinaryInput, DoubleBitBinaryInput,
 };
-use crate::app::{BufferSize, FunctionCode, ResponseHeader, Sequence, Timeout, Timestamp};
-use crate::decode::AppDecodeLevel;
-use crate::link::header::{FrameInfo, FrameType};
-use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode};
-use crate::master::association::AssociationConfig;
-use crate::master::session::core::MasterCore;
-use crate::master::session::task::MasterTask;
+use crate::app::{FunctionCode, ResponseHeader, Sequence, Timestamp};
 use crate::master::test_fixtures::SYSTEM_TIME;
 use crate::master::tests::file::RecordingReader;
 use crate::master::{
-    AssociationHandle, FileAction, FileError, FileReader, HeaderInfo, MasterApplication,
-    MasterChannel, MasterChannelConfig, MasterConfig, ReadHandler, ReadType, TaskError, TaskType,
+    FileAction, FileError, FileReader, HeaderInfo, MasterApplication, MasterChannel, ReadHandler,
+    ReadType, TaskError, TaskType,
 };
-use crate::phys::{PhysAddr, PhysLayer};
-use crate::transport::mock::reader::RxFrameInfo;
-use crate::transport::mock::MockTransport;
-use crate::util::clock::TokioClock;
-use crate::util::lifecycle::{Enabled, RunError, StopReason};
 
 pub(crate) mod link;
 pub(crate) mod requests;
-
-pub(crate) async fn create_association(config: AssociationConfig) -> TestHarness {
-    create_association_with_app(config, TestApp::new()).await
-}
-
-/// Like [`create_association`], with the association's application telling the time as `time`
-/// says
-pub(crate) async fn create_association_with_time(
-    config: AssociationConfig,
-    time: TestTime,
-) -> TestHarness {
-    create_association_with_app(config, TestApp::new().time(time)).await
-}
-
-/// Like [`create_association`], with `app` as the association's application
-pub(crate) async fn create_association_with_app(
-    config: AssociationConfig,
-    app: TestApp,
-) -> TestHarness {
-    create(config, app, false).await
-}
-
-/// Like [`create_association`], but [`TestHarness::run_again`] can run the master again after a run
-/// ends
-pub(crate) async fn create_rerunnable_association(config: AssociationConfig) -> TestHarness {
-    create(config, TestApp::new(), true).await
-}
-
-/// Run the master on a new mock I/O, first waiting while it's disabled as the channel does. When
-/// the run ends, the master goes to `keep`, if any
-fn spawn_run(
-    mut task: MasterTask<TestApp, MockTransport>,
-    keep: Option<oneshot::Sender<MasterTask<TestApp, MockTransport>>>,
-) -> (JoinHandle<RunError>, sfio_tokio_mock_io::Handle) {
-    let (io, io_handle) = sfio_tokio_mock_io::mock();
-    let mut io = PhysLayer::mock(io);
-    let run = tokio::spawn(async move {
-        let err = run_until_stopped(&mut task, &mut io).await;
-        if err == RunError::Stop(StopReason::Shutdown) {
-            // terminal, as for the real tasks
-            task.finish().await;
-        } else if let Some(keep) = keep {
-            // a harness that was dropped won't run it again
-            drop(keep.send(task));
-        }
-        err
-    });
-    (run, io_handle)
-}
-
-/// Wait while disabled, then run the master on `io`
-async fn run_until_stopped(
-    task: &mut MasterTask<TestApp, MockTransport>,
-    io: &mut PhysLayer,
-) -> RunError {
-    while task.enabled() == Enabled::No {
-        if let Err(reason) = task.process_next_message().await {
-            return RunError::Stop(reason);
-        }
-    }
-    task.run(io).await
-}
-
-async fn create(mut config: AssociationConfig, app: TestApp, rerunnable: bool) -> TestHarness {
-    // use a 1-second timeout for all tests
-    config.response_timeout = Timeout::from_secs(1).unwrap();
-
-    let outstation_address = EndpointAddress::try_new(1024).unwrap();
-
-    let task_config = MasterChannelConfig::new(
-        MasterConfig::new(EndpointAddress::try_new(1).unwrap())
-            .tx_buffer_size(BufferSize::min())
-            .rx_buffer_size(BufferSize::min()),
-    )
-    .decode_level(AppDecodeLevel::ObjectValues.into());
-
-    // Create the master session
-    let (master, rx) = MasterChannel::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
-    let core = MasterCore::new(task_config.master.tx_buffer_size);
-    let mut task = MasterTask::<TestApp, MockTransport>::with_transport(
-        Enabled::Yes,
-        TokioClock::new(),
-        core,
-        LinkConfig::stream(LinkErrorMode::Discard),
-        task_config,
-        rx,
-    );
-
-    task.set_rx_frame_info(FrameInfo::new(
-        outstation_address,
-        None,
-        FrameType::Data,
-        PhysAddr::NONE,
-    ));
-
-    let rx_info = task.rx_frame_info();
-    let (keep, stopped) = if rerunnable {
-        let (keep, stopped) = oneshot::channel();
-        (Some(keep), Some(stopped))
-    } else {
-        (None, None)
-    };
-    let (master_task, io_handle) = spawn_run(task, keep);
-
-    // Create the association
-    let read_events = app.read_events();
-    let assoc_events = app.assoc_events();
-
-    let association = master
-        .add_association(outstation_address, config, app)
-        .await
-        .unwrap();
-
-    TestHarness {
-        task: master_task,
-        master,
-        association,
-        assoc_events,
-        read_events,
-        io: io_handle,
-        rx_info,
-        stopped,
-    }
-}
 
 /// A ReadHandler callback, in the order the handler received it
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -523,118 +386,7 @@ impl FileReader for TestFileReader {
     }
 }
 
-pub(crate) struct TestHarness {
-    pub(crate) task: JoinHandle<RunError>,
-    pub(crate) master: MasterChannel<TestApp>,
-    pub(crate) association: AssociationHandle<TestApp>,
-    pub(crate) assoc_events: AssocInfoEventQueue,
-    pub(crate) read_events: ReadEventQueue,
-    pub(crate) io: sfio_tokio_mock_io::Handle,
-    rx_info: RxFrameInfo,
-    /// the master once its run ends, if the harness is rerunnable
-    stopped: Option<oneshot::Receiver<MasterTask<TestApp, MockTransport>>>,
-}
-
-impl TestHarness {
-    /// Set the link address that the fragments read after this appear to come from
-    pub(crate) fn set_source(&self, source: EndpointAddress) {
-        self.rx_info.set(FrameInfo::new(
-            source,
-            None,
-            FrameType::Data,
-            PhysAddr::NONE,
-        ));
-    }
-
-    /// Wait for the master's run to end and run it again on a new mock I/O, as the channel does when
-    /// it reconnects or is enabled again, returning the error that ended the run. Requires a harness
-    /// from [`create_rerunnable_association`]
-    pub(crate) async fn run_again(&mut self) -> RunError {
-        let err = (&mut self.task).await.unwrap();
-        let stopped = self.stopped.take().expect("the harness isn't rerunnable");
-        let task = stopped.await.unwrap();
-        let (keep, stopped) = oneshot::channel();
-        (self.task, self.io) = spawn_run(task, Some(keep));
-        self.stopped = Some(stopped);
-        err
-    }
-
-    pub(crate) async fn expect_write(&mut self, expected: Vec<u8>) {
-        assert_eq!(
-            self.io.next_event().await,
-            sfio_tokio_mock_io::Event::Write(expected)
-        );
-    }
-
-    pub(crate) fn assert_no_events(&mut self) {
-        assert_eq!(self.io.pop_event(), None);
-    }
-
-    pub(crate) async fn pop_write(&mut self) -> Vec<u8> {
-        match self.io.next_event().await {
-            sfio_tokio_mock_io::Event::Write(data) => data,
-            x => panic!("expected a write, but got: {x:?}"),
-        }
-    }
-
-    pub(crate) async fn expect_write_and_respond(&mut self, expected: Vec<u8>, response: Vec<u8>) {
-        self.expect_write(expected).await;
-        self.process_response(response).await;
-    }
-
-    pub(crate) async fn read_and_expect_write(&mut self, read: Vec<u8>, expected: Vec<u8>) {
-        self.process_response(read).await;
-        self.expect_write(expected).await;
-    }
-
-    pub(crate) async fn process_response(&mut self, data: Vec<u8>) {
-        self.io.read(&data);
-        assert_eq!(self.io.next_event().await, sfio_tokio_mock_io::Event::Read);
-    }
-
-    /// Check the time elapsed on the paused clock, allowing for tokio rounding each timer up to the
-    /// next millisecond
-    pub(crate) fn assert_elapsed(since: tokio::time::Instant, expected: std::time::Duration) {
-        let elapsed = since.elapsed();
-        assert!(
-            elapsed >= expected
-                && elapsed.saturating_sub(expected) < std::time::Duration::from_millis(10),
-            "expected {expected:?}, elapsed {elapsed:?}"
-        );
-    }
-
-    /// Every message sent before this returns has been processed by the master task
-    pub(crate) async fn barrier(&mut self) {
-        barrier(&mut self.master).await;
-    }
-
-    /// Nothing happens on the mock I/O for `duration`
-    pub(crate) async fn expect_idle_for(&mut self, duration: Duration) {
-        expect_idle_for(&mut self.io, duration).await;
-    }
-
-    /// Expect the master to write `expected` within 5 seconds
-    pub(crate) async fn expect_write_soon(&mut self, expected: Vec<u8>) {
-        self.expect_write_within(Duration::from_secs(5), expected)
-            .await;
-    }
-
-    /// Expect the master to write `expected` within `duration`, failing instead of waiting forever
-    /// if it never does
-    pub(crate) async fn expect_write_within(&mut self, duration: Duration, expected: Vec<u8>) {
-        tokio::time::timeout(duration, self.expect_write(expected))
-            .await
-            .expect("the master did not send the request");
-    }
-}
-
 /// Every message sent to `master` before this returns has been processed by the master task
 pub(crate) async fn barrier<A: MasterApplication>(master: &mut MasterChannel<A>) {
     master.get_decode_level().await.unwrap();
-}
-
-/// Nothing happens on `io` for `duration`
-pub(crate) async fn expect_idle_for(io: &mut sfio_tokio_mock_io::Handle, duration: Duration) {
-    let next = tokio::time::timeout(duration, io.next_event()).await;
-    assert_eq!(next.ok(), None);
 }
