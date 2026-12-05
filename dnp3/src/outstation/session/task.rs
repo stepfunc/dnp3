@@ -175,27 +175,21 @@ impl<A: OutstationApplication> OutstationTask<A> {
     ) -> Result<R, RunError> {
         let master = master.unwrap_or(self.master_address);
         self.core.begin_session(master);
-        // a session that doesn't end with an error, replaced or dropped, is abandoned
+        // the session ends however the run does: an error, the cancellation, or the run dropped
         let mut task = DropGuard::new(self, Self::abandon);
-        let result = {
-            // dropped before the session ends, however it ends
-            let mut cancel = pin!(cancel);
-            // how much of the bytes being written this connection has taken
-            let mut progress = WriteProgress::default();
-            // unlike the master's, every step writes or waits, and both see a shutdown
-            loop {
-                let OutstationTask { core, driver, .. } = &mut *task;
-                match driver.step(io, core, &mut progress, &mut cancel).await {
-                    Ok(ControlFlow::Continue(())) => {}
-                    Ok(ControlFlow::Break(val)) => break Ok(val),
-                    Err(err) => break Err(err),
-                }
+        // declared after the guard, so dropped before the session ends
+        let mut cancel = pin!(cancel);
+        // how much of the bytes being written this connection has taken
+        let mut progress = WriteProgress::default();
+        // unlike the master's, every step writes or waits, and both see a shutdown
+        loop {
+            let OutstationTask { core, driver, .. } = &mut *task;
+            if let ControlFlow::Break(val) =
+                driver.step(io, core, &mut progress, &mut cancel).await?
+            {
+                return Ok(val);
             }
-        };
-        if result.is_err() {
-            DropGuard::dismiss(task).core.end_session();
         }
-        result
     }
 
     /// Process received outstation messages while idle without a session.
