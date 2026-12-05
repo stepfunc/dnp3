@@ -10,7 +10,6 @@ use crate::master::file::FileErrorKind;
 use crate::master::session::core_harness::MasterHarness;
 use crate::master::test_fixtures::Slot;
 use crate::master::{BlockNumber, FileError, FileHandle, TaskType};
-use crate::util::test_support::named_case;
 
 const HANDLE: u32 = 0xDEADCAFE;
 
@@ -45,7 +44,7 @@ fn write_block_sends_the_block_and_succeeds() {
     assert_eq!(write.take(), Some(Ok(())));
     assert_eq!(
         harness.assoc_events.pop(),
-        super::task_events(TaskType::FileWriteBlock, FunctionCode::Write, Ok(()))
+        super::task_events(TaskType::FileWriteBlock, FunctionCode::Write, Ok(0))
     );
 }
 
@@ -53,7 +52,7 @@ fn write_block_sends_the_block_and_succeeds() {
 // variation
 #[test]
 fn write_block_fails_on_a_bad_status_or_an_unexpected_variation() {
-    let cases: [(&str, Vec<u8>, FileError); 2] = [
+    let cases = vec![
         (
             "bad status",
             block_status_response(FileStatus::BlockSeq),
@@ -75,22 +74,12 @@ fn write_block_fails_on_a_bad_status_or_an_unexpected_variation() {
             TaskErrorKind::UnexpectedResponseHeaders.into(),
         ),
     ];
-    for (name, response, error) in cases {
-        named_case(name, || {
-            let mut harness = super::quiet_association();
-            let write = write_with_response(&mut harness, &response);
-
-            assert_eq!(write.take(), Some(Err(error)));
-            assert_eq!(
-                harness.assoc_events.pop(),
-                super::task_events(
-                    TaskType::FileWriteBlock,
-                    FunctionCode::Write,
-                    Err(TaskErrorKind::UnexpectedResponseHeaders.into())
-                )
-            );
-        });
-    }
+    super::expect_failures(
+        TaskType::FileWriteBlock,
+        FunctionCode::Write,
+        cases,
+        write_with_response,
+    );
 }
 
 /// The status of the last block, 2, of [`HANDLE`]

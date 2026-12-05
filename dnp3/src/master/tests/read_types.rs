@@ -9,11 +9,10 @@
 use std::time::Duration;
 
 use crate::app::{ControlField, Iin, Iin1, Iin2, Sequence};
-use crate::link::LinkErrorMode;
 use crate::master::association::AssociationConfig;
 use crate::master::request::EventClasses;
 use crate::master::session::core_harness::{create_association, MasterHarness};
-use crate::master::tests::harness::link::{fragment, master_config, LinkHarness, OUTSTATION};
+use crate::master::tests::harness::link::{fragment, LinkHarness, OUTSTATION};
 use crate::master::tests::harness::requests::*;
 use crate::master::tests::harness::{ReadEvent, ReadEventHandler, TestApp};
 use crate::master::{Classes, ReadType};
@@ -137,25 +136,6 @@ fn single_read_reports_single_poll() {
     );
 }
 
-// catches a read with its own handler whose response also, or only, reaches the association's
-// handler, or is reported as another kind of read
-#[test]
-fn single_read_with_custom_handler_reports_single_poll_to_that_handler_only() {
-    let (mut harness, mut seq) = started(AssociationConfig::default());
-
-    let handler = ReadEventHandler::new();
-    let mut custom_events = handler.events();
-    let read = harness.read_with(class_0(), handler);
-    harness.expect_write_and_respond(&class_0_request(seq), &response_with_data(seq.increment()));
-
-    assert_eq!(read.take(), Some(Ok(())));
-    assert_eq!(
-        custom_events.pop(),
-        fragment_with_data(ReadType::SinglePoll)
-    );
-    assert_eq!(harness.read_events.pop(), []);
-}
-
 // catches an unsolicited response reported as another kind of read
 #[test]
 fn unsolicited_response_reports_unsolicited() {
@@ -169,25 +149,42 @@ fn unsolicited_response_reports_unsolicited() {
     );
 }
 
-// catches a read with its own handler, requested through the handle, whose handler the handle or
-// the driver drops, so the response reaches the association's handler instead. On the Tokio
-// driver, since the handle and the driver choose the request the core makes
+// catches a read with its own handler whose response also, or only, reaches the association's
+// handler, or is reported as another kind of read, and a handler the handle or the driver drops, so
+// the response reaches the association's handler instead. On the Tokio driver, since the handle
+// and the driver choose the request the core makes
 #[tokio::test(start_paused = true)]
-async fn read_with_custom_handler_through_the_handle_reports_to_that_handler() {
+async fn single_read_with_custom_handler_reports_single_poll_to_that_handler_only() {
     watchdog(async {
         let app = TestApp::new();
         let mut app_events = app.read_events();
-        let mut harness = LinkHarness::create(master_config(), LinkErrorMode::Discard, app).await;
+        let mut harness = LinkHarness::with_association(AssociationConfig::default(), app).await;
+        let mut seq = Sequence::default();
+        harness.expect_request(0, &disable_unsol_request(seq)).await;
+        harness
+            .read(&fragment(OUTSTATION, &empty_response(seq.increment())))
+            .await;
+        harness
+            .expect_request(1, &integrity_poll_request(seq))
+            .await;
+        harness
+            .read(&fragment(OUTSTATION, &empty_response(seq.increment())))
+            .await;
+        harness.expect_request(2, &enable_unsol_request(seq)).await;
+        harness
+            .read(&fragment(OUTSTATION, &empty_response(seq.increment())))
+            .await;
+        app_events.pop();
+
         let handler = ReadEventHandler::new();
         let mut custom_events = handler.events();
         let association = harness.association.clone();
         let read = tokio::spawn(async move { association.read_with(class_0(), handler).await });
-
-        let seq = Sequence::default();
-        harness.expect_request(0, &class_0_request(seq)).await;
+        harness.expect_request(3, &class_0_request(seq)).await;
         harness
             .read(&fragment(OUTSTATION, &response_with_data(seq)))
             .await;
+
         assert_eq!(read.await.unwrap(), Ok(()));
         assert_eq!(
             custom_events.pop(),

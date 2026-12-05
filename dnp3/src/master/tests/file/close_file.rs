@@ -10,11 +10,12 @@ use crate::master::file::FileErrorKind;
 use crate::master::session::core_harness::MasterHarness;
 use crate::master::test_fixtures::Slot;
 use crate::master::{FileError, FileHandle, TaskType};
-use crate::util::test_support::named_case;
 
 /// Every byte of it differs, so a handle written in the wrong byte order shows
 const HANDLE: u32 = 0xDEADCAFE;
 const OTHER_HANDLE: u32 = 0xDEADCAFF;
+/// Its top bit is clear, unlike [`HANDLE`]'s, so a handle written with that bit set shows
+const SMALL_HANDLE: u32 = 42;
 
 /// Expected bytes of a CLOSE_FILE request, written out literally
 pub(super) fn close_request_bytes_for(control: u8, handle: u32) -> Vec<u8> {
@@ -31,13 +32,14 @@ pub(super) fn close_request_bytes_for(control: u8, handle: u32) -> Vec<u8> {
     bytes
 }
 
-/// Close [`HANDLE`], expecting the request, and answer it with `response`
+/// Close `handle`, expecting the request, and answer it with `response`
 fn close_with_response(
     harness: &mut MasterHarness,
+    handle: u32,
     response: &[u8],
 ) -> Slot<Result<(), FileError>> {
-    let close = harness.close_file(FileHandle::new(HANDLE));
-    harness.expect_write_and_respond(&close_request_bytes_for(0xC0, HANDLE), response);
+    let close = harness.close_file(FileHandle::new(handle));
+    harness.expect_write_and_respond(&close_request_bytes_for(0xC0, handle), response);
     close
 }
 
@@ -46,13 +48,13 @@ fn close_with_response(
 #[test]
 fn close_sends_the_handle_and_succeeds_whatever_size_the_response_reports() {
     let mut harness = super::quiet_association();
-    let response = super::file_status_response(0, HANDLE, 1234, 512, FileStatus::Success);
-    let close = close_with_response(&mut harness, &response);
+    let response = super::file_status_response(0, SMALL_HANDLE, 1234, 512, FileStatus::Success);
+    let close = close_with_response(&mut harness, SMALL_HANDLE, &response);
 
     assert_eq!(close.take(), Some(Ok(())));
     assert_eq!(
         harness.assoc_events.pop(),
-        super::task_events(TaskType::FileClose, FunctionCode::CloseFile, Ok(()))
+        super::task_events(TaskType::FileClose, FunctionCode::CloseFile, Ok(0))
     );
 }
 
@@ -61,7 +63,7 @@ fn close_sends_the_handle_and_succeeds_whatever_size_the_response_reports() {
 #[test]
 fn close_fails_on_a_response_that_does_not_confirm_it() {
     let invalid = FileStatus::InvalidHandle;
-    let cases: [(&str, Vec<u8>, FileError); 4] = [
+    let cases = vec![
         (
             "wrong handle",
             super::file_status_response(0, OTHER_HANDLE, 0, 0, FileStatus::Success),
@@ -90,20 +92,10 @@ fn close_fails_on_a_response_that_does_not_confirm_it() {
             TaskErrorKind::UnexpectedResponseHeaders.into(),
         ),
     ];
-    for (name, response, error) in cases {
-        named_case(name, || {
-            let mut harness = super::quiet_association();
-            let close = close_with_response(&mut harness, &response);
-
-            assert_eq!(close.take(), Some(Err(error)));
-            assert_eq!(
-                harness.assoc_events.pop(),
-                super::task_events(
-                    TaskType::FileClose,
-                    FunctionCode::CloseFile,
-                    Err(TaskErrorKind::UnexpectedResponseHeaders.into())
-                )
-            );
-        });
-    }
+    super::expect_failures(
+        TaskType::FileClose,
+        FunctionCode::CloseFile,
+        cases,
+        |harness, response| close_with_response(harness, HANDLE, response),
+    );
 }

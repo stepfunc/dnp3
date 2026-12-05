@@ -81,8 +81,11 @@ fn response_from_another_outstation_during_any_task_refreshes_its_own_keep_alive
             }
             harness.process_response(&empty_response(Sequence::new(0)));
 
-            // the task ignores the response, which isn't from its outstation
-            harness.advance(Duration::from_secs(5));
+            // the task ignores the response, which isn't from its outstation, and times out at
+            // 14 s, not before
+            harness.advance(Duration::from_millis(4_999));
+            assert_eq!(task(), None);
+            harness.advance(Duration::from_millis(1));
             assert_eq!(task(), Some(Err(TaskErrorKind::ResponseTimeout.into())));
 
             let read = harness.read(class_0());

@@ -985,8 +985,9 @@ impl Master {
         self.note_reply();
     }
 
-    /// Wait `ms` milliseconds, noting the time the requester's reply arrives. The core is polled
-    /// only at its deadlines, which fall on whole milliseconds here, so the time is exact
+    /// Wait `ms` milliseconds, noting to the millisecond the time the requester's reply arrives:
+    /// a reply that arrives during a millisecond, as at a deadline that isn't on a whole
+    /// millisecond, is noted at its end
     fn wait(&mut self, ms: u64) {
         for _ in 0..ms {
             self.harness.advance(Duration::from_millis(1));

@@ -10,8 +10,7 @@ use crate::app::{
 use crate::master::error::TaskErrorKind;
 use crate::master::file::FileErrorKind;
 use crate::master::tasks::file::REQUEST_ID;
-use crate::master::{AuthKey, FileError, FileHandle, FileMode, OpenFile, TaskType};
-use crate::util::test_support::named_case;
+use crate::master::{AuthKey, FileHandle, FileMode, OpenFile, TaskType};
 
 // catches a request that misplaces any of its fields, and an open file taken from the wrong fields
 // of the response
@@ -52,7 +51,7 @@ fn open_sends_every_field_and_returns_the_open_file() {
     );
     assert_eq!(
         harness.assoc_events.pop(),
-        super::task_events(TaskType::FileOpen, FunctionCode::OpenFile, Ok(()))
+        super::task_events(TaskType::FileOpen, FunctionCode::OpenFile, Ok(0))
     );
 }
 
@@ -61,7 +60,7 @@ fn open_sends_every_field_and_returns_the_open_file() {
 // size
 #[test]
 fn open_fails_on_a_bad_status_or_an_unexpected_variation() {
-    let cases: [(&str, Vec<u8>, FileError); 3] = [
+    let cases = vec![
         (
             "permission denied",
             super::file_status_response(0, 21, 0, 512, FileStatus::PermissionDenied),
@@ -85,9 +84,11 @@ fn open_fails_on_a_bad_status_or_an_unexpected_variation() {
             TaskErrorKind::UnexpectedResponseHeaders.into(),
         ),
     ];
-    for (name, response, error) in cases {
-        named_case(name, || {
-            let mut harness = super::quiet_association();
+    super::expect_failures(
+        TaskType::FileOpen,
+        FunctionCode::OpenFile,
+        cases,
+        |harness, response| {
             let open = harness.open_file(
                 "test.txt",
                 AuthKey::none(),
@@ -96,19 +97,10 @@ fn open_fails_on_a_bad_status_or_an_unexpected_variation() {
                 FileMode::Write,
                 512,
             );
-            harness.expect_write_and_respond(&write_request(), &response);
-
-            assert_eq!(open.take(), Some(Err(error)));
-            assert_eq!(
-                harness.assoc_events.pop(),
-                super::task_events(
-                    TaskType::FileOpen,
-                    FunctionCode::OpenFile,
-                    Err(TaskErrorKind::UnexpectedResponseHeaders.into())
-                )
-            );
-        });
-    }
+            harness.expect_write_and_respond(&write_request(), response);
+            open
+        },
+    );
 }
 
 /// The request to open "test.txt", 42 bytes, to write with blocks of up to 512 bytes, with

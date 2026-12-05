@@ -7,8 +7,7 @@
 use crate::app::{FileStatus, FunctionCode, Group70Var2};
 use crate::master::error::TaskErrorKind;
 use crate::master::file::FileErrorKind;
-use crate::master::{FileCredentials, FileError, TaskType};
-use crate::util::test_support::named_case;
+use crate::master::{FileCredentials, TaskType};
 
 /// AUTHENTICATE_FILE request for user "user" and password "pass" with sequence 0
 pub(super) const AUTH_REQUEST: &[u8] = &[
@@ -23,7 +22,7 @@ pub(super) const AUTH_REQUEST: &[u8] = &[
 // a response of another variation taken for an auth key
 #[test]
 fn auth_sends_the_credentials_and_fails_without_an_auth_key() {
-    let cases: [(&str, Vec<u8>, FileError); 2] = [
+    let cases = vec![
         (
             "auth key of zero",
             auth_response(0, 0),
@@ -35,26 +34,19 @@ fn auth_sends_the_credentials_and_fails_without_an_auth_key() {
             TaskErrorKind::UnexpectedResponseHeaders.into(),
         ),
     ];
-    for (name, response, error) in cases {
-        named_case(name, || {
-            let mut harness = super::quiet_association();
+    super::expect_failures(
+        TaskType::FileAuth,
+        FunctionCode::AuthenticateFile,
+        cases,
+        |harness, response| {
             let auth = harness.get_file_auth_key(FileCredentials {
                 user_name: "user".to_string(),
                 password: "pass".to_string(),
             });
-            harness.expect_write_and_respond(AUTH_REQUEST, &response);
-
-            assert_eq!(auth.take().map(|x| x.map(u32::from)), Some(Err(error)));
-            assert_eq!(
-                harness.assoc_events.pop(),
-                super::task_events(
-                    TaskType::FileAuth,
-                    FunctionCode::AuthenticateFile,
-                    Err(TaskErrorKind::UnexpectedResponseHeaders.into())
-                )
-            );
-        });
-    }
+            harness.expect_write_and_respond(AUTH_REQUEST, response);
+            auth
+        },
+    );
 }
 
 pub(super) fn auth_response(seq: u8, auth_key: u32) -> Vec<u8> {

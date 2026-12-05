@@ -13,7 +13,6 @@ use crate::master::file::FileErrorKind;
 use crate::master::session::core_harness::MasterHarness;
 use crate::master::test_fixtures::Slot;
 use crate::master::{FileError, FileInfo, TaskType};
-use crate::util::test_support::named_case;
 
 /// GET_FILE_INFO of "f.txt" with sequence 0
 const GET_INFO_REQUEST: &[u8] = &[
@@ -63,7 +62,7 @@ fn get_info_sends_the_file_name_and_returns_the_information() {
     assert_eq!(info.permissions, Permissions::same(PermissionSet::all()));
     assert_eq!(
         harness.assoc_events.pop(),
-        super::task_events(TaskType::GetFileInfo, FunctionCode::GetFileInfo, Ok(()))
+        super::task_events(TaskType::GetFileInfo, FunctionCode::GetFileInfo, Ok(0))
     );
 }
 
@@ -72,7 +71,7 @@ fn get_info_sends_the_file_name_and_returns_the_information() {
 #[test]
 fn get_info_fails_on_a_response_without_the_information() {
     let not_found = FileStatus::FileNotFound;
-    let cases: [(&str, Vec<u8>, FileError); 3] = [
+    let cases = vec![
         (
             "status object reporting failure",
             super::file_status_response(0, 0, 0, 0, not_found),
@@ -96,20 +95,10 @@ fn get_info_fails_on_a_response_without_the_information() {
             TaskErrorKind::UnexpectedResponseHeaders.into(),
         ),
     ];
-    for (name, response, error) in cases {
-        named_case(name, || {
-            let mut harness = super::quiet_association();
-            let info = get_info_with_response(&mut harness, &response);
-
-            assert_eq!(info.take().map(|x| x.map(|_| ())), Some(Err(error)));
-            assert_eq!(
-                harness.assoc_events.pop(),
-                super::task_events(
-                    TaskType::GetFileInfo,
-                    FunctionCode::GetFileInfo,
-                    Err(TaskErrorKind::UnexpectedResponseHeaders.into())
-                )
-            );
-        });
-    }
+    super::expect_failures(
+        TaskType::GetFileInfo,
+        FunctionCode::GetFileInfo,
+        cases,
+        get_info_with_response,
+    );
 }

@@ -30,10 +30,10 @@ use crate::master::tests::file::close_file::close_request_bytes_for;
 use crate::master::tests::file::{ReaderEvent, RecordingReader};
 use crate::master::tests::harness::link::{fragment, LinkHarness, OUTSTATION};
 use crate::master::tests::harness::requests::empty_response_custom_iin;
-use crate::master::tests::harness::{AssocInfoEvent, TestApp, TestFileReader};
+use crate::master::tests::harness::{TestApp, TestFileReader};
 use crate::master::{
     AssociationHandle, Channel, DirReadConfig, FileAction, FileCredentials, FileError, FileMode,
-    FileReadConfig, TaskType,
+    FileReadConfig, TaskError, TaskType,
 };
 use crate::util::end::EndReason;
 use crate::util::lifecycle::{RunError, StopReason};
@@ -160,30 +160,26 @@ fn read_to_close(harness: &mut MasterHarness, reader: &RecordingReader) {
     harness.expect_write(&close_request_bytes_for(0xC2, HANDLE));
 }
 
-/// How the application's diagnostics see the read task end
-#[derive(Copy, Clone, Debug)]
-enum Finished {
-    /// `on_task_success`, with the sequence number of the last request
-    Success(u8),
-    /// `on_task_fail` with this error
-    Failure(TaskErrorKind),
-}
+/// How a read task ends, as the application's diagnostics see it: on success, the sequence of
+/// its last request
+type Outcome = Result<u8, TaskError>;
 
-/// Check that the read task, whose first request had function code `first`, finished this way
-fn expect_finished(harness: &mut MasterHarness, first: FunctionCode, finished: Finished) {
-    let last = match finished {
-        Finished::Success(seq) => {
-            AssocInfoEvent::TaskSuccess(TaskType::FileRead, first, Sequence::new(seq))
-        }
-        Finished::Failure(err) => AssocInfoEvent::TaskFailure(TaskType::FileRead, err.into()),
-    };
+/// Check that the read task, whose first request had function code `first`, ended with `outcome`
+fn expect_outcome(harness: &mut MasterHarness, first: FunctionCode, outcome: Outcome) {
     assert_eq!(
         harness.assoc_events.pop(),
-        [
-            AssocInfoEvent::TaskStart(TaskType::FileRead, first, Sequence::new(0)),
-            last
-        ]
+        super::task_events(TaskType::FileRead, first, outcome)
     );
+}
+
+/// The outcome of a read failed by a response that doesn't validate
+fn unexpected() -> Outcome {
+    Err(TaskErrorKind::UnexpectedResponseHeaders.into())
+}
+
+/// The outcome of a read failed by a response that doesn't parse
+fn unparseable() -> Outcome {
+    Err(UNPARSEABLE.into())
 }
 
 // catches a transfer that drops or reorders the AUTHENTICATE, OPEN, READ and CLOSE requests or
@@ -221,11 +217,7 @@ fn full_transfer_with_credentials() {
         &super::file_status_response(4, HANDLE, 0, 0, FileStatus::Success),
     );
     assert_eq!(reader.pop(), []);
-    expect_finished(
-        &mut harness,
-        FunctionCode::AuthenticateFile,
-        Finished::Success(4),
-    );
+    expect_outcome(&mut harness, FunctionCode::AuthenticateFile, Ok(4));
 }
 
 /// An AUTHENTICATE or OPEN response that fails a read before the file is open, so nothing is closed
@@ -288,14 +280,14 @@ impl OpenFailure {
     }
 
     /// How the application's diagnostics see the task end
-    fn finished(self) -> Finished {
+    fn outcome(self) -> Outcome {
         match self {
             Self::NoPermission
             | Self::AuthVariation
             | Self::OpenStatus
             | Self::OpenVariation
-            | Self::NoObjectHeader => Finished::Failure(TaskErrorKind::UnexpectedResponseHeaders),
-            Self::AuthUnparseable | Self::OpenUnparseable => Finished::Failure(UNPARSEABLE.into()),
+            | Self::NoObjectHeader => unexpected(),
+            Self::AuthUnparseable | Self::OpenUnparseable => unparseable(),
         }
     }
 
@@ -326,7 +318,7 @@ fn open_failures_abort_the_reader_and_fail_the_task_without_a_close() {
             let mut harness = super::quiet_association();
             let reader = start_read(&mut harness, read_config(), failure.credentials());
             failure.answer(&mut harness);
-            expect_finished(&mut harness, failure.first(), failure.finished());
+            expect_outcome(&mut harness, failure.first(), failure.outcome());
             assert_eq!(reader.pop(), [ReaderEvent::Aborted(failure.error())]);
         });
     }
@@ -402,16 +394,16 @@ impl Ending {
 
     /// How the task ends when its CLOSE ends it with `closed`: an outstation that ended the
     /// transfer fails the task, while the master ending it leaves the outcome to the CLOSE
-    fn finished(self, closed: Finished) -> Finished {
+    fn outcome(self, closed: Outcome) -> Outcome {
         match self {
             Self::MaxFileSize
             | Self::MaxFileSizeOnLastBlock
             | Self::ReaderAbort
             | Self::ReaderAbortOnLastBlock => closed,
             Self::BlockVariation | Self::BlockNumber | Self::Handle | Self::NoObjectHeader => {
-                Finished::Failure(TaskErrorKind::UnexpectedResponseHeaders)
+                unexpected()
             }
-            Self::Unparseable => Finished::Failure(UNPARSEABLE.into()),
+            Self::Unparseable => unparseable(),
         }
     }
 
@@ -464,31 +456,35 @@ fn close_success(seq: u8) -> Vec<u8> {
     super::file_status_response(seq, HANDLE, 0, 0, FileStatus::Success)
 }
 
-/// Every CLOSE response with how it ends a task that it decides: success, and the responses that
-/// fail validation (a bad status, the wrong handle, the wrong variation, no object header, and an
-/// object header that doesn't parse)
-fn close_responses(seq: u8) -> [(Vec<u8>, Finished); 6] {
+/// Every CLOSE response, named, with how it ends a task that it decides: success, and the
+/// responses that fail validation or don't parse
+fn close_responses(seq: u8) -> [(&'static str, Vec<u8>, Outcome); 6] {
     [
-        (close_success(seq), Finished::Success(seq)),
+        ("close succeeds", close_success(seq), Ok(seq)),
         (
+            "close with a bad status",
             super::file_status_response(seq, HANDLE, 0, 0, FileStatus::InvalidHandle),
-            Finished::Failure(TaskErrorKind::UnexpectedResponseHeaders),
+            unexpected(),
         ),
         (
+            "close of the wrong handle",
             super::file_status_response(seq, HANDLE + 1, 0, 0, FileStatus::Success),
-            Finished::Failure(TaskErrorKind::UnexpectedResponseHeaders),
+            unexpected(),
         ),
         (
+            "close with the wrong variation",
             super::file_transport_response(seq, HANDLE, 0, b""),
-            Finished::Failure(TaskErrorKind::UnexpectedResponseHeaders),
+            unexpected(),
         ),
         (
+            "close without an object header",
             super::no_object_response(seq),
-            Finished::Failure(TaskErrorKind::UnexpectedResponseHeaders),
+            unexpected(),
         ),
         (
+            "close that doesn't parse",
             unparseable_response(seq),
-            Finished::Failure(UNPARSEABLE.into()),
+            unparseable(),
         ),
     ]
 }
@@ -512,16 +508,12 @@ fn end_file_read(harness: &mut MasterHarness, ending: Ending) -> RecordingReader
 #[test]
 fn early_end_closes_the_file_without_another_callback() {
     for ending in ENDINGS {
-        for (row, (close, closed)) in close_responses(2).into_iter().enumerate() {
-            named_case(format!("{ending:?} close {row}"), || {
+        for (name, close, closed) in close_responses(2) {
+            named_case(format!("{ending:?} {name}"), || {
                 let mut harness = super::quiet_association();
                 let reader = end_file_read(&mut harness, ending);
                 harness.process_response(&close);
-                expect_finished(
-                    &mut harness,
-                    FunctionCode::OpenFile,
-                    ending.finished(closed),
-                );
+                expect_outcome(&mut harness, FunctionCode::OpenFile, ending.outcome(closed));
                 assert_eq!(reader.pop(), []);
             });
         }
@@ -532,8 +524,8 @@ fn early_end_closes_the_file_without_another_callback() {
 // again once the CLOSE is answered
 #[test]
 fn reader_abort_on_open_closes_the_file_without_another_callback() {
-    for (row, (close, finished)) in close_responses(1).into_iter().enumerate() {
-        named_case(format!("close {row}"), || {
+    for (name, close, closed) in close_responses(1) {
+        named_case(name, || {
             let mut harness = super::quiet_association();
             let reader = start_read(&mut harness, read_config(), None);
             reader.set_action(FileAction::Abort);
@@ -550,7 +542,7 @@ fn reader_abort_on_open_closes_the_file_without_another_callback() {
                 ]
             );
             harness.process_response(&close);
-            expect_finished(&mut harness, FunctionCode::OpenFile, finished);
+            expect_outcome(&mut harness, FunctionCode::OpenFile, closed);
             assert_eq!(reader.pop(), []);
         });
     }
@@ -559,13 +551,13 @@ fn reader_abort_on_open_closes_the_file_without_another_callback() {
 // catches a CLOSE after a complete transfer whose outcome is ignored, or reported to the reader
 #[test]
 fn close_after_the_last_block_decides_the_task_and_never_reaches_the_reader() {
-    for (row, (close, finished)) in close_responses(2).into_iter().enumerate() {
-        named_case(format!("close {row}"), || {
+    for (name, close, closed) in close_responses(2) {
+        named_case(name, || {
             let mut harness = super::quiet_association();
             let reader = start_read(&mut harness, read_config(), None);
             read_to_close(&mut harness, &reader);
             harness.process_response(&close);
-            expect_finished(&mut harness, FunctionCode::OpenFile, finished);
+            expect_outcome(&mut harness, FunctionCode::OpenFile, closed);
             assert_eq!(reader.pop(), []);
         });
     }
@@ -587,8 +579,9 @@ enum Interruption {
     RejectedByIin2,
     /// a fragment from the outstation that isn't a valid response
     Malformed(&'static [u8]),
-    Disabled,
-    Shutdown,
+    /// the session ends, as the driver ends it when communication is disabled or the master
+    /// shuts down
+    SessionEnds(EndReason),
 }
 
 const INTERRUPTIONS: [Interruption; 6] = [
@@ -598,8 +591,8 @@ const INTERRUPTIONS: [Interruption; 6] = [
     Interruption::Malformed(&[0xC0, 0x81, 0x00]),
     // a solicited response with the UNS bit
     Interruption::Malformed(&[0xD0, 0x81, 0x00, 0x00]),
-    Interruption::Disabled,
-    Interruption::Shutdown,
+    Interruption::SessionEnds(EndReason::Disabled),
+    Interruption::SessionEnds(EndReason::Shutdown),
 ];
 
 // catches an interrupted read that doesn't tell the reader, tells it twice, tells it again when the
@@ -640,26 +633,12 @@ fn interrupted_file_read_fails_the_task_and_tells_the_reader_once_without_a_clos
                         harness.process_response(fragment);
                         TaskErrorKind::Transport
                     }
-                    Interruption::Disabled => {
-                        harness.end_session(EndReason::Disabled);
-                        TaskErrorKind::Disabled
-                    }
-                    Interruption::Shutdown => {
-                        harness.end_session(EndReason::Shutdown);
-                        TaskErrorKind::Shutdown
+                    Interruption::SessionEnds(reason) => {
+                        harness.end_session(reason);
+                        reason.into()
                     }
                 };
-                assert_eq!(
-                    harness.assoc_events.pop(),
-                    [
-                        AssocInfoEvent::TaskStart(
-                            TaskType::FileRead,
-                            FunctionCode::OpenFile,
-                            Sequence::new(0)
-                        ),
-                        AssocInfoEvent::TaskFailure(TaskType::FileRead, err.into())
-                    ]
-                );
+                expect_outcome(&mut harness, FunctionCode::OpenFile, Err(err.into()));
                 let told = match waiting {
                     Waiting::Read => vec![ReaderEvent::Aborted(err.into())],
                     Waiting::Close(_) => vec![],
@@ -690,7 +669,7 @@ fn directory_read_fails_with_the_error_that_ended_the_transfer() {
             let reply = start_directory_read(&mut harness, read_config(), failure.credentials());
             failure.answer(&mut harness);
             assert_eq!(entries(&reply), Some(Err(failure.error())));
-            expect_finished(&mut harness, failure.first(), failure.finished());
+            expect_outcome(&mut harness, failure.first(), failure.outcome());
         });
     }
     for ending in ENDINGS.into_iter().filter(|ending| !ending.reader_aborts()) {
@@ -698,8 +677,7 @@ fn directory_read_fails_with_the_error_that_ended_the_transfer() {
             let mut harness = super::quiet_association();
             end_directory_read(&mut harness, ending);
             harness.process_response(&close_success(2));
-            let finished = ending.finished(Finished::Success(2));
-            expect_finished(&mut harness, FunctionCode::OpenFile, finished);
+            expect_outcome(&mut harness, FunctionCode::OpenFile, ending.outcome(Ok(2)));
         });
     }
 }
@@ -735,7 +713,7 @@ fn directory_read_with_unparseable_entries_fails_the_read_but_not_the_task() {
                 &close_request_bytes_for(0xC2, HANDLE),
                 &close_success(2),
             );
-            expect_finished(&mut harness, FunctionCode::OpenFile, Finished::Success(2));
+            expect_outcome(&mut harness, FunctionCode::OpenFile, Ok(2));
         });
     }
 }
@@ -762,17 +740,7 @@ fn directory_read_cleanup_that_fails_keeps_the_original_error() {
                     ));
                     TaskErrorKind::UnexpectedResponseHeaders
                 };
-                assert_eq!(
-                    harness.assoc_events.pop(),
-                    [
-                        AssocInfoEvent::TaskStart(
-                            TaskType::FileRead,
-                            FunctionCode::OpenFile,
-                            Sequence::new(0)
-                        ),
-                        AssocInfoEvent::TaskFailure(TaskType::FileRead, err.into())
-                    ]
-                );
+                expect_outcome(&mut harness, FunctionCode::OpenFile, Err(err.into()));
             });
         }
     }
@@ -883,6 +851,36 @@ async fn dropping_the_master_while_the_reader_holds_a_block_aborts_the_read_once
             [ReaderEvent::Aborted(TaskErrorKind::Shutdown.into())]
         );
         drop(release);
+    })
+    .await;
+}
+
+// catches a handle or driver that drops the credentials of a file or directory read, which would
+// open the file without authenticating first. On the Tokio driver, since the tests above give the
+// core the credentials directly
+#[tokio::test(start_paused = true)]
+async fn file_and_directory_reads_through_the_handle_authenticate_first() {
+    watchdog(async {
+        for directory in [false, true] {
+            let mut harness = LinkHarness::new().await;
+            let association = harness.association.clone();
+            // a directory read waits for its reply, so it runs as a task of its own
+            let _read = tokio::spawn(async move {
+                if directory {
+                    let config = DirReadConfig::default();
+                    let _entries = association
+                        .read_directory("f.txt", config, Some(credentials()))
+                        .await;
+                } else {
+                    let reader = RecordingReader::default().into();
+                    association
+                        .read_file("f.txt", read_config(), reader, Some(credentials()))
+                        .await
+                        .unwrap();
+                }
+            });
+            harness.expect_request(0, AUTH_REQUEST).await;
+        }
     })
     .await;
 }

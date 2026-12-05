@@ -24,7 +24,7 @@ use crate::app::attr::{var, AttrSet, BadAttribute, OwnedAttrValue, OwnedAttribut
 use crate::app::control::{Group12Var1, OpType};
 use crate::app::{
     ControlField, FileStatus, FileType, FunctionCode, Group70Var2, Group70Var6, Group70Var7, Iin,
-    Iin1, Iin2, ObjectParseError, Permissions, Sequence, Timestamp, Variation,
+    Iin1, Iin2, ObjectParseError, PermissionSet, Permissions, Sequence, Timestamp, Variation,
 };
 use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode};
 use crate::master::association::AssociationConfig;
@@ -99,6 +99,38 @@ fn credentials() -> FileCredentials {
     FileCredentials {
         user_name: "user".to_string(),
         password: "pass".to_string(),
+    }
+}
+
+// The arguments of the file requests. Each request has its own path, and none of the arguments is
+// a default, so a handle or driver that drops one, or replaces it with a constant, makes another
+// request than the core harness does
+const OPEN_PATH: &str = "open.txt";
+const OPEN_AUTH_KEY: u32 = 0x01020304;
+const OPEN_FILE_SIZE: u32 = 0x0A0B0C0D;
+const OPEN_MAX_BLOCK_SIZE: u16 = 0x0E0F;
+const INFO_PATH: &str = "info.txt";
+const DIRECTORY_PATH: &str = "dir";
+
+/// The permissions of [`Kind::OpenFile`]
+fn open_permissions() -> Permissions {
+    Permissions::same(PermissionSet::all())
+}
+
+/// The block of [`Kind::WriteFileBlock`]: the last, block 2
+fn final_block() -> BlockNumber {
+    let mut block = BlockNumber::default();
+    block.increment().unwrap();
+    block.increment().unwrap();
+    block.set_last();
+    block
+}
+
+/// The limits of [`Kind::ReadDirectory`]
+fn directory_config() -> DirReadConfig {
+    DirReadConfig {
+        max_block_size: 300,
+        max_file_size: 100,
     }
 }
 
@@ -205,12 +237,12 @@ impl Kind {
                 Kind::OpenFile => Reply::Open(
                     association
                         .open_file(
-                            "f.txt",
-                            AuthKey::none(),
-                            Permissions::default(),
-                            0,
-                            FileMode::Read,
-                            1024,
+                            OPEN_PATH,
+                            AuthKey::new(OPEN_AUTH_KEY),
+                            open_permissions(),
+                            OPEN_FILE_SIZE,
+                            FileMode::Append,
+                            OPEN_MAX_BLOCK_SIZE,
                         )
                         .await,
                 ),
@@ -219,22 +251,18 @@ impl Kind {
                 }
                 Kind::WriteFileBlock => Reply::File(
                     association
-                        .write_file_block(
-                            FileHandle::new(HANDLE),
-                            BlockNumber::default(),
-                            vec![1, 2, 3],
-                        )
+                        .write_file_block(FileHandle::new(HANDLE), final_block(), vec![1, 2, 3])
                         .await,
                 ),
                 Kind::GetFileInfo => Reply::Info(
                     association
-                        .get_file_info("f.txt")
+                        .get_file_info(INFO_PATH)
                         .await
                         .map(|info| (info.name, info.size)),
                 ),
                 Kind::ReadDirectory => Reply::Directory(
                     association
-                        .read_directory("dir", DirReadConfig::default(), None)
+                        .read_directory(DIRECTORY_PATH, directory_config(), None)
                         .await
                         .map(|entries| entries.len()),
                 ),
@@ -272,12 +300,12 @@ impl Kind {
             }),
             Kind::OpenFile => Pending::new(
                 harness.open_file(
-                    "f.txt",
-                    AuthKey::none(),
-                    Permissions::default(),
-                    0,
-                    FileMode::Read,
-                    1024,
+                    OPEN_PATH,
+                    AuthKey::new(OPEN_AUTH_KEY),
+                    open_permissions(),
+                    OPEN_FILE_SIZE,
+                    FileMode::Append,
+                    OPEN_MAX_BLOCK_SIZE,
                 ),
                 Reply::Open,
             ),
@@ -285,18 +313,14 @@ impl Kind {
                 Pending::new(harness.close_file(FileHandle::new(HANDLE)), Reply::File)
             }
             Kind::WriteFileBlock => Pending::new(
-                harness.write_file_block(
-                    FileHandle::new(HANDLE),
-                    BlockNumber::default(),
-                    vec![1, 2, 3],
-                ),
+                harness.write_file_block(FileHandle::new(HANDLE), final_block(), vec![1, 2, 3]),
                 Reply::File,
             ),
-            Kind::GetFileInfo => Pending::new(harness.get_file_info("f.txt"), |result| {
+            Kind::GetFileInfo => Pending::new(harness.get_file_info(INFO_PATH), |result| {
                 Reply::Info(result.map(|info| (info.name, info.size)))
             }),
             Kind::ReadDirectory => Pending::new(
-                harness.read_directory("dir", DirReadConfig::default(), None),
+                harness.read_directory(DIRECTORY_PATH, directory_config(), None),
                 |result| Reply::Directory(result.map(|entries| entries.len())),
             ),
         }
@@ -576,10 +600,17 @@ fn for_every_kind<F: Fn(Started)>(test: F) {
 }
 
 // catches a task that doesn't complete its requester on success, reports itself with the wrong
-// type or function, or its success with the wrong sequence
+// type or function, or its success with the wrong sequence, and a response with CON that a task
+// doesn't confirm, or confirms after its next request
 #[test]
-fn every_task_succeeds_and_reports_its_type_and_sequence() {
-    for_every_kind(|mut started| started.expect_success());
+fn every_task_succeeds_confirming_each_response_with_con_before_its_next_request() {
+    for con in [false, true] {
+        for kind in KINDS {
+            named_case(format!("{kind:?} con: {con}"), || {
+                start(kind).expect_success_with(con);
+            });
+        }
+    }
 }
 
 // catches a response timeout counted from anything but the request, or not enforced
@@ -659,15 +690,6 @@ fn every_task_fails_on_a_response_with_unexpected_objects() {
             });
         }
     }
-}
-
-// catches a response with CON that a task doesn't confirm, or confirms after its next request
-#[test]
-fn every_task_confirms_responses_with_con_before_its_next_request() {
-    for_every_kind(|mut started| {
-        started.expect_success_with(true);
-        started.harness.assert_no_events();
-    });
 }
 
 // catches a response with CON that is confirmed although its objects don't parse
@@ -1254,7 +1276,8 @@ fn spawn_read(
 
 // catches a task completed once its response is handled, before the confirm the response asks for
 // is written, so a failed confirm write leaves it reported as a success. On the Tokio driver, which
-// does the write
+// does the write. Also catches a handle or driver that drops an argument of any kind of request,
+// or replaces it with a constant: the request must be the one the core harness sends
 #[tokio::test(start_paused = true)]
 async fn every_task_fails_with_an_io_error_when_its_confirm_write_fails() {
     watchdog(async {
@@ -1262,7 +1285,9 @@ async fn every_task_fails_with_an_io_error_when_its_confirm_write_fails() {
         for kind in KINDS {
             let (mut harness, mut events) = link_harness_with_fixed_time().await;
             let reply = kind.spawn(harness.association.clone());
-            let request = next_link_request(&mut harness, OUTSTATION, 0, kind.function()).await;
+            let request = harness.pop_request_to(OUTSTATION).await;
+            // what the core sends for the same arguments, without the handle and the driver
+            assert_eq!(request, start(kind).request, "{kind:?}");
 
             let response = with_con(kind.first_response(&request));
             harness.io.read(&fragment(OUTSTATION, &response));
@@ -1484,6 +1509,42 @@ async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
                     Sequence::new(0)
                 ),
                 AssocInfoEvent::TaskFailure(TaskType::Command, TaskErrorKind::Shutdown.into()),
+            ]
+        );
+    })
+    .await;
+}
+
+// catches a completion that fails when its requester has gone away, as one that panics on an
+// abandoned receiver would: the session would end in a panic instead of shutting down. On the
+// Tokio driver, whose promises complete the requesters
+#[tokio::test(start_paused = true)]
+async fn the_last_handle_dropped_after_the_requester_went_away_shuts_the_session_down() {
+    watchdog(async {
+        let (mut harness, mut events) = LinkHarness::reporting().await;
+        let read = spawn_read(harness.association.clone(), class_0());
+        next_link_request(&mut harness, OUTSTATION, 0, FunctionCode::Read).await;
+        // the requester holds a handle to the master, so it goes away first
+        read.abort();
+        assert_eq!(read.await.err().map(|err| err.is_cancelled()), Some(true));
+
+        let LinkHarness {
+            master,
+            association,
+            session,
+            ..
+        } = harness;
+        drop(association);
+        drop(master);
+        assert_eq!(
+            session.await.unwrap().0,
+            RunError::Stop(StopReason::Shutdown)
+        );
+        assert_eq!(
+            events.pop(),
+            [
+                Kind::Read.start_event(),
+                Kind::Read.failure_event(TaskErrorKind::Shutdown)
             ]
         );
     })

@@ -12,9 +12,12 @@ use crate::app::format::free_format::FreeFormat;
 use crate::app::format::write::HeaderWriter;
 use crate::app::{FileStatus, FunctionCode, Group70Var4, Group70Var5, Sequence};
 use crate::master::association::AssociationConfig;
+use crate::master::error::TaskErrorKind;
 use crate::master::session::core_harness::{create_association, MasterHarness};
+use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::AssocInfoEvent;
 use crate::master::{FileAction, FileError, FileReader, TaskError, TaskType};
+use crate::util::test_support::named_case;
 
 mod auth_file;
 mod close_file;
@@ -87,19 +90,52 @@ pub(super) fn quiet_association() -> MasterHarness {
     create_association(AssociationConfig::quiet())
 }
 
-/// What the application's diagnostics see of a task of `task` whose only request had `function`
-/// and sequence 0, when it ends with `result`
+/// What the application's diagnostics see of a task of `task` whose first request had `function`
+/// and sequence 0, when it ends with `result`: on success, the sequence of its last request
 pub(super) fn task_events(
     task: TaskType,
     function: FunctionCode,
-    result: Result<(), TaskError>,
+    result: Result<u8, TaskError>,
 ) -> [AssocInfoEvent; 2] {
-    let seq = Sequence::new(0);
     let end = match result {
-        Ok(()) => AssocInfoEvent::TaskSuccess(task, function, seq),
+        Ok(last) => AssocInfoEvent::TaskSuccess(task, function, Sequence::new(last)),
         Err(err) => AssocInfoEvent::TaskFailure(task, err),
     };
-    [AssocInfoEvent::TaskStart(task, function, seq), end]
+    [
+        AssocInfoEvent::TaskStart(task, function, Sequence::new(0)),
+        end,
+    ]
+}
+
+/// A response that fails a single-request file task, with its name and the error the requester
+/// gets
+pub(super) type FailureCase = (&'static str, Vec<u8>, FileError);
+
+/// Run each case on a new association: `request` makes the request, expects it, and answers it with
+/// the case's response. The requester gets the case's error, and the application's diagnostics see
+/// the task of `task`, whose request had `function`, fail
+pub(super) fn expect_failures<T, F>(
+    task: TaskType,
+    function: FunctionCode,
+    cases: Vec<FailureCase>,
+    request: F,
+) where
+    T: 'static,
+    F: Fn(&mut MasterHarness, &[u8]) -> Slot<Result<T, FileError>>,
+{
+    for (name, response, error) in cases {
+        named_case(name, || {
+            let mut harness = quiet_association();
+            let result = request(&mut harness, &response);
+
+            assert_eq!(result.take().map(|x| x.map(|_| ())), Some(Err(error)));
+            let failed = Err(TaskErrorKind::UnexpectedResponseHeaders.into());
+            assert_eq!(
+                harness.assoc_events.pop(),
+                task_events(task, function, failed)
+            );
+        });
+    }
 }
 
 pub(super) fn last_block(block: u32) -> u32 {

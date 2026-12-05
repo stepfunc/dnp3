@@ -36,9 +36,10 @@
 //! - Between tasks the master waits until the next one is due. It doesn't keep asking to be
 //!   polled, which the harness's poll budget would fail.
 //!
-//! The tests run on the synchronous core harness, except two over the Tokio driver and the real
+//! The tests run on the synchronous core harness, except three over the Tokio driver and the real
 //! link and transport layers: the keep-alive period's restart, which depends on frames and
-//! segments only those layers tell apart, and polls managed through their handles.
+//! segments only those layers tell apart, and polls and an association managed through their
+//! handles, whose messages the driver gives the core with the time each arrived.
 
 use std::time::Duration;
 
@@ -49,7 +50,7 @@ use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
 use crate::master::poll::PollId;
 use crate::master::session::core_harness::{
-    create_association_as_configured, MasterHarness, Sent as Transmitted, Transmission,
+    create_association_as_configured, MasterHarness, Sent as Transmitted,
 };
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::link::{
@@ -120,9 +121,6 @@ fn keep_alive(response_timeout: u64, keep_alive: Duration) -> AssociationConfig 
     }
 }
 
-/// How long [`Harness::wait_for_transmission`] waits for the master to send something
-const NEXT_WITHIN: Duration = Duration::from_secs(3600);
-
 /// A master whose associations' requests the test answers
 struct Harness {
     master: MasterHarness,
@@ -139,35 +137,23 @@ impl Harness {
         }
     }
 
-    /// The next thing the master sends, when the clock reaches the time it's sent if it wasn't
-    /// sent already, and that time
-    fn next(&mut self) -> (Duration, Sent) {
-        let next = self.wait_for_transmission();
-        let sent = match next.sent {
-            Transmitted::LinkStatusRequest => Sent::LinkStatus(next.to),
-            Transmitted::Fragment(data) => {
-                self.last = Some((next.to, Sequence::new(data[0])));
-                Sent::Request(next.to, data[1..].to_vec())
-            }
-        };
-        (next.at, sent)
-    }
-
-    /// The next transmission. If there's none, move the clock to each deadline the core returns
-    /// until it transmits, as a driver sleeping until each one would, failing if it doesn't within
-    /// [`NEXT_WITHIN`]
-    fn wait_for_transmission(&mut self) -> Transmission {
-        let limit = self.master.elapsed().saturating_add(NEXT_WITHIN);
-        loop {
-            if let Some(next) = self.master.next_transmission() {
-                return next;
-            }
-            assert!(
-                self.master.elapsed() < limit,
-                "the master transmitted nothing"
-            );
-            self.master.advance_to_next_deadline();
-        }
+    /// Move the clock to `at`, then expect the next thing the master sent to be `expected`, sent
+    /// then. A transmission the master made earlier is still there with its own time, so one sent
+    /// early fails as one sent late does
+    fn expect_at(&mut self, at: Duration, expected: Sent) {
+        let wait = at.saturating_sub(self.master.elapsed());
+        self.master.advance(wait);
+        let next = self.master.next_transmission().map(|next| {
+            let sent = match next.sent {
+                Transmitted::LinkStatusRequest => Sent::LinkStatus(next.to),
+                Transmitted::Fragment(data) => {
+                    self.last = Some((next.to, Sequence::new(data[0])));
+                    Sent::Request(next.to, data[1..].to_vec())
+                }
+            };
+            (next.at, sent)
+        });
+        assert_eq!(next, Some((at, expected)));
     }
 
     /// Answer the last request with an empty response
@@ -196,14 +182,13 @@ impl Harness {
     }
 }
 
-/// Expect the next transmissions, answering each at once
+/// Expect the next transmissions, each when it's sent, answering each at once
 fn expect_answered(harness: &mut Harness, expected: &[(Duration, Sent)]) {
-    for expected in expected {
-        let next = harness.next();
-        assert_eq!(&next, expected);
-        match next.1 {
+    for (at, sent) in expected {
+        harness.expect_at(*at, sent.clone());
+        match sent {
             Sent::Request(..) => harness.respond(),
-            Sent::LinkStatus(source) => harness.master.process_link_status_from(source),
+            Sent::LinkStatus(source) => harness.master.process_link_status_from(*source),
         }
     }
 }
@@ -221,7 +206,7 @@ fn queued_user_requests_alternate_between_associations() {
 
     // the master is busy with a read of A, while three more reads of A and two of B queue up
     let mut reads = vec![harness.read(A, class(0))];
-    assert_eq!(harness.next(), (secs(0), read(A, class(0))));
+    harness.expect_at(secs(0), read(A, class(0)));
     for (association, n) in [(A, 1), (A, 2), (A, 3), (B, 1), (B, 2)] {
         reads.push(harness.read(association, class(n)));
     }
@@ -251,7 +236,7 @@ fn user_requests_of_every_association_go_before_auto_tasks_and_polls() {
         ..quiet(60)
     };
     let mut harness = Harness::new(integrity);
-    assert_eq!(harness.next(), (secs(0), read(A, class(0))));
+    harness.expect_at(secs(0), read(A, class(0)));
 
     // while A's startup integrity scan waits for its response: B is added, which has its own
     // startup integrity scan to do, each association gets a poll and a queued read, and the polls
@@ -323,12 +308,12 @@ fn a_poll_runs_one_period_after_it_is_added_and_one_period_after_each_run_comple
     expect_answered(&mut harness, &[(secs(10), read(A, class(1)))]);
 
     // the outstation takes 3 seconds to answer, which pushes the next run back as much
-    assert_eq!(harness.next(), (secs(20), read(A, class(1))));
+    harness.expect_at(secs(20), read(A, class(1)));
     harness.master.advance(secs(3));
     harness.respond();
 
     expect_answered(&mut harness, &[(secs(33), read(A, class(1)))]);
-    assert_eq!(harness.next(), (secs(43), read(A, class(1))));
+    harness.expect_at(secs(43), read(A, class(1)));
 }
 
 // catches a failed poll retried before its period, whether it timed out or was rejected
@@ -338,13 +323,13 @@ fn a_failed_poll_runs_again_one_period_after_it_fails() {
     harness.add_poll(A, class(1), secs(10));
 
     // no response: the poll fails when the response times out
-    assert_eq!(harness.next(), (secs(10), read(A, class(1))));
+    harness.expect_at(secs(10), read(A, class(1)));
 
     // a response with IIN2.1 (object unknown) and no data: the poll fails at once
-    assert_eq!(harness.next(), (secs(21), read(A, class(1))));
+    harness.expect_at(secs(21), read(A, class(1)));
     harness.respond_with_iin(Iin::new(Iin1::default(), Iin2::new(0x02)));
 
-    assert_eq!(harness.next(), (secs(31), read(A, class(1))));
+    harness.expect_at(secs(31), read(A, class(1)));
 }
 
 // catches a poll with no period that fails before anything is written and is then due again at
@@ -362,7 +347,7 @@ fn a_poll_with_no_period_that_cannot_be_sent_does_not_hold_up_other_requests() {
     harness.master.advance(millis(1));
 
     let user_read = harness.read(A, class(1));
-    assert_eq!(harness.next(), (millis(1), read(A, class(1))));
+    harness.expect_at(millis(1), read(A, class(1)));
     harness.respond();
     assert_eq!(user_read.take(), Some(Ok(())));
 }
@@ -395,7 +380,7 @@ fn demanding_a_poll_while_it_runs_runs_it_again_when_that_run_ends() {
             let mut harness = Harness::new(quiet(5));
             let poll = harness.add_poll(A, class(1), secs(10));
 
-            assert_eq!(harness.next(), (secs(10), read(A, class(1))));
+            harness.expect_at(secs(10), read(A, class(1)));
             harness.master.demand_poll(poll);
             if answered {
                 harness.master.advance(secs(2));
@@ -460,7 +445,7 @@ fn polls_already_due_when_the_master_becomes_free_run_in_the_order_added() {
     // 4 s, the first at 10 s
     harness.master.advance(secs(3));
     let user_read = harness.read(A, class(0));
-    assert_eq!(harness.next(), (secs(3), read(A, class(0))));
+    harness.expect_at(secs(3), read(A, class(0)));
     harness.master.advance(secs(9));
     harness.respond();
     assert_eq!(user_read.take(), Some(Ok(())));
@@ -486,8 +471,8 @@ fn a_due_poll_goes_before_a_due_keep_alive() {
 
     // both are due, and the poll goes first. It isn't answered, so the keep-alive follows as soon
     // as the poll times out
-    assert_eq!(harness.next(), (secs(10), read(A, class(1))));
-    assert_eq!(harness.next(), (secs(11), Sent::LinkStatus(A)));
+    harness.expect_at(secs(10), read(A, class(1)));
+    harness.expect_at(secs(11), Sent::LinkStatus(A));
     harness.master.process_link_status_from(A);
 
     // both are due again. While the outstation answers the polls, the keep-alive is never needed
@@ -495,7 +480,7 @@ fn a_due_poll_goes_before_a_due_keep_alive() {
         &mut harness,
         &[(secs(21), read(A, class(1))), (secs(31), read(A, class(1)))],
     );
-    assert_eq!(harness.next(), (secs(41), read(A, class(1))));
+    harness.expect_at(secs(41), read(A, class(1)));
 }
 
 // --- keep-alive ---
@@ -509,11 +494,11 @@ fn keep_alive_requests_link_status_after_the_link_is_silent_for_the_timeout() {
     expect_answered(&mut harness, &[(secs(10), Sent::LinkStatus(A))]);
 
     // the reply comes 500 ms late, and the period restarts from the reply
-    assert_eq!(harness.next(), (secs(20), Sent::LinkStatus(A)));
+    harness.expect_at(secs(20), Sent::LinkStatus(A));
     harness.master.advance(millis(500));
     harness.master.process_link_status_from(A);
 
-    assert_eq!(harness.next(), (millis(30_500), Sent::LinkStatus(A)));
+    harness.expect_at(millis(30_500), Sent::LinkStatus(A));
 }
 
 // catches a default keep-alive other than 60 seconds
@@ -525,7 +510,7 @@ fn the_default_keep_alive_requests_link_status_after_60_seconds() {
     };
     let mut harness = Harness::new(config);
 
-    assert_eq!(harness.next(), (secs(60), Sent::LinkStatus(A)));
+    harness.expect_at(secs(60), Sent::LinkStatus(A));
 }
 
 /// What the master wrote next over `harness`'s connection, and when since `start`
@@ -620,23 +605,26 @@ async fn responses_and_link_layer_messages_from_the_outstation_restart_the_keep_
     .await;
 }
 
-// catches a driver that doesn't pass a poll's messages from its handle to the core as they are:
-// the tests above add, demand and remove polls on the core directly
+// catches a driver that doesn't pass a poll's messages from its handle to the core as they are, or
+// gives the core a message with the time its wait for messages began rather than when the message
+// arrived: the tests above add, demand and remove polls on the core directly
 #[tokio::test(start_paused = true)]
 async fn polls_are_added_demanded_and_removed_through_their_handles() {
     watchdog(async {
         let mut harness = LinkHarness::new().await;
         let start = Instant::now();
+
+        // added 3 s into the driver's wait for a message, so it first runs at 13 s, not 10 s
+        tokio::time::advance(secs(3)).await;
         let request = ReadRequest::new().add_classes(class(1));
         let poll = harness
             .association
             .add_poll(request, secs(10))
             .await
             .unwrap();
-
         assert_eq!(
             next_frame(&mut harness, start).await,
-            (secs(10), read(A, class(1)))
+            (secs(13), read(A, class(1)))
         );
         harness
             .read(&fragment(A, &empty_response(Sequence::new(0))))
@@ -646,7 +634,7 @@ async fn polls_are_added_demanded_and_removed_through_their_handles() {
         poll.demand().await.unwrap();
         assert_eq!(
             next_frame(&mut harness, start).await,
-            (secs(13), read(A, class(1)))
+            (secs(16), read(A, class(1)))
         );
         harness
             .read(&fragment(A, &empty_response(Sequence::new(1))))
@@ -658,15 +646,41 @@ async fn polls_are_added_demanded_and_removed_through_their_handles() {
     .await;
 }
 
+// catches a driver that gives the core an association added through the channel with the time its
+// wait for messages began, so the association's keep-alive comes due early, or that sends the
+// association's link status requests to another outstation:
+// `each_association_has_its_own_keep_alive` adds the association on the core directly
+#[tokio::test(start_paused = true)]
+async fn an_association_added_through_the_channel_times_its_keep_alive_from_when_it_is_added() {
+    watchdog(async {
+        let mut harness =
+            LinkHarness::with_association(keep_alive(1, secs(10)), TestApp::new()).await;
+        let start = Instant::now();
+
+        // added 4 s into the driver's wait for A's keep-alive
+        tokio::time::advance(secs(4)).await;
+        harness
+            .master
+            .add_association(B, keep_alive(1, secs(3)), TestApp::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            next_frame(&mut harness, start).await,
+            (secs(7), Sent::LinkStatus(B))
+        );
+    })
+    .await;
+}
+
 // catches an unanswered keep-alive that's never repeated, or repeated before the response timeout
 #[test]
 fn an_unanswered_keep_alive_is_repeated_after_each_response_timeout() {
     let mut harness = Harness::new(keep_alive(1, secs(10)));
 
-    assert_eq!(harness.next(), (secs(10), Sent::LinkStatus(A)));
-    assert_eq!(harness.next(), (secs(11), Sent::LinkStatus(A)));
+    harness.expect_at(secs(10), Sent::LinkStatus(A));
+    harness.expect_at(secs(11), Sent::LinkStatus(A));
     expect_answered(&mut harness, &[(secs(12), Sent::LinkStatus(A))]);
-    assert_eq!(harness.next(), (secs(22), Sent::LinkStatus(A)));
+    harness.expect_at(secs(22), Sent::LinkStatus(A));
 }
 
 // catches associations that share one keep-alive timer
