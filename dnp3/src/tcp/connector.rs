@@ -6,6 +6,7 @@
 
 use crate::app::{ExponentialBackOff, RetryStrategy};
 use crate::link::EndpointAddress;
+use crate::session::SessionSettings;
 use crate::tcp::EndpointList;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -50,11 +51,6 @@ impl From<String> for Endpoint {
             Self::hostname(s)
         }
     }
-}
-
-#[derive(Default, Copy, Clone, Debug)]
-pub(crate) struct SessionSettings {
-    pub(crate) master_address: Option<EndpointAddress>,
 }
 
 /// Information about the next connection attempt

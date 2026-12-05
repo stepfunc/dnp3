@@ -39,10 +39,14 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
     /// A core over the database `db` lends, whose timers start at `now`, logging nothing until
     /// [`Self::set_decode_level`]
     ///
+    /// Unsolicited responses and link status requests go to the configured master at `remote`,
+    /// such as the remote of a UDP socket, or [`PhysAddr::NONE`] on a connection with one peer.
+    ///
     /// `max_read_selection` is the database's, which a deferred READ also holds. The caller reads
     /// it while it still owns the database, so constructing the core never takes its lock.
     pub(super) fn new(
         config: &OutstationConfig,
+        remote: PhysAddr,
         db: D,
         max_read_selection: u16,
         application: A,
@@ -56,7 +60,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
             slots: Slots::new(config),
             formatter: FrameFormatter::new(role, config.outstation_address),
             level: CoreDecodeLevel::default(),
-            ctx: SessionContext::new(config, db, max_read_selection, application, now),
+            ctx: SessionContext::new(config, remote, db, max_read_selection, application, now),
         }
     }
 
@@ -65,17 +69,20 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
         self.level = level;
     }
 
-    /// The link address unsolicited responses and link status requests go to, set between
-    /// communication sessions only: a transmission reads it for each of its frames
-    pub(super) fn change_master_address(&mut self, address: EndpointAddress) {
-        self.ctx.destination.link = address;
+    /// Start a communication session with `master`, the link address it accepts requests from
+    /// (unless it responds to any master) and sends unsolicited responses and link status requests
+    /// to.
+    ///
+    /// It resets first, so a transmission staged in an earlier session, even one whose bytes
+    /// weren't all written, never continues to another master.
+    pub(super) fn begin_session(&mut self, master: EndpointAddress) {
+        self.reset();
+        self.ctx.destination.link = master;
     }
 
-    /// Where unsolicited responses and link status requests go, such as the remote of a UDP
-    /// socket, set between communication sessions only: a transmission reads it for each of its
-    /// frames
-    pub(super) fn set_destination(&mut self, phys: PhysAddr) {
-        self.ctx.destination.phys = phys;
+    /// The master address of the outstation's configuration
+    pub(super) fn configured_master_address(&self) -> EndpointAddress {
+        self.ctx.config.master_address
     }
 
     /// The outstation's own link address

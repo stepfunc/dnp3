@@ -6,6 +6,8 @@
 
 //! Behavior shared by the TCP and TLS client spawn functions of the master and the outstation
 
+use std::collections::VecDeque;
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use tokio::net::TcpListener;
@@ -19,9 +21,12 @@ use crate::master::{
 };
 use crate::outstation::{OutstationConfig, OutstationHandle};
 use crate::phys::{PhysAddr, PhysLayer};
+use crate::tcp::client::BLACK_HOLE;
 #[cfg(feature = "enable-tls")]
 use crate::tcp::tls::MinTlsVersion;
-use crate::tcp::{ClientState, EndpointList, TcpClient};
+use crate::tcp::{
+    ClientConnectionHandler, ClientState, ConnectionInfo, Endpoint, EndpointList, TcpClient,
+};
 use crate::util::test_support::{
     self, outstation_builder, spawn_null_outstation, watchdog, Timeline, MASTER_REPLY,
     MASTER_REQUEST, NULL_UNSOLICITED_HEADER, OUTSTATION_REPLY, OUTSTATION_REQUEST,
@@ -210,19 +215,19 @@ async fn outstation_tcp_client_runs_an_outstation_session_over_tcp() {
 const NEW_MASTER: u16 = 2;
 
 /// Connects to one endpoint, setting the master address to [`NEW_MASTER`]
-struct NewMasterHandler(std::net::SocketAddr);
+struct NewMasterHandler(SocketAddr);
 
-impl crate::tcp::ClientConnectionHandler for NewMasterHandler {
+impl ClientConnectionHandler for NewMasterHandler {
     fn endpoint_span_name(&self) -> String {
         self.0.to_string()
     }
 
-    fn disconnected(&mut self, _: std::net::SocketAddr, _: Option<&str>) -> Duration {
+    fn disconnected(&mut self, _: SocketAddr, _: Option<&str>) -> Duration {
         Duration::from_secs(1)
     }
 
-    fn next(&mut self) -> Result<crate::tcp::ConnectionInfo, Duration> {
-        let mut info = crate::tcp::ConnectionInfo::new(crate::tcp::Endpoint::address(self.0));
+    fn next(&mut self) -> Result<ConnectionInfo, Duration> {
+        let mut info = ConnectionInfo::new(Endpoint::address(self.0));
         info = info.master_address(EndpointAddress::raw(NEW_MASTER));
         Ok(info)
     }
@@ -257,6 +262,30 @@ fn request(master: u16, fragment: &[u8]) -> Vec<u8> {
     )
 }
 
+/// Expect an outstation session on `phys` that talks to [`NEW_MASTER`], not the configured master
+async fn expect_new_master_session(phys: &mut PhysLayer) {
+    // the null unsolicited response goes to the new master
+    let null_unsolicited = read::<17>(phys).await;
+    assert_eq!(null_unsolicited[..10], header_to(NEW_MASTER, 10));
+
+    // the new master confirms it; then a READ from the configured master is discarded, and the
+    // new master's is answered
+    let uns_seq = null_unsolicited[11] & 0x0F;
+    let requests = [
+        request(NEW_MASTER, &[0xD0 | uns_seq, 0x00]),
+        request(MASTER, &CLASS_0_READ_SEQ_1),
+        request(NEW_MASTER, &CLASS_0_READ_SEQ_2),
+    ]
+    .concat();
+    phys.write(&requests, PhysAddr::NONE, PhysDecodeLevel::Nothing)
+        .await
+        .unwrap();
+    let response = read::<17>(phys).await;
+    assert_eq!(response[..10], header_to(NEW_MASTER, 10));
+    // after the transport header: the application control (FIR, FIN, seq 2) and RESPONSE
+    assert_eq!(response[11..13], [0xC2, 0x81]);
+}
+
 #[tokio::test]
 async fn outstation_tcp_client_uses_the_master_address_its_connection_handler_sets() {
     watchdog(async {
@@ -271,27 +300,58 @@ async fn outstation_tcp_client_uses_the_master_address_its_connection_handler_se
         expect(&mut states, ClientState::Disabled).await;
         handle.enable().await.unwrap();
         let mut phys = PhysLayer::tcp(peer.accept().await);
+        expect_new_master_session(&mut phys).await;
+    })
+    .await;
+}
 
-        // the null unsolicited response goes to the new master
+/// A master address that only an open that fails supplies
+const FAILED_OPEN_MASTER: u16 = 3;
+
+/// Supplies its connection infos in order, then waits
+struct ScriptedHandler(VecDeque<ConnectionInfo>);
+
+impl ClientConnectionHandler for ScriptedHandler {
+    fn endpoint_span_name(&self) -> String {
+        "scripted".to_string()
+    }
+
+    fn disconnected(&mut self, _: SocketAddr, _: Option<&str>) -> Duration {
+        Duration::ZERO
+    }
+
+    fn next(&mut self) -> Result<ConnectionInfo, Duration> {
+        self.0.pop_front().ok_or(Duration::from_secs(60))
+    }
+}
+
+// catches a client that forgets the master address when a later successful open supplies none,
+// or that takes it from an open that fails
+#[tokio::test]
+async fn outstation_tcp_client_keeps_the_master_address_until_a_successful_open_supplies_another() {
+    watchdog(async {
+        let peer = Peer::new().await;
+        let peer_endpoint = Endpoint::address(peer.listener.local_addr().unwrap());
+        let attempts = [
+            ConnectionInfo::new(peer_endpoint.clone())
+                .master_address(EndpointAddress::raw(NEW_MASTER)),
+            ConnectionInfo::new(Endpoint::address(BLACK_HOLE))
+                .timeout(Duration::from_millis(10))
+                .master_address(EndpointAddress::raw(FAILED_OPEN_MASTER)),
+            ConnectionInfo::new(peer_endpoint),
+        ];
+        let handle = spawn_outstation_on(TcpClient::with_handler(Box::new(ScriptedHandler(
+            attempts.into(),
+        ))));
+        handle.enable().await.unwrap();
+
+        let mut phys = PhysLayer::tcp(peer.accept().await);
         let null_unsolicited = read::<17>(&mut phys).await;
         assert_eq!(null_unsolicited[..10], header_to(NEW_MASTER, 10));
+        drop(phys);
 
-        // the new master confirms it; then a READ from the configured master is discarded, and the
-        // new master's is answered
-        let uns_seq = null_unsolicited[11] & 0x0F;
-        let requests = [
-            request(NEW_MASTER, &[0xD0 | uns_seq, 0x00]),
-            request(MASTER, &CLASS_0_READ_SEQ_1),
-            request(NEW_MASTER, &CLASS_0_READ_SEQ_2),
-        ]
-        .concat();
-        phys.write(&requests, PhysAddr::NONE, PhysDecodeLevel::Nothing)
-            .await
-            .unwrap();
-        let response = read::<17>(&mut phys).await;
-        assert_eq!(response[..10], header_to(NEW_MASTER, 10));
-        // after the transport header: the application control (FIR, FIN, seq 2) and RESPONSE
-        assert_eq!(response[11..13], [0xC2, 0x81]);
+        let mut phys = PhysLayer::tcp(peer.accept().await);
+        expect_new_master_session(&mut phys).await;
     })
     .await;
 }
@@ -789,7 +849,7 @@ mod lifecycle {
     }
 
     fn black_hole() -> EndpointList {
-        EndpointList::new(crate::tcp::client::BLACK_HOLE.to_string())
+        EndpointList::new(BLACK_HOLE.to_string())
     }
 
     // catches an unraced connect, which never completes here, and one that reports a failed

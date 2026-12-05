@@ -74,10 +74,12 @@ impl OutstationSetup {
 }
 
 impl<A: OutstationApplication> OutstationTask<A> {
-    /// The session of `setup`, over a transport with `link_config`
+    /// The session of `setup`, over a transport with `link_config` whose remote is `remote`, such
+    /// as the remote of a UDP socket, or [`PhysAddr::NONE`] on a connection with one peer
     pub(crate) fn with_transport(
         initial_state: Enabled,
         link_config: LinkConfig,
+        remote: PhysAddr,
         setup: OutstationSetup,
         application: A,
     ) -> Self {
@@ -100,6 +102,7 @@ impl<A: OutstationApplication> OutstationTask<A> {
         let clock = TokioClock::new();
         let mut core = OutstationCore::new(
             &config,
+            remote,
             database,
             max_read_selection,
             application,
@@ -125,18 +128,6 @@ impl<A: OutstationApplication> OutstationTask<A> {
         self.driver.control.enabled
     }
 
-    /// The link address unsolicited responses and link status requests go to, set between
-    /// communication sessions only
-    pub(crate) fn change_master_address(&mut self, address: EndpointAddress) {
-        self.core.change_master_address(address);
-    }
-
-    /// Where unsolicited responses and link status requests go, such as the remote of a UDP
-    /// socket, set between communication sessions only
-    pub(crate) fn set_destination(&mut self, phys: PhysAddr) {
-        self.core.set_destination(phys);
-    }
-
     /// The outstation's own link address
     pub(crate) fn outstation_address(&self) -> EndpointAddress {
         self.core.outstation_address()
@@ -157,25 +148,35 @@ impl<A: OutstationApplication> OutstationTask<A> {
         self.driver.control.messages.close_and_drain().await;
     }
 
-    /// Run the outstation task asynchronously until a `RunError` occurs.
+    /// Run the outstation task asynchronously until a `RunError` occurs, with `master` as in
+    /// [`Self::run_until`].
     ///
     /// Cancel-safe: per-connection state is re-armed by `DropGuard` on teardown, so
     /// dropping this future tears down exactly as returning from it does.
-    pub(crate) async fn run(&mut self, io: &mut PhysLayer) -> RunError {
-        let Err(err) = self.run_until(io, std::future::pending::<!>()).await;
+    pub(crate) async fn run(
+        &mut self,
+        io: &mut PhysLayer,
+        master: Option<EndpointAddress>,
+    ) -> RunError {
+        let Err(err) = self
+            .run_until(io, master, std::future::pending::<!>())
+            .await;
         err
     }
 
-    /// Run the outstation task until either a `RunError` occurs or `cancel` resolves while no
-    /// `handle_input` call is in flight.
+    /// Run a communication session with `master`, or the configured master if `None`, until
+    /// either a `RunError` occurs or `cancel` resolves while no `handle_input` call is in flight.
     ///
     /// Writes and idle waits stay cancellable by `cancel` and stop messages, while an in-flight
     /// `handle_input` always finishes before the session switches connections or shuts down.
     pub(crate) async fn run_until<R, C: Future<Output = R>>(
         &mut self,
         io: &mut PhysLayer,
+        master: Option<EndpointAddress>,
         cancel: C,
     ) -> Result<R, RunError> {
+        let master = master.unwrap_or(self.core.configured_master_address());
+        self.core.begin_session(master);
         let mut task = std::mem::DropGuard::new(self, Self::reset);
         let mut cancel = pin!(cancel);
         // how much of the bytes being written this connection has taken
