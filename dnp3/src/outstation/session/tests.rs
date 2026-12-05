@@ -1250,6 +1250,47 @@ fn input_dropped_during_an_operate_clears_the_repeat_history() {
     assert_eq!(app.selects.get(), 2);
 }
 
+// catches an abandoned session that leaves the database as it was: an event sent but not
+// confirmed would stay written, so the session that replaces it wouldn't advertise it or send it
+// again before a READ
+#[test]
+fn abandoning_a_session_re_arms_an_event_sent_but_not_confirmed() {
+    let _bound = WallClockBound::new();
+    let clock = TestClock::new();
+    let mut db = new_db();
+    add_class_1_binary_event(&mut db);
+    let mut core = OutstationCore::new(
+        &base_config(),
+        ReceiveConfig::stream(LinkConfig::test()),
+        PhysAddr::NONE,
+        db.clone(),
+        DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
+        NullApplication,
+        clock.monotonic(),
+    );
+    let unwritten = |db: &mut DatabaseHandle| {
+        db.with_database_silent(|db| db.get_events_info())
+            .unwritten_classes
+            .class1
+    };
+    // READ class 1 (g60v2, qualifier 0x06), whose response carries the event and awaits a confirm
+    run_sync_input(
+        &mut core,
+        &clock,
+        input_fragment(&[0xC0, 0x01, 60, 2, 0x06]),
+    );
+    send_expect_fragment(&mut core, &clock);
+    assert_eq!(
+        core.confirm_wait_info(),
+        Some(ConfirmWaitInfo::Solicited(Sequence::new(0)))
+    );
+    assert!(!unwritten(&mut db));
+
+    core.abandon();
+
+    assert!(unwritten(&mut db));
+}
+
 // catches a session end that keeps a selection whose timeout hasn't started yet: the driver ends
 // the session when a connection ends, which can come before the next poll starts the selection, so
 // an OPERATE on the next connection would match it (and here run an operate that never finishes)
