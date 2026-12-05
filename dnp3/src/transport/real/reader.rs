@@ -102,14 +102,16 @@ impl Reader {
     /// which it does before taking anything, loses neither.
     pub(crate) fn step<L: FnMut(Event<'_>)>(
         &mut self,
-        payload: &mut FramePayload,
         datagram_socket: bool,
         mut log: L,
     ) -> Next<'_> {
+        // each frame's payload is passed up within this call, so the async read doesn't hold it
+        // across its awaits
+        let mut payload = FramePayload::new();
         while self.peek().is_none() {
             let frame = match self
                 .link
-                .next_frame(payload, |event| log(Event::Link(event)))
+                .next_frame(&mut payload, |event| log(Event::Link(event)))
             {
                 Ok(Some(frame)) => frame,
                 Ok(None) => {
@@ -179,13 +181,10 @@ impl TransportRead for Reader {
     }
 
     async fn read(&mut self, io: &mut PhysLayer, level: DecodeLevel) -> Result<(), EndReason> {
-        let mut payload = FramePayload::new();
         loop {
             // the reply to the last frame goes out before what that frame carried is returned
             io.finish_reply().await?;
-            match self.step(&mut payload, io.is_datagram_socket(), |event| {
-                event.log(level)
-            }) {
+            match self.step(io.is_datagram_socket(), |event| event.log(level)) {
                 Next::Reply(reply) => io
                     .queue_reply(reply.frame, reply.destination, level.physical)
                     .map_err(LinkFault::from)?,
@@ -204,9 +203,15 @@ impl TransportRead for Reader {
 mod tests {
     use std::time::Duration;
 
+    use tokio::net::UdpSocket;
+
     use super::*;
+    use crate::link::constant::{MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
     use crate::link::test_data::{self, data_frame};
+    use crate::link::LinkErrorMode;
+    use crate::phys::udp::UdpLayer;
     use crate::transport::real::test_support::*;
+    use crate::util::test_support::watchdog;
 
     #[tokio::test(start_paused = true)]
     async fn returns_a_fragment_assembled_from_several_segments() {
@@ -305,6 +310,57 @@ mod tests {
         assert_eq!(h.deliver(&frames).await, Some(Item::Fragment(vec![1, 2])));
         let ack = header_only(false, ACK, MASTER.wrap(), OUTSTATION);
         assert_eq!(h.writes(), [ack.clone(), ack]);
+    }
+
+    /// A UDP socket reads into the space a datagram socket gets, whatever its parser. The second
+    /// datagram here is a full-size one after part of a frame, which the space a stream gets
+    /// would be a byte short of, truncating it.
+    #[tokio::test]
+    async fn udp_socket_with_a_stream_parser_reads_full_size_datagrams_that_end_in_part_of_a_frame()
+    {
+        watchdog(async {
+            let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let local = socket.local_addr().unwrap();
+            let mut io = PhysLayer::udp(UdpLayer::bound(socket));
+            let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let first_data = [0xAA; MAX_APP_BYTES_PER_FRAME];
+            let second_data = [0xBB; MAX_APP_BYTES_PER_FRAME];
+            let first = segment(true, true, 0, &first_data);
+            let second = segment(true, true, 1, &second_data);
+            let (first_start, first_end) = first.split_at_checked(283).unwrap();
+            let (second_start, second_end) = second.split_at_checked(283).unwrap();
+            // the outstation ignores the ACKs; the first one is what leaves the stream space short
+            let datagrams = [
+                [test_data::ACK.bytes, first_start].concat(),
+                [first_end, second_start].concat(),
+                [second_end, test_data::ACK.bytes].concat(),
+            ];
+            assert_eq!(datagrams[1].len(), MAX_LINK_FRAME_LENGTH);
+            for datagram in datagrams {
+                sender.send_to(&datagram, local).await.unwrap();
+            }
+
+            // the smallest fragment size, which one frame carries
+            let mut reader = Reader::new(
+                LinkConfig::stream(LinkErrorMode::Discard),
+                LinkRole::Outstation {
+                    self_address: false,
+                },
+                OUTSTATION,
+                MAX_APP_BYTES_PER_FRAME,
+            );
+            assert!(read(&mut reader, &mut io).await);
+            assert_eq!(
+                reader.pop().map(Item::from),
+                Some(Item::Fragment(first_data.to_vec()))
+            );
+            assert!(read(&mut reader, &mut io).await);
+            assert_eq!(
+                reader.pop().map(Item::from),
+                Some(Item::Fragment(second_data.to_vec()))
+            );
+        })
+        .await;
     }
 
     /// reads dropped while the link layer's reply is waiting on the peer

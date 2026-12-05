@@ -544,8 +544,10 @@ mod test {
     /// endpoint now and then; and a UDP source address or none. It is built to reach ownership
     /// passing between peers, repeated FCBs (acknowledged, not delivered), confirmed broadcasts
     /// and every ignore reason. The fixed op lists below run particular histories through the
-    /// same model. Not exercised: `Layer::read`, which reads frames and queues the replies through
-    /// the physical layer (the transport reader and `phys/mod.rs` tests cover it).
+    /// same model. Not exercised: `Layer::next_frame`, which takes frames from the reader and
+    /// formats their replies, and the transport reader's `step` and its async wrapper, which read
+    /// frames and queue the replies through the physical layer (the transport reader and
+    /// `phys/mod.rs` tests cover them).
     mod properties {
         use super::*;
         use proptest::prelude::*;

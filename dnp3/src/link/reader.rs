@@ -244,6 +244,8 @@ pub(crate) fn log_partial_datagram(length: usize) {
 
 #[cfg(test)]
 mod tests {
+    use std::net::SocketAddr;
+
     use super::*;
     use crate::decode::PhysDecodeLevel;
     use crate::link::error::{FrameError, ParseError};
@@ -254,6 +256,7 @@ mod tests {
     use crate::link::LinkErrorMode;
     use crate::phys::udp::UdpLayer;
     use crate::phys::PhysLayer;
+    use crate::util::test_support::WallClockBound;
 
     #[test]
     fn read_buffer_rejects_advances_past_its_bounds() {
@@ -270,7 +273,7 @@ mod tests {
         assert_eq!(buffer.num_bytes_unread(), 0);
     }
 
-    async fn bound() -> (PhysLayer, std::net::SocketAddr) {
+    async fn bound() -> (PhysLayer, SocketAddr) {
         let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let local = socket.local_addr().unwrap();
         (PhysLayer::udp(UdpLayer::bound(socket)), local)
@@ -726,6 +729,7 @@ mod tests {
 
     #[test]
     fn datagram_socket_reads_into_all_but_a_short_unread_tail_and_a_stream_after_the_tail() {
+        let _bound = WallClockBound::new();
         let mut reader = udp_stream_reader();
         let mut payload = FramePayload::new();
         let size = reader.buffer.buffer.len();
@@ -741,7 +745,7 @@ mod tests {
     }
 
     fn udp_addr(port: u16) -> PhysAddr {
-        PhysAddr::from(std::net::SocketAddr::from(([127, 0, 0, 1], port)))
+        PhysAddr::from(SocketAddr::from(([127, 0, 0, 1], port)))
     }
 
     /// A datagram reader that read two frames from port 1 and took the first, then lent the
@@ -773,6 +777,7 @@ mod tests {
 
     #[test]
     fn reading_nothing_changes_neither_the_unread_bytes_nor_their_source() {
+        let _bound = WallClockBound::new();
         let (mut reader, _) = holding_a_frame_from_port_1();
         let unread = (reader.buffer.begin, reader.buffer.end);
 
@@ -783,6 +788,7 @@ mod tests {
 
     #[test]
     fn count_larger_than_the_space_changes_neither_the_unread_bytes_nor_their_source() {
+        let _bound = WallClockBound::new();
         let (mut reader, space) = holding_a_frame_from_port_1();
         let unread = (reader.buffer.begin, reader.buffer.end);
 

@@ -22,6 +22,8 @@ mod encode;
 mod queue;
 mod respond;
 
+use std::hint::black_box;
+
 use scursor::ReadCursor;
 
 use crate::app::attr::{AnyAttribute, AttrValue, Attribute, KnownAttribute};
@@ -134,7 +136,7 @@ struct Drain;
 
 fn drain<T>(iter: &mut dyn Iterator<Item = T>) {
     for x in iter {
-        std::hint::black_box(x);
+        black_box(x);
     }
 }
 
@@ -247,13 +249,13 @@ impl ReadHandler for Drain {
                 ..
             }) => drain(&mut list.iter()),
             other => {
-                std::hint::black_box(other);
+                black_box(other);
             }
         }
     }
 
     fn handle_abs_time(&mut self, _: HeaderInfo, time: crate::app::Timestamp) {
-        std::hint::black_box(time);
+        black_box(time);
     }
 }
 
@@ -304,7 +306,7 @@ fn phys_addr(flags: u8) -> PhysAddr {
 #[no_panic::no_panic]
 fn process_link_header(layer: &mut Layer, header: LinkHeader, addr: PhysAddr) -> usize {
     let (info, reply) = layer.process_header(header, addr, |_| {});
-    std::hint::black_box(info);
+    black_box(info);
     match reply {
         Some(reply) => {
             let header = layer.get_header(reply);
@@ -341,7 +343,7 @@ fn link_headers(data: &[u8]) {
             AnyAddress::from(u16::from_le_bytes([*dest_0, *dest_1])),
             AnyAddress::from(u16::from_le_bytes([*source_0, *source_1])),
         );
-        std::hint::black_box(process_link_header(&mut layer, header, phys_addr(*flags)));
+        black_box(process_link_header(&mut layer, header, phys_addr(*flags)));
         data = rest;
     }
 }
@@ -364,7 +366,7 @@ fn link_receive(reader: &mut Reader, read: &Read) -> bool {
 fn link_frames(reader: &mut Reader, payload: &mut FramePayload) -> usize {
     let mut frames: usize = 0;
     while let Ok(Step::Frame(header)) = reader.step(payload) {
-        std::hint::black_box((header, payload.get().len()));
+        black_box((header, payload.get().len()));
         frames = frames.saturating_add(1);
     }
     frames
@@ -381,10 +383,12 @@ struct Read<'a> {
 
 /// Reads drawn from the input: each a flags byte, a length and that many bytes, and with bit 0
 /// of the flags an independent count of eight bytes, including any `usize`
-fn reads(data: &[u8], datagram_socket: bool) -> Vec<Read<'_>> {
+fn reads(data: &[u8], datagram_socket: bool) -> impl Iterator<Item = Read<'_>> {
     let mut source = Source(data);
-    let mut reads = Vec::new();
-    while !source.0.is_empty() {
+    std::iter::from_fn(move || {
+        if source.0.is_empty() {
+            return None;
+        }
         let flags = source.u8();
         let length = usize::from(source.u8());
         let chunk = source.take(length);
@@ -393,14 +397,13 @@ fn reads(data: &[u8], datagram_socket: bool) -> Vec<Read<'_>> {
         } else {
             usize::try_from(source.u64()).unwrap_or(usize::MAX)
         };
-        reads.push(Read {
+        Some(Read {
             datagram_socket,
             chunk,
             count,
             source: phys_addr(flags),
-        });
-    }
-    reads
+        })
+    })
 }
 
 /// the link read mode and error mode chosen by bits 0 and 1 of `config`
@@ -425,24 +428,24 @@ fn link_reader(data: &[u8]) {
     let mut reader = Reader::new(link_config(*config), usize::from(*size).saturating_mul(16));
     let mut payload = FramePayload::new();
     for read in reads(rest, config & 0x04 != 0) {
-        std::hint::black_box(link_receive(&mut reader, &read));
-        std::hint::black_box(link_frames(&mut reader, &mut payload));
+        black_box(link_receive(&mut reader, &read));
+        black_box(link_frames(&mut reader, &mut payload));
     }
 }
 
 /// The receive step over the frames read so far, until it lends space for a read, which takes
 /// `read`; replies are dropped and input is taken. Returns whether the read was accepted.
 #[no_panic::no_panic]
-fn receive(reader: &mut TransportReader, payload: &mut FramePayload, read: &Read) -> bool {
+fn receive(reader: &mut TransportReader, read: &Read) -> bool {
     loop {
-        match reader.step(payload, read.datagram_socket, |event| {
-            std::hint::black_box(event);
+        match reader.step(read.datagram_socket, |event| {
+            black_box(event);
         }) {
             Next::Reply(reply) => {
-                std::hint::black_box(reply);
+                black_box(reply);
             }
             Next::Input => {
-                std::hint::black_box(reader.pop().is_some());
+                black_box(reader.pop().is_some());
             }
             Next::Read(space) => {
                 for (dest, src) in space.iter_mut().zip(read.chunk) {
@@ -451,7 +454,7 @@ fn receive(reader: &mut TransportReader, payload: &mut FramePayload, read: &Read
                 return reader.received(read.count, read.source).is_ok();
             }
             Next::Close(err) => {
-                std::hint::black_box(err);
+                black_box(err);
                 return false;
             }
         }
@@ -476,16 +479,15 @@ fn receive_steps(data: &[u8]) {
         EndpointAddress::raw(u16::from_le_bytes([*local_0, *local_1])),
         usize::from(*size).saturating_mul(16),
     );
-    let mut payload = FramePayload::new();
     for read in reads(rest, config & 0x04 != 0) {
-        std::hint::black_box(receive(&mut reader, &mut payload, &read));
+        black_box(receive(&mut reader, &read));
     }
 }
 
 /// segments cut from the input, each with a source, broadcast mode and physical address from
 /// the input
 fn segments(mut data: &[u8]) {
-    let mut assembler = Assembler::new(std::hint::black_box(2048));
+    let mut assembler = Assembler::new(black_box(2048));
     while let [length, source, flags, rest @ ..] = data {
         let (segment, next) = rest
             .split_at_checked(usize::from(*length).min(rest.len()))
@@ -502,7 +504,7 @@ fn segments(mut data: &[u8]) {
             FrameType::Data,
             phys_addr(*flags),
         );
-        std::hint::black_box(assemble(&mut assembler, info, segment));
+        black_box(assemble(&mut assembler, info, segment));
         data = next;
     }
 }
@@ -511,19 +513,19 @@ fn segments(mut data: &[u8]) {
 #[no_panic::no_panic]
 fn format_rfc3339(millis: u64) -> usize {
     let formatted = crate::util::rfc3339::FormattedUtcMillis::new(millis);
-    std::hint::black_box(formatted.as_str()).len()
+    black_box(formatted.as_str()).len()
 }
 
 #[test]
 fn rfc3339_with_unknown_input() {
-    let data = std::hint::black_box(input());
+    let data = black_box(input());
     let mut source = Source(&data);
-    std::hint::black_box(format_rfc3339(source.u64()));
+    black_box(format_rfc3339(source.u64()));
 }
 
 #[test]
 fn parsers_with_unknown_input() {
-    let data = std::hint::black_box(input());
+    let data = black_box(input());
 
     segments(&data);
     link_headers(&data);
@@ -533,17 +535,17 @@ fn parsers_with_unknown_input() {
     let mut parser = Parser::new(LinkErrorMode::Discard);
     let mut payload = FramePayload::new();
     let mut cursor = ReadCursor::new(&data);
-    std::hint::black_box(parser.parse(&mut cursor, &mut payload).is_ok());
+    black_box(parser.parse(&mut cursor, &mut payload).is_ok());
 
     // both settings of the option, chosen by the input
     let options = ParseOptions {
         parse_zero_length_strings: data.first().is_some_and(|x| x & 0x01 != 0),
     };
     if let Ok(fragment) = ParsedFragment::parse(options, &data) {
-        std::hint::black_box(fragment.to_request().is_ok());
-        std::hint::black_box(fragment.to_response().is_ok());
+        black_box(fragment.to_request().is_ok());
+        black_box(fragment.to_response().is_ok());
         if let Ok(objects) = fragment.objects {
-            std::hint::black_box(validate(objects));
+            black_box(validate(objects));
             extract(objects);
         }
     }
