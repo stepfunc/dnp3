@@ -153,36 +153,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
     pub(super) fn formatting(&self) -> (Option<Transmission>, u8) {
         (self.phase.transmission(), self.stack.next_seq())
     }
-
-    /// Drive timers and outbound staging at `now`, returning either an [`Output::Transmit`] token
-    /// with the next bytes to write or an [`Output::Wait`] token for the read arm, with the next
-    /// timer deadline. The read arm runs until it has input, the deadline passes, or something
-    /// else needs the core, such as a database update. It never returns [`Output::Repoll`].
-    ///
-    /// A link-layer reply goes on the wire before anything else: while one waits, a staged
-    /// transmission offers it first and isn't formatted until it's written, so nothing the
-    /// transmission logs or numbers comes before the reply. A transmission that has started
-    /// offers its next bytes, or the same bytes again if they weren't written, before anything
-    /// else.
-    ///
-    /// The timers it processes log in the span of the confirm the core awaited when it was called,
-    /// if any. The tokens it returns log in the span of the confirm it awaits once they're
-    /// processed. The core keeps that span, and brings it in step with the awaited confirm at each
-    /// poll: a wait that a write begins or that input ends changes it at the next poll, so a
-    /// confirm wait has one span, from the first poll during the wait to the first poll after it.
-    pub(super) fn poll(&mut self, now: Now) -> Output<'_, Self> {
-        self.ctx.enter(now.monotonic);
-        self.span.update(self.phase.confirm_wait_info());
-        let outcome = self.span.span.in_scope(|| {
-            self.phase
-                .poll(&mut self.slots, &mut self.stack, &mut self.ctx)
-        });
-        self.span.update(self.phase.confirm_wait_info());
-        match outcome {
-            PollOutcome::Wait(deadline) => Output::wait(self, deadline),
-            PollOutcome::Transmit(offer) => Output::transmit(self, offer),
-        }
-    }
 }
 
 impl<A: OutstationApplication, D: DatabaseAccess> Core for OutstationCore<A, D> {
@@ -206,8 +176,34 @@ impl<A: OutstationApplication, D: DatabaseAccess> Core for OutstationCore<A, D> 
         span.span.in_scope(|| phase.written(ctx, now.monotonic))
     }
 
+    /// Drive timers and outbound staging at `now`, returning either an [`Output::Transmit`] token
+    /// with the next bytes to write or an [`Output::Wait`] token for the read arm, with the next
+    /// timer deadline. The read arm runs until it has input, the deadline passes, or something
+    /// else needs the core, such as a database update. It never returns [`Output::Repoll`].
+    ///
+    /// A link-layer reply goes on the wire before anything else: while one waits, a staged
+    /// transmission offers it first and isn't formatted until it's written, so nothing the
+    /// transmission logs or numbers comes before the reply. A transmission that has started
+    /// offers its next bytes, or the same bytes again if they weren't written, before anything
+    /// else.
+    ///
+    /// The timers it processes log in the span of the confirm the core awaited when it was called,
+    /// if any. The tokens it returns log in the span of the confirm it awaits once they're
+    /// processed. The core keeps that span, and brings it in step with the awaited confirm at each
+    /// poll: a wait that a write begins or that input ends changes it at the next poll, so a
+    /// confirm wait has one span, from the first poll during the wait to the first poll after it.
     fn poll(&mut self, now: Now) -> Output<'_, Self> {
-        OutstationCore::poll(self, now)
+        self.ctx.enter(now.monotonic);
+        self.span.update(self.phase.confirm_wait_info());
+        let outcome = self.span.span.in_scope(|| {
+            self.phase
+                .poll(&mut self.slots, &mut self.stack, &mut self.ctx)
+        });
+        self.span.update(self.phase.confirm_wait_info());
+        match outcome {
+            PollOutcome::Wait(deadline) => Output::wait(self, deadline),
+            PollOutcome::Transmit(offer) => Output::transmit(self, offer),
+        }
     }
 }
 
@@ -248,7 +244,7 @@ impl ConfirmSpan {
 
 impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, OutstationCore<A, D>> {
     /// Process the input that arrived at `now`, staging any response to be returned by the next
-    /// [`OutstationCore::poll`], in the span of the confirm the core awaits, if any. Input comes
+    /// [`Core::poll`], in the span of the confirm the core awaits, if any. Input comes
     /// only out of the read arm, which `poll` offers only once nothing is staged.
     ///
     /// The input is taken when the future is first polled, so dropping the future before then

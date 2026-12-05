@@ -69,7 +69,7 @@ use crate::master::{
 use crate::phys::PhysAddr;
 use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence as TransportSequence;
-use crate::transport::real::token::{Input, Output, Transmit};
+use crate::transport::real::token::{Core as _, Input, Output, Transmit};
 use crate::transport::real::writer::fragment_frames;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::div_ceil;

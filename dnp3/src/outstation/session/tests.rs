@@ -43,7 +43,7 @@ use crate::phys::{PhysAddr, PhysLayer};
 use crate::transport::real::header as transport;
 use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence as TransportSequence;
-use crate::transport::real::token::{Input, Output, Transmit};
+use crate::transport::real::token::{Core, Input, Output, Transmit};
 use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};

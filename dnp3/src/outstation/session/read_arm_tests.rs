@@ -40,7 +40,7 @@ use crate::session::io::read_arm;
 use crate::transport::real::header as transport;
 use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence;
-use crate::transport::real::token::{Output, ReadStep};
+use crate::transport::real::token::{Core, Output, ReadStep};
 use crate::transport::real::writer::Transmission;
 use crate::udp::OutstationUdpConfig;
 use crate::util::clock::{MonotonicTime, Now};

@@ -22,7 +22,7 @@ use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer, WriteProgress};
 use crate::session::io::{read_arm, write_frames};
 use crate::transport::real::reader::ReceiveConfig;
-use crate::transport::real::token::{Input, Output, Transmit, Wait};
+use crate::transport::real::token::{Core as _, Input, Output, Transmit, Wait};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::{MonotonicClock, MonotonicTime, Now, TokioClock};
 use crate::util::end::EndReason;

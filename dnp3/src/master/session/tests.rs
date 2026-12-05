@@ -54,7 +54,7 @@ use crate::master::{
 use crate::phys::PhysAddr;
 use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence as TransportSequence;
-use crate::transport::real::token::{Output, ReadStep};
+use crate::transport::real::token::{Core, Output, ReadStep};
 use crate::transport::real::writer::{Chunk, Transmission};
 use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};

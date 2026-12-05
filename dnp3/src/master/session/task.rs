@@ -19,7 +19,7 @@ use crate::master::{MasterApplication, MasterChannelConfig};
 use crate::phys::{PhysLayer, WriteProgress};
 use crate::session::io::{read_arm, write_frames};
 use crate::transport::real::reader::ReceiveConfig;
-use crate::transport::real::token::{Output, Transmit};
+use crate::transport::real::token::{Core as _, Output, Transmit};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::{Now, TokioClock};
 use crate::util::end::EndReason;
@@ -280,7 +280,7 @@ impl<A: MasterApplication> TaskControl<A> {
         match message {
             Message::Master(msg) => {
                 self.process_master_message(msg, core, now);
-                if core.is_online() && self.enabled != Enabled::Yes {
+                if core.online() && self.enabled != Enabled::Yes {
                     return Err(StopReason::Disable);
                 }
             }

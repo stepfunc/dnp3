@@ -163,11 +163,6 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         self.associations.disconnect();
     }
 
-    /// Whether the master is communicating: from [`Self::begin_session`] until the session ends
-    pub(super) fn is_online(&self) -> bool {
-        self.associations.is_online()
-    }
-
     /// Add an association at `now`, unless the master has one with its address, returning it so
     /// polls can be added to it
     pub(crate) fn add_association(
@@ -416,6 +411,33 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
     pub(super) fn tx_buffer(&mut self) -> &mut Buffer {
         &mut self.tx
     }
+}
+
+impl<A: MasterApplication, S: Completions> Core for MasterCore<A, S> {
+    /// a task can end without anything to transmit or wait for
+    type Boundary = ();
+
+    fn stack(&self) -> &Stack {
+        &self.stack
+    }
+
+    /// The read arm logs in the span of the task in progress, if any
+    fn parts(&mut self) -> (&mut Stack, &Span) {
+        (&mut self.stack, self.phase.span())
+    }
+
+    /// Whether the master is communicating: from [`MasterCore::begin_session`] until the session
+    /// ends
+    fn online(&self) -> bool {
+        self.associations.is_online()
+    }
+
+    /// After the last frame of a transmission, commit it, which starts the wait for a response,
+    /// completes a command that expects none, or goes on from a confirm. While it has frames left,
+    /// the next poll can offer only its next frame, since its request is already formatted
+    fn frame_written(&mut self, now: Now) -> bool {
+        self.phase.written(&mut self.associations, now)
+    }
 
     /// Drive the task in progress at `now`, or start the next one, returning an
     /// [`Output::Transmit`] borrow token with the next bytes to write, an [`Output::Wait`] token
@@ -434,8 +456,8 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
     ///
     /// Between sessions, it waits with no deadline, and its read arm discards what is read: a poll
     /// that falls due waits for the next session, rather than waking the driver until then.
-    pub(super) fn poll(&mut self, now: Now) -> Output<'_, Self> {
-        if !self.is_online() {
+    fn poll(&mut self, now: Now) -> Output<'_, Self> {
+        if !self.online() {
             return Output::wait(self, None);
         }
         self.associations.enter(now);
@@ -450,38 +472,9 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
     }
 }
 
-impl<A: MasterApplication, S: Completions> Core for MasterCore<A, S> {
-    /// a task can end without anything to transmit or wait for
-    type Boundary = ();
-
-    fn stack(&self) -> &Stack {
-        &self.stack
-    }
-
-    /// The read arm logs in the span of the task in progress, if any
-    fn parts(&mut self) -> (&mut Stack, &Span) {
-        (&mut self.stack, self.phase.span())
-    }
-
-    fn online(&self) -> bool {
-        self.is_online()
-    }
-
-    /// After the last frame of a transmission, commit it, which starts the wait for a response,
-    /// completes a command that expects none, or goes on from a confirm. While it has frames left,
-    /// the next poll can offer only its next frame, since its request is already formatted
-    fn frame_written(&mut self, now: Now) -> bool {
-        self.phase.written(&mut self.associations, now)
-    }
-
-    fn poll(&mut self, now: Now) -> Output<'_, Self> {
-        MasterCore::poll(self, now)
-    }
-}
-
 impl<'a, A: MasterApplication, S: Completions> Input<'a, MasterCore<A, S>> {
     /// Process the fragment or link-layer message that arrived at `now`, staging any confirm or
-    /// request to be returned by the next [`MasterCore::poll`]. Input comes only out of the read
+    /// request to be returned by the next [`Core::poll`]. Input comes only out of the read
     /// arm, which yields it only during a session, while no transmission is staged.
     ///
     /// What the input logs goes in the span of the task in progress, if any. The input is taken
