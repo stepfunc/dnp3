@@ -8,9 +8,7 @@
 //! `AwaitFirst` and `Assembly`, plus the wait for a link status response (clause 9). The
 //! unsolicited reception states run per outstation, in `Association`.
 
-use std::future::Future;
-
-use tracing::Instrument;
+use tracing::{Instrument, Span};
 
 use super::read::ReadOutcome;
 use super::started::{LinkCheck, NextRun, Started, TaskMeta};
@@ -20,7 +18,7 @@ use crate::app::parse::parser::{parse_fragment, Response};
 use crate::app::{ControlField, FunctionCode, Sequence, Timeout};
 use crate::decode::AppDecodeLevel;
 use crate::link::error::{LinkFault, LogicError};
-use crate::master::association::{AssociationMap, Next, StartFailed};
+use crate::master::association::{AssociationMap, Next as Scheduled, StartFailed};
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorKind;
 use crate::master::extract::ProcessableResponse;
@@ -39,27 +37,29 @@ use crate::transport::{
 use crate::util::buffer::Buffer;
 use crate::util::clock::{MonotonicTime, Now};
 
+/// The span of no task
+static NO_TASK: Span = Span::none();
+
 /// Encapsulated master application-layer phase state machine.
 ///
-/// All phase reads and transitions live in this module.
+/// All phase reads and transitions live in this module. What it does for a task runs in the
+/// task's span, which the task's states carry, so it ends with the task.
 pub(super) struct Phase<A: MasterApplication, S: Completions> {
     state: State<A, S>,
-    /// the span of the task the phase holds, which everything done for it runs in
-    span: tracing::Span,
 }
 
 impl<A: MasterApplication, S: Completions> Phase<A, S> {
     /// No task: the first poll runs the scheduler
     pub(super) fn new() -> Self {
-        Self {
-            state: State::ready(),
-            span: tracing::Span::none(),
-        }
+        Self { state: State::Idle }
     }
 
     /// The span of the task the phase holds, or none
-    pub(super) fn span(&self) -> &tracing::Span {
-        &self.span
+    pub(super) fn span(&self) -> &Span {
+        match &self.state {
+            State::Finished | State::Idle => &NO_TASK,
+            State::Waiting(_, span) | State::Staged(_, span) | State::Sending(_, span) => span,
+        }
     }
 
     /// Drop the task the phase holds without reporting it
@@ -67,16 +67,14 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         *self = Self::new();
     }
 
-    /// Fail the task with `err`, wherever the phase holds it, and end its span, so nothing logs
-    /// in the span of a task that's over
+    /// Fail the task with `err`, wherever the phase holds it, ending its span with it
     pub(super) fn fail(&mut self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
         match self.take() {
-            State::Finished => {}
-            State::Waiting(waiting) => waiting.fail(associations, err),
-            State::Staged(staged) => staged.fail(associations, err),
-            State::Sending(sending) => sending.formatted.fail(associations, err),
+            State::Finished | State::Idle => {}
+            State::Waiting(waiting, _) => waiting.fail(associations, err),
+            State::Staged(staged, _) => staged.fail(associations, err),
+            State::Sending(sending, _) => sending.formatted.fail(associations, err),
         }
-        self.span = tracing::Span::none();
     }
 
     /// The length of the fragment the transmission being sent carries, or none for a link status
@@ -84,14 +82,14 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     #[cfg(test)]
     pub(super) fn transmission(&self) -> Option<(Option<usize>, Transmission)> {
         match &self.state {
-            State::Sending(sending) => Some((sending.formatted.fragment_len(), sending.frames)),
-            State::Finished | State::Waiting(_) | State::Staged(_) => None,
+            State::Sending(sending, _) => Some((sending.formatted.fragment_len(), sending.frames)),
+            State::Finished | State::Idle | State::Waiting(..) | State::Staged(..) => None,
         }
     }
 
     /// Report a task that ended, expire a passed deadline, or start the next task, and have
     /// `stack` offer the next frame of what is staged. A task that ends here, and a time sync that
-    /// fails to start, return [`PollOutcome::Repoll`] at once, ending the task's span.
+    /// fails to start, return [`PollOutcome::Repoll`] at once.
     ///
     /// A staged transmission is formatted into `tx` once, the first time it's polled: a request
     /// that can't be formatted fails its task then, whatever holds its frames back. Its frames
@@ -106,150 +104,178 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         stack: &mut Stack,
         associations: &mut AssociationMap<A, S>,
     ) -> PollOutcome {
-        let staged = match self.take() {
-            State::Finished => {
-                self.span = tracing::Span::none();
-                return PollOutcome::Repoll;
-            }
+        let (staged, span) = match self.take() {
+            State::Finished => return PollOutcome::Repoll,
+            State::Idle => match start(associations) {
+                Ok(started) => started,
+                Err(outcome) => return outcome,
+            },
             // a transmission that has started offers its next frame, from where it got
-            State::Sending(sending) => return self.offer(sending, tx, stack, associations),
-            State::Staged(staged) => staged,
-            State::Waiting(waiting) => match waiting.deadline() {
-                None => match self.start(associations) {
-                    Ok(staged) => staged,
-                    Err(outcome) => return outcome,
-                },
-                Some(deadline) if associations.now().monotonic >= deadline.at => {
-                    self.span
-                        .in_scope(|| waiting.fail(associations, deadline.expired()));
-                    self.span = tracing::Span::none();
-                    return PollOutcome::Repoll;
-                }
-                Some(deadline) => {
-                    self.state = State::Waiting(waiting);
+            State::Sending(sending, span) => {
+                return self.offer(sending, span, tx, stack, associations)
+            }
+            State::Staged(staged, span) => (staged, span),
+            State::Waiting(waiting, span) => {
+                let deadline = waiting.deadline();
+                if associations.now().monotonic < deadline.at {
+                    self.state = State::Waiting(waiting, span);
                     return PollOutcome::Wait(Some(deadline.at));
                 }
-            },
+                span.in_scope(|| waiting.fail(associations, deadline.expired()));
+                return PollOutcome::Repoll;
+            }
         };
-        let Some(formatted) = self.span.in_scope(|| staged.format(tx, associations)) else {
-            self.span = tracing::Span::none();
+        let Some(formatted) = span.in_scope(|| staged.format(tx, associations)) else {
             return PollOutcome::Repoll;
         };
         let sending = Sending {
             formatted,
             frames: Transmission::START,
         };
-        self.offer(sending, tx, stack, associations)
+        self.offer(sending, span, tx, stack, associations)
     }
 
     /// Have `stack` offer its link-layer reply or the next frame of `sending`, from the fragment
-    /// `tx` holds, and keep `sending` in the phase until its last frame is written
+    /// `tx` holds, in `span`, and keep `sending` in the phase until its last frame is written
     fn offer(
         &mut self,
         mut sending: Sending<A, S>,
+        span: Span,
         tx: &Buffer,
         stack: &mut Stack,
         associations: &mut AssociationMap<A, S>,
     ) -> PollOutcome {
-        match self.span.in_scope(|| sending.next_frame(tx, stack)) {
+        match span.in_scope(|| sending.next_frame(tx, stack)) {
             Ok(offer) => {
-                self.state = State::Sending(sending);
+                self.state = State::Sending(sending, span);
                 PollOutcome::Transmit(offer)
             }
             // unreachable: the fragment is what the serializer wrote into `tx`, and a frame of it
             // fits the formatter's buffer. Like the outstation's, the transmission is dropped,
             // failing its task with the fault, and the session goes on
             Err(fault) => {
-                self.span.in_scope(|| {
+                span.in_scope(|| {
                     tracing::error!("unable to format staged transmission: {fault}");
                     sending
                         .formatted
                         .fail(associations, TaskErrorKind::Link(fault));
                 });
-                self.span = tracing::Span::none();
                 PollOutcome::Repoll
             }
         }
     }
 
-    /// Run the scheduler, staging the first request of the task it starts in that task's span,
-    /// or return what the driver does instead
-    fn start(
-        &mut self,
-        associations: &mut AssociationMap<A, S>,
-    ) -> Result<StagedTx<A, S>, PollOutcome> {
-        self.span = tracing::Span::none();
-        let task = match associations.next_task() {
-            Ok(Next::Now(task)) => task,
-            Ok(Next::NotBefore(time)) => return Err(PollOutcome::Wait(Some(time))),
-            Ok(Next::None) => return Err(PollOutcome::Wait(None)),
-            Err(StartFailed) => return Err(PollOutcome::Repoll),
-        };
-        let id = task.details.get_id();
-        self.span = tracing::info_span!("task", "type" = ?id, "dest" = task.dest.link.raw_value());
-        let staged = self.span.in_scope(|| StagedTx::first(task, associations));
-        if staged.is_none() {
-            self.span = tracing::Span::none();
-        }
-        staged.ok_or(PollOutcome::Repoll)
-    }
-
     /// Process the fragment or link-layer message `receiver` has ready, if any, parsing a fragment
     /// with `options` and logging it at `level`, in the span of the task the phase holds. It's
     /// taken when the future is first polled. The phase is idle while it awaits callbacks: if the
-    /// future is dropped, the task it holds is dropped with it
-    pub(super) fn input<'a>(
-        &'a mut self,
-        associations: &'a mut AssociationMap<A, S>,
-        receiver: &'a mut Receiver,
+    /// future is dropped, the task it holds is dropped with it, and its span
+    pub(super) async fn input(
+        &mut self,
+        associations: &mut AssociationMap<A, S>,
+        receiver: &mut Receiver,
         options: ParseOptions,
         level: AppDecodeLevel,
-    ) -> impl Future<Output = ()> + 'a {
-        let span = self.span.clone();
-        async move {
-            // unreachable otherwise: input comes only out of the read arm, which `poll` offers
-            // only while waiting
-            let State::Waiting(waiting) = &mut self.state else {
+    ) {
+        if let State::Idle = self.state {
+            let Some(input) = take_input(associations, receiver, options, level) else {
                 return;
             };
-            let Some(data) = receiver.pop() else {
-                return;
-            };
-            let input = to_response(data, options, level);
-            credit_link_activity(associations, &input);
-            let waiting = std::mem::replace(waiting, Waiting::Idle);
-            self.state = waiting.on_input(associations, input).await;
+            self.state = on_idle_input(associations, input).await.with(Span::none());
+            return;
         }
-        .instrument(span)
+        // unreachable unless waiting: input comes only out of the read arm, which `poll` offers
+        // only while idle or waiting
+        let Some((waiting, span)) = self.take_waiting() else {
+            return;
+        };
+        let Some(input) = span.in_scope(|| take_input(associations, receiver, options, level))
+        else {
+            self.state = State::Waiting(waiting, span);
+            return;
+        };
+        let next = waiting
+            .on_input(associations, input)
+            .instrument(span.clone())
+            .await;
+        self.state = next.with(span);
     }
 
     /// The frame [`Self::poll`] returned was written at `now`. Returns true while the
     /// transmission continues; after its last frame, commits the post-send transition. The
     /// transmit token's borrow keeps the transmission in the phase until then.
     pub(super) fn written(&mut self, associations: &mut AssociationMap<A, S>, now: Now) -> bool {
-        if let State::Sending(sending) = &mut self.state {
+        if let State::Sending(sending, _) = &mut self.state {
             if let Some(next) = sending.frames.written() {
                 sending.frames = next;
                 return true;
             }
         }
-        let _span = self.span.enter();
-        associations.enter(now);
-        self.state = match std::mem::replace(&mut self.state, State::ready()) {
-            State::Sending(sending) => sending.formatted.on_sent(associations),
-            state => state,
-        };
+        match self.take() {
+            State::Sending(sending, span) => {
+                let next = span.in_scope(|| {
+                    associations.enter(now);
+                    sending.formatted.on_sent(associations)
+                });
+                self.state = next.with(span);
+            }
+            // unreachable: a frame is written only while a transmission is being sent
+            state => self.state = state,
+        }
         false
     }
 
     /// Take the state out, leaving the phase idle until it's put back
     fn take(&mut self) -> State<A, S> {
-        std::mem::replace(&mut self.state, State::ready())
+        std::mem::replace(&mut self.state, State::Idle)
+    }
+
+    /// Take out the task waiting for a response, if that's what the phase holds, with its span,
+    /// leaving the phase idle until it's put back
+    fn take_waiting(&mut self) -> Option<(Waiting<A, S>, Span)> {
+        match self.take() {
+            State::Waiting(waiting, span) => Some((waiting, span)),
+            state => {
+                self.state = state;
+                None
+            }
+        }
     }
 }
 
+/// Take the fragment or link-layer message `receiver` has ready, if any, parsing a fragment with
+/// `options` and logging it at `level`, and credit its source with link activity
+fn take_input<'a, A: MasterApplication, S: Completions>(
+    associations: &mut AssociationMap<A, S>,
+    receiver: &'a mut Receiver,
+    options: ParseOptions,
+    level: AppDecodeLevel,
+) -> Option<TransportResponse<'a>> {
+    let input = to_response(receiver.pop()?, options, level);
+    credit_link_activity(associations, &input);
+    Some(input)
+}
+
+/// Run the scheduler, staging the first request of the task it starts in that task's span, which
+/// it returns with it, or return what the driver does instead
+fn start<A: MasterApplication, S: Completions>(
+    associations: &mut AssociationMap<A, S>,
+) -> Result<(StagedTx<A, S>, Span), PollOutcome> {
+    let task = match associations.next_task() {
+        Ok(Scheduled::Now(task)) => task,
+        Ok(Scheduled::NotBefore(time)) => return Err(PollOutcome::Wait(Some(time))),
+        Ok(Scheduled::None) => return Err(PollOutcome::Wait(None)),
+        Err(StartFailed) => return Err(PollOutcome::Repoll),
+    };
+    let id = task.details.get_id();
+    let span = tracing::info_span!("task", "type" = ?id, "dest" = task.dest.link.raw_value());
+    let staged = span.in_scope(|| StagedTx::first(task, associations));
+    staged
+        .map(|staged| (staged, span))
+        .ok_or(PollOutcome::Repoll)
+}
+
 /// Outcome of [`Phase::poll`] for [`super::core::MasterCore`] to wrap into
-/// [`super::core::Output`]
+/// [`crate::transport::real::token::Output`]
 pub(super) enum PollOutcome {
     /// what the stack offers for the transmission in the phase: its link-layer reply, or the
     /// transmission's next frame
@@ -258,27 +284,42 @@ pub(super) enum PollOutcome {
     Repoll,
 }
 
+/// What the phase holds: no task, or a task's state with the task's span
 enum State<A: MasterApplication, S: Completions> {
     /// A task ended outside `poll`: the next poll reports it, before the scheduler runs again,
     /// and before it offers the read arm, so no input arrives meanwhile
     Finished,
-    /// No transmission staged
-    Waiting(Waiting<A, S>),
-    /// A transmission not yet formatted
-    Staged(StagedTx<A, S>),
+    /// No task: the next poll runs the scheduler
+    Idle,
+    /// A task waiting for a response
+    Waiting(Waiting<A, S>, Span),
+    /// A transmission not yet formatted: a task's, or a confirm of an unsolicited response that
+    /// arrived while no task was in progress, whose span is none
+    Staged(StagedTx<A, S>, Span),
     /// A transmission formatted into the transmit buffer, whose frames are being written
-    Sending(Sending<A, S>),
+    Sending(Sending<A, S>, Span),
 }
 
-impl<A: MasterApplication, S: Completions> State<A, S> {
-    /// No task
-    fn ready() -> Self {
-        Self::Waiting(Waiting::Idle)
-    }
+/// What a transition of a task, or of input while no task is in progress, leads to
+enum Next<A: MasterApplication, S: Completions> {
+    /// the task ended
+    Finished,
+    /// no task
+    Idle,
+    Waiting(Waiting<A, S>),
+    Staged(StagedTx<A, S>),
+}
 
-    /// A task ended outside `poll`
-    fn finished() -> Self {
-        Self::Finished
+impl<A: MasterApplication, S: Completions> Next<A, S> {
+    /// The phase's state, with `span`, the span of the task that led here, which is dropped once
+    /// no task is in progress
+    fn with(self, span: Span) -> State<A, S> {
+        match self {
+            Self::Finished => State::Finished,
+            Self::Idle => State::Idle,
+            Self::Waiting(waiting) => State::Waiting(waiting, span),
+            Self::Staged(staged) => State::Staged(staged, span),
+        }
     }
 
     /// Transmit `confirm` to `to` if there is one, then continue with `then`
@@ -298,6 +339,23 @@ impl<A: MasterApplication, S: Completions> State<A, S> {
             None => then.proceed(associations, NextRun::FromNextEntry),
         }
     }
+}
+
+/// Process `input` while no task is in progress: an unsolicited response is processed, and
+/// confirmed if it asks to be, while anything else is dropped
+async fn on_idle_input<A: MasterApplication, S: Completions>(
+    associations: &mut AssociationMap<A, S>,
+    input: TransportResponse<'_>,
+) -> Next<A, S> {
+    let TransportResponse::Response(source, response) = input else {
+        return Next::Idle;
+    };
+    if !response.header.function.is_unsolicited() {
+        warn_unexpected(response);
+        return Next::Idle;
+    }
+    let confirm = handle_unsolicited(associations, source, response).await;
+    Next::confirm_then(confirm, source, Then::Idle, associations)
 }
 
 /// Stage a task's next request, or fail the task if its association is gone
@@ -350,10 +408,8 @@ impl Deadline {
     }
 }
 
-/// Phase with no transmission staged: waiting on input, timers, or handle messages
+/// A task with no transmission staged, waiting for a response until its deadline
 enum Waiting<A: MasterApplication, S: Completions> {
-    /// No task: the next poll runs the scheduler
-    Idle,
     AwaitFirst {
         task: Started<SolicitedTask<A, S>>,
         seq: Sequence,
@@ -370,18 +426,16 @@ enum Waiting<A: MasterApplication, S: Completions> {
 }
 
 impl<A: MasterApplication, S: Completions> Waiting<A, S> {
-    fn deadline(&self) -> Option<Deadline> {
+    fn deadline(&self) -> Deadline {
         match self {
-            Self::Idle => None,
             Self::AwaitFirst { deadline, .. }
             | Self::Assembly { deadline, .. }
-            | Self::AwaitLinkStatus { deadline, .. } => Some(*deadline),
+            | Self::AwaitLinkStatus { deadline, .. } => *deadline,
         }
     }
 
     fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
         match self {
-            Self::Idle => {}
             Self::AwaitFirst { task, .. } => task.fail(associations, err),
             Self::Assembly { read, .. } => read.read.fail(associations, err),
             Self::AwaitLinkStatus { check, .. } => check.fail(err),
@@ -392,7 +446,7 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
         self,
         associations: &mut AssociationMap<A, S>,
         input: TransportResponse<'_>,
-    ) -> State<A, S> {
+    ) -> Next<A, S> {
         match input {
             TransportResponse::Response(source, response) => {
                 self.on_response(associations, source, response).await
@@ -407,18 +461,14 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
         associations: &mut AssociationMap<A, S>,
         source: FragmentAddr,
         response: Response<'_>,
-    ) -> State<A, S> {
+    ) -> Next<A, S> {
         match self {
             Self::AwaitLinkStatus { check, deadline } => {
                 Self::on_link_check_fragment(check, deadline, associations, source, response).await
             }
             waiting if response.header.function.is_unsolicited() => {
                 let confirm = handle_unsolicited(associations, source, response).await;
-                State::confirm_then(confirm, source, Then::Wait(waiting), associations)
-            }
-            waiting @ Self::Idle => {
-                warn_unexpected(response);
-                State::Waiting(waiting)
+                Next::confirm_then(confirm, source, Then::Wait(waiting), associations)
             }
             Self::AwaitFirst { task, seq, .. }
                 if is_response_to(task.meta.dest(), seq, source, response) =>
@@ -431,7 +481,7 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
                 read.on_fragment(associations, response, false).await
             }
             // a response from another source, or with another sequence, leaves the wait as it was
-            waiting => State::Waiting(waiting),
+            waiting => Next::Waiting(waiting),
         }
     }
 
@@ -444,7 +494,7 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
         associations: &mut AssociationMap<A, S>,
         source: FragmentAddr,
         response: Response<'_>,
-    ) -> State<A, S> {
+    ) -> Next<A, S> {
         let confirm = if response.header.function.is_unsolicited() {
             handle_unsolicited(associations, source, response).await
         } else {
@@ -456,19 +506,19 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
         } else {
             Then::Wait(Self::AwaitLinkStatus { check, deadline })
         };
-        State::confirm_then(confirm, source, then, associations)
+        Next::confirm_then(confirm, source, then, associations)
     }
 
-    fn on_link_message(self, msg: LinkLayerMessage) -> State<A, S> {
+    fn on_link_message(self, msg: LinkLayerMessage) -> Next<A, S> {
         match self {
             Self::AwaitLinkStatus { check, .. }
                 if msg.source == check.dest.link
                     && msg.message == LinkLayerMessageType::LinkStatusResponse =>
             {
                 check.complete();
-                State::finished()
+                Next::Finished
             }
-            waiting => State::Waiting(waiting),
+            waiting => Next::Waiting(waiting),
         }
     }
 
@@ -479,21 +529,21 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
         associations: &mut AssociationMap<A, S>,
         source: FragmentAddr,
         err: TransportResponseError,
-    ) -> State<A, S> {
+    ) -> Next<A, S> {
         match self {
             Self::AwaitFirst { task, .. } if fails_task(source, task.meta.dest()) => {
                 task.fail(associations, err.into());
-                State::finished()
+                Next::Finished
             }
             Self::Assembly { read, .. } if fails_task(source, read.read.meta.dest()) => {
                 read.read.fail(associations, err.into());
-                State::finished()
+                Next::Finished
             }
             Self::AwaitLinkStatus { check, .. } if fails_task(source, check.dest) => {
                 check.fail(TaskErrorKind::UnexpectedResponseHeaders);
-                State::finished()
+                Next::Finished
             }
-            waiting => State::Waiting(waiting),
+            waiting => Next::Waiting(waiting),
         }
     }
 }
@@ -505,7 +555,7 @@ impl<A: MasterApplication, S: Completions> Started<SolicitedTask<A, S>> {
         seq: Sequence,
         associations: &mut AssociationMap<A, S>,
         response: Response<'_>,
-    ) -> State<A, S> {
+    ) -> Next<A, S> {
         let Started { task, meta } = self;
         match task {
             SolicitedTask::Read(read) => {
@@ -678,10 +728,10 @@ impl<A: MasterApplication, S: Completions> FormattedTx<A, S> {
     }
 
     /// Commit the transition once this transmission is written
-    fn on_sent(self, associations: &mut AssociationMap<A, S>) -> State<A, S> {
+    fn on_sent(self, associations: &mut AssociationMap<A, S>) -> Next<A, S> {
         match self {
             Self::Fragment { fragment, .. } => fragment.on_sent(associations),
-            Self::LinkStatus { check, timeout } => State::Waiting(Waiting::AwaitLinkStatus {
+            Self::LinkStatus { check, timeout } => Next::Waiting(Waiting::AwaitLinkStatus {
                 check,
                 deadline: Deadline::after_write(timeout, associations.now()),
             }),
@@ -752,16 +802,16 @@ impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
     }
 
     /// Commit the transition once the fragment is written
-    fn on_sent(self, associations: &mut AssociationMap<A, S>) -> State<A, S> {
+    fn on_sent(self, associations: &mut AssociationMap<A, S>) -> Next<A, S> {
         match self {
-            Self::Request { task, seq, timeout } => State::Waiting(Waiting::AwaitFirst {
+            Self::Request { task, seq, timeout } => Next::Waiting(Waiting::AwaitFirst {
                 task,
                 seq,
                 deadline: Deadline::after_write(timeout, associations.now()),
             }),
             Self::NoResponse { task, seq } => {
                 task.complete(associations, seq);
-                State::finished()
+                Next::Finished
             }
             // the confirm was written after the callbacks of what it confirms
             Self::Confirm { then, .. } => then.proceed(associations, NextRun::FromEntry),
@@ -799,6 +849,8 @@ fn format<T: RequestWriter>(
 
 /// What follows a confirm, or the response that needed none
 enum Then<A: MasterApplication, S: Completions> {
+    /// an unsolicited confirm that arrived while no task was in progress: still none
+    Idle,
     /// an unsolicited confirm resumes the same state and deadline
     Wait(Waiting<A, S>),
     /// a non-final read fragment: the next fragment has the next sequence
@@ -813,25 +865,27 @@ enum Then<A: MasterApplication, S: Completions> {
 
 impl<A: MasterApplication, S: Completions> Then<A, S> {
     /// Go on, completing a periodic poll's read with its next run counted from `next_run`
-    fn proceed(self, associations: &mut AssociationMap<A, S>, next_run: NextRun) -> State<A, S> {
+    fn proceed(self, associations: &mut AssociationMap<A, S>, next_run: NextRun) -> Next<A, S> {
         match self {
-            Self::Wait(waiting) => State::Waiting(waiting),
+            Self::Idle => Next::Idle,
+            Self::Wait(waiting) => Next::Waiting(waiting),
             Self::Assemble(read) => read.await_next(associations),
             Self::FinishRead(read) => {
                 read.read
                     .complete(associations, &read.outcome, read.seq, next_run);
-                State::finished()
+                Next::Finished
             }
             Self::NonRead(step, seq) => step.proceed(associations, seq),
             Self::FailLinkCheck(check) => {
                 check.fail(TaskErrorKind::UnexpectedResponseHeaders);
-                State::finished()
+                Next::Finished
             }
         }
     }
 
     fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
         match self {
+            Self::Idle => {}
             Self::Wait(waiting) => waiting.fail(associations, err),
             Self::Assemble(read) | Self::FinishRead(read) => read.read.fail(associations, err),
             Self::NonRead(task, _) => task.fail(associations, err),
@@ -842,7 +896,7 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
 
 impl<A: MasterApplication, S: Completions> Started<NonReadStep<A, S>> {
     /// Send the task's next request, or complete it; its last request had sequence `seq`
-    fn proceed(self, associations: &mut AssociationMap<A, S>, seq: Sequence) -> State<A, S> {
+    fn proceed(self, associations: &mut AssociationMap<A, S>, seq: Sequence) -> Next<A, S> {
         let Started { task, meta } = self;
         match task {
             NonReadStep::Next(task) => {
@@ -850,11 +904,11 @@ impl<A: MasterApplication, S: Completions> Started<NonReadStep<A, S>> {
                     task: SolicitedTask::NonRead(task),
                     meta,
                 };
-                request(task, associations).map_or_else(State::finished, State::Staged)
+                request(task, associations).map_or(Next::Finished, Next::Staged)
             }
             NonReadStep::Done(task) => {
                 Started { task, meta }.complete(associations, seq);
-                State::finished()
+                Next::Finished
             }
         }
     }
@@ -874,10 +928,10 @@ impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
         associations: &mut AssociationMap<A, S>,
         response: Response<'_>,
         first: bool,
-    ) -> State<A, S> {
+    ) -> Next<A, S> {
         if let Err(err) = self.process(associations, response, first).await {
             self.read.fail(associations, err);
-            return State::finished();
+            return Next::Finished;
         }
         let control = response.header.control;
         let confirm = control.con.then(|| ControlField::request(self.seq));
@@ -887,7 +941,7 @@ impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
         } else {
             Then::Assemble(self)
         };
-        State::confirm_then(confirm, dest, then, associations)
+        Next::confirm_then(confirm, dest, then, associations)
     }
 
     async fn process(
@@ -921,18 +975,18 @@ impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
     }
 
     /// Wait for the next fragment, with the next sequence
-    fn await_next(mut self, associations: &mut AssociationMap<A, S>) -> State<A, S> {
+    fn await_next(mut self, associations: &mut AssociationMap<A, S>) -> Next<A, S> {
         match next_request(associations, self.read.meta.dest()) {
             Ok((seq, timeout)) => {
                 self.seq = seq;
-                State::Waiting(Waiting::Assembly {
+                Next::Waiting(Waiting::Assembly {
                     read: self,
                     deadline: Deadline::after_write(timeout, associations.now()),
                 })
             }
             Err(err) => {
                 self.read.fail(associations, err);
-                State::finished()
+                Next::Finished
             }
         }
     }
@@ -945,10 +999,10 @@ impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
         seq: Sequence,
         associations: &mut AssociationMap<A, S>,
         response: Response<'_>,
-    ) -> State<A, S> {
+    ) -> Next<A, S> {
         if !response.header.control.is_fir_and_fin() {
             self.fail(associations, TaskErrorKind::MultiFragmentResponse);
-            return State::finished();
+            return Next::Finished;
         }
 
         // a response for a removed association isn't processed, so it isn't confirmed
@@ -957,7 +1011,7 @@ impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
             Ok(association) => association,
             Err(err) => {
                 self.fail(associations, err.into());
-                return State::finished();
+                return Next::Finished;
             }
         };
 
@@ -1000,7 +1054,7 @@ impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
         let then = Then::NonRead(Started { task: step, meta }, seq);
         let confirm = (response.header.control.con && response.objects.is_ok())
             .then(|| ControlField::request(seq));
-        State::confirm_then(confirm, meta.dest(), then, associations)
+        Next::confirm_then(confirm, meta.dest(), then, associations)
     }
 }
 
