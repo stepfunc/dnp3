@@ -76,24 +76,6 @@ pub(crate) struct MasterCore<A: MasterApplication, S: Completions> {
     associations: AssociationMap<A, S>,
 }
 
-/// How a session of the master starts
-#[derive(Copy, Clone)]
-pub(super) struct SessionStart<'a> {
-    /// when the connection came up
-    pub(super) now: Now,
-    /// the link header that identified the connection, if any, which the first read arm processes
-    /// as if it had been read then
-    pub(super) header: Option<&'a [u8; LINK_HEADER_LENGTH]>,
-}
-
-impl SessionStart<'_> {
-    /// A session at `now` on a connection that no header identified
-    #[cfg(test)]
-    pub(super) const fn at(now: Now) -> Self {
-        Self { now, header: None }
-    }
-}
-
 impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
     /// A core with `config`'s address, buffers and parsing, receiving as `receive` says, and
     /// `associations` with their polls, logging nothing until [`Self::set_decode_level`]
@@ -139,16 +121,19 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         self.associations.start(now);
     }
 
-    /// Start communicating once a connection is up, as `start` says, starting the master if it
-    /// hasn't. Poll deadlines and demands carry over from the session before, while a
-    /// transmission left partly written is dropped, and the connection starts over: what was
-    /// received and the reply to it are forgotten, and the transport sequence starts over.
-    pub(super) fn begin_session(&mut self, start: SessionStart<'_>) {
+    /// Start communicating once a connection is up at `now`, starting the master if it hasn't.
+    /// Poll deadlines and demands carry over from the session before, while a transmission left
+    /// partly written is dropped, and the connection starts over: what was received and the reply
+    /// to it are forgotten, and the transport sequence starts over.
+    ///
+    /// A connection identified by the link `header` it received first starts with that header,
+    /// which the first read arm processes as if it had been read then.
+    pub(super) fn begin_session(&mut self, now: Now, header: Option<&[u8; LINK_HEADER_LENGTH]>) {
         // a no-op after `end_session` or `abandon`, so nothing crosses into the session however
         // the last one ended
         self.phase.abandon();
-        self.stack.reset(start.header);
-        self.associations.begin_session(start.now);
+        self.stack.reset(header);
+        self.associations.begin_session(now);
     }
 
     /// Fail the task in progress, if any, at `now`, as the session ends for `reason`

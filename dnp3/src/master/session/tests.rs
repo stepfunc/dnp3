@@ -18,7 +18,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
 
-use super::core::{MasterCore, SessionStart};
+use super::core::MasterCore;
 use super::core_harness::{
     link_status_from, read_input, response_frames, stream, write_transmission,
 };
@@ -144,7 +144,7 @@ fn core_configured<A: MasterApplication, S: Completions>(
     config: AssociationConfig,
 ) -> MasterCore<A, S> {
     let mut core = MasterCore::new(master, stream(), AssociationMap::new());
-    core.begin_session(SessionStart::at(START));
+    core.begin_session(START, None);
     core.add_association(fragment_addr(OUTSTATION), config, app, START)
         .unwrap();
     core
@@ -969,7 +969,7 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
         .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
     let mut core =
         MasterCore::<_, TestCompletions>::new(&master_config(), stream(), AssociationMap::new());
-    core.begin_session(SessionStart::at(START));
+    core.begin_session(START, None);
     for address in [1, 2] {
         let address = EndpointAddress::raw(address);
         core.add_association(fragment_addr(address), time_sync, app(), START)
@@ -1532,7 +1532,7 @@ fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next
     );
 
     let resumed = after(Duration::from_secs(3));
-    core.begin_session(SessionStart::at(resumed));
+    core.begin_session(resumed, None);
     // the demanded poll runs at once
     send(&mut core, resumed);
     receive(&mut core, &empty_response(Sequence::new(1)), resumed);
@@ -1555,7 +1555,7 @@ fn a_new_session_keeps_the_keep_alive_deadline() {
 
     core.end_session(EndReason::Disabled, after(Duration::from_secs(1)));
     let resumed = after(Duration::from_secs(3));
-    core.begin_session(SessionStart::at(resumed));
+    core.begin_session(resumed, None);
     assert_eq!(
         poll(&mut core, resumed),
         Polled::Wait(Some(after(Duration::from_secs(10)).monotonic))
@@ -1693,7 +1693,7 @@ fn a_poll_demanded_before_the_master_starts_runs_when_it_starts() {
     add_class0_poll(&mut core, OUTSTATION);
 
     let started = after(Duration::from_secs(5));
-    core.begin_session(SessionStart::at(started));
+    core.begin_session(started, None);
     send(&mut core, started);
     receive(&mut core, &empty_response(Sequence::new(0)), started);
     assert_eq!(poll(&mut core, started), Polled::Repoll);
@@ -1941,7 +1941,7 @@ fn a_session_that_ends_mid_request_fails_it_and_the_next_session_starts_over() {
     assert_eq!(core.formatting(), (None, 0));
 
     let resumed = after(Duration::from_secs(1));
-    core.begin_session(SessionStart::at(resumed));
+    core.begin_session(resumed, None);
     let _rx = queue_forty_crobs(&mut core);
     let (first, _) = write_frame(&mut core, resumed);
     // FIR with sequence 0
@@ -1962,7 +1962,7 @@ fn a_session_started_mid_request_drops_it_and_starts_over() {
     assert!(write_frame(&mut core, START).1);
 
     let resumed = after(Duration::from_secs(1));
-    core.begin_session(SessionStart::at(resumed));
+    core.begin_session(resumed, None);
     assert_eq!(core.formatting(), (None, 0));
 
     let _rx = queue_forty_crobs(&mut core);
@@ -2092,7 +2092,7 @@ fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outst
     let (outstation, other) = udp_peers();
     let mut core: MasterCore<_, PromiseFamily> =
         MasterCore::new(&master_config(), udp(), AssociationMap::new());
-    core.begin_session(SessionStart::at(START));
+    core.begin_session(START, None);
     let address = FragmentAddr {
         link: OUTSTATION,
         phys: outstation,
@@ -2153,7 +2153,7 @@ fn between_sessions_the_read_arm_reads_and_discards_without_replying_or_closing(
         let mut core: MasterCore<_, PromiseFamily> =
             MasterCore::new(&master, receive, AssociationMap::new());
         let whole = offline_space(&mut core);
-        core.begin_session(SessionStart::at(START));
+        core.begin_session(START, None);
         core.add_association(
             fragment_addr(OUTSTATION),
             AssociationConfig::quiet(),
