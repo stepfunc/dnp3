@@ -45,6 +45,7 @@ use crate::transport::real::writer::Transmission;
 use crate::udp::OutstationUdpConfig;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::div_ceil;
+use crate::util::end::EndReason;
 use crate::util::lifecycle::{Enabled, RunError};
 use crate::util::test_support::{
     outstation_builder, outstation_config, poll_once, spawn_null_outstation, watchdog,
@@ -703,14 +704,24 @@ fn reads_only_new_frames(core: &mut OutstationCore<NullApplication, DatabaseHand
     assert_eq!(reply_token.chunk().bytes, reply(LINK_STATUS));
 }
 
-// catches a teardown that keeps what the connection received: the ACK, which the next connection
-// would get first, the request it held up, which the next connection would handle, or the part of
-// a frame, which the next connection's first frame would follow
+// catches a session end that keeps what the connection received: the ACK, which the next
+// connection would get first, the request it held up, which the next connection would handle, or
+// the part of a frame, which the next connection's first frame would follow
 #[test]
-fn a_reset_forgets_an_owed_ack_the_request_it_holds_and_part_of_a_frame() {
+fn a_session_end_forgets_an_owed_ack_the_request_it_holds_and_part_of_a_frame() {
     let _bound = WallClockBound::new();
     let mut core = owing_an_ack();
-    core.reset();
+    core.end_session(EndReason::Disabled, at(Duration::ZERO));
+    reads_only_new_frames(&mut core);
+}
+
+// catches an abandoned session that keeps what the connection received, as above, which a
+// connection that replaces it would get
+#[test]
+fn an_abandoned_session_forgets_an_owed_ack_the_request_it_holds_and_part_of_a_frame() {
+    let _bound = WallClockBound::new();
+    let mut core = owing_an_ack();
+    core.abandon();
     reads_only_new_frames(&mut core);
 }
 

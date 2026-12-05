@@ -46,6 +46,7 @@ use crate::transport::real::sequence::Sequence as TransportSequence;
 use crate::transport::real::token::{Input, Output, Transmit};
 use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
+use crate::util::end::EndReason;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::test_support::{poll_once, watchdog, NullApplication, WallClockBound};
 
@@ -1249,11 +1250,11 @@ fn input_dropped_during_an_operate_clears_the_repeat_history() {
     assert_eq!(app.selects.get(), 2);
 }
 
-// catches a reset that keeps a selection whose timeout hasn't started yet: the driver resets the
-// core when a connection ends, which can come before the next poll starts the selection, so an
-// OPERATE on the next connection would match it (and here run an operate that never finishes)
+// catches a session end that keeps a selection whose timeout hasn't started yet: the driver ends
+// the session when a connection ends, which can come before the next poll starts the selection, so
+// an OPERATE on the next connection would match it (and here run an operate that never finishes)
 #[test]
-fn a_reset_right_after_a_select_ends_its_selection() {
+fn a_session_end_right_after_a_select_ends_its_selection() {
     let clock = TestClock::new();
     let mut core = OutstationCore::new(
         &base_config(),
@@ -1270,7 +1271,7 @@ fn a_reset_right_after_a_select_ends_its_selection() {
         &clock,
         input_fragment(&control_request(0, FunctionCode::Select)),
     );
-    core.reset();
+    core.end_session(EndReason::Disabled, clock.now());
 
     run_sync_input(
         &mut core,

@@ -41,7 +41,7 @@ use std::collections::VecDeque;
 use std::pin::pin;
 use std::time::Duration;
 
-use super::core::MasterCore;
+use super::core::{MasterCore, SessionStart};
 use crate::app::{BufferSize, FunctionCode, Period, Permissions, Sequence, Timeout, Timestamp};
 use crate::decode::{AppDecodeLevel, CoreDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
 use crate::link::constant::{LINK_HEADER_LENGTH, MAX_APP_BYTES_PER_FRAME};
@@ -190,7 +190,7 @@ impl MasterHarness {
         let mut core = MasterCore::new(&master, stream(), AssociationMap::new());
         core.set_decode_level(DECODE_LEVEL);
         let start = at(Duration::ZERO);
-        core.begin_session(start, None);
+        core.begin_session(SessionStart::at(start));
         core.add_association(fragment_addr(OUTSTATION), config, app, start)
             .unwrap();
 

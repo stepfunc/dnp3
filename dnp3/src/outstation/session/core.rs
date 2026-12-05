@@ -26,6 +26,7 @@ use crate::transport::real::token::{Core, Input, Output};
 #[cfg(test)]
 use crate::transport::real::writer::Transmission;
 use crate::util::clock::{MonotonicTime, Now};
+use crate::util::end::EndReason;
 
 /// Sans-I/O DNP3 outstation: the application-layer protocol state machine, with its transport and
 /// link layers.
@@ -85,7 +86,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
     ///
     /// It drops any transmission staged in an earlier session, even one whose bytes weren't all
     /// written, and anything received in one, so none continues to another master. It doesn't
-    /// touch the database: the reset when a session ends re-arms it, and taking its lock here
+    /// touch the database: ending or abandoning a session re-arms it, and taking its lock here
     /// would make a session start wait behind an application's transaction.
     pub(super) fn begin_session(&mut self, master: EndpointAddress) {
         self.reset_session();
@@ -97,9 +98,23 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
         self.ctx.config.outstation_address
     }
 
-    /// Reset per-connection protocol state, what was received and the reply to it, the transport
-    /// sequence and database selection between communication sessions.
-    pub(super) fn reset(&mut self) {
+    /// End the session, whose connection ended for `reason` at `now`: forget its protocol state,
+    /// what was received and the reply to it, and the transport sequence, and re-arm the
+    /// database, so events sent but not confirmed are sent again in the next session. The
+    /// outstation has nothing to report, so it needs neither the reason nor the time, which it
+    /// takes so both cores end a session alike.
+    pub(super) fn end_session(&mut self, _reason: EndReason, _now: Now) {
+        self.reset();
+    }
+
+    /// Drop the session, as when its connection is replaced or its driver dropped, as
+    /// [`Self::end_session`] ends it
+    pub(super) fn abandon(&mut self) {
+        self.reset();
+    }
+
+    /// Forget the session and re-arm the database
+    fn reset(&mut self) {
         self.reset_session();
         self.ctx.reset_database();
     }

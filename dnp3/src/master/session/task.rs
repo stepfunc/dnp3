@@ -6,7 +6,7 @@
 
 use std::mem::DropGuard;
 
-use super::core::MasterCore;
+use super::core::{MasterCore, SessionStart};
 use crate::decode::DecodeLevel;
 use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::EndpointAddress;
@@ -88,7 +88,10 @@ impl<A: MasterApplication> MasterTask<A> {
     ) -> RunError {
         let mut task = DropGuard::new(self, Self::abandon);
         let Self { core, driver } = &mut **task;
-        core.begin_session(driver.now(), header.as_ref());
+        core.begin_session(SessionStart {
+            now: driver.now(),
+            header: header.as_ref(),
+        });
         // how much of the bytes being written this connection has taken
         let mut progress = WriteProgress::default();
         loop {

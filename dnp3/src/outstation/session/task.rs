@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::future::Future;
+use std::mem::DropGuard;
 use std::ops::ControlFlow;
 use std::pin::pin;
 use std::sync::Arc;
@@ -148,8 +149,8 @@ impl<A: OutstationApplication> OutstationTask<A> {
     /// Run the outstation task asynchronously until a `RunError` occurs, with `master` as in
     /// [`Self::run_until`].
     ///
-    /// Cancel-safe: per-connection state is re-armed by `DropGuard` on teardown, so
-    /// dropping this future tears down exactly as returning from it does.
+    /// Cancel-safe: dropping this future abandons the session, which tears down exactly as
+    /// returning from it does.
     pub(crate) async fn run(
         &mut self,
         io: &mut PhysLayer,
@@ -174,17 +175,22 @@ impl<A: OutstationApplication> OutstationTask<A> {
     ) -> Result<R, RunError> {
         let master = master.unwrap_or(self.master_address);
         self.core.begin_session(master);
-        let mut task = std::mem::DropGuard::new(self, Self::reset);
+        // a session that doesn't end with an error, replaced or dropped, is abandoned
+        let mut task = DropGuard::new(self, Self::abandon);
         let mut cancel = pin!(cancel);
         // how much of the bytes being written this connection has taken
         let mut progress = WriteProgress::default();
         // unlike the master's, every step writes or waits, and both see a shutdown
         loop {
             let OutstationTask { core, driver, .. } = &mut *task;
-            if let ControlFlow::Break(val) =
-                driver.step(io, core, &mut progress, &mut cancel).await?
-            {
-                return Ok(val);
+            match driver.step(io, core, &mut progress, &mut cancel).await {
+                Ok(ControlFlow::Continue(())) => {}
+                Ok(ControlFlow::Break(val)) => return Ok(val),
+                Err(err) => {
+                    let OutstationTask { core, driver, .. } = DropGuard::dismiss(task);
+                    core.end_session(err.into(), now(driver.clock));
+                    return Err(err);
+                }
             }
         }
     }
@@ -194,9 +200,9 @@ impl<A: OutstationApplication> OutstationTask<A> {
         self.driver.control.next_message().await
     }
 
-    fn reset(&mut self) {
+    fn abandon(&mut self) {
         // Re-arm, don't clear: unconfirmed events return to Unselected for re-delivery.
-        self.core.reset();
+        self.core.abandon();
     }
 }
 
