@@ -478,12 +478,6 @@ impl MasterHarness {
         self.run_until_idle(&mut progress);
     }
 
-    /// Poll the core now, as a driver woken by a handle message that doesn't involve the core
-    /// does, then run it until it waits
-    pub(crate) fn wake(&mut self) {
-        self.run_until_idle(&mut Progress::new("wake"));
-    }
-
     // ---------- time ----------
 
     /// Move the test clock ahead by `duration`, polling the core at each deadline it returns on the

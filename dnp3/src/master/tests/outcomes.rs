@@ -154,21 +154,21 @@ pub(super) enum Reply {
 }
 
 /// The result of a request made of the core harness, as a [`Reply`] once the core completes it
-struct Pending(Box<dyn Fn() -> Option<Reply>>);
+pub(super) struct Pending(Box<dyn Fn() -> Option<Reply>>);
 
 impl Pending {
     fn new<T: 'static>(slot: Slot<T>, reply: fn(T) -> Reply) -> Self {
         Self(Box::new(move || slot.take().map(reply)))
     }
 
-    fn take(&self) -> Option<Reply> {
+    pub(super) fn take(&self) -> Option<Reply> {
         (self.0)()
     }
 }
 
 impl Kind {
     /// Make the request through `association` on the Tokio driver
-    pub(super) fn spawn(self, mut association: AssociationHandle<TestApp>) -> JoinHandle<Reply> {
+    fn spawn(self, mut association: AssociationHandle<TestApp>) -> JoinHandle<Reply> {
         tokio::spawn(async move {
             let association = &mut association;
             match self {
@@ -243,7 +243,7 @@ impl Kind {
     }
 
     /// Make the same request as [`Self::spawn`] of the core harness's association
-    fn request(self, harness: &mut MasterHarness) -> Pending {
+    pub(super) fn request(self, harness: &mut MasterHarness) -> Pending {
         match self {
             Kind::Read => Pending::new(harness.read(class_0()), Reply::Read),
             Kind::DirectOperate => Pending::new(

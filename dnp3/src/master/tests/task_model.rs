@@ -16,7 +16,7 @@
 //! restart, the empty-response and deadband writes, and the five single-request file tasks. The
 //! answers mix sequence numbers, FIR, FIN, CON, the restart and request-error bits and a few kinds
 //! of objects, with unsolicited responses from the outstation, another outstation and an unknown
-//! address, malformed fragments, API calls and silence in between.
+//! address, malformed fragments and silence in between.
 //!
 //! Not covered: time synchronization and directory reads, which take several requests. Several
 //! outcomes are reached in only part of the runs, such as a select-before-operate that succeeds,
@@ -25,18 +25,20 @@
 //! and the duplicate pins in `unsolicited.rs` stay, and fixed cases below pin which of the two
 //! broken rules a read reports and that a rejection wins over malformed objects.
 //!
-//! Every input is followed by a wait on the paused clock, which lets the master process it. Waits
-//! are multiples of [`TICK`] and the response timeout isn't, so no input arrives at the instant a
-//! deadline expires. Once the task ends, a read requested through the API shows which sequence
-//! number the association continues from.
+//! The cases run on the synchronous core harness, which polls the core after every input and at
+//! each deadline it returns. Every input is followed by a wait on the test clock. Waits are
+//! multiples of [`TICK`] and the response timeout isn't, so no input arrives at the instant a
+//! deadline expires. Once the task ends, a read requested through the API shows which
+//! sequence number the association continues from.
+//!
+//! What only the Tokio driver does is pinned over the real link and transport in `link_frames.rs`:
+//! that it reads each fragment as it arrives, even one a task ignores, and that handle messages
+//! processed while a task waits neither end the task nor move its deadline.
 
 use std::time::Duration;
 
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
-use sfio_tokio_mock_io::Event;
-use tokio::task::JoinHandle;
-use tokio::time::Instant;
 
 use crate::app::{
     ControlField, FunctionCode, Iin, Iin1, Iin2, ObjectParseError, RetryStrategy, Sequence,
@@ -44,14 +46,13 @@ use crate::app::{
 use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
 use crate::master::error::{CommandResponseError, TaskErrorKind};
-use crate::master::tests::harness::requests::{analog_event, response};
-use crate::master::tests::harness::{
-    create_association_with_time, AssocInfoEvent, Entry, Log, ReadEvent, TestApp, TestHarness,
-    TestTime,
+use crate::master::session::core_harness::{
+    create_association_with_time, MasterHarness, Sent, Transmission,
 };
-use crate::master::tests::outcomes::{Kind, Reply, MALFORMED, OTHER, OUTSTATION, UNKNOWN};
+use crate::master::tests::harness::requests::{analog_event, response};
+use crate::master::tests::harness::{AssocInfoEvent, Entry, Log, ReadEvent, TestApp, TestTime};
+use crate::master::tests::outcomes::{Kind, Pending, Reply, MALFORMED, OTHER, OUTSTATION, UNKNOWN};
 use crate::master::{Classes, ReadType, TaskType};
-use crate::util::test_support::run_paused;
 
 /// The response timeout the harness configures, in milliseconds
 const TIMEOUT: u64 = 1000;
@@ -309,8 +310,6 @@ enum Input {
     Unsolicited(Unsolicited),
     /// a fragment that isn't a valid response, one of [`MALFORMED`]
     Malformed(Source, usize),
-    /// a request through the API that doesn't involve the outstation
-    Api,
     Silence,
 }
 
@@ -332,33 +331,38 @@ fn previous_seq(seq: u8) -> u8 {
 /// What the master wrote
 #[derive(Clone, Debug, PartialEq)]
 enum Write {
-    /// a request with FIR and FIN, its function code and sequence number
+    /// a request to the outstation with FIR and FIN, its function code and sequence number
     Request(FunctionCode, u8),
-    /// a solicited confirm, and its sequence number
+    /// a solicited confirm to the outstation, and its sequence number
     Confirm(u8),
-    /// an unsolicited confirm, and its sequence number
-    UnsolicitedConfirm(u8),
-    Other(Vec<u8>),
+    /// an unsolicited confirm, the outstation it went to and its sequence number
+    UnsolicitedConfirm(EndpointAddress, u8),
+    /// anything else, where it went, and the fragment, or none for a link status request
+    Other(EndpointAddress, Option<Vec<u8>>),
 }
 
 impl Write {
-    fn classify(bytes: &[u8]) -> Self {
-        if let [control, function, rest @ ..] = bytes {
+    fn classify(to: EndpointAddress, sent: &Sent) -> Self {
+        let Sent::Fragment(bytes) = sent else {
+            return Write::Other(to, None);
+        };
+        if let [control, function, rest @ ..] = bytes.as_slice() {
             let seq = control & 0x0F;
+            let to_outstation = to == OUTSTATION;
             match (control & 0xF0, FunctionCode::from(*function)) {
-                (0xC0, Some(FunctionCode::Confirm)) if rest.is_empty() => {
+                (0xD0, Some(FunctionCode::Confirm)) if rest.is_empty() => {
+                    return Write::UnsolicitedConfirm(to, seq)
+                }
+                (0xC0, Some(FunctionCode::Confirm)) if rest.is_empty() && to_outstation => {
                     return Write::Confirm(seq)
                 }
-                (0xD0, Some(FunctionCode::Confirm)) if rest.is_empty() => {
-                    return Write::UnsolicitedConfirm(seq)
-                }
-                (0xC0, Some(function)) if function != FunctionCode::Confirm => {
+                (0xC0, Some(function)) if function != FunctionCode::Confirm && to_outstation => {
                     return Write::Request(function, seq)
                 }
                 _ => {}
             }
         }
-        Write::Other(bytes.to_vec())
+        Write::Other(to, Some(bytes.clone()))
     }
 }
 
@@ -366,8 +370,6 @@ impl Write {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct StepObs {
     writes: Vec<Write>,
-    /// how many fragments the master read
-    reads: usize,
     /// read handler callbacks of the association under test
     main: Vec<ReadEvent>,
     /// association information callbacks of the association under test
@@ -602,9 +604,8 @@ impl Model {
     /// last request the master wrote, which a control response echoes.
     fn input(&mut self, input: Input, request: &[u8]) -> Option<(EndpointAddress, Vec<u8>)> {
         match input {
-            Input::Silence | Input::Api => None,
+            Input::Silence => None,
             Input::Malformed(source, which) => {
-                self.obs.reads = 1;
                 if source == Source::Outstation {
                     self.end(End::Failure(TaskErrorKind::Transport));
                 }
@@ -620,13 +621,11 @@ impl Model {
                     unsolicited.restart = false;
                 }
                 self.sent[unsolicited.source.index()] = Some(unsolicited);
-                self.obs.reads = 1;
                 let bytes = unsolicited.bytes();
                 self.unsolicited(unsolicited, &bytes);
                 Some((unsolicited.source.address(), bytes))
             }
             Input::Answer(answer) => {
-                self.obs.reads = 1;
                 let bytes = self.answer(answer, request);
                 Some((answer.source.address(), bytes))
             }
@@ -656,9 +655,10 @@ impl Model {
         if is_duplicate {
             self.record_unsolicited(unsolicited.source, AssocInfoEvent::Unsolicited(true, seq));
             if unsolicited.con {
-                self.obs
-                    .writes
-                    .push(Write::UnsolicitedConfirm(unsolicited.seq));
+                self.obs.writes.push(Write::UnsolicitedConfirm(
+                    unsolicited.source.address(),
+                    unsolicited.seq,
+                ));
             }
             return;
         }
@@ -685,9 +685,10 @@ impl Model {
         }
         self.record_unsolicited(unsolicited.source, AssocInfoEvent::Unsolicited(false, seq));
         if unsolicited.con {
-            self.obs
-                .writes
-                .push(Write::UnsolicitedConfirm(unsolicited.seq));
+            self.obs.writes.push(Write::UnsolicitedConfirm(
+                unsolicited.source.address(),
+                unsolicited.seq,
+            ));
         }
     }
 
@@ -926,82 +927,111 @@ impl Run {
     }
 }
 
-async fn start(task: Task) -> (TestHarness, Log) {
-    let config = match task {
-        Task::User(_) => AssociationConfig::quiet(),
-        Task::StartupIntegrity => AssociationConfig {
-            startup_integrity_classes: Classes::class0(),
-            // a failed scan isn't retried while the case runs
-            auto_tasks_retry_strategy: RetryStrategy::new(
-                Duration::from_secs(3600),
-                Duration::from_secs(3600),
-            ),
-            ..AssociationConfig::quiet()
-        },
-    };
-    let harness = create_association_with_time(config, TestTime::Fixed).await;
-    let other = Log::default();
-    harness
-        .master
-        .add_association(
-            OTHER,
-            AssociationConfig::quiet(),
-            TestApp::new().log(other.clone()),
-        )
-        .await
-        .unwrap();
-    (harness, other)
+/// The master running the task, and what the test has seen of it
+struct Master {
+    harness: MasterHarness,
+    /// callbacks of the other outstation's association
+    other: Log,
+    /// the last request the master wrote, which a control response echoes
+    last_request: Vec<u8>,
+    /// the requester's reply, until it arrives
+    pending: Option<Pending>,
+    reply: ReplyObs,
 }
 
-fn observe(harness: &mut TestHarness, other: &Log, last_request: &mut Vec<u8>) -> StepObs {
-    let mut obs = StepObs::default();
-    while let Some(event) = harness.io.pop_event() {
-        match event {
-            Event::Write(bytes) => {
-                let write = Write::classify(&bytes);
-                if matches!(write, Write::Request(..)) {
-                    *last_request = bytes;
-                }
-                obs.writes.push(write);
-            }
-            Event::Read => obs.reads = obs.reads.saturating_add(1),
-            Event::WriteErr | Event::ReadErr => obs.writes.push(Write::Other(vec![])),
+impl Master {
+    /// A master with an association with the outstation, which starts `task` when the clock starts,
+    /// and one with the other outstation
+    fn start(task: Task) -> Self {
+        let config = match task {
+            Task::User(_) => AssociationConfig::quiet(),
+            Task::StartupIntegrity => AssociationConfig {
+                startup_integrity_classes: Classes::class0(),
+                // a failed scan isn't retried while the case runs
+                auto_tasks_retry_strategy: RetryStrategy::new(
+                    Duration::from_secs(3600),
+                    Duration::from_secs(3600),
+                ),
+                ..AssociationConfig::quiet()
+            },
+        };
+        let mut harness = create_association_with_time(config, TestTime::Fixed);
+        let other = Log::default();
+        harness
+            .add_association(
+                OTHER,
+                AssociationConfig::quiet(),
+                TestApp::new().log(other.clone()),
+            )
+            .unwrap();
+        let (pending, reply) = match task {
+            Task::User(kind) => (Some(kind.request(&mut harness)), ReplyObs::Pending),
+            Task::StartupIntegrity => (None, ReplyObs::None),
+        };
+        let mut master = Self {
+            harness,
+            other,
+            last_request: vec![],
+            pending,
+            reply,
+        };
+        master.note_reply();
+        master
+    }
+
+    /// Hand the master `bytes` from `source`
+    fn receive(&mut self, source: EndpointAddress, bytes: &[u8]) {
+        self.harness.process_response_from(source, bytes);
+        self.note_reply();
+    }
+
+    /// Wait `ms` milliseconds, noting the time the requester's reply arrives. The core is polled
+    /// only at its deadlines, which fall on whole milliseconds here, so the time is exact
+    fn wait(&mut self, ms: u64) {
+        for _ in 0..ms {
+            self.harness.advance(Duration::from_millis(1));
+            self.note_reply();
         }
     }
-    obs.main = harness.read_events.pop();
-    obs.info = harness.assoc_events.pop();
-    obs.other = other.pop();
-    obs
-}
 
-async fn wait(ms: u64) {
-    tokio::time::sleep(Duration::from_millis(ms)).await;
+    /// If the requester's reply arrived, record it with the time on the clock
+    fn note_reply(&mut self) {
+        let Some(reply) = self.pending.as_ref().and_then(Pending::take) else {
+            return;
+        };
+        let elapsed = self.harness.elapsed().as_millis();
+        self.reply = ReplyObs::Done(reply, u64::try_from(elapsed).unwrap());
+        self.pending = None;
+    }
+
+    /// What the master did since the last observation
+    fn observe(&mut self) -> StepObs {
+        let mut obs = StepObs::default();
+        while let Some(Transmission { to, sent, .. }) = self.harness.next_transmission() {
+            let write = Write::classify(to, &sent);
+            if let (Write::Request(..), Sent::Fragment(bytes)) = (&write, sent) {
+                self.last_request = bytes;
+            }
+            obs.writes.push(write);
+        }
+        obs.main = self.harness.read_events.pop();
+        obs.info = self.harness.assoc_events.pop();
+        obs.other = self.other.pop();
+        obs
+    }
 }
 
 /// Run the task against the steps, stopping once the model says it ended, and silence after them
-async fn execute(task: Task, steps: &[Step]) -> Run {
-    let (mut harness, other) = start(task).await;
-    let started = Instant::now();
-    let reply: Option<JoinHandle<(Reply, Instant)>> = match task {
-        Task::User(kind) => {
-            let association = harness.association.clone();
-            Some(tokio::spawn(async move {
-                let reply = kind.spawn(association).await.unwrap();
-                (reply, Instant::now())
-            }))
-        }
-        Task::StartupIntegrity => None,
-    };
-
+fn execute(task: Task, steps: &[Step]) -> Run {
+    let mut master = Master::start(task);
     let mut model = Model::new(task);
-    let mut last_request = vec![];
     let mut expected = vec![];
     let mut observed = vec![];
 
     model.advance(TICK);
-    wait(TICK).await;
+    master.wait(TICK);
     expected.push(model.take_step());
-    observed.push(observe(&mut harness, &other, &mut last_request));
+    observed.push(master.observe());
 
     let silence = Step {
         input: Input::Silence,
@@ -1011,49 +1041,35 @@ async fn execute(task: Task, steps: &[Step]) -> Run {
         if model.done() {
             break;
         }
-        if let Input::Api = step.input {
-            let master = harness.master.clone();
-            drop(tokio::spawn(async move { master.get_decode_level().await }));
-        }
-        if let Some((source, bytes)) = model.input(step.input, &last_request) {
-            harness.set_source(source);
-            harness.io.read(&bytes);
+        if let Some((source, bytes)) = model.input(step.input, &master.last_request) {
+            master.receive(source, &bytes);
         }
         let mut ms = model.wait(step.wait);
         // a wait through the deadline is also observed just before it, so a task that times out
         // early is seen, whether or not it has a requester whose reply is timed
         if let Some(before) = model.before_deadline(ms) {
             model.advance(before);
-            wait(before).await;
+            master.wait(before);
             expected.push(model.take_step());
-            observed.push(observe(&mut harness, &other, &mut last_request));
+            observed.push(master.observe());
             ms = ms.saturating_sub(before);
         }
         model.advance(ms);
-        wait(ms).await;
+        master.wait(ms);
         expected.push(model.take_step());
-        observed.push(observe(&mut harness, &other, &mut last_request));
+        observed.push(master.observe());
     }
 
     // a read requested now is the next request, unless clearing the restart is
-    drop(Kind::Read.spawn(harness.association.clone()));
-    wait(TICK).await;
-    let probe = observe(&mut harness, &other, &mut last_request);
+    drop(Kind::Read.request(&mut master.harness));
+    master.wait(TICK);
+    let probe = master.observe();
 
-    let reply = match reply {
-        None => ReplyObs::None,
-        Some(reply) if !reply.is_finished() => ReplyObs::Pending,
-        Some(reply) => {
-            let (reply, at) = reply.await.unwrap();
-            let elapsed = at.duration_since(started).as_millis();
-            ReplyObs::Done(reply, u64::try_from(elapsed).unwrap())
-        }
-    };
     Run {
         task,
         expected,
         observed,
-        reply,
+        reply: master.reply,
         probe,
     }
 }
@@ -1198,7 +1214,6 @@ fn input(read: bool) -> impl Strategy<Value = Input> {
         10 => answer(read).prop_map(Input::Answer),
         3 => unsolicited().prop_map(Input::Unsolicited),
         1 => (malformed_source, 0..MALFORMED.len()).prop_map(|(source, which)| Input::Malformed(source, which)),
-        1 => Just(Input::Api),
         1 => Just(Input::Silence),
     ]
 }
@@ -1219,7 +1234,7 @@ proptest! {
         task in prop_oneof![Just(Task::User(Kind::Read)), Just(Task::StartupIntegrity)],
         steps in steps(true),
     ) {
-        run_paused(execute(task, &steps)).check()?;
+        execute(task, &steps).check()?;
     }
 }
 
@@ -1242,7 +1257,7 @@ proptest! {
         ]),
         steps in steps(false),
     ) {
-        run_paused(execute(Task::User(kind), &steps)).check()?;
+        execute(Task::User(kind), &steps).check()?;
     }
 }
 
@@ -1271,7 +1286,7 @@ fn read_with_a_rejected_fragment() -> Vec<Step> {
 #[test]
 fn the_model_accepts_the_master_and_rejects_known_wrong_outcomes() {
     let task = Task::User(Kind::Read);
-    let mut run = run_paused(execute(task, &read_with_a_rejected_fragment()));
+    let mut run = execute(task, &read_with_a_rejected_fragment());
     run.check().unwrap();
 
     // the model's expectation, written out
@@ -1280,7 +1295,6 @@ fn the_model_accepts_the_master_and_rejects_known_wrong_outcomes() {
         run.expected[1].obs,
         StepObs {
             writes: vec![Write::Confirm(0)],
-            reads: 1,
             main: vec![
                 ReadEvent::BeginFragment(read),
                 ReadEvent::AnalogInput,
@@ -1293,7 +1307,6 @@ fn the_model_accepts_the_master_and_rejects_known_wrong_outcomes() {
         run.expected[2].obs,
         StepObs {
             writes: vec![Write::Confirm(1)],
-            reads: 1,
             main: vec![ReadEvent::BeginFragment(read), ReadEvent::EndFragment(read)],
             info: vec![AssocInfoEvent::TaskSuccess(
                 TaskType::UserRead,
@@ -1353,14 +1366,13 @@ fn a_read_fragment_breaking_a_fir_rule_and_the_fin_con_rule_fails_for_the_fir_ru
         }),
         wait: TICK,
     };
-    let mut run = run_paused(execute(task, &[fragment]));
+    let mut run = execute(task, &[fragment]);
     run.check().unwrap();
 
     let failed = |err: TaskErrorKind| AssocInfoEvent::TaskFailure(TaskType::UserRead, err.into());
     assert_eq!(
         run.observed[1],
         StepObs {
-            reads: 1,
             info: vec![failed(TaskErrorKind::NeverReceivedFir)],
             ..StepObs::default()
         }
@@ -1399,7 +1411,7 @@ fn a_rejected_response_with_malformed_objects_fails_as_rejected() {
         }),
         wait: TICK,
     };
-    let mut run = run_paused(execute(task, &[response]));
+    let mut run = execute(task, &[response]);
     run.check().unwrap();
 
     let rejected = TaskErrorKind::RejectedByIin2(Iin::new(Iin1::new(0), Iin2::new(0x02))).into();
@@ -1407,7 +1419,6 @@ fn a_rejected_response_with_malformed_objects_fails_as_rejected() {
     assert_eq!(
         run.observed[1],
         StepObs {
-            reads: 1,
             info: vec![failed(rejected)],
             ..StepObs::default()
         }
@@ -1439,7 +1450,7 @@ fn a_startup_integrity_scan_times_out_one_response_timeout_after_its_last_fragme
         }),
         wait: FINAL_WAIT,
     };
-    let run = run_paused(execute(Task::StartupIntegrity, &[first]));
+    let run = execute(Task::StartupIntegrity, &[first]);
     run.check().unwrap();
 
     let failed = AssocInfoEvent::TaskFailure(
@@ -1483,7 +1494,7 @@ fn the_model_rejects_a_missing_confirm_of_a_control_response() {
         }),
         wait: TICK,
     };
-    let mut run = run_paused(execute(task, &[response]));
+    let mut run = execute(task, &[response]);
     run.check().unwrap();
     assert_eq!(run.observed[1].writes, vec![Write::Confirm(0)]);
     assert_eq!(run.reply, ReplyObs::Done(Reply::Command(Ok(())), TICK));
