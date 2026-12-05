@@ -62,12 +62,12 @@ impl Socket for tokio::io::DuplexStream {
 
     #[cfg(feature = "enable-tls")]
     fn into_tls_phys(stream: tokio_rustls::TlsStream<Self>) -> PhysLayer {
-        PhysLayer::new(PhysIo::TlsDuplex(Box::new(stream)))
+        PhysLayer::TlsDuplex(Box::new(stream))
     }
 }
 
-/// The physical layers a session can run over
-pub(crate) enum PhysIo {
+/// A physical layer: one of those a session can run over
+pub(crate) enum PhysLayer {
     Tcp(tokio::net::TcpStream),
     Udp(UdpLayer),
     /// TLS type is boxed because its size is huge
@@ -83,11 +83,6 @@ pub(crate) enum PhysIo {
     /// TLS over a [`Self::Duplex`] stream, flushed like [`Self::Tls`]
     #[cfg(all(test, feature = "enable-tls"))]
     TlsDuplex(Box<tokio_rustls::TlsStream<tokio::io::DuplexStream>>),
-}
-
-/// A physical layer
-pub(crate) struct PhysLayer {
-    io: PhysIo,
 }
 
 /// How many bytes of a frame a stream has taken, and whether [`PhysLayer::write_frame`] started
@@ -183,92 +178,52 @@ impl WriteProgress {
     }
 }
 
-impl PhysIo {
-    /// Write `bytes` to `addr`: a datagram whole or not at all, and a stream from where
-    /// `progress` says, flushing a TLS stream afterwards
-    async fn write_resumable(
-        &mut self,
-        bytes: &[u8],
-        addr: PhysAddr,
-        progress: &mut WriteProgress,
-    ) -> Result<(), std::io::Error> {
-        match self {
-            Self::Tcp(x) => progress.write(x, bytes, false).await,
-            Self::Udp(x) => {
-                // kept while the send is pending, so a dropped send doesn't log the frame again
-                x.write_all(bytes, addr).await?;
-                *progress = WriteProgress::default();
-                Ok(())
-            }
-            #[cfg(feature = "enable-tls")]
-            Self::Tls(x) => progress.write(x.as_mut(), bytes, true).await,
-            #[cfg(feature = "serial")]
-            Self::Serial(x) => progress.write(x, bytes, false).await,
-            #[cfg(test)]
-            Self::Mock(x) => progress.write(x, bytes, false).await,
-            #[cfg(test)]
-            Self::Duplex(x) => progress.write(x, bytes, false).await,
-            #[cfg(all(test, feature = "enable-tls"))]
-            Self::TlsDuplex(x) => progress.write(x.as_mut(), bytes, true).await,
-        }
-    }
-}
-
 impl std::fmt::Debug for PhysLayer {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        match self.io {
-            PhysIo::Tcp(_) => f.write_str("Tcp"),
-            PhysIo::Udp(_) => f.write_str("Udp"),
+        match self {
+            Self::Tcp(_) => f.write_str("Tcp"),
+            Self::Udp(_) => f.write_str("Udp"),
             #[cfg(feature = "enable-tls")]
-            PhysIo::Tls(_) => f.write_str("Tls"),
+            Self::Tls(_) => f.write_str("Tls"),
             #[cfg(feature = "serial")]
-            PhysIo::Serial(_) => f.write_str("Serial"),
+            Self::Serial(_) => f.write_str("Serial"),
             #[cfg(test)]
-            PhysIo::Mock(_) => f.write_str("Mock"),
+            Self::Mock(_) => f.write_str("Mock"),
             #[cfg(test)]
-            PhysIo::Duplex(_) => f.write_str("Duplex"),
+            Self::Duplex(_) => f.write_str("Duplex"),
             #[cfg(all(test, feature = "enable-tls"))]
-            PhysIo::TlsDuplex(_) => f.write_str("TlsDuplex"),
+            Self::TlsDuplex(_) => f.write_str("TlsDuplex"),
         }
     }
 }
 
 impl PhysLayer {
-    fn new(io: PhysIo) -> Self {
-        Self { io }
-    }
-
     pub(crate) fn tcp(stream: tokio::net::TcpStream) -> Self {
-        Self::new(PhysIo::Tcp(stream))
+        Self::Tcp(stream)
     }
 
     pub(crate) fn udp(layer: UdpLayer) -> Self {
-        Self::new(PhysIo::Udp(layer))
+        Self::Udp(layer)
     }
 
     #[cfg(feature = "enable-tls")]
     pub(crate) fn tls(stream: tokio_rustls::TlsStream<tokio::net::TcpStream>) -> Self {
-        Self::new(PhysIo::Tls(Box::new(stream)))
+        Self::Tls(Box::new(stream))
     }
 
     #[cfg(feature = "serial")]
     pub(crate) fn serial(stream: tokio_serial::SerialStream) -> Self {
-        Self::new(PhysIo::Serial(stream))
+        Self::Serial(stream)
     }
 
     #[cfg(test)]
     pub(crate) fn mock(mock: sfio_tokio_mock_io::Mock) -> Self {
-        Self::new(PhysIo::Mock(mock))
+        Self::Mock(mock)
     }
 
     #[cfg(test)]
     pub(crate) fn duplex(stream: tokio::io::DuplexStream) -> Self {
-        Self::new(PhysIo::Duplex(stream))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn io(&self) -> &PhysIo {
-        &self.io
+        Self::Duplex(stream)
     }
 
     pub(crate) async fn read(
@@ -276,34 +231,34 @@ impl PhysLayer {
         buffer: &mut [u8],
         level: PhysDecodeLevel,
     ) -> Result<(usize, PhysAddr), std::io::Error> {
-        let (length, addr) = match &mut self.io {
-            PhysIo::Tcp(x) => {
+        let (length, addr) = match self {
+            Self::Tcp(x) => {
                 let count = x.read(buffer).await?;
                 (count, PhysAddr::NONE)
             }
-            PhysIo::Udp(x) => x.read(buffer).await?,
+            Self::Udp(x) => x.read(buffer).await?,
             #[cfg(feature = "enable-tls")]
-            PhysIo::Tls(x) => {
+            Self::Tls(x) => {
                 let count = x.read(buffer).await?;
                 (count, PhysAddr::NONE)
             }
             #[cfg(feature = "serial")]
-            PhysIo::Serial(x) => {
+            Self::Serial(x) => {
                 let count = x.read(buffer).await?;
                 (count, PhysAddr::NONE)
             }
             #[cfg(test)]
-            PhysIo::Mock(x) => {
+            Self::Mock(x) => {
                 let count = x.read(buffer).await?;
                 (count, PhysAddr::NONE)
             }
             #[cfg(test)]
-            PhysIo::Duplex(x) => {
+            Self::Duplex(x) => {
                 let count = x.read(buffer).await?;
                 (count, PhysAddr::NONE)
             }
             #[cfg(all(test, feature = "enable-tls"))]
-            PhysIo::TlsDuplex(x) => {
+            Self::TlsDuplex(x) => {
                 let count = x.read(buffer).await?;
                 (count, PhysAddr::NONE)
             }
@@ -343,7 +298,36 @@ impl PhysLayer {
             tracing::info!("PHYS TX - {}", PhysDisplay::new(level, frame));
         }
 
-        self.io.write_resumable(frame, addr, progress).await
+        self.write_resumable(frame, addr, progress).await
+    }
+
+    /// Write `bytes` to `addr`: a datagram whole or not at all, and a stream from where
+    /// `progress` says, flushing a TLS stream afterwards
+    async fn write_resumable(
+        &mut self,
+        bytes: &[u8],
+        addr: PhysAddr,
+        progress: &mut WriteProgress,
+    ) -> Result<(), std::io::Error> {
+        match self {
+            Self::Tcp(x) => progress.write(x, bytes, false).await,
+            Self::Udp(x) => {
+                // kept while the send is pending, so a dropped send doesn't log the frame again
+                x.write_all(bytes, addr).await?;
+                *progress = WriteProgress::default();
+                Ok(())
+            }
+            #[cfg(feature = "enable-tls")]
+            Self::Tls(x) => progress.write(x.as_mut(), bytes, true).await,
+            #[cfg(feature = "serial")]
+            Self::Serial(x) => progress.write(x, bytes, false).await,
+            #[cfg(test)]
+            Self::Mock(x) => progress.write(x, bytes, false).await,
+            #[cfg(test)]
+            Self::Duplex(x) => progress.write(x, bytes, false).await,
+            #[cfg(all(test, feature = "enable-tls"))]
+            Self::TlsDuplex(x) => progress.write(x.as_mut(), bytes, true).await,
+        }
     }
 }
 
@@ -748,7 +732,7 @@ mod write_tests {
 #[cfg(test)]
 #[cfg(feature = "enable-tls")]
 mod tls_tests {
-    use super::{PhysAddr, PhysDecodeLevel, PhysIo, Socket, WriteProgress};
+    use super::{PhysAddr, PhysDecodeLevel, PhysLayer, Socket, WriteProgress};
     use crate::link::constant::LINK_HEADER_LENGTH;
 
     use std::future::Future;
@@ -848,7 +832,7 @@ mod tls_tests {
             Poll::Ready(Ok(()))
         ));
         let mut phys = DuplexStream::into_tls_phys(tokio_rustls::TlsStream::from(client));
-        assert!(matches!(phys.io(), PhysIo::TlsDuplex(_)));
+        assert!(matches!(phys, PhysLayer::TlsDuplex(_)));
 
         // a frame whose ciphertext doesn't fit completes once the server has read all of it
         let mut received = [0; 2 * FRAME.len()];

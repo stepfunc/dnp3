@@ -107,7 +107,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
     fn reset_session(&mut self) {
         self.phase.reset();
         self.slots.clear();
-        self.stack.reset();
+        self.stack.reset(None);
         self.ctx.state.reset();
     }
 
@@ -147,14 +147,9 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
         self.ctx.enter(now.monotonic);
         let awaited = self.phase.confirm_wait_info();
         let span = self.phase.span();
-        let level = self.stack.level();
         let outcome = span.in_scope(|| {
-            self.phase.poll(
-                &mut self.slots,
-                self.stack.formatter(),
-                level,
-                &mut self.ctx,
-            )
+            self.phase
+                .poll(&mut self.slots, &mut self.stack, &mut self.ctx)
         });
         let span = if self.phase.confirm_wait_info() == awaited {
             span
@@ -168,8 +163,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
                     deadline,
                 }
             }
-            PollOutcome::Held(reply) => Offer::Reply(reply),
-            PollOutcome::Transmit { len, destination } => Offer::Frame { len, destination },
+            PollOutcome::Transmit(offer) => offer,
         };
         Output::Transmit(Transmit {
             core: self,
@@ -263,10 +257,6 @@ pub(super) struct Input<'a, A: OutstationApplication, D: DatabaseAccess> {
 }
 
 impl<A: OutstationApplication, D: DatabaseAccess> ReadInput for Input<'_, A, D> {
-    fn stack(&self) -> &Stack {
-        &self.core.stack
-    }
-
     fn parts(&mut self) -> (&mut Stack, &Span) {
         (&mut self.core.stack, &self.span)
     }

@@ -138,17 +138,16 @@ impl Reader {
         }
     }
 
-    /// Start the buffer over holding `header`, as if it had been read from no particular source
-    pub(crate) fn seed(&mut self, header: &[u8; link::constant::LINK_HEADER_LENGTH]) {
-        self.reset();
-        let space = self.buffer.buffer.iter_mut();
-        // the buffer holds at least one frame, so all of the header fits
-        self.buffer.end = space.zip(header).map(|(dest, src)| *dest = *src).count();
-    }
-
-    pub(crate) fn reset(&mut self) {
+    /// Forget the bytes read and where they came from, starting the buffer over holding `header`
+    /// if there is one, as if it had been read from no particular source
+    pub(crate) fn reset(&mut self, header: Option<&[u8; link::constant::LINK_HEADER_LENGTH]>) {
         self.buffer.reset();
         self.addr = PhysAddr::NONE;
+        if let Some(header) = header {
+            let space = self.buffer.buffer.iter_mut();
+            // the buffer holds at least one frame, so all of the header fits
+            self.buffer.end = space.zip(header).map(|(dest, src)| *dest = *src).count();
+        }
     }
 
     /// Parse the data in the buffer, and report what happened

@@ -377,11 +377,12 @@ mod tests {
     use crate::master::messages::Message;
     use crate::master::poll::{PollId, PollMsg};
     use crate::master::test_fixtures::{null, NullHandler};
-    use crate::master::{Classes, NoReader, ReadHandler, TaskType};
+    use crate::master::tests::harness::requests::{disable_unsol_request, empty_response};
+    use crate::master::{Classes, EventClasses, NoReader, ReadHandler, TaskType};
     use crate::tcp::{ClientConnectionHandler, ClientState, EndpointList};
     use crate::transport::real::sequence::Sequence as TransportSequence;
     use crate::transport::real::writer::fragment_frames;
-    use crate::util::test_support::{watchdog, MASTER_REPLY, OUTSTATION_REQUEST};
+    use crate::util::test_support::watchdog;
 
     const MASTER: EndpointAddress = EndpointAddress::raw(1);
     const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
@@ -810,36 +811,41 @@ mod tests {
     async fn udp_master_with_a_stream_parser_reads_full_size_datagrams_after_part_of_a_frame() {
         watchdog(async {
             let outstation = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-            let master = {
-                let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-                socket.local_addr().unwrap()
-            };
             let (mut builder, channel) = UdpMasterBuilder::<NullHandler>::new(config());
             let destination = outstation.local_addr().unwrap();
+            // whose one startup request disables unsolicited responses
+            let startup = AssociationConfig::quiet().disable_unsol_classes(EventClasses::all());
             let _association = builder
-                .add_association(OUTSTATION, destination, AssociationConfig::quiet(), null())
+                .add_association(OUTSTATION, destination, startup, null())
                 .unwrap()
                 .into_handle();
             builder.enable();
-            let endpoint = UdpEndpoint::new(master).read_mode(LinkReadMode::Stream);
+            let local = "127.0.0.1:0".parse().unwrap();
+            let endpoint = UdpEndpoint::new(local).read_mode(LinkReadMode::Stream);
             tokio::spawn(builder.udp(endpoint).run());
-            // a link status request, answered once the master is bound
+            // the startup request comes from where the master is bound, and its response leaves
+            // the master with nothing to send
             let mut buffer = [0; MAX_LINK_FRAME_LENGTH];
-            loop {
-                outstation
-                    .send_to(&OUTSTATION_REQUEST, master)
-                    .await
-                    .unwrap();
-                let answer = tokio::time::timeout(
-                    Duration::from_millis(100),
-                    outstation.recv_from(&mut buffer),
-                )
-                .await;
-                if let Ok(answer) = answer {
-                    assert_eq!(&buffer[..answer.unwrap().0], MASTER_REPLY);
-                    break;
-                }
-            }
+            let (count, master) = outstation.recv_from(&mut buffer).await.unwrap();
+            let request = fragment_frames(
+                LinkRole::Master,
+                MASTER,
+                OUTSTATION,
+                &mut TransportSequence::default(),
+                &disable_unsol_request(Sequence::default()),
+            );
+            assert_eq!(buffer[..count], request);
+            let role = LinkRole::Outstation {
+                self_address: false,
+            };
+            let response = fragment_frames(
+                role,
+                OUTSTATION,
+                MASTER,
+                &mut TransportSequence::default(),
+                &empty_response(Sequence::default()),
+            );
+            outstation.send_to(&response, master).await.unwrap();
 
             // the master ignores the ACKs. The first datagram fills its largest read, leaving
             // part of a frame, after which a stream parser's space is a byte short of the second

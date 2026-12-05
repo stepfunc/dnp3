@@ -19,8 +19,8 @@ use crate::phys::PhysAddr;
 use crate::transport::real::assembler::{Assembler, Discard};
 use crate::transport::real::display::SegmentDisplay;
 use crate::transport::real::header::Header;
-use crate::transport::real::writer::{Chunk, FrameFormatter};
-use crate::transport::{LinkLayerMessage, LinkLayerMessageType, TransportData};
+use crate::transport::real::writer::{Chunk, FrameFormatter, Transmission};
+use crate::transport::{LinkLayerMessage, LinkLayerMessageType, Outbound, TransportData};
 use crate::util::clock::Now;
 
 /// What [`Receiver::step`] reports, which [`Event::log`] logs
@@ -106,15 +106,11 @@ impl Stack {
     }
 
     /// Forget everything about the connection: what was received and the reply to it, and the
-    /// transport sequence
-    pub(crate) fn reset(&mut self) {
-        self.receiver.reset();
+    /// transport sequence. A connection identified by the link `header` it received first starts
+    /// over with it, as if it had been read
+    pub(crate) fn reset(&mut self, header: Option<&[u8; LINK_HEADER_LENGTH]>) {
+        self.receiver.reset(header);
         self.formatter.reset();
-    }
-
-    /// Start what is received over with `header`, as if it had been read, after [`Self::reset`]
-    pub(crate) fn seed(&mut self, header: &[u8; LINK_HEADER_LENGTH]) {
-        self.receiver.seed(header);
     }
 
     /// Log what is sent and received at `level` from now on
@@ -132,13 +128,22 @@ impl Stack {
         &mut self.receiver
     }
 
-    /// The formatter of the next frame of a staged transmission, or the link-layer reply that goes
-    /// on the wire first, before anything the transmission formats, numbers or logs
-    pub(crate) fn formatter(&mut self) -> Result<&mut FrameFormatter, [u8; LINK_HEADER_LENGTH]> {
-        match self.receiver.reply {
-            Some(reply) => Err(reply),
-            None => Ok(&mut self.formatter),
+    /// What a staged transmission offers next: the link-layer reply, which goes on the wire first,
+    /// before anything the transmission formats, numbers or logs, or else the next frame of
+    /// `outbound`, from where `frames` says it got, formatted and logged
+    pub(crate) fn offer(
+        &mut self,
+        frames: &mut Transmission,
+        outbound: Outbound<'_>,
+    ) -> Result<Offer, LinkFault> {
+        if let Some(reply) = self.receiver.reply {
+            return Ok(Offer::Reply(reply));
         }
+        let len = self.formatter.prepare(frames, outbound, self.level)?;
+        Ok(Offer::Frame {
+            len,
+            destination: outbound.destination().phys,
+        })
     }
 
     /// The bytes `offer` offers, and where they go: a reply goes to where the bytes it answers
@@ -156,7 +161,7 @@ impl Stack {
         }
     }
 
-    /// The reply [`Self::formatter`] returned was written
+    /// The reply [`Self::offer`] offered was written
     pub(crate) fn reply_written(&mut self) {
         self.receiver.reply_written();
     }
@@ -194,9 +199,6 @@ pub(crate) trait TransmitToken: Sized {
 /// and [`Read`] tokens of the read arm wrap it, and it comes out of the read arm when the stack
 /// has input for the core
 pub(crate) trait ReadInput {
-    /// The core's stack
-    fn stack(&self) -> &Stack;
-
     /// The core's stack, and the span its diagnostics log in
     fn parts(&mut self) -> (&mut Stack, &Span);
 
@@ -262,10 +264,10 @@ pub(crate) struct Reply<I> {
 impl<I: ReadInput> Reply<I> {
     /// The reply, and where it goes: where the bytes it answers came from, the same on every call
     /// until [`Self::written`]
-    pub(crate) fn chunk(&self) -> Chunk<'_> {
+    pub(crate) fn chunk(&mut self) -> Chunk<'_> {
         Chunk {
             bytes: &self.frame,
-            destination: self.input.stack().receiver.source(),
+            destination: self.input.parts().0.receiver.source(),
         }
     }
 
@@ -346,18 +348,13 @@ impl Receiver {
         }
     }
 
-    /// Forget everything received on the connection, and the reply to it
-    pub(crate) fn reset(&mut self) {
+    /// Forget everything received on the connection, and the reply to it, starting the bytes read
+    /// over with `header` if there is one, as if it had been read
+    pub(crate) fn reset(&mut self, header: Option<&[u8; LINK_HEADER_LENGTH]>) {
         self.assembler.reset();
-        self.link.reset();
+        self.link.reset(header);
         self.pending_link_layer_message = None;
         self.reply = None;
-    }
-
-    /// Start the bytes read over with `header`, as if it had been read, forgetting those read
-    /// before it
-    pub(crate) fn seed(&mut self, header: &[u8; LINK_HEADER_LENGTH]) {
-        self.link.seed(header);
     }
 
     /// Say what to do next, logging at `level` what the frames read so far hold
@@ -561,7 +558,7 @@ mod tests {
         let mut h = Harness::new(outstation(false));
         h.queue(&[segment(true, false, 0, &[1]), link_status_request()]);
         assert!(h.read());
-        h.receiver.reset();
+        h.receiver.reset(None);
         assert_eq!(h.pop(), None);
         h.queue(&[segment(false, true, 1, &[2]), segment(true, true, 2, &[3])]);
         assert!(h.read());
@@ -603,7 +600,7 @@ mod tests {
         h.queue(&[response[..5].to_vec()]);
         assert!(!h.read());
         let request = header_only(false, REQUEST_LINK_STATUS, MASTER.wrap(), OUTSTATION);
-        h.receiver.seed(&request.try_into().unwrap());
+        h.receiver.reset(Some(&request.try_into().unwrap()));
         assert_eq!(
             h.deliver(&[response]),
             Some(Item::LinkStatusRequest(OUTSTATION))

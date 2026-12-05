@@ -255,7 +255,6 @@ impl<S: RoleSession> Connection for ClientTask<S> {
         let connected = self.link.open(shutdown).await?;
         let settings = SessionSettings {
             master_address: self.link.master_address,
-            link_header: None,
         };
         Ok((
             connected.phys,
@@ -494,7 +493,7 @@ mod tests {
                 let mut task = ClientTask::new(session, client);
                 let socket = TcpSocket::new_v4().unwrap();
                 let phys = task.link.connect_socket(socket, addr, None).await.unwrap();
-                let crate::phys::PhysIo::Tcp(stream) = phys.io() else {
+                let PhysLayer::Tcp(stream) = &phys else {
                     panic!("not a TCP stream");
                 };
                 assert_eq!(stream.nodelay().unwrap(), expected);

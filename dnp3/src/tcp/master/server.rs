@@ -22,7 +22,7 @@ use crate::link::{LinkConfig, LinkErrorMode};
 use crate::master::session::task::MasterTask;
 use crate::master::{MasterApplication, MasterChannel, MasterChannelConfig};
 use crate::phys::{PhysLayer, Socket};
-use crate::session::{Session, SessionSettings};
+use crate::session::Session;
 use crate::tcp::accept::{Acceptor, Listen};
 use crate::tcp::no_delay::configure_no_delay;
 use crate::tcp::{ServerHandle, TcpServer};
@@ -583,11 +583,8 @@ impl<A: MasterApplication> SessionTask<A> {
     /// Wait to be enabled, then run the session. Returns nothing if shut down while waiting.
     async fn serve(&mut self) -> Option<RunError> {
         self.session.wait_for_enabled().await.ok()?;
-        let settings = SessionSettings {
-            link_header: self.header,
-            ..SessionSettings::default()
-        };
-        Some(self.session.run(&mut self.phys, settings).await)
+        let header = self.header.take();
+        Some(self.session.run_with_header(&mut self.phys, header).await)
     }
 }
 
@@ -1133,7 +1130,7 @@ mod tests {
     }
 
     // catches a session that answers the identifying header again with the next frame, answers
-    // the next frame ahead of it, or loses the frame read after it
+    // the next frame, already on the socket when the session starts, ahead of it, or loses it
     #[tokio::test]
     async fn the_identifying_header_is_answered_once_before_the_frame_that_follows_it() {
         let mut fixture = Fixture::new(true).await;
@@ -1141,15 +1138,16 @@ mod tests {
         fixture.stream.write_all(&OUTSTATION_REQUEST).await.unwrap();
         fixture.expect_event(Event::AcceptLinkId(1024, 1)).await;
         fixture.expect_event(Event::StartWithLinkId(1024, 1)).await;
-        fixture.enable_channel().await;
-        fixture.expect_bytes(&MASTER_REPLY).await;
-        // a reset of the link, which the master answers with an ACK
+        // a reset of the link, which the master answers with an ACK, sent before the session runs
         fixture
             .stream
             .write_all(&reset_link_from_outstation())
             .await
             .unwrap();
-        fixture.expect_bytes(&ack_from_master()).await;
+        fixture.enable_channel().await;
+        fixture
+            .expect_bytes(&[MASTER_REPLY.as_slice(), &ack_from_master()].concat())
+            .await;
         fixture.expect_nothing_more().await;
     }
 

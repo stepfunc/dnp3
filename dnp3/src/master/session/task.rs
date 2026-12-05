@@ -6,7 +6,7 @@
 
 use std::mem::DropGuard;
 
-use super::core::{Input, MasterCore, Output, Transmit, Wait};
+use super::core::{MasterCore, Output, Transmit};
 use crate::decode::DecodeLevel;
 use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::EndpointAddress;
@@ -20,7 +20,7 @@ use crate::phys::{PhysLayer, WriteProgress};
 use crate::session::io::{read_arm, write_frames};
 use crate::transport::real::reader::ReceiveConfig;
 use crate::util::channel::RequestReceiver;
-use crate::util::clock::{MonotonicTime, Now, TokioClock};
+use crate::util::clock::{Now, TokioClock};
 use crate::util::end::EndReason;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::shutdown::ShutdownListener;
@@ -87,7 +87,19 @@ impl<A: MasterApplication> MasterTask<A> {
     ) -> RunError {
         let mut task = DropGuard::new(self, Self::abandon);
         let Self { core, driver } = &mut **task;
-        driver.run(io, core, header).await
+        core.begin_session(driver.now(), header.as_ref());
+        // how much of the bytes being written this connection has taken
+        let mut progress = WriteProgress::default();
+        loop {
+            // a write or a wait sees a shutdown, but a task can end without either (a request
+            // that can't be formatted), and tasks that keep doing so would never reach them
+            if let Err(err) = driver.check_shutdown() {
+                return driver.end(core, err);
+            }
+            if let Err(err) = driver.step(io, &mut progress, core).await {
+                return driver.end(core, err);
+            }
+        }
     }
 
     /// Drop the task in progress without reporting it, and stop communicating
@@ -132,38 +144,7 @@ struct Driver<A: MasterApplication> {
     control: TaskControl<A>,
 }
 
-/// What won the race of a [`Wait`]
-enum Event<A: MasterApplication, I> {
-    /// a handle message, which is processed once the read arm is dropped
-    Message(Message<A>),
-    /// input from the read arm
-    Input(I),
-}
-
 impl<A: MasterApplication> Driver<A> {
-    /// Run a session of the core, which starts with `header` if there is one, until an error or
-    /// shutdown, then end it with that
-    async fn run(
-        &mut self,
-        io: &mut PhysLayer,
-        core: &mut Core<A>,
-        header: Option<[u8; LINK_HEADER_LENGTH]>,
-    ) -> RunError {
-        core.begin_session(self.now(), header.as_ref());
-        // how much of the bytes being written this connection has taken
-        let mut progress = WriteProgress::default();
-        loop {
-            // a write or a wait sees a shutdown, but a task can end without either (a request
-            // that can't be formatted), and tasks that keep doing so would never reach them
-            if let Err(err) = self.check_shutdown() {
-                return self.end(core, err);
-            }
-            if let Err(err) = self.step(io, &mut progress, core).await {
-                return self.end(core, err);
-            }
-        }
-    }
-
     /// Fail the task in progress with `err`, then the queued work, unless the task's callbacks
     /// requested shutdown: then report it instead, so the connection doesn't retry, and leave the
     /// queued work to `finish`, which drains the handle queue first
@@ -189,7 +170,8 @@ impl<A: MasterApplication> Driver<A> {
         Now::read(&self.clock)
     }
 
-    /// Poll the core, and write what it offers, or wait and process what wins the wait
+    /// Poll the core, and write what it offers, or wait for the next handle message, the
+    /// deadline, or input from the read arm, and process what wins
     ///
     /// `progress` is how much of the bytes the connection has taken, kept from one step to the
     /// next.
@@ -199,25 +181,31 @@ impl<A: MasterApplication> Driver<A> {
         progress: &mut WriteProgress,
         core: &mut Core<A>,
     ) -> Result<(), RunError> {
-        match core.poll(self.now()) {
-            Output::Transmit(tx) => self.transmit(io, progress, tx).await,
-            Output::Wait { read, deadline } => {
-                match self.wait(io, progress, read, deadline).await? {
-                    None => {}
-                    Some(Event::Message(message)) => {
-                        self.control.process(message, core, self.now())?
-                    }
-                    // the time is read as the read arm hands the input over, before it's parsed
-                    // and logged, so the time a response arrived, which a time sync measures a
-                    // round trip with, doesn't include the time taken to parse it
-                    Some(Event::Input(input)) => input.handle(self.now()).await,
-                }
-                Ok(())
-            }
+        let (read, deadline) = match core.poll(self.now()) {
+            Output::Transmit(tx) => return self.transmit(io, progress, tx).await,
+            Output::Wait { read, deadline } => (read, deadline),
             // tasks that keep ending without a write or a wait never reach the wait's handle
             // messages, so take the ones already queued here
-            Output::Repoll => Ok(self.control.process_queued(core, self.clock)?),
-        }
+            Output::Repoll => return Ok(self.control.process_queued(core, self.clock)?),
+        };
+        let level = self.control.decode_level.physical;
+        // biased, so a handle message, and with it a shutdown, wins over input or a deadline. The
+        // read arm is raced as a whole, so a stalled link-layer reply doesn't hold them up. A
+        // message is processed once the race, and with it the read arm, is dropped
+        let input = tokio::select! {
+            biased;
+            res = self.control.messages.receive() => {
+                let message = res.map_err(StopReason::from)?;
+                return Ok(self.control.process(message, core, self.now())?);
+            }
+            _ = self.clock.sleep_until(deadline) => return Ok(()),
+            res = read_arm(io, progress, level, read) => res?,
+        };
+        // the time is read as the read arm hands the input over, before it's parsed and logged,
+        // so the time a response arrived, which a time sync measures a round trip with, doesn't
+        // include the time taken to parse it
+        input.handle(self.now()).await;
+        Ok(())
     }
 
     /// Write the transmission whose first bytes `tx` offers, starting where `progress` says
@@ -245,26 +233,6 @@ impl<A: MasterApplication> Driver<A> {
         };
         write_result.map_err(EndReason::from)?;
         Ok(())
-    }
-
-    /// Wait for the next handle message, the deadline, or input from the read arm `read`
-    async fn wait<'a>(
-        &mut self,
-        io: &mut PhysLayer,
-        progress: &mut WriteProgress,
-        read: Wait<'a, A, PromiseFamily>,
-        deadline: Option<MonotonicTime>,
-    ) -> Result<Option<Event<A, Input<'a, A, PromiseFamily>>>, RunError> {
-        let level = self.control.decode_level.physical;
-        // biased, so a handle message, and with it a shutdown, wins over input or a deadline. The
-        // read arm is raced as a whole, so a stalled link-layer reply doesn't hold them up
-        let event = tokio::select! {
-            biased;
-            res = self.control.messages.receive() => Event::Message(res.map_err(StopReason::from)?),
-            _ = self.clock.sleep_until(deadline) => return Ok(None),
-            res = read_arm(io, progress, level, read) => Event::Input(res?),
-        };
-        Ok(Some(event))
     }
 }
 
@@ -424,7 +392,7 @@ mod tests {
     use std::pin::pin;
     use std::time::Duration;
 
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
     use crate::decode::{
@@ -434,14 +402,13 @@ mod tests {
     use crate::master::association::AssociationConfig;
     use crate::master::messages::Message;
     use crate::master::promise::Promise;
-    use crate::master::session::core::ReadStep;
     use crate::master::test_fixtures::{fragment_addr, null, NullHandler};
     use crate::master::tests::harness::requests::disable_unsol_request;
-    use crate::master::MasterConfig;
-    use crate::phys::PhysAddr;
+    use crate::master::{MasterChannel, MasterConfig};
     use crate::transport::real::sequence::Sequence as TransportSequence;
     use crate::transport::real::writer::fragment_frames;
     use crate::util::channel::request_queue;
+    use crate::util::clock::MonotonicTime;
     use crate::util::test_support::{
         poll_once, watchdog, MASTER_REPLY, MASTER_REQUEST, OUTSTATION_REQUEST,
     };
@@ -458,60 +425,38 @@ mod tests {
         ReceiveConfig::stream(LinkConfig::test())
     }
 
-    // catches a transmission written without first finishing the link-layer reply a dropped read
-    // arm left, which would put the request in the middle of the reply, or without it
-    #[tokio::test]
-    async fn a_transmission_follows_the_reply_a_dropped_read_arm_left() {
+    // catches a driver whose read arm doesn't write with the connection's write progress: a
+    // handle message that interrupts a link-layer reply part way would have the request it queues
+    // start the reply over, so the peer would get its first bytes twice
+    #[tokio::test(start_paused = true)]
+    async fn a_request_follows_the_whole_reply_a_handle_message_interrupted() {
         watchdog(async {
-            // the stream holds 4 bytes, so a dropped write leaves the reply partly written
+            let config = MasterChannelConfig::new(MasterConfig::new(MASTER))
+                .decode_level(DecodeLevel::nothing());
+            let (channel, messages) = MasterChannel::create(config.request_queue_size);
+            let mut task = MasterTask::new(Enabled::Yes, stream(), config, messages);
+            // the stream holds 4 bytes, so the reply stops part way while the peer doesn't read
             let (local, mut peer) = tokio::io::duplex(4);
             let mut io = PhysLayer::duplex(local);
-            let mut progress = WriteProgress::default();
-            let level = PhysDecodeLevel::Nothing;
-
-            let mut core = Core::new(&MasterConfig::new(MASTER), stream(), AssociationMap::new());
-            core.begin_session(START, None);
-            core.add_association(
-                fragment_addr(OUTSTATION),
-                AssociationConfig::quiet(),
-                null(),
-                START,
-            )
-            .unwrap();
-            {
-                let Output::Wait { read, .. } = core.poll(START) else {
-                    panic!("nothing to read");
-                };
-                let ReadStep::Read(mut space) = read.step() else {
-                    panic!("expected a read");
-                };
-                for (dest, src) in space.space().iter_mut().zip(OUTSTATION_REQUEST) {
-                    *dest = src;
-                }
-                let ReadStep::Reply(reply) = space.received(10, PhysAddr::NONE).step() else {
-                    panic!("expected the reply");
-                };
-                let chunk = reply.chunk();
-                let write = io.write_frame(chunk.bytes, chunk.destination, &mut progress, level);
-                assert!(poll_once(pin!(write)).is_pending());
-            }
-
-            let (promise, _rx) = Promise::one_shot();
-            core.check_link_status(OUTSTATION, promise).unwrap();
-            let Output::Transmit(tx) = core.poll(START) else {
-                panic!("nothing to transmit");
+            let peer_side = async {
+                let association = channel
+                    .add_association(OUTSTATION, AssociationConfig::quiet(), null())
+                    .await
+                    .unwrap();
+                peer.write_all(&OUTSTATION_REQUEST).await.unwrap();
+                // the master reads the link status request and writes what fits of its reply
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                let mut check = pin!(association.check_link_status());
+                assert!(poll_once(check.as_mut()).is_pending());
+                let mut received = [0; 20];
+                peer.read_exact(&mut received).await.unwrap();
+                received
             };
-            // the stream closes once the transmission is written, so the peer reads to its end
-            let write = async move {
-                let mut io = io;
-                write_frames(&mut io, &mut progress, level, || START, tx).await
+            let received = tokio::select! {
+                err = task.run(&mut io, None) => panic!("the run ended: {err:?}"),
+                received = peer_side => received,
             };
-            let mut received = Vec::new();
-            let (written, read) = tokio::join!(write, peer.read_to_end(&mut received));
-            written.unwrap();
-            read.unwrap();
-
-            assert_eq!(received, [MASTER_REPLY, MASTER_REQUEST].concat());
+            assert_eq!(received[..], [MASTER_REPLY, MASTER_REQUEST].concat());
         })
         .await;
     }

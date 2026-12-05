@@ -27,7 +27,7 @@ pub(crate) async fn read_arm<I: ReadInput>(
 ) -> Result<I, EndReason> {
     loop {
         read = match read.step() {
-            ReadStep::Reply(reply) => {
+            ReadStep::Reply(mut reply) => {
                 let chunk = reply.chunk();
                 io.write_frame(chunk.bytes, chunk.destination, progress, level)
                     .await?;

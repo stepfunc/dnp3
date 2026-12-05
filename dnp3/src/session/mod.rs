@@ -29,9 +29,6 @@ use std::time::Duration;
 pub(crate) struct SessionSettings {
     /// The outstation's master address for this session instead of the configured one
     pub(crate) master_address: Option<EndpointAddress>,
-    /// The link header that identified the connection of a master's session, which was read
-    /// before the session started, so the session processes it first
-    pub(crate) link_header: Option<[u8; LINK_HEADER_LENGTH]>,
 }
 
 /// What the shared connection code needs from a master or outstation session
@@ -82,7 +79,7 @@ impl<A: MasterApplication> RoleSession for MasterTask<A> {
         if settings.master_address.is_some() {
             tracing::warn!("Attempted to change master address on a master session. This feature is only supported for outstation clients.");
         }
-        self.run(io, settings.link_header)
+        self.run(io, None)
     }
 
     fn finish(self) -> impl Future<Output = ()> {
@@ -156,8 +153,13 @@ impl<S: RoleSession> Session<S> {
         self.inner.process_next_message().await
     }
 
-    pub(crate) async fn run(&mut self, io: &mut PhysLayer, settings: SessionSettings) -> RunError {
-        self.inner.run(io, settings).await
+    /// Run a session on the physical layer `io` that a connection opened with `settings`
+    pub(crate) fn run<'a>(
+        &'a mut self,
+        io: &'a mut PhysLayer,
+        settings: SessionSettings,
+    ) -> impl Future<Output = RunError> + 'a {
+        self.inner.run(io, settings)
     }
 
     pub(crate) async fn wait_for_enabled(&mut self) -> Result<(), Shutdown> {
@@ -188,6 +190,18 @@ impl<S: RoleSession> Session<S> {
                 }
             }
         }
+    }
+}
+
+impl<A: MasterApplication> Session<MasterTask<A>> {
+    /// Run a master session on the physical layer `io` of a connection identified by the link
+    /// `header` it received first, if any, which the session processes first
+    pub(crate) fn run_with_header<'a>(
+        &'a mut self,
+        io: &'a mut PhysLayer,
+        header: Option<[u8; LINK_HEADER_LENGTH]>,
+    ) -> impl Future<Output = RunError> + 'a {
+        self.inner.run(io, header)
     }
 }
 

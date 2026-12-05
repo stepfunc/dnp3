@@ -160,15 +160,12 @@ impl Layer {
         }
     }
 
-    /// Start the read buffer over with `header`, as if it had been read, which a session started
-    /// with the header that identified its connection processes first
-    pub(crate) fn seed(&mut self, header: &[u8; LINK_HEADER_LENGTH]) {
-        self.reader.seed(header)
-    }
-
-    pub(crate) fn reset(&mut self) {
+    /// Forget the link state and the bytes read, starting the read buffer over with `header` if
+    /// there is one, as if it had been read, which a session started with the header that
+    /// identified its connection processes first
+    pub(crate) fn reset(&mut self, header: Option<&[u8; LINK_HEADER_LENGTH]>) {
         self.secondary_state = SecondaryState::NotReset;
-        self.reader.reset();
+        self.reader.reset(header);
     }
 
     /// Process the next frame the reader holds, passing what to log to `log`, or return `None`
@@ -1009,7 +1006,7 @@ mod test {
                         );
                     }
                     Op::EndSession => {
-                        layer.reset();
+                        layer.reset(None);
                         model = Model::NotReset;
                     }
                 }

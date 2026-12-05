@@ -125,13 +125,10 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
     /// A connection identified by the link `header` it received first starts with that header,
     /// which the first read arm processes as if it had been read then.
     pub(super) fn begin_session(&mut self, now: Now, header: Option<&[u8; LINK_HEADER_LENGTH]>) {
-        // a no-op after `end_session` or `abandon`, so no transmission crosses into the session
-        // however the last one ended
+        // a no-op after `end_session` or `abandon`, so nothing crosses into the session however
+        // the last one ended
         self.phase.abandon();
-        self.stack.reset();
-        if let Some(header) = header {
-            self.stack.seed(header);
-        }
+        self.stack.reset(header);
         self.associations.begin_session(now);
     }
 
@@ -146,16 +143,19 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
     /// Stop communicating at `now`, as the session ends for `reason`: fail the task in progress,
     /// if [`Self::fail_active`] didn't, then each association's queued requests in the order they
     /// were queued, and start each association over for the next session. The associations and
-    /// their polls stay
+    /// their polls stay, while the connection is forgotten as [`Self::begin_session`] forgets it,
+    /// so the reads between sessions get the whole read buffer
     pub(super) fn end_session(&mut self, reason: EndReason, now: Now) {
         self.fail_active(reason, now);
+        self.stack.reset(None);
         self.associations.end_session(reason.into());
     }
 
     /// Drop the task in progress without reporting it, and stop communicating, when the driver
-    /// is dropped
+    /// is dropped, forgetting the connection as [`Self::end_session`] does
     pub(super) fn abandon(&mut self) {
         self.phase.abandon();
+        self.stack.reset(None);
         self.associations.disconnect();
     }
 
@@ -433,25 +433,17 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
             };
         }
         self.associations.enter(now);
-        let level = self.stack.level();
-        let outcome = self.phase.poll(
-            &mut self.tx,
-            self.stack.formatter(),
-            level,
-            &mut self.associations,
-        );
-        let offer = match outcome {
-            PollOutcome::Repoll => return Output::Repoll,
-            PollOutcome::Wait(deadline) => {
-                return Output::Wait {
-                    read: Wait::new(Input { core: self }),
-                    deadline,
-                }
-            }
-            PollOutcome::Held(reply) => Offer::Reply(reply),
-            PollOutcome::Transmit { len, destination } => Offer::Frame { len, destination },
-        };
-        Output::Transmit(Transmit { core: self, offer })
+        let outcome = self
+            .phase
+            .poll(&mut self.tx, &mut self.stack, &mut self.associations);
+        match outcome {
+            PollOutcome::Repoll => Output::Repoll,
+            PollOutcome::Wait(deadline) => Output::Wait {
+                read: Wait::new(Input { core: self }),
+                deadline,
+            },
+            PollOutcome::Transmit(offer) => Output::Transmit(Transmit { core: self, offer }),
+        }
     }
 }
 
@@ -554,10 +546,6 @@ pub(super) struct Input<'a, A: MasterApplication, S: Completions> {
 }
 
 impl<A: MasterApplication, S: Completions> ReadInput for Input<'_, A, S> {
-    fn stack(&self) -> &Stack {
-        &self.core.stack
-    }
-
     fn parts(&mut self) -> (&mut Stack, &Span) {
         (&mut self.core.stack, self.core.phase.span())
     }

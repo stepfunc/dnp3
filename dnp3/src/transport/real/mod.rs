@@ -143,7 +143,9 @@ mod tests {
     /// the formatter framed for the fragment and the sentinel from literal FIR (0x40), FIN (0x80)
     /// and sequence values. The formatter and the assembler share the header encoding and the
     /// sequence arithmetic, so the delivery model alone can't see a mistake made the same way on
-    /// both sides; the literal headers can.
+    /// both sides; the literal headers can. Each frame completes at most one fragment or link-layer
+    /// message, after which the reader needs more bytes, so one that keeps an item ready after
+    /// it's taken fails instead of delivering it again and again.
     ///
     /// The generator covers both directions, three distinct addresses, a first sequence number
     /// often near the wrap (so it wraps within the fragment), fragments of 1 to 2048 bytes plus
@@ -463,8 +465,7 @@ mod tests {
             let mut items = Vec::new();
             for frame in frames {
                 h.queue(std::slice::from_ref(frame));
-                // each frame completes at most one fragment or link-layer message
-                while h.read() {
+                if h.read() {
                     items.extend(h.receiver.pop().map(|data| match data {
                         TransportData::Fragment(x) => Item::Fragment {
                             source: x.info.addr.link,
@@ -474,6 +475,8 @@ mod tests {
                         },
                         TransportData::LinkLayerMessage(_) => Item::LinkLayerMessage,
                     }));
+                    // each frame completes at most one fragment or link-layer message
+                    assert!(!h.read(), "a frame completed more than one item");
                 }
             }
             (items, h.writes())

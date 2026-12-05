@@ -595,7 +595,7 @@ fn a_reply_to_one_udp_peer_goes_there_ahead_of_a_retry_to_the_configured_remote(
         let Output::Wait { read, .. } = core.poll(start) else {
             panic!("expected the read arm");
         };
-        let ReadStep::Reply(reply_token) = read.step() else {
+        let ReadStep::Reply(mut reply_token) = read.step() else {
             panic!("expected the reply");
         };
         assert_eq!(reply_token.chunk().destination, other);
@@ -696,7 +696,7 @@ fn reads_only_new_frames(core: &mut OutstationCore<NullApplication, DatabaseHand
     let Output::Wait { read, .. } = core.poll(now) else {
         panic!("expected the read arm");
     };
-    let ReadStep::Reply(reply_token) = read.step() else {
+    let ReadStep::Reply(mut reply_token) = read.step() else {
         panic!("expected the reply to the new frame");
     };
     assert_eq!(reply_token.chunk().bytes, reply(LINK_STATUS));
