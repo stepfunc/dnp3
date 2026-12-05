@@ -24,7 +24,6 @@ use crate::outstation::tests::harness::{
 };
 use crate::outstation::OutstationHandle;
 use crate::phys::PhysLayer;
-use crate::transport::RealTransport;
 use crate::util::end::IoFault;
 use crate::util::lifecycle::{Enabled, RunError};
 
@@ -59,7 +58,7 @@ pub(crate) fn from_master(app: &[u8]) -> Vec<u8> {
 }
 
 /// The outstation task, which keeps its database and application from one connection to the next
-pub(crate) type LinkTask = OutstationTask<MockOutstationApplication, RealTransport>;
+pub(crate) type LinkTask = OutstationTask<MockOutstationApplication>;
 
 /// A running session, which ends with the task and why the session ended
 type Session = JoinHandle<(LinkTask, RunError)>;

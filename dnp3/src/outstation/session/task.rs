@@ -12,28 +12,28 @@ use std::sync::Arc;
 use tokio::sync::Notify;
 use tracing::Instrument;
 
-use super::core::{Output, OutstationCore};
+use super::core::{Output, OutstationCore, Transmit};
 use super::state::ConfirmWaitInfo;
-use crate::decode::DecodeLevel;
+use crate::decode::{DecodeLevel, PhysDecodeLevel};
 use crate::link::{EndpointAddress, LinkConfig, LinkRole};
 use crate::outstation::config::*;
 use crate::outstation::database::{DatabaseAccess, DatabaseHandle, DatabaseOwner, SilentDatabase};
 use crate::outstation::traits::OutstationApplication;
 use crate::outstation::OutstationHandle;
-use crate::phys::{PhysAddr, PhysLayer};
-use crate::transport::{
-    Outbound, RealTransport, Transport, TransportData, TransportRead, TransportWriter,
-};
+use crate::phys::{PhysAddr, PhysLayer, WriteProgress};
+use crate::transport::real::reader::Reader;
+use crate::transport::{TransportData, TransportRead};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::{MonotonicClock, MonotonicTime, Now, TokioClock};
+use crate::util::end::EndReason;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::shutdown::ShutdownListener;
 
-/// Thin Tokio driver wiring [`OutstationCore`] and a [`Transport`] to a [`PhysLayer`] and
+/// Thin Tokio driver wiring [`OutstationCore`] and a transport [`Reader`] to a [`PhysLayer`] and
 /// [`DatabaseHandle`].
-pub(crate) struct OutstationTask<A: OutstationApplication, T: Transport = RealTransport> {
+pub(crate) struct OutstationTask<A: OutstationApplication> {
     core: OutstationCore<A, SilentDatabase>,
-    driver: Driver<T>,
+    driver: Driver,
 }
 
 /// What an outstation session is made from, apart from its transport and handlers: the user's
@@ -73,7 +73,7 @@ impl OutstationSetup {
     }
 }
 
-impl<A: OutstationApplication, T: Transport> OutstationTask<A, T> {
+impl<A: OutstationApplication> OutstationTask<A> {
     /// The session of `setup`, over a transport with `link_config`
     pub(crate) fn with_transport(
         initial_state: Enabled,
@@ -89,7 +89,7 @@ impl<A: OutstationApplication, T: Transport> OutstationTask<A, T> {
             messages,
             decode_level,
         } = setup;
-        let (reader, writer) = T::new(
+        let reader = Reader::new(
             link_config,
             LinkRole::Outstation {
                 self_address: config.self_address,
@@ -98,19 +98,19 @@ impl<A: OutstationApplication, T: Transport> OutstationTask<A, T> {
             config.rx_buffer_size.value(),
         );
         let clock = TokioClock::new();
-        let core = OutstationCore::new(
+        let mut core = OutstationCore::new(
             &config,
             database,
             max_read_selection,
             application,
             clock.now(),
         );
+        core.set_decode_level(decode_level.into());
         Self {
             core,
             driver: Driver {
                 clock,
                 reader,
-                writer: TransportWriter::new(writer),
                 database_changes,
                 control: TaskControl {
                     messages,
@@ -125,11 +125,14 @@ impl<A: OutstationApplication, T: Transport> OutstationTask<A, T> {
         self.driver.control.enabled
     }
 
+    /// The link address unsolicited responses and link status requests go to, set between
+    /// communication sessions only
     pub(crate) fn change_master_address(&mut self, address: EndpointAddress) {
         self.core.change_master_address(address);
     }
 
-    /// Where unsolicited responses and link status requests go, such as the remote of a UDP socket
+    /// Where unsolicited responses and link status requests go, such as the remote of a UDP
+    /// socket, set between communication sessions only
     pub(crate) fn set_destination(&mut self, phys: PhysAddr) {
         self.core.set_destination(phys);
     }
@@ -168,17 +171,21 @@ impl<A: OutstationApplication, T: Transport> OutstationTask<A, T> {
     ///
     /// Writes and idle waits stay cancellable by `cancel` and stop messages, while an in-flight
     /// `handle_input` always finishes before the session switches connections or shuts down.
-    pub(crate) async fn run_until<R>(
+    pub(crate) async fn run_until<R, C: Future<Output = R>>(
         &mut self,
         io: &mut PhysLayer,
-        cancel: impl Future<Output = R>,
+        cancel: C,
     ) -> Result<R, RunError> {
         let mut task = std::mem::DropGuard::new(self, Self::reset);
         let mut cancel = pin!(cancel);
+        // how much of the bytes being written this connection has taken
+        let mut progress = WriteProgress::default();
         // unlike the master's, every step writes or waits, and both see a shutdown
         loop {
             let OutstationTask { core, driver } = &mut *task;
-            if let ControlFlow::Break(val) = driver.step(io, core, &mut cancel).await? {
+            if let ControlFlow::Break(val) =
+                driver.step(io, core, &mut progress, &mut cancel).await?
+            {
                 return Ok(val);
             }
         }
@@ -215,32 +222,35 @@ impl From<ConfigurationChange> for OutstationMessage {
 /// Tokio I/O, clock, database notifications, and handle control owned separately from
 /// [`OutstationCore`] so transmit and wait steps can run while borrows into the core or reader are
 /// live.
-struct Driver<T: Transport> {
+struct Driver {
     clock: TokioClock,
-    reader: T::Reader,
-    writer: TransportWriter<T>,
+    reader: Reader,
     database_changes: Arc<Notify>,
     control: TaskControl,
 }
 
-impl<T: Transport> Driver<T> {
-    /// Poll the core, write what it stages or wait, and hand it any input, unless `cancel`
-    /// resolves first
+impl Driver {
+    /// Poll the core, write the transmission it offers or wait, and hand it any input, unless
+    /// `cancel` resolves first
+    ///
+    /// `progress` is how much of the bytes the connection has taken, kept from one step to the
+    /// next.
     async fn step<A: OutstationApplication, R, F: Future<Output = R>>(
         &mut self,
         io: &mut PhysLayer,
         core: &mut OutstationCore<A, SilentDatabase>,
+        progress: &mut WriteProgress,
         cancel: F,
     ) -> Result<ControlFlow<R>, RunError> {
+        // a level changed while a transmission was written applies from the next one
+        core.set_decode_level(self.control.decode_level.into());
         let span = confirm_wait_span(core.confirm_wait_info());
         async {
-            let app_level = self.control.decode_level.application;
             let clock = self.clock;
             let io_step = async {
                 match core.poll(now(clock)) {
                     Output::Transmit(tx) => {
-                        self.write(io, tx.outbound()).await?;
-                        tx.sent(now(clock));
+                        self.transmit(io, progress, tx).await?;
                         Ok(None)
                     }
                     Output::Wait(deadline) => self.wait(io, deadline).await,
@@ -256,7 +266,7 @@ impl<T: Transport> Driver<T> {
             if let Some(input) = input {
                 // In-flight `handle_input` runs to completion before switching TCP
                 // connections or shutting down.
-                core.handle_input(input, app_level, now(clock)).await;
+                core.handle_input(input, now(clock)).await;
             }
 
             Ok(ControlFlow::Continue(()))
@@ -265,18 +275,26 @@ impl<T: Transport> Driver<T> {
         .await
     }
 
-    /// Write what the core staged; the caller commits it with `sent` once this succeeds
-    async fn write(&mut self, io: &mut PhysLayer, outbound: Outbound<'_>) -> Result<(), RunError> {
-        let level = self.control.decode_level;
+    /// Write the transmission whose first bytes `tx` offers, starting where `progress` says
+    async fn transmit<A: OutstationApplication>(
+        &mut self,
+        io: &mut PhysLayer,
+        progress: &mut WriteProgress,
+        tx: Transmit<'_, A, SilentDatabase>,
+    ) -> Result<(), RunError> {
         // a write can block on a peer that stops reading. Biased, so a shutdown or disable already
-        // requested writes nothing
+        // requested writes nothing. Other messages are taken while it waits, and a decode level
+        // they change applies to the core from the next transmission. One race covers all the
+        // frames of a transmission, which is cheaper than one per frame, and nothing else needs
+        // to run between them
+        let level = self.control.decode_level.physical;
         let write_result = tokio::select! {
             biased;
             stop = self.control.wait_for_stop() => return Err(stop.into()),
-            res = self.writer.write_outbound(io, level, outbound) => res,
+            res = write_frames(io, progress, level, self.clock, tx) => res,
         };
 
-        write_result?;
+        write_result.map_err(EndReason::from)?;
         Ok(())
     }
 
@@ -308,7 +326,34 @@ impl<T: Transport> Driver<T> {
 
     fn reset(&mut self) {
         self.reader.reset();
-        self.writer.reset();
+    }
+}
+
+/// Write the bytes `tx` offers and those the core offers after them, telling the core each time
+/// they're written, until the last bytes of the transmission are
+///
+/// `progress` records how much of the bytes being written the stream took, so a dropped call
+/// followed by another resumes them where it stopped.
+async fn write_frames<A: OutstationApplication>(
+    io: &mut PhysLayer,
+    progress: &mut WriteProgress,
+    level: PhysDecodeLevel,
+    clock: TokioClock,
+    mut tx: Transmit<'_, A, SilentDatabase>,
+) -> Result<(), std::io::Error> {
+    loop {
+        let chunk = tx.bytes();
+        io.write_frame(chunk.bytes, chunk.destination, progress, level)
+            .await?;
+        // nothing runs between the write and the next poll, so they share one reading
+        let now = now(clock);
+        let Some(core) = tx.written(now) else {
+            return Ok(());
+        };
+        let Output::Transmit(next) = core.poll(now) else {
+            return Ok(());
+        };
+        tx = next;
     }
 }
 

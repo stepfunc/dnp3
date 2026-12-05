@@ -98,6 +98,25 @@ impl From<AppDecodeLevel> for DecodeLevel {
     }
 }
 
+/// The layers of a [`DecodeLevel`] that a sans-I/O core logs: everything but the physical layer,
+/// which its driver logs
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CoreDecodeLevel {
+    pub(crate) application: AppDecodeLevel,
+    pub(crate) transport: TransportDecodeLevel,
+    pub(crate) link: LinkDecodeLevel,
+}
+
+impl From<DecodeLevel> for CoreDecodeLevel {
+    fn from(level: DecodeLevel) -> Self {
+        Self {
+            application: level.application,
+            transport: level.transport,
+            link: level.link,
+        }
+    }
+}
+
 impl AppDecodeLevel {
     pub(crate) fn enabled(&self) -> bool {
         match self {

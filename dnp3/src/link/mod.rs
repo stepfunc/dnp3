@@ -266,7 +266,9 @@ mod tests {
 pub(crate) mod test_data {
     use scursor::WriteCursor;
 
-    use crate::link::constant::MAX_LINK_FRAME_LENGTH;
+    use crate::link::constant::{
+        CRC_LENGTH, LINK_HEADER_LENGTH, MAX_BLOCK_SIZE_WITH_CRC, MAX_LINK_FRAME_LENGTH,
+    };
     use crate::link::format::{format_data_frame, format_header_only, Payload};
     use crate::link::function::Function;
     use crate::link::header::{AnyAddress, ControlField, Header};
@@ -402,5 +404,16 @@ pub(crate) mod test_data {
     /// The transport header of a segment
     pub(crate) fn segment(fir: bool, fin: bool, seq: u8) -> transport::Header {
         transport::Header::new(fin, fir, Sequence::new(seq))
+    }
+
+    /// The transport header and the data of the segment a data frame carries, without the link
+    /// header and the CRCs, or `None` for a frame without data
+    pub(crate) fn user_data(frame: &[u8]) -> Option<(transport::Header, Vec<u8>)> {
+        let body = frame.get(LINK_HEADER_LENGTH..)?;
+        let mut data = crate::util::chunks::<_, MAX_BLOCK_SIZE_WITH_CRC>(body)
+            .flat_map(|block| &block[..block.len().saturating_sub(CRC_LENGTH)])
+            .copied();
+        let header = transport::Header::from_u8(data.next()?);
+        Some((header, data.collect()))
     }
 }

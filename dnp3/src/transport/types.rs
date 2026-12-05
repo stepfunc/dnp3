@@ -22,6 +22,17 @@ pub(crate) enum Outbound<'a> {
     LinkStatusRequest { destination: FragmentAddr },
 }
 
+impl Outbound<'_> {
+    /// Where it goes
+    pub(crate) fn destination(self) -> FragmentAddr {
+        match self {
+            Self::Fragment { destination, .. } | Self::LinkStatusRequest { destination } => {
+                destination
+            }
+        }
+    }
+}
+
 #[derive(Debug, Copy, Clone)]
 pub(crate) struct FragmentAddr {
     /// remote link address
