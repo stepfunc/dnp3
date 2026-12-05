@@ -37,7 +37,7 @@ struct ReaderState {
 
 /// A file reader that records what it's told, and answers each file and block with an action
 #[derive(Clone, Default)]
-pub(super) struct RecordingReader(Arc<Mutex<ReaderState>>);
+pub(crate) struct RecordingReader(Arc<Mutex<ReaderState>>);
 
 impl RecordingReader {
     /// Take what the reader was told since the last call

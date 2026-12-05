@@ -658,8 +658,9 @@ impl<A: MasterApplication> AssociationHandle<A> {
         credentials: Option<FileCredentials>,
     ) -> Result<(), Shutdown> {
         let path = remote_file_path.to_string();
-        // armed before waiting for room, so a cancelled call still tells the reader
-        let request = RequestMsg::read_file(path, config, credentials, Box::new(reader));
+        // armed before waiting for room, so a call cancelled while it waits still tells the
+        // reader. A call dropped before its first poll drops the reader untold
+        let request = RequestMsg::read_file(path, config, credentials, reader);
         self.send_request(request).await
     }
 
@@ -678,7 +679,7 @@ impl<A: MasterApplication> AssociationHandle<A> {
     ) -> Result<Vec<FileInfo>, FileError> {
         let (promise, rx) = Promise::one_shot();
         let path = dir_path.to_string();
-        let request = RequestMsg::read_directory(path, config, credentials, promise);
+        let request = RequestMsg::ReadDirectory(path, config, credentials, promise);
         self.send_request(request).await?;
         self.channel.sender.reply(rx).await
     }

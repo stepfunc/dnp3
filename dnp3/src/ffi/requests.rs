@@ -356,7 +356,7 @@ pub fn read_directory<
     make: M,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        RequestMsg::read_directory(dir_path, config, credentials, promise(make))
+        RequestMsg::ReadDirectory(dir_path, config, credentials, promise(make))
     })
 }
 
@@ -373,89 +373,43 @@ pub fn read_file<A: MasterApplication>(
     credentials: Option<FileCredentials>,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        RequestMsg::read_file(remote_file_path, config, credentials, Box::new(reader))
+        RequestMsg::read_file(remote_file_path, config, credentials, reader)
     })
 }
 
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-    use std::future::Future;
     use std::num::NonZeroUsize;
-    use std::rc::Rc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::master::{Channel, FileAction, FileReader, NoReader, ReadHandler};
+    use crate::master::tests::harness::{TestApp, TestFileReader};
+    use crate::master::Channel;
     use crate::util::channel::request_queue;
     use crate::util::test_support::WallClockBound;
 
     const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
 
-    /// A file reader that counts the calls it gets
-    struct CountingReader(Rc<Cell<usize>>);
-
-    impl CountingReader {
-        fn count(&self) {
-            self.0.set(self.0.get().saturating_add(1));
-        }
-    }
-
-    impl FileReader for CountingReader {
-        fn opened(&mut self, _size: u32) -> FileAction {
-            self.count();
-            FileAction::Continue
-        }
-
-        fn block_received(
-            &mut self,
-            _block_num: u32,
-            _data: &[u8],
-        ) -> impl Future<Output = FileAction> {
-            self.count();
-            std::future::ready(FileAction::Continue)
-        }
-
-        fn aborted(&mut self, _err: FileError) {
-            self.count();
-        }
-
-        fn completed(&mut self) {
-            self.count();
-        }
-    }
-
-    struct CountingApp;
-
-    impl ReadHandler for CountingApp {}
-
-    impl MasterApplication for CountingApp {
-        type RequestReader = NoReader;
-        type FileReader = CountingReader;
-    }
-
-    // catches a file or directory read armed to report its drop before it has a slot: refused, it
-    // would call the reader or the completion, though the binding was already told of the refusal
+    // catches a file read whose reader is armed to report its drop, or a directory read whose
+    // completion is made, before the request has a slot: refused, the binding would hear of the
+    // read again, though it was already told of the refusal
     #[test]
-    fn a_file_read_refused_by_the_queue_calls_neither_its_reader_nor_its_completion() {
+    fn a_read_refused_by_the_queue_tells_no_reader_and_makes_no_completion() {
         let _bound = WallClockBound::new();
         let (sender, _receiver) = request_queue(NonZeroUsize::MIN);
-        let channel: Requests<CountingApp> = Requests(Channel { sender });
-        let calls = Rc::new(Cell::new(0));
-        // the binding's completion is `Send`, so it can't count into `calls`
-        let completions = Arc::new(AtomicUsize::new(0));
+        let channel: Requests<TestApp> = Requests(Channel { sender });
+        let aborted = Arc::new(Mutex::new(Vec::new()));
+        let made = Cell::new(0_usize);
         let read_file = || {
-            let reader = CountingReader(calls.clone());
+            let reader = TestFileReader::Tagged('f', aborted.clone());
             let config = FileReadConfig::default();
             read_file(&channel, OUTSTATION, "f".to_string(), config, reader, None)
         };
         let read_directory = || {
-            let completions = completions.clone();
-            let make = move || {
-                move |_result| {
-                    completions.fetch_add(1, Ordering::Relaxed);
-                }
+            let make = || {
+                made.update(|count| count.saturating_add(1));
+                |_result| {}
             };
             let config = DirReadConfig::default();
             read_directory(&channel, OUTSTATION, "d".to_string(), config, None, make)
@@ -468,7 +422,7 @@ mod tests {
         channel.shutdown();
         assert_eq!(read_file(), Err(Refused::Shutdown));
         assert_eq!(read_directory(), Err(Refused::Shutdown));
-        assert_eq!(calls.get(), 0);
-        assert_eq!(completions.load(Ordering::Relaxed), 0);
+        assert_eq!(*aborted.lock().unwrap(), []);
+        assert_eq!(made.get(), 0);
     }
 }

@@ -10,10 +10,7 @@ use std::time::Duration;
 use crate::app::{FunctionCode, Shutdown};
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
-use crate::master::completion::Complete;
-use crate::master::error::{
-    AssociationError, CommandError, TaskError, TaskErrorKind, TimeSyncError,
-};
+use crate::master::error::{AssociationError, CommandError, TaskError, TimeSyncError};
 use crate::master::poll::PollMsg;
 use crate::master::promise::Promise;
 use crate::master::request::{CommandHeaders, CommandMode, ReadRequest, TimeSyncProcedure};
@@ -87,52 +84,38 @@ pub(crate) enum RequestMsg<A: MasterApplication> {
     ),
     CloseFile(FileHandle, Promise<Result<(), FileError>>),
     GetFileInfo(String, Promise<Result<FileInfo, FileError>>),
-    /// a file read, whose reader the message holds armed until the master takes it
+    /// a file read, whose reader the message holds armed until the master takes it. Unlike the
+    /// promises, which report their own drop, a user's reader isn't told when it's dropped
     ReadFile(
         String,
         FileReadConfig,
         Option<FileCredentials>,
         Queued<Box<A::FileReader>>,
     ),
-    /// a directory read, whose requester the message holds armed until the master takes it
     ReadDirectory(
         String,
         DirReadConfig,
         Option<FileCredentials>,
-        Queued<Promise<DirectoryResult>>,
+        Promise<DirectoryResult>,
     ),
 }
 
-/// What a queued message holds for its requester until the master takes it out with
+/// What a queued message holds for a file read's reader until the master takes it out with
 /// [`DropGuard::dismiss`]. Dropped with the message instead, as when a send is cancelled or the
-/// queue is drained at shutdown, it tells the requester that the master shut down
+/// queue is drained at shutdown, it tells the reader that the master shut down
 pub(crate) type Queued<T> = DropGuard<T, fn(T)>;
 
 impl<A: MasterApplication> RequestMsg<A> {
-    /// A read of the file at `path` into `reader`
+    /// A read of the file at `path` into `reader`, boxed, so a large reader doesn't make every
+    /// message larger
     pub(crate) fn read_file(
         path: String,
         config: FileReadConfig,
         credentials: Option<FileCredentials>,
-        reader: Box<A::FileReader>,
+        reader: A::FileReader,
     ) -> Self {
-        let abort: fn(Box<A::FileReader>) = |mut reader| reader.aborted(shutdown());
-        Self::ReadFile(path, config, credentials, DropGuard::new(reader, abort))
+        let abort: fn(Box<A::FileReader>) = |mut reader| reader.aborted(Shutdown.into());
+        let reader = DropGuard::new(Box::new(reader), abort);
+        Self::ReadFile(path, config, credentials, reader)
     }
-
-    /// A read of the listing of the directory at `path`, which reports it to `done`
-    pub(crate) fn read_directory(
-        path: String,
-        config: DirReadConfig,
-        credentials: Option<FileCredentials>,
-        done: Promise<DirectoryResult>,
-    ) -> Self {
-        let abort: fn(Promise<DirectoryResult>) = |done| done.complete(Err(shutdown()));
-        Self::ReadDirectory(path, config, credentials, DropGuard::new(done, abort))
-    }
-}
-
-/// What a file read's requester is told when its message is dropped before the master takes it
-fn shutdown() -> FileError {
-    TaskErrorKind::Shutdown.into()
 }

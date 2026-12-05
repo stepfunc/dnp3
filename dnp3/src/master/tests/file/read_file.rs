@@ -4,6 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::num::NonZeroUsize;
+use std::pin::pin;
 use std::time::Duration;
 
 use tokio::sync::oneshot;
@@ -13,6 +15,7 @@ use crate::app::{
     FileStatus, FunctionCode, Group70Var3, Group70Var5, Iin, Iin1, Iin2, ObjectParseError,
     Permissions, Sequence, Shutdown, Timestamp,
 };
+use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorKind;
 use crate::master::file::FileErrorKind;
@@ -22,13 +25,14 @@ use crate::master::tests::file::close_file::close_request_bytes_for;
 use crate::master::tests::file::{ReaderEvent, RecordingReader};
 use crate::master::tests::harness::requests::empty_response_custom_iin;
 use crate::master::tests::harness::{
-    create_association, AssocInfoEvent, TestFileReader, TestHarness,
+    create_association, AssocInfoEvent, TestApp, TestFileReader, TestHarness,
 };
 use crate::master::{
-    DirReadConfig, FileAction, FileCredentials, FileError, FileMode, FileReadConfig, TaskType,
+    AssociationHandle, Channel, DirReadConfig, FileAction, FileCredentials, FileError, FileMode,
+    FileReadConfig, TaskType,
 };
 use crate::util::lifecycle::{RunError, StopReason};
-use crate::util::test_support::watchdog;
+use crate::util::test_support::{poll_once, watchdog};
 
 const HANDLE: u32 = 0xDEADCAFE;
 
@@ -741,6 +745,29 @@ async fn file_read_requested_after_the_master_stops_aborts_the_reader_once() {
             )
             .await;
         assert_eq!(result, Err(Shutdown));
+        assert_eq!(
+            reader.pop(),
+            [ReaderEvent::Aborted(TaskErrorKind::Shutdown.into())]
+        );
+    })
+    .await;
+}
+
+// catches a file read whose message is built only once the queue has room: a call cancelled while
+// it waits for room would drop the reader untold
+#[tokio::test]
+async fn file_read_cancelled_while_waiting_for_room_aborts_the_reader_once() {
+    watchdog(async {
+        let (channel, _receiver) = Channel::<TestApp>::create(NonZeroUsize::MIN);
+        // takes the queue's only slot
+        channel.enable().await.unwrap();
+        let association = AssociationHandle::new(EndpointAddress::raw(1024), channel);
+        let reader = RecordingReader::default();
+        {
+            let config = FileReadConfig::default();
+            let read = pin!(association.read_file("f.txt", config, reader.clone().into(), None));
+            assert!(poll_once(read).is_pending());
+        }
         assert_eq!(
             reader.pop(),
             [ReaderEvent::Aborted(TaskErrorKind::Shutdown.into())]

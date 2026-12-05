@@ -396,7 +396,7 @@ fn process_request<A: MasterApplication>(
             DropGuard::dismiss(reader),
         ),
         R::ReadDirectory(path, config, credentials, done) => {
-            core.read_directory(address, path, config, credentials, DropGuard::dismiss(done))
+            core.read_directory(address, path, config, credentials, done)
         }
     };
     if let Err(refused) = result {

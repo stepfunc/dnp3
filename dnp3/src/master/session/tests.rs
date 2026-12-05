@@ -8,6 +8,7 @@
 
 use std::cell::Cell;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::Poll;
@@ -1125,12 +1126,8 @@ impl FileReader for LoggedReader {
         FileAction::Continue
     }
 
-    fn block_received(
-        &mut self,
-        _block_num: u32,
-        _data: &[u8],
-    ) -> impl Future<Output = FileAction> {
-        std::future::ready(FileAction::Continue)
+    async fn block_received(&mut self, _block_num: u32, _data: &[u8]) -> FileAction {
+        FileAction::Continue
     }
 
     fn aborted(&mut self, err: FileError) {
@@ -1142,18 +1139,19 @@ impl FileReader for LoggedReader {
     }
 }
 
-/// An application that records its task callbacks and the end of each read fragment
-struct Logged(Log);
+/// An application that records its task callbacks and the end of each read fragment, with file
+/// readers of type `F`
+struct Logged<F = NoReader>(Log, PhantomData<F>);
 
-impl ReadHandler for Logged {
+impl<F> ReadHandler for Logged<F> {
     async fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) {
         self.0.push(Event::Fragment);
     }
 }
 
-impl MasterApplication for Logged {
+impl<F: FileReader> MasterApplication for Logged<F> {
     type RequestReader = NoReader;
-    type FileReader = LoggedReader;
+    type FileReader = F;
 
     fn on_task_start(&mut self, task_type: TaskType, _fc: FunctionCode, _seq: Sequence) {
         self.0.push(Event::Start(task_type));
@@ -1170,7 +1168,7 @@ impl MasterApplication for Logged {
 
 /// A core with one association with `config`, whose application and requesters record to `log`
 fn logged_core(log: &Log, config: AssociationConfig) -> MasterCore<Logged, TestCompletions> {
-    core_with(Logged(log.clone()), config)
+    core_with(Logged(log.clone(), PhantomData), config)
 }
 
 /// Queue a class 0 read whose requester is `name`
@@ -1454,7 +1452,8 @@ fn a_request_refused_when_queued_completes_at_once_without_task_callbacks() {
 fn a_file_read_refused_when_queued_tells_its_reader_once_why() {
     let _bound = WallClockBound::new();
     let log = Log::default();
-    let mut core = logged_core(&log, AssociationConfig::quiet());
+    let app: Logged<LoggedReader> = Logged(log.clone(), PhantomData);
+    let mut core: MasterCore<_, TestCompletions> = core_with(app, AssociationConfig::quiet());
     let unknown = EndpointAddress::raw(2048);
     let config = FileReadConfig::default();
     let dir_config = DirReadConfig::default();
