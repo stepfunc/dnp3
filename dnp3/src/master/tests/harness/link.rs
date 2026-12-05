@@ -21,7 +21,7 @@ use crate::master::session::task::MasterTask;
 use crate::master::tests::harness::{AssocInfoEventQueue, TestApp};
 use crate::master::{AssociationHandle, MasterChannel, MasterChannelConfig, MasterConfig};
 use crate::phys::PhysLayer;
-use crate::session::{Session, SessionSettings};
+use crate::session::wait_for_enabled;
 use crate::transport::real::reader::ReceiveConfig;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
@@ -91,9 +91,8 @@ pub(crate) fn association_config() -> AssociationConfig {
     }
 }
 
-/// The master task, which keeps its associations from one connection to the next, with the waits
-/// the connection code uses
-type LinkTask = Session<MasterTask<TestApp>>;
+/// The master task, which keeps its associations from one connection to the next
+type LinkTask = MasterTask<TestApp>;
 
 /// A running session, which ends with why it ended and, unless the master shut down, the task to
 /// run over another connection
@@ -105,8 +104,8 @@ fn spawn_session(mut task: LinkTask) -> (sfio_tokio_mock_io::Handle, Running) {
     let (io, io_handle) = sfio_tokio_mock_io::mock();
     let session = tokio::spawn(async move {
         let mut io = PhysLayer::mock(io);
-        let err = match task.wait_for_enabled().await {
-            Ok(()) => task.run(&mut io, SessionSettings::default()).await,
+        let err = match wait_for_enabled(&mut task).await {
+            Ok(()) => task.run(&mut io, None).await,
             Err(Shutdown) => RunError::Stop(StopReason::Shutdown),
         };
         if err == RunError::Stop(StopReason::Shutdown) {
@@ -172,7 +171,7 @@ impl LinkHarness {
             MasterChannelConfig::new(config).decode_level(DecodeLevel::nothing()),
             rx,
         );
-        let (io, session) = spawn_session(Session::new(task));
+        let (io, session) = spawn_session(task);
         let association = master
             .add_association(OUTSTATION, association, app)
             .await

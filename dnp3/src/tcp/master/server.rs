@@ -22,7 +22,7 @@ use crate::link::{LinkConfig, LinkErrorMode};
 use crate::master::session::task::MasterTask;
 use crate::master::{MasterApplication, MasterChannel, MasterChannelConfig};
 use crate::phys::{PhysLayer, Socket};
-use crate::session::Session;
+use crate::session::wait_for_enabled;
 use crate::tcp::accept::{Acceptor, Listen};
 use crate::tcp::no_delay::configure_no_delay;
 use crate::tcp::{ServerHandle, TcpServer};
@@ -542,7 +542,7 @@ impl<A: MasterApplication> AcceptedSession<A> {
 /// The master of one accepted connection
 struct SessionTask<A: MasterApplication> {
     phys: PhysLayer,
-    session: Session<MasterTask<A>>,
+    session: MasterTask<A>,
     /// the link header that identified the connection, which the session processes first
     header: Option<HeaderBytes>,
 }
@@ -558,7 +558,7 @@ impl<A: MasterApplication> SessionTask<A> {
         let task = MasterTask::new(Enabled::No, receive, accept.config, rx);
         let task = Self {
             phys,
-            session: Session::new(task),
+            session: task,
             header,
         };
         (task, channel)
@@ -582,9 +582,9 @@ impl<A: MasterApplication> SessionTask<A> {
 
     /// Wait to be enabled, then run the session. Returns nothing if shut down while waiting.
     async fn serve(&mut self) -> Option<RunError> {
-        self.session.wait_for_enabled().await.ok()?;
+        wait_for_enabled(&mut self.session).await.ok()?;
         let header = self.header.take();
-        Some(self.session.run_with_header(&mut self.phys, header).await)
+        Some(self.session.run(&mut self.phys, header).await)
     }
 }
 

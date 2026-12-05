@@ -10,13 +10,13 @@ use std::time::Duration;
 use crate::app::{ExponentialBackOff, RetryStrategy};
 use crate::phys::PhysLayer;
 use crate::session::connection::{run_connection, Connection, OpenError};
-use crate::session::{RoleSession, Session, SessionSettings};
+use crate::session::{RoleSession, SessionSettings};
 use crate::udp::factory::UdpFactory;
 use crate::util::end::EndReason;
 use crate::util::shutdown::ShutdownListener;
 
 pub(crate) struct UdpTask<S: RoleSession> {
-    session: Session<S>,
+    session: S,
     socket: UdpLink,
 }
 
@@ -28,7 +28,7 @@ struct UdpLink {
 }
 
 impl<S: RoleSession> UdpTask<S> {
-    pub(crate) fn new(session: Session<S>, factory: UdpFactory, retry: RetryStrategy) -> Self {
+    pub(crate) fn new(session: S, factory: UdpFactory, retry: RetryStrategy) -> Self {
         Self {
             session,
             socket: UdpLink {
@@ -77,7 +77,7 @@ impl<S: RoleSession> Connection for UdpTask<S> {
 
     const CLOSE_AFTER_RETRY_WAIT: bool = false;
 
-    fn session(&mut self) -> &mut Session<S> {
+    fn session(&mut self) -> &mut S {
         &mut self.session
     }
 

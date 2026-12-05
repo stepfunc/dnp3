@@ -10,13 +10,13 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::time::Duration;
 
-use super::{RoleSession, Session, SessionSettings};
+use super::{wait_for_enabled, wait_for_retry, RoleSession, SessionSettings};
 use crate::phys::PhysLayer;
 use crate::util::end::EndReason;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 
-/// The connection-specific parts of a channel that opens a physical layer, runs a [`Session`] on
-/// it, and retries when either fails
+/// The connection-specific parts of a channel that opens a physical layer, runs a session on it,
+/// and retries when either fails
 ///
 /// Each method reports its event to the channel's listener, if it has one.
 pub(crate) trait Connection {
@@ -29,7 +29,7 @@ pub(crate) trait Connection {
     /// Keep the physical layer open until the wait after a failed session ends
     const CLOSE_AFTER_RETRY_WAIT: bool = true;
 
-    fn session(&mut self) -> &mut Session<Self::Role>;
+    fn session(&mut self) -> &mut Self::Role;
 
     /// The session is disabled
     fn disabled(&mut self) -> impl Future<Output = ()>;
@@ -68,7 +68,7 @@ async fn run_enabled<C: Connection>(connection: &mut C) -> Result<Infallible, St
             return Err(StopReason::Shutdown);
         }
         connection.disabled().await;
-        connection.session().wait_for_enabled().await?;
+        wait_for_enabled(connection.session()).await?;
     }
     loop {
         // opening can fail without waiting, and a serial port opens synchronously
@@ -79,7 +79,7 @@ async fn run_enabled<C: Connection>(connection: &mut C) -> Result<Infallible, St
             Ok(x) => x,
             Err(OpenError::Shutdown) => return Err(StopReason::Shutdown),
             Err(OpenError::Retry(delay)) => {
-                connection.session().wait_for_retry(delay).await?;
+                wait_for_retry(connection.session(), delay).await?;
                 continue;
             }
         };
@@ -92,7 +92,7 @@ async fn run_enabled<C: Connection>(connection: &mut C) -> Result<Infallible, St
         // dropped here, or after the wait
         let _phys = C::CLOSE_AFTER_RETRY_WAIT.then_some(phys);
         if !delay.is_zero() {
-            connection.session().wait_for_retry(delay).await?;
+            wait_for_retry(connection.session(), delay).await?;
         }
     }
 }
