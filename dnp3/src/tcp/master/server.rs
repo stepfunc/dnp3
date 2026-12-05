@@ -21,7 +21,7 @@ use crate::link::{LinkConfig, LinkErrorMode};
 use crate::master::session::task::MasterTask;
 use crate::master::{MasterApplication, MasterChannel, MasterChannelConfig};
 use crate::phys::{PhysLayer, Socket};
-use crate::session::Session;
+use crate::session::{Session, SessionSettings};
 use crate::tcp::accept::{Acceptor, Listen};
 use crate::tcp::no_delay::configure_no_delay;
 use crate::tcp::{ServerHandle, TcpServer};
@@ -589,7 +589,11 @@ impl<A: MasterApplication> SessionTask<A> {
     /// Wait to be enabled, then run the session. Returns nothing if shut down while waiting.
     async fn serve(&mut self) -> Option<RunError> {
         self.session.wait_for_enabled().await.ok()?;
-        Some(self.session.run(&mut self.phys).await)
+        Some(
+            self.session
+                .run(&mut self.phys, SessionSettings::default())
+                .await,
+        )
     }
 }
 

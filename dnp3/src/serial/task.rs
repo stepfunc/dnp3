@@ -14,7 +14,7 @@ use crate::app::{ExponentialBackOff, Listener};
 use crate::phys::PhysLayer;
 use crate::serial::{PortState, SerialPort, SerialSettings};
 use crate::session::connection::{run_connection, Connection, OpenError};
-use crate::session::{RoleSession, Session};
+use crate::session::{RoleSession, Session, SessionSettings};
 use crate::util::end::EndReason;
 use crate::util::shutdown::ShutdownListener;
 
@@ -105,9 +105,13 @@ impl<S: RoleSession> Connection for SerialTask<S> {
         self.port.listener.update(PortState::Disabled).get().await;
     }
 
-    async fn open(&mut self) -> Result<(PhysLayer, ()), OpenError> {
+    async fn open(&mut self) -> Result<(PhysLayer, (), SessionSettings), OpenError> {
         let shutdown = self.session.shutdown_listener();
-        Ok((self.port.open(&shutdown).await?, ()))
+        Ok((
+            self.port.open(&shutdown).await?,
+            (),
+            SessionSettings::default(),
+        ))
     }
 
     async fn failed(&mut self, _: (), err: EndReason) -> Duration {

@@ -197,8 +197,14 @@ impl CoreHarness {
 
         let mut database = DatabaseOwner::new(database);
         let max_read_selection = database.with_database(|db| db.max_read_selection());
-        let mut core =
-            OutstationCore::new(&config, database, max_read_selection, application, start);
+        let mut core = OutstationCore::new(
+            &config,
+            PhysAddr::NONE,
+            database,
+            max_read_selection,
+            application,
+            start,
+        );
         core.set_decode_level(DECODE_LEVEL);
         let source = FragmentAddr {
             link: config.master_address,

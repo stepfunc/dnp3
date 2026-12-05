@@ -108,7 +108,7 @@ impl<A: OutstationApplication> SessionAdapter<A> {
         // while keeping writes and idle waits cancellable.
         Ok(self
             .task
-            .run_until(io, self.inbox.next())
+            .run_until(io, None, self.inbox.next())
             .await?
             .ok_or(Shutdown)?)
     }

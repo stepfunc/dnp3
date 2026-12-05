@@ -8,7 +8,7 @@ use crate::app::Listener;
 use crate::link::EndpointAddress;
 use crate::phys::PhysLayer;
 use crate::session::connection::{run_connection, Connection, OpenError};
-use crate::session::{RoleSession, Session};
+use crate::session::{RoleSession, Session, SessionSettings};
 use crate::tcp::no_delay::configure_no_delay;
 use crate::tcp::{
     ClientConnectionHandler, ClientState, ConnectionInfo, EndpointInner, PostConnectionHandler,
@@ -48,6 +48,9 @@ struct ClientLink {
     post_connection: PostConnectionHandler,
     no_delay: bool,
     listener: Box<dyn Listener<ClientState>>,
+    /// The master address of the last successful open whose handler supplied one: it lasts until
+    /// a later successful open supplies another
+    master_address: Option<EndpointAddress>,
 }
 
 /// A connection the handler's endpoint accepted
@@ -55,8 +58,6 @@ struct Connected {
     phys: PhysLayer,
     addr: SocketAddr,
     hostname: Option<Arc<String>>,
-    /// the master address the handler set for this connection, if any
-    master_address: Option<EndpointAddress>,
 }
 
 impl<S: RoleSession> ClientTask<S> {
@@ -70,6 +71,7 @@ impl<S: RoleSession> ClientTask<S> {
                 post_connection: client.post_connection,
                 no_delay: client.no_delay,
                 listener: client.listener,
+                master_address: None,
             },
         }
     }
@@ -110,11 +112,11 @@ impl ClientLink {
             if let Some((phys, addr, hostname)) = self.connect_to_endpoint(conn_info).await {
                 self.connect_handler
                     .connected(addr, hostname.as_ref().map(|x| x.as_str()));
+                self.master_address = master_address.or(self.master_address);
                 return Ok(Connected {
                     phys,
                     addr,
                     hostname,
-                    master_address,
                 });
             }
         }
@@ -248,13 +250,17 @@ impl<S: RoleSession> Connection for ClientTask<S> {
         self.link.listener.update(ClientState::Disabled).get().await;
     }
 
-    async fn open(&mut self) -> Result<(PhysLayer, Self::Peer), OpenError> {
+    async fn open(&mut self) -> Result<(PhysLayer, Self::Peer, SessionSettings), OpenError> {
         let shutdown = self.session.shutdown_listener();
         let connected = self.link.open(shutdown).await?;
-        if let Some(address) = connected.master_address {
-            self.session.change_master_address(address);
-        }
-        Ok((connected.phys, (connected.addr, connected.hostname)))
+        let settings = SessionSettings {
+            master_address: self.link.master_address,
+        };
+        Ok((
+            connected.phys,
+            (connected.addr, connected.hostname),
+            settings,
+        ))
     }
 
     async fn failed(&mut self, peer: Self::Peer, err: EndReason) -> Duration {

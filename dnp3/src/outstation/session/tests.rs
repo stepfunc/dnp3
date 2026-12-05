@@ -45,7 +45,7 @@ use crate::transport::{
 };
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
-use crate::util::test_support::{poll_once, watchdog, NullApplication};
+use crate::util::test_support::{poll_once, watchdog, NullApplication, WallClockBound};
 
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(10);
 const MASTER: EndpointAddress = EndpointAddress::raw(1);
@@ -216,6 +216,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
 
     let mut core = OutstationCore::new(
         &config,
+        PhysAddr::NONE,
         db.clone(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         info.clone(),
@@ -325,6 +326,7 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
     let info = RecordingInfo::default();
     let mut core = OutstationCore::new(
         &base_config(),
+        PhysAddr::NONE,
         three_frames_of_events(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         info.clone(),
@@ -394,6 +396,7 @@ fn every_frame_of_a_solicited_response_goes_to_the_master_that_asked() {
     config.respond_to_any_master = true;
     let mut core = OutstationCore::new(
         &config,
+        PhysAddr::NONE,
         three_frames_of_events(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         NullApplication,
@@ -423,6 +426,50 @@ fn every_frame_of_a_solicited_response_goes_to_the_master_that_asked() {
     }
 }
 
+// catches a `begin_session` that doesn't reset first, so a transmission half written in one session
+// continues in the next with its old transport sequence; one that keeps the earlier master; and a
+// destination that loses the remote the core was built with
+#[test]
+fn begin_session_drops_a_half_written_transmission_and_starts_with_the_new_master() {
+    let _bound = WallClockBound::new();
+    let clock = TestClock::new();
+    let mut config = base_config();
+    config.unsolicited = true;
+    let remote = udp_peer(4);
+    let mut core = OutstationCore::new(
+        &config,
+        remote,
+        three_frames_of_events(),
+        DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
+        NullApplication,
+        clock.monotonic(),
+    );
+
+    // the first frame of the response to a READ from a UDP master is written
+    let master = FragmentAddr {
+        link: MASTER,
+        phys: udp_peer(2),
+    };
+    run_sync_input(&mut core, &clock, fragment_from(master, &READ_CLASS_1));
+    let Output::Transmit(tx) = core.poll(clock.now()) else {
+        panic!("expected the first frame");
+    };
+    assert!(tx.written(clock.now()).is_some());
+
+    let new_master = EndpointAddress::raw(2);
+    core.begin_session(new_master);
+
+    // the null unsolicited response to the new master, with the first transport sequence
+    let Output::Transmit(tx) = core.poll(clock.now()) else {
+        panic!("expected the null unsolicited response");
+    };
+    let (frame, destination) = offered(&tx);
+    assert_eq!(frame[4..6], new_master.raw_value().to_le_bytes());
+    assert_eq!(destination, remote);
+    // FIR and FIN with transport sequence 0, then the application control and UNSOLICITED_RESPONSE
+    assert_eq!(frame[10..13], [0xC0, 0xF0, 0x82]);
+}
+
 #[test]
 fn multi_fragment_continuation_updates_confirm_wait_and_survives_noop_input() {
     let clock = TestClock::new();
@@ -450,6 +497,7 @@ fn multi_fragment_continuation_updates_confirm_wait_and_survives_noop_input() {
 
     let mut core = OutstationCore::new(
         &config,
+        PhysAddr::NONE,
         db,
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         NullApplication,
@@ -516,6 +564,7 @@ fn static_final_continuation_fragment_does_not_hold_confirm_wait() {
 
     let mut core = OutstationCore::new(
         &config,
+        PhysAddr::NONE,
         owner,
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         NullApplication,
@@ -577,6 +626,7 @@ fn dropped_in_flight_handle_input_resets_core_and_db_on_next_poll_and_input() {
 
         let mut core = OutstationCore::new(
             &config,
+            PhysAddr::NONE,
             db.clone(),
             DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
             PendingAttrApp,
@@ -889,6 +939,7 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
     let callbacks = ReentrantCallbacks::new(db.clone(), called.clone());
     let mut core = OutstationCore::new(
         &config,
+        PhysAddr::NONE,
         db.clone(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         callbacks,
@@ -1038,8 +1089,13 @@ fn new_stalled_write_task() -> (
     let database = DatabaseOwner::new(DatabaseConfig::new(EventBufferConfig::all_types(5)));
     let (setup, handle) = OutstationSetup::new(config, database, DecodeLevel::nothing());
 
-    let task =
-        OutstationTask::with_transport(Enabled::Yes, LinkConfig::test(), setup, NullApplication);
+    let task = OutstationTask::with_transport(
+        Enabled::Yes,
+        LinkConfig::test(),
+        PhysAddr::NONE,
+        setup,
+        NullApplication,
+    );
 
     // Duplex buffer smaller than a 17-byte NULL unsolicited link frame so the write stalls.
     let (stream, peer) = tokio::io::duplex(4);
@@ -1052,7 +1108,7 @@ async fn stalled_write_is_cancelled_immediately_by_run_until() {
         let (mut task, _handle, mut phys, _peer) = new_stalled_write_task();
         let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<u32>();
         let driver = tokio::spawn(async move {
-            let res = task.run_until(&mut phys, cancel_rx).await;
+            let res = task.run_until(&mut phys, None, cancel_rx).await;
             (task, res)
         });
 
@@ -1069,7 +1125,8 @@ async fn stalled_write_is_cancelled_immediately_by_run_until() {
         let (stream, mut peer) = tokio::io::duplex(64);
         let mut phys2 = PhysLayer::duplex(stream);
         let (cancel_tx2, cancel_rx2) = tokio::sync::oneshot::channel::<()>();
-        let driver2 = tokio::spawn(async move { task.run_until(&mut phys2, cancel_rx2).await });
+        let driver2 =
+            tokio::spawn(async move { task.run_until(&mut phys2, None, cancel_rx2).await });
 
         let mut buf = [0u8; 17];
         tokio::io::AsyncReadExt::read_exact(&mut peer, &mut buf)
@@ -1087,7 +1144,7 @@ async fn stalled_write_is_cancelled_immediately_by_shutdown_and_disable() {
     for expected in [StopReason::Shutdown, StopReason::Disable] {
         watchdog(async move {
             let (mut task, handle, mut phys, _peer) = new_stalled_write_task();
-            let driver = tokio::spawn(async move { task.run(&mut phys).await });
+            let driver = tokio::spawn(async move { task.run(&mut phys, None).await });
 
             tokio::time::sleep(Duration::from_millis(10)).await;
             assert!(!driver.is_finished());
@@ -1155,6 +1212,7 @@ fn input_dropped_during_an_operate_clears_the_repeat_history() {
     let app = StuckOperate::default();
     let mut core = OutstationCore::new(
         &base_config(),
+        PhysAddr::NONE,
         new_db(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         app.clone(),
@@ -1187,6 +1245,7 @@ fn a_reset_right_after_a_select_ends_its_selection() {
     let clock = TestClock::new();
     let mut core = OutstationCore::new(
         &base_config(),
+        PhysAddr::NONE,
         new_db(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         StuckOperate::default(),
@@ -1240,6 +1299,7 @@ fn core_runs_a_borrowed_application_that_is_not_send() {
         };
         let mut core = OutstationCore::new(
             &base_config(),
+            PhysAddr::NONE,
             new_db(),
             DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
             app,
@@ -1260,6 +1320,7 @@ fn handle_input_future_fits_its_budget() {
     let clock = TestClock::new();
     let mut core = OutstationCore::new(
         &base_config(),
+        PhysAddr::NONE,
         new_db(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         NullApplication,

@@ -334,7 +334,7 @@ mod tests {
     use crate::master::session::task::MasterTask;
     use crate::master::MasterChannelConfig;
     use crate::phys::PhysLayer;
-    use crate::session::Session;
+    use crate::session::{Session, SessionSettings};
     use crate::util::lifecycle::Enabled;
     use crate::util::test_support::{MASTER_REPLY, OUTSTATION_REQUEST};
     use std::time::Duration;
@@ -646,7 +646,7 @@ mod tests {
             .unwrap();
 
         tokio::select! {
-            err = session.run(&mut phys) => panic!("the session ended: {err:?}"),
+            err = session.run(&mut phys, SessionSettings::default()) => panic!("the session ended: {err:?}"),
             sent = tokio::time::timeout(Duration::from_secs(1), remote.sent.recv()) => {
                 assert_eq!(sent, Ok(Some((MASTER_REPLY.to_vec(), peer()))));
             }

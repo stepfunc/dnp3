@@ -10,7 +10,7 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::time::Duration;
 
-use super::{RoleSession, Session};
+use super::{RoleSession, Session, SessionSettings};
 use crate::phys::PhysLayer;
 use crate::util::end::EndReason;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
@@ -34,8 +34,11 @@ pub(crate) trait Connection {
     /// The session is disabled
     fn disabled(&mut self) -> impl Future<Output = ()>;
 
-    /// Open the physical layer, or fail with the delay before trying again or with shutdown
-    fn open(&mut self) -> impl Future<Output = Result<(PhysLayer, Self::Peer), OpenError>>;
+    /// Open the physical layer, with the settings of the session it runs, or fail with the delay
+    /// before trying again or with shutdown
+    fn open(
+        &mut self,
+    ) -> impl Future<Output = Result<(PhysLayer, Self::Peer, SessionSettings), OpenError>>;
 
     /// The session failed, returning the delay before opening again, which can be zero
     fn failed(&mut self, peer: Self::Peer, err: EndReason) -> impl Future<Output = Duration>;
@@ -72,7 +75,7 @@ async fn run_enabled<C: Connection>(connection: &mut C) -> Result<Infallible, St
         if connection.session().is_shutdown() {
             return Err(StopReason::Shutdown);
         }
-        let (mut phys, peer) = match connection.open().await {
+        let (mut phys, peer, settings) = match connection.open().await {
             Ok(x) => x,
             Err(OpenError::Shutdown) => return Err(StopReason::Shutdown),
             Err(OpenError::Retry(delay)) => {
@@ -80,7 +83,7 @@ async fn run_enabled<C: Connection>(connection: &mut C) -> Result<Infallible, St
                 continue;
             }
         };
-        let err = match connection.session().run(&mut phys).await {
+        let err = match connection.session().run(&mut phys, settings).await {
             RunError::Stop(reason) => return Err(reason),
             RunError::Link(fault) => EndReason::Link(fault),
             RunError::Io(fault) => EndReason::Io(fault),

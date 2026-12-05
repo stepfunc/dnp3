@@ -168,7 +168,13 @@ impl PhysLayerKind {
                         tracing::info_span!("dnp3-outstation-tcp-client", "endpoint" = ?name)
                     };
                     let link_config = LinkConfig::stream(client.link_error_mode);
-                    let session = session(Enabled::No, link_config, setup, application);
+                    let session = Session::with_transport(
+                        Enabled::No,
+                        link_config,
+                        PhysAddr::NONE,
+                        setup,
+                        application,
+                    );
                     ClientTask::new(AnySession::new(session), client)
                         .run()
                         .instrument(span)
@@ -177,7 +183,13 @@ impl PhysLayerKind {
                 #[cfg(feature = "serial")]
                 Self::Serial(port, held) => {
                     let span = tracing::info_span!("dnp3-outstation-serial", "port" = ?port.path);
-                    let session = session(Enabled::Yes, LinkConfig::serial(), setup, application);
+                    let session = Session::with_transport(
+                        Enabled::Yes,
+                        LinkConfig::serial(),
+                        PhysAddr::NONE,
+                        setup,
+                        application,
+                    );
                     crate::serial::task::SerialTask::new(port, held, AnySession::new(session))
                         .run()
                         .instrument(span)
@@ -186,20 +198,28 @@ impl PhysLayerKind {
                 Self::Udp(config) => {
                     let span =
                         tracing::info_span!("dnp3-outstation-udp", "endpoint" = ?config.local);
-                    // the session is borrowed in a block, which keeps the future from holding it
-                    // beside the task it moves into
-                    let task = {
-                        let mut session =
-                            session(Enabled::Yes, config.link_config(), setup, application);
-                        session.set_destination(PhysAddr::from(config.remote));
-                        UdpTask::new(AnySession::new(session), config.factory(), config.retry)
-                    };
-                    task.run().instrument(span).await
+                    let session = Session::with_transport(
+                        Enabled::Yes,
+                        config.link_config(),
+                        PhysAddr::from(config.remote),
+                        setup,
+                        application,
+                    );
+                    UdpTask::new(AnySession::new(session), config.factory(), config.retry)
+                        .run()
+                        .instrument(span)
+                        .await
                 }
                 Self::Server(route) => {
-                    // as above, a block keeps the borrowed session out of the future
+                    // a block keeps the borrowed session out of the future
                     let (adapter, span) = {
-                        let session = session(Enabled::Yes, route.link_config, setup, application);
+                        let session = Session::with_transport(
+                            Enabled::Yes,
+                            route.link_config,
+                            PhysAddr::NONE,
+                            setup,
+                            application,
+                        );
                         let span = route.span(session.outstation_address().raw_value());
                         (route.into_adapter(session), span)
                     };
@@ -208,15 +228,6 @@ impl PhysLayerKind {
             }
         }
     }
-}
-
-fn session<A: OutstationApplication>(
-    enabled: Enabled,
-    link_config: LinkConfig,
-    setup: OutstationSetup,
-    application: A,
-) -> Session<A> {
-    Session::with_transport(enabled, link_config, setup, application)
 }
 
 #[cfg(test)]

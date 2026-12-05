@@ -22,6 +22,13 @@ use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::shutdown::ShutdownListener;
 use std::time::Duration;
 
+/// What a connection supplies for the session it opens, apart from the physical layer
+#[derive(Default, Copy, Clone, Debug)]
+pub(crate) struct SessionSettings {
+    /// The outstation's master address for this session instead of the configured one
+    pub(crate) master_address: Option<EndpointAddress>,
+}
+
 /// What the shared connection code needs from a master or outstation session
 pub(crate) trait RoleSession {
     fn enabled(&self) -> Enabled;
@@ -32,13 +39,14 @@ pub(crate) trait RoleSession {
     /// An observer of the shutdown signal, for waits that don't poll the session
     fn shutdown_listener(&self) -> ShutdownListener;
 
-    fn change_master_address(&mut self, _address: EndpointAddress) {
-        tracing::warn!("Attempted to change master address on a master session. This feature is only supported for outstation clients.");
-    }
-
     fn process_next_message(&mut self) -> impl Future<Output = Result<(), StopReason>>;
 
-    fn run(&mut self, io: &mut PhysLayer) -> impl Future<Output = RunError>;
+    /// Run a session on the physical layer `io` that a connection opened with `settings`
+    fn run(
+        &mut self,
+        io: &mut PhysLayer,
+        settings: SessionSettings,
+    ) -> impl Future<Output = RunError>;
 
     /// End the session for good once it has stopped: requests still queued fail with `Shutdown`
     fn finish(self) -> impl Future<Output = ()>;
@@ -61,7 +69,14 @@ impl<A: MasterApplication> RoleSession for MasterTask<A> {
         self.process_next_message()
     }
 
-    fn run(&mut self, io: &mut PhysLayer) -> impl Future<Output = RunError> {
+    fn run(
+        &mut self,
+        io: &mut PhysLayer,
+        settings: SessionSettings,
+    ) -> impl Future<Output = RunError> {
+        if settings.master_address.is_some() {
+            tracing::warn!("Attempted to change master address on a master session. This feature is only supported for outstation clients.");
+        }
         self.run(io)
     }
 
@@ -83,16 +98,16 @@ impl<A: OutstationApplication> RoleSession for OutstationTask<A> {
         self.shutdown_listener()
     }
 
-    fn change_master_address(&mut self, address: EndpointAddress) {
-        self.change_master_address(address);
-    }
-
     fn process_next_message(&mut self) -> impl Future<Output = Result<(), StopReason>> {
         self.process_next_message()
     }
 
-    fn run(&mut self, io: &mut PhysLayer) -> impl Future<Output = RunError> {
-        self.run(io)
+    fn run(
+        &mut self,
+        io: &mut PhysLayer,
+        settings: SessionSettings,
+    ) -> impl Future<Output = RunError> {
+        self.run(io, settings.master_address)
     }
 
     fn finish(self) -> impl Future<Output = ()> {
@@ -111,10 +126,6 @@ pub(crate) struct Session<S: RoleSession> {
 impl<S: RoleSession> Session<S> {
     pub(crate) fn new(inner: S) -> Self {
         Self { inner }
-    }
-
-    pub(crate) fn change_master_address(&mut self, address: EndpointAddress) {
-        self.inner.change_master_address(address);
     }
 
     /// True once shutdown is requested, or every handle is dropped
@@ -140,8 +151,8 @@ impl<S: RoleSession> Session<S> {
         self.inner.process_next_message().await
     }
 
-    pub(crate) async fn run(&mut self, io: &mut PhysLayer) -> RunError {
-        self.inner.run(io).await
+    pub(crate) async fn run(&mut self, io: &mut PhysLayer, settings: SessionSettings) -> RunError {
+        self.inner.run(io, settings).await
     }
 
     pub(crate) async fn wait_for_enabled(&mut self) -> Result<(), Shutdown> {

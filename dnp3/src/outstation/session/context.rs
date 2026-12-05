@@ -24,8 +24,8 @@ pub(super) struct SessionContext<A: OutstationApplication, D: DatabaseAccess> {
     pub(super) config: SessionConfig,
     pub(super) parse_options: ParseOptions,
     /// Where unsolicited responses and link status requests go, read for each of their frames.
-    /// The driver sets it between communication sessions only, so a transmission's frames all go
-    /// to the same place
+    /// Its link address changes only when a communication session begins, which drops any staged
+    /// transmission, so a transmission's frames all go to the same place
     pub(super) destination: FragmentAddr,
     pub(super) state: SessionState,
     pub(super) keep_alive: KeepAlive,
@@ -38,6 +38,7 @@ pub(super) struct SessionContext<A: OutstationApplication, D: DatabaseAccess> {
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     pub(super) fn new(
         config: &OutstationConfig,
+        remote: PhysAddr,
         db: D,
         max_read_selection: u16,
         application: A,
@@ -46,7 +47,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         let state = SessionState::new(max_read_selection, config.unsolicited);
         let destination = FragmentAddr {
             link: config.master_address,
-            phys: PhysAddr::NONE,
+            phys: remote,
         };
         Self {
             config: SessionConfig::from(config),
@@ -77,9 +78,15 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         self.now >= target
     }
 
+    /// Reset the session state and the database, as when a session ends
     pub(super) fn reset(&mut self) {
-        self.db.with_database(|db| db.reset());
+        self.reset_database();
         self.state.reset();
+    }
+
+    /// Re-arm the events and selections the session left in the database
+    pub(super) fn reset_database(&mut self) {
+        self.db.with_database(|db| db.reset());
     }
 
     pub(super) fn required_master_address(&self) -> Option<EndpointAddress> {

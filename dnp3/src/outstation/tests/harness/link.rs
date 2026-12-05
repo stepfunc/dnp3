@@ -23,7 +23,7 @@ use crate::outstation::tests::harness::{
     EventReceiver, MockOutstationApplication,
 };
 use crate::outstation::OutstationHandle;
-use crate::phys::PhysLayer;
+use crate::phys::{PhysAddr, PhysLayer};
 use crate::util::end::IoFault;
 use crate::util::lifecycle::{Enabled, RunError};
 
@@ -68,7 +68,7 @@ fn spawn_session(mut task: LinkTask) -> (sfio_tokio_mock_io::Handle, Session) {
     let (io, io_handle) = sfio_tokio_mock_io::mock();
     let session = tokio::spawn(async move {
         let mut io = PhysLayer::mock(io);
-        let err = task.run(&mut io).await;
+        let err = task.run(&mut io, None).await;
         (task, err)
     });
     (io_handle, session)
@@ -92,7 +92,13 @@ impl LinkHarness {
         let (settings, application) = MockOutstationApplication::create(sender);
         let database = DatabaseOwner::new(default_database());
         let (setup, handle) = OutstationSetup::new(config, database, level);
-        let task = LinkTask::with_transport(Enabled::Yes, LinkConfig::test(), setup, application);
+        let task = LinkTask::with_transport(
+            Enabled::Yes,
+            LinkConfig::test(),
+            PhysAddr::NONE,
+            setup,
+            application,
+        );
         let (io, session) = spawn_session(task);
         Self {
             io,
