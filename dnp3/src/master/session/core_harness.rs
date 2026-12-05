@@ -44,7 +44,7 @@ use std::time::Duration;
 use super::core::{MasterCore, SessionStart};
 use crate::app::{BufferSize, FunctionCode, Period, Permissions, Sequence, Timeout, Timestamp};
 use crate::decode::{AppDecodeLevel, CoreDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
-use crate::link::constant::{LINK_HEADER_LENGTH, MAX_APP_BYTES_PER_FRAME};
+use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::{ControlField, Header};
 use crate::link::{test_data, EndpointAddress, LinkConfig, LinkRole};
 use crate::master::association::{AssociationConfig, AssociationMap};
@@ -69,12 +69,12 @@ use crate::master::{
 use crate::phys::PhysAddr;
 use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence as TransportSequence;
-use crate::transport::real::token::{Input, Output, ReadStep, Transmit};
+use crate::transport::real::token::{Input, Output, Transmit};
 use crate::transport::real::writer::fragment_frames;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::div_ceil;
 use crate::util::end::EndReason;
-use crate::util::test_support::{poll_once, Progress, Sent, WallClockBound};
+use crate::util::test_support::{feed, poll_once, FrameCollector, Progress, Sent, WallClockBound};
 
 /// The address of the association's outstation
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
@@ -694,42 +694,17 @@ pub(super) fn link_status_from(source: EndpointAddress) -> Vec<u8> {
 }
 
 /// Poll `core` at `now`, which must have nothing to send, and feed its read arm `bytes`, read from
-/// a stream as many at a time as it lends space for, until it yields input or has read them all
-/// without any. Fails if the core replies to them or closes the session
+/// a stream, until it yields input or has read them all without any
 pub(super) fn read_input<'a, A: MasterApplication, S: Completions>(
     core: &'a mut MasterCore<A, S>,
     now: Now,
-    mut bytes: &[u8],
+    bytes: &[u8],
 ) -> Option<Input<'a, MasterCore<A, S>>> {
-    let Output::Wait { mut read, .. } = core.poll(now) else {
+    let Output::Wait { read, .. } = core.poll(now) else {
         panic!("the master had something to send before the bytes arrived");
     };
-    loop {
-        read = match read.step() {
-            ReadStep::Read(mut space) => {
-                if bytes.is_empty() {
-                    return None;
-                }
-                let count = space
-                    .space()
-                    .iter_mut()
-                    .zip(bytes)
-                    .map(|(dest, src)| *dest = *src)
-                    .count();
-                bytes = bytes.get(count..).unwrap_or_default();
-                space.received(count, PhysAddr::NONE)
-            }
-            ReadStep::Input(input) => return Some(input),
-            ReadStep::Reply(_) => panic!("unexpected link-layer reply"),
-            ReadStep::Close(fault) => panic!("the master closed the session: {fault}"),
-        };
-    }
+    feed(read, bytes, PhysAddr::NONE)
 }
-
-/// The link control field of each frame the master sends: DIR and PRM set, and the function of
-/// unconfirmed user data or of a link status request
-const UNCONFIRMED_USER_DATA: u8 = 0xC4;
-const REQUEST_LINK_STATUS: u8 = 0xC9;
 
 /// Write each frame of the transmission whose first frame `tx` offers at `now`, polling the core
 /// at `now` for the frames after the first, as a driver writing them would, and return the
@@ -746,45 +721,18 @@ pub(super) fn write_transmission<A: MasterApplication, S: Completions>(
         Some((None, _)) => 1,
         None => panic!("the master offered a frame of nothing it's sending"),
     };
-    let mut to = None;
-    let mut fragment = Vec::new();
-    for count in 1..=most {
+    let mut frames = FrameCollector::new(LinkRole::Master, most);
+    loop {
         let frame = tx.bytes().bytes.to_vec();
         let core = tx.written(now);
-        let ended = core.is_none();
-        let destination = EndpointAddress::raw(u16::from_le_bytes([frame[4], frame[5]]));
-        assert_eq!(
-            *to.get_or_insert(destination),
-            destination,
-            "the frames of a transmission went to different outstations"
-        );
-        match test_data::user_data(&frame) {
-            None => {
-                assert_eq!(frame.len(), LINK_HEADER_LENGTH);
-                assert_eq!(frame[3], REQUEST_LINK_STATUS);
-                assert_eq!(count, 1, "a link status request interrupted a fragment");
-                assert!(ended, "a link status request didn't end its transmission");
-                return (destination, Sent::LinkStatusRequest);
-            }
-            Some((header, data)) => {
-                assert_eq!(frame[3], UNCONFIRMED_USER_DATA);
-                assert_eq!(header.fir, count == 1, "FIR isn't on the first frame alone");
-                assert_eq!(
-                    ended, header.fin,
-                    "FIN disagrees with the end of the transmission"
-                );
-                fragment.extend(data);
-            }
+        if let Some(transmission) = frames.collect(&frame, core.is_none()) {
+            return transmission;
         }
-        let Some(core) = core else {
-            return (destination, Sent::Fragment(fragment));
-        };
-        let Output::Transmit(next) = core.poll(now) else {
+        let Some(Output::Transmit(next)) = core.map(|core| core.poll(now)) else {
             panic!("the master stopped offering frames with a transmission partly written");
         };
         tx = next;
     }
-    panic!("a transmission took more than the {most} frames its fragment occupies");
 }
 
 /// A test examines everything the master sent, unless it already failed

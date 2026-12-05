@@ -7,11 +7,11 @@
 //! A synchronous harness over [`OutstationCore`], driven only through its entry points
 //!
 //! The harness frames each request fragment into link frames from the master and feeds them to the
-//! core's read arm, as a driver reading them would, and records what the core transmits in order, collecting the frames of each response into its fragment. After
-//! every step it polls the core until the core waits, so a test sees every response and callback a
-//! step causes as soon as the step returns. A test examines each response before it sends the next
-//! request, and everything the outstation sent and every callback it made before the harness
-//! drops.
+//! core's read arm, as a driver reading them would, and records what the core transmits in order,
+//! collecting the frames of each response into its fragment. After every step it polls the core
+//! until the core waits, so a test sees every response and callback a step causes as soon as the
+//! step returns. A test examines each response before it sends the next request, and everything
+//! the outstation sent and every callback it made before the harness drops.
 //!
 //! Time is the mock application's test clock. It moves only when a test advances it, or when a
 //! control callback with a delay advances it the way a slow application would use up time. The
@@ -23,9 +23,9 @@
 //! first of a response, which are bounded by the most frames a response of the configured sizes
 //! needs. A deadline already due when the core returns it is polled at once, as a driver would, so
 //! a core that keeps returning one uses up that budget too. A step also fails when the core waits
-//! with a response partly sent, or when the end of a transmission that `written` reports disagrees
-//! with the frame's FIN. The harness also bounds the test's wall-clock time, for a call that never
-//! returns.
+//! with a response partly sent, or writes a frame the [`FrameCollector`] rejects, such as one whose
+//! FIN disagrees with the end of the transmission that `written` reports. The harness also bounds
+//! the test's wall-clock time, for a call that never returns.
 //!
 //! [`POLLS_PER_INSTANT`]: crate::util::test_support::POLLS_PER_INSTANT
 
@@ -42,7 +42,7 @@ use crate::app::control::CommandStatus;
 use crate::decode::{AppDecodeLevel, CoreDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::BroadcastConfirmMode;
-use crate::link::{test_data, EndpointAddress, LinkConfig, LinkRole};
+use crate::link::{EndpointAddress, LinkConfig, LinkRole};
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{Database, DatabaseAccess, DatabaseConfig, DatabaseOwner};
 use crate::outstation::tests::harness::{
@@ -55,13 +55,13 @@ use crate::outstation::BufferState;
 use crate::phys::PhysAddr;
 use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence;
-use crate::transport::real::token::{Input, Output, ReadStep};
+use crate::transport::real::token::{Input, Output};
 use crate::transport::real::writer::fragment_frames;
 use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::div_ceil;
 use crate::util::end::{EndReason, IoFault};
-use crate::util::test_support::{poll_once, Progress, Sent, WallClockBound};
+use crate::util::test_support::{feed, poll_once, FrameCollector, Progress, Sent, WallClockBound};
 
 /// the decode level the core logs at: requests and responses in the most detail, frames not at all
 const DECODE_LEVEL: CoreDecodeLevel = CoreDecodeLevel {
@@ -84,8 +84,9 @@ pub(crate) struct CoreHarness {
     seq: Sequence,
     /// what the core transmitted that the test hasn't looked at yet, oldest first
     sent: VecDeque<Sent>,
-    /// the most frames a response needs, from the largest configured response size
-    frames_per_response: usize,
+    /// collects the frames of each transmission, of up to the most frames a response of the
+    /// largest configured size needs
+    frames: FrameCollector,
     /// the deadline the core returned when it last waited
     deadline: Option<MonotonicTime>,
     events: EventReceiver,
@@ -135,44 +136,17 @@ pub(super) fn request_frames(
 }
 
 /// Poll `core` at `now`, which must have nothing to send, and feed its read arm `bytes` read from
-/// `source`, as many at a time as it lends space for, until it yields input or has read them all
-/// without any
+/// `source`, until it yields input or has read them all without any
 pub(super) fn read_input<'a, A: OutstationApplication, D: DatabaseAccess>(
     core: &'a mut OutstationCore<A, D>,
     now: Now,
-    mut bytes: &[u8],
+    bytes: &[u8],
     source: PhysAddr,
 ) -> Option<Input<'a, OutstationCore<A, D>>> {
-    let Output::Wait { mut read, .. } = core.poll(now) else {
+    let Output::Wait { read, .. } = core.poll(now) else {
         panic!("the outstation had something to send before the bytes arrived");
     };
-    loop {
-        read = match read.step() {
-            ReadStep::Read(mut space) => {
-                if bytes.is_empty() {
-                    return None;
-                }
-                let count = space
-                    .space()
-                    .iter_mut()
-                    .zip(bytes)
-                    .map(|(dest, src)| *dest = *src)
-                    .count();
-                bytes = bytes.get(count..).unwrap_or_default();
-                space.received(count, source)
-            }
-            ReadStep::Input(input) => return Some(input),
-            ReadStep::Reply(_) => panic!("unexpected link-layer reply"),
-            ReadStep::Close(fault) => panic!("the outstation closed the session: {fault}"),
-        };
-    }
-}
-
-/// The frames of a response the core hasn't written the last frame of
-#[derive(Debug, Default, PartialEq)]
-struct Partial {
-    data: Vec<u8>,
-    frames: usize,
+    feed(read, bytes, source)
 }
 
 /// The time on the test clock
@@ -239,7 +213,12 @@ impl CoreHarness {
             outstation: config.outstation_address,
             seq: Sequence::default(),
             sent: VecDeque::new(),
-            frames_per_response: div_ceil::<MAX_APP_BYTES_PER_FRAME>(largest),
+            frames: FrameCollector::new(
+                LinkRole::Outstation {
+                    self_address: config.self_address,
+                },
+                div_ceil::<MAX_APP_BYTES_PER_FRAME>(largest),
+            ),
             deadline: None,
             events,
             _bound: bound,
@@ -353,18 +332,16 @@ impl CoreHarness {
     /// Poll the core, recording each transmission and reporting each of its frames written at the
     /// time on the clock then, until the core waits for a deadline not yet due, or none
     fn run_until_idle(&mut self, progress: &mut Progress) {
-        let mut partial = Partial::default();
         loop {
             let now = read_clock(&self.application_data);
             // the next frame of a response is progress, bounded by the response's size instead
-            if partial.frames == 0 {
+            if self.frames.is_empty() {
                 progress.poll_at(now);
             }
             match self.core.poll(at(now)) {
                 Output::Wait { deadline, .. } => {
-                    assert_eq!(
-                        partial,
-                        Partial::default(),
+                    assert!(
+                        self.frames.is_empty(),
                         "the outstation waited with a response partly sent"
                     );
                     if Progress::waits(deadline, now) {
@@ -375,39 +352,9 @@ impl CoreHarness {
                 Output::Transmit(tx) => {
                     let frame = tx.bytes().bytes.to_vec();
                     let ended = tx.written(at(read_clock(&self.application_data))).is_none();
-                    self.collect(&frame, ended, &mut partial);
-                }
-            }
-        }
-    }
-
-    /// Record a frame the core wrote, which `ended` its transmission or not: a link status
-    /// request, or a segment of a response, which is recorded once its last segment is
-    fn collect(&mut self, frame: &[u8], ended: bool, partial: &mut Partial) {
-        match test_data::user_data(frame) {
-            None => {
-                assert_eq!(
-                    partial.frames, 0,
-                    "a link status request interrupted a response"
-                );
-                assert!(ended, "a link status request didn't end its transmission");
-                self.sent.push_back(Sent::LinkStatusRequest);
-            }
-            Some((header, data)) => {
-                assert_eq!(
-                    ended, header.fin,
-                    "FIN disagrees with the end of the transmission"
-                );
-                partial.frames = partial.frames.saturating_add(1);
-                assert!(
-                    partial.frames <= self.frames_per_response,
-                    "a response took more than {} frames",
-                    self.frames_per_response
-                );
-                partial.data.extend(data);
-                if header.fin {
-                    let response = std::mem::take(partial);
-                    self.sent.push_back(Sent::Fragment(response.data));
+                    if let Some((_, sent)) = self.frames.collect(&frame, ended) {
+                        self.sent.push_back(sent);
+                    }
                 }
             }
         }
