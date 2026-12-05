@@ -43,15 +43,8 @@ pub(crate) struct Reply {
 pub(crate) struct Frame {
     /// what the frame passes up, if anything
     pub(crate) info: Option<FrameInfo>,
-    /// the reply the frame needs, if any
-    pub(crate) reply: Option<ReplyFrame>,
-}
-
-/// A formatted link-layer reply, and where it goes: where the frame it replies to came from
-#[derive(Copy, Clone)]
-pub(crate) struct ReplyFrame {
-    pub(crate) frame: [u8; LINK_HEADER_LENGTH],
-    pub(crate) destination: PhysAddr,
+    /// the formatted reply the frame needs, if any, which goes to where the frame came from
+    pub(crate) reply: Option<[u8; LINK_HEADER_LENGTH]>,
 }
 
 /// What [`Layer::next_frame`] reports, which [`Event::log`] logs
@@ -167,13 +160,12 @@ impl Layer {
         }
     }
 
-    pub(crate) fn seed(&mut self, seed_data: &[u8]) -> Result<(), LinkFault> {
-        self.reader.seed(seed_data)
-    }
-
-    pub(crate) fn reset(&mut self) {
+    /// Forget the link state and the bytes read, starting the read buffer over with `header` if
+    /// there is one, as if it had been read, which a session started with the header that
+    /// identified its connection processes first
+    pub(crate) fn reset(&mut self, header: Option<&[u8; LINK_HEADER_LENGTH]>) {
         self.secondary_state = SecondaryState::NotReset;
-        self.reader.reset();
+        self.reader.reset(header);
     }
 
     /// Process the next frame the reader holds, passing what to log to `log`, or return `None`
@@ -198,26 +190,23 @@ impl Layer {
         let reply = reply.map(|reply| {
             let header = self.get_header(reply);
             log(Event::Replied(header));
-            ReplyFrame {
-                frame: Self::format_reply(header),
-                destination: source,
-            }
+            Self::format_reply(header)
         });
         Ok(Some(Frame { info, reply }))
     }
 
-    /// The space to read more bytes into, which [`Reader::read_space`] describes
-    pub(crate) fn read_space(&mut self, datagram_socket: bool) -> Result<&mut [u8], LogicError> {
-        self.reader.read_space(datagram_socket)
+    /// Prepare the space to read more bytes into, which [`Reader::read_space`] describes
+    pub(crate) fn prepare_read(&mut self, datagram_socket: bool) -> Result<(), LogicError> {
+        self.reader.read_space(datagram_socket).map(|_| ())
     }
 
-    /// Record that `count` bytes from `source` were read into [`Self::read_space`], as
+    /// Record that `count` bytes from `source` were read into [`Self::space`], as
     /// [`Reader::received`] does
     pub(crate) fn received(&mut self, count: usize, source: PhysAddr) -> Result<(), LogicError> {
         self.reader.received(count, source)
     }
 
-    /// The space the last [`Self::read_space`] lent
+    /// The space the last [`Self::prepare_read`] prepared
     pub(crate) fn space(&mut self) -> &mut [u8] {
         self.reader.space()
     }
@@ -1017,7 +1006,7 @@ mod test {
                         );
                     }
                     Op::EndSession => {
-                        layer.reset();
+                        layer.reset(None);
                         model = Model::NotReset;
                     }
                 }

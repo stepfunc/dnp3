@@ -22,6 +22,7 @@ use crate::master::tests::harness::{AssocInfoEventQueue, TestApp};
 use crate::master::{AssociationHandle, MasterChannel, MasterChannelConfig, MasterConfig};
 use crate::phys::PhysLayer;
 use crate::session::{Session, SessionSettings};
+use crate::transport::real::reader::ReceiveConfig;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 
@@ -167,7 +168,7 @@ impl LinkHarness {
         let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
         let task = MasterTask::new(
             Enabled::Yes,
-            LinkConfig::stream(error_mode),
+            ReceiveConfig::stream(LinkConfig::stream(error_mode)),
             MasterChannelConfig::new(config).decode_level(DecodeLevel::nothing()),
             rx,
         );

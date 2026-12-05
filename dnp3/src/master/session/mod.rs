@@ -4,14 +4,14 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! The master's application layer: a sans-I/O core and the Tokio driver that runs it.
+//! The master: a sans-I/O core and the Tokio driver that runs it.
 //!
 //! [`core::MasterCore`] owns the associations, the task in progress with its solicited response
-//! phase, the transmit buffer and the formatter of the link frames that carry it. It schedules
-//! tasks, stages requests and confirms and formats their frames, and never writes or reads a
-//! clock. [`task::MasterTask`] passes it the time, writes the frames it formats, waits for handle
-//! messages, the deadline and the transport, and passes each fragment to it, in the tracing span
-//! of the task in progress.
+//! phase, the transmit buffer, and the transport and link layers that carry what it sends and
+//! receives. It schedules tasks, stages requests and confirms, formats their frames and the link
+//! layer's replies, and parses what it reads, and never does I/O or reads a clock.
+//! [`task::MasterTask`] passes it the time, writes what it offers, reads what its read arm asks
+//! for, waits for handle messages and the deadline, and hands it the input the read arm yields.
 
 pub(crate) mod core;
 #[cfg(test)]

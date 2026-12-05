@@ -26,6 +26,7 @@ use crate::phys::PhysAddr;
 use crate::session::Session;
 use crate::tcp::client::ClientTask;
 use crate::tcp::TcpClient;
+use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::FragmentAddr;
 use crate::udp::factory::UdpFactory;
 use crate::udp::task::UdpTask;
@@ -304,31 +305,26 @@ impl<A: MasterApplication> Setup<A> {
         MasterTask { setup: self, phys }
     }
 
-    /// The master task, running a core built with the associations, whose timers start now. It's
-    /// built here, in the first poll of the master's future, so the future holds the core once
-    fn into_inner(self, link_config: LinkConfig) -> InnerMasterTask<A> {
-        let core = MasterCore::new(&self.config.master, self.associations);
-        InnerMasterTask::with_transport(
-            self.enabled,
-            TokioClock::new(),
-            core,
-            link_config,
-            self.config,
-            self.rx,
-        )
+    /// The master task, running a core built with the associations, whose timers start now,
+    /// receiving as `receive` says. It's built here, in the first poll of the master's future, so
+    /// the future holds the core once
+    fn into_inner(self, receive: ReceiveConfig) -> InnerMasterTask<A> {
+        let core = MasterCore::new(&self.config.master, receive, self.associations);
+        InnerMasterTask::with_core(self.enabled, TokioClock::new(), core, self.config, self.rx)
     }
 }
 
 impl PhysLayerKind {
-    fn link_config(&self) -> LinkConfig {
+    /// How the master receives on this physical layer
+    fn receive_config(&self) -> ReceiveConfig {
         match self {
-            Self::Tcp(client) => LinkConfig::stream(client.link_error_mode),
+            Self::Tcp(client) => ReceiveConfig::stream(LinkConfig::stream(client.link_error_mode)),
             #[cfg(feature = "serial")]
-            Self::Serial(..) => LinkConfig::serial(),
-            Self::Udp(endpoint) => LinkConfig {
+            Self::Serial(..) => ReceiveConfig::stream(LinkConfig::serial()),
+            Self::Udp(endpoint) => ReceiveConfig::udp(LinkConfig {
                 error_mode: LinkErrorMode::Discard,
                 read_mode: endpoint.read_mode,
-            },
+            }),
         }
     }
 
@@ -338,7 +334,7 @@ impl PhysLayerKind {
     )]
     fn run<A: MasterApplication>(self, setup: Setup<A>) -> impl Future<Output = ()> {
         async move {
-            let session = Session::new(setup.into_inner(self.link_config()));
+            let session = Session::new(setup.into_inner(self.receive_config()));
             match self {
                 Self::Tcp(client) => {
                     let name = client.handler.endpoint_span_name();
@@ -375,13 +371,21 @@ impl PhysLayerKind {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{FunctionCode, Listener, MaybeAsync, Sequence, Shutdown};
+    use crate::app::{FunctionCode, Listener, MaybeAsync, Sequence, Shutdown, Timeout};
+    use crate::link::constant::{MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
+    use crate::link::{test_data, LinkReadMode, LinkRole};
     use crate::master::messages::Message;
     use crate::master::poll::{PollId, PollMsg};
     use crate::master::test_fixtures::{null, NullHandler};
-    use crate::master::{Classes, NoReader, ReadHandler, TaskType};
+    use crate::master::tests::harness::requests::{disable_unsol_request, empty_response};
+    use crate::master::{Classes, EventClasses, NoReader, ReadHandler, TaskType};
     use crate::tcp::{ClientConnectionHandler, ClientState, EndpointList};
+    use crate::transport::real::sequence::Sequence as TransportSequence;
+    use crate::transport::real::writer::fragment_frames;
     use crate::util::test_support::watchdog;
+
+    const MASTER: EndpointAddress = EndpointAddress::raw(1);
+    const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
     use std::marker::PhantomData;
     use tokio::net::TcpListener;
     use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -775,6 +779,104 @@ mod tests {
             drop(builder.tcp_client(TcpClient::with_handler(NeverConnect::create())));
             assert_eq!(answer.await.unwrap(), Err(Shutdown));
             assert_eq!(channel.enable().await, Err(Shutdown));
+        })
+        .await;
+    }
+
+    /// A frame from outstation 1024 to master 1 carrying an unsolicited response with sequence
+    /// `seq` and CON whose binary inputs fill the frame
+    fn full_unsolicited(seq: u8) -> Vec<u8> {
+        // g1v2 with 1-byte start and stop indices: binary inputs 0 to 239, each online
+        let mut fragment = vec![0xF0 | seq, 0x82, 0x00, 0x00, 0x01, 0x02, 0x00, 0x00, 239];
+        fragment.resize(MAX_APP_BYTES_PER_FRAME, 0x01);
+        let role = LinkRole::Outstation {
+            self_address: false,
+        };
+        let frame = fragment_frames(
+            role,
+            OUTSTATION,
+            MASTER,
+            &mut TransportSequence::default(),
+            &fragment,
+        );
+        assert_eq!(frame.len(), MAX_LINK_FRAME_LENGTH);
+        frame
+    }
+
+    // catches a master that the UDP builder doesn't tell it reads a datagram socket, whose read
+    // space after an incomplete frame would be too short for a full-size datagram, which truncates
+    // it: the tenth response would be lost and never confirmed. As the outstation's counterpart,
+    // through the task the builder makes
+    #[tokio::test]
+    async fn udp_master_with_a_stream_parser_reads_full_size_datagrams_after_part_of_a_frame() {
+        watchdog(async {
+            let outstation = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let (mut builder, channel) = UdpMasterBuilder::<NullHandler>::new(config());
+            let destination = outstation.local_addr().unwrap();
+            // whose one startup request disables unsolicited responses, and which outlasts the
+            // watchdog, so a stalled test can't see the request again
+            let startup = AssociationConfig::quiet()
+                .disable_unsol_classes(EventClasses::all())
+                .response_timeout(Timeout::from_secs(60).unwrap());
+            let _association = builder
+                .add_association(OUTSTATION, destination, startup, null())
+                .unwrap()
+                .into_handle();
+            builder.enable();
+            let local = "127.0.0.1:0".parse().unwrap();
+            let endpoint = UdpEndpoint::new(local).read_mode(LinkReadMode::Stream);
+            tokio::spawn(builder.udp(endpoint).run());
+            // the startup request comes from where the master is bound, and its response leaves
+            // the master with nothing to send
+            let mut buffer = [0; MAX_LINK_FRAME_LENGTH];
+            let (count, master) = outstation.recv_from(&mut buffer).await.unwrap();
+            let request = fragment_frames(
+                LinkRole::Master,
+                MASTER,
+                OUTSTATION,
+                &mut TransportSequence::default(),
+                &disable_unsol_request(Sequence::default()),
+            );
+            assert_eq!(buffer[..count], request);
+            let role = LinkRole::Outstation {
+                self_address: false,
+            };
+            let response = fragment_frames(
+                role,
+                OUTSTATION,
+                MASTER,
+                &mut TransportSequence::default(),
+                &empty_response(Sequence::default()),
+            );
+            outstation.send_to(&response, master).await.unwrap();
+
+            // the master ignores the ACKs. The first datagram fills its largest read, leaving
+            // part of a frame, after which a stream parser's space is a byte short of the second
+            let frames: Vec<Vec<u8>> = (0..10).map(full_unsolicited).collect();
+            let (ninth_start, ninth_end) = frames[8].split_at_checked(283).unwrap();
+            let (tenth_start, tenth_end) = frames[9].split_at_checked(283).unwrap();
+            let mut first = test_data::ACK.bytes.to_vec();
+            first.extend(frames[..8].concat());
+            first.extend(ninth_start);
+            let datagrams = [
+                first,
+                [ninth_end, tenth_start].concat(),
+                [tenth_end, test_data::ACK.bytes].concat(),
+            ];
+            assert_eq!(
+                datagrams.each_ref().map(|x| x.len()),
+                [2629, MAX_LINK_FRAME_LENGTH, 19]
+            );
+            for datagram in datagrams {
+                outstation.send_to(&datagram, master).await.unwrap();
+            }
+
+            for seq in 0..10u8 {
+                let (count, _) = outstation.recv_from(&mut buffer).await.unwrap();
+                let (_, confirm) = test_data::user_data(&buffer[..count]).unwrap();
+                assert_eq!(confirm, [0xD0 | seq, 0x00]);
+            }
+            drop(channel);
         })
         .await;
     }

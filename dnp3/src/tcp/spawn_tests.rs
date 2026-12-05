@@ -361,7 +361,6 @@ async fn outstation_tcp_client_keeps_the_master_address_until_a_successful_open_
 #[cfg(feature = "enable-tls")]
 mod tls {
     use super::*;
-    use crate::phys::PhysIo;
     use crate::tcp::tls::MinTlsVersion;
     use crate::util::test_support::tls::{client_config, server_config};
 
@@ -391,7 +390,7 @@ mod tls {
         channel.enable().await.unwrap();
         expect(&mut states, ClientState::Connecting).await;
         let mut phys = accept_tls(&peer).await;
-        assert!(matches!(phys.io(), PhysIo::Tls(_)));
+        assert!(matches!(phys, PhysLayer::Tls(_)));
         expect(&mut states, ClientState::Connected).await;
         exchange(&mut phys, &OUTSTATION_REQUEST, &MASTER_REPLY).await;
         drop(channel);

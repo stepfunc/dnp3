@@ -11,14 +11,15 @@ use std::sync::Arc;
 
 use tokio::sync::Notify;
 
-use super::core::{Input, Output, OutstationCore, ReadStep, Transmit, Wait};
-use crate::decode::{DecodeLevel, PhysDecodeLevel};
+use super::core::{Input, Output, OutstationCore, Transmit, Wait};
+use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
 use crate::outstation::config::*;
 use crate::outstation::database::{DatabaseAccess, DatabaseHandle, DatabaseOwner, SilentDatabase};
 use crate::outstation::traits::OutstationApplication;
 use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer, WriteProgress};
+use crate::session::io::{read_arm, write_frames};
 use crate::transport::real::reader::ReceiveConfig;
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::{MonotonicClock, MonotonicTime, Now, TokioClock};
@@ -274,10 +275,11 @@ impl Driver {
         // frames of a transmission, which is cheaper than one per frame, and nothing else needs
         // to run between them
         let level = self.control.decode_level.physical;
+        let clock = self.clock;
         let write_result = tokio::select! {
             biased;
             stop = self.control.wait_for_stop() => return Err(stop.into()),
-            res = write_frames(io, progress, level, self.clock, tx) => res,
+            res = write_frames(io, progress, level, move || now(clock), tx) => res,
         };
 
         write_result.map_err(EndReason::from)?;
@@ -309,64 +311,6 @@ impl Driver {
             res = read_arm(io, progress, level, read) => Ok(Some(res?)),
             _ = self.database_changes.notified() => Ok(None),
         }
-    }
-}
-
-/// Write the link-layer replies and read the bytes the read arm `read` asks for, until it yields
-/// input for the core
-///
-/// Dropping it at any point loses nothing: a reply keeps its place in the core and `progress`
-/// how much of it the stream took, ready input stays in the core, and the bytes read so far stay
-/// buffered there.
-pub(super) async fn read_arm<'a, A: OutstationApplication, D: DatabaseAccess>(
-    io: &mut PhysLayer,
-    progress: &mut WriteProgress,
-    level: PhysDecodeLevel,
-    mut read: Wait<'a, A, D>,
-) -> Result<Input<'a, A, D>, EndReason> {
-    loop {
-        read = match read.step() {
-            ReadStep::Reply(reply) => {
-                let chunk = reply.chunk();
-                io.write_frame(chunk.bytes, chunk.destination, progress, level)
-                    .await?;
-                reply.written()
-            }
-            ReadStep::Read(mut space) => {
-                let (count, source) = io.read(space.space(), level).await?;
-                space.received(count, source)
-            }
-            ReadStep::Input(input) => return Ok(input),
-            ReadStep::Close(fault) => return Err(fault.into()),
-        };
-    }
-}
-
-/// Write the bytes `tx` offers and those the core offers after them, telling the core each time
-/// they're written, until the last bytes of the transmission are
-///
-/// `progress` records how much of the bytes being written the stream took, so a dropped call
-/// followed by another resumes them where it stopped.
-async fn write_frames<A: OutstationApplication>(
-    io: &mut PhysLayer,
-    progress: &mut WriteProgress,
-    level: PhysDecodeLevel,
-    clock: TokioClock,
-    mut tx: Transmit<'_, A, SilentDatabase>,
-) -> Result<(), std::io::Error> {
-    loop {
-        let chunk = tx.bytes();
-        io.write_frame(chunk.bytes, chunk.destination, progress, level)
-            .await?;
-        // nothing runs between the write and the next poll, so they share one reading
-        let now = now(clock);
-        let Some(core) = tx.written(now) else {
-            return Ok(());
-        };
-        let Output::Transmit(next) = core.poll(now) else {
-            return Ok(());
-        };
-        tx = next;
     }
 }
 

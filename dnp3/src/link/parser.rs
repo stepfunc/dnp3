@@ -69,6 +69,31 @@ pub(crate) fn parse_header_bytes(
     parse_header_fields(fields)
 }
 
+/// The link addresses in the header a connection to a master server sends first, which identify
+/// the outstation, as the header carries them
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LinkIdentity {
+    pub(crate) source: u16,
+    pub(crate) destination: u16,
+}
+
+impl LinkIdentity {
+    /// The addresses in `bytes`, a link header with both start octets, a length that covers the
+    /// header's fields and a header CRC that matches. Whether its direction, function and
+    /// addresses are ones the session accepts, and the data that follows, are for the session to
+    /// check.
+    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
+    pub(crate) fn from_header(
+        bytes: &[u8; constant::LINK_HEADER_LENGTH],
+    ) -> Result<Self, LinkFault> {
+        let (header, _) = parse_header_bytes(*bytes)?;
+        Ok(Self {
+            source: header.source.value(),
+            destination: header.destination.value(),
+        })
+    }
+}
+
 /// Parse the header fields that follow the start bytes, returning the header and the amount of
 /// data it announces
 fn parse_header_fields(bytes: [u8; 8]) -> Result<(Header, u8), FrameError> {
@@ -238,6 +263,66 @@ impl Parser {
 mod test {
     use super::super::test_data::*;
     use super::*;
+    use crate::util::test_support::{named_case, OUTSTATION_REQUEST};
+
+    // catches identities read from the wrong bytes or in the wrong byte order, which would route
+    // the connection to another master, and addresses outside the range of endpoints that aren't
+    // passed on as they are
+    #[test]
+    fn link_identity_is_the_header_addresses_as_they_are() {
+        // from the self address to a broadcast address
+        let mut header = [0x05, 0x64, 0x05, 0x49, 0xFF, 0xFF, 0xFC, 0xFF, 0, 0];
+        let [_, _, fields @ .., crc_0, crc_1] = &mut header;
+        let [len, control, dest_0, dest_1, src_0, src_1] = *fields;
+        [*crc_0, *crc_1] =
+            super::super::crc::calc_crc_with_0564(&[len, control, dest_0, dest_1, src_0, src_1])
+                .to_le_bytes();
+        assert_eq!(
+            LinkIdentity::from_header(&header),
+            Ok(LinkIdentity {
+                source: 0xFFFC,
+                destination: 0xFFFF,
+            })
+        );
+        assert_eq!(
+            LinkIdentity::from_header(&OUTSTATION_REQUEST),
+            Ok(LinkIdentity {
+                source: 1024,
+                destination: 1,
+            })
+        );
+    }
+
+    // catches a header accepted with either start octet wrong, a length too short to cover the
+    // header's fields, or a header CRC that doesn't match
+    #[test]
+    fn link_identity_rejects_a_malformed_header() {
+        let with = |index: usize, value: u8| {
+            let mut header = OUTSTATION_REQUEST;
+            header[index] = value;
+            header
+        };
+        let cases = [
+            ("start 1", with(0, 0x06), FrameError::UnexpectedStart1(0x06)),
+            ("start 2", with(1, 0x65), FrameError::UnexpectedStart2(0x65)),
+            (
+                "header CRC",
+                with(9, OUTSTATION_REQUEST[9] ^ 0xFF),
+                FrameError::BadHeaderCrc,
+            ),
+            // length 4 with a matching CRC
+            (
+                "length",
+                [0x05, 0x64, 0x04, 0xC0, 0x01, 0x00, 0x00, 0x04, 0x0E, 0x94],
+                FrameError::BadLength(4),
+            ),
+        ];
+        for (name, header, error) in cases {
+            named_case(name, || {
+                assert_eq!(LinkIdentity::from_header(&header), Err(error.into()));
+            });
+        }
+    }
 
     fn test_frame_parsing(parser: &mut Parser, frame: &TestFrame) {
         let mut cursor = ReadCursor::new(frame.bytes);

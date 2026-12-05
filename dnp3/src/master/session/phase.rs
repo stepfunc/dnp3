@@ -8,14 +8,17 @@
 //! `AwaitFirst` and `Assembly`, plus the wait for a link status response (clause 9). The
 //! unsolicited reception states run per outstation, in `Association`.
 
-use std::num::NonZeroU16;
+use std::future::Future;
+
+use tracing::Instrument;
 
 use super::read::ReadOutcome;
 use super::started::{LinkCheck, NextRun, Started, TaskMeta};
 use crate::app::format::write;
-use crate::app::parse::parser::Response;
+use crate::app::parse::options::ParseOptions;
+use crate::app::parse::parser::{parse_fragment, Response};
 use crate::app::{ControlField, FunctionCode, Sequence, Timeout};
-use crate::decode::CoreDecodeLevel;
+use crate::decode::AppDecodeLevel;
 use crate::link::error::{LinkFault, LogicError};
 use crate::master::association::{AssociationMap, Next, StartFailed};
 use crate::master::completion::Completions;
@@ -27,11 +30,11 @@ use crate::master::tasks::{
     SolicitedTask, Task, TaskSink,
 };
 use crate::master::{MasterApplication, TaskType};
-use crate::phys::PhysAddr;
-use crate::transport::real::writer::{FrameFormatter, Transmission};
+use crate::transport::real::reader::{Offer, Receiver, Stack};
+use crate::transport::real::writer::Transmission;
 use crate::transport::{
-    FragmentAddr, LinkLayerMessage, LinkLayerMessageType, Outbound, TransportResponse,
-    TransportResponseError,
+    FragmentAddr, LinkLayerMessage, LinkLayerMessageType, Outbound, TransportData,
+    TransportResponse, TransportResponseError,
 };
 use crate::util::buffer::Buffer;
 use crate::util::clock::{MonotonicTime, Now};
@@ -64,13 +67,16 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         *self = Self::new();
     }
 
-    /// Fail the task with `err`, wherever the phase holds it
+    /// Fail the task with `err`, wherever the phase holds it, and end its span, so nothing logs
+    /// in the span of a task that's over
     pub(super) fn fail(&mut self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
         match self.take() {
+            State::Finished => {}
             State::Waiting(waiting) => waiting.fail(associations, err),
             State::Staged(staged) => staged.fail(associations, err),
             State::Sending(sending) => sending.formatted.fail(associations, err),
         }
+        self.span = tracing::Span::none();
     }
 
     /// The length of the fragment the transmission being sent carries, or none for a link status
@@ -79,36 +85,34 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     pub(super) fn transmission(&self) -> Option<(Option<usize>, Transmission)> {
         match &self.state {
             State::Sending(sending) => Some((sending.formatted.fragment_len(), sending.frames)),
-            State::Waiting(_) | State::Staged(_) => None,
+            State::Finished | State::Waiting(_) | State::Staged(_) => None,
         }
     }
 
     /// Report a task that ended, expire a passed deadline, or start the next task, and have
-    /// `formatter` ready with the next frame of what is staged, logged at `level`. A task that ends
-    /// here, and a time sync that fails to start, return [`PollOutcome::Repoll`] at once.
+    /// `stack` offer the next frame of what is staged. A task that ends here, and a time sync that
+    /// fails to start, return [`PollOutcome::Repoll`] at once, ending the task's span.
     ///
     /// A staged transmission is formatted into `tx` once, the first time it's polled: a request
-    /// that can't be formatted fails its task then. Its frames are then formatted from `tx`, one
-    /// per poll. A returned [`PollOutcome::Transmit`] leaves the transmission in the phase until
-    /// [`Self::written`] commits the post-send phase once its last frame is written. Until then,
-    /// the next `poll` offers its frames from where they got, the same frame again if it wasn't
-    /// written.
+    /// that can't be formatted fails its task then, whatever holds its frames back. Its frames
+    /// are then formatted from `tx`, one per poll, unless the stack offers its link-layer reply
+    /// ahead of them. A returned [`PollOutcome::Transmit`] leaves the transmission in the phase
+    /// until [`Self::written`] commits the post-send phase once its last frame is written. Until
+    /// then, the next `poll` offers its frames from where they got, the same frame again if it
+    /// wasn't written.
     pub(super) fn poll(
         &mut self,
         tx: &mut Buffer,
-        formatter: &mut FrameFormatter,
-        level: CoreDecodeLevel,
+        stack: &mut Stack,
         associations: &mut AssociationMap<A, S>,
     ) -> PollOutcome {
         let staged = match self.take() {
-            State::Waiting(Waiting::Finished) => {
+            State::Finished => {
                 self.span = tracing::Span::none();
                 return PollOutcome::Repoll;
             }
             // a transmission that has started offers its next frame, from where it got
-            State::Sending(sending) => {
-                return self.offer(sending, tx, formatter, level, associations)
-            }
+            State::Sending(sending) => return self.offer(sending, tx, stack, associations),
             State::Staged(staged) => staged,
             State::Waiting(waiting) => match waiting.deadline() {
                 None => match self.start(associations) {
@@ -118,6 +122,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
                 Some(deadline) if associations.now().monotonic >= deadline.at => {
                     self.span
                         .in_scope(|| waiting.fail(associations, deadline.expired()));
+                    self.span = tracing::Span::none();
                     return PollOutcome::Repoll;
                 }
                 Some(deadline) => {
@@ -127,39 +132,41 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
             },
         };
         let Some(formatted) = self.span.in_scope(|| staged.format(tx, associations)) else {
+            self.span = tracing::Span::none();
             return PollOutcome::Repoll;
         };
         let sending = Sending {
             formatted,
             frames: Transmission::START,
         };
-        self.offer(sending, tx, formatter, level, associations)
+        self.offer(sending, tx, stack, associations)
     }
 
-    /// Have `formatter` ready with the next frame of `sending`, from the fragment `tx` holds, and
-    /// keep it in the phase until its last frame is written
+    /// Have `stack` offer its link-layer reply or the next frame of `sending`, from the fragment
+    /// `tx` holds, and keep `sending` in the phase until its last frame is written
     fn offer(
         &mut self,
         mut sending: Sending<A, S>,
         tx: &Buffer,
-        formatter: &mut FrameFormatter,
-        level: CoreDecodeLevel,
+        stack: &mut Stack,
         associations: &mut AssociationMap<A, S>,
     ) -> PollOutcome {
-        let _span = self.span.enter();
-        match sending.next_frame(tx, formatter, level) {
-            Ok(outcome) => {
+        match self.span.in_scope(|| sending.next_frame(tx, stack)) {
+            Ok(offer) => {
                 self.state = State::Sending(sending);
-                outcome
+                PollOutcome::Transmit(offer)
             }
             // unreachable: the fragment is what the serializer wrote into `tx`, and a frame of it
             // fits the formatter's buffer. Like the outstation's, the transmission is dropped,
             // failing its task with the fault, and the session goes on
             Err(fault) => {
-                tracing::error!("unable to format staged transmission: {fault}");
-                sending
-                    .formatted
-                    .fail(associations, TaskErrorKind::Link(fault));
+                self.span.in_scope(|| {
+                    tracing::error!("unable to format staged transmission: {fault}");
+                    sending
+                        .formatted
+                        .fail(associations, TaskErrorKind::Link(fault));
+                });
+                self.span = tracing::Span::none();
                 PollOutcome::Repoll
             }
         }
@@ -180,33 +187,40 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         };
         let id = task.details.get_id();
         self.span = tracing::info_span!("task", "type" = ?id, "dest" = task.dest.link.raw_value());
-        self.span
-            .in_scope(|| StagedTx::first(task, associations))
-            .ok_or(PollOutcome::Repoll)
+        let staged = self.span.in_scope(|| StagedTx::first(task, associations));
+        if staged.is_none() {
+            self.span = tracing::Span::none();
+        }
+        staged.ok_or(PollOutcome::Repoll)
     }
 
-    /// Process one fragment or link-layer message, unless the master isn't communicating. The
-    /// phase is idle while it awaits callbacks: if the future is dropped, the task it holds is
-    /// dropped with it
-    pub(super) async fn input(
-        &mut self,
-        associations: &mut AssociationMap<A, S>,
-        input: TransportResponse<'_>,
-    ) {
-        // checked here rather than by the core, whose future would then hold the input twice
-        if !associations.is_online() {
-            return;
-        }
-        credit_link_activity(associations, &input);
-        let waiting = match self.take() {
-            State::Waiting(waiting) => waiting,
-            staged => {
-                tracing::warn!("ignoring input while a transmission is staged");
-                self.state = staged;
+    /// Process the fragment or link-layer message `receiver` has ready, if any, parsing a fragment
+    /// with `options` and logging it at `level`, in the span of the task the phase holds. It's
+    /// taken when the future is first polled. The phase is idle while it awaits callbacks: if the
+    /// future is dropped, the task it holds is dropped with it
+    pub(super) fn input<'a>(
+        &'a mut self,
+        associations: &'a mut AssociationMap<A, S>,
+        receiver: &'a mut Receiver,
+        options: ParseOptions,
+        level: AppDecodeLevel,
+    ) -> impl Future<Output = ()> + 'a {
+        let span = self.span.clone();
+        async move {
+            // unreachable otherwise: input comes only out of the read arm, which `poll` offers
+            // only while waiting
+            let State::Waiting(waiting) = &mut self.state else {
                 return;
-            }
-        };
-        self.state = waiting.on_input(associations, input).await;
+            };
+            let Some(data) = receiver.pop() else {
+                return;
+            };
+            let input = to_response(data, options, level);
+            credit_link_activity(associations, &input);
+            let waiting = std::mem::replace(waiting, Waiting::Idle);
+            self.state = waiting.on_input(associations, input).await;
+        }
+        .instrument(span)
     }
 
     /// The frame [`Self::poll`] returned was written at `now`. Returns true while the
@@ -219,8 +233,9 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
                 return true;
             }
         }
+        let _span = self.span.enter();
         associations.enter(now);
-        self.state = match self.take() {
+        self.state = match std::mem::replace(&mut self.state, State::ready()) {
             State::Sending(sending) => sending.formatted.on_sent(associations),
             state => state,
         };
@@ -236,16 +251,17 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
 /// Outcome of [`Phase::poll`] for [`super::core::MasterCore`] to wrap into
 /// [`super::core::Output`]
 pub(super) enum PollOutcome {
-    /// the next `len` bytes the formatter holds ready, for `destination`
-    Transmit {
-        len: NonZeroU16,
-        destination: PhysAddr,
-    },
+    /// what the stack offers for the transmission in the phase: its link-layer reply, or the
+    /// transmission's next frame
+    Transmit(Offer),
     Wait(Option<MonotonicTime>),
     Repoll,
 }
 
 enum State<A: MasterApplication, S: Completions> {
+    /// A task ended outside `poll`: the next poll reports it, before the scheduler runs again,
+    /// and before it offers the read arm, so no input arrives meanwhile
+    Finished,
     /// No transmission staged
     Waiting(Waiting<A, S>),
     /// A transmission not yet formatted
@@ -262,7 +278,7 @@ impl<A: MasterApplication, S: Completions> State<A, S> {
 
     /// A task ended outside `poll`
     fn finished() -> Self {
-        Self::Waiting(Waiting::Finished)
+        Self::Finished
     }
 
     /// Transmit `confirm` to `to` if there is one, then continue with `then`
@@ -338,9 +354,6 @@ impl Deadline {
 enum Waiting<A: MasterApplication, S: Completions> {
     /// No task: the next poll runs the scheduler
     Idle,
-    /// A task ended outside `poll`: the next poll reports it, before the scheduler runs again.
-    /// Input handled meanwhile, as when idle, leaves it to report
-    Finished,
     AwaitFirst {
         task: Started<SolicitedTask<A, S>>,
         seq: Sequence,
@@ -359,7 +372,7 @@ enum Waiting<A: MasterApplication, S: Completions> {
 impl<A: MasterApplication, S: Completions> Waiting<A, S> {
     fn deadline(&self) -> Option<Deadline> {
         match self {
-            Self::Idle | Self::Finished => None,
+            Self::Idle => None,
             Self::AwaitFirst { deadline, .. }
             | Self::Assembly { deadline, .. }
             | Self::AwaitLinkStatus { deadline, .. } => Some(*deadline),
@@ -368,7 +381,7 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
 
     fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
         match self {
-            Self::Idle | Self::Finished => {}
+            Self::Idle => {}
             Self::AwaitFirst { task, .. } => task.fail(associations, err),
             Self::Assembly { read, .. } => read.read.fail(associations, err),
             Self::AwaitLinkStatus { check, .. } => check.fail(err),
@@ -403,7 +416,7 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
                 let confirm = handle_unsolicited(associations, source, response).await;
                 State::confirm_then(confirm, source, Then::Wait(waiting), associations)
             }
-            waiting @ (Self::Idle | Self::Finished) => {
+            waiting @ Self::Idle => {
                 warn_unexpected(response);
                 State::Waiting(waiting)
             }
@@ -521,15 +534,11 @@ struct Sending<A: MasterApplication, S: Completions> {
 }
 
 impl<A: MasterApplication, S: Completions> Sending<A, S> {
-    /// Have `formatter` ready with the next frame, from the fragment `tx` holds, logged at `level`
-    fn next_frame(
-        &mut self,
-        tx: &Buffer,
-        formatter: &mut FrameFormatter,
-        level: CoreDecodeLevel,
-    ) -> Result<PollOutcome, LinkFault> {
+    /// What `stack` offers: its link-layer reply, or the next frame, from the fragment `tx` holds
+    fn next_frame(&mut self, tx: &Buffer, stack: &mut Stack) -> Result<Offer, LinkFault> {
         let destination = self.formatted.destination();
-        // every fragment the master sends starts with an application header, so none is empty
+        // every fragment the master sends starts with an application header, so none is empty,
+        // which the formatter would send as a segment with no data
         let outbound = match self.formatted.fragment_len() {
             Some(len) => Outbound::Fragment {
                 destination,
@@ -537,11 +546,7 @@ impl<A: MasterApplication, S: Completions> Sending<A, S> {
             },
             None => Outbound::LinkStatusRequest { destination },
         };
-        let len = formatter.prepare(&mut self.frames, outbound, level)?;
-        Ok(PollOutcome::Transmit {
-            len,
-            destination: destination.phys,
-        })
+        stack.offer(&mut self.frames, outbound)
     }
 }
 
@@ -1085,5 +1090,28 @@ fn credit_link_activity<A: MasterApplication, S: Completions>(
     let now = associations.now();
     if let Ok(association) = associations.get_mut(source) {
         association.on_link_activity(now);
+    }
+}
+
+/// What the master's application layer receives for `data`: a link-layer message as it is, or a
+/// fragment parsed with `options` and logged at `level`, which keeps its source even when it isn't
+/// a valid response
+fn to_response(
+    data: TransportData<'_>,
+    options: ParseOptions,
+    level: AppDecodeLevel,
+) -> TransportResponse<'_> {
+    let fragment = match data {
+        TransportData::Fragment(fragment) => fragment,
+        TransportData::LinkLayerMessage(msg) => return TransportResponse::LinkLayerMessage(msg),
+    };
+
+    let source = fragment.info.addr;
+    match parse_fragment(options, level, fragment.data) {
+        Ok(parsed) => match parsed.to_response() {
+            Ok(response) => TransportResponse::Response(source, response),
+            Err(err) => TransportResponse::Error(source, err.into()),
+        },
+        Err(err) => TransportResponse::Error(source, err.into()),
     }
 }

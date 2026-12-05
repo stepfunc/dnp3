@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::future::Future;
-use std::num::NonZeroU16;
 
 use tracing::Instrument;
 
@@ -16,13 +15,12 @@ use super::state::{
     ResponseSeries, SolConfirmWait, UnsolConfirmWait, UnsolicitedState, UnsolicitedWaitKind,
 };
 use crate::app::{FunctionCode, ResponseHeader, Sequence};
-use crate::decode::{AppDecodeLevel, CoreDecodeLevel};
+use crate::decode::AppDecodeLevel;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::BroadcastAction;
 use crate::outstation::traits::OutstationApplication;
-use crate::phys::PhysAddr;
-use crate::transport::real::reader::Receiver;
-use crate::transport::real::writer::{FrameFormatter, Transmission};
+use crate::transport::real::reader::{Offer, Receiver, Stack};
+use crate::transport::real::writer::Transmission;
 use crate::transport::{FragmentAddr, Outbound};
 use crate::util::clock::MonotonicTime;
 
@@ -74,53 +72,37 @@ impl Phase {
         }
     }
 
-    /// Drive timers and outbound staging, and have `formatter` ready with the next span of what
-    /// is staged, logged at `level`. If `formatter` is instead what holds the transmission back,
-    /// what is staged stays unformatted, and a staged transmission returns what held it.
+    /// Drive timers and outbound staging, and have `stack` offer its link-layer reply or the next
+    /// span of what is staged.
     ///
-    /// A returned [`PollOutcome::Transmit`] or [`PollOutcome::Held`] leaves its transmission
-    /// staged, until [`Self::written`] commits the post-send phase once its last span is written.
-    /// Until then, the next `poll` offers the same transmission from where it got, unless
-    /// [`Self::reset`] discards it first.
-    pub(super) fn poll<A: OutstationApplication, D: DatabaseAccess, H>(
+    /// A returned [`PollOutcome::Transmit`] leaves its transmission staged, until
+    /// [`Self::written`] commits the post-send phase once its last span is written. Until then,
+    /// the next `poll` offers the same transmission from where it got, unless [`Self::reset`]
+    /// discards it first.
+    pub(super) fn poll<A: OutstationApplication, D: DatabaseAccess>(
         &mut self,
         slots: &mut Slots,
-        formatter: Result<&mut FrameFormatter, H>,
-        level: CoreDecodeLevel,
+        stack: &mut Stack,
         ctx: &mut SessionContext<A, D>,
-    ) -> PollOutcome<H> {
+    ) -> PollOutcome {
         let waiting = match self.begin(slots, ctx).on_poll(slots, ctx) {
             Active::Waiting(waiting) => waiting,
-            Active::Staged(mut staged) => {
-                let formatter = match formatter {
-                    Ok(formatter) => formatter,
-                    Err(held) => {
+            Active::Staged(mut staged) => match staged.kind.outbound(slots, ctx.destination) {
+                Some(outbound) => match stack.offer(&mut staged.frames, outbound) {
+                    Ok(offer) => {
                         self.state = State::Staged(staged);
-                        return PollOutcome::Held(held);
+                        return PollOutcome::Transmit(offer);
                     }
-                };
-                match staged.kind.outbound(slots, ctx.destination) {
-                    Some(outbound) => {
-                        match formatter.prepare(&mut staged.frames, outbound, level) {
-                            Ok(len) => {
-                                self.state = State::Staged(staged);
-                                return PollOutcome::Transmit {
-                                    len,
-                                    destination: outbound.destination().phys,
-                                };
-                            }
-                            Err(err) => {
-                                tracing::error!("unable to format staged transmission: {err}");
-                                staged.kind.unstage()
-                            }
-                        }
-                    }
-                    None => {
-                        tracing::error!("staged response missing from slot");
+                    Err(err) => {
+                        tracing::error!("unable to format staged transmission: {err}");
                         staged.kind.unstage()
                     }
+                },
+                None => {
+                    tracing::error!("staged response missing from slot");
+                    staged.kind.unstage()
                 }
-            }
+            },
         };
         let outcome = PollOutcome::Wait(waiting.deadline(ctx.state.unsolicited, ctx.keep_alive));
         self.state = State::Waiting(waiting);
@@ -131,16 +113,16 @@ impl Phase {
     /// [`State::InFlight`] while awaiting callbacks. It's taken when the future is first polled.
     ///
     /// Input arrives only while waiting, so a processed input stages whatever answers it, and an
-    /// ignored one leaves the phase waiting. The future logs in the span of the confirm awaited
-    /// when this is called, if any.
+    /// ignored one leaves the phase waiting. The future logs in `span`, the span of the confirm
+    /// awaited, if any.
     pub(super) fn input<'a, A: OutstationApplication, D: DatabaseAccess>(
         &'a mut self,
         slots: &'a mut Slots,
         ctx: &'a mut SessionContext<A, D>,
         receiver: &'a mut Receiver,
         app_decode_level: AppDecodeLevel,
+        span: tracing::Span,
     ) -> impl Future<Output = ()> + 'a {
-        let span = self.span();
         async move {
             let Some(input) = receiver.pop() else {
                 return;
@@ -197,15 +179,11 @@ impl Phase {
 }
 
 /// Outcome of [`Phase::poll`] for [`super::core::OutstationCore`] to wrap into [`super::core::Output`].
-pub(super) enum PollOutcome<H> {
+pub(super) enum PollOutcome {
     Wait(Option<MonotonicTime>),
-    /// a transmission is staged, but `H` held it back, unformatted
-    Held(H),
-    /// the next `len` bytes of the staged transmission are ready to write to `destination`
-    Transmit {
-        len: NonZeroU16,
-        destination: PhysAddr,
-    },
+    /// what the stack offers for the staged transmission: its link-layer reply, or the
+    /// transmission's next span
+    Transmit(Offer),
 }
 
 /// A staged transmission and how far its spans have got. It stays in the phase while its spans

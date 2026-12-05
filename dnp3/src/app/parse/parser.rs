@@ -52,6 +52,22 @@ pub(crate) struct ParsedFragment<'a> {
     pub(crate) raw_objects: &'a [u8],
 }
 
+/// Parse a received fragment, logging it at `level`
+pub(crate) fn parse_fragment(
+    options: ParseOptions,
+    level: AppDecodeLevel,
+    fragment: &[u8],
+) -> Result<ParsedFragment<'_>, HeaderParseError> {
+    let parsed = ParsedFragment::parse(options, fragment);
+    if level.enabled() {
+        match &parsed {
+            Ok(fragment) => tracing::info!("APP RX - {}", fragment.display(level)),
+            Err(err) => tracing::warn!("error parsing fragment header: {}", err),
+        }
+    }
+    parsed
+}
+
 impl<'a> ParsedFragment<'a> {
     pub(crate) fn display(&'a self, level: AppDecodeLevel) -> FragmentDisplay<'a> {
         FragmentDisplay {

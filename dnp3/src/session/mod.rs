@@ -7,10 +7,12 @@
 //! Concrete role composition shared by connection runners.
 
 pub(crate) mod connection;
+pub(crate) mod io;
 
 use std::future::Future;
 
 use crate::app::Shutdown;
+use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::EndpointAddress;
 use crate::master::session::task::MasterTask;
 use crate::master::MasterApplication;
@@ -77,7 +79,7 @@ impl<A: MasterApplication> RoleSession for MasterTask<A> {
         if settings.master_address.is_some() {
             tracing::warn!("Attempted to change master address on a master session. This feature is only supported for outstation clients.");
         }
-        self.run(io)
+        self.run(io, None)
     }
 
     fn finish(self) -> impl Future<Output = ()> {
@@ -151,8 +153,13 @@ impl<S: RoleSession> Session<S> {
         self.inner.process_next_message().await
     }
 
-    pub(crate) async fn run(&mut self, io: &mut PhysLayer, settings: SessionSettings) -> RunError {
-        self.inner.run(io, settings).await
+    /// Run a session on the physical layer `io` that a connection opened with `settings`
+    pub(crate) fn run<'a>(
+        &'a mut self,
+        io: &'a mut PhysLayer,
+        settings: SessionSettings,
+    ) -> impl Future<Output = RunError> + 'a {
+        self.inner.run(io, settings)
     }
 
     pub(crate) async fn wait_for_enabled(&mut self) -> Result<(), Shutdown> {
@@ -186,12 +193,25 @@ impl<S: RoleSession> Session<S> {
     }
 }
 
+impl<A: MasterApplication> Session<MasterTask<A>> {
+    /// Run a master session on the physical layer `io` of a connection identified by the link
+    /// `header` it received first, if any, which the session processes first
+    pub(crate) fn run_with_header<'a>(
+        &'a mut self,
+        io: &'a mut PhysLayer,
+        header: Option<[u8; LINK_HEADER_LENGTH]>,
+    ) -> impl Future<Output = RunError> + 'a {
+        self.inner.run(io, header)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::link::LinkConfig;
     use crate::master::test_fixtures::NullHandler;
     use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
+    use crate::transport::real::reader::ReceiveConfig;
     use crate::util::channel::DEFAULT_QUEUE_SIZE;
 
     #[tokio::test]
@@ -199,7 +219,7 @@ mod tests {
         let (channel, rx) = MasterChannel::<NullHandler>::create(DEFAULT_QUEUE_SIZE);
         let mut session = Session::new(MasterTask::new(
             Enabled::Yes,
-            LinkConfig::test(),
+            ReceiveConfig::stream(LinkConfig::test()),
             MasterChannelConfig::new(MasterConfig::new(EndpointAddress::raw(1))),
             rx,
         ));

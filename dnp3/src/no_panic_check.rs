@@ -6,11 +6,12 @@
 
 //! Links the application parsers, the master's extraction, the transport assembler, the link
 //! frame reader (its read space and the checked count of bytes read into it, with any count),
-//! the link layer's header processing, the receive step that joins them and the outstation's read
-//! arm over it into the test binary with input the compiler can't know, so that every function marked `no_panic`, here or
-//! in the crate, is checked for every input. The link fails if the optimizer can't remove every
-//! path to a panic from one of them. The receive step's diagnostics go to a closure that hands
-//! them to `black_box`, so `tracing` isn't checked.
+//! the link layer's header processing, the identification of a link from its first header, and
+//! the receive step that joins them, as both roles' read arms run it, into the test binary with
+//! input the compiler can't know, so that every function marked `no_panic`, here or in the crate,
+//! is checked for every input. The link fails if the optimizer can't remove every path to a panic
+//! from one of them. The receive step's diagnostics go to a closure that hands them to
+//! `black_box`, so `tracing` isn't checked.
 //!
 //! Built by the `no-panic` CI job with `--cfg dnp3_no_panic`, in release with LTO and one
 //! codegen unit, which the optimizer needs to see through calls into other crates. The
@@ -30,11 +31,12 @@ use crate::app::attr::{AnyAttribute, AttrValue, Attribute, KnownAttribute};
 use crate::app::measurement::*;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{HeaderCollection, ParsedFragment};
+use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::header::{
     AnyAddress, BroadcastConfirmMode, ControlField, FrameInfo, FrameType, Header as LinkHeader,
 };
 use crate::link::layer::Layer;
-use crate::link::parser::{FramePayload, Parser};
+use crate::link::parser::{FramePayload, LinkIdentity, Parser};
 use crate::link::reader::{Reader, Step};
 use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode, LinkRole};
 use crate::master::extract::{extract_header, Extracted, ProcessableResponse};
@@ -42,10 +44,7 @@ use crate::master::{HeaderInfo, ReadHandler};
 use crate::phys::PhysAddr;
 use crate::transport::real::assembler::Assembler;
 use crate::transport::real::header::Header;
-use crate::transport::real::reader::{
-    Next, Reader as TransportReader, ReceiveConfig, ReceiveStep, Receiver,
-};
-use crate::transport::TransportRead;
+use crate::transport::real::reader::{ReceiveConfig, ReceiveStep, Receiver};
 
 /// the bytes of the file named by `DNP3_NO_PANIC_INPUT`, which the compiler can't know
 fn input() -> Vec<u8> {
@@ -435,59 +434,8 @@ fn link_reader(data: &[u8]) {
     }
 }
 
-/// The receive step over the frames read so far, until it lends space for a read, which takes
-/// `read`; replies are dropped and input is taken. Returns whether the read was accepted.
-#[no_panic::no_panic]
-fn receive(reader: &mut TransportReader, read: &Read) -> bool {
-    loop {
-        match reader.step(read.datagram_socket, |event| {
-            black_box(event);
-        }) {
-            Next::Reply(reply) => {
-                black_box(reply);
-            }
-            Next::Input => {
-                black_box(reader.pop().is_some());
-            }
-            Next::Read(space) => {
-                for (dest, src) in space.iter_mut().zip(read.chunk) {
-                    *dest = *src;
-                }
-                return reader.received(read.count, read.source).is_ok();
-            }
-            Next::Close(err) => {
-                black_box(err);
-                return false;
-            }
-        }
-    }
-}
-
-/// a transport reader configured from the input, given reads from the input
-fn receive_steps(data: &[u8]) {
-    let [config, size, local_0, local_1, rest @ ..] = data else {
-        return;
-    };
-    let role = if config & 0x08 == 0 {
-        LinkRole::Master
-    } else {
-        LinkRole::Outstation {
-            self_address: config & 0x10 != 0,
-        }
-    };
-    let mut reader = TransportReader::new(
-        link_config(*config),
-        role,
-        EndpointAddress::raw(u16::from_le_bytes([*local_0, *local_1])),
-        usize::from(*size).saturating_mul(16),
-    );
-    for read in reads(rest, config & 0x04 != 0) {
-        black_box(receive(&mut reader, &read));
-    }
-}
-
-/// The outstation's read arm over the frames read so far, until it lends space for a read, which
-/// takes `read`; replies are written and input is taken. Returns whether the read was accepted.
+/// A read arm over the frames read so far, until it lends space for a read, which takes `read`;
+/// replies are written and input is taken. Returns whether the read was accepted.
 #[no_panic::no_panic]
 fn read_arm(receiver: &mut Receiver, read: &Read) -> bool {
     loop {
@@ -515,7 +463,8 @@ fn read_arm(receiver: &mut Receiver, read: &Read) -> bool {
     }
 }
 
-/// an outstation's read arm configured from the input, given reads from the input
+/// a master's or outstation's read arm configured from the input, given reads from the input,
+/// each with an independent count
 fn read_arm_steps(data: &[u8]) {
     let [config, size, local_0, local_1, rest @ ..] = data else {
         return;
@@ -527,17 +476,31 @@ fn read_arm_steps(data: &[u8]) {
     } else {
         ReceiveConfig::stream(link)
     };
-    let mut receiver = Receiver::new(
-        receive,
+    let role = if config & 0x08 == 0 {
+        LinkRole::Master
+    } else {
         LinkRole::Outstation {
             self_address: config & 0x10 != 0,
-        },
+        }
+    };
+    let mut receiver = Receiver::new(
+        receive,
+        role,
         EndpointAddress::raw(u16::from_le_bytes([*local_0, *local_1])),
         usize::from(*size).saturating_mul(16),
     );
     for read in reads(rest, datagram_socket) {
         black_box(read_arm(&mut receiver, &read));
     }
+}
+
+/// a master server's identification of a link from the first header of the input
+fn link_identity(data: &[u8]) {
+    let mut header = [0; LINK_HEADER_LENGTH];
+    for (dest, src) in header.iter_mut().zip(data) {
+        *dest = *src;
+    }
+    black_box(LinkIdentity::from_header(&header).is_ok());
 }
 
 /// segments cut from the input, each with a source, broadcast mode and physical address from
@@ -586,8 +549,8 @@ fn parsers_with_unknown_input() {
     segments(&data);
     link_headers(&data);
     link_reader(&data);
-    receive_steps(&data);
     read_arm_steps(&data);
+    link_identity(&data);
 
     let mut parser = Parser::new(LinkErrorMode::Discard);
     let mut payload = FramePayload::new();

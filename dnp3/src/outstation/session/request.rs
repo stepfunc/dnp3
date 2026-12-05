@@ -10,7 +10,7 @@ use super::context::SessionContext;
 use super::phase::{Answer, SolTx};
 use super::response::ResponseSlot;
 use super::state::{FragmentType, Intake, LastValidRequest, Received, SessionState};
-use crate::app::parse::parser::{HeaderCollection, Request};
+use crate::app::parse::parser::{parse_fragment, HeaderCollection, Request};
 use crate::app::{
     ControlField, FunctionCode, HeaderParseError, Iin, Iin2, ObjectParseError, ResponseFunction,
     ResponseHeader, Sequence,
@@ -56,11 +56,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
         self.keep_alive.on_activity(self.now);
 
-        let parsed = match crate::transport::parse_fragment(
-            self.parse_options,
-            app_decode_level,
-            fragment.data,
-        ) {
+        let parsed = match parse_fragment(self.parse_options, app_decode_level, fragment.data) {
             Ok(parsed) => parsed,
             Err(HeaderParseError::UnknownFunction(seq, _)) => {
                 // Unknown function ends any active selection (TB2016-001).

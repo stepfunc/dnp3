@@ -20,7 +20,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
 use super::core::{Output, OutstationCore, ReadStep};
 use super::core_harness::{read_input, request_frames};
-use super::task::{read_arm, OutstationSetup, OutstationTask};
+use super::task::{OutstationSetup, OutstationTask};
 use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::{BufferSize, Period, Timeout};
 use crate::decode::{DecodeLevel, PhysDecodeLevel};
@@ -36,6 +36,7 @@ use crate::outstation::database::{
 use crate::outstation::traits::{OutstationApplication, RestartDelay};
 use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer, WriteProgress};
+use crate::session::io::read_arm;
 use crate::transport::real::header as transport;
 use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence;
@@ -594,7 +595,7 @@ fn a_reply_to_one_udp_peer_goes_there_ahead_of_a_retry_to_the_configured_remote(
         let Output::Wait { read, .. } = core.poll(start) else {
             panic!("expected the read arm");
         };
-        let ReadStep::Reply(reply_token) = read.step() else {
+        let ReadStep::Reply(mut reply_token) = read.step() else {
             panic!("expected the reply");
         };
         assert_eq!(reply_token.chunk().destination, other);
@@ -695,7 +696,7 @@ fn reads_only_new_frames(core: &mut OutstationCore<NullApplication, DatabaseHand
     let Output::Wait { read, .. } = core.poll(now) else {
         panic!("expected the read arm");
     };
-    let ReadStep::Reply(reply_token) = read.step() else {
+    let ReadStep::Reply(mut reply_token) = read.step() else {
         panic!("expected the reply to the new frame");
     };
     assert_eq!(reply_token.chunk().bytes, reply(LINK_STATUS));
