@@ -64,7 +64,7 @@ use crate::transport::{
 };
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
-use crate::util::test_support::{poll_once, Progress, Sent, WallClockBound};
+use crate::util::test_support::{poll_once, Progress, Sent, Stop, WallClockBound};
 
 /// The address of the association's outstation
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
@@ -499,11 +499,29 @@ impl MasterHarness {
     pub(crate) fn advance(&mut self, duration: Duration) {
         let mut progress = Progress::new("advance");
         let target = self.elapsed.saturating_add(duration);
-        while let Some(due) = self.deadline.filter(|due| due.to_elapsed() <= target) {
-            self.elapsed = self.elapsed.max(due.to_elapsed());
-            self.run_until_idle(&mut progress);
+        while !self.step(target, &mut progress) {}
+    }
+
+    /// Move the test clock one step toward `target`, the time since the clock started: to the
+    /// core's next deadline if it's due by then, polling the core there, and otherwise to `target`,
+    /// without polling it. Returns whether the clock reached `target` without polling, so a test
+    /// can look at what each poll did on the way
+    pub(crate) fn step_toward(&mut self, target: Duration) -> bool {
+        self.step(target, &mut Progress::new("step_toward"))
+    }
+
+    fn step(&mut self, target: Duration, progress: &mut Progress) -> bool {
+        match Stop::next(self.deadline, MonotonicTime::from_elapsed(target)) {
+            Stop::Deadline(due) => {
+                self.elapsed = self.elapsed.max(due.to_elapsed());
+                self.run_until_idle(progress);
+                false
+            }
+            Stop::Target => {
+                self.elapsed = self.elapsed.max(target);
+                true
+            }
         }
-        self.elapsed = target;
     }
 
     /// Move the test clock to the core's next deadline and run the core there, as a driver

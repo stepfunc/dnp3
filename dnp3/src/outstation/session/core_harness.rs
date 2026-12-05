@@ -57,7 +57,7 @@ use crate::transport::real::sequence::Sequence;
 use crate::transport::real::writer::{format_segment, Position};
 use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
-use crate::util::test_support::{poll_once, Progress, Sent, WallClockBound};
+use crate::util::test_support::{poll_once, Progress, Sent, Stop, WallClockBound};
 use crate::util::{chunks, div_ceil};
 
 /// the decode level the core logs at: requests and responses in the most detail, frames not at all
@@ -332,11 +332,25 @@ impl CoreHarness {
     pub(crate) fn advance(&mut self, duration: Duration) {
         let mut progress = Progress::new("advance");
         let target = read_clock(&self.application_data).saturating_add(duration);
-        while let Some(due) = self.deadline.filter(|due| *due <= target) {
-            self.set_time(due);
-            self.run_until_idle(&mut progress);
+        while !self.step(target, &mut progress) {}
+    }
+
+    /// Move the test clock one step toward `target`: to the core's next deadline if it's due by
+    /// then, polling the core there, and otherwise to `target`, without polling it; returns whether
+    /// the clock reached `target`. A callback the poll makes may move the clock past the deadline,
+    /// as a slow application would
+    fn step(&mut self, target: MonotonicTime, progress: &mut Progress) -> bool {
+        match Stop::next(self.deadline, target) {
+            Stop::Deadline(due) => {
+                self.set_time(due);
+                self.run_until_idle(progress);
+                false
+            }
+            Stop::Target => {
+                self.set_time(target);
+                true
+            }
         }
-        self.set_time(target);
     }
 
     /// Move the test clock to the core's next deadline and run the core there, as a driver
