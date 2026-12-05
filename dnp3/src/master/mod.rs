@@ -21,7 +21,6 @@ mod handler;
 mod read_handler;
 mod request;
 
-pub(crate) mod build_task;
 pub(crate) mod completion;
 pub(crate) mod convert;
 pub(crate) mod extract;
@@ -44,4 +43,4 @@ mod test_objects;
 mod write_extract_tests;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

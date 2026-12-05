@@ -4,6 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::mem::DropGuard;
+
 use tracing::Instrument;
 
 use super::core::{MasterCore, Output, Transmit};
@@ -386,9 +388,15 @@ fn process_request<A: MasterApplication>(
         }
         R::CloseFile(handle, done) => core.close_file(address, handle, done),
         R::GetFileInfo(path, done) => core.get_file_info(address, path, done),
-        R::ReadFile(task) => core.read_file(address, task),
-        R::ReadDirectory(path, config, credentials, reader) => {
-            core.read_directory(address, path, config, credentials, reader)
+        R::ReadFile(path, config, credentials, reader) => core.read_file(
+            address,
+            path,
+            config,
+            credentials,
+            DropGuard::dismiss(reader),
+        ),
+        R::ReadDirectory(path, config, credentials, done) => {
+            core.read_directory(address, path, config, credentials, done)
         }
     };
     if let Err(refused) = result {

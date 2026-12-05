@@ -36,7 +36,7 @@ use crate::master::tasks::time::PendingTimeSync;
 use crate::master::tasks::{OneShot, Task, TaskSink};
 use crate::master::{
     AuthKey, BlockNumber, DeadBandHeader, DirReadConfig, FileCredentials, FileError, FileHandle,
-    FileInfo, MasterApplication, OpenFile, Request, TaskError,
+    FileInfo, FileReadConfig, MasterApplication, OpenFile, Request, TaskError,
 };
 use crate::transport::{FragmentAddr, Outbound, TransportResponse};
 use crate::util::buffer::Buffer;
@@ -317,27 +317,35 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         self.associations.enqueue(address, Task::from(task).into())
     }
 
-    /// Read a file, whose reader is already in `task`, so a request dropped before it gets here
-    /// still tells the reader
+    /// Read the file at `path` into `reader`, which is told exactly once how the read ended. The
+    /// reader comes boxed, as the task holds it, so a large one doesn't make every request larger
     pub(super) fn read_file(
         &mut self,
         address: EndpointAddress,
-        task: FileReadTask<A::FileReader, S::Sink<DirectoryResult>>,
+        path: String,
+        config: FileReadConfig,
+        credentials: Option<FileCredentials>,
+        reader: Box<A::FileReader>,
     ) -> Result<(), Refused> {
+        // built before it's queued, so a refused read tells the reader why
+        let reader = FileReaderType::user(reader);
+        let task = FileReadTask::start(path, config, reader, credentials);
         self.associations.enqueue(address, Task::from(task).into())
     }
 
-    /// Read the listing of a directory, which needs none of the application's file readers. Its
-    /// requester is already in `reader`, so a request dropped before it gets here still tells it
+    /// Read the listing of the directory at `path`, which needs none of the application's file
+    /// readers, and report it to `done`
     pub(super) fn read_directory(
         &mut self,
         address: EndpointAddress,
-        dir_path: String,
+        path: String,
         config: DirReadConfig,
         credentials: Option<FileCredentials>,
-        reader: FileReaderType<A::FileReader, S::Sink<DirectoryResult>>,
+        done: S::Sink<DirectoryResult>,
     ) -> Result<(), Refused> {
-        let task = FileReadTask::start(dir_path, config.into(), reader, credentials);
+        // built before it's queued, so a refused read tells `done` why
+        let reader = FileReaderType::directory(done);
+        let task = FileReadTask::start(path, config.into(), reader, credentials);
         self.associations.enqueue(address, Task::from(task).into())
     }
 

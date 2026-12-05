@@ -9,6 +9,7 @@
 //! belong to the task are handled while it waits
 
 use std::io::ErrorKind;
+use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -29,7 +30,6 @@ use crate::master::error::{
 };
 use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
-use crate::master::tasks::file::read::FileReaderType;
 use crate::master::tests::file::{
     file_status_response, file_transport_response, last_block, response as file_response,
     ReaderEvent, RecordingReader,
@@ -45,12 +45,12 @@ use crate::master::tests::harness::{
 use crate::master::{
     AssociationHandle, AuthKey, BlockNumber, Classes, CommandBuilder, CommandError, CommandHeaders,
     CommandMode, CommandSupport, DeadBandHeader, DirReadConfig, FileCredentials, FileError,
-    FileHandle, FileInfo, FileMode, FileReadConfig, MasterChannel, OpenFile, ReadRequest, ReadType,
-    Request, TaskError, TaskType, TimeSyncError, TimeSyncProcedure,
+    FileHandle, FileMode, FileReadConfig, MasterChannel, OpenFile, ReadRequest, ReadType, Request,
+    TaskError, TaskType, TimeSyncError, TimeSyncProcedure,
 };
 use crate::util::end::IoFault;
 use crate::util::lifecycle::{RunError, StopReason};
-use crate::util::test_support::watchdog;
+use crate::util::test_support::{poll_once, watchdog};
 
 pub(super) const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
 pub(super) const OTHER: EndpointAddress = EndpointAddress::raw(2048);
@@ -1732,40 +1732,26 @@ async fn shutdown_fails_queued_requests_before_those_of_the_associations() {
     .await;
 }
 
-// catches a directory read whose message holds its completion bare: drained from the request queue
-// at shutdown, it would drop a callback, as the bindings pass, without reporting the shutdown
+// catches a directory read drained from the request queue at shutdown whose caller doesn't get
+// `Shutdown`, as when the handle reports the dropped reply as another error
 #[tokio::test(start_paused = true)]
-async fn a_directory_read_drained_at_shutdown_reports_it_to_its_callback() {
+async fn a_directory_read_drained_at_shutdown_fails_with_the_shutdown() {
     watchdog(async {
         let mut harness = create_association(AssociationConfig::quiet()).await;
         harness.barrier().await;
 
-        let reported = Arc::new(Mutex::new(Vec::new()));
-        let record = reported.clone();
-        let done = Promise::callback(move |result: Result<Vec<FileInfo>, FileError>| {
-            record
-                .lock()
-                .unwrap()
-                .push(result.map(|entries| entries.len()));
-        });
-        let request = RequestMsg::ReadDirectory(
-            "dir".to_string(),
-            DirReadConfig::default(),
-            None,
-            FileReaderType::directory(done),
-        );
-        // still in the request queue when the shutdown is seen: queuing it doesn't yield
-        harness.association.send_request(request).await.unwrap();
+        let association = harness.association.clone();
+        let mut read = pin!(association.read_directory("dir", DirReadConfig::default(), None));
+        // queued, and waiting for its reply: still in the request queue when the shutdown is seen
+        assert!(poll_once(read.as_mut()).is_pending());
         harness.master.shutdown();
 
         assert_eq!(
             (&mut harness.task).await.unwrap(),
             RunError::Stop(StopReason::Shutdown)
         );
-        assert_eq!(
-            *reported.lock().unwrap(),
-            [Err(TaskErrorKind::Shutdown.into())]
-        );
+        let entries = read.await.map(|entries| entries.len());
+        assert_eq!(entries, Err(TaskErrorKind::Shutdown.into()));
     })
     .await;
 }

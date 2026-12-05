@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::mem::DropGuard;
 use std::time::Duration;
 
 use crate::app::{FunctionCode, Shutdown};
@@ -15,10 +16,10 @@ use crate::master::promise::Promise;
 use crate::master::request::{CommandHeaders, CommandMode, ReadRequest, TimeSyncProcedure};
 use crate::master::tasks::file::directory::DirectoryResult;
 use crate::master::tasks::file::open::OpenFileRequest;
-use crate::master::tasks::file::read::{FileReadTask, FileReaderType};
 use crate::master::{
     AssociationConfig, AuthKey, BlockNumber, DeadBandHeader, DirReadConfig, FileCredentials,
-    FileError, FileHandle, FileInfo, MasterApplication, OpenFile, Request,
+    FileError, FileHandle, FileInfo, FileReadConfig, FileReader, MasterApplication, OpenFile,
+    Request,
 };
 use crate::transport::FragmentAddr;
 use crate::util::lifecycle::Enabled;
@@ -83,15 +84,38 @@ pub(crate) enum RequestMsg<A: MasterApplication> {
     ),
     CloseFile(FileHandle, Promise<Result<(), FileError>>),
     GetFileInfo(String, Promise<Result<FileInfo, FileError>>),
-    /// a file read, already holding its reader, so the reader is told if the message is dropped
-    /// before it reaches the master
-    ReadFile(FileReadTask<A::FileReader, Promise<DirectoryResult>>),
-    /// a directory read, already holding the reader that tells its requester, so the requester
-    /// is told if the message is dropped before it reaches the master
+    /// a file read, whose reader the message holds armed until the master takes it. Unlike the
+    /// promises, which report their own drop, a user's reader isn't told when it's dropped
+    ReadFile(
+        String,
+        FileReadConfig,
+        Option<FileCredentials>,
+        Queued<Box<A::FileReader>>,
+    ),
     ReadDirectory(
         String,
         DirReadConfig,
         Option<FileCredentials>,
-        FileReaderType<A::FileReader, Promise<DirectoryResult>>,
+        Promise<DirectoryResult>,
     ),
+}
+
+/// What a queued message holds for a file read's reader until the master takes it out with
+/// [`DropGuard::dismiss`]. Dropped with the message instead, as when a send is cancelled or the
+/// queue is drained at shutdown, it tells the reader that the master shut down
+pub(crate) type Queued<T> = DropGuard<T, fn(T)>;
+
+impl<A: MasterApplication> RequestMsg<A> {
+    /// A read of the file at `path` into `reader`, boxed, so a large reader doesn't make every
+    /// message larger
+    pub(crate) fn read_file(
+        path: String,
+        config: FileReadConfig,
+        credentials: Option<FileCredentials>,
+        reader: A::FileReader,
+    ) -> Self {
+        let abort: fn(Box<A::FileReader>) = |mut reader| reader.aborted(Shutdown.into());
+        let reader = DropGuard::new(Box::new(reader), abort);
+        Self::ReadFile(path, config, credentials, reader)
+    }
 }

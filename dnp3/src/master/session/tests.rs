@@ -8,6 +8,7 @@
 
 use std::cell::Cell;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::Poll;
@@ -30,7 +31,6 @@ use crate::app::{
 };
 use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
-use crate::master::build_task;
 use crate::master::completion::Completions;
 use crate::master::error::{BadEncoding, PollErrorKind, Refused, TaskErrorKind, TimeSyncError};
 use crate::master::poll::PollId;
@@ -38,7 +38,7 @@ use crate::master::promise::{Promise, PromiseFamily};
 use crate::master::request::{
     Classes, CommandBuilder, CommandSupport, ReadRequest, TimeSyncProcedure,
 };
-use crate::master::tasks::file::read::FileReaderType;
+use crate::master::tasks::file::directory::DirectoryResult;
 use crate::master::test_fixtures::{fragment_addr, null, TestCompletions, TestSink};
 use crate::master::{
     DirReadConfig, FileAction, FileError, FileReadConfig, FileReader, MasterApplication, NoReader,
@@ -275,9 +275,15 @@ fn core_runs_a_borrowed_application_and_reader_that_are_not_send() {
             log: &mut log,
         };
         let mut core = core(app);
-        let task =
-            build_task::read_file("f.txt".to_string(), FileReadConfig::default(), reader, None);
-        core.read_file(OUTSTATION, task).unwrap();
+        let config = FileReadConfig::default();
+        core.read_file(
+            OUTSTATION,
+            "f.txt".to_string(),
+            config,
+            None,
+            Box::new(reader),
+        )
+        .unwrap();
 
         send(&mut core, START);
         receive(&mut core, &open_response(0), START);
@@ -1056,6 +1062,9 @@ enum Event {
     Completed(&'static str, bool),
     /// the requester with this name was told its request failed with this error
     Failed(&'static str, TaskErrorKind),
+    /// the file reader or directory requester with this name was told its read failed with this
+    /// error
+    Aborted(&'static str, FileError),
 }
 
 /// The events of a core and its requesters, shared between them
@@ -1091,20 +1100,58 @@ impl Log {
             })
         })
     }
+
+    /// A file reader that records how the read of the reader with `name` ended
+    fn reader(&self, name: &'static str) -> Box<LoggedReader> {
+        Box::new(LoggedReader(self.clone(), name))
+    }
+
+    /// A sink that records how the directory read of the requester with `name` ended
+    fn directory_sink(&self, name: &'static str) -> TestSink<DirectoryResult> {
+        let log = self.clone();
+        TestSink::new(move |result: DirectoryResult| {
+            log.push(match result {
+                Ok(_) => Event::Completed(name, true),
+                Err(err) => Event::Aborted(name, err),
+            })
+        })
+    }
 }
 
-/// An application that records its task callbacks and the end of each read fragment
-struct Logged(Log);
+/// A file reader that records how its read ended
+struct LoggedReader(Log, &'static str);
 
-impl ReadHandler for Logged {
+impl FileReader for LoggedReader {
+    fn opened(&mut self, _size: u32) -> FileAction {
+        FileAction::Continue
+    }
+
+    async fn block_received(&mut self, _block_num: u32, _data: &[u8]) -> FileAction {
+        FileAction::Continue
+    }
+
+    fn aborted(&mut self, err: FileError) {
+        self.0.push(Event::Aborted(self.1, err));
+    }
+
+    fn completed(&mut self) {
+        self.0.push(Event::Completed(self.1, true));
+    }
+}
+
+/// An application that records its task callbacks and the end of each read fragment, with file
+/// readers of type `F`
+struct Logged<F = NoReader>(Log, PhantomData<F>);
+
+impl<F> ReadHandler for Logged<F> {
     async fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) {
         self.0.push(Event::Fragment);
     }
 }
 
-impl MasterApplication for Logged {
+impl<F: FileReader> MasterApplication for Logged<F> {
     type RequestReader = NoReader;
-    type FileReader = NoReader;
+    type FileReader = F;
 
     fn on_task_start(&mut self, task_type: TaskType, _fc: FunctionCode, _seq: Sequence) {
         self.0.push(Event::Start(task_type));
@@ -1121,7 +1168,7 @@ impl MasterApplication for Logged {
 
 /// A core with one association with `config`, whose application and requesters record to `log`
 fn logged_core(log: &Log, config: AssociationConfig) -> MasterCore<Logged, TestCompletions> {
-    core_with(Logged(log.clone()), config)
+    core_with(Logged(log.clone(), PhantomData), config)
 }
 
 /// Queue a class 0 read whose requester is `name`
@@ -1324,8 +1371,8 @@ fn a_directory_read_completes_with_its_last_block_before_the_file_is_closed() {
     let log = Log::default();
     let mut core = logged_core(&log, AssociationConfig::quiet());
     let config = DirReadConfig::default();
-    let reader = FileReaderType::directory(log.sink("directory"));
-    core.read_directory(OUTSTATION, "dir".to_string(), config, None, reader)
+    let done = log.sink("directory");
+    core.read_directory(OUTSTATION, "dir".to_string(), config, None, done)
         .unwrap();
 
     send(&mut core, START);
@@ -1395,6 +1442,57 @@ fn a_request_refused_when_queued_completes_at_once_without_task_callbacks() {
             "unknown",
             TaskErrorKind::NoSuchAssociation(unknown)
         )]
+    );
+}
+
+// catches a file or directory read whose reader is built only once the read is queued: refused,
+// the reader would be dropped untold, or told that the master shut down instead of why the read
+// was refused
+#[test]
+fn a_file_read_refused_when_queued_tells_its_reader_once_why() {
+    let _bound = WallClockBound::new();
+    let log = Log::default();
+    let app: Logged<LoggedReader> = Logged(log.clone(), PhantomData);
+    let mut core: MasterCore<_, TestCompletions> = core_with(app, AssociationConfig::quiet());
+    let unknown = EndpointAddress::raw(2048);
+    let config = FileReadConfig::default();
+    let dir_config = DirReadConfig::default();
+
+    assert_eq!(
+        core.read_file(unknown, "f".to_string(), config, None, log.reader("file")),
+        Err(Refused::NoSuchAssociation)
+    );
+    let done = log.directory_sink("dir");
+    assert_eq!(
+        core.read_directory(unknown, "d".to_string(), dir_config, None, done),
+        Err(Refused::NoSuchAssociation)
+    );
+    let err = FileError::from(TaskErrorKind::NoSuchAssociation(unknown));
+    assert_eq!(
+        log.take(),
+        [Event::Aborted("file", err), Event::Aborted("dir", err)]
+    );
+
+    core.abandon();
+    assert_eq!(
+        core.read_file(
+            OUTSTATION,
+            "f".to_string(),
+            config,
+            None,
+            log.reader("file")
+        ),
+        Err(Refused::NoConnection)
+    );
+    let done = log.directory_sink("dir");
+    assert_eq!(
+        core.read_directory(OUTSTATION, "d".to_string(), dir_config, None, done),
+        Err(Refused::NoConnection)
+    );
+    let err = FileError::from(TaskErrorKind::NoConnection);
+    assert_eq!(
+        log.take(),
+        [Event::Aborted("file", err), Event::Aborted("dir", err)]
     );
 }
 

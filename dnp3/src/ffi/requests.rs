@@ -23,11 +23,9 @@ use tokio::sync::mpsc::error::TrySendError;
 use crate::app::{FunctionCode, Permissions};
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
-use crate::master::build_task;
 use crate::master::error::{CommandError, TaskError, TimeSyncError};
 use crate::master::messages::{MasterMsg, Message, RequestMsg};
 use crate::master::promise::Promise;
-use crate::master::tasks::file::read::FileReaderType;
 use crate::master::{
     AuthKey, BlockNumber, CommandHeaders, CommandMode, DeadBandHeader, DirReadConfig,
     FileCredentials, FileError, FileHandle, FileInfo, FileMode, FileReadConfig, MasterApplication,
@@ -358,15 +356,14 @@ pub fn read_directory<
     make: M,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        let reader = FileReaderType::directory(promise(make));
-        RequestMsg::ReadDirectory(dir_path, config, credentials, reader)
+        RequestMsg::ReadDirectory(dir_path, config, credentials, promise(make))
     })
 }
 
 /// See [`AssociationHandle::read_file`](crate::master::AssociationHandle::read_file)
 ///
-/// The task that reports `aborted` when it's dropped is built only once the request has a slot,
-/// so a refused request never reports it.
+/// The reader is armed to report `aborted` if the request is dropped, but only once the request
+/// has a slot, so a refused request never calls it.
 pub fn read_file<A: MasterApplication>(
     channel: &Requests<A>,
     address: EndpointAddress,
@@ -376,7 +373,56 @@ pub fn read_file<A: MasterApplication>(
     credentials: Option<FileCredentials>,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        let task = build_task::read_file(remote_file_path, config, reader, credentials);
-        RequestMsg::ReadFile(task)
+        RequestMsg::read_file(remote_file_path, config, credentials, reader)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::num::NonZeroUsize;
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+    use crate::master::tests::harness::{TestApp, TestFileReader};
+    use crate::master::Channel;
+    use crate::util::channel::request_queue;
+    use crate::util::test_support::WallClockBound;
+
+    const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
+
+    // catches a file read whose reader is armed to report its drop, or a directory read whose
+    // completion is made, before the request has a slot: refused, the binding would hear of the
+    // read again, though it was already told of the refusal
+    #[test]
+    fn a_read_refused_by_the_queue_tells_no_reader_and_makes_no_completion() {
+        let _bound = WallClockBound::new();
+        let (sender, _receiver) = request_queue(NonZeroUsize::MIN);
+        let channel: Requests<TestApp> = Requests(Channel { sender });
+        let aborted = Arc::new(Mutex::new(Vec::new()));
+        let made = Cell::new(0_usize);
+        let read_file = || {
+            let reader = TestFileReader::Tagged('f', aborted.clone());
+            let config = FileReadConfig::default();
+            read_file(&channel, OUTSTATION, "f".to_string(), config, reader, None)
+        };
+        let read_directory = || {
+            let make = || {
+                made.update(|count| count.saturating_add(1));
+                |_result| {}
+            };
+            let config = DirReadConfig::default();
+            read_directory(&channel, OUTSTATION, "d".to_string(), config, None, make)
+        };
+        // takes the queue's only slot
+        set_decode_level(&channel, DecodeLevel::nothing()).unwrap();
+
+        assert_eq!(read_file(), Err(Refused::QueueFull));
+        assert_eq!(read_directory(), Err(Refused::QueueFull));
+        channel.shutdown();
+        assert_eq!(read_file(), Err(Refused::Shutdown));
+        assert_eq!(read_directory(), Err(Refused::Shutdown));
+        assert_eq!(*aborted.lock().unwrap(), []);
+        assert_eq!(made.get(), 0);
+    }
 }
