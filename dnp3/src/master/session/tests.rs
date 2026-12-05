@@ -2111,8 +2111,9 @@ fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outst
     );
 }
 
-// catches a master that parses, buffers or answers what it reads between sessions: a link status
-// request would get a reply, a malformed frame would close the session, a fragment would be
+// catches a master that parses, buffers or answers what it reads between sessions, or offers
+// what the session before left: a link status request would get a reply, the reply the session
+// left unwritten would be offered, a malformed frame would close the session, a fragment would be
 // input, and bytes kept would leave less space to read into
 #[test]
 fn between_sessions_the_read_arm_reads_and_discards_without_replying_or_closing() {
@@ -2129,6 +2130,8 @@ fn between_sessions_the_read_arm_reads_and_discards_without_replying_or_closing(
         START,
     )
     .unwrap();
+    // the session ends with a reply unwritten, and the input it holds up
+    hold_reply(&mut core, START, &OUTSTATION_REQUEST, PhysAddr::NONE);
     core.abandon();
 
     let mut malformed = OUTSTATION_REQUEST;

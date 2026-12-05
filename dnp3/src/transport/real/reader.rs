@@ -354,7 +354,8 @@ impl Receiver {
         self.reply = None;
     }
 
-    /// Start the bytes read over with `header`, as if it had been read, after [`Self::reset`]
+    /// Start the bytes read over with `header`, as if it had been read, forgetting those read
+    /// before it
     pub(crate) fn seed(&mut self, header: &[u8; LINK_HEADER_LENGTH]) {
         self.link.seed(header);
     }
@@ -601,7 +602,6 @@ mod tests {
         let response = header_only(false, LINK_STATUS, MASTER.wrap(), OUTSTATION);
         h.queue(&[response[..5].to_vec()]);
         assert!(!h.read());
-        h.receiver.reset();
         let request = header_only(false, REQUEST_LINK_STATUS, MASTER.wrap(), OUTSTATION);
         h.receiver.seed(&request.try_into().unwrap());
         assert_eq!(
