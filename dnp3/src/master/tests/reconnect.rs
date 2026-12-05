@@ -22,13 +22,12 @@ use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
 use crate::master::session::task::MasterTask;
 use crate::master::test_fixtures::null;
+use crate::master::tests::harness::link::{fragment, LinkHarness, OUTSTATION};
 use crate::master::tests::harness::requests::{
     disable_unsol_request, empty_response, enable_unsol_request, integrity_poll_request,
-    startup_procedure, unsol_confirm, unsol_with_data,
+    unsol_confirm, unsol_with_data,
 };
-use crate::master::tests::harness::{
-    create_rerunnable_association, AssocInfoEvent, ReadEvent, TestHarness,
-};
+use crate::master::tests::harness::{AssocInfoEvent, ReadEvent, TestApp};
 use crate::master::{
     Classes, MasterChannel, MasterChannelConfig, MasterConfig, ReadRequest, ReadType, TaskType,
 };
@@ -37,7 +36,7 @@ use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::test_support::watchdog;
 
-/// How the first run ends
+/// How the first session ends
 #[derive(Copy, Clone, Debug)]
 enum End {
     ConnectionDrop,
@@ -45,15 +44,16 @@ enum End {
 }
 
 impl End {
-    async fn end(self, harness: &mut TestHarness) -> RunError {
+    /// End the session, and start the next over a new connection, returning why the first ended
+    async fn end(self, harness: &mut LinkHarness) -> RunError {
         match self {
             End::ConnectionDrop => {
                 harness.io.read_error(ErrorKind::ConnectionReset);
-                harness.run_again().await
+                harness.respawn().await
             }
             End::Disable => {
                 harness.master.disable().await.unwrap();
-                let err = harness.run_again().await;
+                let err = harness.respawn().await;
                 harness.master.enable().await.unwrap();
                 err
             }
@@ -98,80 +98,122 @@ fn unsolicited_analog() -> Vec<ReadEvent> {
     ]
 }
 
+/// Expect the master to send `request` in the frame with transport sequence `frame`, and answer it
+/// with `response`
+async fn exchange(harness: &mut LinkHarness, frame: u8, request: &[u8], response: &[u8]) {
+    harness.expect_request(frame, request).await;
+    harness.read(&fragment(OUTSTATION, response)).await;
+}
+
 /// Catches deleting any of the three resets in `Association::reset`: without
-/// `auto_tasks.reset()` the second run sends no startup requests; without
+/// `auto_tasks.reset()` the second session sends no startup requests; without
 /// `startup_integrity_done = false` it confirms and delivers the unsolicited data sent during the
 /// integrity poll; without `last_unsol_frag = None` it takes the first unsolicited response for a
-/// repeat and doesn't deliver it
-async fn next_run_starts_the_association_over(end: End) {
-    let mut harness = create_rerunnable_association(AssociationConfig::default()).await;
+/// repeat and doesn't deliver it. Over the driver, which ends one session and begins the next
+async fn next_session_starts_the_association_over(end: End) {
+    let app = TestApp::new();
+    let mut read_events = app.read_events();
+    let mut assoc_events = app.assoc_events();
+    let mut harness = LinkHarness::with_association(AssociationConfig::default(), app).await;
     let mut seq = Sequence::default();
-    startup_procedure(&mut harness, &mut seq).await;
-    harness.read_events.pop();
-    harness.assoc_events.pop();
+    exchange(
+        &mut harness,
+        0,
+        &disable_unsol_request(seq),
+        &empty_response(seq.increment()),
+    )
+    .await;
+    exchange(
+        &mut harness,
+        1,
+        &integrity_poll_request(seq),
+        &empty_response(seq.increment()),
+    )
+    .await;
+    exchange(
+        &mut harness,
+        2,
+        &enable_unsol_request(seq),
+        &empty_response(seq.increment()),
+    )
+    .await;
+    read_events.pop();
+    assoc_events.pop();
 
     let unsol_seq = Sequence::new(5);
     let last = unsol_with_data(unsol_seq, 42, false);
-    harness
-        .read_and_expect_write(last.clone(), unsol_confirm(unsol_seq))
-        .await;
-    assert_eq!(harness.read_events.pop(), unsolicited_analog(), "{end:?}");
+    harness.read(&fragment(OUTSTATION, &last)).await;
+    harness.expect_request(3, &unsol_confirm(unsol_seq)).await;
+    assert_eq!(read_events.pop(), unsolicited_analog());
     assert_eq!(
-        harness.assoc_events.pop(),
-        [AssocInfoEvent::Unsolicited(false, unsol_seq)],
-        "{end:?}"
+        assoc_events.pop(),
+        [AssocInfoEvent::Unsolicited(false, unsol_seq)]
     );
 
-    assert_eq!(end.end(&mut harness).await, end.error(), "{end:?}");
+    assert_eq!(end.end(&mut harness).await, end.error());
 
-    // the startup sequence again, the request sequence numbers continuing from the first run
+    // the startup sequence again, the request sequence numbers continuing from the first session
+    // and the transport's starting over
+    exchange(
+        &mut harness,
+        0,
+        &disable_unsol_request(seq),
+        &empty_response(seq.increment()),
+    )
+    .await;
     harness
-        .expect_write_and_respond(disable_unsol_request(seq), empty_response(seq.increment()))
+        .expect_request(1, &integrity_poll_request(seq))
         .await;
-    harness.expect_write(integrity_poll_request(seq)).await;
     // unsolicited data before the integrity poll completes is neither confirmed nor delivered: the
     // next write is the ENABLE_UNSOLICITED request
     harness
-        .process_response(unsol_with_data(Sequence::new(6), 43, false))
+        .read(&fragment(
+            OUTSTATION,
+            &unsol_with_data(Sequence::new(6), 43, false),
+        ))
         .await;
     harness
-        .process_response(empty_response(seq.increment()))
+        .read(&fragment(OUTSTATION, &empty_response(seq.increment())))
         .await;
-    harness
-        .expect_write_and_respond(enable_unsol_request(seq), empty_response(seq.increment()))
-        .await;
+    exchange(
+        &mut harness,
+        2,
+        &enable_unsol_request(seq),
+        &empty_response(seq.increment()),
+    )
+    .await;
 
     assert_eq!(
-        harness.read_events.pop(),
+        read_events.pop(),
         [
             ReadEvent::BeginFragment(ReadType::StartupIntegrity),
             ReadEvent::EndFragment(ReadType::StartupIntegrity),
-        ],
-        "{end:?}"
+        ]
     );
-    assert_eq!(harness.assoc_events.pop(), startup_events(3), "{end:?}");
+    assert_eq!(assoc_events.pop(), startup_events(3));
 
-    // the same unsolicited response as the last one before the run ended isn't a repeat
-    harness
-        .read_and_expect_write(last, unsol_confirm(unsol_seq))
-        .await;
-    assert_eq!(harness.read_events.pop(), unsolicited_analog(), "{end:?}");
+    // the same unsolicited response as the last one before the session ended isn't a repeat
+    harness.read(&fragment(OUTSTATION, &last)).await;
+    harness.expect_request(3, &unsol_confirm(unsol_seq)).await;
+    assert_eq!(read_events.pop(), unsolicited_analog());
     assert_eq!(
-        harness.assoc_events.pop(),
-        [AssocInfoEvent::Unsolicited(false, unsol_seq)],
-        "{end:?}"
+        assoc_events.pop(),
+        [AssocInfoEvent::Unsolicited(false, unsol_seq)]
     );
-    harness.assert_no_events();
+    assert_eq!(harness.io.pop_event(), None);
 }
 
 #[tokio::test]
 async fn reconnect_starts_the_association_over() {
-    watchdog(next_run_starts_the_association_over(End::ConnectionDrop)).await;
+    watchdog(next_session_starts_the_association_over(
+        End::ConnectionDrop,
+    ))
+    .await;
 }
 
 #[tokio::test]
 async fn reenable_starts_the_association_over() {
-    watchdog(next_run_starts_the_association_over(End::Disable)).await;
+    watchdog(next_session_starts_the_association_over(End::Disable)).await;
 }
 
 // catches a dropped run that leaves its task in the master: the next connection would go on

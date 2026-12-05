@@ -4,35 +4,40 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+//! File and directory reads: the requests, how each response or interruption ends the transfer,
+//! what the reader is told, and how the CLOSE that cleans up decides the task. A reader holding a
+//! block, and a read requested once the master stopped, are tested over the Tokio driver
+
 use std::num::NonZeroUsize;
 use std::pin::pin;
 use std::time::Duration;
 
 use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
 
 use crate::app::{
     FileStatus, FunctionCode, Group70Var3, Group70Var5, Iin, Iin1, Iin2, ObjectParseError,
     Permissions, Sequence, Shutdown, Timestamp,
 };
 use crate::link::EndpointAddress;
-use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorKind;
 use crate::master::file::FileErrorKind;
+use crate::master::session::core_harness::MasterHarness;
+use crate::master::tasks::file::directory::DirectoryResult;
 use crate::master::tasks::file::REQUEST_ID;
+use crate::master::test_fixtures::Slot;
 use crate::master::tests::file::auth_file::{auth_response, AUTH_REQUEST};
 use crate::master::tests::file::close_file::close_request_bytes_for;
 use crate::master::tests::file::{ReaderEvent, RecordingReader};
+use crate::master::tests::harness::link::{fragment, LinkHarness, OUTSTATION};
 use crate::master::tests::harness::requests::empty_response_custom_iin;
-use crate::master::tests::harness::{
-    create_association, AssocInfoEvent, TestApp, TestFileReader, TestHarness,
-};
+use crate::master::tests::harness::{AssocInfoEvent, TestApp, TestFileReader};
 use crate::master::{
     AssociationHandle, Channel, DirReadConfig, FileAction, FileCredentials, FileError, FileMode,
     FileReadConfig, TaskType,
 };
+use crate::util::end::EndReason;
 use crate::util::lifecycle::{RunError, StopReason};
-use crate::util::test_support::{poll_once, watchdog};
+use crate::util::test_support::{named_case, poll_once, watchdog};
 
 const HANDLE: u32 = 0xDEADCAFE;
 
@@ -43,38 +48,35 @@ fn read_config() -> FileReadConfig {
     }
 }
 
-async fn start_read(
-    harness: &mut TestHarness,
+fn start_read(
+    harness: &mut MasterHarness,
     config: FileReadConfig,
     credentials: Option<FileCredentials>,
 ) -> RecordingReader {
     let reader = RecordingReader::default();
     harness
-        .association
         .read_file("f.txt", config, reader.clone().into(), credentials)
-        .await
         .unwrap();
     reader
 }
 
 /// Start a directory read with the name and limits of a file read, so that it sends the same
-/// requests, and return its reply with the number of entries
+/// requests
 fn start_directory_read(
-    harness: &TestHarness,
+    harness: &mut MasterHarness,
     config: FileReadConfig,
     credentials: Option<FileCredentials>,
-) -> JoinHandle<Result<usize, FileError>> {
-    let association = harness.association.clone();
+) -> Slot<DirectoryResult> {
     let config = DirReadConfig {
         max_block_size: config.max_block_size,
         max_file_size: config.max_file_size,
     };
-    tokio::spawn(async move {
-        association
-            .read_directory("f.txt", config, credentials)
-            .await
-            .map(|entries| entries.len())
-    })
+    harness.read_directory("f.txt", config, credentials)
+}
+
+/// The number of entries a directory read returned, or its error
+fn entries(reply: &Slot<DirectoryResult>) -> Option<Result<usize, FileError>> {
+    reply.take().map(|x| x.map(|entries| entries.len()))
 }
 
 fn credentials() -> FileCredentials {
@@ -128,31 +130,26 @@ fn unparseable_response(seq: u8) -> Vec<u8> {
 }
 
 /// Open without credentials and expect the READ of block 0
-async fn open(harness: &mut TestHarness) {
-    harness.expect_write(open_request(0, 0)).await;
-    harness
-        .process_response(open_response(0, FileStatus::Success))
-        .await;
-    harness.expect_write(read_request(1, 0)).await;
+fn open(harness: &mut MasterHarness) {
+    harness.expect_write_and_respond(&open_request(0, 0), &open_response(0, FileStatus::Success));
+    harness.expect_write(&read_request(1, 0));
 }
 
 /// [`open`], and check that the reader was told the file size
-async fn open_file(harness: &mut TestHarness, reader: &RecordingReader) {
-    open(harness).await;
+fn open_file(harness: &mut MasterHarness, reader: &RecordingReader) {
+    open(harness);
     assert_eq!(reader.pop(), [ReaderEvent::Opened(8)]);
 }
 
 /// Open without credentials, read a single last block, and expect the CLOSE
-async fn read_to_close(harness: &mut TestHarness, reader: &RecordingReader) {
-    open_file(harness, reader).await;
-    harness
-        .process_response(super::file_transport_response(
-            1,
-            HANDLE,
-            super::last_block(0),
-            b"data",
-        ))
-        .await;
+fn read_to_close(harness: &mut MasterHarness, reader: &RecordingReader) {
+    open_file(harness, reader);
+    harness.process_response(&super::file_transport_response(
+        1,
+        HANDLE,
+        super::last_block(0),
+        b"data",
+    ));
     assert_eq!(
         reader.pop(),
         [
@@ -160,9 +157,7 @@ async fn read_to_close(harness: &mut TestHarness, reader: &RecordingReader) {
             ReaderEvent::Completed
         ]
     );
-    harness
-        .expect_write(close_request_bytes_for(0xC2, HANDLE))
-        .await;
+    harness.expect_write(&close_request_bytes_for(0xC2, HANDLE));
 }
 
 /// How the application's diagnostics see the read task end
@@ -174,10 +169,8 @@ enum Finished {
     Failure(TaskErrorKind),
 }
 
-/// Check that the read task, whose first request had function code `first`, finished this way and
-/// that the master kept running
-async fn expect_finished(harness: &mut TestHarness, first: FunctionCode, finished: Finished) {
-    harness.barrier().await;
+/// Check that the read task, whose first request had function code `first`, finished this way
+fn expect_finished(harness: &mut MasterHarness, first: FunctionCode, finished: Finished) {
     let last = match finished {
         Finished::Success(seq) => {
             AssocInfoEvent::TaskSuccess(TaskType::FileRead, first, Sequence::new(seq))
@@ -191,69 +184,48 @@ async fn expect_finished(harness: &mut TestHarness, first: FunctionCode, finishe
             last
         ]
     );
-    assert!(!harness.task.is_finished());
 }
 
-#[tokio::test]
-async fn full_transfer_with_credentials() {
-    watchdog(async {
-        let mut harness = create_association(AssociationConfig::quiet()).await;
-        let reader = start_read(&mut harness, read_config(), Some(credentials())).await;
+// catches a transfer that drops or reorders the AUTHENTICATE, OPEN, READ and CLOSE requests or
+// their sequence numbers, or tells the reader anything after the CLOSE
+#[test]
+fn full_transfer_with_credentials() {
+    let mut harness = super::quiet_association();
+    let reader = start_read(&mut harness, read_config(), Some(credentials()));
 
-        harness.expect_write(AUTH_REQUEST.to_vec()).await;
-        harness.process_response(auth_response(0, 7)).await;
+    harness.expect_write_and_respond(AUTH_REQUEST, &auth_response(0, 7));
 
-        harness.expect_write(open_request(1, 7)).await;
-        harness
-            .process_response(open_response(1, FileStatus::Success))
-            .await;
-        assert_eq!(reader.pop(), [ReaderEvent::Opened(8)]);
+    harness.expect_write_and_respond(&open_request(1, 7), &open_response(1, FileStatus::Success));
+    assert_eq!(reader.pop(), [ReaderEvent::Opened(8)]);
 
-        harness.expect_write(read_request(2, 0)).await;
-        harness
-            .process_response(super::file_transport_response(2, HANDLE, 0, b"abcd"))
-            .await;
-        assert_eq!(reader.pop(), [ReaderEvent::Block(0, b"abcd".to_vec())]);
+    harness.expect_write_and_respond(
+        &read_request(2, 0),
+        &super::file_transport_response(2, HANDLE, 0, b"abcd"),
+    );
+    assert_eq!(reader.pop(), [ReaderEvent::Block(0, b"abcd".to_vec())]);
 
-        harness.expect_write(read_request(3, 1)).await;
-        harness
-            .process_response(super::file_transport_response(
-                3,
-                HANDLE,
-                super::last_block(1),
-                b"efgh",
-            ))
-            .await;
-        assert_eq!(
-            reader.pop(),
-            [
-                ReaderEvent::Block(1, b"efgh".to_vec()),
-                ReaderEvent::Completed
-            ]
-        );
+    harness.expect_write_and_respond(
+        &read_request(3, 1),
+        &super::file_transport_response(3, HANDLE, super::last_block(1), b"efgh"),
+    );
+    assert_eq!(
+        reader.pop(),
+        [
+            ReaderEvent::Block(1, b"efgh".to_vec()),
+            ReaderEvent::Completed
+        ]
+    );
 
-        harness
-            .expect_write(close_request_bytes_for(0xC4, HANDLE))
-            .await;
-        harness
-            .process_response(super::file_status_response(
-                4,
-                HANDLE,
-                0,
-                0,
-                FileStatus::Success,
-            ))
-            .await;
-        assert_eq!(reader.pop(), []);
-        harness.assert_no_events();
-        expect_finished(
-            &mut harness,
-            FunctionCode::AuthenticateFile,
-            Finished::Success(4),
-        )
-        .await;
-    })
-    .await;
+    harness.expect_write_and_respond(
+        &close_request_bytes_for(0xC4, HANDLE),
+        &super::file_status_response(4, HANDLE, 0, 0, FileStatus::Success),
+    );
+    assert_eq!(reader.pop(), []);
+    expect_finished(
+        &mut harness,
+        FunctionCode::AuthenticateFile,
+        Finished::Success(4),
+    );
 }
 
 /// An AUTHENTICATE or OPEN response that fails a read before the file is open, so nothing is closed
@@ -328,7 +300,7 @@ impl OpenFailure {
     }
 
     /// Expect the first request, and answer it so that the read fails
-    async fn answer(self, harness: &mut TestHarness) {
+    fn answer(self, harness: &mut MasterHarness) {
         let (request, response) = match self {
             Self::NoPermission => (AUTH_REQUEST.to_vec(), auth_response(0, 0)),
             Self::AuthVariation => (AUTH_REQUEST.to_vec(), open_response(0, FileStatus::Success)),
@@ -341,28 +313,23 @@ impl OpenFailure {
             Self::AuthUnparseable => (AUTH_REQUEST.to_vec(), unparseable_response(0)),
             Self::OpenUnparseable => (open_request(0, 0), unparseable_response(0)),
         };
-        harness.expect_write(request).await;
-        harness.process_response(response).await;
+        harness.expect_write_and_respond(&request, &response);
     }
 }
 
-#[tokio::test]
-async fn open_failures_abort_the_reader_and_fail_the_task_without_a_close() {
-    watchdog(async {
-        for failure in OPEN_FAILURES {
-            let mut harness = create_association(AssociationConfig::quiet()).await;
-            let reader = start_read(&mut harness, read_config(), failure.credentials()).await;
-            failure.answer(&mut harness).await;
-            expect_finished(&mut harness, failure.first(), failure.finished()).await;
-            harness.assert_no_events();
-            assert_eq!(
-                reader.pop(),
-                [ReaderEvent::Aborted(failure.error())],
-                "{failure:?}"
-            );
-        }
-    })
-    .await;
+// catches a read that fails before the file is open without telling the reader, telling it twice,
+// or sending a CLOSE for a file that was never opened
+#[test]
+fn open_failures_abort_the_reader_and_fail_the_task_without_a_close() {
+    for failure in OPEN_FAILURES {
+        named_case(format!("{failure:?}"), || {
+            let mut harness = super::quiet_association();
+            let reader = start_read(&mut harness, read_config(), failure.credentials());
+            failure.answer(&mut harness);
+            expect_finished(&mut harness, failure.first(), failure.finished());
+            assert_eq!(reader.pop(), [ReaderEvent::Aborted(failure.error())]);
+        });
+    }
 }
 
 /// A READ response that ends the transfer early, after which the master closes the file
@@ -528,56 +495,53 @@ fn close_responses(seq: u8) -> [(Vec<u8>, Finished); 6] {
 
 /// Start a read and end it early with `ending`, and check that the reader is told once and before
 /// the master closes the file
-async fn end_file_read(harness: &mut TestHarness, ending: Ending) -> RecordingReader {
-    let reader = start_read(harness, ending.config(), None).await;
-    open_file(harness, &reader).await;
+fn end_file_read(harness: &mut MasterHarness, ending: Ending) -> RecordingReader {
+    let reader = start_read(harness, ending.config(), None);
+    open_file(harness, &reader);
     if ending.reader_aborts() {
         reader.set_action(FileAction::Abort);
     }
-    harness.process_response(ending.response()).await;
-    harness
-        .expect_write(close_request_bytes_for(0xC2, HANDLE))
-        .await;
-    assert_eq!(reader.pop(), ending.events(), "{ending:?}");
+    harness.process_response(&ending.response());
+    harness.expect_write(&close_request_bytes_for(0xC2, HANDLE));
+    assert_eq!(reader.pop(), ending.events());
     reader
 }
 
-#[tokio::test]
-async fn early_end_closes_the_file_without_another_callback() {
-    watchdog(async {
-        for ending in ENDINGS {
-            for (close, closed) in close_responses(2) {
-                let mut harness = create_association(AssociationConfig::quiet()).await;
-                let reader = end_file_read(&mut harness, ending).await;
-                harness.process_response(close).await;
+// catches a transfer ended early that doesn't close the file, tells the reader again once the CLOSE
+// is answered, or lets the CLOSE decide a task the outstation already failed
+#[test]
+fn early_end_closes_the_file_without_another_callback() {
+    for ending in ENDINGS {
+        for (row, (close, closed)) in close_responses(2).into_iter().enumerate() {
+            named_case(format!("{ending:?} close {row}"), || {
+                let mut harness = super::quiet_association();
+                let reader = end_file_read(&mut harness, ending);
+                harness.process_response(&close);
                 expect_finished(
                     &mut harness,
                     FunctionCode::OpenFile,
                     ending.finished(closed),
-                )
-                .await;
-                harness.assert_no_events();
-                assert_eq!(reader.pop(), [], "{ending:?}");
-            }
+                );
+                assert_eq!(reader.pop(), []);
+            });
         }
-    })
-    .await;
+    }
 }
 
-#[tokio::test]
-async fn reader_abort_on_open_closes_the_file_without_another_callback() {
-    watchdog(async {
-        for (close, finished) in close_responses(1) {
-            let mut harness = create_association(AssociationConfig::quiet()).await;
-            let reader = start_read(&mut harness, read_config(), None).await;
+// catches a reader that aborts on being told the file size whose file is left open, or that's told
+// again once the CLOSE is answered
+#[test]
+fn reader_abort_on_open_closes_the_file_without_another_callback() {
+    for (row, (close, finished)) in close_responses(1).into_iter().enumerate() {
+        named_case(format!("close {row}"), || {
+            let mut harness = super::quiet_association();
+            let reader = start_read(&mut harness, read_config(), None);
             reader.set_action(FileAction::Abort);
-            harness.expect_write(open_request(0, 0)).await;
-            harness
-                .process_response(open_response(0, FileStatus::Success))
-                .await;
-            harness
-                .expect_write(close_request_bytes_for(0xC1, HANDLE))
-                .await;
+            harness.expect_write_and_respond(
+                &open_request(0, 0),
+                &open_response(0, FileStatus::Success),
+            );
+            harness.expect_write(&close_request_bytes_for(0xC1, HANDLE));
             assert_eq!(
                 reader.pop(),
                 [
@@ -585,29 +549,26 @@ async fn reader_abort_on_open_closes_the_file_without_another_callback() {
                     ReaderEvent::Aborted(FileErrorKind::AbortByUser.into())
                 ]
             );
-            harness.process_response(close).await;
-            expect_finished(&mut harness, FunctionCode::OpenFile, finished).await;
-            harness.assert_no_events();
+            harness.process_response(&close);
+            expect_finished(&mut harness, FunctionCode::OpenFile, finished);
             assert_eq!(reader.pop(), []);
-        }
-    })
-    .await;
+        });
+    }
 }
 
-#[tokio::test]
-async fn close_after_the_last_block_decides_the_task_and_never_reaches_the_reader() {
-    watchdog(async {
-        for (close, finished) in close_responses(2) {
-            let mut harness = create_association(AssociationConfig::quiet()).await;
-            let reader = start_read(&mut harness, read_config(), None).await;
-            read_to_close(&mut harness, &reader).await;
-            harness.process_response(close).await;
-            expect_finished(&mut harness, FunctionCode::OpenFile, finished).await;
-            harness.assert_no_events();
+// catches a CLOSE after a complete transfer whose outcome is ignored, or reported to the reader
+#[test]
+fn close_after_the_last_block_decides_the_task_and_never_reaches_the_reader() {
+    for (row, (close, finished)) in close_responses(2).into_iter().enumerate() {
+        named_case(format!("close {row}"), || {
+            let mut harness = super::quiet_association();
+            let reader = start_read(&mut harness, read_config(), None);
+            read_to_close(&mut harness, &reader);
+            harness.process_response(&close);
+            expect_finished(&mut harness, FunctionCode::OpenFile, finished);
             assert_eq!(reader.pop(), []);
-        }
-    })
-    .await;
+        });
+    }
 }
 
 /// The request a file read waits on when something other than its response ends it
@@ -641,67 +602,53 @@ const INTERRUPTIONS: [Interruption; 6] = [
     Interruption::Shutdown,
 ];
 
-#[tokio::test(start_paused = true)]
-async fn interrupted_file_read_fails_the_task_and_tells_the_reader_once_without_a_close() {
+// catches an interrupted read that doesn't tell the reader, tells it twice, tells it again when the
+// CLOSE is interrupted, or sends a CLOSE after the interruption
+#[test]
+fn interrupted_file_read_fails_the_task_and_tells_the_reader_once_without_a_close() {
     const REJECTED: Iin = Iin::new(Iin1::new(0x00), Iin2::NO_FUNC_CODE_SUPPORT);
-    watchdog(async {
-        let waits = [Waiting::Read]
-            .into_iter()
-            .chain(CLEANUP_ENDINGS.map(Waiting::Close));
-        for waiting in waits {
-            for interruption in INTERRUPTIONS {
-                let mut harness = create_association(AssociationConfig::quiet()).await;
+    let waits = [Waiting::Read]
+        .into_iter()
+        .chain(CLEANUP_ENDINGS.map(Waiting::Close));
+    for waiting in waits {
+        for interruption in INTERRUPTIONS {
+            named_case(format!("{waiting:?} {interruption:?}"), || {
+                let mut harness = super::quiet_association();
                 let (reader, seq) = match waiting {
                     Waiting::Read => {
-                        let reader = start_read(&mut harness, read_config(), None).await;
-                        open_file(&mut harness, &reader).await;
+                        let reader = start_read(&mut harness, read_config(), None);
+                        open_file(&mut harness, &reader);
                         (reader, 1)
                     }
-                    Waiting::Close(ending) => (end_file_read(&mut harness, ending).await, 2),
+                    Waiting::Close(ending) => (end_file_read(&mut harness, ending), 2),
                 };
                 let err = match interruption {
                     Interruption::Timeout => {
-                        tokio::time::sleep(Duration::from_millis(999)).await;
-                        harness.barrier().await;
-                        assert_eq!(reader.pop(), [], "{waiting:?}");
-                        tokio::time::sleep(Duration::from_millis(2)).await;
-                        harness.barrier().await;
+                        harness.advance(Duration::from_millis(999));
+                        assert_eq!(reader.pop(), []);
+                        harness.advance(Duration::from_millis(1));
                         TaskErrorKind::ResponseTimeout
                     }
                     Interruption::RejectedByIin2 => {
-                        harness
-                            .process_response(empty_response_custom_iin(
-                                Sequence::new(seq),
-                                REJECTED,
-                            ))
-                            .await;
-                        harness.barrier().await;
+                        harness.process_response(&empty_response_custom_iin(
+                            Sequence::new(seq),
+                            REJECTED,
+                        ));
                         TaskErrorKind::RejectedByIin2(REJECTED)
                     }
                     Interruption::Malformed(fragment) => {
-                        harness.process_response(fragment.to_vec()).await;
-                        harness.barrier().await;
+                        harness.process_response(fragment);
                         TaskErrorKind::Transport
                     }
                     Interruption::Disabled => {
-                        harness.master.disable().await.unwrap();
-                        assert_eq!(
-                            (&mut harness.task).await.unwrap(),
-                            RunError::Stop(StopReason::Disable)
-                        );
+                        harness.end_session(EndReason::Disabled);
                         TaskErrorKind::Disabled
                     }
                     Interruption::Shutdown => {
-                        drop(harness.association);
-                        drop(harness.master);
-                        assert_eq!(
-                            (&mut harness.task).await.unwrap(),
-                            RunError::Stop(StopReason::Shutdown)
-                        );
+                        harness.end_session(EndReason::Shutdown);
                         TaskErrorKind::Shutdown
                     }
                 };
-                let context = format!("{waiting:?} {interruption:?}");
                 assert_eq!(
                     harness.assoc_events.pop(),
                     [
@@ -711,27 +658,241 @@ async fn interrupted_file_read_fails_the_task_and_tells_the_reader_once_without_
                             Sequence::new(0)
                         ),
                         AssocInfoEvent::TaskFailure(TaskType::FileRead, err.into())
-                    ],
-                    "{context}"
+                    ]
                 );
                 let told = match waiting {
                     Waiting::Read => vec![ReaderEvent::Aborted(err.into())],
                     Waiting::Close(_) => vec![],
                 };
-                assert_eq!(reader.pop(), told, "{context}");
-                assert_eq!(harness.io.pop_event(), None, "{context}");
-            }
+                assert_eq!(reader.pop(), told);
+            });
         }
+    }
+}
+
+/// Start a directory read and end it early with `ending`, and check that it returned before the
+/// master closes the file
+fn end_directory_read(harness: &mut MasterHarness, ending: Ending) {
+    let reply = start_directory_read(harness, ending.config(), None);
+    open(harness);
+    harness.process_response(&ending.response());
+    harness.expect_write(&close_request_bytes_for(0xC2, HANDLE));
+    assert_eq!(entries(&reply), Some(Err(ending.error())));
+}
+
+// catches a directory read that returns something other than the error that ended its transfer,
+// or that sends a CLOSE for a file never opened
+#[test]
+fn directory_read_fails_with_the_error_that_ended_the_transfer() {
+    for failure in OPEN_FAILURES {
+        named_case(format!("{failure:?}"), || {
+            let mut harness = super::quiet_association();
+            let reply = start_directory_read(&mut harness, read_config(), failure.credentials());
+            failure.answer(&mut harness);
+            assert_eq!(entries(&reply), Some(Err(failure.error())));
+            expect_finished(&mut harness, failure.first(), failure.finished());
+        });
+    }
+    for ending in ENDINGS.into_iter().filter(|ending| !ending.reader_aborts()) {
+        named_case(format!("{ending:?}"), || {
+            let mut harness = super::quiet_association();
+            end_directory_read(&mut harness, ending);
+            harness.process_response(&close_success(2));
+            let finished = ending.finished(Finished::Success(2));
+            expect_finished(&mut harness, FunctionCode::OpenFile, finished);
+        });
+    }
+}
+
+// catches entries that don't parse taken for a shorter listing, or failing the task whose transfer
+// and CLOSE succeeded
+#[test]
+fn directory_read_with_unparseable_entries_fails_the_read_but_not_the_task() {
+    // a g70v7 entry for a file named "f", followed by a byte that isn't an entry
+    const ENTRY_THEN_JUNK: &[u8] = &[
+        20, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, b'f', 0x01,
+    ];
+    let config = FileReadConfig {
+        max_block_size: 256,
+        max_file_size: 64,
+    };
+    for data in [[0x01].as_slice(), ENTRY_THEN_JUNK] {
+        named_case(format!("{data:?}"), || {
+            let mut harness = super::quiet_association();
+            let reply = start_directory_read(&mut harness, config, None);
+            open(&mut harness);
+            harness.process_response(&super::file_transport_response(
+                1,
+                HANDLE,
+                super::last_block(0),
+                data,
+            ));
+            assert_eq!(
+                entries(&reply),
+                Some(Err(ObjectParseError::InsufficientBytes.into()))
+            );
+            harness.expect_write_and_respond(
+                &close_request_bytes_for(0xC2, HANDLE),
+                &close_success(2),
+            );
+            expect_finished(&mut harness, FunctionCode::OpenFile, Finished::Success(2));
+        });
+    }
+}
+
+// catches a CLOSE that fails, or times out, replacing the error that ended the transfer as the
+// task's outcome
+#[test]
+fn directory_read_cleanup_that_fails_keeps_the_original_error() {
+    for ending in CLEANUP_ENDINGS {
+        for timeout in [false, true] {
+            named_case(format!("{ending:?} timeout {timeout}"), || {
+                let mut harness = super::quiet_association();
+                end_directory_read(&mut harness, ending);
+                let err = if timeout {
+                    harness.advance(Duration::from_secs(2));
+                    TaskErrorKind::ResponseTimeout
+                } else {
+                    harness.process_response(&super::file_status_response(
+                        2,
+                        HANDLE,
+                        0,
+                        0,
+                        FileStatus::InvalidHandle,
+                    ));
+                    TaskErrorKind::UnexpectedResponseHeaders
+                };
+                assert_eq!(
+                    harness.assoc_events.pop(),
+                    [
+                        AssocInfoEvent::TaskStart(
+                            TaskType::FileRead,
+                            FunctionCode::OpenFile,
+                            Sequence::new(0)
+                        ),
+                        AssocInfoEvent::TaskFailure(TaskType::FileRead, err.into())
+                    ]
+                );
+            });
+        }
+    }
+}
+
+// ---------- over the Tokio driver ----------
+
+/// Abort the session's Tokio task, which drops the master's task as dropping the runtime would
+async fn abort(harness: &mut LinkHarness) {
+    harness.session.abort();
+    let ended = (&mut harness.session).await;
+    assert_eq!(ended.err().map(|err| err.is_cancelled()), Some(true));
+}
+
+/// Start a read over `harness` whose reader holds the first block it receives until the returned
+/// sender sends
+async fn start_held_read(harness: &mut LinkHarness) -> (RecordingReader, oneshot::Sender<()>) {
+    let reader = RecordingReader::default();
+    let (release, held) = oneshot::channel();
+    let held = TestFileReader::Held(reader.clone(), Some(held));
+    harness
+        .association
+        .read_file("f.txt", read_config(), held, None)
+        .await
+        .unwrap();
+    (reader, release)
+}
+
+/// Open the file and deliver its first block, which the reader holds
+async fn hold_first_block(harness: &mut LinkHarness, reader: &RecordingReader) {
+    harness.expect_request(0, &open_request(0, 0)).await;
+    harness
+        .read(&fragment(
+            OUTSTATION,
+            &open_response(0, FileStatus::Success),
+        ))
+        .await;
+    harness.expect_request(1, &read_request(1, 0)).await;
+    assert_eq!(reader.pop(), [ReaderEvent::Opened(8)]);
+    harness
+        .read(&fragment(
+            OUTSTATION,
+            &super::file_transport_response(1, HANDLE, 0, b"abcd"),
+        ))
+        .await;
+}
+
+// catches a block callback that isn't awaited before the next request: the master would ask for
+// the next block while the reader still handles the last one
+#[tokio::test(start_paused = true)]
+async fn the_next_block_waits_for_the_reader_to_handle_the_last_one() {
+    watchdog(async {
+        let mut harness = LinkHarness::new().await;
+        let (reader, release) = start_held_read(&mut harness).await;
+        hold_first_block(&mut harness, &reader).await;
+
+        // held past the response timeout, the master writes nothing and doesn't fail the read
+        harness.expect_idle_for(Duration::from_secs(5)).await;
+        assert_eq!(reader.pop(), []);
+
+        release.send(()).unwrap();
+        harness.expect_request(2, &read_request(2, 1)).await;
+        assert_eq!(reader.pop(), [ReaderEvent::Block(0, b"abcd".to_vec())]);
     })
     .await;
 }
 
+// catches a shutdown that drops the callback in progress, or that tells the reader twice how the
+// read ended
+#[tokio::test(start_paused = true)]
+async fn a_shutdown_while_the_reader_holds_a_block_aborts_the_read_once_the_block_is_handled() {
+    watchdog(async {
+        let mut harness = LinkHarness::new().await;
+        let (reader, release) = start_held_read(&mut harness).await;
+        hold_first_block(&mut harness, &reader).await;
+
+        harness.master.shutdown();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!harness.session.is_finished());
+
+        release.send(()).unwrap();
+        let (err, task) = (&mut harness.session).await.unwrap();
+        assert_eq!(err, RunError::Stop(StopReason::Shutdown));
+        assert!(task.is_none());
+        assert_eq!(
+            reader.pop(),
+            [
+                ReaderEvent::Block(0, b"abcd".to_vec()),
+                ReaderEvent::Aborted(TaskErrorKind::Shutdown.into())
+            ]
+        );
+    })
+    .await;
+}
+
+// catches a read dropped with the master's task that never tells the reader it ended, or tells it
+// twice
+#[tokio::test(start_paused = true)]
+async fn dropping_the_master_while_the_reader_holds_a_block_aborts_the_read_once() {
+    watchdog(async {
+        let mut harness = LinkHarness::new().await;
+        let (reader, release) = start_held_read(&mut harness).await;
+        hold_first_block(&mut harness, &reader).await;
+
+        abort(&mut harness).await;
+        assert_eq!(
+            reader.pop(),
+            [ReaderEvent::Aborted(TaskErrorKind::Shutdown.into())]
+        );
+        drop(release);
+    })
+    .await;
+}
+
+// catches a read request that a stopped master drops without telling the reader
 #[tokio::test(start_paused = true)]
 async fn file_read_requested_after_the_master_stops_aborts_the_reader_once() {
     watchdog(async {
-        let mut harness = create_association(AssociationConfig::quiet()).await;
-        harness.task.abort();
-        assert!((&mut harness.task).await.unwrap_err().is_cancelled());
+        let mut harness = LinkHarness::new().await;
+        abort(&mut harness).await;
 
         // the request is dropped unsent, with the reader
         let reader = RecordingReader::default();
@@ -772,211 +933,6 @@ async fn file_read_cancelled_while_waiting_for_room_aborts_the_reader_once() {
             reader.pop(),
             [ReaderEvent::Aborted(TaskErrorKind::Shutdown.into())]
         );
-    })
-    .await;
-}
-
-/// Start a directory read and end it early with `ending`, and check that it returned before the
-/// master closes the file
-async fn end_directory_read(harness: &mut TestHarness, ending: Ending) {
-    let reply = start_directory_read(harness, ending.config(), None);
-    open(harness).await;
-    harness.process_response(ending.response()).await;
-    harness
-        .expect_write(close_request_bytes_for(0xC2, HANDLE))
-        .await;
-    assert_eq!(reply.await.unwrap(), Err(ending.error()), "{ending:?}");
-}
-
-#[tokio::test]
-async fn directory_read_fails_with_the_error_that_ended_the_transfer() {
-    watchdog(async {
-        for failure in OPEN_FAILURES {
-            let mut harness = create_association(AssociationConfig::quiet()).await;
-            let reply = start_directory_read(&harness, read_config(), failure.credentials());
-            failure.answer(&mut harness).await;
-            assert_eq!(reply.await.unwrap(), Err(failure.error()), "{failure:?}");
-            expect_finished(&mut harness, failure.first(), failure.finished()).await;
-            harness.assert_no_events();
-        }
-        for ending in ENDINGS.into_iter().filter(|ending| !ending.reader_aborts()) {
-            let mut harness = create_association(AssociationConfig::quiet()).await;
-            end_directory_read(&mut harness, ending).await;
-            harness.process_response(close_success(2)).await;
-            let finished = ending.finished(Finished::Success(2));
-            expect_finished(&mut harness, FunctionCode::OpenFile, finished).await;
-            harness.assert_no_events();
-        }
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn directory_read_with_unparseable_entries_fails_the_read_but_not_the_task() {
-    watchdog(async {
-        // a g70v7 entry for a file named "f", followed by a byte that isn't an entry
-        const ENTRY_THEN_JUNK: &[u8] = &[
-            20, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, b'f', 0x01,
-        ];
-        let config = FileReadConfig {
-            max_block_size: 256,
-            max_file_size: 64,
-        };
-        for data in [[0x01].as_slice(), ENTRY_THEN_JUNK] {
-            let mut harness = create_association(AssociationConfig::quiet()).await;
-            let reply = start_directory_read(&harness, config, None);
-            open(&mut harness).await;
-            harness
-                .process_response(super::file_transport_response(
-                    1,
-                    HANDLE,
-                    super::last_block(0),
-                    data,
-                ))
-                .await;
-            assert_eq!(
-                reply.await.unwrap(),
-                Err(ObjectParseError::InsufficientBytes.into()),
-                "{data:?}"
-            );
-            harness
-                .expect_write(close_request_bytes_for(0xC2, HANDLE))
-                .await;
-            harness.process_response(close_success(2)).await;
-            expect_finished(&mut harness, FunctionCode::OpenFile, Finished::Success(2)).await;
-        }
-    })
-    .await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn directory_read_cleanup_that_fails_keeps_the_original_error() {
-    watchdog(async {
-        for ending in CLEANUP_ENDINGS {
-            for timeout in [false, true] {
-                let mut harness = create_association(AssociationConfig::quiet()).await;
-                end_directory_read(&mut harness, ending).await;
-                let err = if timeout {
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                    TaskErrorKind::ResponseTimeout
-                } else {
-                    harness
-                        .process_response(super::file_status_response(
-                            2,
-                            HANDLE,
-                            0,
-                            0,
-                            FileStatus::InvalidHandle,
-                        ))
-                        .await;
-                    TaskErrorKind::UnexpectedResponseHeaders
-                };
-                harness.barrier().await;
-                assert_eq!(
-                    harness.assoc_events.pop(),
-                    [
-                        AssocInfoEvent::TaskStart(
-                            TaskType::FileRead,
-                            FunctionCode::OpenFile,
-                            Sequence::new(0)
-                        ),
-                        AssocInfoEvent::TaskFailure(TaskType::FileRead, err.into())
-                    ],
-                    "{ending:?} {timeout}"
-                );
-                harness.assert_no_events();
-            }
-        }
-    })
-    .await;
-}
-
-/// Start a read whose reader holds the first block it receives until the returned sender sends
-async fn start_held_read(harness: &mut TestHarness) -> (RecordingReader, oneshot::Sender<()>) {
-    let reader = RecordingReader::default();
-    let (release, held) = oneshot::channel();
-    let held = TestFileReader::Held(reader.clone(), Some(held));
-    harness
-        .association
-        .read_file("f.txt", read_config(), held, None)
-        .await
-        .unwrap();
-    (reader, release)
-}
-
-/// Open the file and deliver its first block, which the reader holds
-async fn hold_first_block(harness: &mut TestHarness, reader: &RecordingReader) {
-    open_file(harness, reader).await;
-    harness
-        .process_response(super::file_transport_response(1, HANDLE, 0, b"abcd"))
-        .await;
-}
-
-// catches a block callback that isn't awaited before the next request: the master would ask for
-// the next block while the reader still handles the last one
-#[tokio::test(start_paused = true)]
-async fn the_next_block_waits_for_the_reader_to_handle_the_last_one() {
-    watchdog(async {
-        let mut harness = create_association(AssociationConfig::quiet()).await;
-        let (reader, release) = start_held_read(&mut harness).await;
-        hold_first_block(&mut harness, &reader).await;
-
-        // held past the response timeout, the master writes nothing and doesn't fail the read
-        harness.expect_idle_for(Duration::from_secs(5)).await;
-        assert_eq!(reader.pop(), []);
-
-        release.send(()).unwrap();
-        harness.expect_write(read_request(2, 1)).await;
-        assert_eq!(reader.pop(), [ReaderEvent::Block(0, b"abcd".to_vec())]);
-    })
-    .await;
-}
-
-// catches a shutdown that drops the callback in progress, or that tells the reader twice how the
-// read ended
-#[tokio::test(start_paused = true)]
-async fn a_shutdown_while_the_reader_holds_a_block_aborts_the_read_once_the_block_is_handled() {
-    watchdog(async {
-        let mut harness = create_association(AssociationConfig::quiet()).await;
-        let (reader, release) = start_held_read(&mut harness).await;
-        hold_first_block(&mut harness, &reader).await;
-
-        harness.master.shutdown();
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert!(!harness.task.is_finished());
-
-        release.send(()).unwrap();
-        assert_eq!(
-            (&mut harness.task).await.unwrap(),
-            RunError::Stop(StopReason::Shutdown)
-        );
-        assert_eq!(
-            reader.pop(),
-            [
-                ReaderEvent::Block(0, b"abcd".to_vec()),
-                ReaderEvent::Aborted(TaskErrorKind::Shutdown.into())
-            ]
-        );
-    })
-    .await;
-}
-
-// catches a read dropped with the master's task that never tells the reader it ended, or tells it
-// twice
-#[tokio::test(start_paused = true)]
-async fn dropping_the_master_while_the_reader_holds_a_block_aborts_the_read_once() {
-    watchdog(async {
-        let mut harness = create_association(AssociationConfig::quiet()).await;
-        let (reader, release) = start_held_read(&mut harness).await;
-        hold_first_block(&mut harness, &reader).await;
-
-        harness.task.abort();
-        assert!((&mut harness.task).await.unwrap_err().is_cancelled());
-        assert_eq!(
-            reader.pop(),
-            [ReaderEvent::Aborted(TaskErrorKind::Shutdown.into())]
-        );
-        drop(release);
     })
     .await;
 }
