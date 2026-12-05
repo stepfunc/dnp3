@@ -499,12 +499,6 @@ impl<'a, A: MasterApplication, S: Completions> Transmit<'a, A, S> {
         self.core.formatting()
     }
 
-    /// Whether the bytes are a link-layer reply, ahead of the transmission
-    #[cfg(test)]
-    pub(super) fn is_reply(&self) -> bool {
-        matches!(self.offer, Offer::Reply(_))
-    }
-
     /// All of the bytes were written at `now`. After the last bytes of a transmission, commit it,
     /// which starts the wait for a response, completes a command that expects none, or goes on
     /// from a confirm.
