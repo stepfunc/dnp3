@@ -10,6 +10,7 @@
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::net::SocketAddr;
 use std::pin::pin;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -20,9 +21,9 @@ use crate::app::attr::{AttrProp, AttrSet, Attribute, OwnedAttrValue, OwnedAttrib
 use crate::app::control::{CommandStatus, Group12Var1};
 use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::{BufferSize, FunctionCode, RequestHeader, Sequence, Timeout, Timestamp};
-use crate::decode::{AppDecodeLevel, DecodeLevel};
+use crate::decode::DecodeLevel;
 use crate::link::header::BroadcastConfirmMode;
-use crate::link::{EndpointAddress, LinkConfig};
+use crate::link::{test_data, EndpointAddress, LinkConfig};
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{
     Add, AnalogInputConfig, BinaryInputConfig, CounterConfig, DatabaseAccess, DatabaseConfig,
@@ -38,9 +39,9 @@ use crate::outstation::traits::{
 };
 use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer};
+use crate::transport::real::header as transport;
 use crate::transport::{
-    Fragment, FragmentAddr, FragmentInfo, LinkLayerMessage, LinkLayerMessageType, Outbound,
-    TransportData,
+    Fragment, FragmentAddr, FragmentInfo, LinkLayerMessage, LinkLayerMessageType, TransportData,
 };
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
@@ -160,41 +161,46 @@ fn run_sync_input<A: OutstationApplication, D: DatabaseAccess>(
     clock: &TestClock,
     input: TransportData<'_>,
 ) {
-    let fut = pin!(core.handle_input(input, AppDecodeLevel::Nothing, clock.now()));
+    let fut = pin!(core.handle_input(input, clock.now()));
     assert!(matches!(poll_once(fut), Poll::Ready(())));
 }
 
+/// Write every frame of the fragment the core sends next, returning the fragment
 fn send_expect_fragment<A: OutstationApplication, D: DatabaseAccess>(
     core: &mut OutstationCore<A, D>,
     clock: &TestClock,
 ) -> Vec<u8> {
-    match core.poll(clock.now()) {
-        Output::Transmit(tx) => {
-            let bytes = match tx.outbound() {
-                Outbound::Fragment { destination, bytes } => {
-                    assert_eq!(destination.link, MASTER);
-                    bytes.to_vec()
-                }
-                Outbound::LinkStatusRequest { .. } => panic!("unexpected link status"),
-            };
-            tx.sent(clock.now());
-            bytes
+    let mut fragment = Vec::new();
+    loop {
+        let Output::Transmit(tx) = core.poll(clock.now()) else {
+            panic!("expected staged fragment");
+        };
+        let (header, data) = response_segment(&tx);
+        tx.written(clock.now());
+        fragment.extend(data);
+        if header.fin {
+            return fragment;
         }
-        Output::Wait(_) => panic!("expected staged fragment"),
     }
 }
 
-/// The fragment a `Transmit` offers, which must be a response to the master
+/// The transport header and data of the frame a `Transmit` offers, which must carry a response
+/// to the master
+fn response_segment<A: OutstationApplication, D: DatabaseAccess>(
+    tx: &Transmit<'_, A, D>,
+) -> (transport::Header, Vec<u8>) {
+    let frame = tx.frame().bytes;
+    assert_eq!(frame[4..6], MASTER.raw_value().to_le_bytes());
+    test_data::user_data(frame).expect("unexpected link status")
+}
+
+/// The fragment a `Transmit` offers in a single frame, which must be a response to the master
 fn outbound_fragment<A: OutstationApplication, D: DatabaseAccess>(
     tx: &Transmit<'_, A, D>,
 ) -> Vec<u8> {
-    match tx.outbound() {
-        Outbound::Fragment { destination, bytes } => {
-            assert_eq!(destination.link, MASTER);
-            bytes.to_vec()
-        }
-        Outbound::LinkStatusRequest { .. } => panic!("unexpected link status"),
-    }
+    let (header, data) = response_segment(tx);
+    assert!(header.fir && header.fin);
+    data
 }
 
 // catches a `Transmit` that takes the staged response with it, so dropping it loses the response;
@@ -251,7 +257,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
     };
     assert_eq!(outbound_fragment(&tx), first);
     let t2 = clock.advance(Duration::from_secs(1));
-    tx.sent(clock.now());
+    tx.written(clock.now());
 
     assert_eq!(
         core.confirm_wait_info(),
@@ -261,6 +267,95 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
 
     let expected_deadline = t2.saturating_add(Duration::from_secs(5));
     assert!(matches!(core.poll(clock.now()), Output::Wait(Some(d)) if d == expected_deadline));
+}
+
+/// The bytes and destination of the frame a `Transmit` offers
+fn offered<A: OutstationApplication, D: DatabaseAccess>(
+    tx: &Transmit<'_, A, D>,
+) -> (Vec<u8>, PhysAddr) {
+    let frame = tx.frame();
+    (frame.bytes.to_vec(), frame.destination)
+}
+
+// catches a dropped `Transmit` whose frame is formatted again, taking another transport sequence
+// number; frames that go where the core sends unsolicited responses rather than to the master
+// whose request they answer; and a confirm wait entered, or its deadline armed, by a frame other
+// than the last
+#[test]
+fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_confirm_wait() {
+    let clock = TestClock::new();
+    let info = RecordingInfo::default();
+    let db = new_db_with(EventBufferConfig::all_types(200));
+    db.with_database_silent(|db| {
+        db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
+        for value in [true, false].into_iter().cycle().take(200) {
+            let update = BinaryInput::new(value, Flags::ONLINE, Time::synchronized(0));
+            db.update(0, &update, UpdateOptions::default());
+        }
+    });
+    let mut core = OutstationCore::new(
+        &base_config(),
+        db,
+        DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
+        info.clone(),
+        clock.monotonic(),
+    );
+
+    // READ class 1 from a UDP master: 200 events need three frames
+    let master = FragmentAddr {
+        link: MASTER,
+        phys: PhysAddr::from(SocketAddr::from(([192, 168, 0, 2], 20000))),
+    };
+    let read_class_1 = [0xC0, 0x01, 60, 2, 0x06];
+    let request = TransportData::Fragment(Fragment {
+        info: FragmentInfo::new(master, None),
+        data: &read_class_1,
+    });
+    run_sync_input(&mut core, &clock, request);
+    assert_eq!(
+        info.take(),
+        vec![InfoEvent::RequestFromIdle(FunctionCode::Read, 0)]
+    );
+
+    let Output::Transmit(tx) = core.poll(clock.now()) else {
+        panic!("expected the first frame");
+    };
+    let first = offered(&tx);
+    tx.written(clock.now());
+
+    // the write of the middle frame doesn't complete
+    let middle = {
+        let Output::Transmit(tx) = core.poll(clock.now()) else {
+            panic!("expected the middle frame");
+        };
+        offered(&tx)
+    };
+    clock.advance(Duration::from_secs(1));
+    let Output::Transmit(tx) = core.poll(clock.now()) else {
+        panic!("expected the middle frame again");
+    };
+    assert_eq!(offered(&tx), middle);
+    tx.written(clock.now());
+
+    let Output::Transmit(tx) = core.poll(clock.now()) else {
+        panic!("expected the last frame");
+    };
+    let last = offered(&tx);
+    assert_eq!(info.take(), vec![]);
+    let written = clock.advance(Duration::from_secs(1));
+    tx.written(clock.now());
+    assert_eq!(info.take(), vec![InfoEvent::EnterSolWait(0)]);
+
+    // FIR with sequence 0, sequence 1, FIN with sequence 2
+    assert_eq!([first.0[10], middle.0[10], last.0[10]], [0x40, 0x01, 0x82]);
+    assert_eq!([first.1, middle.1, last.1], [master.phys; 3]);
+    let Output::Wait(deadline) = core.poll(clock.now()) else {
+        panic!("expected the confirm wait");
+    };
+    assert_eq!(
+        deadline,
+        Some(written.saturating_add(Duration::from_secs(5)))
+    );
 }
 
 #[test]
@@ -455,11 +550,7 @@ fn dropped_in_flight_handle_input_resets_core_and_db_on_next_poll_and_input() {
         // then drop the future mid-await.
         let write_attr = [0xC1, 0x02, 0, 246, 0x00, 0x00, 0x00, 0x01, 2, b'h', b'i'];
         {
-            let fut = pin!(core.handle_input(
-                input_fragment(&write_attr),
-                AppDecodeLevel::Nothing,
-                clock.now()
-            ));
+            let fut = pin!(core.handle_input(input_fragment(&write_attr), clock.now()));
             assert!(matches!(poll_once(fut), Poll::Pending));
         }
 
@@ -1015,11 +1106,7 @@ fn input_dropped_during_an_operate_clears_the_repeat_history() {
 
     {
         let operate = control_request(1, FunctionCode::Operate);
-        let fut = pin!(core.handle_input(
-            input_fragment(&operate),
-            AppDecodeLevel::Nothing,
-            clock.now()
-        ));
+        let fut = pin!(core.handle_input(input_fragment(&operate), clock.now()));
         assert!(poll_once(fut).is_pending());
     }
 
@@ -1113,11 +1200,7 @@ fn handle_input_future_fits_its_budget() {
         NullApplication,
         clock.monotonic(),
     );
-    let fut = core.handle_input(
-        input_fragment(&[0xC0, 0x01]),
-        AppDecodeLevel::Nothing,
-        clock.now(),
-    );
+    let fut = core.handle_input(input_fragment(&[0xC0, 0x01]), clock.now());
     let size = std::mem::size_of_val(&fut);
     assert!(size <= HANDLE_INPUT_FUTURE_BUDGET, "{size} bytes");
 }

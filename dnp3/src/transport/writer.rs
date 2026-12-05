@@ -6,7 +6,7 @@
 
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{FragmentDisplay, ParsedFragment};
-use crate::decode::DecodeLevel;
+use crate::decode::{AppDecodeLevel, DecodeLevel};
 use crate::phys::PhysLayer;
 use crate::transport::{FragmentAddr, Outbound, Transport, TransportWrite};
 use crate::util::end::EndReason;
@@ -31,17 +31,7 @@ impl<T: Transport> TransportWriter<T> {
         destination: FragmentAddr,
         fragment: &[u8],
     ) -> Result<(), EndReason> {
-        if level.application.enabled() {
-            match ParsedFragment::parse(ParseOptions::parse_everything(), fragment) {
-                Ok(parsed) => {
-                    let x: FragmentDisplay = parsed.display(level.application);
-                    tracing::info!("APP TX - {}", x);
-                }
-                Err(err) => {
-                    tracing::error!("error decoding transmitted fragment: {err}");
-                }
-            }
-        }
+        log_fragment(level.application, fragment);
         self.inner.write(io, level, destination, fragment).await
     }
 
@@ -67,6 +57,21 @@ impl<T: Transport> TransportWriter<T> {
             }
             Outbound::LinkStatusRequest { destination } => {
                 self.send_link_status_request(io, level, destination).await
+            }
+        }
+    }
+}
+
+/// Log a fragment that is about to be sent at `level`
+pub(crate) fn log_fragment(level: AppDecodeLevel, fragment: &[u8]) {
+    if level.enabled() {
+        match ParsedFragment::parse(ParseOptions::parse_everything(), fragment) {
+            Ok(parsed) => {
+                let x: FragmentDisplay = parsed.display(level);
+                tracing::info!("APP TX - {}", x);
+            }
+            Err(err) => {
+                tracing::error!("error decoding transmitted fragment: {err}");
             }
         }
     }

@@ -102,57 +102,30 @@ pub(crate) struct PhysLayer {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum PendingReply {
     None,
-    /// `frame[written..]` has yet to be written to `addr`
+    /// `frame` has yet to be written to `addr`, from where `progress` says
     Write {
         frame: [u8; LINK_HEADER_LENGTH],
         addr: PhysAddr,
-        written: usize,
+        progress: WriteProgress,
     },
-    /// the frame was written to a stream that must still be flushed
-    Flush,
 }
 
 impl PendingReply {
-    /// Record that `count` more bytes were written, moving on to a flush if the stream needs one
-    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
-    fn wrote(&mut self, count: usize, flush: bool) {
-        if let Self::Write { frame, written, .. } = self {
-            *written = written.saturating_add(count);
-            if *written < frame.len() {
-                return;
-            }
-        }
-        *self = if flush { Self::Flush } else { Self::None };
-    }
-
     /// Write the rest of the reply to a stream, flushing it afterwards if `flush` is set
     ///
-    /// Each step is a single write or flush, which a dropped future either made or didn't, so
-    /// calling this again resumes where the last call stopped.
+    /// Calling this again after a dropped call resumes where that call stopped.
     async fn write_to<S>(&mut self, stream: &mut S, flush: bool) -> Result<(), std::io::Error>
     where
         S: AsyncWrite + Unpin,
     {
-        loop {
-            match self {
-                Self::None => return Ok(()),
-                Self::Write { frame, written, .. } => {
-                    let Some(rest) = frame.get(*written..).filter(|rest| !rest.is_empty()) else {
-                        self.wrote(0, flush);
-                        continue;
-                    };
-                    let count = stream.write(rest).await?;
-                    if count == 0 {
-                        return Err(ErrorKind::WriteZero.into());
-                    }
-                    self.wrote(count, flush);
-                }
-                Self::Flush => {
-                    stream.flush().await?;
-                    *self = Self::None;
-                }
-            }
+        if let Self::Write {
+            frame, progress, ..
+        } = self
+        {
+            progress.write(stream, frame, flush).await?;
         }
+        *self = Self::None;
+        Ok(())
     }
 
     /// Send the reply as one datagram, which goes out whole or not at all
@@ -162,6 +135,90 @@ impl PendingReply {
         }
         *self = Self::None;
         Ok(())
+    }
+}
+
+/// How much of a frame a stream has taken
+///
+/// It's kept across dropped writes, so that writing the same frame again resumes where the last
+/// write stopped, without losing or repeating any bytes.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WriteProgress {
+    /// this many bytes of the frame were written
+    Written(usize),
+    /// the whole frame was written to a stream that must still be flushed
+    Flush,
+}
+
+impl Default for WriteProgress {
+    fn default() -> Self {
+        Self::Written(0)
+    }
+}
+
+impl WriteProgress {
+    /// Record that `count` more bytes of a frame of `len` bytes were written, moving on to a flush
+    /// if the stream needs one, or back to the start for the next frame if it's done
+    ///
+    /// Returns true once the frame is done.
+    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
+    fn wrote(&mut self, count: usize, len: usize, flush: bool) -> bool {
+        if let Self::Written(written) = self {
+            *written = written.saturating_add(count);
+            if *written < len {
+                return false;
+            }
+            if flush {
+                *self = Self::Flush;
+                return false;
+            }
+        }
+        *self = Self::default();
+        true
+    }
+
+    /// Write the rest of `frame` to a stream, flushing it afterwards if `flush` is set, and start
+    /// over for the next frame once it's done
+    ///
+    /// Each step is a single write or flush, which a dropped future either made or didn't, so
+    /// calling this again with the same frame resumes where the last call stopped. tokio-rustls
+    /// returns from a write once rustls has accepted the plaintext, even if the resulting
+    /// ciphertext could not yet be written to the socket, so a TLS stream must be flushed; a
+    /// call that resumes a flush doesn't write the frame again.
+    pub(crate) async fn write<S>(
+        &mut self,
+        stream: &mut S,
+        frame: &[u8],
+        flush: bool,
+    ) -> Result<(), std::io::Error>
+    where
+        S: AsyncWrite + Unpin,
+    {
+        loop {
+            let done = match *self {
+                Self::Written(written) => match frame.get(written..).filter(|x| !x.is_empty()) {
+                    Some(rest) => {
+                        let count = stream.write(rest).await?;
+                        if count == 0 {
+                            return Err(ErrorKind::WriteZero.into());
+                        }
+                        self.wrote(count, frame.len(), flush)
+                    }
+                    None => self.wrote(0, frame.len(), flush),
+                },
+                Self::Flush => {
+                    stream.flush().await?;
+                    self.wrote(0, frame.len(), flush)
+                }
+            };
+            if done {
+                return Ok(());
+            }
+        }
+    }
+
+    fn is_start(self) -> bool {
+        self == Self::default()
     }
 }
 
@@ -248,7 +305,7 @@ impl PhysLayer {
         self.reply = PendingReply::Write {
             frame,
             addr,
-            written: 0,
+            progress: WriteProgress::default(),
         };
         Ok(())
     }
@@ -336,6 +393,41 @@ impl PhysLayer {
         Ok((length, addr))
     }
 
+    /// Write a frame to `addr`, after any queued reply, resuming where an earlier call with the
+    /// same frame and `progress` stopped
+    ///
+    /// A stream takes the frame in single writes that `progress` records, so the future can be
+    /// dropped and called again without losing or repeating any bytes; it's back at the start once
+    /// this succeeds. A datagram goes out whole or not at all.
+    pub(crate) async fn write_frame(
+        &mut self,
+        frame: &[u8],
+        addr: PhysAddr,
+        progress: &mut WriteProgress,
+        level: PhysDecodeLevel,
+    ) -> Result<(), std::io::Error> {
+        self.finish_reply().await?;
+
+        if level.enabled() && progress.is_start() {
+            tracing::info!("PHYS TX - {}", PhysDisplay::new(level, frame));
+        }
+
+        match &mut self.io {
+            PhysIo::Tcp(x) => progress.write(x, frame, false).await,
+            PhysIo::Udp(x) => x.write_all(frame, addr).await,
+            #[cfg(feature = "enable-tls")]
+            PhysIo::Tls(x) => progress.write(x.as_mut(), frame, true).await,
+            #[cfg(feature = "serial")]
+            PhysIo::Serial(x) => progress.write(x, frame, false).await,
+            #[cfg(test)]
+            PhysIo::Mock(x) => progress.write(x, frame, false).await,
+            #[cfg(test)]
+            PhysIo::Duplex(x) => progress.write(x, frame, false).await,
+            #[cfg(all(test, feature = "enable-tls"))]
+            PhysIo::TlsDuplex(x) => progress.write(x.as_mut(), frame, true).await,
+        }
+    }
+
     pub(crate) async fn write(
         &mut self,
         data: &[u8],
@@ -402,7 +494,7 @@ impl std::fmt::Display for PhysDisplay<'_> {
 
 #[cfg(test)]
 mod reply_tests {
-    use super::{PendingReply, PhysAddr, PhysDecodeLevel, PhysLayer};
+    use super::{PendingReply, PhysAddr, PhysDecodeLevel, PhysLayer, WriteProgress};
 
     use std::pin::{pin, Pin};
     use std::task::{Context, Poll, Waker};
@@ -415,7 +507,7 @@ mod reply_tests {
         PendingReply::Write {
             frame: OUTSTATION_REPLY,
             addr: PhysAddr::NONE,
-            written: count,
+            progress: WriteProgress::Written(count),
         }
     }
 
@@ -451,6 +543,41 @@ mod reply_tests {
                 [&OUTSTATION_REPLY[..], &data[..]].concat()
             );
             assert_eq!(phys.reply, PendingReply::None);
+        })
+        .await;
+    }
+
+    // catches a frame write that doesn't keep its progress across a dropped call, such as a plain
+    // `write_all`, which sends the bytes the peer already has again
+    #[tokio::test]
+    async fn frame_resumes_after_a_cancelled_partial_write_to_a_stream() {
+        watchdog(async {
+            // the stream holds 4 bytes, so the 10-byte frame goes out in parts
+            let (local, mut peer) = tokio::io::duplex(4);
+            let mut phys = PhysLayer::duplex(local);
+            let frame = OUTSTATION_REPLY;
+            let mut progress = WriteProgress::default();
+
+            let level = PhysDecodeLevel::Nothing;
+            let write = phys.write_frame(&frame, PhysAddr::NONE, &mut progress, level);
+            assert!(poll_once(pin!(write)).is_pending());
+            assert_eq!(progress, WriteProgress::Written(4));
+
+            let mut received = [0; 10];
+            let (write, read) = tokio::join!(
+                phys.write_frame(&frame, PhysAddr::NONE, &mut progress, level),
+                peer.read_exact(&mut received)
+            );
+            write.unwrap();
+            read.unwrap();
+            assert_eq!(received, frame);
+            assert_eq!(progress, WriteProgress::default());
+
+            // and nothing after it
+            drop(phys);
+            let mut rest = Vec::new();
+            peer.read_to_end(&mut rest).await.unwrap();
+            assert_eq!(rest, []);
         })
         .await;
     }
@@ -552,10 +679,13 @@ mod reply_tests {
             match reply {
                 PendingReply::Write {
                     frame: queued,
-                    written,
+                    progress: WriteProgress::Written(written),
                     ..
                 } => queued == frame && frame.get(..written) == Some(stream.received.as_slice()),
-                PendingReply::Flush => flush && complete,
+                PendingReply::Write {
+                    progress: WriteProgress::Flush,
+                    ..
+                } => flush && complete,
                 PendingReply::None => {
                     complete && (!flush || stream.flushed == Some(LINK_HEADER_LENGTH))
                 }
@@ -625,7 +755,7 @@ mod reply_tests {
             let mut reply = PendingReply::Write {
                 frame,
                 addr: PhysAddr::NONE,
-                written: 0,
+                progress: WriteProgress::default(),
             };
             for polls in attempts {
                 let mut finished = false;
@@ -792,12 +922,16 @@ mod reply_tests {
             let written = |written| PendingReply::Write {
                 frame,
                 addr: PhysAddr::NONE,
-                written,
+                progress: WriteProgress::Written(written),
             };
 
             let repeated = [&frame[..4], &frame[..4]].concat();
             let none = PendingReply::None;
-            let flush = PendingReply::Flush;
+            let flush = PendingReply::Write {
+                frame,
+                addr: PhysAddr::NONE,
+                progress: WriteProgress::Flush,
+            };
             // (reply, bytes received, received when last flushed, must flush, consistent)
             let cases = [
                 (written(4), &frame[..4], None, false, true),
@@ -829,7 +963,7 @@ mod reply_tests {
 mod tls_tests {
     use super::{
         write_all_and_flush, PendingReply, PhysAddr, PhysDecodeLevel, PhysIo, Socket,
-        LINK_HEADER_LENGTH,
+        WriteProgress, LINK_HEADER_LENGTH,
     };
 
     use std::future::Future;
@@ -930,7 +1064,7 @@ mod tls_tests {
     }
 
     #[tokio::test]
-    async fn reply_resumes_a_cancelled_flush() {
+    async fn write_resumes_a_cancelled_flush() {
         let (mut client, mut server) = connect().await;
         // ciphertext the server hasn't read fills the duplex
         assert!(matches!(
@@ -938,18 +1072,19 @@ mod tls_tests {
             Poll::Ready(Ok(()))
         ));
 
-        let mut reply = PendingReply::Write {
-            frame: ACK_FROM_OUTSTATION,
-            addr: PhysAddr::NONE,
-            written: 0,
-        };
-        assert!(poll_once(pin!(reply.write_to(&mut client, true))).is_pending());
-        assert_eq!(reply, PendingReply::Flush);
+        let mut progress = WriteProgress::default();
+        assert!(poll_once(pin!(progress.write(
+            &mut client,
+            &ACK_FROM_OUTSTATION,
+            true
+        )))
+        .is_pending());
+        assert_eq!(progress, WriteProgress::Flush);
 
         let mut received = [0; FRAME.len() + LINK_HEADER_LENGTH];
         let (write_result, read_result) = with_timeout(async {
             tokio::join!(
-                reply.write_to(&mut client, true),
+                progress.write(&mut client, &ACK_FROM_OUTSTATION, true),
                 server.read_exact(&mut received)
             )
         })
@@ -961,8 +1096,12 @@ mod tls_tests {
             received.as_slice(),
             [&FRAME[..], &ACK_FROM_OUTSTATION].concat()
         );
-        assert_eq!(reply, PendingReply::None);
+        assert_eq!(progress, WriteProgress::default());
         assert!(!client.get_ref().1.wants_write());
+
+        // the flush didn't send the frame a second time
+        let mut more = [0; 1];
+        assert!(poll_once(pin!(server.read(&mut more))).is_pending());
     }
 
     #[tokio::test]
@@ -980,7 +1119,14 @@ mod tls_tests {
         phys.queue_reply(OUTSTATION_REPLY, PhysAddr::NONE, PhysDecodeLevel::Nothing)
             .unwrap();
         assert!(poll_once(pin!(phys.finish_reply())).is_pending());
-        assert_eq!(phys.reply, PendingReply::Flush);
+        assert_eq!(
+            phys.reply,
+            PendingReply::Write {
+                frame: OUTSTATION_REPLY,
+                addr: PhysAddr::NONE,
+                progress: WriteProgress::Flush,
+            }
+        );
 
         let mut received = [0; FRAME.len() + LINK_HEADER_LENGTH];
         let (reply_result, read_result) = with_timeout(async {

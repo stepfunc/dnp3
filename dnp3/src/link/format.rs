@@ -44,6 +44,10 @@ pub(crate) struct FrameData<'a> {
 }
 
 impl FrameData<'_> {
+    pub(crate) fn header(&self) -> Header {
+        self.header
+    }
+
     pub(crate) fn to_link_display(&self, level: LinkDecodeLevel) -> LinkDisplay<'_> {
         LinkDisplay::new(self.header, self.payload_only, level)
     }

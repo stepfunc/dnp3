@@ -11,10 +11,11 @@ use super::state::{
     ResponseSeries, SolConfirmWait, UnsolConfirmWait, UnsolicitedState, UnsolicitedWaitKind,
 };
 use crate::app::{FunctionCode, ResponseHeader, Sequence};
-use crate::decode::AppDecodeLevel;
+use crate::decode::{AppDecodeLevel, CoreDecodeLevel};
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::BroadcastAction;
 use crate::outstation::traits::OutstationApplication;
+use crate::transport::real::writer::FrameWriter;
 use crate::transport::{FragmentAddr, Outbound, TransportData};
 use crate::util::clock::MonotonicTime;
 
@@ -44,26 +45,36 @@ impl Phase {
         }
     }
 
-    /// Drive timers and outbound staging.
+    /// Drive timers and outbound staging, and have `tx` ready with the next frame of what is
+    /// staged, logged at `level`.
     ///
-    /// A returned [`PollOutcome::Transmit`] leaves its transmission staged while the transmit
-    /// token is held, until [`Self::sent`] commits the post-send phase. If the token is dropped
-    /// instead, the next `poll` offers the transmission again, unless an input or
-    /// [`Self::reset`] discards it first.
-    pub(super) fn poll<'a, A: OutstationApplication, D: DatabaseAccess>(
+    /// A returned [`PollOutcome::Transmit`] leaves its transmission staged, until [`Self::sent`]
+    /// commits the post-send phase once its last frame is written. Until then, the next `poll`
+    /// offers the same transmission, unless an input or [`Self::reset`] discards it first.
+    pub(super) fn poll<A: OutstationApplication, D: DatabaseAccess>(
         &mut self,
-        slots: &'a mut Slots,
+        slots: &mut Slots,
+        tx: &mut FrameWriter,
+        level: CoreDecodeLevel,
         ctx: &mut SessionContext<A, D>,
-    ) -> PollOutcome<'a> {
+    ) -> PollOutcome {
         let waiting = match self.begin(slots, ctx).on_poll(slots, ctx) {
             Active::Waiting(waiting) => waiting,
             Active::Staged(staged) => match staged.outbound(slots, ctx.destination) {
-                Some(outbound) => {
-                    self.state = State::Staged(staged);
-                    return PollOutcome::Transmit(outbound);
-                }
+                Some(outbound) => match tx.prepare(outbound, level) {
+                    Ok(()) => {
+                        self.state = State::Staged(staged);
+                        return PollOutcome::Transmit;
+                    }
+                    Err(err) => {
+                        tracing::error!("unable to format staged transmission: {err}");
+                        tx.abandon();
+                        staged.unstage()
+                    }
+                },
                 None => {
                     tracing::error!("staged response missing from slot");
+                    tx.abandon();
                     staged.unstage()
                 }
             },
@@ -90,8 +101,8 @@ impl Phase {
         self.state = next.into();
     }
 
-    /// Commit the post-send transition once the transmission [`Self::poll`] returned finishes
-    /// writing. The transmit token's borrow keeps the phase staged until then.
+    /// Commit the post-send transition once the last frame of the transmission [`Self::poll`]
+    /// returned is written. The phase stays staged until then.
     pub(super) fn sent<A: OutstationApplication, D: DatabaseAccess>(
         &mut self,
         ctx: &mut SessionContext<A, D>,
@@ -122,9 +133,10 @@ impl Phase {
 }
 
 /// Outcome of [`Phase::poll`] for [`super::core::OutstationCore`] to wrap into [`super::core::Output`].
-pub(super) enum PollOutcome<'a> {
+pub(super) enum PollOutcome {
     Wait(Option<MonotonicTime>),
-    Transmit(Outbound<'a>),
+    /// the next frame of the staged transmission is ready to write
+    Transmit,
 }
 
 /// A staged transmission paired with the phase it was staged from. It stays in the phase while a

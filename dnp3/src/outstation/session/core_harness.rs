@@ -7,10 +7,11 @@
 //! A synchronous harness over [`OutstationCore`], driven only through its entry points
 //!
 //! The harness hands the core whole request fragments, as the transport would, and records what
-//! the core transmits in order. After every step it polls the core until the core waits, so a test
-//! sees every response and callback a step causes as soon as the step returns. A test examines
-//! each response before it sends the next request, and everything the outstation sent and every
-//! callback it made before the harness drops.
+//! the core transmits in order, collecting the frames of each response into its fragment. After
+//! every step it polls the core until the core waits, so a test sees every response and callback a
+//! step causes as soon as the step returns. A test examines each response before it sends the next
+//! request, and everything the outstation sent and every callback it made before the harness
+//! drops.
 //!
 //! Time is the mock application's test clock. It moves only when a test advances it, or when a
 //! control callback with a delay advances it the way a slow application would use up time. The
@@ -18,9 +19,10 @@
 //! the core returned, as a driver sleeping until each one would.
 //!
 //! A step fails when the core stops making progress: when it is polled more than
-//! [`POLLS_PER_INSTANT`] times at one instant, or when [`CoreHarness::advance`] polls it at a
-//! deadline and it returns one that isn't later. The harness also bounds the test's wall-clock
-//! time, for a call that never returns.
+//! [`POLLS_PER_INSTANT`] times at one instant, not counting the polls for the frames after the
+//! first of a response, or when [`CoreHarness::advance`] polls it at a deadline and it returns one
+//! that isn't later. The harness also bounds the test's wall-clock time, for a call that never
+//! returns.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -31,8 +33,9 @@ use std::time::Duration;
 
 use super::core::{Output, OutstationCore};
 use crate::app::control::CommandStatus;
-use crate::decode::AppDecodeLevel;
+use crate::decode::{AppDecodeLevel, CoreDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
 use crate::link::header::BroadcastConfirmMode;
+use crate::link::test_data;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{Database, DatabaseAccess, DatabaseConfig, DatabaseOwner};
 use crate::outstation::tests::harness::{
@@ -42,12 +45,16 @@ use crate::outstation::tests::harness::{
 };
 use crate::outstation::BufferState;
 use crate::phys::PhysAddr;
-use crate::transport::{Fragment, FragmentAddr, FragmentInfo, Outbound, TransportData};
+use crate::transport::{Fragment, FragmentAddr, FragmentInfo, TransportData};
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::test_support::{poll_once, WallClockBound};
 
-/// the application decode level the core logs requests and responses at, the most detailed
-const DECODE_LEVEL: AppDecodeLevel = AppDecodeLevel::ObjectValues;
+/// the decode level the core logs at: requests and responses in the most detail, frames not at all
+const DECODE_LEVEL: CoreDecodeLevel = CoreDecodeLevel {
+    application: AppDecodeLevel::ObjectValues,
+    transport: TransportDecodeLevel::Nothing,
+    link: LinkDecodeLevel::Nothing,
+};
 
 /// How many times a step may poll the core, or its input future, at one instant of the test clock
 ///
@@ -62,15 +69,6 @@ pub(crate) enum Sent {
     LinkStatusRequest,
 }
 
-impl From<Outbound<'_>> for Sent {
-    fn from(outbound: Outbound<'_>) -> Self {
-        match outbound {
-            Outbound::Fragment { bytes, .. } => Self::Fragment(bytes.to_vec()),
-            Outbound::LinkStatusRequest { .. } => Self::LinkStatusRequest,
-        }
-    }
-}
-
 /// An outstation core with the mock application, its database and its test clock
 pub(crate) struct CoreHarness {
     core: OutstationCore<MockOutstationApplication, DatabaseOwner>,
@@ -81,6 +79,8 @@ pub(crate) struct CoreHarness {
     source: FragmentAddr,
     /// what the core transmitted that the test hasn't looked at yet, oldest first
     sent: VecDeque<Sent>,
+    /// the data of the frames of a fragment the core hasn't sent the last frame of
+    partial: Vec<u8>,
     /// the deadline the core returned when it last waited
     deadline: Option<MonotonicTime>,
     events: EventReceiver,
@@ -186,7 +186,9 @@ impl CoreHarness {
 
         let mut database = DatabaseOwner::new(database);
         let max_read_selection = database.with_database(|db| db.max_read_selection());
-        let core = OutstationCore::new(&config, database, max_read_selection, application, start);
+        let mut core =
+            OutstationCore::new(&config, database, max_read_selection, application, start);
+        core.set_decode_level(DECODE_LEVEL);
         let source = FragmentAddr {
             link: config.master_address,
             phys: PhysAddr::NONE,
@@ -199,6 +201,7 @@ impl CoreHarness {
             requests_from_idle: settings.requests_from_idle,
             source,
             sent: VecDeque::new(),
+            partial: Vec::new(),
             deadline: None,
             events,
             _bound: bound,
@@ -241,7 +244,7 @@ impl CoreHarness {
         });
         {
             let now = read_clock(&self.application_data);
-            let mut future = pin!(self.core.handle_input(input, DECODE_LEVEL, at(now)));
+            let mut future = pin!(self.core.handle_input(input, at(now)));
             progress.poll_at(now);
             while poll_once(future.as_mut()).is_pending() {
                 progress.poll_at(read_clock(&self.application_data));
@@ -294,20 +297,39 @@ impl CoreHarness {
         self.run_until_idle(&mut Progress::new("reconnect"));
     }
 
-    /// Poll the core, recording each transmission and reporting it sent at the time on the clock
-    /// then, until the core waits; returns the deadline it waits for
+    /// Poll the core, recording each transmission and reporting each of its frames written at the
+    /// time on the clock then, until the core waits; returns the deadline it waits for
     fn run_until_idle(&mut self, progress: &mut Progress) -> Option<MonotonicTime> {
         loop {
             let now = read_clock(&self.application_data);
-            progress.poll_at(now);
+            // the next frame of a response is progress, however long the response is
+            if self.partial.is_empty() {
+                progress.poll_at(now);
+            }
             match self.core.poll(at(now)) {
                 Output::Wait(deadline) => {
                     self.deadline = deadline;
                     return deadline;
                 }
                 Output::Transmit(tx) => {
-                    self.sent.push_back(tx.outbound().into());
-                    tx.sent(at(read_clock(&self.application_data)));
+                    let frame = tx.frame().bytes.to_vec();
+                    tx.written(at(read_clock(&self.application_data)));
+                    self.collect(&frame);
+                }
+            }
+        }
+    }
+
+    /// Record a frame the core wrote: a link status request, or a segment of a response, which is
+    /// recorded once its last segment is
+    fn collect(&mut self, frame: &[u8]) {
+        match test_data::user_data(frame) {
+            None => self.sent.push_back(Sent::LinkStatusRequest),
+            Some((header, data)) => {
+                self.partial.extend(data);
+                if header.fin {
+                    self.sent
+                        .push_back(Sent::Fragment(std::mem::take(&mut self.partial)));
                 }
             }
         }
