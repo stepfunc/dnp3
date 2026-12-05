@@ -131,16 +131,16 @@ impl Phase {
     /// [`State::InFlight`] while awaiting callbacks. It's taken when the future is first polled.
     ///
     /// Input arrives only while waiting, so a processed input stages whatever answers it, and an
-    /// ignored one leaves the phase waiting. The future logs in the span of the confirm awaited
-    /// when this is called, if any.
+    /// ignored one leaves the phase waiting. The future logs in `span`, the span of the confirm
+    /// awaited, if any.
     pub(super) fn input<'a, A: OutstationApplication, D: DatabaseAccess>(
         &'a mut self,
         slots: &'a mut Slots,
         ctx: &'a mut SessionContext<A, D>,
         receiver: &'a mut Receiver,
         app_decode_level: AppDecodeLevel,
+        span: tracing::Span,
     ) -> impl Future<Output = ()> + 'a {
-        let span = self.span();
         async move {
             let Some(input) = receiver.pop() else {
                 return;

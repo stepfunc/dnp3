@@ -59,6 +59,7 @@ use crate::master::{
     TimeSyncProcedure,
 };
 use crate::phys::PhysLayer;
+use crate::transport::real::reader::ReceiveConfig;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::end::{EndReason, IoFault};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
@@ -1602,7 +1603,7 @@ async fn shutdown_during_a_stalled_write_ends_the_session_without_a_link_error()
         let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
         let mut task = MasterTask::new(
             Enabled::Yes,
-            LinkConfig::test(),
+            ReceiveConfig::stream(LinkConfig::test()),
             MasterChannelConfig::new(MasterConfig::new(EndpointAddress::raw(1))),
             rx,
         );
@@ -1610,7 +1611,7 @@ async fn shutdown_during_a_stalled_write_ends_the_session_without_a_link_error()
         let (stream, _peer) = tokio::io::duplex(4);
         let mut phys = PhysLayer::duplex(stream);
         let run = tokio::spawn(async move {
-            let err = task.run(&mut phys).await;
+            let err = task.run(&mut phys, None).await;
             task.finish().await;
             err
         });

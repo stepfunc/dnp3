@@ -66,6 +66,12 @@ impl From<ParseError> for LinkFault {
     }
 }
 
+impl From<FrameError> for LinkFault {
+    fn from(err: FrameError) -> Self {
+        ParseError::BadFrame(err).into()
+    }
+}
+
 impl From<LogicError> for LinkFault {
     fn from(err: LogicError) -> Self {
         ParseError::BadLogic(err).into()

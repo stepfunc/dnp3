@@ -335,6 +335,7 @@ mod tests {
     use crate::master::MasterChannelConfig;
     use crate::phys::{PhysLayer, WriteProgress};
     use crate::session::{Session, SessionSettings};
+    use crate::transport::real::reader::ReceiveConfig;
     use crate::util::lifecycle::Enabled;
     use crate::util::test_support::{MASTER_REPLY, OUTSTATION_REQUEST};
     use std::time::Duration;
@@ -651,7 +652,7 @@ mod tests {
         >::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
         let mut session = Session::new(MasterTask::new(
             Enabled::Yes,
-            LinkConfig::datagram(LinkErrorMode::Discard),
+            ReceiveConfig::udp(LinkConfig::datagram(LinkErrorMode::Discard)),
             MasterChannelConfig::new(crate::master::MasterConfig::new(EndpointAddress::raw(1))),
             rx,
         ));

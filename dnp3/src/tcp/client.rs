@@ -255,6 +255,7 @@ impl<S: RoleSession> Connection for ClientTask<S> {
         let connected = self.link.open(shutdown).await?;
         let settings = SessionSettings {
             master_address: self.link.master_address,
+            link_header: None,
         };
         Ok((
             connected.phys,
@@ -319,6 +320,7 @@ mod tests {
     use crate::master::test_fixtures::NullHandler;
     use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
     use crate::tcp::Endpoint;
+    use crate::transport::real::reader::ReceiveConfig;
     use crate::util::lifecycle::Enabled;
     use crate::util::test_support::{watchdog, Timeline};
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -468,7 +470,12 @@ mod tests {
     fn master_session() -> (Session<MasterTask<NullHandler>>, MasterChannel<NullHandler>) {
         let config = MasterChannelConfig::new(MasterConfig::new(EndpointAddress::raw(1)));
         let (channel, messages) = MasterChannel::create(config.request_queue_size);
-        let task = MasterTask::new(Enabled::No, LinkConfig::test(), config, messages);
+        let task = MasterTask::new(
+            Enabled::No,
+            ReceiveConfig::stream(LinkConfig::test()),
+            config,
+            messages,
+        );
         (Session::new(task), channel)
     }
 

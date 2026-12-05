@@ -69,6 +69,31 @@ pub(crate) fn parse_header_bytes(
     parse_header_fields(fields)
 }
 
+/// The link addresses in the header a connection to a master server sends first, which identify
+/// the outstation, as the header carries them
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LinkIdentity {
+    pub(crate) source: u16,
+    pub(crate) destination: u16,
+}
+
+impl LinkIdentity {
+    /// The addresses in `bytes`, a link header with both start octets, a length that covers the
+    /// header's fields and a header CRC that matches. Whether its direction, function and
+    /// addresses are ones the session accepts, and the data that follows, are for the session to
+    /// check.
+    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
+    pub(crate) fn from_header(
+        bytes: &[u8; constant::LINK_HEADER_LENGTH],
+    ) -> Result<Self, LinkFault> {
+        let (header, _) = parse_header_bytes(*bytes)?;
+        Ok(Self {
+            source: header.source.value(),
+            destination: header.destination.value(),
+        })
+    }
+}
+
 /// Parse the header fields that follow the start bytes, returning the header and the amount of
 /// data it announces
 fn parse_header_fields(bytes: [u8; 8]) -> Result<(Header, u8), FrameError> {

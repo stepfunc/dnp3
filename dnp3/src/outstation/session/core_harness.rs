@@ -39,7 +39,7 @@ use std::time::Duration;
 use super::core::{Input, Output, OutstationCore, ReadStep};
 use crate::app::control::CommandStatus;
 use crate::decode::{AppDecodeLevel, CoreDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
-use crate::link::constant::{MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
+use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::BroadcastConfirmMode;
 use crate::link::{test_data, EndpointAddress, LinkConfig, LinkRole};
 use crate::outstation::config::OutstationConfig;
@@ -54,11 +54,11 @@ use crate::outstation::BufferState;
 use crate::phys::PhysAddr;
 use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence;
-use crate::transport::real::writer::{format_segment, Position};
+use crate::transport::real::writer::fragment_frames;
 use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
+use crate::util::div_ceil;
 use crate::util::test_support::{poll_once, Progress, Sent, WallClockBound};
-use crate::util::{chunks, div_ceil};
 
 /// the decode level the core logs at: requests and responses in the most detail, frames not at all
 const DECODE_LEVEL: CoreDecodeLevel = CoreDecodeLevel {
@@ -128,33 +128,7 @@ pub(super) fn request_frames(
     seq: &mut Sequence,
     fragment: &[u8],
 ) -> Vec<u8> {
-    let mut segments: Vec<&[u8]> = chunks::<_, MAX_APP_BYTES_PER_FRAME>(fragment).collect();
-    // an empty fragment still takes a segment
-    if segments.is_empty() {
-        segments.push(&[]);
-    }
-    let last = segments.len().saturating_sub(1);
-    let mut frames = Vec::new();
-    for (index, chunk) in segments.into_iter().enumerate() {
-        let mut buffer = [0; MAX_LINK_FRAME_LENGTH];
-        let mut cursor = scursor::WriteCursor::new(&mut buffer);
-        let position = Position {
-            first: index == 0,
-            last: index == last,
-        };
-        let (_, data) = format_segment(
-            LinkRole::Master,
-            source,
-            destination,
-            seq,
-            position,
-            chunk,
-            &mut cursor,
-        )
-        .unwrap();
-        frames.extend_from_slice(data.frame);
-    }
-    frames
+    fragment_frames(LinkRole::Master, source, destination, seq, fragment)
 }
 
 /// Poll `core` at `now`, which must have nothing to send, and feed its read arm `bytes` read from

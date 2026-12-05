@@ -19,7 +19,9 @@ use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
 
 use super::core::{MasterCore, Output};
-use super::core_harness::write_transmission;
+use super::core_harness::{
+    link_status_from, read_input, response_frames, stream, write_transmission,
+};
 use crate::app::control::{Group12Var1, OpType};
 use crate::app::gen::count::CountVariation;
 use crate::app::parse::options::ParseOptions;
@@ -49,8 +51,8 @@ use crate::master::{
     BlockNumber, DirReadConfig, FileAction, FileError, FileHandle, FileReadConfig, FileReader,
     MasterApplication, MasterConfig, NoReader, ReadHandler, ReadType, TaskError, TaskType,
 };
+use crate::transport::real::sequence::Sequence as TransportSequence;
 use crate::transport::real::writer::Transmission;
-use crate::transport::{LinkLayerMessage, LinkLayerMessageType, TransportResponse};
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
 use crate::util::test_support::{poll_once, Sent, WallClockBound};
@@ -130,8 +132,8 @@ fn core_configured<A: MasterApplication, S: Completions>(
     app: A,
     config: AssociationConfig,
 ) -> MasterCore<A, S> {
-    let mut core = MasterCore::new(master, AssociationMap::new());
-    core.begin_session(START);
+    let mut core = MasterCore::new(master, stream(), AssociationMap::new());
+    core.begin_session(START, None);
     core.add_association(fragment_addr(OUTSTATION), config, app, START)
         .unwrap();
     core
@@ -149,7 +151,7 @@ enum Polled {
 fn poll<A: MasterApplication, S: Completions>(core: &mut MasterCore<A, S>, now: Now) -> Polled {
     match core.poll(now) {
         Output::Transmit(_) => Polled::Transmit,
-        Output::Wait(deadline) => Polled::Wait(deadline),
+        Output::Wait { deadline, .. } => Polled::Wait(deadline),
         Output::Repoll => Polled::Repoll,
     }
 }
@@ -185,17 +187,19 @@ fn last_block_response(seq: u8) -> Vec<u8> {
 fn send<A: MasterApplication, S: Completions>(core: &mut MasterCore<A, S>, now: Now) -> Sent {
     match core.poll(now) {
         Output::Transmit(tx) => write_transmission(tx, now).1,
-        Output::Wait(_) | Output::Repoll => panic!("nothing to transmit"),
+        Output::Wait { .. } | Output::Repoll => panic!("nothing to transmit"),
     }
 }
 
-/// The outstation's fragment, as the transport passes it on
-fn from_outstation(fragment: &[u8]) -> TransportResponse<'_> {
-    let response = ParsedFragment::parse(ParseOptions::default(), fragment)
-        .unwrap()
-        .to_response()
-        .unwrap();
-    TransportResponse::Response(fragment_addr(OUTSTATION), response)
+/// Feed the core's read arm `frames` at `now`, and handle the input they complete in one poll
+fn receive_frames<A: MasterApplication, S: Completions>(
+    core: &mut MasterCore<A, S>,
+    frames: &[u8],
+    now: Now,
+) {
+    let input = read_input(core, now, frames).expect("the frames held no input");
+    let fut = pin!(input.handle(now));
+    assert!(matches!(poll_once(fut), Poll::Ready(())));
 }
 
 /// Pass the outstation's fragment to the core at `now`, which handles it in one poll
@@ -204,8 +208,8 @@ fn receive<A: MasterApplication, S: Completions>(
     fragment: &[u8],
     now: Now,
 ) {
-    let fut = pin!(core.handle_input(from_outstation(fragment), now));
-    assert!(matches!(poll_once(fut), Poll::Ready(())));
+    let frames = response_frames(OUTSTATION, &mut TransportSequence::default(), fragment);
+    receive_frames(core, &frames, now);
 }
 
 /// Neither `Send` nor `'static`, and holds `!Send` state across an await
@@ -342,17 +346,22 @@ impl MasterApplication for LargeReaders {
     type FileReader = LargeReader;
 }
 
-/// The most the future of `handle_input` may take for an application whose callbacks are ready at
-/// once, as the bindings' are: what it took before the application became a type parameter. The
-/// readers' size doesn't count, so a large one can't make every input's future larger
+/// The most the future that handles input may take for an application whose callbacks are ready
+/// at once, as the bindings' are: what it took before the application became a type parameter.
+/// The readers' size doesn't count, so a large one can't make every input's future larger
 const HANDLE_INPUT_FUTURE_BUDGET: usize = 2672;
 
 #[test]
 fn handle_input_future_fits_its_budget() {
     let _bound = WallClockBound::new();
     let mut core = core(LargeReaders);
-    let fragment = open_response(0);
-    let fut = core.handle_input(from_outstation(&fragment), START);
+    let frames = response_frames(
+        OUTSTATION,
+        &mut TransportSequence::default(),
+        &open_response(0),
+    );
+    let input = read_input(&mut core, START, &frames).unwrap();
+    let fut = input.handle(START);
     let size = std::mem::size_of_val(&fut);
     assert!(size <= HANDLE_INPUT_FUTURE_BUDGET, "{size} bytes");
 }
@@ -709,7 +718,9 @@ fn an_unsolicited_response_whose_delivery_is_dropped_is_delivered_again() {
     });
     let fragment = null_unsolicited(0);
     {
-        let fut = pin!(core.handle_input(from_outstation(&fragment), START));
+        let frames = response_frames(OUTSTATION, &mut TransportSequence::default(), &fragment);
+        let input = read_input(&mut core, START, &frames).unwrap();
+        let fut = pin!(input.handle(START));
         assert!(poll_once(fut).is_pending());
     }
 
@@ -945,8 +956,9 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
     let time_sync = AssociationConfig::quiet()
         .auto_time_sync(Some(TimeSyncProcedure::Lan))
         .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
-    let mut core = MasterCore::<_, TestCompletions>::new(&master_config(), AssociationMap::new());
-    core.begin_session(START);
+    let mut core =
+        MasterCore::<_, TestCompletions>::new(&master_config(), stream(), AssociationMap::new());
+    core.begin_session(START, None);
     for address in [1, 2] {
         let address = EndpointAddress::raw(address);
         core.add_association(fragment_addr(address), time_sync, app(), START)
@@ -1030,29 +1042,6 @@ fn an_automatic_time_sync_that_fails_on_a_response_retries_from_after_the_callba
         poll(&mut core, clock.now()),
         Polled::Wait(Some(after_callbacks.saturating_add(retry)))
     );
-}
-
-// catches input that erases a task boundary not yet reported: the next poll would start the next
-// task without it
-#[test]
-fn input_after_a_task_ends_leaves_its_boundary_to_the_next_poll() {
-    let _bound = WallClockBound::new();
-    let mut core = core(null());
-    let (promise, _rx) = Promise::one_shot();
-    let headers = CommandBuilder::single_header_u16(Group12Var1::from_op_type(OpType::LatchOn), 3);
-    core.operate_no_ack(OUTSTATION, headers, promise).unwrap();
-
-    send(&mut core, START);
-    let link_status = TransportResponse::LinkLayerMessage(LinkLayerMessage {
-        source: OUTSTATION,
-        message: LinkLayerMessageType::LinkStatusResponse,
-    });
-    {
-        let fut = pin!(core.handle_input(link_status, START));
-        assert!(matches!(poll_once(fut), Poll::Ready(())));
-    }
-    assert_eq!(poll(&mut core, START), Polled::Repoll);
-    assert_eq!(poll(&mut core, START), Polled::Wait(None));
 }
 
 /// What happened, in order: the application's task and read callbacks, and the requesters being
@@ -1362,14 +1351,7 @@ fn a_link_status_request_completes_on_its_answer_without_task_callbacks() {
 
     send(&mut core, START);
     assert_eq!(log.take(), []);
-    let answer = TransportResponse::LinkLayerMessage(LinkLayerMessage {
-        source: OUTSTATION,
-        message: LinkLayerMessageType::LinkStatusResponse,
-    });
-    {
-        let fut = pin!(core.handle_input(answer, START));
-        assert!(matches!(poll_once(fut), Poll::Ready(())));
-    }
+    receive_frames(&mut core, &link_status_from(OUTSTATION), START);
     assert_eq!(log.take(), [Event::Completed("link", true)]);
 }
 
@@ -1539,7 +1521,7 @@ fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next
     );
 
     let resumed = after(Duration::from_secs(3));
-    core.begin_session(resumed);
+    core.begin_session(resumed, None);
     // the demanded poll runs at once
     send(&mut core, resumed);
     receive(&mut core, &empty_response(Sequence::new(1)), resumed);
@@ -1562,7 +1544,7 @@ fn a_new_session_keeps_the_keep_alive_deadline() {
 
     core.end_session(EndReason::Disabled, after(Duration::from_secs(1)));
     let resumed = after(Duration::from_secs(3));
-    core.begin_session(resumed);
+    core.begin_session(resumed, None);
     assert_eq!(
         poll(&mut core, resumed),
         Polled::Wait(Some(after(Duration::from_secs(10)).monotonic))
@@ -1594,7 +1576,12 @@ fn between_sessions_the_core_waits_without_a_deadline_refuses_requests_and_ignor
         core.read(OUTSTATION, class0(), log.task_sink("read")),
         Err(Refused::NoConnection)
     );
-    receive(&mut core, &null_unsolicited(0), overdue);
+    let frames = response_frames(
+        OUTSTATION,
+        &mut TransportSequence::default(),
+        &null_unsolicited(0),
+    );
+    assert!(read_input(&mut core, overdue, &frames).is_none());
     assert_eq!(
         log.take(),
         [Event::Failed("read", TaskErrorKind::NoConnection)]
@@ -1680,7 +1667,8 @@ fn a_poll_id_paired_with_another_association_is_not_found() {
 #[test]
 fn a_poll_demanded_before_the_master_starts_runs_when_it_starts() {
     let _bound = WallClockBound::new();
-    let mut core = MasterCore::<_, TestCompletions>::new(&master_config(), AssociationMap::new());
+    let mut core =
+        MasterCore::<_, TestCompletions>::new(&master_config(), stream(), AssociationMap::new());
     core.add_association(
         fragment_addr(OUTSTATION),
         AssociationConfig::quiet(),
@@ -1694,7 +1682,7 @@ fn a_poll_demanded_before_the_master_starts_runs_when_it_starts() {
     add_class0_poll(&mut core, OUTSTATION);
 
     let started = after(Duration::from_secs(5));
-    core.begin_session(started);
+    core.begin_session(started, None);
     send(&mut core, started);
     receive(&mut core, &empty_response(Sequence::new(0)), started);
     assert_eq!(poll(&mut core, started), Polled::Repoll);
@@ -1943,7 +1931,7 @@ fn a_session_that_ends_mid_request_fails_it_and_the_next_session_starts_over() {
     assert_eq!(core.formatting(), (None, 1));
 
     let resumed = after(Duration::from_secs(1));
-    core.begin_session(resumed);
+    core.begin_session(resumed, None);
     let _rx = queue_forty_crobs(&mut core);
     let (first, _) = write_frame(&mut core, resumed);
     // FIR with sequence 0
@@ -1964,7 +1952,7 @@ fn a_session_started_mid_request_drops_it_and_starts_over() {
     assert!(write_frame(&mut core, START).1);
 
     let resumed = after(Duration::from_secs(1));
-    core.begin_session(resumed);
+    core.begin_session(resumed, None);
     assert_eq!(core.formatting(), (None, 0));
 
     let _rx = queue_forty_crobs(&mut core);

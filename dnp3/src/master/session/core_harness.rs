@@ -16,10 +16,10 @@
 //!
 //! The core transmits link frames, which the harness collects into the addressed application
 //! fragment, or link status request, each transmission carries: the test sees one for each
-//! transmission. The test hands the core response fragments as the transport would. Only
-//! [`write_transmission`], which collects transmissions, and [`MasterHarness::receive`], which
-//! feeds input, know how the core transmits and receives, so a core that reads bytes changes only
-//! the second.
+//! transmission. The test hands the core response fragments and link status replies, which the
+//! harness frames as the outstation would and feeds the core's read arm. Only
+//! [`write_transmission`], which collects transmissions, and [`read_input`], which feeds input,
+//! know how the core transmits and receives.
 //!
 //! Time is a test clock that starts at zero and moves only when a test advances it. The harness
 //! reads it afresh for every call into the core, and polls the core only at the deadlines the core
@@ -41,12 +41,12 @@ use std::collections::VecDeque;
 use std::pin::pin;
 use std::time::Duration;
 
-use super::core::{MasterCore, Output, Transmit};
-use crate::app::parse::options::ParseOptions;
+use super::core::{Input, MasterCore, Output, ReadStep, Transmit};
 use crate::app::{BufferSize, FunctionCode, Period, Permissions, Sequence, Timeout, Timestamp};
-use crate::decode::AppDecodeLevel;
+use crate::decode::{AppDecodeLevel, CoreDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
 use crate::link::constant::{LINK_HEADER_LENGTH, MAX_APP_BYTES_PER_FRAME};
-use crate::link::{test_data, EndpointAddress};
+use crate::link::header::{ControlField, Header};
+use crate::link::{test_data, EndpointAddress, LinkConfig, LinkRole};
 use crate::master::association::{AssociationConfig, AssociationMap};
 use crate::master::completion::Completions;
 use crate::master::error::{AssociationErrorKind, PollErrorKind, Refused};
@@ -66,9 +66,10 @@ use crate::master::{
     MasterConfig, OpenFile, ReadRequest, ReadType, Request, TaskError, TimeSyncError,
     TimeSyncProcedure,
 };
-use crate::transport::{
-    to_response, Fragment, FragmentInfo, LinkLayerMessage, LinkLayerMessageType, TransportData,
-};
+use crate::phys::PhysAddr;
+use crate::transport::real::reader::ReceiveConfig;
+use crate::transport::real::sequence::Sequence as TransportSequence;
+use crate::transport::real::writer::fragment_frames;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::div_ceil;
 use crate::util::end::EndReason;
@@ -77,8 +78,15 @@ use crate::util::test_support::{poll_once, Progress, Sent, WallClockBound};
 /// The address of the association's outstation
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
 
-/// The level the harness logs responses at, as the transport would
-const DECODE_LEVEL: AppDecodeLevel = AppDecodeLevel::ObjectValues;
+/// The master's link address
+const MASTER: EndpointAddress = EndpointAddress::raw(1);
+
+/// the decode level the core logs at: requests and responses in the most detail, frames not at all
+const DECODE_LEVEL: CoreDecodeLevel = CoreDecodeLevel {
+    application: AppDecodeLevel::ObjectValues,
+    transport: TransportDecodeLevel::Nothing,
+    link: LinkDecodeLevel::Nothing,
+};
 
 /// The wall time when the test clock starts, unlike the fixed system time [`TestTime::Fixed`]
 /// reports
@@ -158,8 +166,8 @@ pub(crate) struct MasterHarness {
     pub(crate) assoc_events: AssocInfoEventQueue,
     /// the association's outstation
     address: EndpointAddress,
-    /// how the master parses responses
-    parse_options: ParseOptions,
+    /// the transport sequence of the frames that carry the responses
+    seq: TransportSequence,
     /// the time on the test clock
     elapsed: Duration,
     /// the deadline the core returned when it last waited
@@ -175,12 +183,13 @@ impl MasterHarness {
     /// application is `app`, run until it waits, so whatever it sends at startup is there to expect
     fn new(config: AssociationConfig, app: TestApp) -> Self {
         let bound = WallClockBound::new();
-        let master = MasterConfig::new(EndpointAddress::raw(1)).tx_buffer_size(BufferSize::min());
+        let master = MasterConfig::new(MASTER).tx_buffer_size(BufferSize::min());
         let read_events = app.read_events();
         let assoc_events = app.assoc_events();
-        let mut core = MasterCore::new(&master, AssociationMap::new());
+        let mut core = MasterCore::new(&master, stream(), AssociationMap::new());
+        core.set_decode_level(DECODE_LEVEL);
         let start = at(Duration::ZERO);
-        core.begin_session(start);
+        core.begin_session(start, None);
         core.add_association(fragment_addr(OUTSTATION), config, app, start)
             .unwrap();
 
@@ -189,7 +198,7 @@ impl MasterHarness {
             read_events,
             assoc_events,
             address: OUTSTATION,
-            parse_options: master.parse_options(),
+            seq: TransportSequence::default(),
             elapsed: Duration::ZERO,
             deadline: None,
             sent: VecDeque::new(),
@@ -459,26 +468,22 @@ impl MasterHarness {
         self.process_response_from(self.address, response);
     }
 
-    /// Hand the core `response` as one fragment from the outstation at `source`, as the transport
-    /// would, then run it until it waits
+    /// Hand the core `response` as one fragment from the outstation at `source`, framed as the
+    /// outstation would, then run it until it waits
     pub(crate) fn process_response_from(&mut self, source: EndpointAddress, response: &[u8]) {
-        self.receive(TransportData::Fragment(Fragment {
-            info: FragmentInfo::new(fragment_addr(source), None),
-            data: response,
-        }));
+        let frames = response_frames(source, &mut self.seq, response);
+        self.receive(&frames);
     }
 
-    /// Hand the core a link status reply from the outstation at `source`, as the transport would,
-    /// then run it until it waits
+    /// Hand the core a link status reply from the outstation at `source`, then run it until it
+    /// waits
     pub(crate) fn process_link_status_from(&mut self, source: EndpointAddress) {
-        self.receive(TransportData::LinkLayerMessage(LinkLayerMessage {
-            source,
-            message: LinkLayerMessageType::LinkStatusResponse,
-        }));
+        self.receive(&link_status_from(source));
     }
 
-    /// Hand the core what the transport received, then run it until it waits
-    fn receive(&mut self, data: TransportData<'_>) {
+    /// Feed the core's read arm the link frames `frames`, handle the input they complete, then
+    /// run the core until it waits
+    fn receive(&mut self, frames: &[u8]) {
         // otherwise a request sent before the response it should wait for would look like one sent
         // after it
         assert_eq!(
@@ -486,12 +491,12 @@ impl MasterHarness {
             None,
             "examine what the master sent before it receives a response"
         );
-        let mut progress = Progress::new("handle_input");
-        let input = to_response(data, self.parse_options, DECODE_LEVEL);
+        let mut progress = Progress::new("input");
         {
             let now = self.now();
-            let mut future = pin!(self.core.handle_input(input, now));
             progress.poll_at(now.monotonic);
+            let input = read_input(&mut self.core, now, frames).expect("the frames held no input");
+            let mut future = pin!(input.handle(now));
             while poll_once(future.as_mut()).is_pending() {
                 progress.poll_at(now.monotonic);
             }
@@ -556,7 +561,7 @@ impl MasterHarness {
             let now = self.now();
             progress.poll_at(now.monotonic);
             match self.core.poll(now) {
-                Output::Wait(deadline) => {
+                Output::Wait { deadline, .. } => {
                     if Progress::waits(deadline, now.monotonic) {
                         self.deadline = deadline;
                         return;
@@ -659,6 +664,64 @@ impl MasterHarness {
     /// How many read and association callbacks the test hasn't popped yet
     fn callbacks_received(&self) -> (usize, usize) {
         (self.read_events.len(), self.assoc_events.len())
+    }
+}
+
+/// How the master receives: a stream
+pub(super) fn stream() -> ReceiveConfig {
+    ReceiveConfig::stream(LinkConfig::test())
+}
+
+/// The link frames that carry `fragment` from the outstation at `source` to the master, numbered
+/// from `seq`
+pub(super) fn response_frames(
+    source: EndpointAddress,
+    seq: &mut TransportSequence,
+    fragment: &[u8],
+) -> Vec<u8> {
+    let role = LinkRole::Outstation {
+        self_address: false,
+    };
+    fragment_frames(role, source, MASTER, seq, fragment)
+}
+
+/// A link status reply from the outstation at `source` to the master
+pub(super) fn link_status_from(source: EndpointAddress) -> Vec<u8> {
+    // DIR clear, PRM clear, LINK_STATUS
+    let control = ControlField::from(0x0B);
+    test_data::header_only(Header::new(control, MASTER.wrap(), source.wrap()))
+}
+
+/// Poll `core` at `now`, which must have nothing to send, and feed its read arm `bytes`, read from
+/// a stream as many at a time as it lends space for, until it yields input or has read them all
+/// without any. Fails if the core replies to them or closes the session
+pub(super) fn read_input<'a, A: MasterApplication, S: Completions>(
+    core: &'a mut MasterCore<A, S>,
+    now: Now,
+    mut bytes: &[u8],
+) -> Option<Input<'a, A, S>> {
+    let Output::Wait { mut read, .. } = core.poll(now) else {
+        panic!("the master had something to send before the bytes arrived");
+    };
+    loop {
+        read = match read.step() {
+            ReadStep::Read(mut space) => {
+                if bytes.is_empty() {
+                    return None;
+                }
+                let count = space
+                    .space()
+                    .iter_mut()
+                    .zip(bytes)
+                    .map(|(dest, src)| *dest = *src)
+                    .count();
+                bytes = bytes.get(count..).unwrap_or_default();
+                space.received(count, PhysAddr::NONE)
+            }
+            ReadStep::Input(input) => return Some(input),
+            ReadStep::Reply(_) => panic!("unexpected link-layer reply"),
+            ReadStep::Close(fault) => panic!("the master closed the session: {fault}"),
+        };
     }
 }
 

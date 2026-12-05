@@ -20,7 +20,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
 use super::core::{Output, OutstationCore, ReadStep};
 use super::core_harness::{read_input, request_frames};
-use super::task::{read_arm, OutstationSetup, OutstationTask};
+use super::task::{OutstationSetup, OutstationTask};
 use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::{BufferSize, Period, Timeout};
 use crate::decode::{DecodeLevel, PhysDecodeLevel};
@@ -36,6 +36,7 @@ use crate::outstation::database::{
 use crate::outstation::traits::{OutstationApplication, RestartDelay};
 use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer, WriteProgress};
+use crate::session::io::read_arm;
 use crate::transport::real::header as transport;
 use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence;

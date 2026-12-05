@@ -48,6 +48,38 @@ pub(crate) fn format_segment<'a>(
     Ok((header, data))
 }
 
+/// The link frames that carry `fragment` from `source` in `role` to `destination`, as unconfirmed
+/// user data numbered from `seq`, as a peer sends them
+#[cfg(test)]
+pub(crate) fn fragment_frames(
+    role: LinkRole,
+    source: EndpointAddress,
+    destination: EndpointAddress,
+    seq: &mut Sequence,
+    fragment: &[u8],
+) -> Vec<u8> {
+    let mut segments: Vec<&[u8]> =
+        crate::util::chunks::<_, MAX_APP_BYTES_PER_FRAME>(fragment).collect();
+    // an empty fragment still takes a segment
+    if segments.is_empty() {
+        segments.push(&[]);
+    }
+    let last = segments.len().saturating_sub(1);
+    let mut frames = Vec::new();
+    for (index, chunk) in segments.into_iter().enumerate() {
+        let mut buffer = [0; MAX_LINK_FRAME_LENGTH];
+        let mut cursor = WriteCursor::new(&mut buffer);
+        let position = Position {
+            first: index == 0,
+            last: index == last,
+        };
+        let (_, data) =
+            format_segment(role, source, destination, seq, position, chunk, &mut cursor).unwrap();
+        frames.extend_from_slice(data.frame);
+    }
+    frames
+}
+
 /// Bytes to write and where they go
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Chunk<'a> {

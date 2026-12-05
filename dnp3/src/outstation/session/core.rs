@@ -5,7 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::future::Future;
-use std::num::NonZeroU16;
+
+use tracing::Span;
 
 use super::context::SessionContext;
 use super::phase::{Phase, PollOutcome};
@@ -13,8 +14,6 @@ use super::response::Slots;
 #[cfg(test)]
 use super::state::ConfirmWaitInfo;
 use crate::decode::CoreDecodeLevel;
-use crate::link::constant::LINK_HEADER_LENGTH;
-use crate::link::error::LinkFault;
 use crate::link::{EndpointAddress, LinkRole};
 use crate::outstation::config::OutstationConfig;
 #[cfg(test)]
@@ -22,10 +21,10 @@ use crate::outstation::database::Database;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
 use crate::phys::PhysAddr;
-use crate::transport::real::reader::{ReceiveConfig, ReceiveStep, Receiver};
+use crate::transport::real::reader::{self, Offer, ReadInput, ReceiveConfig, Stack, TransmitToken};
+use crate::transport::real::writer::Chunk;
 #[cfg(test)]
 use crate::transport::real::writer::Transmission;
-use crate::transport::real::writer::{Chunk, FrameFormatter};
 use crate::util::clock::{MonotonicTime, Now};
 
 /// Sans-I/O DNP3 outstation: the application-layer protocol state machine, with its transport and
@@ -35,9 +34,7 @@ use crate::util::clock::{MonotonicTime, Now};
 pub(super) struct OutstationCore<A: OutstationApplication, D: DatabaseAccess> {
     phase: Phase,
     slots: Slots,
-    formatter: FrameFormatter,
-    receiver: Receiver,
-    level: CoreDecodeLevel,
+    stack: Stack,
     ctx: SessionContext<A, D>,
 }
 
@@ -65,21 +62,19 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
         Self {
             phase: Phase::idle(),
             slots: Slots::new(config),
-            formatter: FrameFormatter::new(role, config.outstation_address),
-            receiver: Receiver::new(
+            stack: Stack::new(
                 receive,
                 role,
                 config.outstation_address,
                 config.rx_buffer_size.value(),
             ),
-            level: CoreDecodeLevel::default(),
             ctx: SessionContext::new(config, remote, db, max_read_selection, application, now),
         }
     }
 
     /// Log what is sent and received at `level` from now on
     pub(super) fn set_decode_level(&mut self, level: CoreDecodeLevel) {
-        self.level = level;
+        self.stack.set_level(level);
     }
 
     /// Start a communication session with `master`, the link address it accepts requests from
@@ -112,8 +107,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
     fn reset_session(&mut self) {
         self.phase.reset();
         self.slots.clear();
-        self.formatter.reset();
-        self.receiver.reset();
+        self.stack.reset();
         self.ctx.state.reset();
     }
 
@@ -134,7 +128,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
     /// the next frame it formats takes
     #[cfg(test)]
     pub(super) fn formatting(&self) -> (Option<Transmission>, u8) {
-        (self.phase.transmission(), self.formatter.next_seq())
+        (self.phase.transmission(), self.stack.next_seq())
     }
 
     /// Drive timers and outbound staging at `now`, returning either a [`Transmit`] token with the
@@ -153,43 +147,35 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
         self.ctx.enter(now.monotonic);
         let awaited = self.phase.confirm_wait_info();
         let span = self.phase.span();
-        let formatter = match self.receiver.reply() {
-            Some(reply) => Err(reply),
-            None => Ok(&mut self.formatter),
-        };
+        let level = self.stack.level();
         let outcome = span.in_scope(|| {
-            self.phase
-                .poll(&mut self.slots, formatter, self.level, &mut self.ctx)
+            self.phase.poll(
+                &mut self.slots,
+                self.stack.formatter(),
+                level,
+                &mut self.ctx,
+            )
         });
         let span = if self.phase.confirm_wait_info() == awaited {
             span
         } else {
             self.phase.span()
         };
-        match outcome {
-            PollOutcome::Wait(deadline) => Output::Wait {
-                read: Wait { core: self, span },
-                deadline,
-            },
-            PollOutcome::Held(reply) => Output::Transmit(Transmit {
-                core: self,
-                offer: Offer::Reply(reply),
-                span,
-            }),
-            PollOutcome::Transmit { len, destination } => Output::Transmit(Transmit {
-                core: self,
-                offer: Offer::Frame { len, destination },
-                span,
-            }),
-        }
-    }
-
-    /// The link-layer reply `frame`, and where it goes
-    fn reply<'a>(&self, frame: &'a [u8; LINK_HEADER_LENGTH]) -> Chunk<'a> {
-        Chunk {
-            bytes: frame,
-            destination: self.receiver.source(),
-        }
+        let offer = match outcome {
+            PollOutcome::Wait(deadline) => {
+                return Output::Wait {
+                    read: Wait::new(Input { core: self, span }),
+                    deadline,
+                }
+            }
+            PollOutcome::Held(reply) => Offer::Reply(reply),
+            PollOutcome::Transmit { len, destination } => Offer::Frame { len, destination },
+        };
+        Output::Transmit(Transmit {
+            core: self,
+            offer,
+            span,
+        })
     }
 }
 
@@ -216,31 +202,13 @@ pub(super) enum Output<'a, A: OutstationApplication, D: DatabaseAccess> {
 pub(super) struct Transmit<'a, A: OutstationApplication, D: DatabaseAccess> {
     core: &'a mut OutstationCore<A, D>,
     offer: Offer,
-    span: tracing::Span,
-}
-
-/// What a [`Transmit`] offers
-#[derive(Copy, Clone)]
-enum Offer {
-    /// the link-layer reply, ahead of the staged transmission
-    Reply([u8; LINK_HEADER_LENGTH]),
-    /// the next `len` bytes the formatter holds ready, for `destination`
-    Frame {
-        len: NonZeroU16,
-        destination: PhysAddr,
-    },
+    span: Span,
 }
 
 impl<'a, A: OutstationApplication, D: DatabaseAccess> Transmit<'a, A, D> {
     /// The next bytes to write, and where to: the same on every call until [`Self::written`]
     pub(super) fn bytes(&self) -> Chunk<'_> {
-        match &self.offer {
-            Offer::Reply(frame) => self.core.reply(frame),
-            Offer::Frame { len, destination } => Chunk {
-                bytes: self.core.formatter.bytes(*len),
-                destination: *destination,
-            },
-        }
+        self.core.stack.bytes(&self.offer)
     }
 
     /// All of the bytes were written at `now`. After the last bytes of a transmission, commit it,
@@ -250,14 +218,11 @@ impl<'a, A: OutstationApplication, D: DatabaseAccess> Transmit<'a, A, D> {
     /// next: after a link-layer reply, the transmission it went ahead of.
     pub(super) fn written(self, now: Now) -> Option<&'a mut OutstationCore<A, D>> {
         let OutstationCore {
-            phase,
-            receiver,
-            ctx,
-            ..
+            phase, stack, ctx, ..
         } = &mut *self.core;
         match self.offer {
             Offer::Reply(_) => {
-                receiver.reply_written();
+                stack.reply_written();
                 Some(self.core)
             }
             Offer::Frame { .. } => self
@@ -268,94 +233,47 @@ impl<'a, A: OutstationApplication, D: DatabaseAccess> Transmit<'a, A, D> {
     }
 }
 
-/// Borrow token for the read arm: the driver steps it until it has input for the core.
-///
-/// Dropping it, or any token a step returns, loses nothing: a link-layer reply keeps its place,
-/// ready input stays ready, and the bytes read so far stay buffered.
-#[must_use]
-pub(super) struct Wait<'a, A: OutstationApplication, D: DatabaseAccess> {
-    core: &'a mut OutstationCore<A, D>,
-    span: tracing::Span,
-}
+impl<A: OutstationApplication, D: DatabaseAccess> TransmitToken for Transmit<'_, A, D> {
+    fn bytes(&self) -> Chunk<'_> {
+        Transmit::bytes(self)
+    }
 
-impl<'a, A: OutstationApplication, D: DatabaseAccess> Wait<'a, A, D> {
-    /// What the read arm does next: write a link-layer reply, then hand over input that is ready,
-    /// then process the frames read so far, which may need a reply or complete an input, and read
-    /// once none remain
-    pub(super) fn step(self) -> ReadStep<'a, A, D> {
-        let Self { core, span } = self;
-        match span.in_scope(|| core.receiver.step_logged(core.level)) {
-            ReceiveStep::Reply(frame) => ReadStep::Reply(Reply { core, frame, span }),
-            ReceiveStep::Input => ReadStep::Input(Input { core }),
-            ReceiveStep::Read => ReadStep::Read(Read { core, span }),
-            ReceiveStep::Close(fault) => ReadStep::Close(fault),
+    fn next(self, now: Now) -> Option<Self> {
+        match self.written(now)?.poll(now) {
+            Output::Transmit(next) => Some(next),
+            Output::Wait { .. } => None,
         }
     }
 }
+
+/// Borrow token for the read arm, which the driver steps until it has input for the core
+pub(super) type Wait<'a, A, D> = reader::Wait<Input<'a, A, D>>;
 
 /// What [`Wait::step`] says the read arm does next
-#[must_use]
-pub(super) enum ReadStep<'a, A: OutstationApplication, D: DatabaseAccess> {
-    /// write a link-layer reply
-    Reply(Reply<'a, A, D>),
-    /// read more bytes
-    Read(Read<'a, A, D>),
-    /// a fragment or link-layer message is ready for the core
-    Input(Input<'a, A, D>),
-    /// a malformed frame ends the session
-    Close(LinkFault),
-}
+#[cfg(test)]
+pub(super) type ReadStep<'a, A, D> = reader::ReadStep<Input<'a, A, D>>;
 
-/// Borrow token for a link-layer reply to write
-#[must_use]
-pub(super) struct Reply<'a, A: OutstationApplication, D: DatabaseAccess> {
-    core: &'a mut OutstationCore<A, D>,
-    frame: [u8; LINK_HEADER_LENGTH],
-    span: tracing::Span,
-}
-
-impl<'a, A: OutstationApplication, D: DatabaseAccess> Reply<'a, A, D> {
-    /// The reply, and where it goes: the same on every call until [`Self::written`]
-    pub(super) fn chunk(&self) -> Chunk<'_> {
-        self.core.reply(&self.frame)
-    }
-
-    /// The whole reply was written
-    pub(super) fn written(self) -> Wait<'a, A, D> {
-        let Self { core, span, .. } = self;
-        core.receiver.reply_written();
-        Wait { core, span }
-    }
-}
-
-/// Borrow token for a read
-#[must_use]
-pub(super) struct Read<'a, A: OutstationApplication, D: DatabaseAccess> {
-    core: &'a mut OutstationCore<A, D>,
-    span: tracing::Span,
-}
-
-impl<'a, A: OutstationApplication, D: DatabaseAccess> Read<'a, A, D> {
-    /// The space to read into
-    pub(super) fn space(&mut self) -> &mut [u8] {
-        self.core.receiver.space()
-    }
-
-    /// `count` bytes from `source` were read into [`Self::space`]. Reading nothing changes nothing,
-    /// and a count larger than the space is ignored.
-    pub(super) fn received(self, count: usize, source: PhysAddr) -> Wait<'a, A, D> {
-        let Self { core, span } = self;
-        if let Err(err) = core.receiver.received(count, source) {
-            span.in_scope(|| tracing::error!("ignoring a read of {count} bytes: {err}"));
-        }
-        Wait { core, span }
-    }
-}
-
-/// Borrow token for a fragment or link-layer message that is ready for the core
+/// Borrow token for a fragment or link-layer message that is ready for the core, which the read
+/// arm's tokens wrap until it's ready, with the span of the confirm the core awaits, if any, which
+/// what the read arm and the input log goes in
 #[must_use]
 pub(super) struct Input<'a, A: OutstationApplication, D: DatabaseAccess> {
     core: &'a mut OutstationCore<A, D>,
+    span: Span,
+}
+
+impl<A: OutstationApplication, D: DatabaseAccess> ReadInput for Input<'_, A, D> {
+    fn stack(&self) -> &Stack {
+        &self.core.stack
+    }
+
+    fn parts(&mut self) -> (&mut Stack, &Span) {
+        (&mut self.core.stack, &self.span)
+    }
+
+    fn online(&self) -> bool {
+        true
+    }
 }
 
 impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, A, D> {
@@ -370,15 +288,15 @@ impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, A, D> {
     /// The core takes `now` when this is called, not when the future is first polled. It's not an
     /// `async fn`, which would keep `now` in its future for as long as it runs.
     pub(super) fn handle(self, now: Now) -> impl Future<Output = ()> + 'a {
+        let Self { core, span } = self;
         let OutstationCore {
             phase,
             slots,
-            receiver,
-            level,
+            stack,
             ctx,
-            ..
-        } = self.core;
+        } = core;
         ctx.enter(now.monotonic);
-        phase.input(slots, ctx, receiver, level.application)
+        let level = stack.level().application;
+        phase.input(slots, ctx, stack.receiver(), level, span)
     }
 }

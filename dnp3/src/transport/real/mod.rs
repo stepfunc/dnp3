@@ -4,9 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::link::{EndpointAddress, LinkConfig, LinkRole};
-use crate::transport::Transport;
-
 pub(crate) mod assembler;
 pub(crate) mod display;
 pub(crate) mod header;
@@ -21,34 +18,14 @@ pub(crate) mod constants {
     pub(crate) const FIR_MASK: u8 = 0b0100_0000;
 }
 
-/// DNP3 link-layer framing with transport segmentation and reassembly
-pub(crate) struct RealTransport;
-
-impl Transport for RealTransport {
-    type Reader = reader::Reader;
-
-    fn new(
-        link_config: LinkConfig,
-        role: LinkRole,
-        address: EndpointAddress,
-        rx_buffer_size: usize,
-    ) -> Self::Reader {
-        reader::Reader::new(link_config, role, address, rx_buffer_size)
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::test_support::*;
     use super::writer::FrameFormatter;
-    use super::*;
-    use crate::decode::DecodeLevel;
     use crate::link::header::AnyAddress;
-    use crate::link::test_data;
-    use crate::phys::{PhysAddr, PhysLayer};
-    use crate::transport::{TransportData, TransportRead};
+    use crate::link::{test_data, EndpointAddress, LinkRole};
+    use crate::phys::PhysAddr;
+    use crate::transport::TransportData;
 
     /// a data frame carrying a whole fragment in one segment
     fn fragment_frame(
@@ -119,12 +96,12 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn master_answers_link_status_requests() {
+    #[test]
+    fn master_answers_link_status_requests() {
         let mut h = Harness::new(master());
         let request = header_only(false, REQUEST_LINK_STATUS, MASTER.wrap(), OUTSTATION);
         assert_eq!(
-            h.deliver(&[request]).await,
+            h.deliver(&[request]),
             Some(Item::LinkStatusRequest(OUTSTATION))
         );
         assert_eq!(
@@ -133,26 +110,26 @@ mod tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn master_reads_link_status_responses() {
+    #[test]
+    fn master_reads_link_status_responses() {
         let mut h = Harness::new(master());
         let response = header_only(false, LINK_STATUS, MASTER.wrap(), OUTSTATION);
         assert_eq!(
-            h.deliver(&[response]).await,
+            h.deliver(&[response]),
             Some(Item::LinkStatusResponse(OUTSTATION))
         );
         assert!(h.writes().is_empty());
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn outstation_without_self_address_ignores_frames_sent_to_self_address() {
+    #[test]
+    fn outstation_without_self_address_ignores_frames_sent_to_self_address() {
         let mut h = Harness::new(outstation(false));
         let frames = [
             fragment_frame(true, AnyAddress::SelfAddress, MASTER, 0, &[1]),
             header_only(true, REQUEST_LINK_STATUS, AnyAddress::SelfAddress, MASTER),
             fragment_frame(true, OUTSTATION.wrap(), MASTER, 1, &[2]),
         ];
-        assert_eq!(h.deliver(&frames).await, Some(Item::Fragment(vec![2])));
+        assert_eq!(h.deliver(&frames), Some(Item::Fragment(vec![2])));
         assert!(h.writes().is_empty());
     }
 
@@ -184,6 +161,7 @@ mod tests {
         use crate::link::header::BroadcastConfirmMode;
         use crate::util::test_support::{insert_at, remove_at};
 
+        /// the receiver's fragment size, which [`receiver`] gives it
         const RX_BUFFER_SIZE: usize = 2048;
         /// the transport header is the first byte after the 10-byte link header
         const TRANSPORT_HEADER: usize = 10;
@@ -478,54 +456,35 @@ mod tests {
             (frames, headers)
         }
 
-        /// everything the reader delivers from the frames, and what it wrote back
-        async fn read(case: &Case, frames: &[Vec<u8>]) -> (Vec<Item>, Vec<Vec<u8>>) {
-            let (io, mut handle) = sfio_tokio_mock_io::mock();
-            let mut io = PhysLayer::mock(io);
-            let mut reader = reader::Reader::new(
-                LinkConfig::test(),
-                writer_role(!case.master_writes),
-                case.remote,
-                RX_BUFFER_SIZE,
-            );
-            for frame in frames {
-                handle.read(frame);
-            }
-
+        /// everything the receiver delivers from the frames, each read on its own, and what it
+        /// wrote back
+        fn read(case: &Case, frames: &[Vec<u8>]) -> (Vec<Item>, Vec<Vec<u8>>) {
+            let mut h = Harness::new(receiver(writer_role(!case.master_writes), case.remote));
             let mut items = Vec::new();
-            // each completed read consumes at least one frame
-            for _ in 0..=frames.len() {
-                let read = tokio::time::timeout(
-                    Duration::from_secs(1),
-                    reader.read(&mut io, DecodeLevel::nothing()),
-                )
-                .await;
-                let Ok(result) = read else {
-                    break;
-                };
-                result.unwrap();
-                items.extend(reader.pop().map(|data| match data {
-                    TransportData::Fragment(x) => Item::Fragment {
-                        source: x.info.addr.link,
-                        phys: x.info.addr.phys,
-                        broadcast: x.info.broadcast,
-                        data: x.data.to_vec(),
-                    },
-                    TransportData::LinkLayerMessage(_) => Item::LinkLayerMessage,
-                }));
+            for frame in frames {
+                h.queue(std::slice::from_ref(frame));
+                // each frame completes at most one fragment or link-layer message
+                while h.read() {
+                    items.extend(h.receiver.pop().map(|data| match data {
+                        TransportData::Fragment(x) => Item::Fragment {
+                            source: x.info.addr.link,
+                            phys: x.info.addr.phys,
+                            broadcast: x.info.broadcast,
+                            data: x.data.to_vec(),
+                        },
+                        TransportData::LinkLayerMessage(_) => Item::LinkLayerMessage,
+                    }));
+                }
             }
-
-            (items, drain_writes(&mut handle))
+            (items, h.writes())
         }
 
         /// the transport headers framed (see [`stream`]), what the reader delivered, and what it
         /// wrote back
         fn run(case: &Case) -> (Vec<u8>, Vec<Item>, Vec<Vec<u8>>) {
             let (frames, headers) = stream(case);
-            crate::util::test_support::run_paused(async {
-                let (items, writes) = read(case, &frames).await;
-                (headers, items, writes)
-            })
+            let (items, writes) = read(case, &frames);
+            (headers, items, writes)
         }
 
         #[expect(

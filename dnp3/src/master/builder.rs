@@ -26,6 +26,7 @@ use crate::phys::PhysAddr;
 use crate::session::Session;
 use crate::tcp::client::ClientTask;
 use crate::tcp::TcpClient;
+use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::FragmentAddr;
 use crate::udp::factory::UdpFactory;
 use crate::udp::task::UdpTask;
@@ -304,31 +305,26 @@ impl<A: MasterApplication> Setup<A> {
         MasterTask { setup: self, phys }
     }
 
-    /// The master task, running a core built with the associations, whose timers start now. It's
-    /// built here, in the first poll of the master's future, so the future holds the core once
-    fn into_inner(self, link_config: LinkConfig) -> InnerMasterTask<A> {
-        let core = MasterCore::new(&self.config.master, self.associations);
-        InnerMasterTask::with_transport(
-            self.enabled,
-            TokioClock::new(),
-            core,
-            link_config,
-            self.config,
-            self.rx,
-        )
+    /// The master task, running a core built with the associations, whose timers start now,
+    /// receiving as `receive` says. It's built here, in the first poll of the master's future, so
+    /// the future holds the core once
+    fn into_inner(self, receive: ReceiveConfig) -> InnerMasterTask<A> {
+        let core = MasterCore::new(&self.config.master, receive, self.associations);
+        InnerMasterTask::with_core(self.enabled, TokioClock::new(), core, self.config, self.rx)
     }
 }
 
 impl PhysLayerKind {
-    fn link_config(&self) -> LinkConfig {
+    /// How the master receives on this physical layer
+    fn receive_config(&self) -> ReceiveConfig {
         match self {
-            Self::Tcp(client) => LinkConfig::stream(client.link_error_mode),
+            Self::Tcp(client) => ReceiveConfig::stream(LinkConfig::stream(client.link_error_mode)),
             #[cfg(feature = "serial")]
-            Self::Serial(..) => LinkConfig::serial(),
-            Self::Udp(endpoint) => LinkConfig {
+            Self::Serial(..) => ReceiveConfig::stream(LinkConfig::serial()),
+            Self::Udp(endpoint) => ReceiveConfig::udp(LinkConfig {
                 error_mode: LinkErrorMode::Discard,
                 read_mode: endpoint.read_mode,
-            },
+            }),
         }
     }
 
@@ -338,7 +334,7 @@ impl PhysLayerKind {
     )]
     fn run<A: MasterApplication>(self, setup: Setup<A>) -> impl Future<Output = ()> {
         async move {
-            let session = Session::new(setup.into_inner(self.link_config()));
+            let session = Session::new(setup.into_inner(self.receive_config()));
             match self {
                 Self::Tcp(client) => {
                     let name = client.handler.endpoint_span_name();

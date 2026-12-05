@@ -7,10 +7,12 @@
 //! Concrete role composition shared by connection runners.
 
 pub(crate) mod connection;
+pub(crate) mod io;
 
 use std::future::Future;
 
 use crate::app::Shutdown;
+use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::EndpointAddress;
 use crate::master::session::task::MasterTask;
 use crate::master::MasterApplication;
@@ -27,6 +29,9 @@ use std::time::Duration;
 pub(crate) struct SessionSettings {
     /// The outstation's master address for this session instead of the configured one
     pub(crate) master_address: Option<EndpointAddress>,
+    /// The link header that identified the connection of a master's session, which was read
+    /// before the session started, so the session processes it first
+    pub(crate) link_header: Option<[u8; LINK_HEADER_LENGTH]>,
 }
 
 /// What the shared connection code needs from a master or outstation session
@@ -77,7 +82,7 @@ impl<A: MasterApplication> RoleSession for MasterTask<A> {
         if settings.master_address.is_some() {
             tracing::warn!("Attempted to change master address on a master session. This feature is only supported for outstation clients.");
         }
-        self.run(io)
+        self.run(io, settings.link_header)
     }
 
     fn finish(self) -> impl Future<Output = ()> {
@@ -192,6 +197,7 @@ mod tests {
     use crate::link::LinkConfig;
     use crate::master::test_fixtures::NullHandler;
     use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
+    use crate::transport::real::reader::ReceiveConfig;
     use crate::util::channel::DEFAULT_QUEUE_SIZE;
 
     #[tokio::test]
@@ -199,7 +205,7 @@ mod tests {
         let (channel, rx) = MasterChannel::<NullHandler>::create(DEFAULT_QUEUE_SIZE);
         let mut session = Session::new(MasterTask::new(
             Enabled::Yes,
-            LinkConfig::test(),
+            ReceiveConfig::stream(LinkConfig::test()),
             MasterChannelConfig::new(MasterConfig::new(EndpointAddress::raw(1))),
             rx,
         ));

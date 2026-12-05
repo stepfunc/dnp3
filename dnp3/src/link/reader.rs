@@ -15,7 +15,7 @@ use crate::link::{LinkConfig, LinkReadMode};
 use crate::phys::PhysAddr;
 
 use crate::link;
-use scursor::{ReadCursor, WriteCursor};
+use scursor::ReadCursor;
 
 /// The largest read for a fragment size: the frames that carry a fragment of this size
 const fn max_read_size(fragment_size: usize) -> usize {
@@ -138,11 +138,12 @@ impl Reader {
         }
     }
 
-    pub(crate) fn seed(&mut self, seed_data: &[u8]) -> Result<(), LinkFault> {
-        let mut cursor = WriteCursor::new(self.buffer.writable()?);
-        cursor.write_bytes(seed_data)?;
-        self.buffer.advance_write(seed_data.len())?;
-        Ok(())
+    /// Start the buffer over holding `header`, as if it had been read from no particular source
+    pub(crate) fn seed(&mut self, header: &[u8; link::constant::LINK_HEADER_LENGTH]) {
+        self.reset();
+        let space = self.buffer.buffer.iter_mut();
+        // the buffer holds at least one frame, so all of the header fits
+        self.buffer.end = space.zip(header).map(|(dest, src)| *dest = *src).count();
     }
 
     pub(crate) fn reset(&mut self) {
@@ -290,8 +291,8 @@ mod tests {
         (socket, addr)
     }
 
-    /// Read from `io` until the reader finds a frame, as the transport reader does, returning it
-    /// and where it came from
+    /// Read from the UDP socket `io` until the reader finds a frame, as the transport receiver
+    /// does, returning it and where it came from
     async fn read_frame(
         reader: &mut Reader,
         io: &mut PhysLayer,
@@ -301,7 +302,7 @@ mod tests {
             if let Step::Frame(header) = reader.step(payload).unwrap() {
                 return (header, reader.source());
             }
-            let space = reader.read_space(io.is_datagram_socket()).unwrap();
+            let space = reader.read_space(true).unwrap();
             let (count, source) = io.read(space, PhysDecodeLevel::Nothing).await.unwrap();
             reader.received(count, source).unwrap();
         }
@@ -898,6 +899,8 @@ mod tests {
     /// `corruptions()` table, the truncated-frame examples and the datagram and UDP examples above
     /// cover those.
     mod chunking {
+        use scursor::WriteCursor;
+
         use super::*;
         use crate::link::format::{format_data_frame, format_header_only, Payload};
         use crate::link::header::{AnyAddress, ControlField};

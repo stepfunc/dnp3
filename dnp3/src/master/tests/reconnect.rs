@@ -32,6 +32,7 @@ use crate::master::{
     Classes, MasterChannel, MasterChannelConfig, MasterConfig, ReadRequest, ReadType,
 };
 use crate::phys::PhysLayer;
+use crate::transport::real::reader::ReceiveConfig;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::test_support::watchdog;
@@ -202,7 +203,7 @@ async fn a_dropped_run_leaves_no_task_for_the_next_connection() {
         let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
         let mut task = MasterTask::new(
             Enabled::Yes,
-            LinkConfig::test(),
+            ReceiveConfig::stream(LinkConfig::test()),
             MasterChannelConfig::new(MasterConfig::new(EndpointAddress::raw(1))),
             rx,
         );
@@ -211,7 +212,7 @@ async fn a_dropped_run_leaves_no_task_for_the_next_connection() {
         // queued directly, so that the receiver tells a completed promise from a dropped one
         let (promise, mut read) = Promise::one_shot();
         {
-            let mut run = pin!(task.run(&mut phys));
+            let mut run = pin!(task.run(&mut phys, None));
             let association = tokio::select! {
                 err = &mut run => panic!("the run ended: {err:?}"),
                 res = master.add_association(

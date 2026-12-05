@@ -30,6 +30,7 @@ use crate::master::{
     ReadHandler, ReadRequest, TaskError, TaskType, TimeSyncProcedure,
 };
 use crate::phys::PhysLayer;
+use crate::transport::real::reader::ReceiveConfig;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::clock::{Now, TokioClock};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
@@ -664,7 +665,8 @@ async fn time_syncs_that_keep_failing_to_start_do_not_hold_up_handle_requests() 
         let clock = TokioClock::new();
         let channel_config = MasterChannelConfig::new(MasterConfig::new(MASTER))
             .decode_level(DecodeLevel::nothing());
-        let mut core = MasterCore::new(&channel_config.master, AssociationMap::new());
+        let receive = ReceiveConfig::stream(LinkConfig::stream(LinkErrorMode::Discard));
+        let mut core = MasterCore::new(&channel_config.master, receive, AssociationMap::new());
         for address in [OUTSTATION, OTHER] {
             let app = SlowFailures { slow: slow.clone() };
             core.add_association(fragment_addr(address), config, app, Now::read(&clock))
@@ -676,17 +678,11 @@ async fn time_syncs_that_keep_failing_to_start_do_not_hold_up_handle_requests() 
                 .on_need_time_observed();
         }
         let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
-        let mut task: MasterTask<_> = MasterTask::with_transport(
-            Enabled::Yes,
-            clock,
-            core,
-            LinkConfig::stream(LinkErrorMode::Discard),
-            channel_config,
-            rx,
-        );
+        let mut task: MasterTask<_> =
+            MasterTask::with_core(Enabled::Yes, clock, core, channel_config, rx);
         let (io, _io_handle) = sfio_tokio_mock_io::mock();
         let mut io = PhysLayer::mock(io);
-        let run = tokio::spawn(async move { task.run(&mut io).await });
+        let run = tokio::spawn(async move { task.run(&mut io, None).await });
 
         let reply = tokio::time::timeout(Duration::from_secs(5), master.get_decode_level()).await;
         // a session that never took the request can wait again, and see the shutdown

@@ -4,23 +4,18 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! Frames, a mock-I/O harness and delivered items shared by the transport reader and formatter
-//! tests
+//! Frames, a harness over a receiver and delivered items shared by the transport receiver and
+//! formatter tests
 
-use std::time::Duration;
-
-use crate::decode::{CoreDecodeLevel, DecodeLevel};
+use crate::decode::CoreDecodeLevel;
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::{AnyAddress, ControlField, Header};
 use crate::link::{test_data, LinkConfig};
 use crate::link::{EndpointAddress, LinkRole};
-use crate::phys::{PhysAddr, PhysLayer};
-use crate::transport::real::reader::Reader;
+use crate::phys::PhysAddr;
+use crate::transport::real::reader::{ReceiveConfig, ReceiveStep, Receiver};
 use crate::transport::real::writer::{FrameFormatter, Transmission};
-use crate::transport::real::RealTransport;
-use crate::transport::{
-    FragmentAddr, LinkLayerMessageType, Outbound, Transport, TransportData, TransportRead,
-};
+use crate::transport::{FragmentAddr, LinkLayerMessageType, Outbound, TransportData};
 use crate::util::div_ceil;
 
 pub(super) const MASTER: EndpointAddress = EndpointAddress::raw(1);
@@ -36,17 +31,17 @@ pub(super) const REQUEST_LINK_STATUS: u8 = 0x49;
 pub(super) const ACK: u8 = 0x00;
 pub(super) const LINK_STATUS: u8 = 0x0B;
 
-pub(super) fn master() -> Reader {
-    RealTransport::new(LinkConfig::test(), LinkRole::Master, MASTER, 2048)
+pub(super) fn master() -> Receiver {
+    receiver(LinkRole::Master, MASTER)
 }
 
-pub(super) fn outstation(self_address: bool) -> Reader {
-    RealTransport::new(
-        LinkConfig::test(),
-        LinkRole::Outstation { self_address },
-        OUTSTATION,
-        2048,
-    )
+pub(super) fn outstation(self_address: bool) -> Receiver {
+    receiver(LinkRole::Outstation { self_address }, OUTSTATION)
+}
+
+/// a receiver of a stream in `role` at `local`, of fragments of up to 2048 bytes
+pub(super) fn receiver(role: LinkRole, local: EndpointAddress) -> Receiver {
+    Receiver::new(ReceiveConfig::stream(LinkConfig::test()), role, local, 2048)
 }
 
 pub(super) fn link_header(
@@ -125,28 +120,6 @@ pub(super) fn frames(formatter: &mut FrameFormatter, outbound: Outbound<'_>) -> 
     panic!("the formatter offered more than {most} frames");
 }
 
-/// the bytes written to the mock since the last call
-pub(super) fn drain_writes(handle: &mut sfio_tokio_mock_io::Handle) -> Vec<Vec<u8>> {
-    let mut writes = Vec::new();
-    while let Some(event) = handle.pop_event() {
-        if let sfio_tokio_mock_io::Event::Write(x) = event {
-            writes.push(x);
-        }
-    }
-    writes
-}
-
-/// true if `read` completed instead of waiting for more data
-pub(super) async fn read(reader: &mut Reader, io: &mut PhysLayer) -> bool {
-    tokio::time::timeout(
-        Duration::from_secs(1),
-        reader.read(io, DecodeLevel::nothing()),
-    )
-    .await
-    .map(|res| res.unwrap())
-    .is_ok()
-}
-
 /// what the reader delivered, with the source of a link-layer message
 #[derive(Debug, PartialEq)]
 pub(super) enum Item {
@@ -167,52 +140,78 @@ impl From<TransportData<'_>> for Item {
     }
 }
 
-/// a transport reader on mock I/O
+/// A receiver given bytes as a driver would: each read takes as many of the bytes not yet read as
+/// the space holds, and each reply is written at once
 pub(super) struct Harness {
-    pub(super) reader: Reader,
-    io: PhysLayer,
-    handle: sfio_tokio_mock_io::Handle,
+    pub(super) receiver: Receiver,
+    /// the bytes not yet read
+    unread: Vec<u8>,
+    /// the replies written since the last call to [`Self::writes`]
+    writes: Vec<Vec<u8>>,
 }
 
 impl Harness {
-    pub(super) fn new(reader: Reader) -> Self {
-        let (io, handle) = sfio_tokio_mock_io::mock();
+    pub(super) fn new(receiver: Receiver) -> Self {
         Self {
-            reader,
-            io: PhysLayer::mock(io),
-            handle,
+            receiver,
+            unread: Vec::new(),
+            writes: Vec::new(),
         }
     }
 
     pub(super) fn queue(&mut self, frames: &[Vec<u8>]) {
-        self.handle.read(&frames.concat());
+        self.unread.extend(frames.concat());
     }
 
-    /// true if `read` completed instead of waiting for more data
-    pub(super) async fn read(&mut self) -> bool {
-        read(&mut self.reader, &mut self.io).await
+    /// Step the receiver until it has something ready, writing its replies and reading what was
+    /// queued, returning true then, or false once it needs bytes none of which are queued
+    pub(super) fn read(&mut self) -> bool {
+        loop {
+            match self.receiver.step_logged(CoreDecodeLevel::default()) {
+                ReceiveStep::Reply(reply) => {
+                    self.writes.push(reply.to_vec());
+                    self.receiver.reply_written();
+                }
+                ReceiveStep::Input => return true,
+                ReceiveStep::Read => {
+                    if self.unread.is_empty() {
+                        return false;
+                    }
+                    let count = self
+                        .receiver
+                        .space()
+                        .iter_mut()
+                        .zip(&self.unread)
+                        .map(|(dest, src)| *dest = *src)
+                        .count();
+                    self.unread = self.unread[count..].to_vec();
+                    self.receiver.received(count, PhysAddr::NONE).unwrap();
+                }
+                ReceiveStep::Close(fault) => panic!("the receiver closed the session: {fault}"),
+            }
+        }
     }
 
     pub(super) fn pop(&mut self) -> Option<Item> {
-        self.reader.pop().map(Item::from)
+        self.receiver.pop().map(Item::from)
     }
 
     pub(super) fn peek(&self) -> Option<Item> {
-        self.reader.peek().map(Item::from)
+        self.receiver.peek().map(Item::from)
     }
 
     /// queue the frames, then read until something is available
-    pub(super) async fn deliver(&mut self, frames: &[Vec<u8>]) -> Option<Item> {
+    pub(super) fn deliver(&mut self, frames: &[Vec<u8>]) -> Option<Item> {
         self.queue(frames);
-        if self.read().await {
+        if self.read() {
             self.pop()
         } else {
             None
         }
     }
 
-    /// the bytes written since the last call
+    /// the replies written since the last call
     pub(super) fn writes(&mut self) -> Vec<Vec<u8>> {
-        drain_writes(&mut self.handle)
+        std::mem::take(&mut self.writes)
     }
 }

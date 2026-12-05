@@ -5,12 +5,15 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::future::Future;
-use std::num::NonZeroU16;
 use std::time::Duration;
 
+use tracing::Span;
+
 use super::phase::{Phase, PollOutcome};
+use crate::app::parse::options::ParseOptions;
 use crate::app::{FunctionCode, Period};
 use crate::decode::CoreDecodeLevel;
+use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::{EndpointAddress, LinkRole};
 use crate::master::association::{AssociationConfig, AssociationEntry, AssociationMap};
 use crate::master::completion::Completions;
@@ -40,17 +43,17 @@ use crate::master::{
     AuthKey, BlockNumber, DeadBandHeader, DirReadConfig, FileCredentials, FileError, FileHandle,
     FileInfo, FileReadConfig, MasterApplication, MasterConfig, OpenFile, Request, TaskError,
 };
-use crate::phys::PhysAddr;
+use crate::transport::real::reader::{self, Offer, ReadInput, ReceiveConfig, Stack, TransmitToken};
+use crate::transport::real::writer::Chunk;
 #[cfg(test)]
 use crate::transport::real::writer::Transmission;
-use crate::transport::real::writer::{Chunk, FrameFormatter};
-use crate::transport::{FragmentAddr, TransportResponse};
+use crate::transport::FragmentAddr;
 use crate::util::buffer::Buffer;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
 
-/// Sans-I/O DNP3 master application layer: the associations, their scheduler, the task in
-/// progress, the transmit buffer and the formatter of the link frames that carry it.
+/// Sans-I/O DNP3 master: the associations, their scheduler, the task in progress and its transmit
+/// buffer, with the transport and link layers that carry what it sends and receives.
 ///
 /// It has no clock: the driver passes the time into each call. Nor does it know how requesters
 /// wait for their results: each request carries a sink of the family `S`, which the core
@@ -58,38 +61,48 @@ use crate::util::end::EndReason;
 ///
 /// It starts once, then communicates in sessions: [`Self::begin_session`] when a connection is
 /// up, [`Self::end_session`] when it's gone. Between sessions, and before the first, it refuses
-/// user requests, ignores input and schedules nothing, while associations and polls can still be
-/// added and removed and their timers keep running.
+/// user requests, discards what is read and schedules nothing, while associations and polls can
+/// still be added and removed and their timers keep running.
 pub(crate) struct MasterCore<A: MasterApplication, S: Completions> {
     phase: Phase<A, S>,
     tx: Buffer,
-    formatter: FrameFormatter,
-    level: CoreDecodeLevel,
+    stack: Stack,
+    /// how responses are parsed
+    parse_options: ParseOptions,
     associations: AssociationMap<A, S>,
 }
 
 impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
-    /// A core with `config`'s address and transmit buffer, and `associations` with their polls,
-    /// logging nothing until [`Self::set_decode_level`]
-    pub(crate) fn new(config: &MasterConfig, associations: AssociationMap<A, S>) -> Self {
+    /// A core with `config`'s address, buffers and parsing, receiving as `receive` says, and
+    /// `associations` with their polls, logging nothing until [`Self::set_decode_level`]
+    pub(crate) fn new(
+        config: &MasterConfig,
+        receive: ReceiveConfig,
+        associations: AssociationMap<A, S>,
+    ) -> Self {
         Self {
             phase: Phase::new(),
             tx: config.tx_buffer_size.create_buffer(),
-            formatter: FrameFormatter::new(LinkRole::Master, config.master_address),
-            level: CoreDecodeLevel::default(),
+            stack: Stack::new(
+                receive,
+                LinkRole::Master,
+                config.master_address,
+                config.rx_buffer_size.value(),
+            ),
+            parse_options: config.parse_options(),
             associations,
         }
     }
 
-    /// Log what is sent at `level` from now on
+    /// Log what is sent and received at `level` from now on
     pub(crate) fn set_decode_level(&mut self, level: CoreDecodeLevel) {
-        self.level = level;
+        self.stack.set_level(level);
     }
 
     /// The level [`Self::set_decode_level`] last set
     #[cfg(test)]
     pub(super) fn decode_level(&self) -> CoreDecodeLevel {
-        self.level
+        self.stack.level()
     }
 
     #[cfg(test)]
@@ -106,17 +119,26 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
 
     /// Start communicating at `now`, once a connection is up, starting the master if it hasn't.
     /// Poll deadlines and demands carry over from the session before, while a transmission left
-    /// partly written is dropped and the transport sequence starts over
-    pub(super) fn begin_session(&mut self, now: Now) {
+    /// partly written is dropped, and the connection starts over: what was received and the reply
+    /// to it are forgotten, and the transport sequence starts over.
+    ///
+    /// A connection identified by the link `header` it received first starts with that header,
+    /// which the first read arm processes as if it had been read then.
+    pub(super) fn begin_session(&mut self, now: Now, header: Option<&[u8; LINK_HEADER_LENGTH]>) {
         // a no-op after `end_session` or `abandon`, so no transmission crosses into the session
         // however the last one ended
         self.phase.abandon();
-        self.formatter.reset();
+        self.stack.reset();
+        if let Some(header) = header {
+            self.stack.seed(header);
+        }
         self.associations.begin_session(now);
     }
 
     /// Fail the task in progress, if any, at `now`, as the session ends for `reason`
     pub(super) fn fail_active(&mut self, reason: EndReason, now: Now) {
+        let span = self.phase.span().clone();
+        let _span = span.enter();
         self.associations.enter(now);
         self.phase.fail(&mut self.associations, reason.into());
     }
@@ -377,17 +399,12 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         self.associations.enqueue(address, Task::from(task).into())
     }
 
-    /// The tracing span of the task in progress, or none
-    pub(super) fn span(&self) -> tracing::Span {
-        self.phase.span().clone()
-    }
-
     /// The length of the fragment the transmission being sent carries, or none for a link status
     /// request, and how far its frames have got, if one is being sent, and the transport sequence
     /// number the next frame it formats takes
     #[cfg(test)]
     pub(super) fn formatting(&self) -> (Option<(Option<usize>, Transmission)>, u8) {
-        (self.phase.transmission(), self.formatter.next_seq())
+        (self.phase.transmission(), self.stack.next_seq())
     }
 
     /// The buffer a transmission's fragment is formatted into, which its frames are formatted from
@@ -397,59 +414,44 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
     }
 
     /// Drive the task in progress at `now`, or start the next one, returning a [`Transmit`]
-    /// borrow token with the next bytes to write, the deadline to wait on, or [`Output::Repoll`]
-    /// when a task ended without either.
+    /// borrow token with the next bytes to write, a [`Wait`] token for the read arm with the
+    /// deadline to wait on, or [`Output::Repoll`] when a task ended without either.
     ///
     /// A transmission is formatted once, when it's first polled, and its frames one per poll. A
-    /// transmission that has started offers its next frame, or the same frame again if it wasn't
-    /// written, before anything else.
+    /// link-layer reply goes on the wire before anything else: while one waits, a formatted
+    /// transmission offers it first and doesn't format its first frame until it's written, so
+    /// nothing the frame logs or numbers comes before the reply. A transmission that has started
+    /// offers its next frame, or the same frame again if it wasn't written, before anything else.
     ///
-    /// Between sessions, it waits with no deadline: a poll that falls due waits for the next
-    /// session, rather than waking the driver until then.
+    /// Between sessions, it waits with no deadline, and its read arm discards what is read: a poll
+    /// that falls due waits for the next session, rather than waking the driver until then.
     pub(super) fn poll(&mut self, now: Now) -> Output<'_, A, S> {
         if !self.is_online() {
-            return Output::Wait(None);
+            return Output::Wait {
+                read: Wait::new(Input { core: self }),
+                deadline: None,
+            };
         }
         self.associations.enter(now);
+        let level = self.stack.level();
         let outcome = self.phase.poll(
             &mut self.tx,
-            &mut self.formatter,
-            self.level,
+            self.stack.formatter(),
+            level,
             &mut self.associations,
         );
-        match outcome {
-            PollOutcome::Repoll => Output::Repoll,
-            PollOutcome::Wait(deadline) => Output::Wait(deadline),
-            PollOutcome::Transmit { len, destination } => Output::Transmit(Transmit {
-                core: self,
-                len,
-                destination,
-            }),
-        }
-    }
-
-    /// Process one fragment or link-layer message that arrived at `now`, staging any confirm or
-    /// request to be returned by the next [`Self::poll`]. Input between sessions is ignored.
-    ///
-    /// A task that ended before it stays for a later poll to report with [`Output::Repoll`], once
-    /// any confirm the input stages is sent.
-    /// Don't call it while a transmission is staged: input is then credited as link activity and
-    /// otherwise ignored. Dropping the future while it awaits a callback drops the task in
-    /// progress without reporting it.
-    ///
-    /// The core takes `now` when this is called, not when the future is first polled. It's not an
-    /// `async fn`, which would keep `now` in its future for as long as it runs.
-    pub(super) fn handle_input<'a>(
-        &'a mut self,
-        input: TransportResponse<'a>,
-        now: Now,
-    ) -> impl Future<Output = ()> + 'a {
-        // offline, entering would run what the last task left for the next session, such as
-        // telling the requester of a time sync that failed to start
-        if self.is_online() {
-            self.associations.enter(now);
-        }
-        self.phase.input(&mut self.associations, input)
+        let offer = match outcome {
+            PollOutcome::Repoll => return Output::Repoll,
+            PollOutcome::Wait(deadline) => {
+                return Output::Wait {
+                    read: Wait::new(Input { core: self }),
+                    deadline,
+                }
+            }
+            PollOutcome::Held(reply) => Offer::Reply(reply),
+            PollOutcome::Transmit { len, destination } => Offer::Frame { len, destination },
+        };
+        Output::Transmit(Transmit { core: self, offer })
     }
 }
 
@@ -458,9 +460,13 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
 pub(super) enum Output<'a, A: MasterApplication, S: Completions> {
     /// Write these bytes, then call [`Transmit::written`] once the write completes.
     Transmit(Transmit<'a, A, S>),
-    /// Wait for input or a handle message, until this deadline if there is one: a response's,
-    /// or, when no task is due, the time the next one is.
-    Wait(Option<MonotonicTime>),
+    /// Run the read arm, until it has input, the deadline passes if there is one, or a handle
+    /// message needs the core. The deadline is a response's, or, when no task is due, the time the
+    /// next one is.
+    Wait {
+        read: Wait<'a, A, S>,
+        deadline: Option<MonotonicTime>,
+    },
     /// A task ended, or a time sync failed to start, without anything to transmit or wait for:
     /// poll again.
     ///
@@ -471,30 +477,20 @@ pub(super) enum Output<'a, A: MasterApplication, S: Completions> {
 
 /// Borrow token for the next bytes of a transmission to write.
 ///
-/// Holding `Transmit<'_, A, S>` borrows the [`MasterCore`], statically preventing `handle_input` or
-/// another `poll` while a write is underway. Call [`Self::written`] once the write completes, or
-/// fail the task with [`MasterCore::fail_active`] if the write fails. Dropping `Transmit` without
-/// calling [`Self::written`] changes nothing, so the next `poll` offers the same bytes again.
+/// Holding `Transmit<'_, A, S>` borrows the [`MasterCore`], statically preventing input or another
+/// `poll` while a write is underway. Call [`Self::written`] once the write completes, or fail the
+/// task with [`MasterCore::fail_active`] if the write fails. Dropping `Transmit` without calling
+/// [`Self::written`] changes nothing, so the next `poll` offers the same bytes again.
 #[must_use]
 pub(super) struct Transmit<'a, A: MasterApplication, S: Completions> {
     core: &'a mut MasterCore<A, S>,
-    /// how many bytes the formatter holds ready
-    len: NonZeroU16,
-    destination: PhysAddr,
+    offer: Offer,
 }
 
 impl<'a, A: MasterApplication, S: Completions> Transmit<'a, A, S> {
     /// The next bytes to write, and where to: the same on every call until [`Self::written`]
     pub(super) fn bytes(&self) -> Chunk<'_> {
-        Chunk {
-            bytes: self.core.formatter.bytes(self.len),
-            destination: self.destination,
-        }
-    }
-
-    /// The tracing span of the task that transmits, or none
-    pub(super) fn span(&self) -> tracing::Span {
-        self.core.span()
+        self.core.stack.bytes(&self.offer)
     }
 
     /// What [`MasterCore::formatting`] says while the core is borrowed
@@ -503,18 +499,102 @@ impl<'a, A: MasterApplication, S: Completions> Transmit<'a, A, S> {
         self.core.formatting()
     }
 
+    /// Whether the bytes are a link-layer reply, ahead of the transmission
+    #[cfg(test)]
+    pub(super) fn is_reply(&self) -> bool {
+        matches!(self.offer, Offer::Reply(_))
+    }
+
     /// All of the bytes were written at `now`. After the last bytes of a transmission, commit it,
     /// which starts the wait for a response, completes a command that expects none, or goes on
     /// from a confirm.
     ///
     /// Returns the core while the transmission has bytes left, so the caller can poll it for the
-    /// next.
+    /// next: after a link-layer reply, the transmission it went ahead of, whose first frame is all
+    /// the next poll can offer, since its request is already formatted.
     pub(super) fn written(self, now: Now) -> Option<&'a mut MasterCore<A, S>> {
         let MasterCore {
             phase,
+            stack,
             associations,
             ..
         } = &mut *self.core;
-        phase.written(associations, now).then_some(self.core)
+        match self.offer {
+            Offer::Reply(_) => {
+                stack.reply_written();
+                Some(self.core)
+            }
+            Offer::Frame { .. } => phase.written(associations, now).then_some(self.core),
+        }
+    }
+}
+
+impl<A: MasterApplication, S: Completions> TransmitToken for Transmit<'_, A, S> {
+    fn bytes(&self) -> Chunk<'_> {
+        Transmit::bytes(self)
+    }
+
+    fn next(self, now: Now) -> Option<Self> {
+        match self.written(now)?.poll(now) {
+            Output::Transmit(next) => Some(next),
+            // unreachable: the core is returned only while a transmission has bytes left, which
+            // come from the request already formatted
+            Output::Wait { .. } | Output::Repoll => None,
+        }
+    }
+}
+
+/// Borrow token for the read arm, which the driver steps until it has input for the core
+pub(super) type Wait<'a, A, S> = reader::Wait<Input<'a, A, S>>;
+
+/// What [`Wait::step`] says the read arm does next
+#[cfg(test)]
+pub(super) type ReadStep<'a, A, S> = reader::ReadStep<Input<'a, A, S>>;
+
+/// Borrow token for a fragment or link-layer message that is ready for the core, which the read
+/// arm's tokens wrap until it's ready. What the read arm and the input log goes in the span of
+/// the task in progress, if any.
+#[must_use]
+pub(super) struct Input<'a, A: MasterApplication, S: Completions> {
+    core: &'a mut MasterCore<A, S>,
+}
+
+impl<A: MasterApplication, S: Completions> ReadInput for Input<'_, A, S> {
+    fn stack(&self) -> &Stack {
+        &self.core.stack
+    }
+
+    fn parts(&mut self) -> (&mut Stack, &Span) {
+        (&mut self.core.stack, self.core.phase.span())
+    }
+
+    fn online(&self) -> bool {
+        self.core.is_online()
+    }
+}
+
+impl<'a, A: MasterApplication, S: Completions> Input<'a, A, S> {
+    /// Process the fragment or link-layer message that arrived at `now`, staging any confirm or
+    /// request to be returned by the next [`MasterCore::poll`]. Input comes only out of the read
+    /// arm, which yields it only during a session, while no transmission is staged.
+    ///
+    /// The input is taken and parsed when the future is first polled, so dropping the future
+    /// before then leaves it ready. A task that ended before it stays for a later poll to report
+    /// with [`Output::Repoll`], once any confirm the input stages is sent. Dropping the future while
+    /// it awaits a callback drops the task in progress without reporting it.
+    ///
+    /// The core takes `now` when this is called, not when the future is first polled. It's not an
+    /// `async fn`, which would keep `now` in its future for as long as it runs.
+    pub(super) fn handle(self, now: Now) -> impl Future<Output = ()> + 'a {
+        let MasterCore {
+            phase,
+            stack,
+            parse_options,
+            associations,
+            ..
+        } = self.core;
+        associations.enter(now);
+        let level = stack.level().application;
+        phase.input(associations, stack.receiver(), *parse_options, level)
     }
 }

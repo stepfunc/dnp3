@@ -122,6 +122,7 @@ impl ConnectionInfo {
         Self {
             settings: SessionSettings {
                 master_address: Some(address),
+                ..self.settings
             },
             ..self
         }
