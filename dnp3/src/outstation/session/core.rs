@@ -162,7 +162,7 @@ pub(super) struct Transmit<'a, A: OutstationApplication, D: DatabaseAccess> {
     core: &'a mut OutstationCore<A, D>,
 }
 
-impl<A: OutstationApplication, D: DatabaseAccess> Transmit<'_, A, D> {
+impl<'a, A: OutstationApplication, D: DatabaseAccess> Transmit<'a, A, D> {
     /// The frame to write, and where to: the same on every call until [`Self::written`]
     pub(super) fn frame(&self) -> Chunk<'_> {
         self.core.tx.frame()
@@ -170,11 +170,16 @@ impl<A: OutstationApplication, D: DatabaseAccess> Transmit<'_, A, D> {
 
     /// The whole frame was written at `now`. After the last frame of a transmission, commit it,
     /// which arms the timers that start when a response is sent.
-    pub(super) fn written(self, now: Now) {
-        let OutstationCore { phase, tx, ctx, .. } = self.core;
-        if tx.written() {
-            ctx.enter(now.monotonic);
-            phase.sent(ctx);
+    ///
+    /// Returns the core while the transmission has frames left, so the caller can poll it for the
+    /// next one.
+    pub(super) fn written(self, now: Now) -> Option<&'a mut OutstationCore<A, D>> {
+        let OutstationCore { phase, tx, ctx, .. } = &mut *self.core;
+        if !tx.written() {
+            return Some(self.core);
         }
+        ctx.enter(now.monotonic);
+        phase.sent(ctx);
+        None
     }
 }

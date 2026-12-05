@@ -12,9 +12,9 @@ use std::sync::Arc;
 use tokio::sync::Notify;
 use tracing::Instrument;
 
-use super::core::{Output, OutstationCore};
+use super::core::{Output, OutstationCore, Transmit};
 use super::state::ConfirmWaitInfo;
-use crate::decode::DecodeLevel;
+use crate::decode::{DecodeLevel, PhysDecodeLevel};
 use crate::link::{EndpointAddress, LinkConfig, LinkRole};
 use crate::outstation::config::*;
 use crate::outstation::database::{DatabaseAccess, DatabaseHandle, DatabaseOwner, SilentDatabase};
@@ -22,7 +22,6 @@ use crate::outstation::traits::OutstationApplication;
 use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer, WriteProgress};
 use crate::transport::real::reader::Reader;
-use crate::transport::real::writer::Chunk;
 use crate::transport::{TransportData, TransportRead};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::{MonotonicClock, MonotonicTime, Now, TokioClock};
@@ -178,6 +177,7 @@ impl<A: OutstationApplication> OutstationTask<A> {
         let mut cancel = pin!(cancel);
         // how much of the frame being written this connection has taken
         let mut progress = WriteProgress::default();
+        // unlike the master's, every step writes or waits, and both see a shutdown
         loop {
             let OutstationTask { core, driver } = &mut *task;
             if let ControlFlow::Break(val) =
@@ -227,8 +227,8 @@ struct Driver {
 }
 
 impl Driver {
-    /// Poll the core, write the frame it offers or wait, and hand it any input, unless `cancel`
-    /// resolves first
+    /// Poll the core, write the transmission it offers or wait, and hand it any input, unless
+    /// `cancel` resolves first
     ///
     /// `progress` is how much of the frame the connection has taken, kept from one step to the
     /// next.
@@ -239,11 +239,7 @@ impl Driver {
         progress: &mut WriteProgress,
         cancel: F,
     ) -> Result<ControlFlow<R>, RunError> {
-        // once shutdown is requested, the core stages nothing more
-        if self.control.messages.is_shutdown() {
-            return Err(StopReason::Shutdown.into());
-        }
-        // a level changed while a frame was written applies from the next frame
+        // a level changed while a transmission was written applies from the next one
         core.set_decode_level(self.control.decode_level.into());
         let span = confirm_wait_span(core.confirm_wait_info());
         async {
@@ -251,8 +247,7 @@ impl Driver {
             let io_step = async {
                 match core.poll(now(clock)) {
                     Output::Transmit(tx) => {
-                        self.write(io, progress, tx.frame()).await?;
-                        tx.written(now(clock));
+                        self.transmit(io, progress, tx).await?;
                         Ok(None)
                     }
                     Output::Wait(deadline) => self.wait(io, deadline).await,
@@ -277,22 +272,24 @@ impl Driver {
         .await
     }
 
-    /// Write the frame the core offers, resuming where `progress` says; the caller tells the core
-    /// with `written` once this succeeds
-    async fn write(
+    /// Write the frames of the transmission whose first frame `tx` offers, starting where
+    /// `progress` says
+    async fn transmit<A: OutstationApplication>(
         &mut self,
         io: &mut PhysLayer,
         progress: &mut WriteProgress,
-        frame: Chunk<'_>,
+        tx: Transmit<'_, A, SilentDatabase>,
     ) -> Result<(), RunError> {
         // a write can block on a peer that stops reading. Biased, so a shutdown or disable already
         // requested writes nothing. Other messages are taken while it waits, and a decode level
-        // they change applies to the core from the next frame
+        // they change applies to the core from the next transmission. One race covers all the
+        // frames of a transmission, which is cheaper than one per frame, and nothing else needs
+        // to run between them
         let level = self.control.decode_level.physical;
         let write_result = tokio::select! {
             biased;
             stop = self.control.wait_for_stop() => return Err(stop.into()),
-            res = io.write_frame(frame.bytes, frame.destination, progress, level) => res,
+            res = write_frames(io, progress, level, self.clock, tx) => res,
         };
 
         write_result.map_err(EndReason::from)?;
@@ -327,6 +324,32 @@ impl Driver {
 
     fn reset(&mut self) {
         self.reader.reset();
+    }
+}
+
+/// Write the frame `tx` offers and each frame the core offers after it, telling the core each one
+/// is written, until the last frame of the transmission is
+///
+/// `progress` records how much of the frame being written the stream took, so a dropped call
+/// followed by another resumes the frame where it stopped.
+async fn write_frames<A: OutstationApplication>(
+    io: &mut PhysLayer,
+    progress: &mut WriteProgress,
+    level: PhysDecodeLevel,
+    clock: TokioClock,
+    mut tx: Transmit<'_, A, SilentDatabase>,
+) -> Result<(), std::io::Error> {
+    loop {
+        let frame = tx.frame();
+        io.write_frame(frame.bytes, frame.destination, progress, level)
+            .await?;
+        let Some(core) = tx.written(now(clock)) else {
+            return Ok(());
+        };
+        let Output::Transmit(next) = core.poll(now(clock)) else {
+            return Ok(());
+        };
+        tx = next;
     }
 }
 

@@ -9,7 +9,7 @@ use scursor::WriteCursor;
 use crate::decode::{CoreDecodeLevel, DecodeLevel, LinkDecodeLevel};
 use crate::link::constant::{LINK_HEADER_LENGTH, MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
 use crate::link::display::LinkDisplay;
-use crate::link::error::LinkFault;
+use crate::link::error::{LinkFault, LogicError};
 use crate::link::format::{format_data_frame, format_header_only, FrameData, Payload};
 use crate::link::header::Header as LinkHeader;
 use crate::link::{EndpointAddress, LinkRole};
@@ -92,10 +92,11 @@ pub(crate) struct FrameWriter {
 struct Cursor {
     /// where the transmission goes, as it was when its first frame was formatted
     destination: FragmentAddr,
-    /// how many bytes of the fragment the frames formatted so far carry
-    offset: usize,
+    /// how many bytes of the fragment the frames formatted so far carry. A response buffer can be
+    /// configured larger than 64 KiB, and a `u16` wouldn't make the cursor any smaller
+    offset: u32,
     /// the length of the frame in the buffer, or 0 if the next frame isn't formatted yet
-    frame_len: usize,
+    frame_len: u16,
     /// whether the frame in the buffer ends the transmission
     last: bool,
 }
@@ -188,10 +189,14 @@ impl FrameWriter {
         if cursor.frame_len != 0 {
             return Ok(Prepared::Again);
         }
-        let rest = fragment.get(cursor.offset..).unwrap_or_default();
+        let start = usize::try_from(cursor.offset).map_err(|_| LogicError::Size)?;
+        let rest = fragment.get(start..).unwrap_or_default();
         let (chunk, after) = rest
             .split_at_checked(MAX_APP_BYTES_PER_FRAME)
             .unwrap_or((rest, &[]));
+        // checked before the frame takes a sequence number
+        let offset =
+            u32::try_from(start.saturating_add(chunk.len())).map_err(|_| LogicError::Size)?;
         let position = Position {
             first: cursor.offset == 0,
             last: after.is_empty(),
@@ -208,8 +213,8 @@ impl FrameWriter {
         )?;
         let link = data.header();
         self.cursor = Some(Cursor {
-            offset: cursor.offset.saturating_add(chunk.len()),
-            frame_len: data.frame.len(),
+            offset,
+            frame_len: frame_len(data.frame)?,
             last: position.last,
             ..cursor
         });
@@ -235,7 +240,7 @@ impl FrameWriter {
             self.local,
         );
         let mut writer = WriteCursor::new(&mut self.buffer);
-        let frame_len = format_header_only(header, &mut writer)?.frame.len();
+        let frame_len = frame_len(format_header_only(header, &mut writer)?.frame)?;
         self.cursor = Some(Cursor {
             frame_len,
             last: true,
@@ -250,7 +255,7 @@ impl FrameWriter {
             .cursor
             .map_or((0, PhysAddr::NONE), |x| (x.frame_len, x.destination.phys));
         Chunk {
-            bytes: self.buffer.get(..len).unwrap_or_default(),
+            bytes: self.buffer.get(..usize::from(len)).unwrap_or_default(),
             destination,
         }
     }
@@ -294,6 +299,11 @@ impl FrameWriter {
             tracing::info!("LINK TX - {}", LinkDisplay::new(header, payload, level));
         }
     }
+}
+
+/// The length of a frame formatted into the 292-byte buffer, which always fits
+fn frame_len(frame: &[u8]) -> Result<u16, LogicError> {
+    u16::try_from(frame.len()).map_err(|_| LogicError::Size)
 }
 
 impl TransportWrite for Writer {

@@ -145,7 +145,7 @@ impl PendingReply {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum WriteProgress {
     /// this many bytes of the frame were written
-    Written(usize),
+    Written(u16),
     /// the whole frame was written to a stream that must still be flushed
     Flush,
 }
@@ -162,9 +162,10 @@ impl WriteProgress {
     ///
     /// Returns true once the frame is done.
     #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
-    fn wrote(&mut self, count: usize, len: usize, flush: bool) -> bool {
+    fn wrote(&mut self, count: usize, len: u16, flush: bool) -> bool {
         if let Self::Written(written) = self {
-            *written = written.saturating_add(count);
+            // a write takes at most the rest of the frame, so `count` fits
+            *written = written.saturating_add(u16::try_from(count).unwrap_or(u16::MAX));
             if *written < len {
                 return false;
             }
@@ -185,6 +186,8 @@ impl WriteProgress {
     /// returns from a write once rustls has accepted the plaintext, even if the resulting
     /// ciphertext could not yet be written to the socket, so a TLS stream must be flushed; a
     /// call that resumes a flush doesn't write the frame again.
+    ///
+    /// A frame longer than `u16::MAX` bytes is refused with [`ErrorKind::InvalidInput`].
     pub(crate) async fn write<S>(
         &mut self,
         stream: &mut S,
@@ -194,21 +197,26 @@ impl WriteProgress {
     where
         S: AsyncWrite + Unpin,
     {
+        // a link frame is at most 292 bytes
+        let len = u16::try_from(frame.len())
+            .map_err(|_| std::io::Error::from(ErrorKind::InvalidInput))?;
         loop {
             let done = match *self {
-                Self::Written(written) => match frame.get(written..).filter(|x| !x.is_empty()) {
-                    Some(rest) => {
-                        let count = stream.write(rest).await?;
-                        if count == 0 {
-                            return Err(ErrorKind::WriteZero.into());
+                Self::Written(written) => {
+                    match frame.get(usize::from(written)..).filter(|x| !x.is_empty()) {
+                        Some(rest) => {
+                            let count = stream.write(rest).await?;
+                            if count == 0 {
+                                return Err(ErrorKind::WriteZero.into());
+                            }
+                            self.wrote(count, len, flush)
                         }
-                        self.wrote(count, frame.len(), flush)
+                        None => self.wrote(0, len, flush),
                     }
-                    None => self.wrote(0, frame.len(), flush),
-                },
+                }
                 Self::Flush => {
                     stream.flush().await?;
-                    self.wrote(0, frame.len(), flush)
+                    self.wrote(0, len, flush)
                 }
             };
             if done {
@@ -503,7 +511,7 @@ mod reply_tests {
 
     use crate::util::test_support::{poll_once, watchdog, OUTSTATION_REPLY};
 
-    fn written(count: usize) -> PendingReply {
+    fn written(count: u16) -> PendingReply {
         PendingReply::Write {
             frame: OUTSTATION_REPLY,
             addr: PhysAddr::NONE,
@@ -681,7 +689,10 @@ mod reply_tests {
                     frame: queued,
                     progress: WriteProgress::Written(written),
                     ..
-                } => queued == frame && frame.get(..written) == Some(stream.received.as_slice()),
+                } => {
+                    queued == frame
+                        && frame.get(..usize::from(written)) == Some(stream.received.as_slice())
+                }
                 PendingReply::Write {
                     progress: WriteProgress::Flush,
                     ..
