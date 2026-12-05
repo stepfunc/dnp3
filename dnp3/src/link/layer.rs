@@ -217,6 +217,16 @@ impl Layer {
         self.reader.received(count, source)
     }
 
+    /// The space the last [`Self::read_space`] lent
+    pub(crate) fn space(&mut self) -> &mut [u8] {
+        self.reader.space()
+    }
+
+    /// Where the bytes read so far came from
+    pub(crate) fn source(&self) -> PhysAddr {
+        self.reader.source()
+    }
+
     pub(crate) fn get_header(&self, reply: Reply) -> Header {
         Header::new(
             ControlField::new(self.role.dir_bit(), reply.function),
