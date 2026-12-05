@@ -619,20 +619,18 @@ fn a_reply_to_one_udp_peer_goes_there_ahead_of_a_retry_to_the_configured_remote(
 async fn udp_outstation_with_a_stream_parser_reads_full_size_datagrams_after_part_of_a_frame() {
     watchdog(async {
         let master = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let reservation = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        let local = reservation.local_addr().unwrap();
-        drop(reservation);
 
         // the smallest fragment size, which one frame carries
         let mut config = outstation_config(OUTSTATION.raw_value(), MASTER.raw_value());
         config.rx_buffer_size = BufferSize::min();
-        let udp = OutstationUdpConfig::new(local, master.local_addr().unwrap())
+        let any_port = "127.0.0.1:0".parse().unwrap();
+        let udp = OutstationUdpConfig::new(any_port, master.local_addr().unwrap())
             .read_mode(LinkReadMode::Stream);
         let (_handle, task) = outstation_builder(config).udp(udp);
         spawn_null_outstation(task);
-        // the null unsolicited response, sent once the socket is bound
+        // the null unsolicited response, sent once the socket is bound, says where it's bound
         let mut buffer = [0; MAX_LINK_FRAME_LENGTH];
-        let (count, _) = master.recv_from(&mut buffer).await.unwrap();
+        let (count, local) = master.recv_from(&mut buffer).await.unwrap();
         let (_, null_unsolicited) = test_data::user_data(&buffer[..count]).unwrap();
         assert_eq!(null_unsolicited[1], 0x82);
 

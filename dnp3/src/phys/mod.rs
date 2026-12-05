@@ -137,7 +137,8 @@ impl PendingReply {
 /// It's kept across dropped writes, so that writing the same frame again resumes where the last
 /// write stopped, without losing or repeating any bytes, and without logging the frame again even
 /// if no byte was written. Once it reaches the frame's length, the bytes are all written and only
-/// a flush remains, for a stream that needs one. It's back at the start once the write completes.
+/// a flush remains, for a stream that needs one. It's back at the start once the write completes,
+/// whether to a stream or as a datagram.
 ///
 /// A frame is at most 292 bytes, so the count leaves the top bit free to say the write started.
 #[derive(Copy, Clone, Default, PartialEq, Eq)]
@@ -155,6 +156,9 @@ impl std::fmt::Debug for WriteProgress {
 impl WriteProgress {
     /// the bit that says the write started
     const STARTED: u16 = 0x8000;
+
+    /// the longest frame whose count fits below [`Self::STARTED`]
+    const MAX_FRAME: usize = 0x7fff;
 
     /// Mark the write started, returning true if it wasn't: nothing was written or logged yet
     fn start(&mut self) -> bool {
@@ -186,7 +190,8 @@ impl WriteProgress {
     /// ciphertext could not yet be written to the socket, so a TLS stream must be flushed; a
     /// call that resumes a flush doesn't write the frame again.
     ///
-    /// A frame longer than `u16::MAX` bytes is refused with [`ErrorKind::InvalidInput`].
+    /// A frame longer than [`Self::MAX_FRAME`] bytes is refused with [`ErrorKind::InvalidInput`]
+    /// before anything is written.
     pub(crate) async fn write<S>(
         &mut self,
         stream: &mut S,
@@ -197,7 +202,7 @@ impl WriteProgress {
         S: AsyncWrite + Unpin,
     {
         // a link frame is at most 292 bytes
-        if u16::try_from(frame.len()).is_err() {
+        if frame.len() > Self::MAX_FRAME {
             return Err(ErrorKind::InvalidInput.into());
         }
         while let Some(rest) = frame.get(self.written()..).filter(|x| !x.is_empty()) {
@@ -230,7 +235,12 @@ impl PhysIo {
     ) -> Result<(), std::io::Error> {
         match self {
             Self::Tcp(x) => progress.write(x, bytes, false).await,
-            Self::Udp(x) => x.write_all(bytes, addr).await,
+            Self::Udp(x) => {
+                // kept while the send is pending, so a dropped send doesn't log the frame again
+                x.write_all(bytes, addr).await?;
+                *progress = WriteProgress::default();
+                Ok(())
+            }
             #[cfg(feature = "enable-tls")]
             Self::Tls(x) => progress.write(x.as_mut(), bytes, true).await,
             #[cfg(feature = "serial")]
@@ -495,12 +505,15 @@ impl std::fmt::Display for PhysDisplay<'_> {
 mod reply_tests {
     use super::{PendingReply, PhysAddr, PhysDecodeLevel, PhysLayer, WriteProgress};
 
+    use std::io::ErrorKind;
     use std::pin::{pin, Pin};
     use std::task::{Context, Poll, Waker};
 
     use tokio::io::AsyncReadExt;
 
-    use crate::util::test_support::{poll_once, watchdog, OUTSTATION_REPLY, OUTSTATION_REQUEST};
+    use crate::util::test_support::{
+        poll_once, watchdog, WallClockBound, OUTSTATION_REPLY, OUTSTATION_REQUEST,
+    };
 
     fn written(count: u16) -> PendingReply {
         PendingReply::Write {
@@ -617,6 +630,32 @@ mod reply_tests {
             assert_eq!(progress, WriteProgress::default());
         })
         .await;
+    }
+
+    // catches a bound that admits a frame long enough to reach the started bit: a stream that
+    // takes it whole saturates the count, which then never reaches the frame's length, so the
+    // write offers its last byte forever
+    #[test]
+    fn stream_write_refuses_a_frame_whose_count_would_reach_the_started_bit() {
+        let _bound = WallClockBound::new();
+        let started = WriteProgress(WriteProgress::STARTED);
+        let frame = vec![0xAB; 0x8000];
+
+        let mut progress = started;
+        let mut stream = Vec::new();
+        let result = poll_once(pin!(progress.write(&mut stream, &frame, false)));
+        assert_eq!(
+            result.map_err(|err| err.kind()),
+            Poll::Ready(Err(ErrorKind::InvalidInput))
+        );
+        assert_eq!(stream, []);
+        assert_eq!(progress, started);
+
+        let frame = &frame[..0x7fff];
+        let result = poll_once(pin!(progress.write(&mut stream, frame, false)));
+        assert_eq!(result.map_err(|err| err.kind()), Poll::Ready(Ok(())));
+        assert_eq!(stream, frame);
+        assert_eq!(progress, WriteProgress::default());
     }
 
     /// Properties of writing a link reply that a cancelled call left unfinished:

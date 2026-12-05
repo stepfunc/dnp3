@@ -146,10 +146,12 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
     /// offers its next bytes, or the same bytes again if they weren't written, before anything
     /// else.
     ///
-    /// The tokens it returns log in the span of the confirm the core awaited when it was called,
-    /// if any, so a poll creates the span once for all of them.
+    /// The timers it processes log in the span of the confirm the core awaited when it was called,
+    /// if any. The tokens it returns log in the span of the confirm it awaits once they're
+    /// processed, so a poll creates a span for them only if a timer ended or replaced that confirm.
     pub(super) fn poll(&mut self, now: Now) -> Output<'_, A, D> {
         self.ctx.enter(now.monotonic);
+        let awaited = self.phase.confirm_wait_info();
         let span = self.phase.span();
         let formatter = match self.receiver.reply() {
             Some(reply) => Err(reply),
@@ -159,6 +161,11 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
             self.phase
                 .poll(&mut self.slots, formatter, self.level, &mut self.ctx)
         });
+        let span = if self.phase.confirm_wait_info() == awaited {
+            span
+        } else {
+            self.phase.span()
+        };
         match outcome {
             PollOutcome::Wait(deadline) => Output::Wait {
                 read: Wait { core: self, span },
