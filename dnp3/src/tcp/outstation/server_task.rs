@@ -23,12 +23,14 @@ use crate::util::lifecycle::{Enabled, RunError, StopReason};
 #[derive(Debug)]
 pub(crate) struct NewSession {
     pub(crate) id: u64,
+    /// the peer's socket address, which the session's span names
+    pub(crate) remote: SocketAddr,
     pub(crate) phys: PhysLayer,
 }
 
 impl NewSession {
-    pub(crate) fn new(id: u64, phys: PhysLayer) -> Self {
-        Self { id, phys }
+    pub(crate) fn new(id: u64, remote: SocketAddr, phys: PhysLayer) -> Self {
+        Self { id, remote, phys }
     }
 }
 
@@ -58,13 +60,12 @@ impl ServerRoute {
         (route, offer)
     }
 
-    /// The span of the outstation with `address` on this route
-    pub(crate) fn span(&self, address: u16) -> tracing::Span {
+    /// The span of the outstation on this route. It names no link address: a connection can
+    /// carry several, as on a multi-drop line, so each session's span names its peer instead
+    pub(crate) fn span(&self) -> tracing::Span {
         match self.listen {
-            Some(listen) => {
-                tracing::info_span!("dnp3-outstation-tcp", "listen" = ?listen, "addr" = address)
-            }
-            None => tracing::info_span!("dnp3-outstation-tcp", "addr" = address),
+            Some(listen) => tracing::info_span!("dnp3-outstation-tcp", "listen" = ?listen),
+            None => tracing::info_span!("dnp3-outstation-tcp"),
         }
     }
 
@@ -117,11 +118,11 @@ impl<A: OutstationApplication> SessionAdapter<A> {
         &mut self,
         mut session: NewSession,
     ) -> Result<Option<NewSession>, Shutdown> {
-        let id = session.id;
+        let (id, remote) = (session.id, session.remote);
         self.listener.update(ConnectionState::Connected).get().await;
         let result = self
             .run_one_session(&mut session.phys)
-            .instrument(tracing::info_span!("session", "id" = id))
+            .instrument(tracing::info_span!("session", "id" = id, "remote" = ?remote))
             .await;
         self.listener
             .update(ConnectionState::Disconnected)

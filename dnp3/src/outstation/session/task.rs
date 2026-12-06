@@ -117,11 +117,6 @@ impl<A: OutstationApplication> OutstationTask<A> {
         self.driver.control.enabled
     }
 
-    /// The outstation's own link address
-    pub(crate) fn outstation_address(&self) -> EndpointAddress {
-        self.core.outstation_address()
-    }
-
     /// True once shutdown is requested, or every handle is dropped
     pub(crate) fn is_shutdown(&self) -> bool {
         self.driver.control.messages.is_shutdown()

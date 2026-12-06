@@ -216,7 +216,7 @@ impl PhysLayerKind {
                             setup,
                             application,
                         );
-                        let span = route.span(session.outstation_address().raw_value());
+                        let span = route.span();
                         (route.into_adapter(session), span)
                     };
                     adapter.run().instrument(span).await

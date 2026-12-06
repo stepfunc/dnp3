@@ -102,14 +102,19 @@ impl Drop for SessionInbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::net::SocketAddr;
+
+    use tokio::io::{AsyncReadExt, DuplexStream};
+
     use crate::phys::PhysLayer;
     use crate::util::test_support::watchdog;
-    use tokio::io::{AsyncReadExt, DuplexStream};
 
     /// A session with `id`, and the far end of its connection
     fn session(id: u64) -> (NewSession, DuplexStream) {
         let (near, far) = tokio::io::duplex(64);
-        (NewSession::new(id, PhysLayer::duplex(near)), far)
+        let remote = SocketAddr::from(([127, 0, 0, 1], 20000));
+        (NewSession::new(id, remote, PhysLayer::duplex(near)), far)
     }
 
     /// The far end reads the end of the stream: its session was dropped

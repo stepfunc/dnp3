@@ -301,7 +301,7 @@ impl Router {
         let Some(phys) = handler.handle(stream, addr).await else {
             return Ok(());
         };
-        route.sender.offer(NewSession::new(id, phys))
+        route.sender.offer(NewSession::new(id, addr, phys))
     }
 }
 

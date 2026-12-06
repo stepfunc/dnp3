@@ -112,11 +112,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
         self.online = true;
     }
 
-    /// The outstation's own link address
-    pub fn outstation_address(&self) -> EndpointAddress {
-        self.ctx.config.outstation_address
-    }
-
     /// End the session, whose connection ended: forget its protocol state, what was received and
     /// the reply to it, and the transport sequence, and re-arm the database, so events sent but
     /// not confirmed are sent again in the next session. The outstation has nothing to report, so
