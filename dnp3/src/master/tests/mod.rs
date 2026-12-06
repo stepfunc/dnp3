@@ -9,5 +9,13 @@
 
 pub(crate) mod harness;
 
+mod controls;
+mod file;
 mod link_frames;
+mod outcomes;
+mod read_errors;
+mod read_types;
 mod reconnect;
+mod restart;
+mod scheduling;
+mod time_sync;

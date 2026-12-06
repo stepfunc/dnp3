@@ -350,27 +350,33 @@ impl PhysLayerKind {
     }
 }
 
-#[cfg(all(test, any()))] // TEMP-M-TESTS: not converted yet
+#[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::app::{FunctionCode, Listener, MaybeAsync, Sequence, Shutdown, Timeout};
-    use crate::link::constant::{MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
-    use crate::link::{test_data, LinkReadMode, LinkRole};
-    use crate::master::messages::Message;
-    use crate::master::poll::{PollId, PollMsg};
-    use crate::master::test_fixtures::{null, NullHandler};
-    use crate::master::tests::harness::requests::{disable_unsol_request, empty_response};
-    use crate::master::{Classes, EventClasses, NoReader, ReadHandler, TaskType};
-    use crate::tcp::{ClientConnectionHandler, ClientState, EndpointList};
-    use crate::transport::real::sequence::Sequence as TransportSequence;
-    use crate::transport::real::writer::fragment_frames;
-    use crate::util::test_support::watchdog;
-
-    const MASTER: EndpointAddress = EndpointAddress::raw(1);
-    const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
     use std::marker::PhantomData;
+
     use tokio::net::TcpListener;
     use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+
+    use super::*;
+    use crate::app::{FunctionCode, Listener, MaybeAsync, Sequence, Shutdown, Timeout};
+    use crate::link::LinkReadMode;
+    use crate::master::messages::Message;
+    use crate::master::poll::PollMsg;
+    use crate::master::tests::harness::link::{fragment, request_segment, OUTSTATION};
+    use crate::master::tests::harness::requests::{disable_unsol_request, empty_response};
+    use crate::master::{
+        AssociationErrorKind, Classes, EventClasses, NoReader, ReadHandler, TaskType,
+    };
+    use crate::tcp::{ClientConnectionHandler, ClientState, EndpointList};
+    use crate::util::test_support::{
+        null, quiet, user_data, watchdog, NullHandler, ACK_FROM_OUTSTATION,
+    };
+    use dnp3_core::master::PollId;
+
+    /// The most application data a link frame carries, after its transport header
+    const MAX_APP_BYTES_PER_FRAME: usize = 249;
+    /// The longest link frame
+    const MAX_LINK_FRAME_LENGTH: usize = 292;
 
     struct ChannelListener<T> {
         tx: tokio::sync::mpsc::UnboundedSender<T>,
@@ -430,7 +436,7 @@ mod tests {
         builder: &mut MasterBuilder<NullHandler>,
         address: EndpointAddress,
     ) -> Result<AssociationBuilder<'_, NullHandler>, AssociationError> {
-        builder.add_association(address, AssociationConfig::quiet(), null())
+        builder.add_association(address, quiet(), null())
     }
 
     #[tokio::test]
@@ -483,9 +489,12 @@ mod tests {
         let association = add_stream_association(&mut builder, address).unwrap();
         let _handle = association.into_handle();
 
+        // which address the error names is the core's to check
         assert_eq!(
-            add_stream_association(&mut builder, address).unwrap_err(),
-            crate::master::AssociationErrorDetail::DuplicateAddress(address).into()
+            add_stream_association(&mut builder, address)
+                .unwrap_err()
+                .kind(),
+            AssociationErrorKind::DuplicateAddress
         );
     }
 
@@ -552,11 +561,7 @@ mod tests {
         starts: &UnboundedSender<(EndpointAddress, TaskType)>,
     ) -> AssociationBuilder<'a, TaskStarts> {
         builder
-            .add_association(
-                address,
-                AssociationConfig::quiet(),
-                reporting(address, starts),
-            )
+            .add_association(address, quiet(), reporting(address, starts))
             .unwrap()
     }
 
@@ -612,11 +617,7 @@ mod tests {
             );
 
             let third = channel
-                .add_association(
-                    endpoint(4096),
-                    AssociationConfig::quiet(),
-                    reporting(endpoint(4096), &tx),
-                )
+                .add_association(endpoint(4096), quiet(), reporting(endpoint(4096), &tx))
                 .await
                 .unwrap();
             tokio::spawn(async move { third.read(class0()).await });
@@ -642,8 +643,7 @@ mod tests {
             builder.enable();
             let (tx, mut starts) = unbounded_channel();
             for address in [endpoint(2048), endpoint(1024)] {
-                let config =
-                    AssociationConfig::quiet().startup_integrity_classes(Classes::class0());
+                let config = quiet().startup_integrity_classes(Classes::class0());
                 let _association = builder
                     .add_association(address, config, reporting(address, &tx))
                     .unwrap();
@@ -763,18 +763,9 @@ mod tests {
     /// `seq` and CON whose binary inputs fill the frame
     fn full_unsolicited(seq: u8) -> Vec<u8> {
         // g1v2 with 1-byte start and stop indices: binary inputs 0 to 239, each online
-        let mut fragment = vec![0xF0 | seq, 0x82, 0x00, 0x00, 0x01, 0x02, 0x00, 0x00, 239];
-        fragment.resize(MAX_APP_BYTES_PER_FRAME, 0x01);
-        let role = LinkRole::Outstation {
-            self_address: false,
-        };
-        let frame = fragment_frames(
-            role,
-            OUTSTATION,
-            MASTER,
-            &mut TransportSequence::default(),
-            &fragment,
-        );
+        let mut data = vec![0xF0 | seq, 0x82, 0x00, 0x00, 0x01, 0x02, 0x00, 0x00, 239];
+        data.resize(MAX_APP_BYTES_PER_FRAME, 0x01);
+        let frame = fragment(OUTSTATION, &data);
         assert_eq!(frame.len(), MAX_LINK_FRAME_LENGTH);
         frame
     }
@@ -791,11 +782,11 @@ mod tests {
             let destination = outstation.local_addr().unwrap();
             // whose one startup request disables unsolicited responses, and which outlasts the
             // watchdog, so a stalled test can't see the request again
-            let startup = AssociationConfig::quiet()
+            let startup = quiet()
                 .disable_unsol_classes(EventClasses::all())
                 .response_timeout(Timeout::from_secs(60).unwrap());
             let _association = builder
-                .add_association(OUTSTATION, destination, startup, null())
+                .add_association(endpoint(OUTSTATION), destination, startup, null())
                 .unwrap()
                 .into_handle();
             builder.enable();
@@ -806,24 +797,9 @@ mod tests {
             // the master with nothing to send
             let mut buffer = [0; MAX_LINK_FRAME_LENGTH];
             let (count, master) = outstation.recv_from(&mut buffer).await.unwrap();
-            let request = fragment_frames(
-                LinkRole::Master,
-                MASTER,
-                OUTSTATION,
-                &mut TransportSequence::default(),
-                &disable_unsol_request(Sequence::default()),
-            );
+            let request = request_segment(OUTSTATION, true, true, 0, &disable_unsol_request(0));
             assert_eq!(buffer[..count], request);
-            let role = LinkRole::Outstation {
-                self_address: false,
-            };
-            let response = fragment_frames(
-                role,
-                OUTSTATION,
-                MASTER,
-                &mut TransportSequence::default(),
-                &empty_response(Sequence::default()),
-            );
+            let response = fragment(OUTSTATION, &empty_response(0));
             outstation.send_to(&response, master).await.unwrap();
 
             // the master ignores the ACKs. The first datagram fills its largest read, leaving
@@ -831,13 +807,13 @@ mod tests {
             let frames: Vec<Vec<u8>> = (0..10).map(full_unsolicited).collect();
             let (ninth_start, ninth_end) = frames[8].split_at_checked(283).unwrap();
             let (tenth_start, tenth_end) = frames[9].split_at_checked(283).unwrap();
-            let mut first = test_data::ACK.bytes.to_vec();
+            let mut first = ACK_FROM_OUTSTATION.to_vec();
             first.extend(frames[..8].concat());
             first.extend(ninth_start);
             let datagrams = [
                 first,
                 [ninth_end, tenth_start].concat(),
-                [tenth_end, test_data::ACK.bytes].concat(),
+                [tenth_end, &ACK_FROM_OUTSTATION].concat(),
             ];
             assert_eq!(
                 datagrams.each_ref().map(|x| x.len()),
@@ -849,7 +825,7 @@ mod tests {
 
             for seq in 0..10u8 {
                 let (count, _) = outstation.recv_from(&mut buffer).await.unwrap();
-                let (_, confirm) = test_data::user_data(&buffer[..count]).unwrap();
+                let (_, confirm) = user_data(&buffer[..count]).unwrap();
                 assert_eq!(confirm, [0xD0 | seq, 0x00]);
             }
             drop(channel);

@@ -362,12 +362,11 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+    use crate::master::tests::harness::link::{endpoint, OUTSTATION};
     use crate::master::tests::harness::{TestApp, TestFileReader};
     use crate::master::Channel;
     use crate::util::channel::request_queue;
     use crate::util::test_support::WallClockBound;
-
-    const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
 
     // catches a file read whose reader is armed to report its drop, or a directory read whose
     // completion is made, before the request has a slot: refused, the binding would hear of the
@@ -382,7 +381,14 @@ mod tests {
         let read_file = || {
             let reader = TestFileReader::Tagged('f', aborted.clone());
             let config = FileReadConfig::default();
-            read_file(&channel, OUTSTATION, "f".to_string(), config, reader, None)
+            read_file(
+                &channel,
+                endpoint(OUTSTATION),
+                "f".to_string(),
+                config,
+                reader,
+                None,
+            )
         };
         let read_directory = || {
             let make = || {
@@ -390,7 +396,14 @@ mod tests {
                 |_result| {}
             };
             let config = DirReadConfig::default();
-            read_directory(&channel, OUTSTATION, "d".to_string(), config, None, make)
+            read_directory(
+                &channel,
+                endpoint(OUTSTATION),
+                "d".to_string(),
+                config,
+                None,
+                make,
+            )
         };
         // takes the queue's only slot
         set_decode_level(&channel, DecodeLevel::nothing()).unwrap();

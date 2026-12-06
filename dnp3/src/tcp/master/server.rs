@@ -663,28 +663,21 @@ async fn read_link_identity(
         .map_err(|err| std::io::Error::new(ErrorKind::InvalidData, err.to_string()))
 }
 
-#[cfg(all(test, any()))] // TEMP-M-TESTS: not converted yet
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::link::header::{AnyAddress, ControlField, Header};
+    use crate::app::Shutdown;
     use crate::link::EndpointAddress;
-    use crate::link::{test_data, LinkRole};
-    use crate::master::test_fixtures::{null, NullHandler};
-    use crate::master::AssociationConfig;
-    use crate::master::AssociationErrorDetail;
+    use crate::master::tests::harness::link::{fragment, request_segment, MASTER, OUTSTATION};
+    use crate::master::{AssociationError, TaskErrorKind};
     use crate::tcp::accept::test_util::{
         assert_closed, expect_attempt_gaps, Fault, FaultyListener, LOOPBACK, RESET, UNKNOWN,
     };
     use crate::tcp::accept::ACCEPT_ERROR_DELAY;
-    use crate::transport::real::sequence::Sequence;
-    use crate::transport::real::writer::fragment_frames;
     use crate::util::test_support::{
-        watchdog, MASTER_REPLY, NULL_UNSOLICITED_HEADER, OUTSTATION_REQUEST,
+        link_frame, null, quiet, watchdog, NullHandler, MASTER_REPLY, NULL_UNSOLICITED_HEADER,
+        OUTSTATION_REQUEST,
     };
-    use crate::LINK_HEADER_LENGTH;
-
-    const MASTER: EndpointAddress = EndpointAddress::raw(1);
-    const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
 
     /// a frame without data from outstation 1024 to master 1, or the other way, with `control`
     fn header_only(from_master: bool, control: u8) -> Vec<u8> {
@@ -693,11 +686,7 @@ mod tests {
         } else {
             (0, MASTER, OUTSTATION)
         };
-        test_data::header_only(Header::new(
-            ControlField::from(dir | control),
-            AnyAddress::from(destination.raw_value()),
-            AnyAddress::from(source.raw_value()),
-        ))
+        link_frame(dir | control, destination, source, &[])
     }
 
     /// the outstation resets the link, which the master acknowledges
@@ -711,28 +700,12 @@ mod tests {
 
     /// a frame carrying a null unsolicited response with sequence 0 and CON
     fn null_unsolicited_with_con() -> Vec<u8> {
-        let role = LinkRole::Outstation {
-            self_address: false,
-        };
-        let fragment = [0xF0, 0x82, 0x00, 0x00];
-        fragment_frames(
-            role,
-            OUTSTATION,
-            MASTER,
-            &mut Sequence::default(),
-            &fragment,
-        )
+        fragment(OUTSTATION, &[0xF0, 0x82, 0x00, 0x00])
     }
 
     /// the master's confirm of [`null_unsolicited_with_con`], its first frame
     fn unsolicited_confirm() -> Vec<u8> {
-        fragment_frames(
-            LinkRole::Master,
-            MASTER,
-            OUTSTATION,
-            &mut Sequence::default(),
-            &[0xD0, 0x00],
-        )
+        request_segment(OUTSTATION, true, true, 0, &[0xD0, 0x00])
     }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
@@ -932,9 +905,6 @@ mod tests {
     /// A class 0 READ's result on a session accepted with `parse_zero_length_strings` set to
     /// `parse`, answered with a zero-length octet string
     async fn read_zero_length_string(parse: bool) -> Result<(), crate::master::TaskError> {
-        use crate::link::header::{AnyAddress, Header};
-        use crate::link::test_data::{data_frame, segment};
-
         let (io, mut io_handle) = sfio_tokio_mock_io::mock();
         let master = crate::master::MasterConfig::new(EndpointAddress::try_new(1).unwrap())
             .parse_zero_length_strings(parse);
@@ -945,11 +915,7 @@ mod tests {
         tokio::spawn(session.run());
 
         let association = channel
-            .add_association(
-                EndpointAddress::try_new(1024).unwrap(),
-                AssociationConfig::quiet(),
-                null(),
-            )
+            .add_association(EndpointAddress::try_new(1024).unwrap(), quiet(), null())
             .await
             .unwrap();
         channel.enable().await.unwrap();
@@ -964,25 +930,22 @@ mod tests {
         ));
 
         // a response with sequence 0, holding g110v0 with indexes 0 to 0
-        let header =
-            Header::unconfirmed_user_data(false, AnyAddress::from(1), AnyAddress::from(1024));
-        let fragment = [0xC0, 0x81, 0x00, 0x00, 110, 0, 0x00, 0, 0];
-        io_handle.read(&data_frame(header, segment(true, true, 0), &fragment));
+        let response = [0xC0, 0x81, 0x00, 0x00, 110, 0, 0x00, 0, 0];
+        io_handle.read(&fragment(OUTSTATION, &response));
         read.await.unwrap()
     }
 
     // catches an accepted session that parses as the process-wide setting says instead of as its
-    // accept config does
+    // accept config does. Which parse error fails the read is the core's to check
     #[tokio::test]
     async fn an_accepted_session_parses_zero_length_strings_as_its_config_says() {
         watchdog(async {
             assert_eq!(read_zero_length_string(true).await, Ok(()));
             assert_eq!(
-                read_zero_length_string(false).await,
-                Err(crate::master::TaskErrorDetail::MalformedResponse(
-                    crate::app::ObjectParseError::ZeroLengthOctetData
-                )
-                .into())
+                read_zero_length_string(false)
+                    .await
+                    .map_err(|err| err.kind()),
+                Err(TaskErrorKind::BadResponse)
             );
         })
         .await;
@@ -1067,11 +1030,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let association = channel
-                .add_association(
-                    EndpointAddress::raw(1024),
-                    AssociationConfig::quiet(),
-                    null(),
-                )
+                .add_association(EndpointAddress::try_new(1024).unwrap(), quiet(), null())
                 .await
                 .unwrap();
             self.association = Some(association);
@@ -1156,7 +1115,9 @@ mod tests {
         let mut fixture = Fixture::new(true).await;
         fixture.expect_event(Event::Accept).await;
         let frame = null_unsolicited_with_con();
-        let (header, body) = frame.split_at_checked(LINK_HEADER_LENGTH).unwrap();
+        let (header, body) = frame
+            .split_at_checked(NULL_UNSOLICITED_HEADER.len())
+            .unwrap();
         assert_eq!(header, NULL_UNSOLICITED_HEADER);
         fixture.stream.write_all(header).await.unwrap();
         fixture.expect_event(Event::AcceptLinkId(1024, 1)).await;
@@ -1383,7 +1344,7 @@ mod tests {
             let (listener, _peers) = FaultyListener::new(&[]);
             let server = FaultyServer::spawn(listener, false);
             server.handle.shutdown();
-            let Shutdown = server.task.await.unwrap();
+            let Shutdown { .. } = server.task.await.unwrap();
         })
         .await;
     }
@@ -1536,7 +1497,7 @@ mod tests {
             assert_eq!(server.events.recv().await, Some(Event::Accept));
 
             drop(server.handle);
-            let Shutdown = server.task.await.unwrap();
+            let Shutdown { .. } = server.task.await.unwrap();
             assert_closed(&mut first).await;
             assert_closed(&mut second).await;
             // closed by the shutdown, not by the identification timeout
@@ -1563,7 +1524,10 @@ mod tests {
             drop(first);
             // the session has seen the connection close
             tokio::time::sleep(Duration::from_millis(1)).await;
-            assert!(matches!(channel.get_decode_level().await, Err(Shutdown)));
+            assert!(matches!(
+                channel.get_decode_level().await,
+                Err(Shutdown { .. })
+            ));
 
             let (mut second, _) = peers.connect(LOOPBACK);
             assert_eq!(server.events.recv().await, Some(Event::Accept));
@@ -1589,13 +1553,12 @@ mod tests {
 
             assert_closed(&mut peer).await;
             let added = channel
-                .add_association(
-                    EndpointAddress::raw(1024),
-                    AssociationConfig::quiet(),
-                    null(),
-                )
+                .add_association(EndpointAddress::try_new(1024).unwrap(), quiet(), null())
                 .await;
-            assert_eq!(added.unwrap_err(), AssociationErrorDetail::Shutdown.into());
+            assert_eq!(
+                added.unwrap_err(),
+                AssociationError::from(Shutdown::default())
+            );
         })
         .await;
     }

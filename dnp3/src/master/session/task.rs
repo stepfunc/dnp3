@@ -395,11 +395,8 @@ fn process_poll_message<A: MasterApplication>(msg: PollMsg, core: &mut Core<A>, 
     }
 }
 
-#[cfg(all(test, any()))] // TEMP-M-TESTS: not converted yet
+#[cfg(test)]
 mod tests {
-
-    use crate::link::LinkErrorMode;
-    use crate::phys::PhysAddr;
     use std::num::NonZeroUsize;
     use std::pin::pin;
     use std::time::Duration;
@@ -407,26 +404,20 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
-    use crate::decode::{
-        AppDecodeLevel, CoreDecodeLevel, LinkDecodeLevel, PhysDecodeLevel, TransportDecodeLevel,
-    };
-    use crate::link::{EndpointAddress, LinkRole};
-    use crate::master::association::AssociationConfig;
+    use crate::decode::{AppDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
+    use crate::link::LinkErrorMode;
     use crate::master::messages::Message;
     use crate::master::promise::Promise;
-    use crate::master::test_fixtures::{null, NullHandler};
+    use crate::master::tests::harness::link::{endpoint, request_segment, MASTER, OUTSTATION};
     use crate::master::tests::harness::requests::disable_unsol_request;
-    use crate::master::{MasterChannel, MasterConfig};
-    use crate::transport::real::sequence::Sequence as TransportSequence;
-    use crate::transport::real::writer::fragment_frames;
+    use crate::master::{AssociationConfig, MasterChannel, MasterConfig};
     use crate::util::channel::request_queue;
     use crate::util::test_support::{
-        poll_once, watchdog, WallClockBound, MASTER_REPLY, MASTER_REQUEST, OUTSTATION_REQUEST,
+        null, poll_once, quiet, watchdog, NullHandler, WallClockBound, MASTER_REPLY,
+        MASTER_REQUEST, OUTSTATION_REQUEST,
     };
-    use dnp3_core::driver::MonotonicTime;
-
-    const MASTER: EndpointAddress = EndpointAddress::raw(1);
-    const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
+    use dnp3_core::decode::DecodeLevel as CoreDecodeLevel;
+    use dnp3_core::driver::{MonotonicTime, PhysAddr};
 
     const START: Now = Now::new(MonotonicTime::from_elapsed(Duration::ZERO), None);
 
@@ -441,7 +432,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_request_follows_the_whole_reply_a_handle_message_interrupted() {
         watchdog(async {
-            let config = MasterChannelConfig::new(MasterConfig::new(MASTER))
+            let config = MasterChannelConfig::new(MasterConfig::new(endpoint(MASTER)))
                 .decode_level(DecodeLevel::nothing());
             let (channel, messages) = MasterChannel::create(config.request_queue_size);
             let mut task = MasterTask::new(Enabled::Yes, stream(), config, messages);
@@ -450,7 +441,7 @@ mod tests {
             let mut io = PhysLayer::duplex(local);
             let peer_side = async {
                 let association = channel
-                    .add_association(OUTSTATION, AssociationConfig::quiet(), null())
+                    .add_association(endpoint(OUTSTATION), quiet(), null())
                     .await
                     .unwrap();
                 peer.write_all(&OUTSTATION_REQUEST).await.unwrap();
@@ -484,13 +475,13 @@ mod tests {
     async fn a_ready_message_and_a_startup_request_go_before_the_identifying_header() {
         watchdog(async {
             let (sender, messages) = request_queue(NonZeroUsize::MIN);
-            let config = MasterChannelConfig::new(MasterConfig::new(MASTER))
+            let config = MasterChannelConfig::new(MasterConfig::new(endpoint(MASTER)))
                 .decode_level(DecodeLevel::nothing());
             let mut task = MasterTask::new(Enabled::Yes, stream(), config, messages);
             // the association's startup disables unsolicited responses
             let (promise, _added) = Promise::one_shot();
             let add = MasterMsg::AddAssociation(
-                OUTSTATION,
+                endpoint(OUTSTATION),
                 PhysAddr::NONE,
                 AssociationConfig::default(),
                 Box::new(null()),
@@ -500,13 +491,7 @@ mod tests {
 
             let (local, mut peer) = tokio::io::duplex(1024);
             let mut io = PhysLayer::duplex(local);
-            let request = fragment_frames(
-                LinkRole::Master,
-                MASTER,
-                OUTSTATION,
-                &mut TransportSequence::default(),
-                &disable_unsol_request(crate::app::Sequence::default()),
-            );
+            let request = request_segment(OUTSTATION, true, true, 0, &disable_unsol_request(0));
             let expected = [request.as_slice(), &MASTER_REPLY].concat();
             let mut received = vec![0; expected.len()];
             tokio::select! {
@@ -535,7 +520,11 @@ mod tests {
             enabled: Enabled::Yes,
             physical: PhysDecodeLevel::Nothing,
         };
-        let mut core = Core::new(&MasterConfig::new(MASTER), stream(), MasterSetup::new());
+        let mut core = Core::new(
+            &MasterConfig::new(endpoint(MASTER)),
+            stream(),
+            MasterSetup::new(),
+        );
         let (answered, answers) = std::sync::mpsc::channel();
         // a request for the decode level, whose answer is recorded as `name`
         let request = |name: &'static str| {
@@ -574,7 +563,11 @@ mod tests {
             enabled: Enabled::Yes,
             physical: PhysDecodeLevel::Nothing,
         };
-        let mut core = Core::new(&MasterConfig::new(MASTER), stream(), MasterSetup::new());
+        let mut core = Core::new(
+            &MasterConfig::new(endpoint(MASTER)),
+            stream(),
+            MasterSetup::new(),
+        );
         let level = DecodeLevel::new(
             AppDecodeLevel::ObjectHeaders,
             TransportDecodeLevel::Header,
