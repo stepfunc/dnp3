@@ -48,9 +48,14 @@ use alloc::collections::VecDeque;
 use core::pin::pin;
 use core::time::Duration;
 
+#[cfg(feature = "std")]
+use tracing::Span;
+
 use super::core::Master;
 use crate::app::{BufferSize, Period, Permissions, Sequence, Timeout, Timestamp};
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
+#[cfg(feature = "std")]
+use crate::driver::token::Core as _;
 use crate::driver::token::{Input, Output, Transmit};
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::{ControlField, Header};
@@ -271,11 +276,12 @@ impl MasterHarness {
     }
 
     /// Poll the core once and drop the transmission it offers before writing any of it, as an I/O
-    /// loop whose write was cut short before its first byte
-    pub(crate) fn offer_unwritten(&mut self) {
-        let Output::Transmit { .. } = self.core.poll(self.now()) else {
+    /// loop whose write was cut short before its first byte, returning the frame it offered
+    pub(crate) fn offer_unwritten(&mut self) -> Vec<u8> {
+        let Output::Transmit { tx, .. } = self.core.poll(self.now()) else {
             panic!("expected a transmission");
         };
+        tx.chunk().bytes.to_vec()
     }
 
     /// Remove the association with the outstation at `address` and add another there with
@@ -498,6 +504,24 @@ impl MasterHarness {
         // the I/O loop has no use for the application either
         drop(self.core.remove_association(address));
         self.run_until_idle(&mut Progress::new("remove_association"));
+    }
+
+    /// Remove the association with the outstation at `address` without running the core
+    /// afterwards
+    pub(crate) fn remove_association_without_running(&mut self, address: EndpointAddress) {
+        drop(self.core.remove_association(address));
+    }
+
+    /// Run the core until it waits, as an I/O loop does after a handle message
+    pub(crate) fn run(&mut self) {
+        self.run_until_idle(&mut Progress::new("run"));
+    }
+
+    /// The span the core logs its input in: the task in progress's, if any. Only a test with a
+    /// per-thread subscriber, which needs std, can tell it from none
+    #[cfg(feature = "std")]
+    pub(crate) fn task_span(&mut self) -> Span {
+        self.core.parts().1.clone()
     }
 
     /// The requests and polls of the association with the outstation at `address`, which the test

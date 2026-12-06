@@ -315,23 +315,40 @@ fn an_unwritten_confirm_of_a_removed_associations_response_is_never_written() {
     assert_eq!(read.take(), Some(Err(removed.into())));
 }
 
-// catches a removal that leaves the task in progress waiting for an answer, rather than failing it
-// before the removal returns: a read and a link status check would fail only when their answer
-// came, or their deadline passed
+// catches a removal that leaves the task in progress as it was, rather than failing it before the
+// removal returns: a read and a link status check would fail only when their answer came, or
+// their deadline passed, and any of them, a staged request too, no sooner than the next poll
 #[test]
 fn removing_an_association_fails_its_task_in_progress_at_once() {
-    named_case("read", || {
+    named_case("waiting read", || {
         let (mut harness, mut seq) = started_association(AssociationConfig::default());
         let read = harness.read(class_0());
         harness.expect_write(&class_0_request(seq.increment()));
-        harness.remove_association(OUTSTATION);
+        harness.remove_association_without_running(OUTSTATION);
         assert_eq!(read.take(), Some(Err(removed())));
+    });
+    named_case("staged request", || {
+        let (mut harness, _) = started_association(AssociationConfig::default());
+        let command = harness.operate(CommandMode::SelectBeforeOperate, crob());
+        let Some(Transmission {
+            sent: Sent::Fragment(select),
+            ..
+        }) = harness.next_transmission()
+        else {
+            panic!("expected the SELECT");
+        };
+        // the echo of the SELECT, which stages the OPERATE
+        let echo = [&[0xC0 | (select[0] & 0x0F), 0x81, 0x00, 0x00], &select[2..]].concat();
+        harness.process_response_without_running(&echo);
+        harness.remove_association_without_running(OUTSTATION);
+        let removed = TaskErrorDetail::NoSuchAssociation(OUTSTATION);
+        assert_eq!(command.take(), Some(Err(removed.into())));
     });
     named_case("link status check", || {
         let (mut harness, _) = started_association(AssociationConfig::default());
         let check = harness.check_link_status();
         harness.expect_link_status_request();
-        harness.remove_association(OUTSTATION);
+        harness.remove_association_without_running(OUTSTATION);
         assert_eq!(check.take(), Some(Err(removed())));
     });
 }
@@ -385,6 +402,38 @@ fn another_associations_request_waits_out_the_removed_associations_deadline() {
     assert_eq!(other.take(), None);
 }
 
+// catches a removed read's response window that restarts its deadline at the removal, that ends
+// on another outstation's solicited response, or on an unsolicited response from another
+// outstation, or after its confirm: another association's queued read would go out before the
+// removed read's deadline, while the removed outstation may still answer
+#[test]
+fn a_removed_tasks_response_window_lasts_to_its_deadline_whatever_else_arrives() {
+    let mut harness = with_other();
+    let _read = harness.read(class_0());
+    harness.expect_write(&class_0_request(Sequence::default()));
+    let queued = harness.association(OTHER).read(class_0());
+    // input partway through the read's timeout, which the removal can take as the time it's made
+    harness.advance(Duration::from_millis(400));
+    let mut unsolicited = Sequence::default();
+    harness.process_response_from(OTHER, &unsol_null(unsolicited, false));
+    harness.expect_write_to(OTHER, &unsol_confirm(unsolicited));
+    harness.remove_association(OUTSTATION);
+
+    harness.advance(Duration::from_millis(50));
+    harness.process_response_from(OTHER, &empty_response(Sequence::default()));
+    harness.expect_nothing_sent();
+    harness.advance(Duration::from_millis(50));
+    unsolicited.increment();
+    harness.process_response_from(OTHER, &unsol_null(unsolicited, false));
+    harness.expect_write_to(OTHER, &unsol_confirm(unsolicited));
+
+    // the harness's response timeout of 1 s from the removed read's request
+    harness.expect_silence_for(Duration::from_millis(499));
+    harness.advance(Duration::from_millis(1));
+    harness.expect_write_to(OTHER, &class_0_request(Sequence::default()));
+    assert_eq!(queued.take(), None);
+}
+
 // catches a response window that doesn't end on the answer the removed task waited for: another
 // association's queued read would wait out the removed one's deadline after a link status answer
 // to a link check, or a malformed fragment that would have failed a read
@@ -420,24 +469,69 @@ fn with_other() -> MasterHarness {
     harness
 }
 
+/// A master whose read of its association waits, with a read of [`OTHER`] queued behind it, and
+/// an unsolicited response from [`OTHER`] handled, whose confirm is staged. Returns the reads
+fn anothers_confirm_staged_behind_a_read() -> (MasterHarness, [Slot<Result<(), TaskError>>; 2]) {
+    let mut harness = with_other();
+    let read = harness.read(class_0());
+    harness.expect_write(&class_0_request(Sequence::default()));
+    let queued = harness.association(OTHER).read(class_0());
+    harness.process_response_from_without_running(OTHER, &unsol_null(Sequence::default(), false));
+    (harness, [read, queued])
+}
+
 // catches a removal that drops another association's unsolicited confirm because the task the
 // master goes on with after it is the removed one's: the other outstation would never get the
-// confirm it asked for. Staged, and offered but not yet written
+// confirm it asked for. One that formats the confirm again, which changes its transport sequence,
+// so a frame offered and partly written would be finished with other bytes. And one that ends the
+// removed read's response window with its task: the queued read would go out right after the
+// confirm. Staged, and offered but not yet written
 #[test]
 fn removing_the_task_behind_anothers_unsolicited_confirm_keeps_the_confirm() {
     for offered in [false, true] {
-        let mut harness = with_other();
+        let (mut harness, [read, queued]) = anothers_confirm_staged_behind_a_read();
+        let before = if offered {
+            harness.offer_unwritten()
+        } else {
+            anothers_confirm_staged_behind_a_read().0.offer_unwritten()
+        };
+        harness.remove_association_without_running(OUTSTATION);
+
+        assert_eq!(read.take(), Some(Err(removed())), "offered: {offered}");
+        assert_eq!(harness.offer_unwritten(), before, "offered: {offered}");
+        harness.run();
+        harness.expect_write_to(OTHER, &unsol_confirm(Sequence::default()));
+        // the harness's response timeout of 1 s from the removed read's request
+        harness.expect_silence_for(Duration::from_millis(999));
+        harness.advance(Duration::from_millis(1));
+        harness.expect_write_to(OTHER, &class_0_request(Sequence::default()));
+        assert_eq!(queued.take(), None, "offered: {offered}");
+    }
+}
+
+// catches a removal that drops the removed association's unsolicited confirm and goes back to the
+// read behind it without failing it: the read's response would complete it, and reach the
+// association added at the address since. Staged, and offered but not yet written
+#[test]
+fn removing_an_association_fails_its_read_behind_its_own_unsolicited_confirm() {
+    for offered in [false, true] {
+        let mut harness = create_association(AssociationConfig::quiet());
         let read = harness.read(class_0());
-        harness.expect_write(&class_0_request(Sequence::default()));
-        let unsolicited = Sequence::default();
-        harness.process_response_from_without_running(OTHER, &unsol_null(unsolicited, false));
+        let read_seq = Sequence::default();
+        harness.expect_write(&class_0_request(read_seq));
+        harness.process_response_without_running(&unsol_null(Sequence::default(), false));
         if offered {
             harness.offer_unwritten();
         }
-        harness.remove_association(OUTSTATION);
+        let (mut read_events, mut assoc_events) =
+            replaced(&mut harness, AssociationConfig::quiet());
 
         assert_eq!(read.take(), Some(Err(removed())), "offered: {offered}");
-        harness.expect_write_to(OTHER, &unsol_confirm(unsolicited));
+        harness.expect_nothing_sent();
+        harness.process_response(&empty_response(read_seq));
+        harness.expect_nothing_sent();
+        assert_eq!(read_events.pop(), [], "offered: {offered}");
+        assert_eq!(assoc_events.pop(), [], "offered: {offered}");
     }
 }
 
@@ -466,4 +560,96 @@ fn a_poll_failed_in_progress_runs_again_one_period_after_it_failed() {
         panic!("expected the poll's read again");
     };
     assert_eq!(again.at, Duration::from_millis(20_500));
+}
+
+/// The removal tests that need a per-thread tracing subscriber, which needs std
+#[cfg(feature = "std")]
+mod spans {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use tracing::callsite::rebuild_interest_cache;
+    use tracing::span::{Attributes, Id, Record};
+    use tracing::subscriber::with_default;
+    use tracing::{Event, Metadata, Subscriber};
+
+    use super::with_other;
+    use crate::app::Sequence;
+    use crate::master::session::core_harness::MasterHarness;
+    use crate::master::tests::harness::requests::{
+        class_0, class_0_request, unsol_confirm, unsol_null,
+    };
+    use crate::master::tests::harness::OTHER;
+    use crate::master::tests::outcomes::OUTSTATION;
+
+    /// A subscriber that enables every span and records nothing, so a task's span has an id
+    #[derive(Default)]
+    struct EverySpan(AtomicU64);
+
+    impl Subscriber for EverySpan {
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            // ids start at 1
+            Id::from_u64(self.0.fetch_add(1, Ordering::Relaxed).saturating_add(1))
+        }
+
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+
+        fn event(&self, _: &Event<'_>) {}
+
+        fn enter(&self, _: &Id) {}
+
+        fn exit(&self, _: &Id) {}
+    }
+
+    /// A master with an association and another at [`OTHER`], whose read waits for its response
+    /// in a span with an id. A test on another thread that makes the span's callsite while this
+    /// thread's subscriber is set leaves the callsite disabled until its interest is rebuilt
+    fn reading_in_a_span() -> MasterHarness {
+        (0..10)
+            .find_map(|_| {
+                rebuild_interest_cache();
+                let mut harness = with_other();
+                // the read is failed by the removal, so its outcome is checked elsewhere
+                drop(harness.read(class_0()));
+                harness.expect_write(&class_0_request(Sequence::default()));
+                harness.task_span().id().is_some().then_some(harness)
+            })
+            .expect("the read's span has an id")
+    }
+
+    // catches a removal that leaves what it keeps without a task in the failed task's span: input
+    // from other outstations, and the confirms it needs, would be logged under the removed task
+    // until its response window ended. A read waiting for its response, and one behind another
+    // association's unsolicited confirm
+    #[test]
+    fn removing_an_association_drops_its_failed_tasks_span() {
+        for behind_confirm in [false, true] {
+            with_default(EverySpan::default(), || {
+                let mut harness = reading_in_a_span();
+                let unsolicited = Sequence::default();
+                if behind_confirm {
+                    harness.process_response_from_without_running(
+                        OTHER,
+                        &unsol_null(unsolicited, false),
+                    );
+                }
+                harness.remove_association_without_running(OUTSTATION);
+
+                assert_eq!(
+                    harness.task_span().id(),
+                    None,
+                    "behind a confirm: {behind_confirm}"
+                );
+                if behind_confirm {
+                    harness.run();
+                    harness.expect_write_to(OTHER, &unsol_confirm(unsolicited));
+                }
+            });
+        }
+    }
 }

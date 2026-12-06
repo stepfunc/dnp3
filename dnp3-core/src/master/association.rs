@@ -1281,7 +1281,9 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     /// Remove the association with `address`, failing its queued requests, and return its
     /// application
     pub(crate) fn remove(&mut self, address: EndpointAddress) -> Option<A> {
-        // what the last task left for the next entry would find no association, or another
+        // what the last task left for the next entry would find no association, or another. It
+        // goes first: a time sync that failed to start left the queue ahead of the requests still
+        // in it, and the next entry would have told its requester before running any of them
         match self.deferred.take() {
             Some(deferred) if deferred.address() == address => deferred.remove(),
             other => self.deferred = other,

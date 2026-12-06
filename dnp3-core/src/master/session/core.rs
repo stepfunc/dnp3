@@ -270,8 +270,10 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// in progress, if any, fails, and a transmission for it that wasn't all written is dropped,
     /// so the next poll offers what comes next: bytes of it already partly written should be
     /// finished, or the stream ended, first. A request already written keeps its response window:
-    /// the master sends nothing until the outstation answers it, or until the task's deadline,
-    /// and delivers nothing the answer carries
+    /// the master starts no request until that outstation answers with a response or a link
+    /// status reply, or sends a malformed fragment, or until the task's deadline, and delivers
+    /// nothing the answer carries. Confirms of unsolicited responses, and link-layer replies,
+    /// still go out meanwhile
     pub fn remove_association(&mut self, address: EndpointAddress) -> Option<A> {
         let app = self.associations.remove(address)?;
         self.phase.remove(address, &mut self.associations);

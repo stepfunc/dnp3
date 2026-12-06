@@ -85,7 +85,8 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     /// fails, and a transmission for it is dropped, even partly written, so the peer drops a
     /// fragment it got part of. A request already written keeps its response window, without its
     /// task. Dropping the confirm of an unsolicited response leaves what the master was doing as
-    /// it was, and another association's confirm is kept, though the task behind it fails
+    /// it was, and another association's confirm is kept, though the task behind it fails. What
+    /// is left without a task drops the failed task's span, so later input isn't logged under it
     pub(super) fn remove(
         &mut self,
         address: EndpointAddress,
@@ -93,7 +94,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     ) {
         let span = self.span().clone();
         let _span = span.enter();
-        self.state = match self.take() {
+        let state = match self.take() {
             State::Waiting(waiting, span) => {
                 State::Waiting(waiting.remove(address, associations), span)
             }
@@ -108,6 +109,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
             State::Idle => State::Idle,
             State::Finished => State::Finished,
         };
+        self.state = state.without_task_span();
     }
 
     /// The length of the fragment the transmission being sent carries, or none for a link status
@@ -315,6 +317,29 @@ enum State<A: MasterApplication, S: Completions> {
     Sending(Sending<A, S>, Span),
 }
 
+impl<A: MasterApplication, S: Completions> State<A, S> {
+    /// The state, with no span if it holds no task
+    fn without_task_span(self) -> Self {
+        let keep = |has_task: bool, span: Span| if has_task { span } else { Span::none() };
+        match self {
+            Self::Finished => Self::Finished,
+            Self::Idle => Self::Idle,
+            Self::Waiting(waiting, span) => {
+                let span = keep(waiting.has_task(), span);
+                Self::Waiting(waiting, span)
+            }
+            Self::Staged(staged, span) => {
+                let span = keep(staged.has_task(), span);
+                Self::Staged(staged, span)
+            }
+            Self::Sending(sending, span) => {
+                let span = keep(sending.tx.has_task(), span);
+                Self::Sending(sending, span)
+            }
+        }
+    }
+}
+
 /// What a transition of a task, or of input while no task is in progress, leads to
 enum Next<A: MasterApplication, S: Completions> {
     /// the task ended
@@ -441,7 +466,7 @@ enum Waiting<A: MasterApplication, S: Completions> {
         deadline: Deadline,
     },
     /// The association of a task that waited was removed, which failed the task: its request is
-    /// still unanswered, so the master sends nothing until the outstation at `link` answers, or
+    /// still unanswered, so the master starts no request until the outstation at `link` answers, or
     /// the deadline the task had
     Unanswered {
         link: EndpointAddress,
@@ -466,6 +491,14 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
             Self::Assembly { read, .. } => read.read.meta.dest().link,
             Self::AwaitLinkStatus { check, .. } => check.dest.link,
             Self::Unanswered { link, .. } => *link,
+        }
+    }
+
+    /// Whether a task waits, which it doesn't once its association was removed
+    fn has_task(&self) -> bool {
+        match self {
+            Self::AwaitFirst { .. } | Self::Assembly { .. } | Self::AwaitLinkStatus { .. } => true,
+            Self::Unanswered { .. } => false,
         }
     }
 
@@ -783,6 +816,16 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
         }
     }
 
+    /// Whether a task goes on with the transmission, which a confirm of an unsolicited response
+    /// may have none of
+    fn has_task(&self) -> bool {
+        match self {
+            Self::Fragment(FragmentTx::Confirm { then, .. }) => then.has_task(),
+            Self::Fragment(FragmentTx::Request { .. } | FragmentTx::NoResponse { .. })
+            | Self::LinkStatus { .. } => true,
+        }
+    }
+
     /// Settle the transmission as the association with `address` is removed. One for another
     /// association is kept, though a confirm no longer goes on with a task of the removed one.
     /// One for it is dropped, failing its task, and what follows goes on, which after the confirm
@@ -959,6 +1002,18 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
         }
     }
 
+    /// Whether a task goes on
+    fn has_task(&self) -> bool {
+        match self {
+            Self::Idle => false,
+            Self::Wait(waiting) => waiting.has_task(),
+            Self::Assemble(_)
+            | Self::FinishRead(_)
+            | Self::NonRead(..)
+            | Self::FailLinkCheck(_) => true,
+        }
+    }
+
     /// Fail the task it goes on with, if it's of the association with `address`, which was
     /// removed, leaving none
     fn remove(self, address: EndpointAddress, associations: &mut AssociationMap<A, S>) -> Self {
@@ -1098,7 +1153,6 @@ impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
             return Next::Finished;
         }
 
-        // a response for a removed association isn't processed, so it isn't confirmed
         let now = associations.now();
         let association = match associations.get_mut(self.meta.dest().link) {
             Ok(association) => association,

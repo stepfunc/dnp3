@@ -2244,6 +2244,30 @@ fn a_session_started_mid_request_drops_it_and_starts_over() {
     );
 }
 
+// catches a transmission kept by the removal of another association that starts over at its
+// first frame: the outstation would get the request's first segment twice, with a new sequence
+#[test]
+fn removing_another_association_mid_request_keeps_its_frame_progress() {
+    let _bound = WallClockBound::new();
+    let mut core = multi_frame_core(null());
+    let other = EndpointAddress::raw(2048);
+    core.add_association(
+        other,
+        None,
+        AssociationConfig::quiet(),
+        null(),
+        START.monotonic,
+    )
+    .unwrap();
+    let _rx = queue_forty_crobs(&mut core);
+    assert!(write_frame(&mut core, START).1);
+
+    assert!(core.remove_association(other).is_some());
+    let (second, more) = write_frame(&mut core, START);
+    // the second segment, sequence 1, neither FIR nor FIN
+    assert_eq!((transport_header(&second), more), (0x01, true));
+}
+
 /// The bytes of a chunk and where they go
 fn owned(chunk: Chunk<'_>) -> (Vec<u8>, PhysAddr) {
     (chunk.bytes.to_vec(), chunk.destination)
