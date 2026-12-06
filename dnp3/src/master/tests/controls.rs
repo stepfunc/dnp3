@@ -150,8 +150,7 @@ async fn disabling_fails_the_queued_operate_no_ack_and_one_made_while_disabled_i
 }
 
 // catches a driver that doesn't write a request spanning frames frame by frame as the core offers
-// them, such as one whose write progress carries over from one frame to the next, and a command
-// whose request goes out in parts that don't make up the whole
+// them, and a command whose request goes out in parts that don't make up the whole
 #[tokio::test(start_paused = true)]
 async fn a_command_spanning_frames_is_written_frame_by_frame_and_completes_on_its_response() {
     watchdog(async {

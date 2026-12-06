@@ -32,10 +32,6 @@ tokio-rustls = { version = "0.26.0", features = ["tls12"], default-features = fa
 # serial dependencies
 tokio-serial = { version = "5.5.0", default-features = false, optional = true }
 
-# only for the no-panic check, which sets --cfg dnp3_no_panic
-[target.'cfg(dnp3_no_panic)'.dev-dependencies]
-no-panic = "0.1"
-
 [dev-dependencies]
 sfio-tokio-mock-io = "0.2.0"
 tokio = { version = "1", features = ["test-util"] }

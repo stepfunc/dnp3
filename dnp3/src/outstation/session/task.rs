@@ -10,6 +10,7 @@ use crate::outstation::OutstationApplication;
 use crate::outstation::OutstationConfig;
 use dnp3_core::driver::Input;
 use dnp3_core::driver::Output;
+use dnp3_core::driver::ReadStep;
 use dnp3_core::driver::Transmit;
 use dnp3_core::driver::Wait;
 use dnp3_core::outstation::database::DatabaseOwner;
@@ -26,8 +27,8 @@ use tokio::sync::Notify;
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
 use crate::outstation::OutstationHandle;
-use crate::phys::{PhysLayer, WriteProgress};
-use crate::session::io::{read_arm, write_frames};
+use crate::phys::PhysLayer;
+use crate::session::io::{read_into, reply_timed_out, write_frames, write_reply};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
@@ -168,14 +169,10 @@ impl<A: OutstationApplication> OutstationTask<A> {
         let mut task = DropGuard::new(self, Self::abandon);
         // declared after the guard, so dropped before the session ends
         let mut cancel = pin!(cancel);
-        // how much of the bytes being written this connection has taken
-        let mut progress = WriteProgress::default();
         // unlike the master's, every step writes or waits, and both see a shutdown
         loop {
             let OutstationTask { core, driver, .. } = &mut *task;
-            if let ControlFlow::Break(val) =
-                driver.step(io, core, &mut progress, &mut cancel).await?
-            {
+            if let ControlFlow::Break(val) = driver.step(io, core, &mut cancel).await? {
                 return Ok(val);
             }
         }
@@ -219,14 +216,10 @@ struct Driver {
 impl Driver {
     /// Poll the core, write the transmission it offers or run its read arm, and hand it any input
     /// the read arm yields, unless `cancel` resolves first
-    ///
-    /// `progress` is how much of the bytes the connection has taken, kept from one step to the
-    /// next.
     async fn step<A: OutstationApplication, R, F: Future<Output = R>>(
         &mut self,
         io: &mut PhysLayer,
         core: &mut Core<A>,
-        progress: &mut WriteProgress,
         cancel: F,
     ) -> Result<ControlFlow<R>, RunError> {
         // a level changed while a transmission was written applies from the next one
@@ -235,12 +228,10 @@ impl Driver {
         let io_step = async {
             match core.poll(now(clock)) {
                 Output::Transmit { tx, .. } => {
-                    self.transmit(io, progress, tx).await?;
+                    self.transmit(io, tx).await?;
                     Ok(None)
                 }
-                Output::Wait { read, deadline, .. } => {
-                    self.wait(io, progress, read, deadline).await
-                }
+                Output::Wait { read, deadline, .. } => self.wait(io, read, deadline).await,
             }
         };
 
@@ -260,11 +251,10 @@ impl Driver {
         Ok(ControlFlow::Continue(()))
     }
 
-    /// Write the transmission whose first bytes `tx` offers, starting where `progress` says
+    /// Write the transmission whose first bytes `tx` offers
     async fn transmit<A: OutstationApplication>(
         &mut self,
         io: &mut PhysLayer,
-        progress: &mut WriteProgress,
         tx: Transmit<'_, Core<A>>,
     ) -> Result<(), RunError> {
         // a write can block on a peer that stops reading. Biased, so a shutdown or disable already
@@ -277,37 +267,61 @@ impl Driver {
         let write_result = tokio::select! {
             biased;
             stop = self.control.wait_for_stop() => return Err(stop.into()),
-            res = write_frames(io, progress, level, move || now(clock), tx) => res,
+            res = write_frames(io, level, move || now(clock), tx) => res,
         };
 
         write_result?;
         Ok(())
     }
 
-    /// Wait for the next handle message, timer deadline, input from the read arm `read`, or
-    /// database change.
+    /// Run the read arm `read` until it yields input, or until the next handle message, timer
+    /// deadline or database change
     ///
     /// Database wakeups are level-triggered hints: returning `Ok(None)` lets the next
     /// `Outstation::poll` re-check whether unsolicited events can be sent.
     async fn wait<'a, A: OutstationApplication>(
         &mut self,
         io: &mut PhysLayer,
-        progress: &mut WriteProgress,
-        read: Wait<'a, Core<A>>,
+        mut read: Wait<'a, Core<A>>,
         deadline: Option<MonotonicTime>,
     ) -> Result<Option<Input<'a, Core<A>>>, RunError> {
+        // a message already queued, and a deadline already passed, go before anything the read
+        // arm holds
+        if let Some(res) = self.control.try_next_message() {
+            res?;
+            return Ok(None);
+        }
+        if self.clock.has_passed(deadline) {
+            return Ok(None);
+        }
         let level = self.control.decode_level.physical;
-        // biased, so a handle message, and with it a shutdown, wins over input or a deadline. The
-        // read arm is raced as a whole, so a stalled link-layer reply doesn't hold them up
-        tokio::select! {
-            biased;
-            res = self.control.next_message() => {
-                res?;
-                Ok(None)
-            }
-            _ = self.clock.sleep_until(deadline) => Ok(None),
-            res = read_arm(io, progress, level, read) => Ok(Some(res?)),
-            _ = self.database_changes.notified() => Ok(None),
+        loop {
+            read = match read.step() {
+                // a reply is finished before anything else: only a stop, a replacing connection
+                // (the caller's race), or its wait's deadline ends it, and each ends the
+                // connection, so a write cut short is never followed by another. Other messages
+                // are taken while it waits
+                ReadStep::Reply { reply, .. } => tokio::select! {
+                    biased;
+                    stop = self.control.wait_for_stop() => return Err(stop.into()),
+                    _ = self.clock.sleep_until(deadline) => return Err(reply_timed_out()),
+                    res = write_reply(io, level, reply) => res?,
+                },
+                // biased, so a handle message, and with it a shutdown, wins over input or a
+                // deadline. A dropped read loses nothing: what was read stays in the core
+                ReadStep::Read { read, .. } => tokio::select! {
+                    biased;
+                    res = self.control.next_message() => {
+                        res?;
+                        return Ok(None);
+                    }
+                    _ = self.clock.sleep_until(deadline) => return Ok(None),
+                    res = read_into(io, level, read) => res?,
+                    _ = self.database_changes.notified() => return Ok(None),
+                },
+                ReadStep::Input { input, .. } => return Ok(Some(input)),
+                ReadStep::Close { fault, .. } => return Err(fault.into()),
+            };
         }
     }
 }
@@ -327,7 +341,18 @@ struct TaskControl {
 
 impl TaskControl {
     async fn next_message(&mut self) -> Result<(), StopReason> {
-        match self.messages.receive().await? {
+        let message = self.messages.receive().await?;
+        self.process(message)
+    }
+
+    /// Process the message already queued, if there is one
+    fn try_next_message(&mut self) -> Option<Result<(), StopReason>> {
+        let message = self.messages.try_receive()?;
+        Some(self.process(message))
+    }
+
+    fn process(&mut self, message: OutstationMessage) -> Result<(), StopReason> {
+        match message {
             OutstationMessage::Enable => {
                 tracing::info!("enable communication");
                 self.enabled = Enabled::Yes;

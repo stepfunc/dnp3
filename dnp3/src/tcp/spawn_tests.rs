@@ -20,7 +20,7 @@ use crate::master::{
     MasterChannelConfig, MasterConfig, NoReader, ReadHandler,
 };
 use crate::outstation::{OutstationConfig, OutstationHandle};
-use crate::phys::{PhysAddr, PhysLayer, WriteProgress};
+use crate::phys::{PhysAddr, PhysLayer};
 use crate::tcp::client::BLACK_HOLE;
 #[cfg(feature = "enable-tls")]
 use crate::tcp::tls::MinTlsVersion;
@@ -85,15 +85,9 @@ async fn read<const N: usize>(phys: &mut PhysLayer) -> [u8; N] {
 }
 
 async fn write(phys: &mut PhysLayer, bytes: &[u8]) {
-    let mut progress = WriteProgress::default();
-    phys.write_frame(
-        bytes,
-        PhysAddr::NONE,
-        &mut progress,
-        PhysDecodeLevel::Nothing,
-    )
-    .await
-    .unwrap();
+    phys.write_frame(bytes, PhysAddr::NONE, PhysDecodeLevel::Nothing)
+        .await
+        .unwrap();
 }
 
 async fn exchange(phys: &mut PhysLayer, request: &[u8], expected: &[u8]) {

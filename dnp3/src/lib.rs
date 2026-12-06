@@ -80,6 +80,3 @@ pub mod ffi;
 pub(crate) mod phys;
 pub(crate) mod session;
 pub(crate) mod util;
-
-#[cfg(all(test, dnp3_no_panic))]
-mod no_panic_check;

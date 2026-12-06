@@ -234,9 +234,8 @@ jobs:
           baseline-rev: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
   # Check that the parsers can't panic for any input, and the encoders, the outstation's event
   # buffer and deferred READ storage for any value, database and output buffer up to 16 MiB
-  # (dnp3-core/src/no_panic_check.rs, linked with std as dnp3 uses it), and the drivers' write
-  # progress (dnp3/src/no_panic_check.rs), with arithmetic overflow checks off
-  # as in release and on as in debug. The proof comes from the optimizer, so it depends on the
+  # (dnp3-core/src/no_panic_check.rs, linked with std as dnp3 uses it), with arithmetic overflow
+  # checks off as in release and on as in debug. The proof comes from the optimizer, so it depends on the
   # toolchain rust-toolchain.toml pins: a new one can lose an optimization and fail the link
   # without any change to the code. dnp3-core links with fat LTO: with thin LTO, whether a call
   # into core::str::from_utf8 is known not to unwind depends on what else the binary holds, and
@@ -266,19 +265,6 @@ jobs:
         env:
           RUSTFLAGS: --cfg dnp3_no_panic
           CARGO_PROFILE_RELEASE_LTO: fat
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
-          CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
-      - name: Link the drivers' write progress with the no-panic check
-        run: cargo test -p dnp3 --lib --release --no-run
-        env:
-          RUSTFLAGS: --cfg dnp3_no_panic
-          CARGO_PROFILE_RELEASE_LTO: thin
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
-      - name: Link it again with overflow checks on
-        run: cargo test -p dnp3 --lib --release --no-run
-        env:
-          RUSTFLAGS: --cfg dnp3_no_panic
-          CARGO_PROFILE_RELEASE_LTO: thin
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
           CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
   # Build the no_std crate for a target without the standard library, so nothing in it can use std

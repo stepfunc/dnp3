@@ -334,7 +334,7 @@ mod tests {
     use crate::link::LinkReadMode;
     use crate::master::session::task::MasterTask;
     use crate::master::MasterChannelConfig;
-    use crate::phys::{PhysLayer, WriteProgress};
+    use crate::phys::PhysLayer;
     use crate::util::lifecycle::Enabled;
     use crate::util::test_support::{MASTER_REPLY, OUTSTATION_REQUEST};
     use dnp3_core::driver::ReceiveConfig;
@@ -435,27 +435,6 @@ mod tests {
             result: result.map_err(|err| err.kind()),
             attempts: layer.send_attempts(),
             sent,
-        }
-    }
-
-    // catches a datagram frame write that is still marked started once the send completes, so
-    // that no later frame on the socket is logged
-    #[tokio::test]
-    async fn each_datagram_frame_write_leaves_its_progress_at_the_start() {
-        let (layer, mut remote) = UdpLayer::scripted(None, &[]);
-        let mut phys = PhysLayer::udp(layer);
-        let mut progress = WriteProgress::default();
-        for frame in [OUTSTATION_REQUEST, MASTER_REPLY] {
-            phys.write_frame(
-                &frame,
-                PhysAddr::from(peer()),
-                &mut progress,
-                PhysDecodeLevel::Nothing,
-            )
-            .await
-            .unwrap();
-            assert_eq!(progress, WriteProgress::default());
-            assert_eq!(remote.sent.try_recv().unwrap(), (frame.to_vec(), peer()));
         }
     }
 

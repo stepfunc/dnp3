@@ -7,8 +7,9 @@
 //! What a driver drives a master or outstation with
 //!
 //! A driver passes the time into every call that can act on it: a [`Now`] to `poll`, to an
-//! input's `handle` and to [`Transmit::written`], which may stamp what they send with wall time,
-//! and a [`MonotonicTime`] to the master's other calls. It loops: it calls the role's `poll`, which
+//! input's `handle` and to [`Transmit::written`], and a [`MonotonicTime`] to the master's other
+//! calls. Only the master's `poll` and its input's `handle` read a [`Now`]'s wall time, for a time
+//! sync. It loops: it calls the role's `poll`, which
 //! returns an [`Output`]:
 //!
 //! - On [`Output::Transmit`] it writes the bytes of one frame and calls [`Transmit::written`].
@@ -22,14 +23,9 @@
 //!   polls again.
 //!
 //! Each token borrows the role, so the steps can only be taken in the order the role hands them
-//! out, and dropping one loses nothing: the next poll offers the same bytes, and the read arm keeps
+//! out. A [`Transmit`] or a [`Reply`] offers the same bytes until its `written` is called, and
+//! dropping a token changes nothing: the next poll offers the same bytes, and the read arm keeps
 //! what it read.
-//!
-//! A driver whose write of a [`Transmit`] or a [`Reply`] is cancelled, such as by a timeout or by a
-//! message it must handle, either finishes that write before anything else, or keeps how many of
-//! the chunk's bytes were written, and any flush still owed, until it calls `written`: the next poll
-//! or step offers the same chunk again from its first byte, so writing it all again would send the
-//! written bytes twice.
 //!
 //! When its connection ends, the driver ends the role's session: the master's
 //! `end_session(reason, now)` fails the task in progress and the queued requests with the

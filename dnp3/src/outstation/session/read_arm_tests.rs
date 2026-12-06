@@ -4,14 +4,13 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! Tests of the driver's read arm over the outstation: the link-layer replies it writes and the
-//! input it yields when the driver drops it, or a token it returned, at any point; how a reply goes
-//! on the wire ahead of what the core transmits; and what the driver does with what the arm yields.
+//! Tests of the read arm over the outstation: the link-layer replies the driver writes and the
+//! input the arm yields after them, the races a stalled reply is and isn't part of, and what the
+//! driver does with what the arm yields.
 
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::task::Poll;
 use std::time::Duration;
 
 use dnp3_core::driver::{Input, LinkIdentity, MonotonicTime, Now, Output, ReadStep};
@@ -22,7 +21,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
 use super::task::{OutstationSetup, OutstationTask};
 use crate::app::measurement::{BinaryInput, Flags, Time};
-use crate::app::{BufferSize, Period, Timeout};
+use crate::app::{BufferSize, Timeout};
 use crate::decode::{DecodeLevel, PhysDecodeLevel};
 use crate::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
 use crate::outstation::database::{
@@ -30,10 +29,10 @@ use crate::outstation::database::{
     UpdateOptions,
 };
 use crate::outstation::{OutstationApplication, OutstationConfig, OutstationHandle, RestartDelay};
-use crate::phys::{PhysAddr, PhysLayer, WriteProgress};
-use crate::session::io::read_arm;
+use crate::phys::{PhysAddr, PhysLayer};
+use crate::session::io::write_reply;
 use crate::udp::OutstationUdpConfig;
-use crate::util::lifecycle::{Enabled, RunError};
+use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::test_support::{
     link_frame, outstation_builder, outstation_config, poll_once, segment_frame,
     spawn_null_outstation, transport_header, user_data, watchdog, NullApplication,
@@ -53,15 +52,8 @@ fn address(value: u16) -> EndpointAddress {
 const UNCONFIRMED_USER_DATA: u8 = 0x44;
 const CONFIRMED_USER_DATA: u8 = 0x53;
 const RESET_LINK_STATES: u8 = 0x40;
-const REQUEST_LINK_STATUS: u8 = 0x49;
 const ACK: u8 = 0x00;
-const LINK_STATUS: u8 = 0x0B;
 const FCB: u8 = 0x20;
-
-/// DELAY_MEASURE with sequence 0, short enough for its frame to fit the smallest duplex the tests
-/// use, and the response to it, with IIN1.7 (device restart) and a delay of 0 ms
-const REQUEST: [u8; 2] = [0xC0, 0x17];
-const RESPONSE: [u8; 10] = [0xC0, 0x81, 0x80, 0x00, 52, 2, 0x07, 0x01, 0x00, 0x00];
 
 /// an ACK from link address 1 to 1024, which the outstation ignores
 const ACK_TO_ANOTHER: [u8; 10] = [0x05, 0x64, 0x05, 0x00, 0x00, 0x04, 0x01, 0x00, 0x19, 0xA6];
@@ -187,193 +179,6 @@ fn buffer(
     drop(space.received(count, source));
 }
 
-/// A core whose link replies go to a peer that holds `capacity` unread bytes, and the frames it
-/// reads come from that peer
-struct ArmHarness {
-    core: Outstation<NullApplication, DatabaseOwner>,
-    io: PhysLayer,
-    peer: DuplexStream,
-    progress: WriteProgress,
-    now: Now,
-}
-
-impl ArmHarness {
-    fn new(capacity: usize) -> Self {
-        let (io, peer) = tokio::io::duplex(capacity);
-        Self {
-            core: new_core(&base_config(), STREAM),
-            io: PhysLayer::duplex(io),
-            peer,
-            progress: WriteProgress::default(),
-            now: at(Duration::ZERO),
-        }
-    }
-
-    async fn send(&mut self, frame: &[u8]) {
-        self.peer.write_all(frame).await.unwrap();
-    }
-
-    /// Poll the read arm once and drop it, returning true if it was still pending
-    fn arm_and_cancel(&mut self) -> bool {
-        let Output::Wait { read, .. } = self.core.poll(self.now) else {
-            panic!("expected the read arm");
-        };
-        let arm = read_arm(
-            &mut self.io,
-            &mut self.progress,
-            PhysDecodeLevel::Nothing,
-            read,
-        );
-        poll_once(pin!(arm)).is_pending()
-    }
-
-    /// Run the read arm, handling the input it yields, or return false if it waits for more
-    /// bytes instead
-    async fn arm(&mut self) -> bool {
-        let Output::Wait { read, .. } = self.core.poll(self.now) else {
-            panic!("expected the read arm");
-        };
-        let arm = read_arm(
-            &mut self.io,
-            &mut self.progress,
-            PhysDecodeLevel::Nothing,
-            read,
-        );
-        match tokio::time::timeout(Duration::from_secs(1), arm).await {
-            Ok(input) => {
-                input.unwrap().handle(self.now).await;
-                true
-            }
-            Err(_) => false,
-        }
-    }
-
-    /// The next `len` bytes the core wrote
-    async fn received(&mut self, len: usize) -> Vec<u8> {
-        let mut bytes = vec![0; len];
-        self.peer.read_exact(&mut bytes).await.unwrap();
-        bytes
-    }
-
-    fn nothing_more_received(&mut self) -> bool {
-        let mut byte = [0];
-        poll_once(pin!(self.peer.read(&mut byte))).is_pending()
-    }
-
-    /// The response the core transmits next
-    fn response(&mut self) -> Vec<u8> {
-        response(&mut self.core, self.now)
-    }
-
-    /// Reset the link with `resets` frames, whose ACKs the peer leaves unread, then cancel the
-    /// read arm while the ACK to confirmed user data carrying a READ waits on the peer
-    async fn cancel_ack(capacity: usize, resets: usize) -> Self {
-        let mut h = Self::new(capacity);
-        for _ in 0..resets {
-            h.send(&from_master(RESET_LINK_STATES)).await;
-            assert!(h.arm_and_cancel());
-        }
-        h.send(&confirmed(true, &REQUEST)).await;
-        assert!(h.arm_and_cancel());
-        h
-    }
-}
-
-/// The peer's buffer holds `capacity` bytes, which the core fills with `resets` ACKs and what fits
-/// of the ACK to the confirmed user data
-async fn fragment_is_delivered_once_after_cancelling_its_ack(capacity: usize, resets: usize) {
-    let mut h = ArmHarness::cancel_ack(capacity, resets).await;
-    let acks = reply(ACK).repeat(resets.saturating_add(1));
-    let (full, rest) = acks.split_at_checked(capacity).unwrap();
-
-    assert_eq!(h.received(full.len()).await, full);
-    assert!(h.arm().await);
-    assert_eq!(h.received(rest.len()).await, rest);
-    assert!(h.nothing_more_received());
-    assert_eq!(h.response(), RESPONSE);
-    assert!(!h.arm().await);
-}
-
-// catches an arm that hands over the input before its ACK is written, or that loses the ACK, or
-// the input, when it's dropped before any of the ACK is written
-#[tokio::test(start_paused = true)]
-async fn fragment_is_delivered_once_after_cancelling_an_ack_with_nothing_written() {
-    watchdog(fragment_is_delivered_once_after_cancelling_its_ack(20, 2)).await;
-}
-
-// catches an arm that writes a partly written ACK again from its start, or loses the input, when
-// it's dropped in the middle of the ACK
-#[tokio::test(start_paused = true)]
-async fn fragment_is_delivered_once_after_cancelling_a_partly_written_ack() {
-    watchdog(fragment_is_delivered_once_after_cancelling_its_ack(15, 1)).await;
-}
-
-// catches a repeated frame whose ACK was cancelled that the core takes for new user data and
-// delivers again
-#[tokio::test(start_paused = true)]
-async fn repeat_of_a_frame_whose_ack_was_cancelled_is_acked_without_redelivery() {
-    watchdog(async {
-        let mut h = ArmHarness::cancel_ack(15, 1).await;
-        // the master times out waiting for the ACK and repeats the frame
-        h.send(&confirmed(true, &REQUEST)).await;
-        let acks = reply(ACK).repeat(3);
-        let (full, rest) = acks.split_at_checked(15).unwrap();
-
-        assert_eq!(h.received(full.len()).await, full);
-        assert!(h.arm().await);
-        assert_eq!(h.response(), RESPONSE);
-        assert!(!h.arm().await);
-        assert_eq!(h.received(rest.len()).await, rest);
-        assert!(h.nothing_more_received());
-    })
-    .await;
-}
-
-// catches a link status request between the segments of a fragment whose reply, cancelled, is
-// lost or written again, or that is delivered more than once, or that ends the series
-#[tokio::test(start_paused = true)]
-async fn link_status_request_in_a_series_is_delivered_once_after_cancelling_its_reply() {
-    watchdog(async {
-        let mut h = ArmHarness::new(16);
-        h.send(&from_master(RESET_LINK_STATES)).await;
-        assert!(h.arm_and_cancel());
-        h.send(&segment(
-            UNCONFIRMED_USER_DATA,
-            true,
-            false,
-            0,
-            &REQUEST[..1],
-        ))
-        .await;
-        assert!(h.arm_and_cancel());
-        // the ACK leaves room for 6 bytes of the reply
-        h.send(&from_master(REQUEST_LINK_STATUS)).await;
-        assert!(h.arm_and_cancel());
-        h.send(&segment(
-            UNCONFIRMED_USER_DATA,
-            false,
-            true,
-            1,
-            &REQUEST[1..],
-        ))
-        .await;
-
-        let replies = [reply(ACK), reply(LINK_STATUS)].concat();
-        let (full, rest) = replies.split_at_checked(16).unwrap();
-        assert_eq!(h.received(full.len()).await, full);
-        // the link status request, which the core ignores
-        assert!(h.arm().await);
-        assert_eq!(h.received(rest.len()).await, rest);
-        assert!(h.nothing_more_received());
-        // the fragment the series carries
-        assert!(h.arm().await);
-        assert_eq!(h.response(), RESPONSE);
-        assert!(!h.arm().await);
-        assert!(h.nothing_more_received());
-    })
-    .await;
-}
-
 /// Feed `request` from the master at `source` to the core's read arm at `now`, and handle it
 fn run_request(
     core: &mut Outstation<NullApplication, DatabaseOwner>,
@@ -457,92 +262,72 @@ fn awaiting_unsolicited_confirm(
 /// confirm
 const DELAY_MEASURE: [u8; 2] = [0xC1, 0x17];
 
-// catches a reply that doesn't resume where it stopped when a `Transmit` offers it, or that the
-// staged retry goes ahead of; a reply that takes a transport sequence number, or a retry that
-// doesn't take the next one; a confirm timer armed when the reply, not the retry, is written; and an
-// input lost, or delivered twice, when the reply that held it up finishes in a transmission
+// catches a read arm that hands over the input before the replies it held up, or loses it; a
+// reply that takes a transport sequence number, or a retry that doesn't take the next one; and a
+// retry staged before the confirm times out, ahead of the response to a request already received
 #[tokio::test(start_paused = true)]
-async fn a_stalled_reply_goes_out_before_the_retry_it_held_up_and_its_input_after() {
+async fn a_reply_is_followed_by_its_input_and_the_retry_comes_at_the_next_poll() {
     watchdog(async {
         let start = at(Duration::ZERO);
         let (mut core, unsolicited) = awaiting_unsolicited_confirm(STREAM, PhysAddr::NONE, start);
-        let (io, mut peer) = tokio::io::duplex(15);
+        let (io, mut peer) = tokio::io::duplex(64);
         let mut io = PhysLayer::duplex(io);
-        let mut progress = WriteProgress::default();
+        let level = PhysDecodeLevel::Nothing;
 
-        // the ACK to the confirmed request is cut short
+        // DELAY_MEASURE in confirmed user data, which the core ACKs, then hands over
         let frames = [
             from_master(RESET_LINK_STATES),
             confirmed(true, &DELAY_MEASURE),
         ]
         .concat();
         buffer(&mut core, start, &frames, PhysAddr::NONE);
+        let now = at(Duration::from_secs(1));
         {
-            let Output::Wait { read, .. } = core.poll(at(Duration::from_secs(1))) else {
+            let Output::Wait { mut read, .. } = core.poll(now) else {
                 panic!("expected the read arm");
             };
-            let arm = read_arm(&mut io, &mut progress, PhysDecodeLevel::Nothing, read);
-            assert!(poll_once(pin!(arm)).is_pending());
+            let input = loop {
+                read = match read.step() {
+                    ReadStep::Reply { reply, .. } => {
+                        write_reply(&mut io, level, reply).await.unwrap()
+                    }
+                    ReadStep::Input { input, .. } => break input,
+                    step => panic!("unexpected {step:?}"),
+                };
+            };
+            input.handle(now).await;
         }
         let ack = reply(ACK);
-        let mut received = [0; 15];
-        peer.read_exact(&mut received).await.unwrap();
-        assert_eq!(received, [&ack[..], &ack[..5]].concat()[..]);
+        let mut acks = [0; 20];
+        peer.read_exact(&mut acks).await.unwrap();
+        assert_eq!(acks, [&ack[..], &ack[..]].concat()[..]);
 
-        // the confirm times out, so the retry is staged behind the rest of the ACK
-        let timeout = at(Duration::from_secs(5));
-        let Output::Transmit { tx, .. } = core.poll(timeout) else {
-            panic!("expected the reply");
-        };
-        let chunk = tx.chunk();
-        let (written, read) = tokio::join!(
-            io.write_frame(
-                chunk.bytes(),
-                chunk.destination(),
-                &mut progress,
-                PhysDecodeLevel::Nothing
-            ),
-            peer.read_exact(&mut received[..5])
-        );
-        written.unwrap();
-        read.unwrap();
-        assert_eq!(received[..5], ack[5..]);
-        let tx = tx.written(timeout).expect("the retry after the reply");
-
-        let retry = tx.chunk().bytes().to_vec();
-        let (header, data) = user_data(&retry).expect("a response");
-        assert_eq!(data, unsolicited.1);
-        // FIR and FIN, and the next transport sequence number
+        // the response, before the confirm times out
+        let frames = transmission(&mut core, now);
+        assert_eq!(frames.len(), 1);
+        let (response_header, response) = user_data(&frames[0].0).expect("a response");
+        assert_eq!(response[..2], [0xC1, 0x81]);
         assert_eq!(
-            header,
+            response_header,
             transport_header(true, true, unsolicited.0.wrapping_add(1) & 0x3F)
         );
-        let sent = at(Duration::from_secs(6));
-        assert!(tx.written(sent).is_none());
-        let Output::Wait { deadline, .. } = core.poll(sent) else {
+        let Output::Wait { deadline, .. } = core.poll(now) else {
             panic!("expected the confirm wait");
         };
         assert_eq!(
             deadline,
-            Some(MonotonicTime::from_elapsed(Duration::from_secs(11)))
+            Some(MonotonicTime::from_elapsed(Duration::from_secs(5)))
         );
 
-        // then the request the ACK confirmed is handled, once
-        {
-            let Output::Wait { read, .. } = core.poll(sent) else {
-                panic!("expected the read arm");
-            };
-            let input = read_arm(&mut io, &mut progress, PhysDecodeLevel::Nothing, read)
-                .await
-                .unwrap();
-            input.handle(sent).await;
-        }
-        assert_eq!(response(&mut core, sent)[..2], [0xC1, 0x81]);
-        let Output::Wait { read, .. } = core.poll(sent) else {
-            panic!("expected the read arm");
-        };
-        let arm = read_arm(&mut io, &mut progress, PhysDecodeLevel::Nothing, read);
-        assert!(poll_once(pin!(arm)).is_pending());
+        // then the retry, at the poll after the confirm times out, with the next sequence number
+        let frames = transmission(&mut core, at(Duration::from_secs(5)));
+        assert_eq!(frames.len(), 1);
+        let (header, data) = user_data(&frames[0].0).expect("a response");
+        assert_eq!(data, unsolicited.1);
+        assert_eq!(
+            header,
+            transport_header(true, true, unsolicited.0.wrapping_add(2) & 0x3F)
+        );
     })
     .await;
 }
@@ -632,8 +417,8 @@ fn new_task<A: OutstationApplication>(
 }
 
 // catches a reset on replacement that keeps the core's reply, which the new connection would get
-// before its own first frame (the write progress is new, so the whole ACK), or that keeps the input
-// the reply held up, which the new connection would deliver: here a cold restart
+// before its own first frame, or that keeps the input the reply held up, which the new connection
+// would deliver: here a cold restart
 #[tokio::test(start_paused = true)]
 async fn a_replacement_drops_a_half_written_ack_and_the_input_it_held_up() {
     watchdog(async {
@@ -701,63 +486,123 @@ async fn read_frame(peer: &mut DuplexStream) -> Vec<u8> {
     frame
 }
 
-// catches a driver whose read arm and transmissions don't share the connection's write progress,
-// such as one that gives each wait a fresh one: the ACK the peer took part of before the confirm
-// timed out would go out again from its start, ahead of the retry
-#[tokio::test(start_paused = true)]
-async fn an_ack_cut_short_by_a_confirm_timeout_resumes_ahead_of_the_retry_and_the_response() {
-    watchdog(async {
-        let (mut task, handle) = new_task(true, NullApplication);
-        handle.transaction(|db| {
-            db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
-        });
-        let (stream, mut peer) = tokio::io::duplex(15);
-        let _driver = tokio::spawn(async move {
-            let mut phys = PhysLayer::duplex(stream);
-            task.run(&mut phys, None).await
-        });
+/// A task whose unsolicited response carrying binary input 0's event waits for its confirm, which
+/// times out 5 s after the start, over a duplex that holds 15 unread bytes, with its handle, the
+/// peer, the data of the unsolicited response and the run, which ends the session
+async fn awaiting_confirm_over_a_small_duplex() -> (
+    OutstationHandle,
+    DuplexStream,
+    Vec<u8>,
+    tokio::task::JoinHandle<RunError>,
+) {
+    let (mut task, handle) = new_task(true, NullApplication);
+    handle.transaction(|db| {
+        db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
+    });
+    let (stream, mut peer) = tokio::io::duplex(15);
+    let driver = tokio::spawn(async move {
+        let mut phys = PhysLayer::duplex(stream);
+        task.run(&mut phys, None).await
+    });
 
-        // the null unsolicited response, confirmed, then unsolicited responses enabled for class 1
-        read_frame(&mut peer).await;
-        let confirm = segment(UNCONFIRMED_USER_DATA, true, true, 0, &[0xD0, 0x00]);
-        peer.write_all(&confirm).await.unwrap();
-        let enable = [0xC0, 0x14, 60, 2, 0x06];
-        peer.write_all(&segment(UNCONFIRMED_USER_DATA, true, true, 1, &enable))
+    // the null unsolicited response, confirmed, then unsolicited responses enabled for class 1
+    read_frame(&mut peer).await;
+    let confirm = segment(UNCONFIRMED_USER_DATA, true, true, 0, &[0xD0, 0x00]);
+    peer.write_all(&confirm).await.unwrap();
+    let enable = [0xC0, 0x14, 60, 2, 0x06];
+    peer.write_all(&segment(UNCONFIRMED_USER_DATA, true, true, 1, &enable))
+        .await
+        .unwrap();
+    let response = user_data(&read_frame(&mut peer).await).unwrap();
+    assert_eq!(response.1, [0xC0, 0x81, 0x80, 0x00]);
+    // binary input 0's event in an unsolicited response, which the peer doesn't confirm
+    handle.transaction(|db| {
+        db.update(
+            0,
+            &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
+            UpdateOptions::default(),
+        );
+    });
+    let unsolicited = user_data(&read_frame(&mut peer).await).unwrap();
+    assert_eq!(unsolicited.1[..2], [0xF1, 0x82]);
+    (handle, peer, unsolicited.1, driver)
+}
+
+/// Send DELAY_MEASURE in confirmed user data after a link reset, and give the task time to write
+/// what fits of the two ACKs: all of the first and half of the second
+async fn stall_an_ack(peer: &mut DuplexStream) {
+    let frames = [
+        from_master(RESET_LINK_STATES),
+        confirmed(true, &DELAY_MEASURE),
+    ]
+    .concat();
+    peer.write_all(&frames).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(10)).await;
+}
+
+// catches a driver that cancels a stalled reply for a handle message and writes it again from its
+// start, so the peer gets its first bytes twice; and one that loses the input the reply held up,
+// or handles it after the confirm timeout's retry
+#[tokio::test(start_paused = true)]
+async fn a_stalled_ack_outlasts_a_handle_message_and_its_input_goes_before_the_retry() {
+    watchdog(async {
+        let (handle, mut peer, unsolicited, driver) = awaiting_confirm_over_a_small_duplex().await;
+        stall_an_ack(&mut peer).await;
+        handle
+            .set_decode_level(DecodeLevel::nothing())
             .await
             .unwrap();
-        let response = user_data(&read_frame(&mut peer).await).unwrap();
-        assert_eq!(response.1, [0xC0, 0x81, 0x80, 0x00]);
-        // binary input 0's event in an unsolicited response, which the peer doesn't confirm
-        handle.transaction(|db| {
-            db.update(
-                0,
-                &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
-                UpdateOptions::default(),
-            );
-        });
-        let unsolicited = user_data(&read_frame(&mut peer).await).unwrap();
-        assert_eq!(unsolicited.1[..2], [0xF1, 0x82]);
-
-        // the ACK to the confirmed request fits only in part, and the peer reads nothing more
-        // until the confirm has timed out and the retry is due
-        let frames = [
-            from_master(RESET_LINK_STATES),
-            confirmed(true, &DELAY_MEASURE),
-        ]
-        .concat();
-        peer.write_all(&frames).await.unwrap();
-        tokio::time::sleep(Duration::from_secs(30)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!driver.is_finished());
 
         let ack = reply(ACK);
         let mut acks = [0; 20];
         peer.read_exact(&mut acks).await.unwrap();
         assert_eq!(acks, [&ack[..], &ack[..]].concat()[..]);
-        let retry = user_data(&read_frame(&mut peer).await).unwrap();
-        assert_eq!(retry.1, unsolicited.1);
         let response = user_data(&read_frame(&mut peer).await).unwrap();
         assert_eq!(response.1[..2], [0xC1, 0x81]);
+        // then the retry, once the confirm times out
+        let retry = user_data(&read_frame(&mut peer).await).unwrap();
+        assert_eq!(retry.1, unsolicited);
+        assert!(!driver.is_finished());
     })
     .await;
+}
+
+// catches a driver that doesn't race a stalled reply against the wait's deadline, so a peer that
+// stops reading holds up the confirm timeout forever, or that goes on with the connection once
+// the deadline cut the reply short, which would write the next frame after half a reply
+#[tokio::test(start_paused = true)]
+async fn a_reply_still_stalled_at_the_deadline_ends_the_connection() {
+    watchdog(async {
+        let (_handle, mut peer, _, driver) = awaiting_confirm_over_a_small_duplex().await;
+        stall_an_ack(&mut peer).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let timed_out = RunError::Io(std::io::ErrorKind::TimedOut.into());
+        assert_eq!(driver.await.unwrap(), timed_out);
+    })
+    .await;
+}
+
+// catches a driver that writes a stalled reply under no race at all, so a shutdown or a disable
+// waits for a peer that may never read
+#[tokio::test(start_paused = true)]
+async fn a_stalled_reply_is_cancelled_by_a_shutdown_and_a_disable() {
+    for expected in [StopReason::Shutdown, StopReason::Disable] {
+        watchdog(async move {
+            let (handle, mut peer, _, driver) = awaiting_confirm_over_a_small_duplex().await;
+            stall_an_ack(&mut peer).await;
+            assert!(!driver.is_finished());
+            match expected {
+                StopReason::Shutdown => handle.shutdown(),
+                StopReason::Disable => handle.disable().await.unwrap(),
+            }
+            // at once, not at the deadline, which would end the run too
+            let stopped = tokio::time::timeout(Duration::from_millis(100), driver).await;
+            assert_eq!(stopped.unwrap().unwrap(), RunError::Stop(expected));
+        })
+        .await;
+    }
 }
 
 // catches a read arm that ignores the fault it reads under `LinkErrorMode::Close`, or a driver that
@@ -778,341 +623,4 @@ async fn a_malformed_frame_ends_the_session_with_its_link_fault() {
         assert_eq!(driver.await.unwrap(), RunError::Link(fault));
     })
     .await;
-}
-
-/// Properties of a link-layer reply the read arm writes to a stream with little room, when the
-/// driver drops the arm, or the token it lends, at arbitrary points:
-///
-/// - `a_reply_resumes_where_a_cancelled_arm_stopped`: the peer receives every byte of the reply
-///   once and in order, and the arm yields the input the reply answers once, after it: once
-///   during the steps or, if not then, once when run to completion, and never after.
-/// - `a_transmission_follows_the_whole_reply`: a transmission staged while the reply waits goes
-///   out after the rest of the reply, whose input, left ready by a dropped future that would have
-///   handled it, is yielded once after that.
-///
-/// The oracle compares what the peer received with the reply, and the reply followed by the
-/// transmission's frame, and counts the inputs the arm yields; it's independent of the write
-/// progress the arm keeps. Each case draws a duplex of 1 to 12 bytes and up to 15 steps that each
-/// either run the arm, polled up to 3 times and then dropped (0 drops the token without running
-/// it), or let the peer read up to 12 bytes; so the reply is untouched, partly written or done when
-/// the steps end. The transmission is a link status request that the keep-alive timer stages, and
-/// the peer reads up to 16 bytes after each of its stalled polls. The reply answers a link status
-/// request, which the core ignores, so only the arm's yields count it. A duplex isn't flushed:
-/// `tls::read_arm_resumes_a_cancelled_flush_of_a_reply` pins a pending flush. Each case runs under
-/// the watchdog, since a call that loops forever inside one poll would otherwise hang the test.
-mod properties {
-    use std::pin::Pin;
-    use std::task::{Context, Waker};
-
-    use proptest::prelude::*;
-    use tokio::io::{AsyncRead, ReadBuf};
-
-    use super::*;
-
-    #[derive(Copy, Clone, Debug)]
-    enum Step {
-        /// poll the arm this many times, then drop it
-        Attempt(usize),
-        /// the peer reads up to this many bytes
-        Drain(usize),
-    }
-
-    fn step() -> impl Strategy<Value = Step> {
-        prop_oneof![
-            (0usize..=3).prop_map(Step::Attempt),
-            (1usize..=12).prop_map(Step::Drain),
-        ]
-    }
-
-    /// read up to `max` bytes the peer has been sent, without waiting
-    fn drain(peer: &mut DuplexStream, max: usize, received: &mut Vec<u8>) {
-        let mut buffer = [0; 16];
-        let mut buf = ReadBuf::new(&mut buffer[..max.min(16)]);
-        let poll = Pin::new(peer).poll_read(&mut Context::from_waker(Waker::noop()), &mut buf);
-        if let Poll::Ready(Ok(())) = poll {
-            received.extend_from_slice(buf.filled());
-        }
-    }
-
-    /// Run a case on its own runtime under the [`watchdog`], returning its result to proptest
-    fn guarded<F: FnOnce() -> Result<(), TestCaseError>>(case: F) -> Result<(), TestCaseError> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .map_err(|err| TestCaseError::fail(err.to_string()))?;
-        runtime.block_on(async {
-            let mut result = Ok(());
-            watchdog(tokio::task::unconstrained(async { result = case() })).await;
-            result
-        })
-    }
-
-    /// A core whose keep-alive is due 10 s after it starts, holding a link status request from
-    /// the master, and the stream its replies go to
-    struct Case {
-        core: Outstation<NullApplication, DatabaseOwner>,
-        io: PhysLayer,
-        peer: DuplexStream,
-        progress: WriteProgress,
-        received: Vec<u8>,
-    }
-
-    /// the core's time while the arm runs
-    const START: Duration = Duration::ZERO;
-    /// when the keep-alive is due
-    const KEEP_ALIVE: Duration = Duration::from_secs(10);
-
-    impl Case {
-        fn new(capacity: usize) -> Self {
-            let config = base_config().keep_alive(Some(Period::saturating(KEEP_ALIVE)));
-            let mut core = new_core(&config, STREAM);
-            buffer(
-                &mut core,
-                at(START),
-                &from_master(REQUEST_LINK_STATUS),
-                PhysAddr::NONE,
-            );
-            // the reply is formatted, and its token dropped
-            let Output::Wait { read, .. } = core.poll(at(START)) else {
-                panic!("expected the read arm");
-            };
-            assert!(matches!(read.step(), ReadStep::Reply { .. }));
-            let (io, peer) = tokio::io::duplex(capacity);
-            Self {
-                core,
-                io: PhysLayer::duplex(io),
-                peer,
-                progress: WriteProgress::default(),
-                received: Vec::new(),
-            }
-        }
-
-        /// Run the read arm, polled up to `polls` times, handling the input it yields if `handle`
-        /// and otherwise dropping the future that would handle it. Returns whether it yielded
-        /// input
-        fn attempt(&mut self, polls: usize, handle: bool) -> Result<bool, TestCaseError> {
-            let Output::Wait { read, .. } = self.core.poll(at(START)) else {
-                return Err(TestCaseError::fail("expected the read arm"));
-            };
-            let mut arm = pin!(read_arm(
-                &mut self.io,
-                &mut self.progress,
-                PhysDecodeLevel::Nothing,
-                read
-            ));
-            for _ in 0..polls {
-                if let Poll::Ready(result) = poll_once(arm.as_mut()) {
-                    let Ok(input) = result else {
-                        return Err(TestCaseError::fail("the arm failed"));
-                    };
-                    let handling = input.handle(at(START));
-                    if handle {
-                        prop_assert!(poll_once(pin!(handling)).is_ready());
-                    }
-                    // otherwise the future is dropped before it's polled, which leaves the input
-                    // ready
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        }
-
-        fn drain(&mut self, max: usize) {
-            drain(&mut self.peer, max, &mut self.received);
-        }
-
-        /// Take `steps`, checking after each that the peer received a part of the reply, and
-        /// return how many inputs the arm yielded
-        fn steps(&mut self, steps: Vec<Step>, handle: bool) -> Result<usize, TestCaseError> {
-            let expected = reply(LINK_STATUS);
-            let mut yields: usize = 0;
-            for step in steps {
-                match step {
-                    Step::Attempt(polls) => {
-                        if self.attempt(polls, handle)? {
-                            yields = yields.saturating_add(1);
-                        }
-                    }
-                    Step::Drain(max) => self.drain(max),
-                }
-                prop_assert!(expected.starts_with(&self.received), "{:?}", self.received);
-            }
-            Ok(yields)
-        }
-
-        /// Run the arm, letting the peer read after each poll, until it yields input
-        fn until_input(&mut self, handle: bool) -> Result<(), TestCaseError> {
-            for _ in 0..64 {
-                if self.attempt(1, handle)? {
-                    return Ok(());
-                }
-                self.drain(16);
-            }
-            Err(TestCaseError::fail("the arm yielded no input"))
-        }
-
-        /// The arm waits for more bytes, and yields nothing
-        fn no_more_input(&mut self) -> Result<(), TestCaseError> {
-            for _ in 0..2 {
-                prop_assert!(!self.attempt(2, true)?);
-            }
-            Ok(())
-        }
-    }
-
-    fn resume_after_cancellations(capacity: usize, steps: Vec<Step>) -> Result<(), TestCaseError> {
-        let mut case = Case::new(capacity);
-        let mut yields = case.steps(steps, true)?;
-        if yields == 0 {
-            case.until_input(true)?;
-            yields = 1;
-        }
-        prop_assert_eq!(yields, 1);
-        case.no_more_input()?;
-        for _ in 0..2 {
-            case.drain(16);
-        }
-        prop_assert_eq!(case.received, reply(LINK_STATUS));
-        Ok(())
-    }
-
-    fn transmit_after_cancellations(
-        capacity: usize,
-        steps: Vec<Step>,
-    ) -> Result<(), TestCaseError> {
-        let mut case = Case::new(capacity);
-        // input the arm yields isn't handled, which leaves it ready
-        case.steps(steps, false)?;
-
-        let later = at(KEEP_ALIVE);
-        let Case {
-            core,
-            io,
-            peer,
-            progress,
-            received,
-        } = &mut case;
-        let Output::Transmit { tx, .. } = core.poll(later) else {
-            return Err(TestCaseError::fail("expected a transmission"));
-        };
-        let mut next = Some(tx);
-        while let Some(tx) = next {
-            {
-                let chunk = tx.chunk();
-                let mut write = pin!(io.write_frame(
-                    chunk.bytes(),
-                    chunk.destination(),
-                    progress,
-                    PhysDecodeLevel::Nothing
-                ));
-                let mut finished = false;
-                for _ in 0..64 {
-                    if let Poll::Ready(result) = poll_once(write.as_mut()) {
-                        prop_assert!(result.is_ok());
-                        finished = true;
-                        break;
-                    }
-                    drain(peer, 16, received);
-                }
-                prop_assert!(finished);
-            }
-            next = tx.written(later);
-        }
-        for _ in 0..2 {
-            drain(peer, 16, received);
-        }
-        prop_assert_eq!(
-            &*received,
-            &[reply(LINK_STATUS), reply(REQUEST_LINK_STATUS)].concat()
-        );
-
-        case.until_input(true)?;
-        case.no_more_input()
-    }
-
-    proptest! {
-        #![proptest_config(crate::util::test_support::proptest_config(128))]
-
-        /// However often the read arm is dropped while it writes a reply to a stream with little
-        /// room, the peer receives the reply once and the arm yields its input once
-        #[test]
-        fn a_reply_resumes_where_a_cancelled_arm_stopped(
-            capacity in 1usize..=12,
-            steps in prop::collection::vec(step(), 0..16),
-        ) {
-            guarded(|| resume_after_cancellations(capacity, steps))?;
-        }
-
-        /// However often the read arm is dropped while it writes a reply, a transmission staged
-        /// after it sends the rest of the reply before its own frame, and the input follows
-        #[test]
-        fn a_transmission_follows_the_whole_reply(
-            capacity in 1usize..=12,
-            steps in prop::collection::vec(step(), 0..16),
-        ) {
-            guarded(|| transmit_after_cancellations(capacity, steps))?;
-        }
-    }
-}
-
-#[cfg(feature = "enable-tls")]
-mod tls {
-    use super::*;
-    use crate::phys::Socket;
-    use crate::util::test_support::tls::bounded_duplex;
-
-    // a frame whose ciphertext doesn't fit the duplex
-    const FRAME: [u8; 292] = [0xAB; 292];
-
-    // catches a read arm that, resumed after it was dropped while flushing a reply, writes the
-    // reply again, or that hands over the input before the flush completes
-    #[tokio::test]
-    async fn read_arm_resumes_a_cancelled_flush_of_a_reply() {
-        watchdog(async {
-            let (mut client, mut server) = bounded_duplex().await;
-            // ciphertext the server hasn't read fills the duplex
-            assert!(matches!(
-                poll_once(pin!(client.write_all(&FRAME))),
-                Poll::Ready(Ok(()))
-            ));
-            let mut io = DuplexStream::into_tls_phys(tokio_rustls::TlsStream::from(client));
-            let now = at(Duration::ZERO);
-            let mut core = new_core(&base_config(), STREAM);
-            buffer(
-                &mut core,
-                now,
-                &from_master(REQUEST_LINK_STATUS),
-                PhysAddr::NONE,
-            );
-            let mut progress = WriteProgress::default();
-
-            // rustls takes the reply, which can't be flushed until the server reads
-            {
-                let Output::Wait { read, .. } = core.poll(now) else {
-                    panic!("expected the read arm");
-                };
-                let arm = read_arm(&mut io, &mut progress, PhysDecodeLevel::Nothing, read);
-                assert!(poll_once(pin!(arm)).is_pending());
-            }
-
-            let mut received = [0; FRAME.len() + 10];
-            let Output::Wait { read, .. } = core.poll(now) else {
-                panic!("expected the read arm");
-            };
-            let (input, read) = tokio::join!(
-                read_arm(&mut io, &mut progress, PhysDecodeLevel::Nothing, read),
-                server.read_exact(&mut received)
-            );
-            drop(input.unwrap());
-            read.unwrap();
-            assert_eq!(
-                received.as_slice(),
-                [&FRAME[..], &reply(LINK_STATUS)].concat()
-            );
-
-            // the flush didn't send the reply a second time
-            let mut more = [0; 1];
-            assert!(poll_once(pin!(server.read(&mut more))).is_pending());
-        })
-        .await;
-    }
 }
