@@ -343,9 +343,8 @@ impl<A: MasterApplication, S: Completions> Next<A, S> {
     ) -> Self {
         match confirm {
             Some(control) => Self::Staged(StagedTx::Fragment(FragmentTx::Confirm {
-                to,
+                of: Confirmed::Task(to),
                 control,
-                accepted: None,
                 then,
             })),
             // input ran the application's callbacks since the master was entered
@@ -363,9 +362,8 @@ impl<A: MasterApplication, S: Completions> Next<A, S> {
         match confirm {
             Some(UnsolicitedConfirm { control, accepted }) => {
                 Self::Staged(StagedTx::Fragment(FragmentTx::Confirm {
-                    to: accepted.dest(),
+                    of: Confirmed::Unsolicited(accepted),
                     control,
-                    accepted: Some(accepted),
                     then,
                 }))
             }
@@ -776,7 +774,7 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
     fn withdraw(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) -> Next<A, S> {
         match self {
             Self::Fragment(FragmentTx::Confirm {
-                accepted: Some(_),
+                of: Confirmed::Unsolicited(_),
                 then,
                 ..
             }) => then.proceed(associations, NextRun::FromEntry),
@@ -814,14 +812,22 @@ enum FragmentTx<A: MasterApplication, S: Completions> {
         task: Started<CommandNoAckTask<TaskSink<S>>>,
         seq: Sequence,
     },
-    /// a confirm of a task's response, or of an unsolicited response `accepted` by the association
-    /// registered then, which isn't the task's
+    /// a confirm of what `of` says, after which `then` goes on
     Confirm {
-        to: FragmentAddr,
+        of: Confirmed,
         control: ControlField,
-        accepted: Option<RegisteredDest>,
         then: Then<A, S>,
     },
+}
+
+/// What a confirm confirms
+#[derive(Copy, Clone)]
+enum Confirmed {
+    /// the response to the task that goes on after it, from the outstation at this address
+    Task(FragmentAddr),
+    /// an unsolicited response, which the association registered so accepted, which isn't the
+    /// task's, if any
+    Unsolicited(RegisteredDest),
 }
 
 impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
@@ -855,7 +861,14 @@ impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
         match self {
             Self::Request { task, .. } => task.meta.dest(),
             Self::NoResponse { task, .. } => task.meta.dest(),
-            Self::Confirm { to, .. } => *to,
+            Self::Confirm {
+                of: Confirmed::Task(to),
+                ..
+            } => *to,
+            Self::Confirm {
+                of: Confirmed::Unsolicited(accepted),
+                ..
+            } => accepted.dest(),
         }
     }
 
@@ -891,7 +904,7 @@ impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
             Self::Request { task, .. } => Some(task.meta.id()),
             Self::NoResponse { task, .. } => Some(task.meta.id()),
             Self::Confirm {
-                accepted: Some(accepted),
+                of: Confirmed::Unsolicited(accepted),
                 ..
             } => Some(*accepted),
             Self::Confirm { then, .. } => then.registration(),
