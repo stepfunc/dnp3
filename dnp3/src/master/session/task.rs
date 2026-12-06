@@ -182,11 +182,20 @@ impl<A: MasterApplication> Driver<A> {
             Output::Wait { read, deadline, .. } => (read, deadline),
             // tasks that keep ending without a write or a wait never reach the wait's handle
             // messages, so take the ones already queued here
-            Output::Repoll { .. } => return Ok(self.control.process_queued(core, self.clock)?),
+            Output::Repoll { .. } => {
+                return Ok(self.control.process_queued(core, self.clock).await?);
+            }
         };
-        // a message already queued, and a deadline already passed, go before anything the read
-        // arm holds, such as the identifying header a connection starts with
-        if let Some(message) = self.control.messages.try_receive() {
+        // a message already queued, a requested shutdown, and a deadline already passed go
+        // before anything the read arm holds, such as the identifying header a connection starts
+        // with. The deadline check matters only if the clock moved since the poll
+        let queued = self
+            .control
+            .messages
+            .receive_queued()
+            .await
+            .map_err(StopReason::from)?;
+        if let Some(message) = queued {
             return Ok(self.control.process(message, core, self.clock.now())?);
         }
         if self.clock.has_passed(deadline) {
@@ -280,9 +289,13 @@ impl<A: MasterApplication> TaskControl<A> {
     /// Process the handle messages queued now without waiting, during a session, each at the time
     /// it's received on `clock`. Those queued meanwhile wait, so handles that keep sending can't
     /// hold up the tasks
-    fn process_queued(&mut self, core: &mut Core<A>, clock: TokioClock) -> Result<(), StopReason> {
+    async fn process_queued(
+        &mut self,
+        core: &mut Core<A>,
+        clock: TokioClock,
+    ) -> Result<(), StopReason> {
         for _ in 0..self.messages.queued() {
-            let Some(message) = self.messages.try_receive() else {
+            let Some(message) = self.messages.receive_queued().await? else {
                 return Ok(());
             };
             self.process(message, core, clock.now())?;
@@ -419,6 +432,8 @@ fn process_poll_message<A: MasterApplication>(
 mod tests {
     use std::num::NonZeroUsize;
     use std::pin::pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use std::time::Duration;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -641,11 +656,52 @@ mod tests {
         .await;
     }
 
+    // catches a wait that takes a queued handle message without spending the runtime's budget:
+    // a queue that is always ready would keep every other task on the worker waiting, here one
+    // the first answer spawns, until the whole queue is drained
+    #[tokio::test(start_paused = true)]
+    async fn a_ready_queue_lets_another_task_run_before_it_is_drained() {
+        watchdog(async {
+            const QUEUED: usize = 512;
+            let config = MasterChannelConfig::new(MasterConfig::new(endpoint(MASTER)))
+                .decode_level(DecodeLevel::nothing());
+            let (sender, messages) = request_queue(NonZeroUsize::new(QUEUED).unwrap());
+            let mut task = MasterTask::<NullHandler>::new(Enabled::Yes, stream(), config, messages);
+            let answered = Arc::new(AtomicUsize::new(0));
+            // how many were answered when the spawned task ran
+            let seen = Arc::new(AtomicUsize::new(usize::MAX));
+            for i in 0..QUEUED {
+                let (answered, seen) = (answered.clone(), seen.clone());
+                let promise = Promise::callback(move |_| {
+                    answered.fetch_add(1, Ordering::Relaxed);
+                    if i == 0 {
+                        tokio::spawn(async move {
+                            seen.store(answered.load(Ordering::Relaxed), Ordering::Relaxed);
+                        });
+                    }
+                });
+                sender
+                    .try_send_with(|| Message::Master(MasterMsg::GetDecodeLevel(promise)))
+                    .unwrap();
+            }
+            let (local, _peer) = tokio::io::duplex(64);
+            let mut io = PhysLayer::duplex(local);
+            tokio::select! {
+                err = task.run(&mut io, None) => panic!("the run ended: {err:?}"),
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+            assert_eq!(answered.load(Ordering::Relaxed), QUEUED);
+            let seen = seen.load(Ordering::Relaxed);
+            assert!(seen < QUEUED, "the spawned task ran after {seen} answers");
+        })
+        .await;
+    }
+
     // catches a driver that, at a task boundary, also takes the handle messages queued while it
     // takes those already queued, so handles that keep sending could hold up the tasks forever,
     // or that takes only one of those already queued, leaving the rest behind the next task
-    #[test]
-    fn a_task_boundary_takes_the_messages_queued_then_and_leaves_those_queued_meanwhile() {
+    #[tokio::test]
+    async fn a_task_boundary_takes_the_messages_queued_then_and_leaves_those_queued_meanwhile() {
         let _bound = WallClockBound::new();
         let (sender, messages) = request_queue(NonZeroUsize::new(3).unwrap());
         let mut control = TaskControl::<NullHandler> {
@@ -681,6 +737,7 @@ mod tests {
 
         control
             .process_queued(&mut core, TokioClock::new())
+            .await
             .unwrap();
 
         assert_eq!(answers.try_iter().collect::<Vec<_>>(), ["first", "second"]);

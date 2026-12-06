@@ -20,6 +20,7 @@ use dnp3_core::outstation::OutstationTransport;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
 use super::task::{OutstationSetup, OutstationTask};
+use crate::app::control::{CommandStatus, Group12Var1};
 use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::{BufferSize, Timeout};
 use crate::decode::{DecodeLevel, PhysDecodeLevel};
@@ -28,7 +29,9 @@ use crate::outstation::database::{
     Add, BinaryInputConfig, DatabaseAccess, DatabaseConfig, EventBufferConfig, EventClass, Update,
     UpdateOptions,
 };
-use crate::outstation::{OutstationApplication, OutstationConfig, OutstationHandle, RestartDelay};
+use crate::outstation::{
+    OperateType, OutstationApplication, OutstationConfig, OutstationHandle, RestartDelay,
+};
 use crate::phys::{PhysAddr, PhysLayer};
 use crate::session::io::write_reply;
 use crate::udp::OutstationUdpConfig;
@@ -600,6 +603,97 @@ async fn a_stalled_reply_is_cancelled_by_a_shutdown_and_a_disable() {
             // at once, not at the deadline, which would end the run too
             let stopped = tokio::time::timeout(Duration::from_millis(100), driver).await;
             assert_eq!(stopped.unwrap().unwrap(), RunError::Stop(expected));
+        })
+        .await;
+    }
+}
+
+/// Counts the CROBs it operates, and stops its outstation as `stop` says once the first request's
+/// controls end
+#[derive(Clone)]
+struct StopsAfterControls {
+    operated: Arc<AtomicUsize>,
+    handle: Arc<std::sync::Mutex<Option<OutstationHandle>>>,
+    stop: StopReason,
+}
+
+impl OutstationApplication for StopsAfterControls {
+    async fn operate_crob(
+        &mut self,
+        _control: Group12Var1,
+        _index: u16,
+        _op_type: OperateType,
+        _database: &mut impl DatabaseAccess,
+    ) -> CommandStatus {
+        self.operated.fetch_add(1, Ordering::Relaxed);
+        CommandStatus::Success
+    }
+
+    async fn end_controls(&mut self, _database: &mut impl DatabaseAccess) {
+        let handle = self.handle.lock().unwrap().take();
+        if let Some(handle) = handle {
+            match self.stop {
+                StopReason::Shutdown => handle.shutdown(),
+                StopReason::Disable => handle.disable().await.unwrap(),
+            }
+        }
+    }
+}
+
+/// DIRECT_OPERATE_NO_ACK of a CROB that latches point 0 on, with application and transport
+/// sequence `seq`, in unconfirmed user data
+fn operate_no_ack(seq: u8) -> Vec<u8> {
+    let request = [
+        0xC0 | seq,
+        0x06,
+        12,
+        1,
+        0x17,
+        0x01,
+        0x00,
+        0x03,
+        0x01,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0x00,
+    ];
+    segment(UNCONFIRMED_USER_DATA, true, true, seq, &request)
+}
+
+// catches a wait that hands over input its read arm already holds after a stop was requested:
+// of two requests read together, the second would run its controls after the application stopped
+// the outstation while handling the first
+#[tokio::test(start_paused = true)]
+async fn a_stop_requested_while_handling_input_goes_before_the_input_read_with_it() {
+    for stop in [StopReason::Shutdown, StopReason::Disable] {
+        watchdog(async move {
+            let operated = Arc::new(AtomicUsize::new(0));
+            let slot = Arc::new(std::sync::Mutex::new(None));
+            let application = StopsAfterControls {
+                operated: operated.clone(),
+                handle: slot.clone(),
+                stop,
+            };
+            let (mut task, handle) = new_task(false, application);
+            *slot.lock().unwrap() = Some(handle.clone());
+            let (stream, mut peer) = tokio::io::duplex(1024);
+            let driver = tokio::spawn(async move {
+                let mut phys = PhysLayer::duplex(stream);
+                task.run(&mut phys, None).await
+            });
+
+            peer.write_all(&[operate_no_ack(0), operate_no_ack(1)].concat())
+                .await
+                .unwrap();
+            let stopped = tokio::time::timeout(Duration::from_secs(1), driver).await;
+            assert_eq!(stopped.unwrap().unwrap(), RunError::Stop(stop));
+            assert_eq!(operated.load(Ordering::Relaxed), 1, "{stop:?}");
         })
         .await;
     }

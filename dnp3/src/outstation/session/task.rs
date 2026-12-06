@@ -164,7 +164,8 @@ impl<A: OutstationApplication> OutstationTask<A> {
         let mut task = DropGuard::new(self, Self::abandon);
         // declared after the guard, so dropped before the session ends
         let mut cancel = pin!(cancel);
-        // unlike the master's, every step writes or waits, and both see a shutdown
+        // unlike the master's, every step writes or waits, and both see a shutdown: a wait checks
+        // for one before its read arm hands over input it already holds
         loop {
             let OutstationTask { core, driver, .. } = &mut *task;
             if let ControlFlow::Break(val) = driver.step(io, core, &mut cancel).await? {
@@ -280,9 +281,10 @@ impl Driver {
         mut read: Wait<'a, Core<A>>,
         deadline: Option<MonotonicTime>,
     ) -> Result<Option<Input<'a, Core<A>>>, RunError> {
-        // a message already queued, and a deadline already passed, go before anything the read
-        // arm holds
-        if let Some(res) = self.control.try_next_message() {
+        // a message already queued, a requested shutdown, and a deadline already passed go
+        // before anything the read arm holds, such as input buffered behind the input just
+        // handled. The deadline check matters only if the clock moved since the poll
+        if let Some(res) = self.control.next_queued_message().await {
             res?;
             return Ok(None);
         }
@@ -340,10 +342,12 @@ impl TaskControl {
         self.process(message)
     }
 
-    /// Process the message already queued, if there is one
-    fn try_next_message(&mut self) -> Option<Result<(), StopReason>> {
-        let message = self.messages.try_receive()?;
-        Some(self.process(message))
+    /// Process the message already queued, if there is one, or fail once shutdown is requested
+    async fn next_queued_message(&mut self) -> Option<Result<(), StopReason>> {
+        match self.messages.receive_queued().await {
+            Ok(message) => Some(self.process(message?)),
+            Err(shutdown) => Some(Err(shutdown.into())),
+        }
     }
 
     fn process(&mut self, message: OutstationMessage) -> Result<(), StopReason> {

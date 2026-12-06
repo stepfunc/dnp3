@@ -145,12 +145,27 @@ impl<T> RequestReceiver<T> {
         }
     }
 
-    /// Receive a value already queued without waiting, unless shutdown is requested
-    pub(crate) fn try_receive(&mut self) -> Option<T> {
-        if self.is_shutdown() {
-            return None;
+    /// Receive a value already queued, `None` if none is, or fail once shutdown is requested,
+    /// even with values still queued
+    ///
+    /// It takes the value through the channel's cooperative receive, so it spends the task's
+    /// budget as any receive does: a queue that is always ready lets the runtime run other tasks.
+    /// While the budget is spent the queued value isn't returned, so it yields until it can be.
+    pub(crate) async fn receive_queued(&mut self) -> Result<Option<T>, Shutdown> {
+        loop {
+            if self.is_shutdown() {
+                return Err(Shutdown::default());
+            }
+            tokio::select! {
+                biased;
+                x = self.inner.recv() => return x.map(Some).ok_or(Shutdown::default()),
+                _ = std::future::ready(()) => {}
+            }
+            if self.inner.is_empty() {
+                return Ok(None);
+            }
+            tokio::task::yield_now().await;
         }
-        self.inner.try_recv().ok()
     }
 
     /// How many values are queued
