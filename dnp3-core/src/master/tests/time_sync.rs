@@ -8,6 +8,8 @@
 //! automatic one retries, and what it holds up
 
 use crate::app::EventClasses;
+use crate::master::tests::harness::TestApp;
+use crate::master::tests::outcomes::OUTSTATION;
 use crate::master::ReadRequest;
 use crate::master::TaskType;
 use crate::master::TimeSyncProcedure;
@@ -588,4 +590,27 @@ fn auto_time_sync_that_times_out_does_not_hold_up_the_association() {
         &write_last_recorded_time(seq),
         &empty_response(seq.increment()),
     );
+}
+
+// catches a removed association's time sync failure, left for the next entry, that is applied to
+// the association added at its address since: the replacement's own time sync would wait out the
+// removed one's backoff
+#[test]
+fn a_time_sync_failure_left_for_the_next_entry_goes_with_its_association() {
+    let mut harness = harness(Some(TimeSyncProcedure::Lan));
+    let mut seq = Sequence::default();
+    report_need_time(&mut harness, Sequence::default());
+    harness.expect_write_and_respond(&record_current_time(seq), &empty_response(seq.increment()));
+    harness.expect_write(&write_last_recorded_time(seq));
+    // still needing the time fails the time sync, whose retry is left for the next entry
+    harness
+        .process_response_without_running(&empty_response_custom_iin(seq.increment(), NEED_TIME));
+    harness.replace_association(
+        OUTSTATION,
+        config(Some(TimeSyncProcedure::Lan)),
+        TestApp::new(),
+    );
+
+    report_need_time(&mut harness, Sequence::default());
+    harness.expect_write(&record_current_time(Sequence::default()));
 }

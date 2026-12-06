@@ -8,7 +8,7 @@
 
 use super::read::ReadOutcome;
 use crate::app::{FunctionCode, Sequence};
-use crate::master::association::{Association, AssociationMap, RegisteredDest};
+use crate::master::association::{Association, AssociationMap};
 use crate::master::completion::{Complete, Completions};
 use crate::master::error::{TaskError, TaskErrorDetail};
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
@@ -28,7 +28,7 @@ pub(super) struct Started<T> {
 /// started with, which a later request (OPERATE after SELECT) doesn't change
 #[derive(Copy, Clone)]
 pub(super) struct TaskMeta {
-    id: RegisteredDest,
+    dest: FragmentAddr,
     task_type: TaskType,
     function: FunctionCode,
 }
@@ -37,28 +37,23 @@ impl TaskMeta {
     /// Start a task, telling the association's information callback, before its first request
     /// takes a sequence
     pub(super) fn start<A: MasterApplication, S: Completions>(
-        id: RegisteredDest,
+        dest: FragmentAddr,
         task_type: TaskType,
         function: FunctionCode,
         associations: &mut AssociationMap<A, S>,
     ) -> Self {
-        if let Ok(assoc) = associations.get_registered(id) {
+        if let Ok(assoc) = associations.get_mut(dest.link) {
             assoc.notify_task_start(task_type, function, assoc.seq());
         }
         Self {
-            id,
+            dest,
             task_type,
             function,
         }
     }
 
     pub(super) fn dest(&self) -> FragmentAddr {
-        self.id.dest()
-    }
-
-    /// The association, as it was registered when the task started
-    pub(super) fn id(&self) -> RegisteredDest {
-        self.id
+        self.dest
     }
 
     /// Tell the association's information callback how the task ended. On success, with the
@@ -134,7 +129,7 @@ impl<A: MasterApplication, S: Completions> Started<ReadTask<A, S>> {
     ) {
         let Self { task, meta } = self;
         let now = associations.now();
-        let assoc = match associations.get_registered(meta.id) {
+        let assoc = match associations.get_mut(meta.dest.link) {
             Ok(assoc) => assoc,
             Err(no) => return task.on_task_error(result.err().unwrap_or_else(|| no.into())),
         };
@@ -156,7 +151,7 @@ impl<A: MasterApplication, S: Completions> Started<ReadTask<A, S>> {
         };
         meta.notify_end(assoc, result);
         if let Some(run) = later {
-            associations.complete_poll_later(meta.id, run);
+            associations.complete_poll_later(meta.dest.link, run);
         }
     }
 }
@@ -164,7 +159,7 @@ impl<A: MasterApplication, S: Completions> Started<ReadTask<A, S>> {
 impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
     pub(super) fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         let now = associations.now();
-        match associations.get_registered(self.meta.id) {
+        match associations.get_mut(self.meta.dest.link) {
             Ok(assoc) => {
                 assoc.fail_non_read(now, self.task, err);
                 self.meta.notify_end(assoc, Err(err));
@@ -178,7 +173,7 @@ impl<A: MasterApplication, S: Completions> Started<NonReadDone<A, S>> {
     /// Complete a non-read task that is done, whose last request had this sequence
     pub(super) fn complete(self, associations: &mut AssociationMap<A, S>, seq: Sequence) {
         let now = associations.now();
-        let assoc = match associations.get_registered(self.meta.id) {
+        let assoc = match associations.get_mut(self.meta.dest.link) {
             Ok(assoc) => assoc,
             Err(err) => return self.task.into_task().on_task_error(err.into()),
         };
@@ -187,7 +182,7 @@ impl<A: MasterApplication, S: Completions> Started<NonReadDone<A, S>> {
             // retry counts from the next entry, like that of a time sync that fails to start
             NonReadDone::TimeSync(task, Err(err)) if task.is_auto() => {
                 self.meta.notify_end(assoc, Err(err.task_error()));
-                associations.fail_time_sync_later(self.meta.id, err);
+                associations.fail_time_sync_later(self.meta.dest.link, err);
             }
             done => {
                 let result = assoc.complete_non_read(now, done);
@@ -213,19 +208,15 @@ impl<A: MasterApplication, S: Completions> Started<NonReadStep<A, S>> {
 }
 
 impl<D: Complete<Result<(), TaskError>>> Started<CommandNoAckTask<D>> {
-    /// Complete a command once it's written, with the sequence of its request, unless its
-    /// association was removed meanwhile
+    /// Complete a command once it's written, with the sequence of its request
     pub(super) fn complete<A: MasterApplication, S: Completions>(
         self,
         associations: &mut AssociationMap<A, S>,
         seq: Sequence,
     ) {
-        match associations.get_registered(self.meta.id) {
-            Ok(assoc) => {
-                self.task.complete();
-                self.meta.notify_end(assoc, Ok(seq));
-            }
-            Err(err) => self.task.on_task_error(err.into()),
+        self.task.complete();
+        if let Ok(assoc) = associations.get_mut(self.meta.dest.link) {
+            self.meta.notify_end(assoc, Ok(seq));
         }
     }
 
@@ -235,7 +226,7 @@ impl<D: Complete<Result<(), TaskError>>> Started<CommandNoAckTask<D>> {
         err: TaskErrorDetail,
     ) {
         self.task.on_task_error(err);
-        if let Ok(assoc) = associations.get_registered(self.meta.id) {
+        if let Ok(assoc) = associations.get_mut(self.meta.dest.link) {
             self.meta.notify_end(assoc, Err(err));
         }
     }
@@ -245,42 +236,17 @@ impl<D: Complete<Result<(), TaskError>>> Started<CommandNoAckTask<D>> {
 /// It has no application sequence and no task notifications
 pub(super) struct LinkCheck<D> {
     pub(super) done: Option<D>,
-    pub(super) id: RegisteredDest,
+    pub(super) dest: FragmentAddr,
 }
 
 impl<D: Complete<Result<(), TaskError>>> LinkCheck<D> {
-    /// Where the request goes
-    pub(super) fn dest(&self) -> FragmentAddr {
-        self.id.dest()
-    }
-
-    /// Complete the check with the answer, unless its association was removed meanwhile
-    pub(super) fn complete<A: MasterApplication, S: Completions>(
-        self,
-        associations: &AssociationMap<A, S>,
-    ) {
-        let result = associations
-            .check_registered(self.id)
-            .map_err(|err| TaskErrorDetail::from(err).into());
-        self.finish(result);
+    /// Complete the check with the answer
+    pub(super) fn complete(self) {
+        self.finish(Ok(()));
     }
 
     pub(super) fn fail(self, err: TaskErrorDetail) {
         self.finish(Err(err.into()));
-    }
-
-    /// Fail the check with `err`, which a fragment from its outstation caused, or as removed if
-    /// its association was removed meanwhile, since the fragment answers no request of its own
-    pub(super) fn fail_unless_removed<A: MasterApplication, S: Completions>(
-        self,
-        associations: &AssociationMap<A, S>,
-        err: TaskErrorDetail,
-    ) {
-        let err = match associations.check_registered(self.id) {
-            Ok(()) => err,
-            Err(removed) => removed.into(),
-        };
-        self.fail(err);
     }
 
     fn finish(self, result: Result<(), TaskError>) {

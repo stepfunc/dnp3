@@ -17,7 +17,7 @@ use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
 use crate::master::request::CommandSupport;
 use crate::master::session::core_harness::{
-    create_association, link_status_request_from, started_association, MasterHarness, Transmission,
+    create_association, started_association, MasterHarness, Transmission,
 };
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::*;
@@ -26,9 +26,8 @@ use crate::master::tests::harness::{
 };
 use crate::master::tests::outcomes::OUTSTATION;
 use crate::master::{CommandBuilder, CommandHeaders, CommandMode, TaskError, TaskType};
-use crate::phys::PhysAddr;
 use crate::util::end::EndReason;
-use crate::util::test_support::Sent;
+use crate::util::test_support::{named_case, Sent};
 
 /// A master that finished the default startup, with a class 0 read in progress and another
 /// queued behind it, and the sequence of the next request it sends
@@ -108,9 +107,9 @@ fn a_failed_task_in_progress_stops_the_master_until_the_session_ends() {
     assert_eq!(queued.take(), Some(Err(TaskErrorDetail::Shutdown.into())));
 }
 
-// catches active work that finds its association again by address alone: the response to the
-// removed association's read would complete it successfully, and reach the application added at
-// that address since, which never asked for it
+// catches a removal that leaves the removed association's read waiting: the response to it would
+// complete it successfully, and reach the application added at that address since, which never
+// asked for it
 #[test]
 fn a_response_for_a_removed_association_never_reaches_one_added_at_its_address() {
     let (mut harness, mut seq) = started_association(AssociationConfig::default());
@@ -175,8 +174,8 @@ fn an_unwritten_command_of_a_removed_association_is_never_written() {
     assert_eq!(assoc_events.pop(), []);
 }
 
-// catches a link status check that finds its association by address alone: the answer to the
-// removed association's request would complete the check successfully
+// catches a removal that leaves the removed association's link status check waiting: the answer
+// to its request would complete the check successfully
 #[test]
 fn a_link_status_answer_for_a_removed_association_fails_its_check() {
     let (mut harness, _) = started_association(AssociationConfig::default());
@@ -192,10 +191,11 @@ fn a_link_status_answer_for_a_removed_association_fails_its_check() {
     harness.expect_nothing_sent();
 }
 
-// catches input that credits link activity by address before checking the task it answers: the
-// removed association's response would put off the keep-alive of the association added since
+// catches input that credits link activity to no one while it answers a request of a removed
+// association: like any input from that address, the late response puts off the keep-alive of the
+// association added there since
 #[test]
-fn a_response_for_a_removed_association_leaves_the_keep_alive_of_its_replacement() {
+fn a_late_response_for_a_removed_association_puts_off_its_replacements_keep_alive() {
     let (mut harness, mut seq) = started_association(AssociationConfig::default());
     let read = harness.read(class_0());
     let read_seq = seq.increment();
@@ -212,7 +212,7 @@ fn a_response_for_a_removed_association_leaves_the_keep_alive_of_its_replacement
         read.take(),
         Some(Err(TaskErrorDetail::NoSuchAssociation(OUTSTATION).into()))
     );
-    harness.expect_silence_for(Duration::from_millis(499));
+    harness.expect_silence_for(Duration::from_millis(999));
     harness.advance(Duration::from_millis(1));
     harness.expect_link_status_request();
 }
@@ -241,10 +241,9 @@ fn a_staged_request_of_a_removed_association_is_never_written() {
     assert_eq!(command.take(), Some(Err(removed.into())));
 }
 
-// catches an unsolicited confirm that takes its association from the task the master goes on
-// with: the removed association's link status check would withdraw the confirm its replacement
-// owes for the unsolicited response it accepted. And a removed check failed by that response as
-// though it were unexpected, rather than as removed
+// catches a response window, kept for a removed link check's request, that holds back the confirm
+// its replacement owes for an unsolicited response it accepted. And a removed check failed by that
+// response as though it were unexpected, rather than as removed
 #[test]
 fn a_replacement_confirms_its_unsolicited_response_while_a_removed_link_check_waits() {
     let (mut harness, _) = started_association(AssociationConfig::default());
@@ -263,26 +262,9 @@ fn a_replacement_confirms_its_unsolicited_response_while_a_removed_link_check_wa
     );
 }
 
-// catches a removed link check failed by a malformed fragment from its outstation as though the
-// fragment were unexpected, rather than as removed
-#[test]
-fn a_malformed_fragment_fails_a_removed_link_check_as_removed() {
-    let (mut harness, _) = started_association(AssociationConfig::default());
-    let check = harness.check_link_status();
-    harness.expect_link_status_request();
-    replaced(&mut harness, AssociationConfig::quiet());
-
-    // a response cut short before its IIN
-    harness.process_response(&[0xC0, 0x81]);
-    assert_eq!(
-        check.take(),
-        Some(Err(TaskErrorDetail::NoSuchAssociation(OUTSTATION).into()))
-    );
-}
-
-// catches an unsolicited confirm that carries no association while no task is in progress: staged
-// and unwritten when its association is removed, it would go to the association added at the
-// address since, which never received the response it confirms
+// catches a removal that keeps an unsolicited confirm staged for the removed association while no
+// task is in progress: it would go to the association added at the address since, which never
+// received the response it confirms
 #[test]
 fn an_unwritten_unsolicited_confirm_of_a_removed_association_is_never_written() {
     let (mut harness, _) = started_association(AssociationConfig::default());
@@ -293,9 +275,9 @@ fn an_unwritten_unsolicited_confirm_of_a_removed_association_is_never_written() 
     harness.expect_nothing_sent();
 }
 
-// catches a withdrawn unsolicited confirm that fails the task the master goes on with: removing
-// the association whose response it confirms would fail another association's read, which waits
-// for a response of its own
+// catches a dropped unsolicited confirm that fails the task the master goes on with: removing the
+// association whose response it confirms would fail another association's read, which waits for a
+// response of its own
 #[test]
 fn removing_an_association_withdraws_its_unsolicited_confirm_and_leaves_anothers_read() {
     let (mut harness, mut seq) = started_association(AssociationConfig::default());
@@ -315,8 +297,8 @@ fn removing_an_association_withdraws_its_unsolicited_confirm_and_leaves_anothers
     assert_eq!(read.take(), Some(Ok(())));
 }
 
-// catches a task's confirm that isn't checked against its association: staged when the association
-// is removed, the confirm of the removed association's response would still go out
+// catches a removal that keeps a task's confirm staged for the removed association: the confirm of
+// its response would still go out
 #[test]
 fn an_unwritten_confirm_of_a_removed_associations_response_is_never_written() {
     let (mut harness, mut seq) = started_association(AssociationConfig::default());
@@ -333,98 +315,130 @@ fn an_unwritten_confirm_of_a_removed_associations_response_is_never_written() {
     assert_eq!(read.take(), Some(Err(removed.into())));
 }
 
-// catches input from the outstation of a removed association's task that credits no activity even
-// when it's an unsolicited response the replacement accepted: the replacement's keep-alive would
-// go out though it just heard from its outstation
+// catches a removal that leaves the task in progress waiting for an answer, rather than failing it
+// before the removal returns: a read and a link status check would fail only when their answer
+// came, or their deadline passed
 #[test]
-fn an_unsolicited_response_a_replacement_accepts_puts_off_its_keep_alive() {
-    let (mut harness, mut seq) = started_association(AssociationConfig::default());
+fn removing_an_association_fails_its_task_in_progress_at_once() {
+    named_case("read", || {
+        let (mut harness, mut seq) = started_association(AssociationConfig::default());
+        let read = harness.read(class_0());
+        harness.expect_write(&class_0_request(seq.increment()));
+        harness.remove_association(OUTSTATION);
+        assert_eq!(read.take(), Some(Err(removed())));
+    });
+    named_case("link status check", || {
+        let (mut harness, _) = started_association(AssociationConfig::default());
+        let check = harness.check_link_status();
+        harness.expect_link_status_request();
+        harness.remove_association(OUTSTATION);
+        assert_eq!(check.take(), Some(Err(removed())));
+    });
+}
+
+/// The error of a task whose association was removed
+fn removed() -> TaskError {
+    TaskErrorDetail::NoSuchAssociation(OUTSTATION).into()
+}
+
+// catches a removal that ends the response window of a request already written: the replacement's
+// COLD_RESTART, which restarts the sequence, would go out while the removed association's read
+// still waits for its answer, and that answer would be taken as the restart's
+#[test]
+fn a_replacements_request_waits_for_the_answer_to_the_removed_associations_request() {
+    let mut harness = create_association(AssociationConfig::quiet());
     let read = harness.read(class_0());
-    let read_seq = seq.increment();
+    let read_seq = Sequence::default();
     harness.expect_write(&class_0_request(read_seq));
-    let keep_alive = Period::saturating(Duration::from_secs(1));
-    replaced(
-        &mut harness,
-        AssociationConfig::quiet().keep_alive(Some(keep_alive)),
-    );
+    replaced(&mut harness, AssociationConfig::quiet());
+    assert_eq!(read.take(), Some(Err(removed())));
+    let restart = harness.cold_restart();
+    harness.expect_nothing_sent();
 
-    harness.advance(Duration::from_millis(500));
-    let unsolicited = Sequence::default();
-    harness.process_response(&unsol_null(unsolicited, false));
-    harness.expect_write(&unsol_confirm(unsolicited));
+    // the answer to the removed read, with the sequence the restart will have
     harness.process_response(&empty_response(read_seq));
-    assert_eq!(
-        read.take(),
-        Some(Err(TaskErrorDetail::NoSuchAssociation(OUTSTATION).into()))
-    );
-    harness.expect_silence_for(Duration::from_millis(999));
-    harness.advance(Duration::from_millis(1));
-    harness.expect_link_status_request();
+    let Some(Transmission {
+        sent: Sent::Fragment(request),
+        ..
+    }) = harness.next_transmission()
+    else {
+        panic!("expected the restart");
+    };
+    assert_eq!(request[..2], [0xC0, 0x0D]);
+    assert_eq!(restart.take(), None);
 }
 
-// catches a link status request from the outstation of a removed association's task that credits
-// no activity: it can't answer the task, so the replacement's keep-alive would go out though it
-// just heard from its outstation
+// catches a removal that ends the response window of a request already written: another
+// association's queued read would go out at once, while the removed outstation may still answer
 #[test]
-fn a_link_status_request_puts_off_a_replacements_keep_alive() {
-    let (mut harness, mut seq) = started_association(AssociationConfig::default());
+fn another_associations_request_waits_out_the_removed_associations_deadline() {
+    let mut harness = with_other();
     let _read = harness.read(class_0());
-    harness.expect_write(&class_0_request(seq.increment()));
-    let keep_alive = Period::saturating(Duration::from_secs(1));
-    replaced(
-        &mut harness,
-        AssociationConfig::quiet().keep_alive(Some(keep_alive)),
-    );
+    harness.expect_write(&class_0_request(Sequence::default()));
+    let other = harness.association(OTHER).read(class_0());
+    harness.remove_association(OUTSTATION);
 
-    harness.advance(Duration::from_millis(500));
-    let replies = harness.receive_raw(&link_status_request_from(OUTSTATION), PhysAddr::NONE);
-    assert_eq!(replies.len(), 1);
+    // the harness's response timeout of 1 s from the removed read's request
     harness.expect_silence_for(Duration::from_millis(999));
     harness.advance(Duration::from_millis(1));
-    harness.expect_link_status_request();
+    harness.expect_write_to(OTHER, &class_0_request(Sequence::default()));
+    assert_eq!(other.take(), None);
 }
 
-/// A master whose read of class 0 for its association waits for a response, with the read's
-/// sequence, after which the association was replaced by one with a 1 s keep-alive, at 500 ms
-fn retired_read_and_a_replacement_with_a_keep_alive() -> (MasterHarness, Sequence) {
-    let (mut harness, mut seq) = started_association(AssociationConfig::default());
-    let _read = harness.read(class_0());
-    let read_seq = seq.increment();
-    harness.expect_write(&class_0_request(read_seq));
-    let keep_alive = Period::saturating(Duration::from_secs(1));
-    replaced(
-        &mut harness,
-        AssociationConfig::quiet().keep_alive(Some(keep_alive)),
-    );
-    harness.advance(Duration::from_millis(500));
-    (harness, read_seq)
-}
-
-/// Expect the keep-alive of an association last heard from 500 ms ago, with a 1 s period
-fn expect_keep_alive_in_a_second(harness: &mut MasterHarness) {
-    harness.expect_silence_for(Duration::from_millis(999));
-    harness.advance(Duration::from_millis(1));
-    harness.expect_link_status_request();
-}
-
-// catches a link status answer suppressed as though it answered the removed association's read:
-// only a link check takes one, so the replacement's keep-alive would go out though it just heard
-// from its outstation
+// catches a response window that doesn't end on the answer the removed task waited for: another
+// association's queued read would wait out the removed one's deadline after a link status answer
+// to a link check, or a malformed fragment that would have failed a read
 #[test]
-fn a_link_status_answer_puts_off_a_replacements_keep_alive_while_a_removed_read_waits() {
-    let (mut harness, _) = retired_read_and_a_replacement_with_a_keep_alive();
-    harness.process_link_status_from(OUTSTATION);
-    expect_keep_alive_in_a_second(&mut harness);
+fn a_removed_tasks_response_window_ends_on_its_answer() {
+    named_case("link status answer", || {
+        let mut harness = with_other();
+        let _check = harness.check_link_status();
+        harness.expect_link_status_request();
+        let _other = harness.association(OTHER).read(class_0());
+        harness.remove_association(OUTSTATION);
+        harness.process_link_status_from(OUTSTATION);
+        harness.expect_write_to(OTHER, &class_0_request(Sequence::default()));
+    });
+    named_case("malformed fragment", || {
+        let mut harness = with_other();
+        let _read = harness.read(class_0());
+        harness.expect_write(&class_0_request(Sequence::default()));
+        let _other = harness.association(OTHER).read(class_0());
+        harness.remove_association(OUTSTATION);
+        // a response cut short before its IIN
+        harness.process_response(&[0xC0, 0x81]);
+        harness.expect_write_to(OTHER, &class_0_request(Sequence::default()));
+    });
 }
 
-// catches a solicited response suppressed as though it answered the removed association's read
-// whatever its sequence: one with another sequence answers nothing, so the replacement's
-// keep-alive would go out though it just heard from its outstation
+/// A master with a quiet association, and a second at [`OTHER`]
+fn with_other() -> MasterHarness {
+    let mut harness = create_association(AssociationConfig::quiet());
+    harness
+        .add_association(OTHER, AssociationConfig::quiet(), TestApp::new())
+        .unwrap();
+    harness
+}
+
+// catches a removal that drops another association's unsolicited confirm because the task the
+// master goes on with after it is the removed one's: the other outstation would never get the
+// confirm it asked for. Staged, and offered but not yet written
 #[test]
-fn a_response_with_another_sequence_puts_off_a_replacements_keep_alive() {
-    let (mut harness, read_seq) = retired_read_and_a_replacement_with_a_keep_alive();
-    harness.process_response(&empty_response(Sequence::new(read_seq.next())));
-    expect_keep_alive_in_a_second(&mut harness);
+fn removing_the_task_behind_anothers_unsolicited_confirm_keeps_the_confirm() {
+    for offered in [false, true] {
+        let mut harness = with_other();
+        let read = harness.read(class_0());
+        harness.expect_write(&class_0_request(Sequence::default()));
+        let unsolicited = Sequence::default();
+        harness.process_response_from_without_running(OTHER, &unsol_null(unsolicited, false));
+        if offered {
+            harness.offer_unwritten();
+        }
+        harness.remove_association(OUTSTATION);
+
+        assert_eq!(read.take(), Some(Err(removed())), "offered: {offered}");
+        harness.expect_write_to(OTHER, &unsol_confirm(unsolicited));
+    }
 }
 
 // catches a failed task in progress that the master fails at the time it last entered instead of

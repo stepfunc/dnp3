@@ -266,13 +266,16 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     }
 
     /// Remove the association with `address`, failing its queued requests, and return its
-    /// application, or `None` if the master has no such association. Its task in progress, if
-    /// any, fails when it next needs the association. A transmission for it that was offered and
-    /// not yet written is withdrawn: the next poll drops it, failing its task if it has one, and
-    /// offers what comes next, so bytes of it already partly written should be finished, or the
-    /// stream ended, first
+    /// application, or `None` if the master has no such association. Before it returns, its task
+    /// in progress, if any, fails, and a transmission for it that wasn't all written is dropped,
+    /// so the next poll offers what comes next: bytes of it already partly written should be
+    /// finished, or the stream ended, first. A request already written keeps its response window:
+    /// the master sends nothing until the outstation answers it, or until the task's deadline,
+    /// and delivers nothing the answer carries
     pub fn remove_association(&mut self, address: EndpointAddress) -> Option<A> {
-        self.associations.remove(address)
+        let app = self.associations.remove(address)?;
+        self.phase.remove(address, &mut self.associations);
+        Some(app)
     }
 
     /// Read `request` from the outstation at `address`, delivering its measurements to the

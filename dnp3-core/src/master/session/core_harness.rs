@@ -270,6 +270,30 @@ impl MasterHarness {
         slot
     }
 
+    /// Poll the core once and drop the transmission it offers before writing any of it, as an I/O
+    /// loop whose write was cut short before its first byte
+    pub(crate) fn offer_unwritten(&mut self) {
+        let Output::Transmit { .. } = self.core.poll(self.now()) else {
+            panic!("expected a transmission");
+        };
+    }
+
+    /// Remove the association with the outstation at `address` and add another there with
+    /// `config` and `app`, with no poll in between, as an I/O loop that takes both handle messages
+    /// at once, then run the core until it waits
+    pub(crate) fn replace_association(
+        &mut self,
+        address: EndpointAddress,
+        config: AssociationConfig,
+        app: TestApp,
+    ) {
+        drop(self.core.remove_association(address));
+        let now = self.now().monotonic;
+        let added = self.core.add_association(address, None, config, app, now);
+        assert_eq!(added, Ok(()));
+        self.run_until_idle(&mut Progress::new("replace_association"));
+    }
+
     pub(crate) fn synchronize_time(
         &mut self,
         procedure: TimeSyncProcedure,

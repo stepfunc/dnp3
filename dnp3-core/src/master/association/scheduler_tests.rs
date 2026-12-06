@@ -852,7 +852,7 @@ impl System {
         let assoc = self
             .addresses
             .iter()
-            .position(|x| *x == task.id.dest().link)
+            .position(|x| *x == task.dest.link)
             .unwrap();
         let work = match &task.details {
             Task::LinkStatus(_) => Work::KeepAlive,
@@ -883,9 +883,9 @@ impl System {
         outcome: &Outcome,
     ) -> Result<(), TestCaseError> {
         let now = self.now();
-        let Ok(association) = self.map.get_mut(task.id.dest().link) else {
+        let Ok(association) = self.map.get_mut(task.dest.link) else {
             task.details
-                .on_task_error(TaskErrorDetail::NoSuchAssociation(task.id.dest().link));
+                .on_task_error(TaskErrorDetail::NoSuchAssociation(task.dest.link));
             return Ok(());
         };
         let answer = match outcome {

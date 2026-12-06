@@ -29,7 +29,6 @@ use crate::master::tasks::restart::RestartType;
 use crate::master::tasks::time::{FailedStart, PendingTimeSync, TimeSyncSink, TimeSyncTask};
 use crate::master::{MasterApplication, ReadType, TaskType};
 
-use crate::master::association::RegisteredDest;
 use crate::master::tasks::deadbands::DeadBandsRequest;
 use crate::master::tasks::empty_response::EmptyResponseRequest;
 use crate::master::tasks::file::authenticate::AuthFileRequest;
@@ -39,6 +38,7 @@ use crate::master::tasks::file::get_info::GetFileInfoRequest;
 use crate::master::tasks::file::open::OpenFileRequest;
 use crate::master::tasks::file::read::FileReadTask;
 use crate::master::tasks::file::write_block::WriteBlockRequest;
+use crate::transport::FragmentAddr;
 use crate::util::clock::Now;
 
 pub(crate) mod auto;
@@ -57,15 +57,15 @@ pub(crate) type TaskSink<S> = <S as Completions>::Sink<Result<(), TaskError>>;
 
 /// Queued task requiring I/O
 pub(crate) struct AssociationTask<A: MasterApplication, S: Completions> {
-    /// the association, as it was registered when the task started
-    pub(crate) id: RegisteredDest,
+    /// where the association's requests go
+    pub(crate) dest: FragmentAddr,
     /// Actual task to perform
     pub(crate) details: Task<A, S>,
 }
 
 impl<A: MasterApplication, S: Completions> AssociationTask<A, S> {
-    pub(crate) fn new(id: RegisteredDest, details: Task<A, S>) -> Self {
-        Self { id, details }
+    pub(crate) fn new(dest: FragmentAddr, details: Task<A, S>) -> Self {
+        Self { dest, details }
     }
 }
 
