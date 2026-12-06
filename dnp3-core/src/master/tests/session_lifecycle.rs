@@ -9,16 +9,23 @@
 //! failed task in progress stops the master; and work that outlives its association never reaches
 //! an association added at its address since
 
-use crate::app::Sequence;
+use crate::master::request::CommandSupport;
+use core::time::Duration;
+
+use crate::app::control::{Group12Var1, OpType};
+use crate::app::{Period, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
-use crate::master::session::core_harness::{started_association, MasterHarness};
+use crate::master::session::core_harness::{started_association, MasterHarness, Transmission};
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::*;
-use crate::master::tests::harness::{startup_events, AssocInfoEvent, TestApp};
+use crate::master::tests::harness::{
+    startup_events, AssocInfoEvent, AssocInfoEventQueue, ReadEventQueue, TestApp,
+};
 use crate::master::tests::outcomes::OUTSTATION;
-use crate::master::{TaskError, TaskType};
+use crate::master::{CommandBuilder, CommandHeaders, CommandMode, TaskError, TaskType};
 use crate::util::end::EndReason;
+use crate::util::test_support::Sent;
 
 /// A master that finished the default startup, with a class 0 read in progress and another
 /// queued behind it, and the sequence of the next request it sends
@@ -125,4 +132,108 @@ fn a_response_for_a_removed_association_never_reaches_one_added_at_its_address()
     assert_eq!(read_events.pop(), []);
     assert_eq!(assoc_events.pop(), []);
     harness.expect_nothing_sent();
+}
+
+/// A CROB that latches output 3 on
+fn crob() -> CommandHeaders {
+    CommandBuilder::single_header_u16(Group12Var1::from_op_type(OpType::LatchOn), 3)
+}
+
+/// Remove the association, and add another at its address with `config`, returning its read and
+/// association callbacks
+fn replaced(
+    harness: &mut MasterHarness,
+    config: AssociationConfig,
+) -> (ReadEventQueue, AssocInfoEventQueue) {
+    harness.remove_association(OUTSTATION);
+    let replacement = TestApp::new();
+    let events = (replacement.read_events(), replacement.assoc_events());
+    harness
+        .add_association(OUTSTATION, config, replacement)
+        .unwrap();
+    events
+}
+
+// catches a transmission offered and dropped unwritten that is offered again after its association
+// was removed, so the removed association's command would go out, possibly to its old peer, and
+// report success to its requester
+#[test]
+fn an_unwritten_command_of_a_removed_association_is_never_written() {
+    let (mut harness, _) = started_association(AssociationConfig::default());
+    harness.assoc_events.pop();
+    let command = harness.operate_no_ack_unwritten(crob());
+    let (_, mut assoc_events) = replaced(&mut harness, AssociationConfig::quiet());
+
+    harness.expect_nothing_sent();
+    assert_eq!(
+        command.take(),
+        Some(Err(TaskErrorDetail::NoSuchAssociation(OUTSTATION).into()))
+    );
+    assert_eq!(assoc_events.pop(), []);
+}
+
+// catches a link status check that finds its association by address alone: the answer to the
+// removed association's request would complete the check successfully
+#[test]
+fn a_link_status_answer_for_a_removed_association_fails_its_check() {
+    let (mut harness, _) = started_association(AssociationConfig::default());
+    let check = harness.check_link_status();
+    harness.expect_link_status_request();
+    replaced(&mut harness, AssociationConfig::quiet());
+
+    harness.process_link_status_from(OUTSTATION);
+    assert_eq!(
+        check.take(),
+        Some(Err(TaskErrorDetail::NoSuchAssociation(OUTSTATION).into()))
+    );
+    harness.expect_nothing_sent();
+}
+
+// catches input that credits link activity by address before checking the task it answers: the
+// removed association's response would put off the keep-alive of the association added since
+#[test]
+fn a_response_for_a_removed_association_leaves_the_keep_alive_of_its_replacement() {
+    let (mut harness, mut seq) = started_association(AssociationConfig::default());
+    let read = harness.read(class_0());
+    let read_seq = seq.increment();
+    harness.expect_write(&class_0_request(read_seq));
+    let keep_alive = Period::saturating(Duration::from_secs(1));
+    replaced(
+        &mut harness,
+        AssociationConfig::quiet().keep_alive(Some(keep_alive)),
+    );
+
+    harness.advance(Duration::from_millis(500));
+    harness.process_response(&empty_response(read_seq));
+    assert_eq!(
+        read.take(),
+        Some(Err(TaskErrorDetail::NoSuchAssociation(OUTSTATION).into()))
+    );
+    harness.expect_silence_for(Duration::from_millis(499));
+    harness.advance(Duration::from_millis(1));
+    harness.expect_link_status_request();
+}
+
+// catches a transmission staged by input and never offered, which goes out after its association
+// was removed: the OPERATE of a removed association's SELECT would reach its outstation
+#[test]
+fn a_staged_request_of_a_removed_association_is_never_written() {
+    let (mut harness, _) = started_association(AssociationConfig::default());
+    let command = harness.operate(CommandMode::SelectBeforeOperate, crob());
+    let Some(Transmission {
+        sent: Sent::Fragment(select),
+        ..
+    }) = harness.next_transmission()
+    else {
+        panic!("expected the SELECT");
+    };
+    harness.assoc_events.pop();
+    // the echo of the SELECT, which stages the OPERATE
+    let echo = [&[0xC0 | (select[0] & 0x0F), 0x81, 0x00, 0x00], &select[2..]].concat();
+    harness.process_response_without_running(&echo);
+    replaced(&mut harness, AssociationConfig::quiet());
+
+    harness.expect_nothing_sent();
+    let removed = TaskErrorDetail::NoSuchAssociation(OUTSTATION);
+    assert_eq!(command.take(), Some(Err(removed.into())));
 }

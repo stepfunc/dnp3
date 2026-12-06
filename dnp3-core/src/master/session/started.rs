@@ -8,7 +8,7 @@
 
 use super::read::ReadOutcome;
 use crate::app::{FunctionCode, Sequence};
-use crate::master::association::{Association, AssociationId, AssociationMap};
+use crate::master::association::{Association, AssociationMap, RegisteredDest};
 use crate::master::completion::{Complete, Completions};
 use crate::master::error::{TaskError, TaskErrorDetail};
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
@@ -28,8 +28,7 @@ pub(super) struct Started<T> {
 /// started with, which a later request (OPERATE after SELECT) doesn't change
 #[derive(Copy, Clone)]
 pub(super) struct TaskMeta {
-    dest: FragmentAddr,
-    id: AssociationId,
+    id: RegisteredDest,
     task_type: TaskType,
     function: FunctionCode,
 }
@@ -38,8 +37,7 @@ impl TaskMeta {
     /// Start a task, telling the association's information callback, before its first request
     /// takes a sequence
     pub(super) fn start<A: MasterApplication, S: Completions>(
-        dest: FragmentAddr,
-        id: AssociationId,
+        id: RegisteredDest,
         task_type: TaskType,
         function: FunctionCode,
         associations: &mut AssociationMap<A, S>,
@@ -48,7 +46,6 @@ impl TaskMeta {
             assoc.notify_task_start(task_type, function, assoc.seq());
         }
         Self {
-            dest,
             id,
             task_type,
             function,
@@ -56,11 +53,11 @@ impl TaskMeta {
     }
 
     pub(super) fn dest(&self) -> FragmentAddr {
-        self.dest
+        self.id.dest()
     }
 
     /// The association, as it was registered when the task started
-    pub(super) fn id(&self) -> AssociationId {
+    pub(super) fn id(&self) -> RegisteredDest {
         self.id
     }
 
@@ -216,15 +213,19 @@ impl<A: MasterApplication, S: Completions> Started<NonReadStep<A, S>> {
 }
 
 impl<D: Complete<Result<(), TaskError>>> Started<CommandNoAckTask<D>> {
-    /// Complete a command once it's written, with the sequence of its request
+    /// Complete a command once it's written, with the sequence of its request, unless its
+    /// association was removed meanwhile
     pub(super) fn complete<A: MasterApplication, S: Completions>(
         self,
         associations: &mut AssociationMap<A, S>,
         seq: Sequence,
     ) {
-        self.task.complete();
-        if let Ok(assoc) = associations.get_registered(self.meta.id) {
-            self.meta.notify_end(assoc, Ok(seq));
+        match associations.get_registered(self.meta.id) {
+            Ok(assoc) => {
+                self.task.complete();
+                self.meta.notify_end(assoc, Ok(seq));
+            }
+            Err(err) => self.task.on_task_error(err.into()),
         }
     }
 
@@ -244,12 +245,24 @@ impl<D: Complete<Result<(), TaskError>>> Started<CommandNoAckTask<D>> {
 /// It has no application sequence and no task notifications
 pub(super) struct LinkCheck<D> {
     pub(super) done: Option<D>,
-    pub(super) dest: FragmentAddr,
+    pub(super) id: RegisteredDest,
 }
 
 impl<D: Complete<Result<(), TaskError>>> LinkCheck<D> {
-    pub(super) fn complete(self) {
-        self.finish(Ok(()));
+    /// Where the request goes
+    pub(super) fn dest(&self) -> FragmentAddr {
+        self.id.dest()
+    }
+
+    /// Complete the check with the answer, unless its association was removed meanwhile
+    pub(super) fn complete<A: MasterApplication, S: Completions>(
+        self,
+        associations: &AssociationMap<A, S>,
+    ) {
+        let result = associations
+            .check_registered(self.id)
+            .map_err(|err| TaskErrorDetail::from(err).into());
+        self.finish(result);
     }
 
     pub(super) fn fail(self, err: TaskErrorDetail) {

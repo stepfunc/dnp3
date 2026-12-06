@@ -256,6 +256,21 @@ impl MasterHarness {
         self.request(|core, address, done| core.operate_no_ack(address, headers, done))
     }
 
+    /// Make a command that completes once it's written, then poll the core once and drop the
+    /// transmission it offers before writing any of it, as a driver whose write was cut short
+    /// before its first byte
+    pub(crate) fn operate_no_ack_unwritten(
+        &mut self,
+        headers: CommandHeaders,
+    ) -> Slot<Result<(), TaskError>> {
+        let (done, slot) = TestSink::kept();
+        let _admission = self.core.operate_no_ack(self.address, headers, done);
+        let Output::Transmit { .. } = self.core.poll(self.now()) else {
+            panic!("expected the command");
+        };
+        slot
+    }
+
     pub(crate) fn synchronize_time(
         &mut self,
         procedure: TimeSyncProcedure,
@@ -511,6 +526,22 @@ impl MasterHarness {
     pub(crate) fn process_response_from(&mut self, source: EndpointAddress, response: &[u8]) {
         let frames = response_frames(source, &mut self.seq, response);
         self.receive(&frames);
+    }
+
+    /// Hand the core `response` from the association's outstation, and handle it, without running
+    /// the core afterwards: what the response leads to is staged for the next poll
+    pub(crate) fn process_response_without_running(&mut self, response: &[u8]) {
+        let frames = response_frames(self.address, &mut self.seq, response);
+        let now = self.now();
+        let Output::Wait { read, .. } = self.core.poll(now) else {
+            panic!("the master had something to send before the response arrived");
+        };
+        let mut replies = Vec::new();
+        let (input, rest) = feed_raw(read, &frames, PhysAddr::NONE, &mut replies)
+            .unwrap_or_else(|fault| panic!("the core closed the session: {fault}"));
+        assert_eq!((replies.as_slice(), rest), ([].as_slice(), [].as_slice()));
+        let mut future = pin!(input.expect("the response").handle(now));
+        assert!(poll_once(future.as_mut()).is_ready());
     }
 
     /// Hand the core a link status reply from the outstation at `source`, then run it until it

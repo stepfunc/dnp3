@@ -538,11 +538,11 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         self.polls.start(now);
     }
 
-    /// The association's address and registration, which find it again only while it's the
+    /// The association's destination and registration, which find it again only while it's the
     /// association registered then
-    pub(crate) fn id(&self) -> AssociationId {
-        AssociationId {
-            link: self.address.link,
+    pub(crate) fn registered(&self) -> RegisteredDest {
+        RegisteredDest {
+            dest: self.address,
             registration: self.registration,
         }
     }
@@ -900,12 +900,26 @@ impl<T> Next<T> {
     }
 }
 
-/// An association as it was registered: its address, and the registration that tells it apart
-/// from an association added at the same address after it was removed
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) struct AssociationId {
-    pub(crate) link: EndpointAddress,
+/// An association as it was registered: its destination, link and physical address, and the
+/// registration that tells it apart from an association added at the same link address after it
+/// was removed. All of the master's work for an association carries it, and finds the
+/// association again through it alone
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct RegisteredDest {
+    dest: FragmentAddr,
     registration: u32,
+}
+
+impl RegisteredDest {
+    /// Where the association's requests go
+    pub(crate) fn dest(self) -> FragmentAddr {
+        self.dest
+    }
+
+    /// The association's link address
+    pub(crate) fn link(self) -> EndpointAddress {
+        self.dest.link
+    }
 }
 
 pub(crate) struct AssociationMap<A: MasterApplication, S: Completions> {
@@ -1046,11 +1060,11 @@ impl<A: MasterApplication, S: Completions> core::fmt::Debug for AssociationSetup
 /// counts from after its read's callbacks, and the retry of an automatic time sync from after
 /// the callbacks that reported its failure
 enum Deferred<D> {
-    PollRun(AssociationId, PollRun),
+    PollRun(RegisteredDest, PollRun),
     /// a time sync that failed to start: its requester is told at the next entry
-    TimeSyncStart(AssociationId, FailedStart<D>),
+    TimeSyncStart(RegisteredDest, FailedStart<D>),
     /// an automatic time sync that failed on a response
-    TimeSyncFailure(AssociationId, TimeSyncErrorDetail),
+    TimeSyncFailure(RegisteredDest, TimeSyncErrorDetail),
 }
 
 /// A time sync failed to start, and the application's callbacks were told: scan the schedule
@@ -1132,12 +1146,12 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     }
 
     /// Schedule the next run of a periodic poll whose run completed, at the next entry
-    pub(crate) fn complete_poll_later(&mut self, id: AssociationId, run: PollRun) {
+    pub(crate) fn complete_poll_later(&mut self, id: RegisteredDest, run: PollRun) {
         self.deferred = Some(Deferred::PollRun(id, run));
     }
 
     /// Retry an automatic time sync that failed on a response, after a delay from the next entry
-    pub(crate) fn fail_time_sync_later(&mut self, id: AssociationId, err: TimeSyncErrorDetail) {
+    pub(crate) fn fail_time_sync_later(&mut self, id: RegisteredDest, err: TimeSyncErrorDetail) {
         self.deferred = Some(Deferred::TimeSyncFailure(id, err));
     }
 
@@ -1234,7 +1248,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         // the next entry, which tells the requester of a time sync that failed to start, won't
         // find the association
         match self.deferred.take() {
-            Some(Deferred::TimeSyncStart(deferred, failed)) if deferred.link == address => {
+            Some(Deferred::TimeSyncStart(deferred, failed)) if deferred.link() == address => {
                 failed.fail_removed();
             }
             other => self.deferred = other,
@@ -1285,11 +1299,19 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     /// its address since
     pub(crate) fn get_registered(
         &mut self,
-        id: AssociationId,
+        id: RegisteredDest,
     ) -> Result<&mut Association<A, S>, NoAssociation> {
-        match self.map.get_mut(&id.link) {
+        match self.map.get_mut(&id.link()) {
             Some(x) if x.registration == id.registration => Ok(x),
-            _ => Err(NoAssociation { address: id.link }),
+            _ => Err(NoAssociation { address: id.link() }),
+        }
+    }
+
+    /// Whether the association registered as `id` is still there
+    pub(crate) fn check_registered(&self, id: RegisteredDest) -> Result<(), NoAssociation> {
+        match self.map.get(&id.link()) {
+            Some(x) if x.registration == id.registration => Ok(()),
+            _ => Err(NoAssociation { address: id.link() }),
         }
     }
 
@@ -1319,8 +1341,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
                         self.priority.push_back(x);
                     }
                     return Ok(Next::Now(AssociationTask::new(
-                        association.address,
-                        association.id(),
+                        association.registered(),
                         task,
                     )));
                 }
@@ -1342,8 +1363,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
                             self.priority.push_back(x);
                         }
                         return Ok(Next::Now(AssociationTask::new(
-                            association.address,
-                            association.id(),
+                            association.registered(),
                             started?,
                         )));
                     }
@@ -1369,7 +1389,7 @@ fn start_task<A: MasterApplication, S: Completions>(
     deferred: &mut Option<Deferred<TimeSyncSink<S>>>,
 ) -> Result<Task<A, S>, StartFailed> {
     association.start_task(now, task).map_err(|failed| {
-        *deferred = Some(Deferred::TimeSyncStart(association.id(), failed));
+        *deferred = Some(Deferred::TimeSyncStart(association.registered(), failed));
         StartFailed
     })
 }

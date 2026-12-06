@@ -21,7 +21,7 @@ use crate::app::{ControlField, FunctionCode, Sequence, Timeout};
 use crate::decode::AppDecodeLevel;
 use crate::driver::token;
 use crate::link::error::{LinkFault, LogicError};
-use crate::master::association::AssociationId;
+use crate::master::association::RegisteredDest;
 use crate::master::association::{AssociationMap, Next as Scheduled, StartFailed};
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
@@ -114,11 +114,23 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
                 Ok(started) => started,
                 Err(outcome) => return outcome,
             },
-            // a transmission that has started offers its next frame, from where it got
+            // a transmission that has started offers its next frame, from where it got, unless its
+            // association was removed meanwhile: then the rest of it goes nowhere, and the peer
+            // drops a fragment it got part of
             State::Sending(sending, span) => {
-                return self.offer(sending, span, tx, stack, associations)
+                if let Err(err) = sending.tx.check_registered(associations) {
+                    span.in_scope(|| sending.tx.fail(associations, err));
+                    return PollOutcome::Repoll(());
+                }
+                return self.offer(sending, span, tx, stack, associations);
             }
-            State::Staged(staged, span) => (staged, span),
+            State::Staged(staged, span) => {
+                if let Err(err) = staged.check_registered(associations) {
+                    span.in_scope(|| staged.fail(associations, err));
+                    return PollOutcome::Repoll(());
+                }
+                (staged, span)
+            }
             State::Waiting(waiting, span) => {
                 let deadline = waiting.deadline();
                 if associations.now().monotonic < deadline.at {
@@ -175,8 +187,9 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         level: AppDecodeLevel,
     ) -> impl Future<Output = ()> + 'a {
         let span = self.span().clone();
+        let awaited = self.awaited();
         async move {
-            let Some(input) = take_input(associations, receiver, options, level) else {
+            let Some(input) = take_input(associations, receiver, options, level, awaited) else {
                 return;
             };
             if let State::Idle = self.state {
@@ -217,6 +230,14 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         false
     }
 
+    /// The association whose response the task the phase holds waits for, if any
+    fn awaited(&self) -> Option<RegisteredDest> {
+        match &self.state {
+            State::Waiting(waiting, _) => Some(waiting.registration()),
+            State::Finished | State::Idle | State::Staged(..) | State::Sending(..) => None,
+        }
+    }
+
     /// Take the state out, leaving the phase idle until it's put back
     fn take(&mut self) -> State<A, S> {
         core::mem::replace(&mut self.state, State::Idle)
@@ -236,15 +257,18 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
 }
 
 /// Take the fragment or link-layer message `receiver` has ready, if any, parsing a fragment with
-/// `options` and logging it at `level`, and credit its source with link activity
+/// `options` and logging it at `level`, and credit its source with link activity, unless it comes
+/// from the outstation of `awaited`, a task's association, which was removed: then it answers
+/// that task, not the association added at its address since
 fn take_input<'a, A: MasterApplication, S: Completions>(
     associations: &mut AssociationMap<A, S>,
     receiver: &'a mut Receiver,
     options: ParseOptions,
     level: AppDecodeLevel,
+    awaited: Option<RegisteredDest>,
 ) -> Option<TransportResponse<'a>> {
     let input = to_response(receiver.pop()?, options, level);
-    credit_link_activity(associations, &input);
+    credit_link_activity(associations, &input, awaited);
     Some(input)
 }
 
@@ -260,7 +284,7 @@ fn start<A: MasterApplication, S: Completions>(
         Err(StartFailed) => return Err(PollOutcome::Repoll(())),
     };
     let id = task.details.get_id();
-    let span = tracing::info_span!("task", "type" = ?id, "dest" = task.dest.link.raw_value());
+    let span = tracing::info_span!("task", "type" = ?id, "dest" = task.id.link().raw_value());
     let staged = span.in_scope(|| StagedTx::first(task, associations));
     staged
         .map(|staged| (staged, span))
@@ -366,7 +390,7 @@ fn request<A: MasterApplication, S: Completions>(
 /// wait for the response
 fn next_request<A: MasterApplication, S: Completions>(
     associations: &mut AssociationMap<A, S>,
-    id: AssociationId,
+    id: RegisteredDest,
 ) -> Result<(Sequence, Timeout), TaskErrorDetail> {
     let association = associations.get_registered(id)?;
     Ok((association.increment_seq(), association.response_timeout()))
@@ -420,6 +444,15 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
         }
     }
 
+    /// The association whose response the task waits for
+    fn registration(&self) -> RegisteredDest {
+        match self {
+            Self::AwaitFirst { task, .. } => task.meta.id(),
+            Self::Assembly { read, .. } => read.read.meta.id(),
+            Self::AwaitLinkStatus { check, .. } => check.id,
+        }
+    }
+
     fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self {
             Self::AwaitFirst { task, .. } => task.fail(associations, err),
@@ -437,7 +470,7 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
             TransportResponse::Response(source, response) => {
                 self.on_response(associations, source, response).await
             }
-            TransportResponse::LinkLayerMessage(msg) => self.on_link_message(msg),
+            TransportResponse::LinkLayerMessage(msg) => self.on_link_message(associations, msg),
             TransportResponse::Error(source, err) => self.on_malformed(associations, source, err),
         }
     }
@@ -487,7 +520,7 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
             warn_unexpected(response);
             None
         };
-        let then = if source.link == check.dest.link {
+        let then = if source.link == check.id.link() {
             Then::FailLinkCheck(check)
         } else {
             Then::Wait(Self::AwaitLinkStatus { check, deadline })
@@ -495,13 +528,17 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
         Next::confirm_then(confirm, source, then, associations)
     }
 
-    fn on_link_message(self, msg: LinkLayerMessage) -> Next<A, S> {
+    fn on_link_message(
+        self,
+        associations: &AssociationMap<A, S>,
+        msg: LinkLayerMessage,
+    ) -> Next<A, S> {
         match self {
             Self::AwaitLinkStatus { check, .. }
-                if msg.source == check.dest.link
+                if msg.source == check.id.link()
                     && msg.message == LinkLayerMessageType::LinkStatusResponse =>
             {
-                check.complete();
+                check.complete(associations);
                 Next::Finished
             }
             waiting => Next::Waiting(waiting),
@@ -525,7 +562,7 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
                 read.read.fail(associations, err.into());
                 Next::Finished
             }
-            Self::AwaitLinkStatus { check, .. } if fails_task(source, check.dest) => {
+            Self::AwaitLinkStatus { check, .. } if fails_task(source, check.dest()) => {
                 check.fail(TaskErrorDetail::UnexpectedResponseHeaders);
                 Next::Finished
             }
@@ -611,35 +648,31 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
     /// The first transmission of a task the scheduler returned. Returns nothing if the task failed
     /// to start, which was reported
     fn first(task: AssociationTask<A, S>, associations: &mut AssociationMap<A, S>) -> Option<Self> {
-        let AssociationTask { dest, id, details } = task;
+        let AssociationTask { id, details } = task;
         match details {
-            Task::Solicited(task) => Self::start_solicited(dest, id, task, associations),
-            Task::NoResponse(task) => Self::start_no_response(dest, id, task, associations),
-            Task::LinkStatus(done) => {
-                Self::start_link_check(LinkCheck { done, dest }, associations)
-            }
+            Task::Solicited(task) => Self::start_solicited(id, task, associations),
+            Task::NoResponse(task) => Self::start_no_response(id, task, associations),
+            Task::LinkStatus(done) => Self::start_link_check(LinkCheck { done, id }, associations),
         }
     }
 
     fn start_solicited(
-        dest: FragmentAddr,
-        id: AssociationId,
+        id: RegisteredDest,
         task: SolicitedTask<A, S>,
         associations: &mut AssociationMap<A, S>,
     ) -> Option<Self> {
         let (task_type, function) = task.identity();
-        let meta = TaskMeta::start(dest, id, task_type, function, associations);
+        let meta = TaskMeta::start(id, task_type, function, associations);
         request(Started { task, meta }, associations)
     }
 
     /// A command that completes once it's written takes a sequence, and waits for no response
     fn start_no_response(
-        dest: FragmentAddr,
-        id: AssociationId,
+        id: RegisteredDest,
         task: CommandNoAckTask<TaskSink<S>>,
         associations: &mut AssociationMap<A, S>,
     ) -> Option<Self> {
-        let meta = TaskMeta::start(dest, id, TaskType::Command, task.function(), associations);
+        let meta = TaskMeta::start(id, TaskType::Command, task.function(), associations);
         let task = Started { task, meta };
         match next_request(associations, id) {
             Ok((seq, _)) => Some(Self::Fragment(FragmentTx::NoResponse { task, seq })),
@@ -655,9 +688,9 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
         check: LinkCheck<TaskSink<S>>,
         associations: &mut AssociationMap<A, S>,
     ) -> Option<Self> {
-        match associations.get_mut(check.dest.link) {
+        match associations.get_registered(check.id) {
             Ok(association) => {
-                tracing::info!("sending link status request (for {})", check.dest.link);
+                tracing::info!("sending link status request (for {})", check.id.link());
                 let timeout = association.response_timeout();
                 Some(Self::LinkStatus { check, timeout })
             }
@@ -691,7 +724,7 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
     fn destination(&self) -> FragmentAddr {
         match self {
             Self::Fragment(fragment) => fragment.destination(),
-            Self::LinkStatus { check, .. } => check.dest,
+            Self::LinkStatus { check, .. } => check.dest(),
         }
     }
 
@@ -710,6 +743,19 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
         match self {
             Self::Fragment(fragment) => fragment.fail(associations, err),
             Self::LinkStatus { check, .. } => check.fail(err),
+        }
+    }
+
+    /// Whether the association the transmission is for is the one registered when its task
+    /// started. A confirm of an unsolicited response is for no task's association
+    fn check_registered(&self, associations: &AssociationMap<A, S>) -> Result<(), TaskErrorDetail> {
+        let id = match self {
+            Self::Fragment(fragment) => fragment.registration(),
+            Self::LinkStatus { check, .. } => Some(check.id),
+        };
+        match id {
+            Some(id) => Ok(associations.check_registered(id)?),
+            None => Ok(()),
         }
     }
 }
@@ -793,6 +839,15 @@ impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
             Self::Confirm { then, .. } => then.fail(associations, err),
         }
     }
+
+    /// The association of the task the fragment is for, if any
+    fn registration(&self) -> Option<RegisteredDest> {
+        match self {
+            Self::Request { task, .. } => Some(task.meta.id()),
+            Self::NoResponse { task, .. } => Some(task.meta.id()),
+            Self::Confirm { then, .. } => then.registration(),
+        }
+    }
 }
 
 /// Format a confirm with `control` into `tx`, returning its length
@@ -848,6 +903,16 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
                 check.fail(TaskErrorDetail::UnexpectedResponseHeaders);
                 Next::Finished
             }
+        }
+    }
+
+    /// The association of the task a confirm is for: none for an unsolicited response's
+    fn registration(&self) -> Option<RegisteredDest> {
+        match self {
+            Self::Idle | Self::Wait(_) => None,
+            Self::Assemble(read) | Self::FinishRead(read) => Some(read.read.meta.id()),
+            Self::NonRead(task, _) => Some(task.meta.id()),
+            Self::FailLinkCheck(check) => Some(check.id),
         }
     }
 
@@ -1099,16 +1164,23 @@ fn fails_task(source: FragmentAddr, destination: FragmentAddr) -> bool {
 }
 
 /// Credit link activity to the source of a fragment or link-layer message. A fragment that isn't a
-/// valid response isn't credited
+/// valid response isn't credited, and neither is input from the outstation of `awaited`, the
+/// association a task waits on, once that association was removed
 fn credit_link_activity<A: MasterApplication, S: Completions>(
     associations: &mut AssociationMap<A, S>,
     input: &TransportResponse<'_>,
+    awaited: Option<RegisteredDest>,
 ) {
     let source = match input {
         TransportResponse::Response(source, _) => source.link,
         TransportResponse::LinkLayerMessage(msg) => msg.source,
         TransportResponse::Error(..) => return,
     };
+    if let Some(awaited) = awaited.filter(|awaited| awaited.link() == source) {
+        if associations.check_registered(awaited).is_err() {
+            return;
+        }
+    }
     let now = associations.now();
     if let Ok(association) = associations.get_mut(source) {
         association.on_link_activity(now);
