@@ -230,7 +230,9 @@ jobs:
   # progress (dnp3/src/no_panic_check.rs), with arithmetic overflow checks off
   # as in release and on as in debug. The proof comes from the optimizer, so it depends on the
   # toolchain rust-toolchain.toml pins: a new one can lose an optimization and fail the link
-  # without any change to the code.
+  # without any change to the code. dnp3-core links with fat LTO: with thin LTO, whether a call
+  # into core::str::from_utf8 is known not to unwind depends on what else the binary holds, and
+  # core's smaller test binary doesn't get that.
   no-panic:
     runs-on: ubuntu-latest
     steps:
@@ -250,14 +252,14 @@ jobs:
         run: cargo test -p dnp3-core --features std --lib --release --no-run
         env:
           RUSTFLAGS: --cfg dnp3_no_panic
-          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_LTO: fat
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
       - name: Link them again with overflow checks on
         if: (github.event_name != 'pull_request' || github.base_ref != '2.0')
         run: cargo test -p dnp3-core --features std --lib --release --no-run
         env:
           RUSTFLAGS: --cfg dnp3_no_panic
-          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_LTO: fat
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
           CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
       - name: Link the drivers' write progress with the no-panic check
