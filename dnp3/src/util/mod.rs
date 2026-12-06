@@ -9,3 +9,5 @@ pub(crate) mod clock;
 pub(crate) mod deadline;
 pub(crate) mod lifecycle;
 pub(crate) mod shutdown;
+#[cfg(test)]
+pub(crate) mod test_support;

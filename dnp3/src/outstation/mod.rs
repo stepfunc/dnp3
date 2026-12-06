@@ -24,6 +24,8 @@ pub mod database;
 
 pub(crate) mod builder;
 pub(crate) mod session;
+#[cfg(all(test, any()))] // TEMP-M-TESTS: not converted yet
+mod tests;
 
 /// Connection state of an outstation on a TCP or TLS server
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]

@@ -55,10 +55,6 @@
     missing_debug_implementations
 )]
 
-#[cfg(test)]
-#[macro_use]
-extern crate assert_matches;
-
 /// Current version of the library
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

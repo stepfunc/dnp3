@@ -495,7 +495,7 @@ mod write_tests {
     /// forever inside one poll would otherwise hang the test.
     mod properties {
         use super::*;
-        use crate::link::constant::LINK_HEADER_LENGTH;
+        const LINK_HEADER_LENGTH: usize = 10;
 
         use std::collections::VecDeque;
 
@@ -745,7 +745,7 @@ mod write_tests {
 #[cfg(feature = "enable-tls")]
 mod tls_tests {
     use super::{PhysAddr, PhysDecodeLevel, PhysLayer, Socket, WriteProgress};
-    use crate::link::constant::LINK_HEADER_LENGTH;
+    const LINK_HEADER_LENGTH: usize = 10;
 
     use std::future::Future;
     use std::pin::pin;

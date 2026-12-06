@@ -14,6 +14,7 @@
 //! The tests of where datagrams are accepted from and sent to use the real clock, because the
 //! socket modes are kernel behavior that only real sockets show.
 
+use crate::util::test_support::quiet;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -21,13 +22,13 @@ use tokio::net::UdpSocket;
 
 use crate::app::RetryStrategy;
 use crate::link::EndpointAddress;
-use crate::master::test_fixtures::{null, NullHandler};
 use crate::master::{
-    AssociationConfig, AssociationHandle, Classes, MasterChannelConfig, MasterConfig, ReadRequest,
-    UdpMasterBuilder, UdpMasterChannel,
+    AssociationHandle, Classes, MasterChannelConfig, MasterConfig, ReadRequest, UdpMasterBuilder,
+    UdpMasterChannel,
 };
 use crate::outstation::{OutstationConfig, OutstationHandle};
 use crate::udp::{OutstationUdpConfig, UdpEndpoint, UdpSocketMode};
+use crate::util::test_support::{null, NullHandler};
 use crate::util::test_support::{
     outstation_builder, outstation_config, spawn_null_outstation, watchdog, MASTER_REPLY,
     MASTER_REQUEST, NULL_UNSOLICITED_HEADER, OUTSTATION_REPLY, OUTSTATION_REQUEST,
@@ -446,7 +447,7 @@ async fn master_udp_association_added_before_the_run_reads_from_its_destination(
             .add_association(
                 EndpointAddress::try_new(1024).unwrap(),
                 outstation,
-                AssociationConfig::quiet(),
+                quiet(),
                 null(),
             )
             .unwrap()
@@ -459,8 +460,7 @@ async fn master_udp_association_added_before_the_run_reads_from_its_destination(
 
 /// Outstation 1024 at `local`, answering master 1 and sending no unsolicited responses
 fn spawn_quiet_outstation(local: SocketAddr, master: SocketAddr) -> OutstationHandle {
-    let mut config = outstation_config(1024, 1);
-    config.unsolicited = false;
+    let config = outstation_config(1024, 1).unsolicited(false);
     spawn_outstation_with(UdpSocketMode::OneToMany, config, local, master)
 }
 
@@ -478,7 +478,7 @@ async fn spawn_associated_master(
         .add_association(
             EndpointAddress::try_new(1024).unwrap(),
             destination,
-            AssociationConfig::quiet(),
+            quiet(),
             null(),
         )
         .await

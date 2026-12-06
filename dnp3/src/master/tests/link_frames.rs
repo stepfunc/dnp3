@@ -15,13 +15,13 @@ use tokio::time::Instant;
 use crate::app::{FunctionCode, Sequence};
 use crate::link::error::{FrameError, LinkFault, ParseError};
 use crate::link::LinkErrorMode;
-use crate::master::TaskErrorDetail;
 use crate::master::tests::harness::link::{
     association_config, fragment, header_only, master_config, segment, LinkHarness, LINK_STATUS,
     OTHER, OUTSTATION, REQUEST_LINK_STATUS,
 };
 use crate::master::tests::harness::requests::{empty_response, unsol_null, unsol_with_data};
 use crate::master::tests::harness::{barrier, AssocInfoEvent, ReadEvent, TestApp};
+use crate::master::TaskErrorDetail;
 use crate::master::{AssociationHandle, Classes, ReadRequest, ReadType, TaskError, TaskType};
 use crate::util::lifecycle::RunError;
 use crate::util::test_support::watchdog;

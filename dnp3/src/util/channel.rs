@@ -256,7 +256,7 @@ mod tests {
         watchdog(async {
             let (tx, mut rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE);
             tx.shutdown();
-            assert_eq!(tx.send(1).await, Err(Shutdown));
+            assert_eq!(tx.send(1).await, Err(Shutdown::default()));
             assert_eq!(
                 rx.inner.try_recv(),
                 Err(tokio::sync::mpsc::error::TryRecvError::Empty)
@@ -272,7 +272,7 @@ mod tests {
             let (tx, mut rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE);
             tx.send(1).await.unwrap();
             tx.shutdown();
-            assert_eq!(rx.receive().await, Err(Shutdown));
+            assert_eq!(rx.receive().await, Err(Shutdown::default()));
         })
         .await;
     }
@@ -287,7 +287,7 @@ mod tests {
             clone.send(1).await.unwrap();
             assert_eq!(rx.receive().await, Ok(1));
             drop(clone);
-            assert_eq!(rx.receive().await, Err(Shutdown));
+            assert_eq!(rx.receive().await, Err(Shutdown::default()));
         })
         .await;
     }
@@ -304,7 +304,7 @@ mod tests {
             });
             tokio::task::yield_now().await;
             rx.close_and_drain().await;
-            assert_eq!(blocked.await.unwrap(), Err(Shutdown));
+            assert_eq!(blocked.await.unwrap(), Err(Shutdown::default()));
         })
         .await;
     }
@@ -343,7 +343,7 @@ mod tests {
             drop(rx);
             let (reply, caller) = tokio::sync::oneshot::channel();
             permit.send(reply);
-            assert_eq!(tx.reply(caller).await, Err(Shutdown));
+            assert_eq!(tx.reply(caller).await, Err(Shutdown::default()));
         })
         .await;
     }

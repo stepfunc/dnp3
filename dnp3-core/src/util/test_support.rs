@@ -22,6 +22,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::link::constant::LINK_HEADER_LENGTH;
+use crate::link::error::LinkFault;
 use crate::link::{test_data, EndpointAddress, LinkRole};
 use crate::outstation::OutstationApplication;
 use crate::phys::PhysAddr;
@@ -210,6 +211,45 @@ pub(crate) fn feed<'a, C: Core>(
             ReadStep::Input { input, .. } => return Some(input),
             ReadStep::Reply { .. } => panic!("unexpected link-layer reply"),
             ReadStep::Close { fault, .. } => panic!("the core closed the session: {fault}"),
+        };
+    }
+}
+
+/// Feed the read arm `wait` the raw bytes `bytes`, read from `source` as many at a time as it lends
+/// space for, writing each link-layer reply it owes, which `replies` records with where it goes,
+/// until it yields input or has read them all without any. A malformed frame the core closes the
+/// session on returns its fault.
+#[expect(dead_code, reason = "TEMP-M-TESTS: the retargeted tests use it")]
+pub(crate) fn feed_raw<'a, C: Core>(
+    mut wait: Wait<'a, C>,
+    mut bytes: &[u8],
+    source: PhysAddr,
+    replies: &mut Vec<(Vec<u8>, PhysAddr)>,
+) -> Result<Option<Input<'a, C>>, LinkFault> {
+    loop {
+        wait = match wait.step() {
+            ReadStep::Read {
+                read: mut space, ..
+            } => {
+                if bytes.is_empty() {
+                    return Ok(None);
+                }
+                let count = space
+                    .space()
+                    .iter_mut()
+                    .zip(bytes)
+                    .map(|(dest, src)| *dest = *src)
+                    .count();
+                bytes = bytes.get(count..).unwrap_or_default();
+                space.received(count, source)
+            }
+            ReadStep::Input { input, .. } => return Ok(Some(input)),
+            ReadStep::Reply { mut reply, .. } => {
+                let chunk = reply.chunk();
+                replies.push((chunk.bytes().to_vec(), chunk.destination()));
+                reply.written()
+            }
+            ReadStep::Close { fault, .. } => return Err(fault),
         };
     }
 }

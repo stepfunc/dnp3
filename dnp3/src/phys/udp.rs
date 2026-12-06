@@ -648,12 +648,14 @@ mod tests {
         let (layer, mut remote) = UdpLayer::scripted(None, &[]);
         let mut phys = PhysLayer::udp(layer);
         let (_channel, rx) = crate::master::UdpMasterChannel::<
-            crate::master::test_fixtures::NullHandler,
+            crate::util::test_support::NullHandler,
         >::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
         let mut session = MasterTask::new(
             Enabled::Yes,
             ReceiveConfig::udp(LinkErrorMode::Discard, LinkReadMode::Datagram),
-            MasterChannelConfig::new(crate::master::MasterConfig::new(EndpointAddress::raw(1))),
+            MasterChannelConfig::new(crate::master::MasterConfig::new(
+                EndpointAddress::try_new(1).unwrap(),
+            )),
             rx,
         );
 

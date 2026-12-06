@@ -244,15 +244,11 @@ impl ClientConnectionHandler for ScriptedHandler {
 /// The link header of unconfirmed user data from the outstation to `master` with the length field
 /// `length` (the header fields plus the user data)
 fn header_to(master: u16, length: u8) -> [u8; 10] {
-    use crate::link::header::{AnyAddress, Header};
-    crate::link::format::header_bytes(
-        Header::unconfirmed_user_data(
-            false,
-            AnyAddress::from(master),
-            AnyAddress::from(OUTSTATION),
-        ),
-        length,
-    )
+    use crate::util::test_support::{link_frame, OUTSTATION_USER_DATA};
+    // a frame of `length - 5` bytes of user data starts with the header to check
+    let body = vec![0; usize::from(length) - 5];
+    let frame = link_frame(OUTSTATION_USER_DATA, master, OUTSTATION, &body);
+    frame[..10].try_into().unwrap()
 }
 
 /// READ requests of class 0 data with sequence numbers 1 and 2
@@ -261,13 +257,10 @@ const CLASS_0_READ_SEQ_2: [u8; 5] = [0xC2, 0x01, 0x3C, 0x01, 0x06];
 
 /// A frame from `master` carrying a whole application fragment
 fn request(master: u16, fragment: &[u8]) -> Vec<u8> {
-    use crate::link::header::{AnyAddress, Header};
-    use crate::link::test_data::{data_frame, segment};
-    data_frame(
-        Header::unconfirmed_user_data(true, AnyAddress::from(OUTSTATION), AnyAddress::from(master)),
-        segment(true, true, 0),
-        fragment,
-    )
+    use crate::util::test_support::{link_frame, transport_header, MASTER_USER_DATA};
+    let mut body = vec![transport_header(true, true, 0)];
+    body.extend_from_slice(fragment);
+    link_frame(MASTER_USER_DATA, OUTSTATION, master, &body)
 }
 
 /// Expect an outstation session on `phys`, whose null unsolicited response is still unconfirmed,
@@ -302,7 +295,7 @@ async fn outstation_tcp_client_uses_the_master_address_its_connection_handler_se
         let peer = Peer::new().await;
         let (listener, mut states) = Timeline::new();
         let info = ConnectionInfo::new(Endpoint::address(peer.listener.local_addr().unwrap()))
-            .master_address(EndpointAddress::raw(NEW_MASTER));
+            .master_address(EndpointAddress::try_new(NEW_MASTER).unwrap());
         let handle = spawn_outstation_on(
             TcpClient::with_handler(Box::new(ScriptedHandler([info].into()))).listener(listener),
         );
@@ -330,12 +323,13 @@ async fn outstation_tcp_client_keeps_the_master_address_until_a_successful_open_
         let peer_endpoint = Endpoint::address(peer.listener.local_addr().unwrap());
         let attempts = [
             ConnectionInfo::new(peer_endpoint.clone())
-                .master_address(EndpointAddress::raw(NEW_MASTER)),
+                .master_address(EndpointAddress::try_new(NEW_MASTER).unwrap()),
             ConnectionInfo::new(Endpoint::address(BLACK_HOLE))
                 .timeout(Duration::from_millis(10))
-                .master_address(EndpointAddress::raw(FAILED_OPEN_MASTER)),
+                .master_address(EndpointAddress::try_new(FAILED_OPEN_MASTER).unwrap()),
             ConnectionInfo::new(peer_endpoint.clone()),
-            ConnectionInfo::new(peer_endpoint).master_address(EndpointAddress::raw(LATER_MASTER)),
+            ConnectionInfo::new(peer_endpoint)
+                .master_address(EndpointAddress::try_new(LATER_MASTER).unwrap()),
         ];
         let handle = spawn_outstation_on(TcpClient::with_handler(Box::new(ScriptedHandler(
             attempts.into(),
@@ -455,8 +449,8 @@ mod lifecycle {
     use crate::app::{Listener, MaybeAsync};
     use crate::master::messages::RequestMsg;
     use crate::master::promise::Promise;
-    use crate::master::TaskErrorDetail;
     use crate::master::{AssociationHandle, Classes, FileReadConfig, ReadRequest, TaskError};
+    use crate::master::{FileErrorKind, TaskErrorKind};
     use crate::util::test_support::watchdog;
     use std::io::Read;
     use std::sync::{Arc, Mutex};
@@ -752,8 +746,8 @@ mod lifecycle {
         State(ClientState),
         /// the held callback returned
         Released(ClientState),
-        /// a queued file read was aborted with this error
-        Aborted(crate::master::FileError),
+        /// a queued file read was aborted with an error of this kind
+        Aborted(crate::master::FileErrorKind),
         /// when the final callback started, whether the queued request had already failed
         RequestFailed(bool),
     }
@@ -800,7 +794,7 @@ mod lifecycle {
     /// A file reader that records how its read is aborted in `log`
     fn recording_reader(log: Log) -> AbortReader {
         AbortReader(Box::new(move |err| {
-            log.lock().unwrap().push(Seen::Aborted(err))
+            log.lock().unwrap().push(Seen::Aborted(err.kind()))
         }))
     }
 
@@ -938,7 +932,7 @@ mod lifecycle {
                 [
                     Seen::State(ClientState::Disabled),
                     Seen::Released(ClientState::Disabled),
-                    Seen::Aborted(TaskErrorDetail::Shutdown.into()),
+                    Seen::Aborted(FileErrorKind::Task(TaskErrorKind::Shutdown)),
                     Seen::RequestFailed(true),
                     Seen::State(ClientState::Shutdown),
                 ]
@@ -957,7 +951,7 @@ mod lifecycle {
             let association = channel
                 .add_association(
                     EndpointAddress::try_new(OUTSTATION).unwrap(),
-                    crate::master::AssociationConfig::quiet(),
+                    crate::util::test_support::quiet(),
                     SpawnedMaster,
                 )
                 .await
@@ -977,7 +971,7 @@ mod lifecycle {
             timeline.expect(secs(0), ClientState::Shutdown).await;
             assert_eq!(
                 *log.lock().unwrap(),
-                [Seen::Aborted(TaskErrorDetail::Shutdown.into())]
+                [Seen::Aborted(FileErrorKind::Task(TaskErrorKind::Shutdown))]
             );
         })
         .await;

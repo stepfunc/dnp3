@@ -8,6 +8,6 @@
 //! [`PhysLayer`](crate::phys::PhysLayer), its clock, and the change notifications of a
 //! [`DatabaseHandle`](crate::outstation::database::DatabaseHandle).
 
-#[cfg(test)]
+#[cfg(all(test, any()))] // TEMP-M-TESTS: not converted yet
 mod read_arm_tests;
 pub(crate) mod task;

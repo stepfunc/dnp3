@@ -70,6 +70,15 @@ impl TokioClock {
 
 #[cfg(test)]
 mod tests {
+    use dnp3_core::app::Timestamp;
+    use dnp3_core::driver::MonotonicTime;
+
+    use crate::util::clock::TokioClock;
+
+    use std::time::Duration;
+
+    use crate::util::clock::SystemTime;
+
     #[tokio::test(start_paused = true)]
     async fn tokio_clock_advances_monotonically_from_epoch() {
         let clock = TokioClock::new();
@@ -99,7 +108,9 @@ mod tests {
         // ordinary future deadline
         let delay = Duration::from_secs(5);
         assert_eq!(
-            clock.to_tokio_instant(now.saturating_add(delay)),
+            clock.to_tokio_instant(MonotonicTime::from_elapsed(
+                now.to_elapsed().saturating_add(delay)
+            )),
             tokio_now.checked_add(delay).unwrap()
         );
 
@@ -112,7 +123,8 @@ mod tests {
         assert_eq!(clock.to_tokio_instant(now), tokio_now);
 
         // Duration::MAX saturates and clamps without panicking
-        let max_target = now.saturating_add(Duration::MAX);
+        let max_target =
+            MonotonicTime::from_elapsed(now.to_elapsed().saturating_add(Duration::MAX));
         assert_eq!(
             clock.to_tokio_instant(max_target),
             crate::util::deadline::deadline(tokio_now, Duration::MAX)
@@ -127,7 +139,7 @@ mod tests {
 
         let tokio_now = tokio::time::Instant::now();
         let delay = Duration::from_secs(5);
-        let target = clock.now().saturating_add(delay);
+        let target = MonotonicTime::from_elapsed(clock.now().to_elapsed().saturating_add(delay));
 
         assert_eq!(
             clock.to_tokio_instant(target),

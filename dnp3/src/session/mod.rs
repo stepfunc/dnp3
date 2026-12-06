@@ -157,9 +157,9 @@ mod tests {
     use super::*;
     use crate::link::LinkErrorMode;
 
-    use crate::master::test_fixtures::NullHandler;
     use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
     use crate::util::channel::DEFAULT_QUEUE_SIZE;
+    use crate::util::test_support::NullHandler;
     use dnp3_core::driver::ReceiveConfig;
 
     #[tokio::test]
@@ -168,7 +168,7 @@ mod tests {
         let mut session = MasterTask::new(
             Enabled::Yes,
             ReceiveConfig::stream(LinkErrorMode::Close),
-            MasterChannelConfig::new(MasterConfig::new(EndpointAddress::raw(1))),
+            MasterChannelConfig::new(MasterConfig::new(EndpointAddress::try_new(1).unwrap())),
             rx,
         );
 

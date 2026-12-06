@@ -168,7 +168,7 @@ mod tests {
             offer.closed().await;
             assert!(offer.is_closed());
             let (refused, mut far) = session(2);
-            assert_eq!(offer.offer(refused), Err(Shutdown));
+            assert_eq!(offer.offer(refused), Err(Shutdown::default()));
             assert_closed(&mut far).await;
         })
         .await;

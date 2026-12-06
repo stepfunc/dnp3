@@ -22,9 +22,9 @@ use crate::master::tests::harness::{AssocInfoEventQueue, TestApp};
 use crate::master::{AssociationHandle, MasterChannel, MasterChannelConfig, MasterConfig};
 use crate::phys::PhysLayer;
 use crate::session::wait_for_enabled;
-use dnp3_core::driver::ReceiveConfig;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
+use dnp3_core::driver::ReceiveConfig;
 
 pub(crate) const MASTER: EndpointAddress = EndpointAddress::raw(1);
 pub(crate) const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
