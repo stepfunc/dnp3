@@ -134,7 +134,7 @@ fn core_configured<A: MasterApplication, S: Completions>(
     app: A,
     config: AssociationConfig,
 ) -> Master<A, S> {
-    let mut core = Master::new(master, stream(), MasterSetup::new());
+    let mut core = Master::new(master, stream(), MasterSetup::new(), START.monotonic);
     core.begin_session(START, None);
     core.add_association(OUTSTATION, PhysAddr::NONE, config, app, START)
         .unwrap();
@@ -965,8 +965,12 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
     let time_sync = AssociationConfig::quiet()
         .auto_time_sync(Some(TimeSyncProcedure::Lan))
         .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
-    let mut core =
-        Master::<_, TestCompletions>::new(&master_config(), stream(), MasterSetup::new());
+    let mut core = Master::<_, TestCompletions>::new(
+        &master_config(),
+        stream(),
+        MasterSetup::new(),
+        START.monotonic,
+    );
     core.begin_session(START, None);
     for address in [1, 2] {
         let address = EndpointAddress::raw(address);
@@ -1666,14 +1670,18 @@ fn a_poll_id_paired_with_another_association_is_not_found() {
     );
 }
 
-// catches a start that starts the timer of every poll, including one demanded before: it would
-// wait a period after the start instead of running at once. Also catches a first session that
-// doesn't start the master, which would leave the timers of the other polls unstarted
+// catches a demand made between sessions that is lost, or a session start that restarts the
+// timers of the polls, which would make the other poll wait a period from the session's start
+// instead of from when it was added
 #[test]
-fn a_poll_demanded_before_the_master_starts_runs_when_it_starts() {
+fn a_poll_demanded_between_sessions_runs_when_the_next_begins() {
     let _bound = WallClockBound::new();
-    let mut core =
-        Master::<_, TestCompletions>::new(&master_config(), stream(), MasterSetup::new());
+    let mut core = Master::<_, TestCompletions>::new(
+        &master_config(),
+        stream(),
+        MasterSetup::new(),
+        START.monotonic,
+    );
     core.add_association(
         OUTSTATION,
         PhysAddr::NONE,
@@ -1692,10 +1700,10 @@ fn a_poll_demanded_before_the_master_starts_runs_when_it_starts() {
     send(&mut core, started);
     receive(&mut core, &empty_response(Sequence::new(0)), started);
     assert_eq!(poll(&mut core, started), Polled::Repoll);
-    // the other poll is due one period after the start
+    // the other poll is due one period after it was added
     assert_eq!(
         poll(&mut core, started),
-        Polled::Wait(Some(after(Duration::from_secs(15)).monotonic))
+        Polled::Wait(Some(after(Duration::from_secs(10)).monotonic))
     );
 }
 
@@ -2095,7 +2103,7 @@ fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outst
     let _bound = WallClockBound::new();
     let (outstation, other) = udp_peers();
     let mut core: Master<_, TestCompletions> =
-        Master::new(&master_config(), udp(), MasterSetup::new());
+        Master::new(&master_config(), udp(), MasterSetup::new(), START.monotonic);
     core.begin_session(START, None);
     core.add_association(
         OUTSTATION,
@@ -2160,7 +2168,7 @@ fn between_sessions_the_read_arm_reads_and_discards_without_replying_or_closing(
         let master = master_config();
         let receive = ReceiveConfig::stream(LinkErrorMode::Close);
         let mut core: Master<_, TestCompletions> =
-            Master::new(&master, receive, MasterSetup::new());
+            Master::new(&master, receive, MasterSetup::new(), START.monotonic);
         let whole = offline_space(&mut core);
         core.begin_session(START, None);
         core.add_association(

@@ -46,12 +46,12 @@ impl<A: MasterApplication> MasterTask<A> {
         config: MasterChannelConfig,
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
-        let core = Master::new(&config.master, receive, MasterSetup::new());
-        Self::with_core(initial_state, TokioClock::new(), core, config, messages)
+        let clock = TokioClock::new();
+        let core = Master::new(&config.master, receive, MasterSetup::new(), clock.now());
+        Self::with_core(initial_state, clock, core, config, messages)
     }
 
-    /// A master running `core` on `clock`. The timers of the associations and polls added so far
-    /// start now.
+    /// A master running `core`, built at the time `clock` tells, on `clock`
     pub(crate) fn with_core(
         enabled: Enabled,
         clock: TokioClock,
@@ -60,7 +60,6 @@ impl<A: MasterApplication> MasterTask<A> {
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
         core.set_decode_level(config.decode_level.core());
-        core.start(clock.read());
         Self {
             core,
             driver: Driver {
@@ -524,6 +523,7 @@ mod tests {
             &MasterConfig::new(endpoint(MASTER)),
             stream(),
             MasterSetup::new(),
+            MonotonicTime::from_elapsed(Duration::ZERO),
         );
         let (answered, answers) = std::sync::mpsc::channel();
         // a request for the decode level, whose answer is recorded as `name`
@@ -567,6 +567,7 @@ mod tests {
             &MasterConfig::new(endpoint(MASTER)),
             stream(),
             MasterSetup::new(),
+            MonotonicTime::from_elapsed(Duration::ZERO),
         );
         let level = DecodeLevel::new(
             AppDecodeLevel::ObjectHeaders,

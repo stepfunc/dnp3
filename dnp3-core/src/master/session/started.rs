@@ -8,7 +8,7 @@
 
 use super::read::ReadOutcome;
 use crate::app::{FunctionCode, Sequence};
-use crate::master::association::{Association, AssociationMap};
+use crate::master::association::{Association, AssociationId, AssociationMap};
 use crate::master::completion::{Complete, Completions};
 use crate::master::error::{TaskError, TaskErrorDetail};
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
@@ -29,6 +29,7 @@ pub(super) struct Started<T> {
 #[derive(Copy, Clone)]
 pub(super) struct TaskMeta {
     dest: FragmentAddr,
+    id: AssociationId,
     task_type: TaskType,
     function: FunctionCode,
 }
@@ -38,15 +39,17 @@ impl TaskMeta {
     /// takes a sequence
     pub(super) fn start<A: MasterApplication, S: Completions>(
         dest: FragmentAddr,
+        id: AssociationId,
         task_type: TaskType,
         function: FunctionCode,
         associations: &mut AssociationMap<A, S>,
     ) -> Self {
-        if let Ok(assoc) = associations.get_mut(dest.link) {
+        if let Ok(assoc) = associations.get_registered(id) {
             assoc.notify_task_start(task_type, function, assoc.seq());
         }
         Self {
             dest,
+            id,
             task_type,
             function,
         }
@@ -54,6 +57,11 @@ impl TaskMeta {
 
     pub(super) fn dest(&self) -> FragmentAddr {
         self.dest
+    }
+
+    /// The association, as it was registered when the task started
+    pub(super) fn id(&self) -> AssociationId {
+        self.id
     }
 
     /// Tell the association's information callback how the task ended. On success, with the
@@ -128,9 +136,8 @@ impl<A: MasterApplication, S: Completions> Started<ReadTask<A, S>> {
         next_run: NextRun,
     ) {
         let Self { task, meta } = self;
-        let address = meta.dest.link;
         let now = associations.now();
-        let assoc = match associations.get_mut(address) {
+        let assoc = match associations.get_registered(meta.id) {
             Ok(assoc) => assoc,
             Err(no) => return task.on_task_error(result.err().unwrap_or_else(|| no.into())),
         };
@@ -152,7 +159,7 @@ impl<A: MasterApplication, S: Completions> Started<ReadTask<A, S>> {
         };
         meta.notify_end(assoc, result);
         if let Some(run) = later {
-            associations.complete_poll_later(address, run);
+            associations.complete_poll_later(meta.id, run);
         }
     }
 }
@@ -160,7 +167,7 @@ impl<A: MasterApplication, S: Completions> Started<ReadTask<A, S>> {
 impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
     pub(super) fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         let now = associations.now();
-        match associations.get_mut(self.meta.dest.link) {
+        match associations.get_registered(self.meta.id) {
             Ok(assoc) => {
                 assoc.fail_non_read(now, self.task, err);
                 self.meta.notify_end(assoc, Err(err));
@@ -174,8 +181,7 @@ impl<A: MasterApplication, S: Completions> Started<NonReadDone<A, S>> {
     /// Complete a non-read task that is done, whose last request had this sequence
     pub(super) fn complete(self, associations: &mut AssociationMap<A, S>, seq: Sequence) {
         let now = associations.now();
-        let address = self.meta.dest.link;
-        let assoc = match associations.get_mut(address) {
+        let assoc = match associations.get_registered(self.meta.id) {
             Ok(assoc) => assoc,
             Err(err) => return self.task.into_task().on_task_error(err.into()),
         };
@@ -184,7 +190,7 @@ impl<A: MasterApplication, S: Completions> Started<NonReadDone<A, S>> {
             // retry counts from the next entry, like that of a time sync that fails to start
             NonReadDone::TimeSync(task, Err(err)) if task.is_auto() => {
                 self.meta.notify_end(assoc, Err(err.task_error()));
-                associations.fail_time_sync_later(address, err);
+                associations.fail_time_sync_later(self.meta.id, err);
             }
             done => {
                 let result = assoc.complete_non_read(now, done);
@@ -217,7 +223,7 @@ impl<D: Complete<Result<(), TaskError>>> Started<CommandNoAckTask<D>> {
         seq: Sequence,
     ) {
         self.task.complete();
-        if let Ok(assoc) = associations.get_mut(self.meta.dest.link) {
+        if let Ok(assoc) = associations.get_registered(self.meta.id) {
             self.meta.notify_end(assoc, Ok(seq));
         }
     }
@@ -228,7 +234,7 @@ impl<D: Complete<Result<(), TaskError>>> Started<CommandNoAckTask<D>> {
         err: TaskErrorDetail,
     ) {
         self.task.on_task_error(err);
-        if let Ok(assoc) = associations.get_mut(self.meta.dest.link) {
+        if let Ok(assoc) = associations.get_registered(self.meta.id) {
             self.meta.notify_end(assoc, Err(err));
         }
     }

@@ -384,8 +384,10 @@ pub(crate) async fn barrier<A: MasterApplication>(master: &mut MasterChannel<A>)
 pub(crate) fn ended_by(reason: EndReason) -> TaskError {
     let config = MasterConfig::new(endpoint(MASTER));
     let receive = ReceiveConfig::stream(LinkErrorMode::Close);
-    let mut core = Master::<NullHandler, PromiseFamily>::new(&config, receive, MasterSetup::new());
-    let now = Now::new(MonotonicTime::from_elapsed(Duration::ZERO), None);
+    let start = MonotonicTime::from_elapsed(Duration::ZERO);
+    let now = Now::new(start, None);
+    let mut core =
+        Master::<NullHandler, PromiseFamily>::new(&config, receive, MasterSetup::new(), start);
     let outstation = endpoint(OUTSTATION);
     core.add_association(outstation, PhysAddr::NONE, quiet(), null(), now)
         .unwrap();

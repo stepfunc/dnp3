@@ -28,6 +28,7 @@ use crate::master::tasks::restart::RestartType;
 use crate::master::tasks::time::{FailedStart, PendingTimeSync, TimeSyncSink, TimeSyncTask};
 use crate::master::{MasterApplication, ReadType, TaskType};
 
+use crate::master::association::AssociationId;
 use crate::master::tasks::deadbands::DeadBandsRequest;
 use crate::master::tasks::empty_response::EmptyResponseRequest;
 use crate::master::tasks::file::authenticate::AuthFileRequest;
@@ -58,13 +59,15 @@ pub(crate) type TaskSink<S> = <S as Completions>::Sink<Result<(), TaskError>>;
 pub(crate) struct AssociationTask<A: MasterApplication, S: Completions> {
     /// Destination addresses for tasks
     pub(crate) dest: FragmentAddr,
+    /// the association, as it was registered when the task started
+    pub(crate) id: AssociationId,
     /// Actual task to perform
     pub(crate) details: Task<A, S>,
 }
 
 impl<A: MasterApplication, S: Completions> AssociationTask<A, S> {
-    pub(crate) fn new(dest: FragmentAddr, details: Task<A, S>) -> Self {
-        Self { dest, details }
+    pub(crate) fn new(dest: FragmentAddr, id: AssociationId, details: Task<A, S>) -> Self {
+        Self { dest, id, details }
     }
 }
 

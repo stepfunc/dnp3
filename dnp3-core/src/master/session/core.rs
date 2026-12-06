@@ -53,7 +53,7 @@ use crate::transport::real::token::{Core, Input, Output};
 use crate::transport::real::writer::Transmission;
 use crate::transport::FragmentAddr;
 use crate::util::buffer::Buffer;
-use crate::util::clock::Now;
+use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
 
 /// Sans-I/O DNP3 master: the associations, their scheduler, the task in progress and its transmit
@@ -63,10 +63,11 @@ use crate::util::end::EndReason;
 /// wait for their results: each request carries a sink of the family `S`, which the core
 /// completes once, when the request ends.
 ///
-/// It starts once, then communicates in sessions: [`Self::begin_session`] when a connection is
-/// up, [`Self::end_session`] or [`Self::abandon`] when it's gone. Between sessions, and before the
-/// first, it refuses user requests, discards what is read and schedules nothing, while
-/// associations and polls can still be added and removed and their timers keep running.
+/// It starts when it's built, then communicates in sessions: [`Self::begin_session`] when a
+/// connection is up, [`Self::end_session`] or [`Self::abandon`] when it's gone. Between sessions,
+/// and before the first, it refuses user requests, discards what is read and schedules nothing,
+/// while associations and polls can still be added and removed and their timers keep running.
+/// Beginning a session ends the last one first if it didn't end.
 ///
 /// Dropping the future of [`Input::handle`] while it awaits a callback drops the task in progress
 /// without reporting it: its requester sees what a dropped sink reports, and the next poll runs
@@ -88,10 +89,15 @@ impl<A: MasterApplication, S: Completions> core::fmt::Debug for Master<A, S> {
 
 impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// A master with `config`'s address, buffers and parsing, receiving as `receive` says, and
-    /// the associations of `setup` with their polls, logging nothing until
-    /// [`Self::set_decode_level`]
-    pub fn new(config: &MasterConfig, receive: ReceiveConfig, setup: MasterSetup<A, S>) -> Self {
-        let associations = setup.into_associations();
+    /// the associations of `setup` with their polls, whose timers start at `now`, logging nothing
+    /// until [`Self::set_decode_level`]
+    pub fn new(
+        config: &MasterConfig,
+        receive: ReceiveConfig,
+        setup: MasterSetup<A, S>,
+        now: MonotonicTime,
+    ) -> Self {
+        let associations = setup.into_associations(now);
         Self {
             phase: Phase::new(),
             tx: config.tx_buffer_size.create_buffer(),
@@ -121,35 +127,34 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         &mut self.associations
     }
 
-    /// Start the timers of the associations and polls added so far, such as keep-alives and
-    /// periodic polls, at `now`, the first time it's called. Those added later start when they're
-    /// added.
-    pub fn start(&mut self, now: Now) {
-        self.associations.start(now);
-    }
-
-    /// Start communicating once a connection is up at `now`, starting the master if it hasn't.
-    /// Poll deadlines and demands carry over from the session before, while a transmission left
-    /// partly written is dropped, and the connection starts over: what was received and the reply
-    /// to it are forgotten, and the transport sequence starts over.
+    /// Start communicating once a connection is up at `now`. A session that began and didn't end,
+    /// as when it was abandoned, its task in progress failed alone, or it's still communicating,
+    /// is ended first, as [`Self::end_session`] ends one for [`EndReason::Disconnected`]: its
+    /// task in progress and queued requests fail with `NoConnection`, and each association starts
+    /// over. Poll deadlines and demands carry over from the session before, while a transmission
+    /// left partly written is dropped, and the connection starts over: what was received and the
+    /// reply to it are forgotten, and the transport sequence starts over.
     ///
     /// A connection identified by the link `identity` it received first starts with its header,
     /// which the first read arm processes as if it had been read then.
     pub fn begin_session(&mut self, now: Now, identity: Option<LinkIdentity>) {
-        // a no-op after `end_session` or `abandon`, so nothing crosses into the session however
-        // the last one ended
-        self.phase.abandon();
+        if self.associations.session_open() {
+            self.end_session(EndReason::Disconnected, now);
+        }
         self.stack
             .reset(identity.as_ref().map(LinkIdentity::header));
-        self.associations.begin_session(now);
+        self.associations.begin_session();
     }
 
-    /// Fail the task in progress, if any, at `now`, as the session ends for `reason`
+    /// Fail the task in progress, if any, at `now`, as the session ends for `reason`, and stop
+    /// communicating: a poll after it starts nothing, and user requests are refused, while the
+    /// queued ones wait for [`Self::end_session`] or the next session to fail them
     pub fn fail_active(&mut self, reason: EndReason, now: Now) {
         let span = self.phase.span().clone();
         let _span = span.enter();
         self.associations.enter(now);
         self.phase.fail(&mut self.associations, reason.into());
+        self.associations.disconnect();
     }
 
     /// Stop communicating at `now`, as the session ends for `reason`: fail the task in progress,
@@ -163,8 +168,12 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         self.associations.end_session(reason.into());
     }
 
-    /// Drop the task in progress without reporting it, and stop communicating, when the driver
-    /// is dropped, forgetting the connection as [`Self::end_session`] does
+    /// Stop communicating when the driver is dropped, forgetting the connection as
+    /// [`Self::end_session`] does, but without ending the session: the task in progress is
+    /// dropped and reported to no one, except that dropping file work in progress runs its file
+    /// reader's terminal callback, synchronously and exactly once. The queued requests and what
+    /// the associations know of their outstations stay until the next [`Self::begin_session`],
+    /// which ends the session first.
     pub fn abandon(&mut self) {
         self.phase.abandon();
         self.stack.reset(None);
@@ -186,7 +195,8 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
             link: address,
             phys: destination,
         };
-        self.associations.register(address, config, app, now)?;
+        self.associations
+            .register(address, config, app, now.monotonic)?;
         Ok(())
     }
 
@@ -202,14 +212,14 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         let request = PollRequest::from(request);
         let id = self
             .associations
-            .add_poll(address, request, period, now)
+            .add_poll(address, request, period, now.monotonic)
             .map_err(PollErrorDetail::from)?;
         Ok(id)
     }
 
-    /// Run the poll with `id` at `now`, or as soon as the master starts if it hasn't
+    /// Run the poll with `id` at `now`
     pub fn demand_poll(&mut self, id: PollId, now: Now) -> Result<(), PollError> {
-        Ok(self.associations.demand_poll(id, now)?)
+        Ok(self.associations.demand_poll(id, now.monotonic)?)
     }
 
     /// Remove the poll with `id`

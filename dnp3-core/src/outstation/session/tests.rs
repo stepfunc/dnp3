@@ -237,6 +237,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
         info.clone(),
         clock.monotonic(),
     );
+    core.begin_session(None);
 
     assert!(matches!(
         core.poll(clock.now()),
@@ -347,6 +348,7 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
         info.clone(),
         clock.monotonic(),
     );
+    core.begin_session(None);
 
     // READ class 1 from a UDP master
     let master = FragmentAddr {
@@ -415,6 +417,7 @@ fn every_frame_of_a_solicited_response_goes_to_the_master_that_asked() {
         NullApplication,
         clock.monotonic(),
     );
+    core.begin_session(None);
     let asked = FragmentAddr {
         link: EndpointAddress::raw(5),
         phys: udp_peer(2),
@@ -451,6 +454,7 @@ fn begin_session_drops_a_half_written_transmission_and_starts_with_the_new_maste
         NullApplication,
         clock.monotonic(),
     );
+    core.begin_session(None);
 
     // a READ from a UDP master waits behind the null unsolicited response, whose confirm times out,
     // so the null unsolicited response is due again; then the first frame of the response is
@@ -518,6 +522,7 @@ fn multi_fragment_continuation_updates_confirm_wait() {
         NullApplication,
         clock.monotonic(),
     );
+    core.begin_session(None);
 
     // READ class 1 (seq 0) spans two fragments because 35 g2v2 events exceed 249 bytes.
     let read_class_1 = [0xC0, 0x01, 60, 2, 0x06];
@@ -581,6 +586,7 @@ fn static_final_continuation_fragment_does_not_hold_confirm_wait() {
         NullApplication,
         clock.monotonic(),
     );
+    core.begin_session(None);
 
     // READ class 0 (60 g30v1 points = 300 bytes) spans two static-only fragments.
     run_sync_input(
@@ -641,6 +647,7 @@ fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {
         PendingAttrApp,
         clock.monotonic(),
     );
+    core.begin_session(None);
 
     // Complete NULL unsolicited, enable Class 1 unsolicited, and enter UnsolConfirmWait(1)
     // with the Class 1 event in the Written state (`!unwritten_classes.class1`).
@@ -752,6 +759,7 @@ fn input_dropped_during_an_operate_clears_the_repeat_history() {
         app.clone(),
         clock.monotonic(),
     );
+    core.begin_session(None);
 
     let select = control_request(0, FunctionCode::Select);
     run_sync_input(&mut core, &clock, input_fragment(&select));
@@ -789,6 +797,7 @@ fn abandoning_a_session_re_arms_an_event_sent_but_not_confirmed() {
         NullApplication,
         clock.monotonic(),
     );
+    core.begin_session(None);
     let unwritten = |core: &mut Outstation<NullApplication, DatabaseOwner>| {
         core.transaction(|db| db.get_events_info())
             .unwritten_classes
@@ -826,6 +835,7 @@ fn a_session_end_right_after_a_select_ends_its_selection() {
         StuckOperate::default(),
         clock.monotonic(),
     );
+    core.begin_session(None);
 
     run_sync_input(
         &mut core,
@@ -833,6 +843,7 @@ fn a_session_end_right_after_a_select_ends_its_selection() {
         input_fragment(&control_request(0, FunctionCode::Select)),
     );
     core.end_session();
+    core.begin_session(None);
 
     run_sync_input(
         &mut core,
@@ -843,6 +854,40 @@ fn a_session_end_right_after_a_select_ends_its_selection() {
     assert_eq!(
         send_expect_fragment(&mut core, &clock),
         [0xC1, 0x81, 0x80, 0x00, 12, 1, 0x17, 1, 0, 0x03, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2]
+    );
+}
+
+// catches an outstation that sends between sessions: the null unsolicited response it owes at
+// the start of a session, offered before the first session or after one ended
+#[test]
+fn an_outstation_without_a_session_sends_nothing_and_waits_without_a_deadline() {
+    let _bound = WallClockBound::new();
+    let clock = TestClock::new();
+    let mut config = base_config();
+    config.unsolicited = true;
+    let mut core = Outstation::new(
+        &config,
+        ReceiveConfig::stream(LinkErrorMode::Close),
+        PhysAddr::NONE,
+        PreparedDatabase::new(new_db()),
+        NullApplication,
+        clock.monotonic(),
+    );
+    let waits_without_a_deadline = |core: &mut Outstation<NullApplication, DatabaseOwner>,
+                                    clock: &TestClock| {
+        matches!(core.poll(clock.now()), Output::Wait { deadline: None, .. })
+    };
+    assert!(waits_without_a_deadline(&mut core, &clock), "after new");
+
+    core.begin_session(None);
+    assert!(
+        matches!(core.poll(clock.now()), Output::Transmit { .. }),
+        "the null unsolicited response of a session"
+    );
+    core.end_session();
+    assert!(
+        waits_without_a_deadline(&mut core, &clock),
+        "after end_session"
     );
 }
 
@@ -880,6 +925,7 @@ fn core_runs_a_borrowed_application_that_is_not_send() {
             app,
             clock.monotonic(),
         );
+        core.begin_session(None);
         run_sync_input(&mut core, &clock, input_fragment(&[0xC0, 0x0D]));
     }
     assert_eq!(restarts.get(), 1);
@@ -901,6 +947,7 @@ fn input_future_fits_its_budget() {
         NullApplication,
         clock.monotonic(),
     );
+    core.begin_session(None);
     let input = read_request(&mut core, &clock, input_fragment(&[0xC0, 0x01]));
     let fut = input.handle(clock.now());
     let size = core::mem::size_of_val(&fut);

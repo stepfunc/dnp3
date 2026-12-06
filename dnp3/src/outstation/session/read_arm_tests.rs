@@ -120,14 +120,16 @@ fn new_core(
     db.with_database(|db| {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
     });
-    Outstation::new(
+    let mut core = Outstation::new(
         config,
         receive,
         remote,
         PreparedDatabase::new(db),
         NullApplication,
         MonotonicTime::from_elapsed(Duration::ZERO),
-    )
+    );
+    core.begin_session(None);
+    core
 }
 
 /// The transport header and data of every frame of the transmission the core offers at `now`,

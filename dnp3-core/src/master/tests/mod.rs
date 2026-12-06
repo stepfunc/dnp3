@@ -16,6 +16,7 @@ mod read_errors;
 mod read_types;
 mod restart;
 mod scheduling;
+mod session_lifecycle;
 mod shared_link;
 mod startup;
 mod task_model;

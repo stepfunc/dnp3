@@ -20,6 +20,7 @@ use crate::app::parse::parser::{parse_fragment, Response};
 use crate::app::{ControlField, FunctionCode, Sequence, Timeout};
 use crate::decode::AppDecodeLevel;
 use crate::link::error::{LinkFault, LogicError};
+use crate::master::association::AssociationId;
 use crate::master::association::{AssociationMap, Next as Scheduled, StartFailed};
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
@@ -360,7 +361,7 @@ fn request<A: MasterApplication, S: Completions>(
     task: Started<SolicitedTask<A, S>>,
     associations: &mut AssociationMap<A, S>,
 ) -> Option<StagedTx<A, S>> {
-    match next_request(associations, task.meta.dest()) {
+    match next_request(associations, task.meta.id()) {
         Ok((seq, timeout)) => Some(StagedTx::Fragment(FragmentTx::Request {
             task,
             seq,
@@ -377,9 +378,9 @@ fn request<A: MasterApplication, S: Completions>(
 /// wait for the response
 fn next_request<A: MasterApplication, S: Completions>(
     associations: &mut AssociationMap<A, S>,
-    dest: FragmentAddr,
+    id: AssociationId,
 ) -> Result<(Sequence, Timeout), TaskErrorDetail> {
-    let association = associations.get_mut(dest.link)?;
+    let association = associations.get_registered(id)?;
     Ok((association.increment_seq(), association.response_timeout()))
 }
 
@@ -611,10 +612,10 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
     /// The first transmission of a task the scheduler returned. Returns nothing if the task failed
     /// to start, which was reported
     fn first(task: AssociationTask<A, S>, associations: &mut AssociationMap<A, S>) -> Option<Self> {
-        let AssociationTask { dest, details } = task;
+        let AssociationTask { dest, id, details } = task;
         match details {
-            Task::Solicited(task) => Self::start_solicited(dest, task, associations),
-            Task::NoResponse(task) => Self::start_no_response(dest, task, associations),
+            Task::Solicited(task) => Self::start_solicited(dest, id, task, associations),
+            Task::NoResponse(task) => Self::start_no_response(dest, id, task, associations),
             Task::LinkStatus(done) => {
                 Self::start_link_check(LinkCheck { done, dest }, associations)
             }
@@ -623,23 +624,25 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
 
     fn start_solicited(
         dest: FragmentAddr,
+        id: AssociationId,
         task: SolicitedTask<A, S>,
         associations: &mut AssociationMap<A, S>,
     ) -> Option<Self> {
         let (task_type, function) = task.identity();
-        let meta = TaskMeta::start(dest, task_type, function, associations);
+        let meta = TaskMeta::start(dest, id, task_type, function, associations);
         request(Started { task, meta }, associations)
     }
 
     /// A command that completes once it's written takes a sequence, and waits for no response
     fn start_no_response(
         dest: FragmentAddr,
+        id: AssociationId,
         task: CommandNoAckTask<TaskSink<S>>,
         associations: &mut AssociationMap<A, S>,
     ) -> Option<Self> {
-        let meta = TaskMeta::start(dest, TaskType::Command, task.function(), associations);
+        let meta = TaskMeta::start(dest, id, TaskType::Command, task.function(), associations);
         let task = Started { task, meta };
-        match next_request(associations, dest) {
+        match next_request(associations, id) {
             Ok((seq, _)) => Some(Self::Fragment(FragmentTx::NoResponse { task, seq })),
             Err(err) => {
                 task.fail(associations, err);
@@ -959,7 +962,7 @@ impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
         }
 
         // a response with IIN2 errors is still processed, and the errors decide the outcome at the end
-        let association = associations.get_mut(self.read.meta.dest().link)?;
+        let association = associations.get_registered(self.read.meta.id())?;
         association.process_iin(response.header.iin);
         let objects = ProcessableResponse::new(response.objects).inspect_err(|err| {
             tracing::warn!("discarding response: {err}");
@@ -973,7 +976,7 @@ impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
 
     /// Wait for the next fragment, with the next sequence
     fn await_next(mut self, associations: &mut AssociationMap<A, S>) -> Next<A, S> {
-        match next_request(associations, self.read.meta.dest()) {
+        match next_request(associations, self.read.meta.id()) {
             Ok((seq, timeout)) => {
                 self.seq = seq;
                 Next::Waiting(Waiting::Assembly {
@@ -1004,7 +1007,7 @@ impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
 
         // a response for a removed association isn't processed, so it isn't confirmed
         let now = associations.now();
-        let association = match associations.get_mut(self.meta.dest().link) {
+        let association = match associations.get_registered(self.meta.id()) {
             Ok(association) => association,
             Err(err) => {
                 self.fail(associations, err.into());

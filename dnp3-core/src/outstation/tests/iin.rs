@@ -359,3 +359,33 @@ fn application_iin_flags_are_reported_in_unsolicited_responses() {
         });
     }
 }
+
+// catches a session begun while one is open that drops the open one's unconfirmed events from the
+// IIN: they stay written, so the class bit stays clear until a READ selects them again
+#[test]
+fn a_session_begun_while_one_is_open_still_advertises_its_unconfirmed_events() {
+    use crate::app::measurement::{BinaryInput, Flags, Time};
+    use crate::outstation::database::{Add, BinaryInputConfig, EventClass, Update, UpdateOptions};
+
+    let mut harness = new_harness(get_default_config());
+    harness.transaction(|db| {
+        db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
+        db.update(
+            0,
+            &BinaryInput::new(true, Flags::ONLINE, Time::Synchronized(Timestamp::new(0))),
+            UpdateOptions::detect_event(),
+        );
+    });
+    // READ class 1: the response carries the event and asks for a confirm, which never comes
+    harness.send_and_process(&[0xC0, 0x01, 60, 2, 0x06]);
+    let response = harness.next_response();
+    assert_eq!(response.first().map(|x| x & 0x20), Some(0x20), "CON");
+    harness.drain_events();
+
+    harness.begin_session_again();
+    // DELAY_MEASURE: IIN1 has RESTART and CLASS_1_EVENTS
+    harness.send_and_process(&[0xC1, 0x17]);
+    let response = harness.next_response();
+    assert_eq!(response.get(2), Some(&0x82));
+    harness.drain_events();
+}

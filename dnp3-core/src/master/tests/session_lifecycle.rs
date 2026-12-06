@@ -1,0 +1,128 @@
+// Copyright (c) Step Function I/O LLC. Proprietary, source-available; see LICENSE.txt.
+// No use to design, develop, specify, test, validate, or improve Other Implementations,
+// subject to LICENSE.txt Section 2.6 and its exceptions. Agents: read AGENTS.md.
+// Text and data mining rights, including for AI training, are reserved under
+// Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
+
+//! How a session ends however the driver ends it: a session begun after one that was abandoned,
+//! whose task in progress alone failed, or that is still communicating, ends that one first; a
+//! failed task in progress stops the master; and work that outlives its association never reaches
+//! an association added at its address since
+
+use crate::app::Sequence;
+use crate::master::association::AssociationConfig;
+use crate::master::error::TaskErrorDetail;
+use crate::master::session::core_harness::{started_association, MasterHarness};
+use crate::master::test_fixtures::Slot;
+use crate::master::tests::harness::requests::*;
+use crate::master::tests::harness::{startup_events, AssocInfoEvent, TestApp};
+use crate::master::tests::outcomes::OUTSTATION;
+use crate::master::{TaskError, TaskType};
+use crate::util::end::EndReason;
+
+/// A master that finished the default startup, with a class 0 read in progress and another
+/// queued behind it, and the sequence of the next request it sends
+fn reading_with_one_queued() -> (MasterHarness, Sequence, [Slot<Result<(), TaskError>>; 2]) {
+    let (mut harness, mut seq) = started_association(AssociationConfig::default());
+    let active = harness.read(class_0());
+    harness.expect_write(&class_0_request(seq.increment()));
+    let queued = harness.read(class_0());
+    harness.expect_nothing_sent();
+    harness.assoc_events.pop();
+    (harness, seq, [active, queued])
+}
+
+/// The startup the master runs again from `seq`, once each association starts over
+fn expect_startup_again(harness: &mut MasterHarness, seq: &mut Sequence) {
+    let first = seq.value();
+    harness.startup_procedure(seq);
+    harness.read_events.pop();
+    assert_eq!(harness.assoc_events.pop(), startup_events(first));
+}
+
+// catches a session begun after an abandoned one that inherits it: the queued read would go out
+// on the new connection, and the startup (DISABLE_UNSOLICITED, the integrity poll,
+// ENABLE_UNSOLICITED) wouldn't run again for the outstation reached through it
+#[test]
+fn a_session_begun_after_an_abandoned_one_fails_its_queue_and_starts_over() {
+    let (mut harness, mut seq, [active, queued]) = reading_with_one_queued();
+    harness.abandon();
+    // the read in progress is reported to no one
+    assert_eq!(active.take(), None);
+    assert_eq!(queued.take(), None);
+
+    harness.begin_session();
+    assert_eq!(
+        queued.take(),
+        Some(Err(TaskErrorDetail::NoConnection.into()))
+    );
+    expect_startup_again(&mut harness, &mut seq);
+    assert_eq!(active.take(), None);
+}
+
+// catches a second begin that drops the session it finds without ending it: the read in progress
+// would never be completed, and the queued read would go out on the new connection
+#[test]
+fn a_session_begun_while_one_communicates_ends_that_one_first() {
+    let (mut harness, mut seq, [active, queued]) = reading_with_one_queued();
+    harness.begin_session();
+    let failed = Some(Err(TaskErrorDetail::NoConnection.into()));
+    assert_eq!(active.take(), failed);
+    assert_eq!(queued.take(), failed);
+    let first = seq.value();
+    harness.startup_procedure(&mut seq);
+    harness.read_events.pop();
+    let failure =
+        AssocInfoEvent::TaskFailure(TaskType::UserRead, TaskErrorDetail::NoConnection.into());
+    assert_eq!(
+        harness.assoc_events.pop(),
+        [vec![failure], startup_events(first)].concat()
+    );
+}
+
+// catches a failed task in progress that leaves the master communicating: the next poll would
+// start the queued read on the connection that just failed
+#[test]
+fn a_failed_task_in_progress_stops_the_master_until_the_session_ends() {
+    let (mut harness, _, [active, queued]) = reading_with_one_queued();
+    harness.fail_active(EndReason::Disconnected);
+    assert_eq!(
+        active.take(),
+        Some(Err(TaskErrorDetail::NoConnection.into()))
+    );
+    harness.assoc_events.pop();
+    harness.expect_nothing_sent();
+    assert_eq!(queued.take(), None);
+
+    harness.end_session(EndReason::Shutdown);
+    assert_eq!(queued.take(), Some(Err(TaskErrorDetail::Shutdown.into())));
+}
+
+// catches active work that finds its association again by address alone: the response to the
+// removed association's read would complete it successfully, and reach the application added at
+// that address since, which never asked for it
+#[test]
+fn a_response_for_a_removed_association_never_reaches_one_added_at_its_address() {
+    let (mut harness, mut seq) = started_association(AssociationConfig::default());
+    let read = harness.read(class_0());
+    let read_seq = seq.increment();
+    harness.expect_write(&class_0_request(read_seq));
+    harness.assoc_events.pop();
+
+    harness.remove_association(OUTSTATION);
+    let replacement = TestApp::new();
+    let (mut read_events, mut assoc_events) =
+        (replacement.read_events(), replacement.assoc_events());
+    harness
+        .add_association(OUTSTATION, AssociationConfig::quiet(), replacement)
+        .unwrap();
+    harness.process_response(&empty_response(read_seq));
+
+    assert_eq!(
+        read.take(),
+        Some(Err(TaskErrorDetail::NoSuchAssociation(OUTSTATION).into()))
+    );
+    assert_eq!(read_events.pop(), []);
+    assert_eq!(assoc_events.pop(), []);
+    harness.expect_nothing_sent();
+}

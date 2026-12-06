@@ -391,6 +391,7 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
         callbacks,
         clock.monotonic(),
     );
+    core.begin_session(None);
 
     // 1. NULL unsolicited -> timeout -> second NULL -> confirm.
     assert_eq!(send_expect_fragment(&mut core, &clock)[1], 0x82);

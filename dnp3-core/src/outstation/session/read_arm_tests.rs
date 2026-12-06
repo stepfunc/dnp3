@@ -122,14 +122,16 @@ fn new_core(
     db.with_database(|db| {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
     });
-    Outstation::new(
+    let mut core = Outstation::new(
         config,
         receive,
         remote,
         PreparedDatabase::new(db),
         NullApplication,
         at(Duration::ZERO).monotonic,
-    )
+    );
+    core.begin_session(None);
+    core
 }
 
 /// The transport header and data of every frame of the transmission the core offers at `now`,
@@ -367,6 +369,7 @@ fn a_session_end_forgets_an_owed_ack_the_request_it_holds_and_part_of_a_frame() 
     let _bound = WallClockBound::new();
     let mut core = owing_an_ack();
     core.end_session();
+    core.begin_session(None);
     reads_only_new_frames(&mut core);
 }
 
@@ -377,6 +380,7 @@ fn an_abandoned_session_forgets_an_owed_ack_the_request_it_holds_and_part_of_a_f
     let _bound = WallClockBound::new();
     let mut core = owing_an_ack();
     core.abandon();
+    core.begin_session(None);
     reads_only_new_frames(&mut core);
 }
 

@@ -31,10 +31,9 @@ use crate::util::clock::{MonotonicTime, Now};
 /// It has no clock: the driver passes the time into each call.
 ///
 /// It communicates in sessions: [`Self::begin_session`] when a connection is up, and
-/// [`Self::end_session`] or [`Self::abandon`] when it's gone. A driver ends or abandons a session
-/// before it begins the next: beginning one doesn't touch the database, so without that, an event
-/// sent but not confirmed in the session before would stay written, and the responses of the next
-/// session wouldn't advertise it in their IIN until a READ selected it again.
+/// [`Self::end_session`] or [`Self::abandon`] when it's gone. Between sessions, and before the
+/// first, it sends nothing, discards what is read and waits with no deadline. Beginning a session
+/// while one is open ends that one first.
 ///
 /// Dropping the future of [`Input::handle`] while it awaits a callback leaves the core to recover
 /// at its next poll, which logs a warning, resets the session's protocol state and re-arms the
@@ -47,6 +46,8 @@ pub struct Outstation<A: OutstationApplication, D: DatabaseAccess> {
     stack: Stack,
     ctx: SessionContext<A, D>,
     span: ConfirmSpan,
+    /// whether a session is open
+    online: bool,
 }
 
 impl<A: OutstationApplication, D: DatabaseAccess> core::fmt::Debug for Outstation<A, D> {
@@ -87,6 +88,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
             ),
             ctx: SessionContext::new(config, remote, db, max_read_selection, application, now),
             span: ConfirmSpan::none(),
+            online: false,
         }
     }
 
@@ -100,12 +102,17 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
     /// responses and link status requests to.
     ///
     /// It drops any transmission staged in an earlier session, even one whose bytes weren't all
-    /// written, and anything received in one, so none continues to another master. It doesn't
-    /// touch the database: ending or abandoning a session re-arms it, and taking its lock here
-    /// would make a session start wait behind an application's transaction.
+    /// written, and anything received in one, so none continues to another master. A session
+    /// still open is ended first, as [`Self::end_session`] ends it. Otherwise it doesn't touch the
+    /// database: ending or abandoning the last session re-armed it, and taking its lock here would
+    /// make a session start wait behind an application's transaction.
     pub fn begin_session(&mut self, master: Option<EndpointAddress>) {
+        if self.online {
+            self.end_session();
+        }
         self.reset_session();
         self.ctx.destination.link = master.unwrap_or(self.ctx.config.master_address);
+        self.online = true;
     }
 
     /// The outstation's own link address
@@ -120,10 +127,12 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
     pub fn end_session(&mut self) {
         self.reset_session();
         self.ctx.reset_database();
+        self.online = false;
     }
 
-    /// Drop the session, as when its connection is replaced or its driver dropped, as
-    /// [`Self::end_session`] ends it
+    /// Drop the session, as when its connection is replaced or its driver dropped. The outstation
+    /// has nothing to report, so this is [`Self::end_session`]: the two names match the master's,
+    /// whose `abandon` differs
     pub fn abandon(&mut self) {
         self.end_session();
     }
@@ -178,6 +187,10 @@ impl<A: OutstationApplication, D: DatabaseAccess> Core for Outstation<A, D> {
         (&mut self.stack, &self.span.span)
     }
 
+    fn online(&self) -> bool {
+        self.online
+    }
+
     /// After the last bytes of a transmission, commit it, which arms the timers that start when a
     /// response is sent
     fn frame_written(&mut self, now: Now) -> bool {
@@ -203,7 +216,12 @@ impl<A: OutstationApplication, D: DatabaseAccess> Core for Outstation<A, D> {
     /// processed. The core keeps that span, and brings it in step with the awaited confirm at each
     /// poll: a wait that a write begins or that input ends changes it at the next poll, so a
     /// confirm wait has one span, from the first poll during the wait to the first poll after it.
+    ///
+    /// Between sessions, it waits with no deadline, and its read arm discards what is read.
     fn poll(&mut self, now: Now) -> Output<'_, Self> {
+        if !self.online {
+            return Output::wait(self, None);
+        }
         self.ctx.enter(now.monotonic);
         self.span.update(self.phase.confirm_wait_info());
         let outcome = self.span.span.in_scope(|| {
@@ -271,6 +289,7 @@ impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, Outstation<A, D>
             stack,
             ctx,
             span,
+            ..
         } = self.into_core();
         ctx.enter(now.monotonic);
         let level = stack.level().application;

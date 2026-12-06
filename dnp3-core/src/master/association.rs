@@ -495,6 +495,8 @@ impl Scheduled {
 /// and responses for multiple associations (i.e. multi-drop).
 pub(crate) struct Association<A: MasterApplication, S: Completions> {
     address: FragmentAddr,
+    /// the registration that tells it apart from an association added at its address later
+    registration: u64,
     seq: Sequence,
     last_unsol_frag: Option<LastUnsolFragment>,
     request_queue: VecDeque<QueuedTask<A, S>>,
@@ -512,6 +514,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
     pub(crate) fn new(address: FragmentAddr, config: AssociationConfig, app: A) -> Self {
         Self {
             address,
+            registration: 0,
             seq: Sequence::default(),
             last_unsol_frag: None,
             request_queue: VecDeque::new(),
@@ -526,12 +529,18 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
     }
 
     /// Start the keep-alive timer, and those of the polls added before, at `now`
-    pub(crate) fn start(&mut self, now: Now) {
-        self.next_link_status_deadline = self
-            .config
-            .keep_alive
-            .map(|period| period.deadline(now.monotonic));
-        self.polls.start(now.monotonic);
+    pub(crate) fn start(&mut self, now: MonotonicTime) {
+        self.next_link_status_deadline = self.config.keep_alive.map(|period| period.deadline(now));
+        self.polls.start(now);
+    }
+
+    /// The association's address and registration, which find it again only while it's the
+    /// association registered then
+    pub(crate) fn id(&self) -> AssociationId {
+        AssociationId {
+            link: self.address.link,
+            registration: self.registration,
+        }
     }
 
     /// Whether the queue of user requests is full
@@ -887,6 +896,14 @@ impl<T> Next<T> {
     }
 }
 
+/// An association as it was registered: its address, and the registration that tells it apart
+/// from an association added at the same address after it was removed
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AssociationId {
+    pub(crate) link: EndpointAddress,
+    registration: u64,
+}
+
 pub(crate) struct AssociationMap<A: MasterApplication, S: Completions> {
     map: BTreeMap<EndpointAddress, Association<A, S>>,
     priority: VecDeque<EndpointAddress>,
@@ -897,56 +914,52 @@ pub(crate) struct AssociationMap<A: MasterApplication, S: Completions> {
     lifecycle: Lifecycle,
     /// the serial of the next poll added to any association
     next_poll_serial: u64,
+    /// the registration of the next association added
+    next_registration: u64,
 }
 
-/// Whether the master started, and whether it's communicating
+/// Whether the master is communicating, and whether the last session ended
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Lifecycle {
-    /// the timers of the associations and polls added now start when the master does
-    NotStarted,
-    /// started, but not communicating: user requests are refused
+    /// no session, or the last one ended: user requests are refused
+    Ended,
+    /// a session that stopped communicating without ending, as its task in progress failed or the
+    /// driver abandoned it: user requests are refused, and the next session ends it first
     Offline,
     /// communicating: user requests are queued
     Online,
 }
 
-/// An association of the map, with what adding a poll to it takes, so adding one can't fail
-pub(crate) struct AssociationEntry<'a, A: MasterApplication, S: Completions> {
-    association: &'a mut Association<A, S>,
-    /// the map's serial of the next poll added to any association
-    next_poll_serial: &'a mut u64,
-    /// whether the master started, so a poll's timer starts when it's added
-    started: bool,
-}
-
-impl<A: MasterApplication, S: Completions> AssociationEntry<'_, A, S> {
-    /// Add a poll `now`, whose timer starts then if the master has started, without checking that
-    /// its request can be formatted: one that can't is disabled the first time it runs
-    pub(crate) fn add_poll(&mut self, request: PollRequest, period: Period, now: Now) -> PollId {
-        let serial = *self.next_poll_serial;
-        *self.next_poll_serial = serial.wrapping_add(1);
-        let now = self.started.then_some(now.monotonic);
-        self.association.polls.add(serial, request, period, now);
-        PollId::from_raw_parts(self.association.address.link, serial)
-    }
+/// Add a poll to `association` at `now`, whose timer starts then, or when the association starts
+/// if `None`, without checking that its request can be formatted: one that can't is disabled the
+/// first time it runs. `next_poll_serial` is the master's serial of the next poll added to any
+/// association
+fn add_poll_at<A: MasterApplication, S: Completions>(
+    association: &mut Association<A, S>,
+    next_poll_serial: &mut u64,
+    request: PollRequest,
+    period: Period,
+    now: Option<MonotonicTime>,
+) -> PollId {
+    let serial = *next_poll_serial;
+    *next_poll_serial = serial.wrapping_add(1);
+    association.polls.add(serial, request, period, now);
+    PollId::from_raw_parts(association.address.link, serial)
 }
 
 /// The associations of a master and their polls, added before it's built
 ///
-/// Their timers start when the master does, at its first
-/// [`start`](crate::master::Master::start) or session.
+/// Their timers start when the master is built.
 pub struct MasterSetup<A: MasterApplication, S: Completions> {
     associations: AssociationMap<A, S>,
 }
 
 /// An association added to a [`MasterSetup`], to add polls to
 pub struct AssociationSetup<'a, A: MasterApplication, S: Completions> {
-    entry: AssociationEntry<'a, A, S>,
+    association: &'a mut Association<A, S>,
+    /// the master's serial of the next poll added to any association
+    next_poll_serial: &'a mut u64,
 }
-
-/// The time associations and polls are added at before the master starts, which it ignores: their
-/// timers start when it does
-const BEFORE_START: Now = Now::new(MonotonicTime::from_elapsed(Duration::ZERO), None);
 
 impl<A: MasterApplication, S: Completions> MasterSetup<A, S> {
     /// No associations yet
@@ -970,15 +983,23 @@ impl<A: MasterApplication, S: Completions> MasterSetup<A, S> {
             link: address,
             phys: destination,
         };
-        let entry = self
+        let (association, next_poll_serial) = self
             .associations
-            .register(address, config, app, BEFORE_START)?;
-        Ok(AssociationSetup { entry })
+            .insert(Association::new(address, config, app))?;
+        Ok(AssociationSetup {
+            association,
+            next_poll_serial,
+        })
     }
 
-    /// The associations, for the master
-    pub(crate) fn into_associations(self) -> AssociationMap<A, S> {
-        self.associations
+    /// The associations, for a master built at `now`, which starts their timers
+    pub(crate) fn into_associations(self, now: MonotonicTime) -> AssociationMap<A, S> {
+        let mut associations = self.associations;
+        associations.now = Now::new(now, None);
+        for association in associations.map.values_mut() {
+            association.start(now);
+        }
+        associations
     }
 }
 
@@ -996,10 +1017,15 @@ impl<A: MasterApplication, S: Completions> core::fmt::Debug for MasterSetup<A, S
 
 impl<A: MasterApplication, S: Completions> AssociationSetup<'_, A, S> {
     /// Add a poll that reads `request` every `period`, returning its id. Its timer starts when the
-    /// master does. A poll whose request can't be formatted is disabled the first time it runs.
+    /// master is built. A poll whose request can't be formatted is disabled the first time it runs.
     pub fn add_poll(&mut self, request: ReadRequest, period: Period) -> PollId {
-        self.entry
-            .add_poll(PollRequest::from(request), period, BEFORE_START)
+        add_poll_at(
+            self.association,
+            self.next_poll_serial,
+            PollRequest::from(request),
+            period,
+            None,
+        )
     }
 }
 
@@ -1014,11 +1040,11 @@ impl<A: MasterApplication, S: Completions> core::fmt::Debug for AssociationSetup
 /// counts from after its read's callbacks, and the retry of an automatic time sync from after
 /// the callbacks that reported its failure
 enum Deferred<D> {
-    PollRun(EndpointAddress, PollRun),
+    PollRun(AssociationId, PollRun),
     /// a time sync that failed to start: its requester is told at the next entry
-    TimeSyncStart(EndpointAddress, FailedStart<D>),
+    TimeSyncStart(AssociationId, FailedStart<D>),
     /// an automatic time sync that failed on a response
-    TimeSyncFailure(EndpointAddress, TimeSyncErrorDetail),
+    TimeSyncFailure(AssociationId, TimeSyncErrorDetail),
 }
 
 /// A time sync failed to start, and the application's callbacks were told: scan the schedule
@@ -1037,38 +1063,26 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
             priority: VecDeque::new(),
             now: Now::new(MonotonicTime::from_elapsed(Duration::ZERO), None),
             deferred: None,
-            lifecycle: Lifecycle::NotStarted,
+            lifecycle: Lifecycle::Ended,
             next_poll_serial: 0,
+            next_registration: 0,
         }
     }
 
-    /// Start the timers of the associations and polls added so far at `now`, the first time it's
-    /// called. Those added later start when they're added.
-    pub(crate) fn start(&mut self, now: Now) {
-        if self.is_started() {
-            return;
-        }
-        self.lifecycle = Lifecycle::Offline;
-        for association in self.map.values_mut() {
-            association.start(now);
-        }
-    }
-
-    /// Start communicating at `now`, starting the master if it hasn't. The timers keep running
-    /// from one session to the next
-    pub(crate) fn begin_session(&mut self, now: Now) {
-        self.start(now);
+    /// Start communicating. The timers keep running from one session to the next
+    pub(crate) fn begin_session(&mut self) {
         self.lifecycle = Lifecycle::Online;
     }
 
-    /// Stop communicating: fail the queued requests with `err`, and reset what each association
-    /// knows of its outstation
+    /// End the session: fail the queued requests with `err`, and start each association over for
+    /// the next session
     pub(crate) fn end_session(&mut self, err: TaskErrorDetail) {
         self.reset(err);
-        self.disconnect();
+        self.lifecycle = Lifecycle::Ended;
     }
 
-    /// Stop communicating, leaving the queued requests and the associations as they are
+    /// Stop communicating without ending the session, leaving the queued requests and the
+    /// associations as they are for the next session to end
     pub(crate) fn disconnect(&mut self) {
         if self.lifecycle == Lifecycle::Online {
             self.lifecycle = Lifecycle::Offline;
@@ -1079,26 +1093,26 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         self.lifecycle == Lifecycle::Online
     }
 
-    fn is_started(&self) -> bool {
-        self.lifecycle != Lifecycle::NotStarted
+    /// Whether a session began and hasn't ended, communicating or not
+    pub(crate) fn session_open(&self) -> bool {
+        self.lifecycle != Lifecycle::Ended
     }
 
     /// Enter the master at `now`, doing first what the last task left for this time
     pub(crate) fn enter(&mut self, now: Now) {
         self.now = now;
         match self.deferred.take() {
-            Some(Deferred::PollRun(address, run)) => {
-                if let Ok(association) = self.get_mut(address) {
+            Some(Deferred::PollRun(id, run)) => {
+                if let Ok(association) = self.get_registered(id) {
                     association.complete_poll(now, run);
                 }
             }
-            Some(Deferred::TimeSyncStart(address, failed)) => {
-                if let Ok(association) = self.get_mut(address) {
-                    association.fail_time_sync_start(now, failed);
-                }
-            }
-            Some(Deferred::TimeSyncFailure(address, err)) => {
-                if let Ok(association) = self.get_mut(address) {
+            Some(Deferred::TimeSyncStart(id, failed)) => match self.get_registered(id) {
+                Ok(association) => association.fail_time_sync_start(now, failed),
+                Err(_) => failed.fail_removed(),
+            },
+            Some(Deferred::TimeSyncFailure(id, err)) => {
+                if let Ok(association) = self.get_registered(id) {
                     association.on_time_sync_failure(now, err);
                 }
             }
@@ -1112,17 +1126,13 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     }
 
     /// Schedule the next run of a periodic poll whose run completed, at the next entry
-    pub(crate) fn complete_poll_later(&mut self, address: EndpointAddress, run: PollRun) {
-        self.deferred = Some(Deferred::PollRun(address, run));
+    pub(crate) fn complete_poll_later(&mut self, id: AssociationId, run: PollRun) {
+        self.deferred = Some(Deferred::PollRun(id, run));
     }
 
     /// Retry an automatic time sync that failed on a response, after a delay from the next entry
-    pub(crate) fn fail_time_sync_later(
-        &mut self,
-        address: EndpointAddress,
-        err: TimeSyncErrorDetail,
-    ) {
-        self.deferred = Some(Deferred::TimeSyncFailure(address, err));
+    pub(crate) fn fail_time_sync_later(&mut self, id: AssociationId, err: TimeSyncErrorDetail) {
+        self.deferred = Some(Deferred::TimeSyncFailure(id, err));
     }
 
     fn reset(&mut self, err: TaskErrorDetail) {
@@ -1131,50 +1141,51 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         }
     }
 
-    /// Add an association `now`, whose timers start then if the master has started, returning it
-    /// so polls can be added to it without looking it up
+    /// Add an association whose timers start `now`
     pub(crate) fn register(
         &mut self,
         address: FragmentAddr,
         config: AssociationConfig,
         app: A,
-        now: Now,
-    ) -> Result<AssociationEntry<'_, A, S>, AssociationErrorDetail> {
-        let entry = self.insert(Association::new(address, config, app))?;
-        if entry.started {
-            entry.association.start(now);
-        }
-        Ok(entry)
+        now: MonotonicTime,
+    ) -> Result<(), AssociationErrorDetail> {
+        self.insert(Association::new(address, config, app))?
+            .0
+            .start(now);
+        Ok(())
     }
 
-    /// Add a poll to the association with `address` `now`, whose timer starts then if the master
-    /// has started
+    /// Add a poll to the association with `address`, whose timer starts `now`
     pub(crate) fn add_poll(
         &mut self,
         address: EndpointAddress,
         request: PollRequest,
         period: Period,
-        now: Now,
+        now: MonotonicTime,
     ) -> Result<PollId, NoAssociation> {
-        let started = self.is_started();
         let association = self
             .map
             .get_mut(&address)
             .ok_or(NoAssociation { address })?;
-        let mut entry = AssociationEntry {
+        Ok(add_poll_at(
             association,
-            next_poll_serial: &mut self.next_poll_serial,
-            started,
-        };
-        Ok(entry.add_poll(request, period, now))
+            &mut self.next_poll_serial,
+            request,
+            period,
+            Some(now),
+        ))
     }
 
-    /// Run the poll with `id` at `now`, or once the master starts if it hasn't
-    pub(crate) fn demand_poll(&mut self, id: PollId, now: Now) -> Result<(), PollErrorDetail> {
+    /// Run the poll with `id` at `now`
+    pub(crate) fn demand_poll(
+        &mut self,
+        id: PollId,
+        now: MonotonicTime,
+    ) -> Result<(), PollErrorDetail> {
         let found = self
             .map
             .get_mut(&id.address())
-            .is_some_and(|x| x.polls.demand(id.serial(), now.monotonic));
+            .is_some_and(|x| x.polls.demand(id.serial(), now));
         if !found {
             return Err(PollErrorDetail::NoSuchPoll(id));
         }
@@ -1192,22 +1203,21 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         Ok(())
     }
 
-    /// Insert an association, unless one has its address
+    /// Insert an association with the next registration, unless one has its address, returning
+    /// it with the serial of the next poll added to any association, so polls can be added to it
+    /// without looking it up
     fn insert(
         &mut self,
-        session: Association<A, S>,
-    ) -> Result<AssociationEntry<'_, A, S>, AssociationErrorDetail> {
-        let address = session.address.link;
-        let started = self.is_started();
+        mut association: Association<A, S>,
+    ) -> Result<(&mut Association<A, S>, &mut u64), AssociationErrorDetail> {
+        let address = association.address.link;
         match self.map.entry(address) {
             Entry::Occupied(_) => Err(AssociationErrorDetail::DuplicateAddress(address)),
             Entry::Vacant(entry) => {
+                association.registration = self.next_registration;
+                self.next_registration = self.next_registration.wrapping_add(1);
                 self.priority.push_back(address);
-                Ok(AssociationEntry {
-                    association: entry.insert(session),
-                    next_poll_serial: &mut self.next_poll_serial,
-                    started,
-                })
+                Ok((entry.insert(association), &mut self.next_poll_serial))
             }
         }
     }
@@ -1218,7 +1228,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         // the next entry, which tells the requester of a time sync that failed to start, won't
         // find the association
         match self.deferred.take() {
-            Some(Deferred::TimeSyncStart(deferred, failed)) if deferred == address => {
+            Some(Deferred::TimeSyncStart(deferred, failed)) if deferred.link == address => {
                 failed.fail_removed();
             }
             other => self.deferred = other,
@@ -1265,6 +1275,18 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         Ok(association)
     }
 
+    /// The association registered as `id`, unless it was removed, even if another was added at
+    /// its address since
+    pub(crate) fn get_registered(
+        &mut self,
+        id: AssociationId,
+    ) -> Result<&mut Association<A, S>, NoAssociation> {
+        match self.map.get_mut(&id.link) {
+            Some(x) if x.registration == id.registration => Ok(x),
+            _ => Err(NoAssociation { address: id.link }),
+        }
+    }
+
     pub(crate) fn get_mut(
         &mut self,
         address: EndpointAddress,
@@ -1290,7 +1312,11 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
                     if let Some(x) = self.priority.remove(index) {
                         self.priority.push_back(x);
                     }
-                    return Ok(Next::Now(AssociationTask::new(association.address, task)));
+                    return Ok(Next::Now(AssociationTask::new(
+                        association.address,
+                        association.id(),
+                        task,
+                    )));
                 }
             }
         }
@@ -1311,6 +1337,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
                         }
                         return Ok(Next::Now(AssociationTask::new(
                             association.address,
+                            association.id(),
                             started?,
                         )));
                     }
@@ -1336,7 +1363,7 @@ fn start_task<A: MasterApplication, S: Completions>(
     deferred: &mut Option<Deferred<TimeSyncSink<S>>>,
 ) -> Result<Task<A, S>, StartFailed> {
     association.start_task(now, task).map_err(|failed| {
-        *deferred = Some(Deferred::TimeSyncStart(association.address.link, failed));
+        *deferred = Some(Deferred::TimeSyncStart(association.id(), failed));
         StartFailed
     })
 }

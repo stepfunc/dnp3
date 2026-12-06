@@ -214,6 +214,7 @@ impl CoreHarness {
             application,
             start,
         );
+        core.begin_session(None);
         core.set_decode_level(level);
         let source = FragmentAddr {
             link: config.master_address,
@@ -388,10 +389,20 @@ impl CoreHarness {
         self.advance(due.saturating_duration_since(now));
     }
 
-    /// End the session as a lost connection does, then run the core until it waits, so whatever
-    /// it sends at the start of the new connection is there to expect
+    /// Begin a session without ending the one open, as a driver that sees a new connection
+    /// before the old one's end might, then run the core until it waits
+    pub(crate) fn begin_session_again(&mut self) {
+        self.core.begin_session(None);
+        // a new session numbers its frames from the start
+        self.tx_seq = Sequence::default();
+        self.run_until_idle(&mut Progress::new("begin again"));
+    }
+
+    /// End the session as a lost connection does and begin the next, then run the core until it
+    /// waits, so whatever it sends at the start of the new connection is there to expect
     pub(crate) fn reconnect(&mut self) {
         self.core.end_session();
+        self.core.begin_session(None);
         // a new session numbers its frames from the start
         self.tx_seq = Sequence::default();
         self.run_until_idle(&mut Progress::new("reconnect"));

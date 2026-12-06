@@ -789,7 +789,7 @@ impl System {
     fn new() -> Self {
         let time = MonotonicTime::from_elapsed(Duration::ZERO);
         let mut map = AssociationMap::new();
-        map.begin_session(Now::new(time, None));
+        map.begin_session();
         Self {
             map,
             time,
@@ -806,7 +806,7 @@ impl System {
                 fragment_addr(link),
                 config.association_config(),
                 Clock(config.has_clock),
-                self.now(),
+                self.now().monotonic,
             )
             .unwrap();
         self.addresses.push(link);
@@ -1034,7 +1034,7 @@ fn apply(model: &mut Model, system: &mut System, mut running: Option<&mut Runnin
                         system.addresses[index],
                         ReadRequest::new().add_classes(Classes::all()).into(),
                         Period::saturating(period),
-                        now,
+                        now.monotonic,
                     )
                     .ok()
                     .unwrap();
@@ -1060,8 +1060,9 @@ fn apply(model: &mut Model, system: &mut System, mut running: Option<&mut Runnin
                 }
             }
             // a removed poll isn't found
-            let _: Result<(), PollErrorDetail> =
-                system.map.demand_poll(system.polls[index][poll], now);
+            let _: Result<(), PollErrorDetail> = system
+                .map
+                .demand_poll(system.polls[index][poll], now.monotonic);
         }
         Event::RemovePoll(n, poll) => {
             let Some(index) = model.live(n) else {

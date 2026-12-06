@@ -294,8 +294,9 @@ impl<A: MasterApplication> Setup<A> {
     /// receiving as `receive` says. It's built here, in the first poll of the master's future, so
     /// the future holds the core once
     fn into_inner(self, receive: ReceiveConfig) -> InnerMasterTask<A> {
-        let core = Master::new(&self.config.master, receive, self.associations);
-        InnerMasterTask::with_core(self.enabled, TokioClock::new(), core, self.config, self.rx)
+        let clock = TokioClock::new();
+        let core = Master::new(&self.config.master, receive, self.associations, clock.now());
+        InnerMasterTask::with_core(self.enabled, clock, core, self.config, self.rx)
     }
 }
 

@@ -212,9 +212,9 @@ impl MasterHarness {
         let bound = WallClockBound::new();
         let read_events = app.read_events();
         let assoc_events = app.assoc_events();
-        let mut core = Master::new(&master, stream(), MasterSetup::new());
-        core.set_decode_level(DECODE_LEVEL);
         let start = at(Duration::ZERO);
+        let mut core = Master::new(&master, stream(), MasterSetup::new(), start.monotonic);
+        core.set_decode_level(DECODE_LEVEL);
         core.begin_session(start, None);
         core.add_association(OUTSTATION, PhysAddr::NONE, config, app, start)
             .unwrap();
@@ -474,6 +474,27 @@ impl MasterHarness {
     pub(crate) fn end_session(&mut self, reason: EndReason) {
         self.core.end_session(reason, self.now());
         self.run_until_idle(&mut Progress::new("end_session"));
+    }
+
+    /// Abandon the session, as a driver that is dropped does, then run the core until it waits
+    pub(crate) fn abandon(&mut self) {
+        self.core.abandon();
+        self.run_until_idle(&mut Progress::new("abandon"));
+    }
+
+    /// Fail the task in progress for `reason` without ending the session, as the driver does
+    /// before it checks for a shutdown, then run the core until it waits
+    pub(crate) fn fail_active(&mut self, reason: EndReason) {
+        self.core.fail_active(reason, self.now());
+        self.run_until_idle(&mut Progress::new("fail_active"));
+    }
+
+    /// Begin a session on a new connection, whatever happened to the last, then run the core
+    /// until it waits, so whatever it sends at the start is there to expect
+    pub(crate) fn begin_session(&mut self) {
+        self.core.begin_session(self.now(), None);
+        self.seq = TransportSequence::default();
+        self.run_until_idle(&mut Progress::new("begin_session"));
     }
 
     /// Hand the core `response` from the association's outstation, then run it until it waits
