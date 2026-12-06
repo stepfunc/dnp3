@@ -849,7 +849,7 @@ fn define_association_config(
         "Classes",
         doc("Set the classes read automatically when the outstation reports events in them"),
     )?;
-    let set_max_queued_user_requests = setter(lib, "set_max_queued_user_requests", Primitive::U16.into(), "Number of requests", doc("Set how many user requests, such as commands and reads, are queued before more are refused (default: 16)"))?;
+    let set_max_queued_user_requests = setter(lib, "set_max_queued_user_requests", Primitive::U16.into(), "Number of requests (0 is treated as 1)", doc("Set how many user requests, such as commands and reads, are queued before more are refused (default: 16)"))?;
 
     let association_config = lib
         .define_class(&association_config)?
