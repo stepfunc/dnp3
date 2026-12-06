@@ -75,26 +75,26 @@ impl OutstationApplication for Application {
 
     fn freeze_counter(
         &mut self,
-        indices: FreezeIndices,
+        indices: PointIndices,
         freeze_type: FreezeType,
         _database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = Result<(), RequestError>> {
         let result: Option<ffi::FreezeResult> = match (indices, freeze_type) {
-            (FreezeIndices::All, FreezeType::ImmediateFreeze) => {
+            (PointIndices::All, FreezeType::ImmediateFreeze) => {
                 ffi::OutstationApplication::freeze_counters_all(
                     &self.app,
                     ffi::FreezeType::ImmediateFreeze,
                     &mut self.database as *mut _,
                 )
             }
-            (FreezeIndices::All, FreezeType::FreezeAndClear) => {
+            (PointIndices::All, FreezeType::FreezeAndClear) => {
                 ffi::OutstationApplication::freeze_counters_all(
                     &self.app,
                     ffi::FreezeType::FreezeAndClear,
                     &mut self.database as *mut _,
                 )
             }
-            (FreezeIndices::Range(start, stop), FreezeType::ImmediateFreeze) => {
+            (PointIndices::Range(start, stop), FreezeType::ImmediateFreeze) => {
                 ffi::OutstationApplication::freeze_counters_range(
                     &self.app,
                     start,
@@ -103,7 +103,7 @@ impl OutstationApplication for Application {
                     &mut self.database as *mut _,
                 )
             }
-            (FreezeIndices::Range(start, stop), FreezeType::FreezeAndClear) => {
+            (PointIndices::Range(start, stop), FreezeType::FreezeAndClear) => {
                 ffi::OutstationApplication::freeze_counters_range(
                     &self.app,
                     start,
@@ -112,7 +112,7 @@ impl OutstationApplication for Application {
                     &mut self.database as *mut _,
                 )
             }
-            (FreezeIndices::All, FreezeType::FreezeAtTime(timing)) => {
+            (PointIndices::All, FreezeType::FreezeAtTime(timing)) => {
                 let (time, interval) = timing.get_time_and_interval();
                 ffi::OutstationApplication::freeze_counters_all_at_time(
                     &self.app,
@@ -121,7 +121,7 @@ impl OutstationApplication for Application {
                     interval,
                 )
             }
-            (FreezeIndices::Range(start, stop), FreezeType::FreezeAtTime(timing)) => {
+            (PointIndices::Range(start, stop), FreezeType::FreezeAtTime(timing)) => {
                 let (time, interval) = timing.get_time_and_interval();
                 ffi::OutstationApplication::freeze_counters_range_at_time(
                     &self.app,

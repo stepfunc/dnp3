@@ -44,8 +44,8 @@ use crate::master::tasks::restart::RestartType;
 use crate::master::tasks::time::PendingTimeSync;
 use crate::master::tasks::{OneShot, Task};
 use crate::master::{
-    AuthKey, BlockNumber, DeadBandHeader, DirReadConfig, FileCredentials, FileError, FileHandle,
-    FileInfo, FileReadConfig, MasterApplication, MasterConfig, OpenFile, Request, TaskError,
+    AuthKey, BlockNumber, DeadBandHeader, FileCredentials, FileError, FileHandle, FileInfo,
+    FileReadConfig, MasterApplication, MasterConfig, OpenFile, Request, TaskError,
 };
 use crate::transport::real::reader::{ReceiveConfig, Stack};
 use crate::transport::real::token::{Core, Input, Output, Role};
@@ -434,13 +434,13 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         &mut self,
         address: EndpointAddress,
         path: String,
-        config: DirReadConfig,
+        config: FileReadConfig,
         credentials: Option<FileCredentials>,
         done: S::Sink<Result<Vec<FileInfo>, FileError>>,
     ) -> Result<(), Refused> {
         // built before it's queued, so a refused read tells `done` why
         let reader = FileReaderType::directory(done);
-        let task = FileReadTask::start(path, config.into(), reader, credentials);
+        let task = FileReadTask::start(path, config, reader, credentials);
         self.associations.enqueue(address, Task::from(task).into())
     }
 

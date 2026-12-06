@@ -38,7 +38,6 @@ use crate::master::CommandError;
 use crate::master::CommandHeaders;
 use crate::master::CommandMode;
 use crate::master::DeadBandHeader;
-use crate::master::DirReadConfig;
 use crate::master::EventClasses;
 use crate::master::FileCredentials;
 use crate::master::FileError;
@@ -141,8 +140,8 @@ fn final_block() -> BlockNumber {
 }
 
 /// The limits of [`Kind::ReadDirectory`]
-fn directory_config() -> DirReadConfig {
-    DirReadConfig {
+fn directory_config() -> FileReadConfig {
+    FileReadConfig {
         max_block_size: 300,
         max_file_size: 100,
     }

@@ -6,9 +6,9 @@
 
 #[doc(inline)]
 pub use dnp3_core::outstation::{
-    ApplicationIin, BroadcastAction, BufferState, ClassCount, FreezeIndices, FreezeInterval,
-    FreezeType, OperateType, OutstationApplication, OutstationConfig, PointIndices, PointType,
-    RequestError, RestartDelay, TypeCount,
+    ApplicationIin, BroadcastAction, BufferState, ClassCount, FreezeInterval, FreezeType,
+    OperateType, OutstationApplication, OutstationConfig, PointIndices, PointType, RequestError,
+    RestartDelay, TypeCount,
 };
 
 pub use builder::*;

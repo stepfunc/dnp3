@@ -1288,9 +1288,9 @@ impl From<ffi::FileReadConfig> for FileReadConfig {
     }
 }
 
-impl From<ffi::DirReadConfig> for DirReadConfig {
+impl From<ffi::DirReadConfig> for FileReadConfig {
     fn from(value: ffi::DirReadConfig) -> Self {
-        Self::new()
+        Self::directory()
             .max_block_size(value.max_block_size)
             .max_file_size(value.max_file_size as usize)
     }

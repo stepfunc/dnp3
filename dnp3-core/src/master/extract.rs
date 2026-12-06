@@ -322,7 +322,7 @@ mod test {
         let h1 = Value::KnownAttribute(StringAttr::DeviceManufacturersName.with_value("ACME"));
         let h2 = Value::KnownAttribute(UIntAttr::LocalTimingAccuracy.with_value(0xCAFE));
         let h3 = Value::Attribute(OwnedAttribute::new(
-            AttrSet::Private(7),
+            AttrSet::new(7),
             42,
             OwnedAttrValue::VisibleString("FOO".to_string()),
         ));

@@ -1655,7 +1655,7 @@ mod tests {
             let mut cursor = WriteCursor::new(&mut buffer);
             assert_eq!(
                 ReadRequest::new()
-                    .add_device_attribute(0u8, AttrSet::Private(7))
+                    .add_device_attribute(0u8, AttrSet::new(7))
                     .format(&mut HeaderWriter::new(&mut cursor)),
                 Err(BadEncoding::UndefinedVariation(Variation::Group0(0)).into())
             );

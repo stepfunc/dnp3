@@ -321,7 +321,7 @@ mod test {
             let mut buffer = [0; 520];
             let mut cursor = WriteCursor::new(&mut buffer);
             assert_eq!(
-                write_attr_list(AttrSet::Private(3), &mut cursor, items.clone()),
+                write_attr_list(AttrSet::new(3), &mut cursor, items.clone()),
                 WriteProgress::Complete
             );
 

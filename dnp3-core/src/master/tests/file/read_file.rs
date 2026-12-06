@@ -8,7 +8,6 @@
 //! what the reader is told, and how the CLOSE that cleans up decides the task. A reader holding a
 //! block, and a read requested once the master stopped, are tested over the Tokio driver
 
-use crate::master::DirReadConfig;
 use crate::master::FileAction;
 use crate::master::FileCredentials;
 use crate::master::FileError;
@@ -61,10 +60,6 @@ fn start_directory_read(
     config: FileReadConfig,
     credentials: Option<FileCredentials>,
 ) -> Slot<DirectoryResult> {
-    let config = DirReadConfig {
-        max_block_size: config.max_block_size,
-        max_file_size: config.max_file_size,
-    };
     harness.read_directory("f.txt", config, credentials)
 }
 

@@ -57,48 +57,17 @@ pub struct FileInfo {
     pub permissions: Permissions,
 }
 
-/// Configuration related to reading a file
+/// Configuration related to reading a file or a directory
 #[derive(Copy, Clone, Debug)]
 pub struct FileReadConfig {
     pub(crate) max_block_size: u16,
     pub(crate) max_file_size: usize,
 }
 
-/// Files can be opened for writing by creating/truncating or appending to an existing file
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum FileWriteMode {
-    /// Specifies that the file is to be opened for writing. If it already exists, the file is truncated to zero length
-    Write,
-    /// Specifies that the file is to be opened for writing, appending to the end of the file
-    Append,
-}
-
-impl From<FileWriteMode> for FileMode {
-    fn from(value: FileWriteMode) -> Self {
-        match value {
-            FileWriteMode::Write => Self::Write,
-            FileWriteMode::Append => Self::Append,
-        }
-    }
-}
-
-/// Configuration related to reading a directory
-#[derive(Copy, Clone, Debug)]
-pub struct DirReadConfig {
-    pub(crate) max_block_size: u16,
-    pub(crate) max_file_size: usize,
-}
-
-impl From<DirReadConfig> for FileReadConfig {
-    fn from(value: DirReadConfig) -> Self {
-        Self {
-            max_block_size: value.max_block_size,
-            max_file_size: value.max_file_size,
-        }
-    }
-}
-
 impl FileReadConfig {
+    /// The default limit on the bytes of a directory's information that are read
+    pub const DEFAULT_MAX_DIRECTORY_SIZE: usize = 2048;
+
     /// Creates a new configuration with maximum values for the block size and file size
     pub fn new() -> Self {
         Self {
@@ -107,38 +76,12 @@ impl FileReadConfig {
         }
     }
 
-    /// Maximum block size requested by the master during the file open (default: `u16::MAX`)
-    #[must_use]
-    pub fn max_block_size(self, value: u16) -> Self {
-        Self {
-            max_block_size: value,
-            ..self
-        }
-    }
-
-    /// Maximum file size accepted by the master (default: `usize::MAX`)
-    ///
-    /// This limit applies to the total number of bytes actually returned in READ operations.
-    /// The file size reported by the outstation in the OPEN response is not checked against it.
-    #[must_use]
-    pub fn max_file_size(self, value: usize) -> Self {
-        Self {
-            max_file_size: value,
-            ..self
-        }
-    }
-}
-
-impl DirReadConfig {
-    /// Default maximum number of bytes read
-    pub const DEFAULT_MAX_SIZE: usize = 2048;
-
-    /// Creates a new configuration with the maximum block size and
-    /// [`DirReadConfig::DEFAULT_MAX_SIZE`]
-    pub fn new() -> Self {
+    /// Creates a configuration for reading a directory, with the maximum block size and
+    /// [`FileReadConfig::DEFAULT_MAX_DIRECTORY_SIZE`]
+    pub fn directory() -> Self {
         Self {
             max_block_size: u16::MAX,
-            max_file_size: Self::DEFAULT_MAX_SIZE,
+            max_file_size: Self::DEFAULT_MAX_DIRECTORY_SIZE,
         }
     }
 
@@ -151,8 +94,12 @@ impl DirReadConfig {
         }
     }
 
-    /// Maximum number of bytes that may be accumulated while reading directory information
-    /// (default: [`DirReadConfig::DEFAULT_MAX_SIZE`])
+    /// Maximum file size accepted by the master (default: `usize::MAX`, or
+    /// [`FileReadConfig::DEFAULT_MAX_DIRECTORY_SIZE`] for [`FileReadConfig::directory`])
+    ///
+    /// This limit applies to the total number of bytes actually returned in READ operations,
+    /// including a directory's information. The file size reported by the outstation in the OPEN
+    /// response is not checked against it.
     #[must_use]
     pub fn max_file_size(self, value: usize) -> Self {
         Self {
@@ -163,12 +110,6 @@ impl DirReadConfig {
 }
 
 impl Default for FileReadConfig {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Default for DirReadConfig {
     fn default() -> Self {
         Self::new()
     }
@@ -470,14 +411,15 @@ impl FileHandle {
 }
 
 /// Block number used in file read/write operations
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct BlockNumber(u32);
 
-/// Error returned when a block cannot be incremented
+/// Error returned when a block cannot be incremented: it is the last block, or its number is
+/// [`BlockNumber::MAX_VALUE`]
 #[non_exhaustive]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "File block number is at maximum value of {} and cannot be incremented",
+    "File block is the last block, or its number is the maximum of {}, and it cannot be incremented",
     BlockNumber::MAX_VALUE
 )]
 pub struct FailedBlockIncrement;
@@ -498,16 +440,17 @@ impl BlockNumber {
         self.0 |= Self::TOP_BIT;
     }
 
-    /// Try to increment the block number. If this fails, the maximum value
-    /// is returned as an error.
+    /// Try to increment the block number, which fails, leaving it unchanged, for the last block,
+    /// which no block follows, and for a block whose number is [`BlockNumber::MAX_VALUE`]
     pub fn increment(&mut self) -> Result<(), FailedBlockIncrement> {
-        let top_bit = self.0 & Self::TOP_BIT;
-        let next = self
-            .bottom_bits()
+        if self.is_last() {
+            return Err(FailedBlockIncrement);
+        }
+        self.0 = self
+            .number()
             .checked_add(1)
             .filter(|x| *x <= Self::MAX_VALUE)
             .ok_or(FailedBlockIncrement)?;
-        self.0 = next | top_bit;
         Ok(())
     }
 
@@ -516,7 +459,8 @@ impl BlockNumber {
         Self(raw)
     }
 
-    pub(crate) fn bottom_bits(self) -> u32 {
+    /// The block's number, without its last-block bit
+    pub fn number(self) -> u32 {
         // The maximum value is also a mask for the bottom bits
         self.0 & Self::MAX_VALUE
     }
@@ -558,18 +502,28 @@ mod tests {
         assert_eq!(wrong_handle.file_status(), None);
     }
 
+    // catches an increment that stops short of the maximum, or that wraps past it
     #[test]
-    fn block_number_increments_to_the_maximum_and_keeps_the_last_flag() {
+    fn block_number_increments_to_the_maximum_and_no_further() {
         let mut block = BlockNumber(0x7FFF_FFFE);
-        block.set_last();
 
         block.increment().unwrap();
-        assert_eq!(block.bottom_bits(), BlockNumber::MAX_VALUE);
-        assert!(block.is_last());
+        assert_eq!(block.number(), BlockNumber::MAX_VALUE);
+        assert!(!block.is_last());
 
         // past the maximum it fails and keeps its value
-        assert!(block.increment().is_err());
-        assert_eq!(block.bottom_bits(), BlockNumber::MAX_VALUE);
+        assert_eq!(block.increment(), Err(FailedBlockIncrement));
+        assert_eq!(block, BlockNumber(BlockNumber::MAX_VALUE));
+    }
+
+    // catches an increment past the last block, which no block follows
+    #[test]
+    fn the_last_block_does_not_increment() {
+        let mut block = BlockNumber(3);
+        block.set_last();
+
+        assert_eq!(block.increment(), Err(FailedBlockIncrement));
+        assert_eq!(block.number(), 3);
         assert!(block.is_last());
     }
 

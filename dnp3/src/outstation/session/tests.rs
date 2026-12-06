@@ -30,9 +30,8 @@ use crate::outstation::database::{
     DatabaseHandle, EventBufferConfig, EventClass, Update, UpdateOptions,
 };
 use crate::outstation::{
-    ApplicationIin, BroadcastAction, BufferState, FreezeIndices, FreezeType, OperateType,
-    OutstationApplication, OutstationConfig, OutstationHandle, PointIndices, PointType,
-    RequestError, RestartDelay,
+    ApplicationIin, BroadcastAction, BufferState, FreezeType, OperateType, OutstationApplication,
+    OutstationConfig, OutstationHandle, PointIndices, PointType, RequestError, RestartDelay,
 };
 use crate::phys::{PhysAddr, PhysLayer};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
@@ -195,7 +194,7 @@ impl OutstationApplication for ReentrantCallbacks {
 
     async fn freeze_counter(
         &mut self,
-        _indices: FreezeIndices,
+        _indices: PointIndices,
         _freeze_type: FreezeType,
         _database: &mut impl DatabaseAccess,
     ) -> Result<(), RequestError> {

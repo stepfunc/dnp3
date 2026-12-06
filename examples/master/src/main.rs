@@ -572,7 +572,7 @@ impl CliHandler {
                 // ANCHOR: read_directory
                 let items = self
                     .association
-                    .read_directory(".", DirReadConfig::default(), None)
+                    .read_directory(".", FileReadConfig::directory(), None)
                     .await?;
 
                 for info in items {

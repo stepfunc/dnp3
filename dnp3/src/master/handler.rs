@@ -26,8 +26,8 @@ use crate::master::messages::{MasterMsg, Message, RequestMsg};
 use crate::master::promise::Promise;
 use crate::master::{AssociationError, CommandError, PollError, TaskError, TimeSyncError};
 use crate::master::{
-    AuthKey, BlockNumber, DeadBandHeader, DirReadConfig, FileCredentials, FileError, FileHandle,
-    FileInfo, FileMode, FileReadConfig, OpenFile, Request,
+    AuthKey, BlockNumber, DeadBandHeader, FileCredentials, FileError, FileHandle, FileInfo,
+    FileMode, FileReadConfig, OpenFile, Request,
 };
 use crate::phys::PhysAddr;
 use crate::util::channel::{RequestReceiver, RequestSender};
@@ -625,7 +625,7 @@ impl<A: MasterApplication> AssociationHandle<A> {
     pub async fn read_directory<T: ToString>(
         &self,
         dir_path: T,
-        config: DirReadConfig,
+        config: FileReadConfig,
         credentials: Option<FileCredentials>,
     ) -> Result<Vec<FileInfo>, FileError> {
         let (promise, rx) = Promise::one_shot();

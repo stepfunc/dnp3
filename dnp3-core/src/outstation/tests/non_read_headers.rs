@@ -18,7 +18,7 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::{FunctionCode, Iin2, QualifierCode, Timestamp, Variation};
 use crate::outstation::database::{Add, AnalogInputConfig};
 use crate::outstation::tests::harness::*;
-use crate::outstation::{FreezeIndices, FreezeInterval, FreezeType};
+use crate::outstation::{FreezeInterval, FreezeType, PointIndices};
 
 use QualifierCode as Q;
 use Variation as V;
@@ -309,8 +309,8 @@ fn enable_and_disable_unsolicited_without_unsolicited_support_answer_no_func_cod
 
 fn freeze(variation: Variation, qualifier: QualifierCode, freeze_type: FreezeType) -> Expected {
     let indices = match (variation, qualifier) {
-        (V::Group20Var0, Q::AllObjects) => FreezeIndices::All,
-        (V::Group20Var0, Q::Range8 | Q::Range16) => FreezeIndices::Range(0, 0),
+        (V::Group20Var0, Q::AllObjects) => PointIndices::All,
+        (V::Group20Var0, Q::Range8 | Q::Range16) => PointIndices::Range(0, 0),
         _ => return Expected::unsupported(variation == V::Group20Var0),
     };
     Expected::ok(vec![Event::Freeze(indices, freeze_type)])

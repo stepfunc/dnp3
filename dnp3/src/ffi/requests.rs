@@ -26,9 +26,9 @@ use crate::link::EndpointAddress;
 use crate::master::messages::{MasterMsg, Message, RequestMsg};
 use crate::master::promise::Promise;
 use crate::master::{
-    AuthKey, BlockNumber, CommandHeaders, CommandMode, DeadBandHeader, DirReadConfig,
-    FileCredentials, FileError, FileHandle, FileInfo, FileReadConfig, MasterApplication, OpenFile,
-    ReadRequest, Request, TimeSyncProcedure,
+    AuthKey, BlockNumber, CommandHeaders, CommandMode, DeadBandHeader, FileCredentials, FileError,
+    FileHandle, FileInfo, FileReadConfig, MasterApplication, OpenFile, ReadRequest, Request,
+    TimeSyncProcedure,
 };
 use crate::master::{CommandError, TaskError, TimeSyncError};
 
@@ -329,7 +329,7 @@ pub fn read_directory<
     channel: &Requests<A>,
     address: EndpointAddress,
     dir_path: String,
-    config: DirReadConfig,
+    config: FileReadConfig,
     credentials: Option<FileCredentials>,
     make: M,
 ) -> Result<(), Refused> {
@@ -395,7 +395,7 @@ mod tests {
                 made.update(|count| count.saturating_add(1));
                 |_result| {}
             };
-            let config = DirReadConfig::default();
+            let config = FileReadConfig::directory();
             read_directory(
                 &channel,
                 endpoint(OUTSTATION),

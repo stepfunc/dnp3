@@ -67,7 +67,7 @@ use crate::master::tests::harness::{
     TestTime,
 };
 use crate::master::{
-    AuthKey, BlockNumber, CommandError, CommandHeaders, CommandMode, DeadBandHeader, DirReadConfig,
+    AuthKey, BlockNumber, CommandError, CommandHeaders, CommandMode, DeadBandHeader,
     FileCredentials, FileError, FileHandle, FileInfo, FileReadConfig, MasterApplication,
     MasterConfig, OpenFile, ReadRequest, ReadType, Request, TaskError, TimeSyncError,
     TimeSyncProcedure,
@@ -339,7 +339,7 @@ impl MasterHarness {
     pub(crate) fn read_directory(
         &mut self,
         dir_path: &str,
-        config: DirReadConfig,
+        config: FileReadConfig,
         credentials: Option<FileCredentials>,
     ) -> Slot<Result<Vec<FileInfo>, FileError>> {
         let path = dir_path.to_string();

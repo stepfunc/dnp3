@@ -32,7 +32,7 @@ use crate::master::tests::harness::{
 };
 use crate::master::{
     AssociationErrorKind, AssociationHandle, AuthKey, BlockNumber, CommandError, CommandMode,
-    DeadBandHeader, DirReadConfig, FileCredentials, FileError, FileErrorKind, FileHandle, FileMode,
+    DeadBandHeader, FileCredentials, FileError, FileErrorKind, FileHandle, FileMode,
     FileReadConfig, MasterChannel, MasterChannelConfig, MasterConfig, OpenFile, PollErrorKind,
     ReadRequest, Request, TaskError, TaskErrorKind, TaskType, TimeSyncError, TimeSyncProcedure,
 };
@@ -327,8 +327,10 @@ fn final_block() -> BlockNumber {
 }
 
 /// The limits of [`Kind::ReadDirectory`]
-fn directory_config() -> DirReadConfig {
-    DirReadConfig::new().max_block_size(300).max_file_size(100)
+fn directory_config() -> FileReadConfig {
+    FileReadConfig::directory()
+        .max_block_size(300)
+        .max_file_size(100)
 }
 
 /// The error the requests and readers of a master that shuts down get
@@ -733,7 +735,7 @@ async fn a_directory_read_drained_at_shutdown_fails_with_the_shutdown() {
         barrier(&mut harness.master).await;
 
         let association = harness.association.clone();
-        let mut read = pin!(association.read_directory("dir", DirReadConfig::default(), None));
+        let mut read = pin!(association.read_directory("dir", FileReadConfig::directory(), None));
         // queued, and waiting for its reply: still in the request queue when the shutdown is seen
         assert!(poll_once(read.as_mut()).is_pending());
         harness.master.shutdown();

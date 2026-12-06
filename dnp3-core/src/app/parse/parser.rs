@@ -1120,7 +1120,7 @@ mod test {
         assert_eq!(
             set,
             Attribute {
-                set: AttrSet::Private(0x07),
+                set: AttrSet::new(0x07),
                 variation: 0xCA,
                 value: AttrValue::UnsignedInt(42)
             }
@@ -1170,7 +1170,7 @@ mod test {
             assert_eq!(
                 attr,
                 Attribute {
-                    set: AttrSet::Private(0xFF),
+                    set: AttrSet::new(0xFF),
                     variation: 0xCA,
                     value: AttrValue::UnsignedInt(42)
                 }

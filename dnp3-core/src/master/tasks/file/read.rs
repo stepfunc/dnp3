@@ -197,11 +197,11 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
 
         let rx_block = BlockNumber::from_raw(obj.block_number);
 
-        if rx_block.bottom_bits() != rs.block.bottom_bits() {
+        if rx_block.number() != rs.block.number() {
             tracing::warn!(
                 "Expected file block {} but received block {}",
-                rs.block.bottom_bits(),
-                rx_block.bottom_bits()
+                rs.block.number(),
+                rx_block.number()
             );
             return Err(FileErrorDetail::BadBlockNum);
         }
@@ -224,7 +224,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
 
         if settings
             .reader
-            .block_received(rx_block.bottom_bits(), obj.file_data)
+            .block_received(rx_block.number(), obj.file_data)
             .await
             .is_abort()
         {
@@ -372,7 +372,7 @@ mod tests {
     use crate::app::parse::parser::ParsedFragment;
     use crate::app::{FileType, Group70Var4, Group70Var5, Group70Var7, Timestamp};
     use crate::master::test_fixtures::test_result;
-    use crate::master::{DirReadConfig, NoReader};
+    use crate::master::NoReader;
     use crate::util::test_support::ready_now;
 
     const HANDLE: u32 = 7;
@@ -431,12 +431,8 @@ mod tests {
 
             let (sink, reply) = test_result();
             let reader = FileReaderType::directory(sink);
-            let mut task: FileReadTask<NoReader, _> = FileReadTask::start(
-                "dir".to_string(),
-                DirReadConfig::default().into(),
-                reader,
-                None,
-            );
+            let mut task: FileReadTask<NoReader, _> =
+                FileReadTask::start("dir".to_string(), FileReadConfig::directory(), reader, None);
 
             let opened = respond(&mut task, &status(0)).await;
             assert!(matches!(opened, Ok(Step::Next)));

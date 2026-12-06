@@ -9,7 +9,7 @@
 
 use crate::app::{FunctionCode, Timestamp};
 use crate::outstation::tests::harness::*;
-use crate::outstation::{FreezeIndices, FreezeInterval, FreezeType, RequestError};
+use crate::outstation::{FreezeInterval, FreezeType, PointIndices, RequestError};
 use crate::util::test_support::named_case;
 
 /// g20v0 (counters), all objects
@@ -60,8 +60,8 @@ fn freeze_functions_freeze_the_requested_counters() {
 
     let immediate = FreezeType::ImmediateFreeze;
     let and_clear = FreezeType::FreezeAndClear;
-    let all = FreezeIndices::All;
-    let zero_to_ten = FreezeIndices::Range(0, 10);
+    let all = PointIndices::All;
+    let zero_to_ten = PointIndices::Range(0, 10);
     let g50v2_one = g50v2(&[0x07, 1], 1);
     // (case, request, whether it's answered, the freeze callback)
     let cases: [(&str, Vec<u8>, bool, Event); 12] = [
@@ -81,7 +81,7 @@ fn freeze_functions_freeze_the_requested_counters() {
             "IMMEDIATE_FREEZE of a 2-byte range",
             request(ImmediateFreeze, &[COUNTERS_256_TO_272]),
             true,
-            Event::Freeze(FreezeIndices::Range(256, 272), immediate),
+            Event::Freeze(PointIndices::Range(256, 272), immediate),
         ),
         (
             "IMMEDIATE_FREEZE_NO_RESPONSE of all",
@@ -129,7 +129,7 @@ fn freeze_functions_freeze_the_requested_counters() {
             "FREEZE_AT_TIME with a 2-byte count of g50v2, of a range",
             request(FreezeAtTime, &[&g50v2(&[0x08, 1, 0], 1), &counters(3, 4)]),
             true,
-            Event::Freeze(FreezeIndices::Range(3, 4), PERIODICALLY),
+            Event::Freeze(PointIndices::Range(3, 4), PERIODICALLY),
         ),
         (
             "FREEZE_AT_TIME_NO_RESPONSE of all",
@@ -190,7 +190,7 @@ fn freeze_of_an_object_that_cannot_be_frozen_sets_object_unknown() {
     );
 
     harness.check_events(&[Event::Freeze(
-        FreezeIndices::All,
+        PointIndices::All,
         FreezeType::ImmediateFreeze,
     )]);
 }
@@ -212,7 +212,7 @@ fn freeze_of_two_headers_reports_the_error_of_the_first() {
     );
 
     harness.check_events(&[
-        Event::Freeze(FreezeIndices::Range(0, 1), FreezeType::ImmediateFreeze),
-        Event::Freeze(FreezeIndices::Range(2, 3), FreezeType::ImmediateFreeze),
+        Event::Freeze(PointIndices::Range(0, 1), FreezeType::ImmediateFreeze),
+        Event::Freeze(PointIndices::Range(2, 3), FreezeType::ImmediateFreeze),
     ]);
 }

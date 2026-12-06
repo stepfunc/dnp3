@@ -14,7 +14,7 @@ use crate::link::header::BroadcastConfirmMode;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::{BroadcastAction, OperateType};
-use crate::outstation::{FreezeIndices, FreezeInterval, FreezeType};
+use crate::outstation::{FreezeInterval, FreezeType, PointIndices};
 use crate::util::test_support::named_case;
 
 struct Case {
@@ -69,7 +69,7 @@ const CASES: &[Case] = &[
         mode: BroadcastConfirmMode::NotRequired,
         request: &[0xC0, 0x08, 20, 0, 0x06],
         events: &[
-            Event::Freeze(FreezeIndices::All, FreezeType::ImmediateFreeze),
+            Event::Freeze(PointIndices::All, FreezeType::ImmediateFreeze),
             processed(FunctionCode::ImmediateFreezeNoResponse),
         ],
         iin1: iin1::RESTART,
@@ -80,7 +80,7 @@ const CASES: &[Case] = &[
         mode: BroadcastConfirmMode::NotRequired,
         request: &[0xC0, 0x0A, 20, 0, 0x00, 0, 10],
         events: &[
-            Event::Freeze(FreezeIndices::Range(0, 10), FreezeType::FreezeAndClear),
+            Event::Freeze(PointIndices::Range(0, 10), FreezeType::FreezeAndClear),
             processed(FunctionCode::FreezeClearNoResponse),
         ],
         iin1: iin1::RESTART,
@@ -95,7 +95,7 @@ const CASES: &[Case] = &[
         ],
         events: &[
             Event::Freeze(
-                FreezeIndices::All,
+                PointIndices::All,
                 FreezeType::FreezeAtTime(FreezeInterval::PeriodicallyFreeze(
                     Timestamp::new(0xFF),
                     0xDDCC_BBAA,

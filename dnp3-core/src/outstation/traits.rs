@@ -261,7 +261,7 @@ pub trait OutstationApplication {
     )]
     fn freeze_counter(
         &mut self,
-        indices: FreezeIndices,
+        indices: PointIndices,
         freeze_type: FreezeType,
         database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = Result<(), RequestError>> {
@@ -686,21 +686,13 @@ pub enum PointType {
     OctetString,
 }
 
-/// The points of a type that an ASSIGN_CLASS header names
+/// The points of a type that a request names, such as the counters a freeze names or the points an
+/// ASSIGN_CLASS header names
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum PointIndices {
     /// Every point of the type
     All,
     /// The points from the first index through the second
-    Range(u16, u16),
-}
-
-/// Indices used by freeze operations
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum FreezeIndices {
-    /// All counters
-    All,
-    /// Range of counters (the range is inclusive)
     Range(u16, u16),
 }
 
@@ -798,7 +790,7 @@ mod tests {
             assert_eq!(app.cold_restart().await, None);
             assert_eq!(app.warm_restart().await, None);
             assert_eq!(
-                app.freeze_counter(FreezeIndices::All, FreezeType::ImmediateFreeze, &mut db)
+                app.freeze_counter(PointIndices::All, FreezeType::ImmediateFreeze, &mut db)
                     .await,
                 Err(RequestError::NotSupported)
             );

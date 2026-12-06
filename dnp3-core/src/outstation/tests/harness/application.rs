@@ -21,7 +21,7 @@ use crate::outstation::tests::harness::{Control, Event, EventSender};
 use crate::outstation::traits::{
     ApplicationIin, BroadcastAction, OperateType, OutstationApplication, RequestError, RestartDelay,
 };
-use crate::outstation::{BufferState, FreezeIndices, FreezeType, PointIndices, PointType};
+use crate::outstation::{BufferState, FreezeType, PointIndices, PointType};
 use crate::util::clock::MonotonicTime;
 
 /// The status the application returns to a control at each index, `Success` when absent
@@ -171,7 +171,7 @@ impl OutstationApplication for MockOutstationApplication {
 
     async fn freeze_counter(
         &mut self,
-        indices: FreezeIndices,
+        indices: PointIndices,
         freeze_type: FreezeType,
         _db: &mut impl DatabaseAccess,
     ) -> Result<(), RequestError> {

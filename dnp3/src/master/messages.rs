@@ -18,9 +18,8 @@ use crate::link::EndpointAddress;
 use crate::master::poll::PollMsg;
 use crate::master::promise::Promise;
 use crate::master::{
-    AssociationConfig, AuthKey, BlockNumber, DeadBandHeader, DirReadConfig, FileCredentials,
-    FileError, FileHandle, FileInfo, FileReadConfig, FileReader, MasterApplication, OpenFile,
-    Request,
+    AssociationConfig, AuthKey, BlockNumber, DeadBandHeader, FileCredentials, FileError,
+    FileHandle, FileInfo, FileReadConfig, FileReader, MasterApplication, OpenFile, Request,
 };
 use crate::master::{AssociationError, CommandError, TaskError, TimeSyncError};
 use crate::util::lifecycle::Enabled;
@@ -98,7 +97,7 @@ pub(crate) enum RequestMsg<A: MasterApplication> {
     ),
     ReadDirectory(
         String,
-        DirReadConfig,
+        FileReadConfig,
         Option<FileCredentials>,
         Promise<Result<Vec<FileInfo>, FileError>>,
     ),

@@ -305,7 +305,7 @@ pub(super) fn attribute(source: &mut Source) -> OwnedAttribute {
     let set = if source.bool() {
         AttrSet::Default
     } else {
-        AttrSet::Private(source.u8())
+        AttrSet::new(source.u8())
     };
     OwnedAttribute::new(set, source.u8(), attr_value(source))
 }

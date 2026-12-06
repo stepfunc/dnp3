@@ -13,6 +13,7 @@ use crate::master::error::BadEncoding;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::{Display, Formatter};
+use core::num::NonZeroU8;
 use core::str::Utf8Error;
 use scursor::{ReadCursor, ReadError, WriteCursor, WriteError};
 
@@ -142,24 +143,24 @@ pub enum AttrSet {
     /// The default attribute set defined by DNP3.org
     #[default]
     Default,
-    /// Non-zero privately defined attribute set
-    Private(u8),
+    /// A privately defined attribute set, whose number isn't 0, the number of the default set
+    Private(NonZeroU8),
 }
 
 impl AttrSet {
-    /// Initialize based on raw value
+    /// The set numbered `value`: 0 is the default set
     pub fn new(value: u8) -> Self {
-        match value {
-            0 => Self::Default,
-            _ => Self::Private(value),
+        match NonZeroU8::new(value) {
+            None => Self::Default,
+            Some(value) => Self::Private(value),
         }
     }
 
-    /// Initialize based on raw value
+    /// The set's number: 0 for the default set
     pub fn value(self) -> u8 {
         match self {
             AttrSet::Default => 0,
-            AttrSet::Private(x) => x,
+            AttrSet::Private(x) => x.get(),
         }
     }
 
@@ -2271,13 +2272,10 @@ mod test {
 
         fn attribute() -> impl Strategy<Value = OwnedAttribute> {
             (
-                // set 0 is drawn on its own, both as the default set and as a private set 0,
-                // which is written as the default set
+                // set 0, the default set, is drawn on its own as well
                 prop_oneof![
                     4 => any::<u8>().prop_map(AttrSet::new),
-                    4 => any::<u8>().prop_map(AttrSet::Private),
                     1 => Just(AttrSet::Default),
-                    1 => Just(AttrSet::Private(0)),
                 ],
                 // a reserved variation is rejected before the value is looked at, so an eighth
                 // of the cases is enough
@@ -2394,10 +2392,7 @@ mod test {
                     prop_assert_eq!(result, Ok(()));
                     prop_assert_eq!(written.len(), encoded_size(len));
                     prop_assert_eq!(&written[HEADER_LEN..HEADER_LEN + 2], &[code, len]);
-                    let expected_set = match attr.set.value() {
-                        0 => AttrSet::Default,
-                        x => AttrSet::Private(x),
-                    };
+                    let expected_set = attr.set;
                     for function in [FunctionCode::Response, FunctionCode::Write] {
                         let parsed = parse_one(function, &written);
                         prop_assert!(
@@ -2453,7 +2448,7 @@ mod test {
                 .into_iter()
                 .chain(RESERVED);
             for value in values {
-                for set in [AttrSet::Default, AttrSet::Private(0), AttrSet::Private(255)] {
+                for set in [AttrSet::Default, AttrSet::new(255)] {
                     for variation in variations.clone() {
                         let attr = OwnedAttribute::new(set, variation, value.clone());
                         check_round_trip(&attr).unwrap();

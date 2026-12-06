@@ -171,28 +171,6 @@ fn attribute_list_that_does_not_fit_is_moved_whole_to_the_next_fragment() {
 }
 
 #[test]
-fn attribute_defined_in_private_set_zero_is_read_from_the_default_set() {
-    let mut harness = new_harness(get_default_config());
-
-    harness.transaction(|db| {
-        db.define_attr(
-            AttrProp::default(),
-            OwnedAttribute::new(
-                AttrSet::Private(0),
-                var::DEVICE_SERIAL_NUMBER,
-                OwnedAttrValue::VisibleString("serial".to_string()),
-            ),
-        )
-        .unwrap();
-    });
-
-    harness.test_request_response(
-        &read_attr(0, 0, var::DEVICE_SERIAL_NUMBER),
-        &attr_response(0, 0, var::DEVICE_SERIAL_NUMBER, VSTR, b"serial"),
-    );
-}
-
-#[test]
 fn writes_attribute_with_one_and_two_byte_ranges() {
     let mut harness = new_harness(get_default_config());
 
@@ -480,7 +458,7 @@ fn writes_of_every_attribute_type_are_stored_and_read_back_in_the_smallest_encod
             &write_attr(seq, 1, variation, data_type, written),
             &empty_response(seq, 0),
         );
-        harness.check_events(&[Event::WriteDeviceAttr(AttrSet::Private(1), variation)]);
+        harness.check_events(&[Event::WriteDeviceAttr(AttrSet::new(1), variation)]);
         seq = seq.wrapping_add(1) & 0x0F;
 
         harness.test_request_response(
