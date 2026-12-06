@@ -219,7 +219,6 @@ pub(crate) fn feed<'a, C: Core>(
 /// space for, writing each link-layer reply it owes, which `replies` records with where it goes,
 /// until it yields input or has read them all without any. A malformed frame the core closes the
 /// session on returns its fault.
-#[expect(dead_code, reason = "TEMP-M-TESTS: the retargeted tests use it")]
 pub(crate) fn feed_raw<'a, C: Core>(
     mut wait: Wait<'a, C>,
     mut bytes: &[u8],

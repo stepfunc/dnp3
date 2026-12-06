@@ -37,7 +37,8 @@ mod read_headers;
 mod read_limits;
 /// state machine for READ requests
 mod read_states;
-/// which frames and fragments are dropped or answered, over the real link and transport layers
+/// which frames and fragments are dropped or answered, by their link source and destination
+mod request_filtering;
 /// how a request is answered in idle and in each confirm wait
 mod request_intake;
 /// the bytes of the solicited and unsolicited responses sent again
