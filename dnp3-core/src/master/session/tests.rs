@@ -50,7 +50,7 @@ use crate::master::request::{
 use crate::master::tasks::file::directory::DirectoryResult;
 use crate::master::test_fixtures::{null, test_result, NullHandler, TestCompletions, TestSink};
 use crate::master::tests::harness::requests::{
-    delay_measure_response, empty_response, free_format_response,
+    delay_measure_response, empty_response, free_format_response, unsol_confirm, unsol_null,
 };
 use crate::master::{
     BlockNumber, FileAction, FileError, FileHandle, FileReadConfig, FileReader, MasterApplication,
@@ -62,7 +62,7 @@ use crate::transport::writer::{Chunk, Transmission};
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
 use crate::util::test_support::{
-    poll_once, Sent, WallClockBound, MASTER_REPLY, MASTER_REQUEST, OUTSTATION_REQUEST,
+    feed, poll_once, Sent, WallClockBound, MASTER_REPLY, MASTER_REQUEST, OUTSTATION_REQUEST,
 };
 
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
@@ -2402,6 +2402,47 @@ fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outst
             destination: outstation,
         }
     );
+}
+
+// catches an unsolicited confirm sent where the association that accepted the response sends its
+// requests instead of where the response came from: an outstation that answers from another
+// socket than it's configured at would never get its confirm, and would repeat the response
+#[test]
+fn a_udp_unsolicited_confirm_goes_to_the_sender_of_the_response() {
+    let _bound = WallClockBound::new();
+    let (configured, sender) = udp_peers();
+    let mut core: Master<_, TestCompletions> = udp_master(&master_config(), START.monotonic);
+    core.begin_session(None, START.monotonic);
+    core.add_association(
+        OUTSTATION,
+        configured.socket_addr(),
+        AssociationConfig::quiet(),
+        null(),
+        START.monotonic,
+    )
+    .unwrap();
+    let unsolicited = Sequence::default();
+    let frames = response_frames(
+        OUTSTATION,
+        &mut TransportSequence::default(),
+        &unsol_null(unsolicited, false),
+    );
+    let Output::Wait { read, .. } = core.poll(START) else {
+        panic!("expected the read arm");
+    };
+    let input = feed(read, &frames, sender).expect("the frames held no input");
+    assert!(matches!(
+        poll_once(pin!(input.handle(START))),
+        Poll::Ready(())
+    ));
+
+    let Output::Transmit { tx, .. } = core.poll(START) else {
+        panic!("expected the confirm");
+    };
+    let chunk = tx.chunk();
+    assert_eq!(chunk.destination, sender);
+    // after the link header and the transport header
+    assert_eq!(chunk.bytes[11..13], unsol_confirm(unsolicited)[..]);
 }
 
 /// The length of the space the read arm of the offline `core` lends

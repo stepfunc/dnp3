@@ -353,22 +353,24 @@ impl<A: MasterApplication, S: Completions> Next<A, S> {
         }
     }
 
-    /// Transmit the confirm of an unsolicited response, if it needs one, to the association that
-    /// accepted it, then continue with `then`, which is for whatever the master was doing
+    /// Transmit the confirm of an unsolicited response, if it needs one, to where the response
+    /// came from, then continue with `then`, which is for whatever the master was doing
     fn unsolicited_confirm_then(
         confirm: Option<UnsolicitedConfirm>,
         then: Then<A, S>,
         associations: &mut AssociationMap<A, S>,
     ) -> Self {
         match confirm {
-            Some(UnsolicitedConfirm { control, accepted }) => {
-                Self::Staged(StagedTx::Fragment(FragmentTx::Confirm {
-                    to: accepted.dest(),
-                    accepted: Some(accepted.registration()),
-                    control,
-                    then,
-                }))
-            }
+            Some(UnsolicitedConfirm {
+                control,
+                source,
+                registration,
+            }) => Self::Staged(StagedTx::Fragment(FragmentTx::Confirm {
+                to: source,
+                accepted: Some(registration),
+                control,
+                then,
+            })),
             // input ran the application's callbacks since the master was entered
             None => then.proceed(associations, NextRun::FromNextEntry),
         }
@@ -1141,10 +1143,13 @@ impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
     }
 }
 
-/// The confirm an unsolicited response needs, and the association that accepted it
+/// The confirm an unsolicited response needs: it goes to the response's `source`, which may not be
+/// where the association that accepted it sends its requests, for the association registered as
+/// `registration`
 struct UnsolicitedConfirm {
     control: ControlField,
-    accepted: RegisteredDest,
+    source: FragmentAddr,
+    registration: u32,
 }
 
 /// Process an unsolicited response, returning the confirm to send if it needs one
@@ -1167,7 +1172,8 @@ async fn handle_unsolicited<A: MasterApplication, S: Completions>(
     // confirm if required and the response wasn't ignored
     (valid && response.header.control.con).then(|| UnsolicitedConfirm {
         control: ControlField::unsolicited(response.header.control.seq),
-        accepted: association.registered(),
+        source,
+        registration: association.registered().registration(),
     })
 }
 
