@@ -385,7 +385,7 @@ fn process_request<A: MasterApplication>(
         }
     };
     if let Err(refused) = result {
-        tracing::debug!("refused a request to {address}: {refused:?}");
+        tracing::debug!("refused a request to {address}: {refused}");
     }
 }
 
