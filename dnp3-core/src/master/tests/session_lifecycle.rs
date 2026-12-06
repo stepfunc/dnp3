@@ -263,6 +263,23 @@ fn a_replacement_confirms_its_unsolicited_response_while_a_removed_link_check_wa
     );
 }
 
+// catches a removed link check failed by a malformed fragment from its outstation as though the
+// fragment were unexpected, rather than as removed
+#[test]
+fn a_malformed_fragment_fails_a_removed_link_check_as_removed() {
+    let (mut harness, _) = started_association(AssociationConfig::default());
+    let check = harness.check_link_status();
+    harness.expect_link_status_request();
+    replaced(&mut harness, AssociationConfig::quiet());
+
+    // a response cut short before its IIN
+    harness.process_response(&[0xC0, 0x81]);
+    assert_eq!(
+        check.take(),
+        Some(Err(TaskErrorDetail::NoSuchAssociation(OUTSTATION).into()))
+    );
+}
+
 // catches an unsolicited confirm that carries no association while no task is in progress: staged
 // and unwritten when its association is removed, it would go to the association added at the
 // address since, which never received the response it confirms
@@ -365,6 +382,49 @@ fn a_link_status_request_puts_off_a_replacements_keep_alive() {
     harness.expect_silence_for(Duration::from_millis(999));
     harness.advance(Duration::from_millis(1));
     harness.expect_link_status_request();
+}
+
+/// A master whose read of class 0 for its association waits for a response, with the read's
+/// sequence, after which the association was replaced by one with a 1 s keep-alive, at 500 ms
+fn retired_read_and_a_replacement_with_a_keep_alive() -> (MasterHarness, Sequence) {
+    let (mut harness, mut seq) = started_association(AssociationConfig::default());
+    let _read = harness.read(class_0());
+    let read_seq = seq.increment();
+    harness.expect_write(&class_0_request(read_seq));
+    let keep_alive = Period::saturating(Duration::from_secs(1));
+    replaced(
+        &mut harness,
+        AssociationConfig::quiet().keep_alive(Some(keep_alive)),
+    );
+    harness.advance(Duration::from_millis(500));
+    (harness, read_seq)
+}
+
+/// Expect the keep-alive of an association last heard from 500 ms ago, with a 1 s period
+fn expect_keep_alive_in_a_second(harness: &mut MasterHarness) {
+    harness.expect_silence_for(Duration::from_millis(999));
+    harness.advance(Duration::from_millis(1));
+    harness.expect_link_status_request();
+}
+
+// catches a link status answer suppressed as though it answered the removed association's read:
+// only a link check takes one, so the replacement's keep-alive would go out though it just heard
+// from its outstation
+#[test]
+fn a_link_status_answer_puts_off_a_replacements_keep_alive_while_a_removed_read_waits() {
+    let (mut harness, _) = retired_read_and_a_replacement_with_a_keep_alive();
+    harness.process_link_status_from(OUTSTATION);
+    expect_keep_alive_in_a_second(&mut harness);
+}
+
+// catches a solicited response suppressed as though it answered the removed association's read
+// whatever its sequence: one with another sequence answers nothing, so the replacement's
+// keep-alive would go out though it just heard from its outstation
+#[test]
+fn a_response_with_another_sequence_puts_off_a_replacements_keep_alive() {
+    let (mut harness, read_seq) = retired_read_and_a_replacement_with_a_keep_alive();
+    harness.process_response(&empty_response(Sequence::new(read_seq.next())));
+    expect_keep_alive_in_a_second(&mut harness);
 }
 
 // catches a failed task in progress that the master fails at the time it last entered instead of
