@@ -7,36 +7,9 @@
 use crate::app::*;
 
 use crate::app::parse::options::ParseOptions;
-use crate::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
+use crate::link::EndpointAddress;
 use crate::master::error::TaskError;
 use crate::master::{FileReader, ReadHandler};
-use crate::transport::reader::ReceiveConfig;
-
-/// How a master reaches its outstations: a stream, such as TCP, TLS or a serial port, whose link
-/// layer treats a malformed frame as configured and whose frames may span reads, or a UDP socket,
-/// whose reads return whole datagrams and whose link layer discards malformed frames
-#[derive(Copy, Clone, Debug)]
-pub struct MasterTransport(ReceiveConfig);
-
-impl MasterTransport {
-    /// A stream, such as TCP, TLS or a serial port, whose link layer treats a malformed frame as
-    /// `error_mode` says. Link frames may span reads.
-    pub const fn stream(error_mode: LinkErrorMode) -> Self {
-        Self(ReceiveConfig::stream(error_mode))
-    }
-
-    /// A UDP socket, whose reads return whole datagrams, with a link layer that discards malformed
-    /// frames, since any sender can send one, and treats frames that span datagrams as `read_mode`
-    /// says
-    pub const fn udp(read_mode: LinkReadMode) -> Self {
-        Self(ReceiveConfig::udp(read_mode))
-    }
-
-    /// How the master's stack receives
-    pub(crate) fn receive(self) -> ReceiveConfig {
-        self.0
-    }
-}
 
 /// Protocol settings of a master: its address, buffer sizes and parsing options
 #[derive(Copy, Clone, Debug)]

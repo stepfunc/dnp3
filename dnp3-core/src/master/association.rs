@@ -9,6 +9,7 @@ use crate::master::ReadRequest;
 use crate::phys::PhysAddr;
 use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, VecDeque};
+use core::net::SocketAddr;
 use core::num::NonZeroUsize;
 use core::time::Duration;
 
@@ -957,41 +958,23 @@ fn add_poll_at<A: MasterApplication, S: Completions>(
 }
 
 /// The associations of a master and their polls, added before it's built
-///
-/// Their timers start when the master is built.
-pub struct MasterSetup<A: MasterApplication, S: Completions> {
+struct Setup<A: MasterApplication, S: Completions> {
     associations: AssociationMap<A, S>,
 }
 
-/// An association added to a [`MasterSetup`], to add polls to
-pub struct AssociationSetup<'a, A: MasterApplication, S: Completions> {
-    association: &'a mut Association<A, S>,
-    /// the master's serial of the next poll added to any association
-    next_poll_serial: &'a mut u64,
-}
-
-impl<A: MasterApplication, S: Completions> MasterSetup<A, S> {
-    /// No associations yet
-    pub fn new() -> Self {
+impl<A: MasterApplication, S: Completions> Setup<A, S> {
+    fn new() -> Self {
         Self {
             associations: AssociationMap::new(),
         }
     }
 
-    /// Add an association with the outstation at `address`, reached at `destination`, such as its
-    /// UDP address, or `PhysAddr::NONE` on a connection with one peer, whose application is `app`.
-    /// Fails if the setup already has an association with `address`.
-    pub fn add_association(
+    fn add_association(
         &mut self,
-        address: EndpointAddress,
-        destination: PhysAddr,
+        address: FragmentAddr,
         config: AssociationConfig,
         app: A,
     ) -> Result<AssociationSetup<'_, A, S>, AssociationError> {
-        let address = FragmentAddr {
-            link: address,
-            phys: destination,
-        };
         let (association, next_poll_serial) = self
             .associations
             .insert(Association::new(address, config, app))?;
@@ -1002,7 +985,7 @@ impl<A: MasterApplication, S: Completions> MasterSetup<A, S> {
     }
 
     /// The associations, for a master built at `now`, which starts their timers
-    pub(crate) fn into_associations(self, now: MonotonicTime) -> AssociationMap<A, S> {
+    fn into_associations(self, now: MonotonicTime) -> AssociationMap<A, S> {
         let mut associations = self.associations;
         associations.now = Now::new(now, None);
         for association in associations.map.values_mut() {
@@ -1012,15 +995,101 @@ impl<A: MasterApplication, S: Completions> MasterSetup<A, S> {
     }
 }
 
-impl<A: MasterApplication, S: Completions> Default for MasterSetup<A, S> {
+/// The associations and polls of a master on a stream, such as TCP, TLS or a serial port, which
+/// has one peer, added before [`Master::stream`](crate::master::Master::stream) builds it
+///
+/// Their timers start when the master is built.
+pub struct StreamMasterSetup<A: MasterApplication, S: Completions>(Setup<A, S>);
+
+/// The associations and polls of a master on a UDP socket, each reached at its outstation's
+/// socket address, added before [`Master::udp`](crate::master::Master::udp) builds it
+///
+/// Their timers start when the master is built.
+pub struct UdpMasterSetup<A: MasterApplication, S: Completions>(Setup<A, S>);
+
+/// An association added to a [`StreamMasterSetup`] or a [`UdpMasterSetup`], to add polls to
+pub struct AssociationSetup<'a, A: MasterApplication, S: Completions> {
+    association: &'a mut Association<A, S>,
+    /// the master's serial of the next poll added to any association
+    next_poll_serial: &'a mut u64,
+}
+
+impl<A: MasterApplication, S: Completions> StreamMasterSetup<A, S> {
+    /// No associations yet
+    pub fn new() -> Self {
+        Self(Setup::new())
+    }
+
+    /// Add an association with the outstation at `address`, whose application is `app`. Fails if
+    /// the setup already has an association with `address`.
+    pub fn add_association(
+        &mut self,
+        address: EndpointAddress,
+        config: AssociationConfig,
+        app: A,
+    ) -> Result<AssociationSetup<'_, A, S>, AssociationError> {
+        let address = FragmentAddr {
+            link: address,
+            phys: PhysAddr::NONE,
+        };
+        self.0.add_association(address, config, app)
+    }
+
+    /// The associations, for a master built at `now`
+    pub(crate) fn into_associations(self, now: MonotonicTime) -> AssociationMap<A, S> {
+        self.0.into_associations(now)
+    }
+}
+
+impl<A: MasterApplication, S: Completions> UdpMasterSetup<A, S> {
+    /// No associations yet
+    pub fn new() -> Self {
+        Self(Setup::new())
+    }
+
+    /// Add an association with the outstation at `address`, reached at `destination`, whose
+    /// application is `app`. Fails if the setup already has an association with `address`.
+    pub fn add_association(
+        &mut self,
+        address: EndpointAddress,
+        destination: SocketAddr,
+        config: AssociationConfig,
+        app: A,
+    ) -> Result<AssociationSetup<'_, A, S>, AssociationError> {
+        let address = FragmentAddr {
+            link: address,
+            phys: PhysAddr::from(destination),
+        };
+        self.0.add_association(address, config, app)
+    }
+
+    /// The associations, for a master built at `now`
+    pub(crate) fn into_associations(self, now: MonotonicTime) -> AssociationMap<A, S> {
+        self.0.into_associations(now)
+    }
+}
+
+impl<A: MasterApplication, S: Completions> Default for StreamMasterSetup<A, S> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<A: MasterApplication, S: Completions> core::fmt::Debug for MasterSetup<A, S> {
+impl<A: MasterApplication, S: Completions> Default for UdpMasterSetup<A, S> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<A: MasterApplication, S: Completions> core::fmt::Debug for StreamMasterSetup<A, S> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("MasterSetup").finish_non_exhaustive()
+        f.debug_struct("StreamMasterSetup").finish_non_exhaustive()
+    }
+}
+
+impl<A: MasterApplication, S: Completions> core::fmt::Debug for UdpMasterSetup<A, S> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("UdpMasterSetup").finish_non_exhaustive()
     }
 }
 

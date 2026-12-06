@@ -7,7 +7,6 @@
 use tokio_serial::SerialStream;
 
 use crate::link::LinkErrorMode;
-use dnp3_core::master::MasterTransport;
 
 /// Number of data bits per character
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -210,8 +209,3 @@ pub enum PortState {
 /// How a serial port's link layer treats a malformed frame: it discards it, since a serial line
 /// carries noise
 pub(crate) const LINK_ERROR_MODE: LinkErrorMode = LinkErrorMode::Discard;
-
-/// How a serial port is received: as a stream whose link layer discards malformed frames
-pub(crate) const fn receive_config() -> MasterTransport {
-    MasterTransport::stream(LINK_ERROR_MODE)
-}

@@ -41,7 +41,6 @@ use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::test_support::{poll_once, quiet, watchdog};
 use dnp3_core::driver::{EndReason, IoFault};
-use dnp3_core::master::MasterTransport;
 
 /// Fragments that aren't valid responses: one too short for the IIN, and a solicited response with
 /// the UNS bit
@@ -660,7 +659,7 @@ async fn shutdown_during_a_stalled_write_ends_the_session_without_a_link_error()
         let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
         let mut task = MasterTask::new(
             Enabled::Yes,
-            MasterTransport::stream(LinkErrorMode::Close),
+            LinkErrorMode::Close,
             MasterChannelConfig::new(MasterConfig::new(endpoint(1))),
             rx,
         );

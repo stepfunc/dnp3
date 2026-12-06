@@ -33,7 +33,6 @@ use crate::phys::PhysLayer;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::test_support::{null, quiet, watchdog};
-use dnp3_core::master::MasterTransport;
 
 /// How the first session ends
 #[derive(Copy, Clone, Debug)]
@@ -195,7 +194,7 @@ async fn a_dropped_run_leaves_no_task_for_the_next_connection() {
         let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
         let mut task = MasterTask::new(
             Enabled::Yes,
-            MasterTransport::stream(LinkErrorMode::Close),
+            LinkErrorMode::Close,
             MasterChannelConfig::new(MasterConfig::new(endpoint(1))),
             rx,
         );

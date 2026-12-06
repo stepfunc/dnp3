@@ -8,8 +8,8 @@ use crate::master::CommandHeaders;
 use crate::master::CommandMode;
 use crate::master::ReadRequest;
 use crate::master::TimeSyncProcedure;
-use crate::phys::PhysAddr;
 use std::mem::DropGuard;
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use crate::app::Shutdown;
@@ -43,7 +43,7 @@ pub(crate) enum MasterMsg<A: MasterApplication> {
     /// with the outstation's address and where it's reached
     AddAssociation(
         EndpointAddress,
-        PhysAddr,
+        Option<SocketAddr>,
         AssociationConfig,
         Box<A>,
         Promise<Result<(), AssociationError>>,

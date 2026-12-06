@@ -4,14 +4,12 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::master::ReadRequest;
-use dnp3_core::master::AssociationSetup;
-use dnp3_core::master::Master;
-use dnp3_core::master::MasterSetup;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use dnp3_core::driver::MonotonicTime;
+use dnp3_core::master::{AssociationSetup, Master, StreamMasterSetup, UdpMasterSetup};
 use tracing::Instrument;
 
 use super::handler::UdpMasterChannel;
@@ -20,10 +18,9 @@ use super::messages::Message;
 use super::poll::PollHandle;
 use super::promise::PromiseFamily;
 use super::session::task::MasterTask as InnerMasterTask;
-use super::{AssociationConfig, AssociationError, MasterApplication};
+use super::{AssociationConfig, AssociationError, MasterApplication, MasterConfig, ReadRequest};
 use crate::app::Period;
 use crate::link::EndpointAddress;
-use crate::phys::PhysAddr;
 use crate::tcp::client::ClientTask;
 use crate::tcp::TcpClient;
 use crate::udp::factory::UdpFactory;
@@ -32,7 +29,6 @@ use crate::udp::UdpEndpoint;
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
 use crate::util::lifecycle::Enabled;
-use dnp3_core::master::MasterTransport;
 
 /// Builds a master on a stream-based channel (TCP, TLS or serial)
 ///
@@ -48,6 +44,9 @@ use dnp3_core::master::MasterTransport;
 pub struct MasterBuilder<A: MasterApplication> {
     channel: Channel<A>,
     setup: Setup<A>,
+    /// the associations, whose timers start when the master runs, on a clock created in its
+    /// runtime
+    associations: StreamMasterSetup<A, PromiseFamily>,
 }
 
 impl<A: MasterApplication> std::fmt::Debug for MasterBuilder<A> {
@@ -64,6 +63,9 @@ impl<A: MasterApplication> std::fmt::Debug for MasterBuilder<A> {
 pub struct UdpMasterBuilder<A: MasterApplication> {
     channel: Channel<A>,
     setup: Setup<A>,
+    /// the associations, whose timers start when the master runs, on a clock created in its
+    /// runtime
+    associations: UdpMasterSetup<A, PromiseFamily>,
 }
 
 impl<A: MasterApplication> std::fmt::Debug for UdpMasterBuilder<A> {
@@ -100,7 +102,7 @@ impl<A: MasterApplication> std::fmt::Debug for AssociationBuilder<'_, A> {
 #[must_use = "a MasterTask does nothing unless you call .run()"]
 pub struct MasterTask<A: MasterApplication> {
     setup: Setup<A>,
-    phys: PhysLayerKind,
+    phys: PhysLayerKind<A>,
 }
 
 impl<A: MasterApplication> std::fmt::Debug for MasterTask<A> {
@@ -111,26 +113,24 @@ impl<A: MasterApplication> std::fmt::Debug for MasterTask<A> {
     }
 }
 
-/// What a master builder gathers before it has a connection: the associations and polls added to
-/// it, whose timers start when the master does, and what the core the master runs is built with
-/// once it runs
+/// What a master builder gathers before it has a connection, other than its associations: what
+/// the core the master runs is built with once it runs
 struct Setup<A: MasterApplication> {
     rx: RequestReceiver<Message<A>>,
     config: MasterChannelConfig,
     enabled: Enabled,
-    /// the associations, whose timers start when the master runs, on a clock created in its
-    /// runtime
-    associations: MasterSetup<A, PromiseFamily>,
 }
 
-enum PhysLayerKind {
-    Tcp(TcpClient),
+/// The connection a master runs on, with the associations added to the builder of its kind
+enum PhysLayerKind<A: MasterApplication> {
+    Tcp(TcpClient, StreamMasterSetup<A, PromiseFamily>),
     #[cfg(feature = "serial")]
     Serial(
         crate::serial::SerialPort,
         Option<tokio_serial::SerialStream>,
+        StreamMasterSetup<A, PromiseFamily>,
     ),
-    Udp(UdpEndpoint),
+    Udp(UdpEndpoint, UdpMasterSetup<A, PromiseFamily>),
 }
 
 impl<A: MasterApplication> MasterBuilder<A> {
@@ -142,6 +142,7 @@ impl<A: MasterApplication> MasterBuilder<A> {
         let builder = Self {
             channel: channel.inner().clone(),
             setup: Setup::new(config, rx),
+            associations: StreamMasterSetup::new(),
         };
         (builder, channel)
     }
@@ -161,26 +162,28 @@ impl<A: MasterApplication> MasterBuilder<A> {
         config: AssociationConfig,
         app: A,
     ) -> Result<AssociationBuilder<'_, A>, AssociationError> {
-        self.setup
-            .add_association(&self.channel, address, PhysAddr::NONE, config, app)
+        let entry = self.associations.add_association(address, config, app)?;
+        Ok(AssociationBuilder::new(&self.channel, address, entry))
     }
 
     /// A master that connects over TCP, or TLS if the client has a TLS configuration
     pub fn tcp_client(self, client: TcpClient) -> MasterTask<A> {
-        self.setup.into_task(PhysLayerKind::Tcp(client))
+        self.setup
+            .into_task(PhysLayerKind::Tcp(client, self.associations))
     }
 
     /// A master on a serial port, opened when the task runs
     #[cfg(feature = "serial")]
     pub fn serial(self, port: crate::serial::SerialPort) -> MasterTask<A> {
-        self.setup.into_task(PhysLayerKind::Serial(port, None))
+        self.setup
+            .into_task(PhysLayerKind::Serial(port, None, self.associations))
     }
 
     /// A master on a serial port that is already open
     #[cfg(feature = "serial")]
     pub fn open_serial(self, port: crate::serial::OpenSerialPort) -> MasterTask<A> {
-        self.setup
-            .into_task(PhysLayerKind::Serial(port.port, Some(port.stream)))
+        let phys = PhysLayerKind::Serial(port.port, Some(port.stream), self.associations);
+        self.setup.into_task(phys)
     }
 }
 
@@ -193,6 +196,7 @@ impl<A: MasterApplication> UdpMasterBuilder<A> {
         let builder = Self {
             channel: channel.inner().clone(),
             setup: Setup::new(config, rx),
+            associations: UdpMasterSetup::new(),
         };
         (builder, channel)
     }
@@ -213,18 +217,31 @@ impl<A: MasterApplication> UdpMasterBuilder<A> {
         config: AssociationConfig,
         app: A,
     ) -> Result<AssociationBuilder<'_, A>, AssociationError> {
-        let destination = PhysAddr::from(destination);
-        self.setup
-            .add_association(&self.channel, address, destination, config, app)
+        let entry = self
+            .associations
+            .add_association(address, destination, config, app)?;
+        Ok(AssociationBuilder::new(&self.channel, address, entry))
     }
 
     /// A master on a UDP socket
     pub fn udp(self, endpoint: UdpEndpoint) -> MasterTask<A> {
-        self.setup.into_task(PhysLayerKind::Udp(endpoint))
+        self.setup
+            .into_task(PhysLayerKind::Udp(endpoint, self.associations))
     }
 }
 
-impl<A: MasterApplication> AssociationBuilder<'_, A> {
+impl<'a, A: MasterApplication> AssociationBuilder<'a, A> {
+    fn new(
+        channel: &Channel<A>,
+        address: EndpointAddress,
+        entry: AssociationSetup<'a, A, PromiseFamily>,
+    ) -> Self {
+        Self {
+            handle: AssociationHandle::new(address, channel.clone()),
+            entry,
+        }
+    }
+
     /// Add a periodic poll, whose timer starts when the master runs. A `period` under 1 ms is
     /// treated as 1 ms.
     ///
@@ -265,61 +282,39 @@ impl<A: MasterApplication> Setup<A> {
             rx,
             config,
             enabled: Enabled::No,
-            associations: MasterSetup::new(),
         }
     }
 
-    fn add_association(
-        &mut self,
-        channel: &Channel<A>,
-        address: EndpointAddress,
-        destination: PhysAddr,
-        config: AssociationConfig,
-        app: A,
-    ) -> Result<AssociationBuilder<'_, A>, AssociationError> {
-        let entry = self
-            .associations
-            .add_association(address, destination, config, app)?;
-        Ok(AssociationBuilder {
-            handle: AssociationHandle::new(address, channel.clone()),
-            entry,
-        })
-    }
-
-    fn into_task(self, phys: PhysLayerKind) -> MasterTask<A> {
+    fn into_task(self, phys: PhysLayerKind<A>) -> MasterTask<A> {
         MasterTask { setup: self, phys }
     }
 
-    /// The master task, running a core built with the associations, whose timers start now,
-    /// receiving as `receive` says. It's built here, in the first poll of the master's future, so
-    /// the future holds the core once
-    fn into_inner(self, receive: MasterTransport) -> InnerMasterTask<A> {
+    /// The master task, running the core `build` makes from the master's configuration and the
+    /// time now, when the timers of its associations start. It's built here, in the first poll of
+    /// the master's future, so the future holds the core once
+    fn into_inner<F: FnOnce(&MasterConfig, MonotonicTime) -> Master<A, PromiseFamily>>(
+        self,
+        build: F,
+    ) -> InnerMasterTask<A> {
         let clock = TokioClock::new();
-        let core = Master::new(&self.config.master, receive, self.associations, clock.now());
+        let core = build(&self.config.master, clock.now());
         InnerMasterTask::with_core(self.enabled, clock, core, self.config, self.rx)
     }
 }
 
-impl PhysLayerKind {
-    /// How the master receives on this physical layer
-    fn receive_config(&self) -> MasterTransport {
-        match self {
-            Self::Tcp(client) => MasterTransport::stream(client.link_error_mode),
-            #[cfg(feature = "serial")]
-            Self::Serial(..) => crate::serial::receive_config(),
-            Self::Udp(endpoint) => MasterTransport::udp(endpoint.read_mode),
-        }
-    }
-
+impl<A: MasterApplication> PhysLayerKind<A> {
     #[expect(
         clippy::manual_async_fn,
         reason = "an async fn's future holds `self` twice, as its argument and as a local"
     )]
-    fn run<A: MasterApplication>(self, setup: Setup<A>) -> impl Future<Output = ()> {
+    fn run(self, setup: Setup<A>) -> impl Future<Output = ()> {
         async move {
-            let session = setup.into_inner(self.receive_config());
             match self {
-                Self::Tcp(client) => {
+                Self::Tcp(client, associations) => {
+                    let error_mode = client.link_error_mode;
+                    let session = setup.into_inner(|config, now| {
+                        Master::stream(config, associations, error_mode, now)
+                    });
                     let name = client.handler.endpoint_span_name();
                     let span = if client.is_tls() {
                         tracing::info_span!("dnp3-master-tls-client", "endpoint" = ?name)
@@ -332,14 +327,21 @@ impl PhysLayerKind {
                         .await
                 }
                 #[cfg(feature = "serial")]
-                Self::Serial(port, held) => {
+                Self::Serial(port, held, associations) => {
+                    let session = setup.into_inner(|config, now| {
+                        Master::stream(config, associations, crate::serial::LINK_ERROR_MODE, now)
+                    });
                     let span = tracing::info_span!("dnp3-master-serial", "port" = ?port.path);
                     crate::serial::task::SerialTask::new(port, held, session)
                         .run()
                         .instrument(span)
                         .await
                 }
-                Self::Udp(endpoint) => {
+                Self::Udp(endpoint, associations) => {
+                    let read_mode = endpoint.read_mode;
+                    let session = setup.into_inner(|config, now| {
+                        Master::udp(config, associations, read_mode, now)
+                    });
                     let span = tracing::info_span!("dnp3-master-udp", "endpoint" = ?endpoint.local);
                     UdpTask::new(session, UdpFactory::bound(endpoint.local), endpoint.retry)
                         .run()

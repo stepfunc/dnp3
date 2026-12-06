@@ -41,9 +41,9 @@ use crate::driver::token::commit;
 use crate::link::LinkErrorMode;
 use crate::master::AssociationError;
 use crate::master::EmptyResponseFunction;
-use crate::master::MasterSetup;
 use crate::master::OpenMode;
 use crate::master::PollError;
+use crate::master::StreamMasterSetup;
 use alloc::collections::VecDeque;
 use core::pin::pin;
 use core::time::Duration;
@@ -67,7 +67,6 @@ use crate::master::tests::harness::{
     startup_events, AssocInfoEventQueue, ReadEvent, ReadEventQueue, TestApp, TestFileReader,
     TestTime,
 };
-use crate::master::MasterTransport;
 use crate::master::{
     AuthKey, BlockNumber, CommandError, CommandHeaders, CommandMode, DeadBandHeader,
     FileCredentials, FileError, FileHandle, FileInfo, FileReadConfig, MasterApplication,
@@ -214,10 +213,10 @@ impl MasterHarness {
         let read_events = app.read_events();
         let assoc_events = app.assoc_events();
         let start = at(Duration::ZERO);
-        let mut core = Master::new(&master, stream(), MasterSetup::new(), start.monotonic);
+        let mut core = stream_master(&master, start.monotonic);
         core.set_decode_level(DECODE_LEVEL);
         core.begin_session(None, start.monotonic);
-        core.add_association(OUTSTATION, PhysAddr::NONE, config, app, start.monotonic)
+        core.add_association(OUTSTATION, None, config, app, start.monotonic)
             .unwrap();
 
         let mut harness = Self {
@@ -462,9 +461,9 @@ impl MasterHarness {
         config: AssociationConfig,
         app: TestApp,
     ) -> Result<(), AssociationError> {
-        let added =
-            self.core
-                .add_association(address, PhysAddr::NONE, config, app, self.now().monotonic);
+        let added = self
+            .core
+            .add_association(address, None, config, app, self.now().monotonic);
         self.run_until_idle(&mut Progress::new("add_association"));
         added
     }
@@ -782,9 +781,13 @@ impl MasterHarness {
     }
 }
 
-/// How the master receives: a stream
-pub(super) fn stream() -> MasterTransport {
-    MasterTransport::stream(LinkErrorMode::Close)
+/// A master on a stream with `config`, closing on a malformed frame, built at `now` with no
+/// associations
+pub(super) fn stream_master<A: MasterApplication, S: Completions>(
+    config: &MasterConfig,
+    now: MonotonicTime,
+) -> Master<A, S> {
+    Master::stream(config, StreamMasterSetup::new(), LinkErrorMode::Close, now)
 }
 
 /// The link frames that carry `fragment` from the outstation at `source` to the master, numbered

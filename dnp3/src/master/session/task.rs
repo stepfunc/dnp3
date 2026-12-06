@@ -9,11 +9,11 @@ use dnp3_core::driver::LinkIdentity;
 use dnp3_core::driver::Output;
 use dnp3_core::driver::ReadStep;
 use dnp3_core::driver::Transmit;
-use dnp3_core::master::MasterSetup;
+use dnp3_core::master::StreamMasterSetup;
 use std::mem::DropGuard;
 
 use crate::decode::DecodeLevel;
-use crate::link::EndpointAddress;
+use crate::link::{EndpointAddress, LinkErrorMode};
 use crate::master::messages::{MasterMsg, Message, RequestMsg};
 use crate::master::poll::PollMsg;
 use crate::master::promise::PromiseFamily;
@@ -28,7 +28,6 @@ use dnp3_core::driver::EndReason;
 use dnp3_core::driver::{MonotonicTime, Now};
 use dnp3_core::master::Complete;
 use dnp3_core::master::Master;
-use dnp3_core::master::MasterTransport;
 
 /// The core the driver runs, whose requesters wait on promises
 type Core<A> = Master<A, PromiseFamily>;
@@ -40,15 +39,17 @@ pub(crate) struct MasterTask<A: MasterApplication> {
 }
 
 impl<A: MasterApplication> MasterTask<A> {
-    /// A master with no associations yet, receiving as `receive` says
+    /// A master on a stream with no associations yet, whose link layer treats a malformed frame
+    /// as `error_mode` says
     pub(crate) fn new(
         initial_state: Enabled,
-        receive: MasterTransport,
+        error_mode: LinkErrorMode,
         config: MasterChannelConfig,
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
         let clock = TokioClock::new();
-        let core = Master::new(&config.master, receive, MasterSetup::new(), clock.now());
+        let setup = StreamMasterSetup::new();
+        let core = Master::stream(&config.master, setup, error_mode, clock.now());
         Self::with_core(initial_state, clock, core, config, messages)
     }
 
@@ -424,7 +425,6 @@ mod tests {
 
     use super::*;
     use crate::decode::{AppDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
-    use crate::link::LinkErrorMode;
     use crate::master::messages::Message;
     use crate::master::promise::Promise;
     use crate::master::tests::harness::link::{endpoint, request_segment, MASTER, OUTSTATION};
@@ -438,12 +438,12 @@ mod tests {
         WallClockBound, MASTER_REPLY, MASTER_REQUEST, OUTSTATION_REQUEST,
     };
     use dnp3_core::decode::DecodeLevel as CoreDecodeLevel;
-    use dnp3_core::driver::{MonotonicTime, PhysAddr};
+    use dnp3_core::driver::MonotonicTime;
 
     const START: MonotonicTime = MonotonicTime::from_elapsed(Duration::ZERO);
 
-    fn stream() -> MasterTransport {
-        MasterTransport::stream(LinkErrorMode::Close)
+    fn stream() -> LinkErrorMode {
+        LinkErrorMode::Close
     }
 
     // catches a driver that cancels a stalled link-layer reply for a handle message and writes it
@@ -615,7 +615,7 @@ mod tests {
             let (promise, _added) = Promise::one_shot();
             let add = MasterMsg::AddAssociation(
                 endpoint(OUTSTATION),
-                PhysAddr::NONE,
+                None,
                 AssociationConfig::default(),
                 Box::new(null()),
                 promise,
@@ -653,10 +653,10 @@ mod tests {
             enabled: Enabled::Yes,
             physical: PhysDecodeLevel::Nothing,
         };
-        let mut core = Core::new(
+        let mut core = Core::stream(
             &MasterConfig::new(endpoint(MASTER)),
+            StreamMasterSetup::new(),
             stream(),
-            MasterSetup::new(),
             MonotonicTime::from_elapsed(Duration::ZERO),
         );
         let (answered, answers) = std::sync::mpsc::channel();
@@ -697,10 +697,10 @@ mod tests {
             enabled: Enabled::Yes,
             physical: PhysDecodeLevel::Nothing,
         };
-        let mut core = Core::new(
+        let mut core = Core::stream(
             &MasterConfig::new(endpoint(MASTER)),
+            StreamMasterSetup::new(),
             stream(),
-            MasterSetup::new(),
             MonotonicTime::from_elapsed(Duration::ZERO),
         );
         let level = DecodeLevel::new(

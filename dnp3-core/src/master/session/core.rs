@@ -4,19 +4,11 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::driver::token::PollOutcome;
-use crate::link::parser::LinkIdentity;
-use crate::master::AssociationError;
-use crate::master::AssociationErrorDetail;
-use crate::master::EmptyResponseFunction;
-use crate::master::MasterSetup;
-use crate::master::MasterTransport;
-use crate::master::PollError;
-use crate::phys::PhysAddr;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::future::Future;
+use core::net::SocketAddr;
 use core::time::Duration;
 
 use tracing::Span;
@@ -25,10 +17,15 @@ use super::phase::Phase;
 use crate::app::parse::options::ParseOptions;
 use crate::app::Period;
 use crate::decode::DecodeLevel;
+use crate::driver::token::PollOutcome;
 use crate::driver::token::{Core, Input, Output, Role};
+use crate::link::parser::LinkIdentity;
 use crate::link::{EndpointAddress, LinkRole};
+use crate::link::{LinkErrorMode, LinkReadMode};
 use crate::master::association::{AssociationConfig, AssociationMap};
+use crate::master::association::{StreamMasterSetup, UdpMasterSetup};
 use crate::master::completion::Completions;
+use crate::master::error::{AssociationError, AssociationErrorDetail, PollError};
 use crate::master::error::{CommandError, PollErrorDetail, TimeSyncError};
 use crate::master::poll::PollId;
 use crate::master::request::{
@@ -37,6 +34,7 @@ use crate::master::request::{
 use crate::master::tasks::command::CommandTask;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
 use crate::master::tasks::deadbands::DeadBandsRequest;
+use crate::master::tasks::empty_response::EmptyResponseFunction;
 use crate::master::tasks::empty_response::EmptyResponseRequest;
 use crate::master::tasks::file::authenticate::AuthFileRequest;
 use crate::master::tasks::file::close::CloseFileRequest;
@@ -52,6 +50,8 @@ use crate::master::{
     AuthKey, BlockNumber, DeadBandHeader, FileCredentials, FileError, FileHandle, FileInfo,
     FileReadConfig, MasterApplication, MasterConfig, OpenFile, Request, TaskError,
 };
+use crate::phys::PhysAddr;
+use crate::transport::reader::ReceiveConfig;
 use crate::transport::reader::Stack;
 #[cfg(test)]
 use crate::transport::writer::Transmission;
@@ -92,21 +92,45 @@ impl<A: MasterApplication, S: Completions> core::fmt::Debug for Master<A, S> {
 }
 
 impl<A: MasterApplication, S: Completions> Master<A, S> {
-    /// A master with `config`'s address, buffers and parsing, reaching its outstations over
-    /// `transport`, and the associations of `setup` with their polls, whose timers start at `now`,
-    /// logging nothing until [`Self::set_decode_level`]
-    pub fn new(
+    /// A master on a stream, such as TCP, TLS or a serial port, whose link layer treats a
+    /// malformed frame as `error_mode` says and whose frames may span reads, with `config`'s
+    /// address, buffers and parsing, and the associations of `setup` with their polls, whose
+    /// timers start at `now`, logging nothing until [`Self::set_decode_level`]
+    pub fn stream(
         config: &MasterConfig,
-        transport: MasterTransport,
-        setup: MasterSetup<A, S>,
+        setup: StreamMasterSetup<A, S>,
+        error_mode: LinkErrorMode,
         now: MonotonicTime,
     ) -> Self {
         let associations = setup.into_associations(now);
+        Self::build(config, ReceiveConfig::stream(error_mode), associations)
+    }
+
+    /// A master on a UDP socket, whose reads return whole datagrams, with a link layer that
+    /// discards malformed frames, since any sender can send one, and treats frames that span
+    /// datagrams as `read_mode` says, with `config`'s address, buffers and parsing, and the
+    /// associations of `setup` with their polls, whose timers start at `now`, logging nothing
+    /// until [`Self::set_decode_level`]
+    pub fn udp(
+        config: &MasterConfig,
+        setup: UdpMasterSetup<A, S>,
+        read_mode: LinkReadMode,
+        now: MonotonicTime,
+    ) -> Self {
+        let associations = setup.into_associations(now);
+        Self::build(config, ReceiveConfig::udp(read_mode), associations)
+    }
+
+    fn build(
+        config: &MasterConfig,
+        receive: ReceiveConfig,
+        associations: AssociationMap<A, S>,
+    ) -> Self {
         Self {
             phase: Phase::new(),
             tx: config.tx_buffer_size.create_buffer(),
             stack: Stack::new(
-                transport.receive(),
+                receive,
                 LinkRole::Master,
                 config.master_address,
                 config.rx_buffer_size.value(),
@@ -187,16 +211,18 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
 
     /// Add an association with the outstation at `address`, reached at `destination`, at `now`,
     /// unless the master has one with that address. The destination is the outstation's socket
-    /// address on UDP, and `PhysAddr::NONE` on a stream, which has one peer: another fails with
+    /// address on a master built by [`Self::udp`], and `None` on one built by [`Self::stream`],
+    /// which has one peer: another fails with
     /// [`AssociationErrorKind::WrongDestination`](crate::master::AssociationErrorKind::WrongDestination).
     pub fn add_association(
         &mut self,
         address: EndpointAddress,
-        destination: PhysAddr,
+        destination: Option<SocketAddr>,
         config: AssociationConfig,
         app: A,
         now: MonotonicTime,
     ) -> Result<(), AssociationError> {
+        let destination = destination.map_or(PhysAddr::NONE, PhysAddr::from);
         if !self.stack.reaches(destination) {
             return Err(AssociationErrorDetail::WrongDestination(address).into());
         }

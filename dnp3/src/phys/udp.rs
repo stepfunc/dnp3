@@ -335,9 +335,10 @@ mod tests {
     use crate::master::session::task::MasterTask;
     use crate::master::MasterChannelConfig;
     use crate::phys::PhysLayer;
+    use crate::util::clock::TokioClock;
     use crate::util::lifecycle::Enabled;
     use crate::util::test_support::{MASTER_REPLY, OUTSTATION_REQUEST};
-    use dnp3_core::master::MasterTransport;
+    use dnp3_core::master::{Master, UdpMasterSetup};
     use std::time::Duration;
 
     const LOCAL: &str = "127.0.0.1:0";
@@ -629,14 +630,13 @@ mod tests {
         let (_channel, rx) = crate::master::UdpMasterChannel::<
             crate::util::test_support::NullHandler,
         >::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
-        let mut session = MasterTask::new(
-            Enabled::Yes,
-            MasterTransport::udp(LinkReadMode::Datagram),
-            MasterChannelConfig::new(crate::master::MasterConfig::new(
-                EndpointAddress::try_new(1).unwrap(),
-            )),
-            rx,
-        );
+        let config = MasterChannelConfig::new(crate::master::MasterConfig::new(
+            EndpointAddress::try_new(1).unwrap(),
+        ));
+        let clock = TokioClock::new();
+        let setup = UdpMasterSetup::new();
+        let core = Master::udp(&config.master, setup, LinkReadMode::Datagram, clock.now());
+        let mut session = MasterTask::with_core(Enabled::Yes, clock, core, config, rx);
 
         let port_0 = PEER_PORT_0.parse().unwrap();
         remote

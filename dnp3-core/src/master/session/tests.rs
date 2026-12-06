@@ -10,8 +10,9 @@ use crate::driver::token::commit;
 use crate::driver::Transmit;
 use crate::link::parser::LinkIdentity;
 use crate::link::LinkReadMode;
+use crate::master::session::core_harness::stream_master;
 use crate::master::AssociationErrorKind;
-use crate::master::MasterSetup;
+use crate::master::{StreamMasterSetup, UdpMasterSetup};
 use alloc::rc::Rc;
 use core::cell::Cell;
 use core::future::Future;
@@ -24,9 +25,7 @@ use core::time::Duration;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use super::core::Master;
-use super::core_harness::{
-    link_status_from, read_input, response_frames, stream, write_transmission,
-};
+use super::core_harness::{link_status_from, read_input, response_frames, write_transmission};
 use crate::app::control::{Group12Var1, OpType};
 use crate::app::gen::count::CountVariation;
 use crate::app::parse::options::ParseOptions;
@@ -53,7 +52,6 @@ use crate::master::test_fixtures::{null, test_result, NullHandler, TestCompletio
 use crate::master::tests::harness::requests::{
     delay_measure_response, empty_response, free_format_response,
 };
-use crate::master::MasterTransport;
 use crate::master::{
     BlockNumber, FileAction, FileError, FileHandle, FileReadConfig, FileReader, MasterApplication,
     MasterConfig, NoReader, ReadHandler, ReadType, TaskError, TaskType,
@@ -107,9 +105,12 @@ impl TestClock {
     }
 }
 
-/// How a UDP master receives
-fn udp() -> MasterTransport {
-    MasterTransport::udp(LinkReadMode::Datagram)
+/// A UDP master with `config`, reading whole datagrams, built at `now` with no associations
+fn udp_master<A: MasterApplication, S: Completions>(
+    config: &MasterConfig,
+    now: MonotonicTime,
+) -> Master<A, S> {
+    Master::udp(config, UdpMasterSetup::new(), LinkReadMode::Datagram, now)
 }
 
 /// The master's configuration: requests fit one frame
@@ -138,9 +139,9 @@ fn core_configured<A: MasterApplication, S: Completions>(
     app: A,
     config: AssociationConfig,
 ) -> Master<A, S> {
-    let mut core = Master::new(master, stream(), MasterSetup::new(), START.monotonic);
+    let mut core = stream_master(master, START.monotonic);
     core.begin_session(None, START.monotonic);
-    core.add_association(OUTSTATION, PhysAddr::NONE, config, app, START.monotonic)
+    core.add_association(OUTSTATION, None, config, app, START.monotonic)
         .unwrap();
     core
 }
@@ -970,16 +971,11 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
     let time_sync = AssociationConfig::quiet()
         .auto_time_sync(Some(TimeSyncProcedure::Lan))
         .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
-    let mut core = Master::<_, TestCompletions>::new(
-        &master_config(),
-        stream(),
-        MasterSetup::new(),
-        START.monotonic,
-    );
+    let mut core: Master<_, TestCompletions> = stream_master(&master_config(), START.monotonic);
     core.begin_session(None, START.monotonic);
     for address in [1, 2] {
         let address = EndpointAddress::raw(address);
-        core.add_association(address, PhysAddr::NONE, time_sync, app(), START.monotonic)
+        core.add_association(address, None, time_sync, app(), START.monotonic)
             .unwrap();
         core.associations()
             .get_mut(address)
@@ -990,7 +986,7 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
     let polled = EndpointAddress::raw(3);
     core.add_association(
         polled,
-        PhysAddr::NONE,
+        None,
         AssociationConfig::quiet(),
         app(),
         START.monotonic,
@@ -1628,7 +1624,7 @@ fn a_poll_of_a_removed_association_is_not_found_once_its_address_is_added_again(
     core.remove_association(OUTSTATION);
     core.add_association(
         OUTSTATION,
-        PhysAddr::NONE,
+        None,
         AssociationConfig::quiet(),
         null(),
         START.monotonic,
@@ -1661,7 +1657,7 @@ fn a_poll_id_paired_with_another_association_is_not_found() {
     let other = EndpointAddress::raw(2048);
     core.add_association(
         other,
-        PhysAddr::NONE,
+        None,
         AssociationConfig::quiet(),
         null(),
         START.monotonic,
@@ -1687,15 +1683,10 @@ fn a_poll_id_paired_with_another_association_is_not_found() {
 #[test]
 fn a_poll_demanded_between_sessions_runs_when_the_next_begins() {
     let _bound = WallClockBound::new();
-    let mut core = Master::<_, TestCompletions>::new(
-        &master_config(),
-        stream(),
-        MasterSetup::new(),
-        START.monotonic,
-    );
+    let mut core: Master<_, TestCompletions> = stream_master(&master_config(), START.monotonic);
     core.add_association(
         OUTSTATION,
-        PhysAddr::NONE,
+        None,
         AssociationConfig::quiet(),
         null(),
         START.monotonic,
@@ -2061,17 +2052,14 @@ fn an_offline_master_reads_a_link_status_request_without_answering_it() {
 #[test]
 fn an_association_whose_destination_does_not_fit_the_transport_is_refused() {
     let _bound = WallClockBound::new();
-    let (peer, _) = udp_peers();
-    for (transport, destination) in [(stream(), peer), (udp(), PhysAddr::NONE)] {
-        let mut core: Master<NullHandler, TestCompletions> = Master::new(
-            &master_config(),
-            transport,
-            MasterSetup::new(),
-            START.monotonic,
-        );
+    let peer = udp_peers().0.socket_addr();
+    let stream: Master<NullHandler, TestCompletions> =
+        stream_master(&master_config(), START.monotonic);
+    let udp: Master<NullHandler, TestCompletions> = udp_master(&master_config(), START.monotonic);
+    for (mut core, wrong, fits) in [(stream, peer, None), (udp, None, peer)] {
         let result = core.add_association(
             OUTSTATION,
-            destination,
+            wrong,
             AssociationConfig::quiet(),
             null(),
             START.monotonic,
@@ -2080,23 +2068,49 @@ fn an_association_whose_destination_does_not_fit_the_transport_is_refused() {
             result.map_err(|err| err.kind()),
             Err(AssociationErrorKind::WrongDestination)
         );
-        // the one that fits is added
-        let fits = if destination == peer {
-            PhysAddr::NONE
-        } else {
-            peer
-        };
-        assert_eq!(
-            core.add_association(
-                OUTSTATION,
-                fits,
-                AssociationConfig::quiet(),
-                null(),
-                START.monotonic
-            ),
-            Ok(())
+        let result = core.add_association(
+            OUTSTATION,
+            fits,
+            AssociationConfig::quiet(),
+            null(),
+            START.monotonic,
         );
+        assert_eq!(result, Ok(()));
     }
+}
+
+// catches a check that follows the read mode instead of the transport: a UDP master that reads
+// frames spanning datagrams still sends to each outstation's socket address, so an association
+// without one is refused, and the refusal leaves its address free
+#[test]
+fn a_udp_master_reading_frames_across_datagrams_still_needs_a_socket_address() {
+    let _bound = WallClockBound::new();
+    let peer = udp_peers().0.socket_addr();
+    let mut core: Master<NullHandler, TestCompletions> = Master::udp(
+        &master_config(),
+        UdpMasterSetup::new(),
+        LinkReadMode::Stream,
+        START.monotonic,
+    );
+    let result = core.add_association(
+        OUTSTATION,
+        None,
+        AssociationConfig::quiet(),
+        null(),
+        START.monotonic,
+    );
+    assert_eq!(
+        result.map_err(|err| err.kind()),
+        Err(AssociationErrorKind::WrongDestination)
+    );
+    let result = core.add_association(
+        OUTSTATION,
+        peer,
+        AssociationConfig::quiet(),
+        null(),
+        START.monotonic,
+    );
+    assert_eq!(result, Ok(()));
 }
 
 // catches a master built from a setup whose polls' timers don't start when it's built: the poll
@@ -2104,19 +2118,18 @@ fn an_association_whose_destination_does_not_fit_the_transport_is_refused() {
 #[test]
 fn the_polls_of_a_setup_start_their_timers_when_the_master_is_built() {
     let _bound = WallClockBound::new();
-    let mut setup = MasterSetup::new();
+    let mut setup = StreamMasterSetup::new();
     setup
-        .add_association(
-            OUTSTATION,
-            PhysAddr::NONE,
-            AssociationConfig::quiet(),
-            null(),
-        )
+        .add_association(OUTSTATION, AssociationConfig::quiet(), null())
         .unwrap()
         .add_poll(class0(), Period::saturating(Duration::from_secs(10)));
     let built = after(Duration::from_secs(5));
-    let mut core: Master<_, TestCompletions> =
-        Master::new(&master_config(), stream(), setup, built.monotonic);
+    let mut core: Master<_, TestCompletions> = Master::stream(
+        &master_config(),
+        setup,
+        LinkErrorMode::Close,
+        built.monotonic,
+    );
     core.begin_session(None, built.monotonic);
     let Output::Wait { deadline, .. } = core.poll(built) else {
         panic!("expected the wait for the poll");
@@ -2132,12 +2145,8 @@ fn the_polls_of_a_setup_start_their_timers_when_the_master_is_built() {
 #[test]
 fn a_session_begun_with_an_identifying_header_answers_it() {
     let _bound = WallClockBound::new();
-    let mut core: Master<NullHandler, TestCompletions> = Master::new(
-        &master_config(),
-        stream(),
-        MasterSetup::new(),
-        START.monotonic,
-    );
+    let mut core: Master<NullHandler, TestCompletions> =
+        stream_master(&master_config(), START.monotonic);
     let request = link_status_request_from(OUTSTATION);
     let header: [u8; 10] = request.as_slice().try_into().unwrap();
     let identity = LinkIdentity::from_header(&header).unwrap();
@@ -2363,12 +2372,11 @@ fn udp_peers() -> (PhysAddr, PhysAddr) {
 fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outstation() {
     let _bound = WallClockBound::new();
     let (outstation, other) = udp_peers();
-    let mut core: Master<_, TestCompletions> =
-        Master::new(&master_config(), udp(), MasterSetup::new(), START.monotonic);
+    let mut core: Master<_, TestCompletions> = udp_master(&master_config(), START.monotonic);
     core.begin_session(None, START.monotonic);
     core.add_association(
         OUTSTATION,
-        outstation,
+        outstation.socket_addr(),
         AssociationConfig::quiet(),
         null(),
         START.monotonic,
@@ -2427,14 +2435,12 @@ fn between_sessions_the_read_arm_reads_and_discards_without_replying_or_closing(
         |core| core.end_session(EndReason::Disabled, START.monotonic);
     for end_session in [abandon, end] {
         let master = master_config();
-        let receive = MasterTransport::stream(LinkErrorMode::Close);
-        let mut core: Master<_, TestCompletions> =
-            Master::new(&master, receive, MasterSetup::new(), START.monotonic);
+        let mut core: Master<_, TestCompletions> = stream_master(&master, START.monotonic);
         let whole = offline_space(&mut core);
         core.begin_session(None, START.monotonic);
         core.add_association(
             OUTSTATION,
-            PhysAddr::NONE,
+            None,
             AssociationConfig::quiet(),
             null(),
             START.monotonic,

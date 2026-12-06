@@ -27,7 +27,6 @@ use crate::tcp::{ServerHandle, TcpServer};
 use crate::util::lifecycle::{Enabled, RunError};
 use crate::util::shutdown::ShutdownListener;
 use dnp3_core::driver::LinkIdentity;
-use dnp3_core::master::MasterTransport;
 
 /// Configuration that controls how the server performs remote link identification
 #[derive(Copy, Clone, Debug)]
@@ -558,8 +557,7 @@ impl<A: MasterApplication> SessionTask<A> {
         identity: Option<LinkIdentity>,
     ) -> (Self, MasterChannel<A>) {
         let (channel, rx) = MasterChannel::create(accept.config.request_queue_size);
-        let receive = MasterTransport::stream(accept.link_error_mode);
-        let task = MasterTask::new(Enabled::No, receive, accept.config, rx);
+        let task = MasterTask::new(Enabled::No, accept.link_error_mode, accept.config, rx);
         let task = Self {
             phys,
             session: task,

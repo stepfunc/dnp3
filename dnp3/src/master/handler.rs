@@ -30,7 +30,6 @@ use crate::master::{
     AuthKey, BlockNumber, DeadBandHeader, FileCredentials, FileError, FileHandle, FileInfo,
     FileReadConfig, OpenFile, OpenMode, Request,
 };
-use crate::phys::PhysAddr;
 use crate::util::channel::{RequestReceiver, RequestSender};
 use crate::util::lifecycle::Enabled;
 use dnp3_core::master::OpenFileRequest;
@@ -205,7 +204,7 @@ impl<A: MasterApplication> Channel<A> {
     async fn add_association(
         &self,
         address: EndpointAddress,
-        destination: PhysAddr,
+        destination: Option<SocketAddr>,
         config: AssociationConfig,
         app: A,
     ) -> Result<AssociationHandle<A>, AssociationError> {
@@ -301,9 +300,7 @@ impl<A: MasterApplication> MasterChannel<A> {
         config: AssociationConfig,
         app: A,
     ) -> Result<AssociationHandle<A>, AssociationError> {
-        self.inner
-            .add_association(address, PhysAddr::NONE, config, app)
-            .await
+        self.inner.add_association(address, None, config, app).await
     }
 
     /// Remove an association
@@ -364,7 +361,7 @@ impl<A: MasterApplication> UdpMasterChannel<A> {
         app: A,
     ) -> Result<AssociationHandle<A>, AssociationError> {
         self.inner
-            .add_association(address, PhysAddr::from(destination), config, app)
+            .add_association(address, Some(destination), config, app)
             .await
     }
 
