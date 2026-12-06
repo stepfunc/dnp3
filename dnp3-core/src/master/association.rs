@@ -9,6 +9,7 @@ use crate::master::ReadRequest;
 use crate::phys::PhysAddr;
 use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, VecDeque};
+use core::num::NonZeroUsize;
 use core::time::Duration;
 
 use xxhash_rust::xxh64::xxh64;
@@ -47,12 +48,15 @@ pub struct AssociationConfig {
     pub(crate) keep_alive: Option<Period>,
     pub(crate) auto_integrity_scan_on_buffer_overflow: bool,
     pub(crate) event_scan_on_events_available: EventClasses,
-    pub(crate) max_queued_user_requests: usize,
+    pub(crate) max_queued_user_requests: NonZeroUsize,
 }
 
 impl AssociationConfig {
-    const fn default_max_queued_user_requests() -> usize {
-        16
+    const fn default_max_queued_user_requests() -> NonZeroUsize {
+        match NonZeroUsize::new(16) {
+            Some(value) => value,
+            None => NonZeroUsize::MIN,
+        }
     }
 
     const fn default_keep_alive() -> Option<Period> {
@@ -168,7 +172,7 @@ impl AssociationConfig {
     /// Maximum number of user requests (commands, ad hoc reads, ...) queued before
     /// back-pressure fails additional requests with a [`crate::master::TaskError`] (default: 16)
     #[must_use]
-    pub fn max_queued_user_requests(self, value: usize) -> Self {
+    pub fn max_queued_user_requests(self, value: NonZeroUsize) -> Self {
         Self {
             max_queued_user_requests: value,
             ..self
@@ -545,7 +549,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
 
     /// Whether the queue of user requests is full
     fn is_full(&self) -> bool {
-        self.request_queue.len() >= self.config.max_queued_user_requests
+        self.request_queue.len() >= self.config.max_queued_user_requests.get()
     }
 
     /// Fail the queued requests, in the order they were queued

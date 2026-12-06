@@ -71,6 +71,7 @@ use crate::master::tasks::{NonReadDone, NonReadStep, NonReadTask, SolicitedTask}
 use crate::master::test_fixtures::{fragment_addr, Slot, TestCompletions, TestSink};
 use crate::master::{NoReader, ReadHandler};
 use crate::util::test_support::WallClockBound;
+use core::num::NonZeroUsize;
 use core::time::Duration;
 
 /// What the channel starts, as the model names it
@@ -174,7 +175,7 @@ impl Config {
             keep_alive: self.keep_alive.map(Period::saturating),
             auto_integrity_scan_on_buffer_overflow: self.integrity_on_overflow,
             event_scan_on_events_available: self.event_scan,
-            max_queued_user_requests: 1000,
+            max_queued_user_requests: NonZeroUsize::new(1000).unwrap(),
         }
     }
 }

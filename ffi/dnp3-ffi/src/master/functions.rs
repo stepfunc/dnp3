@@ -491,7 +491,10 @@ pub(crate) unsafe fn association_config_set_max_queued_user_requests(
     instance: *mut crate::AssociationConfig,
     value: u16,
 ) -> Result<(), ParamError> {
-    Config::update(instance, |x| x.max_queued_user_requests(value.into()))
+    // a limit of 0 can't be represented, so it's clamped to 1, as the channel's request queue
+    // size is
+    let value = NonZeroUsize::new(value.into()).unwrap_or(NonZeroUsize::MIN);
+    Config::update(instance, |x| x.max_queued_user_requests(value))
 }
 
 impl From<TimeoutRangeError> for ffi::ParamError {
