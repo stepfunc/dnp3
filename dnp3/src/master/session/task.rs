@@ -179,7 +179,9 @@ impl<A: MasterApplication> Driver<A> {
             Output::Wait { read, deadline, .. } => (read, deadline),
             // tasks that keep ending without a write or a wait never reach the wait's handle
             // messages, so take the ones already queued here
-            Output::Repoll { .. } => return Ok(self.control.process_queued(core, self.clock)?),
+            Output::Repoll { .. } => {
+                return Ok(self.control.process_queued(core, self.clock).await?);
+            }
         };
         // a message already queued, a requested shutdown, and a deadline already passed go
         // before anything the read arm holds, such as the identifying header a connection starts
@@ -279,12 +281,20 @@ impl<A: MasterApplication> TaskControl<A> {
     /// Process the handle messages queued now without waiting, during a session, each at the time
     /// it's received on `clock`. Those queued meanwhile wait, so handles that keep sending can't
     /// hold up the tasks
-    fn process_queued(&mut self, core: &mut Core<A>, clock: TokioClock) -> Result<(), StopReason> {
+    ///
+    /// Each message spends the cooperative budget, so a long queue doesn't keep other tasks on
+    /// the worker from running, such as one a completion it runs makes ready
+    async fn process_queued(
+        &mut self,
+        core: &mut Core<A>,
+        clock: TokioClock,
+    ) -> Result<(), StopReason> {
         for _ in 0..self.messages.queued() {
             let Some(message) = self.messages.try_receive()? else {
                 return Ok(());
             };
             self.process(message, core, clock.now())?;
+            consume_budget().await;
         }
         Ok(())
     }
@@ -433,6 +443,7 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
+    use crate::app::Variation;
     use crate::decode::{AppDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
     use crate::master::messages::Message;
     use crate::master::promise::Promise;
@@ -440,7 +451,7 @@ mod tests {
     use crate::master::tests::harness::requests::{
         class_0, class_0_request, disable_unsol_request,
     };
-    use crate::master::{AssociationConfig, MasterChannel, MasterConfig, TaskError};
+    use crate::master::{AssociationConfig, MasterChannel, MasterConfig, ReadRequest, TaskError};
     use crate::util::channel::request_queue;
     use crate::util::test_support::{
         link_frame, null, poll_once, quiet, segment_frame, transport_header, watchdog, NullHandler,
@@ -717,11 +728,71 @@ mod tests {
         .await;
     }
 
+    // catches a task boundary that drains the queue without spending the runtime's budget: a
+    // queue that is long when a task ends without a write or a wait keeps every other task on
+    // the worker waiting, here one the first answer spawns, until all of it is drained
+    #[tokio::test(start_paused = true)]
+    async fn a_task_boundary_lets_another_task_run_before_the_queue_is_drained() {
+        watchdog(async {
+            const QUEUED: usize = 512;
+            let config = MasterChannelConfig::new(MasterConfig::new(endpoint(MASTER)))
+                .decode_level(DecodeLevel::nothing());
+            let (sender, messages) = request_queue(NonZeroUsize::new(QUEUED + 2).unwrap());
+            let mut task = MasterTask::<NullHandler>::new(Enabled::Yes, stream(), config, messages);
+            let (added, _) = Promise::one_shot();
+            let add = MasterMsg::AddAssociation(
+                endpoint(OUTSTATION),
+                None,
+                quiet(),
+                Box::new(null()),
+                added,
+            );
+            sender.try_send_with(|| Message::Master(add)).unwrap();
+            // a read the master can't format ends its task without a write or a wait, at a task
+            // boundary that takes the messages queued behind it
+            let (failed, _) = Promise::one_shot();
+            let read = RequestMsg::Read(
+                ReadRequest::new().add_all_objects(Variation::Group0(0)),
+                failed,
+            );
+            sender
+                .try_send_with(|| Message::Request(endpoint(OUTSTATION), read))
+                .unwrap();
+            let answered = Arc::new(AtomicUsize::new(0));
+            // how many were answered when the spawned task ran
+            let seen = Arc::new(AtomicUsize::new(usize::MAX));
+            for i in 0..QUEUED {
+                let (answered, seen) = (answered.clone(), seen.clone());
+                let promise = Promise::callback(move |_| {
+                    answered.fetch_add(1, Ordering::Relaxed);
+                    if i == 0 {
+                        tokio::spawn(async move {
+                            seen.store(answered.load(Ordering::Relaxed), Ordering::Relaxed);
+                        });
+                    }
+                });
+                sender
+                    .try_send_with(|| Message::Master(MasterMsg::GetDecodeLevel(promise)))
+                    .unwrap();
+            }
+            let (local, _peer) = tokio::io::duplex(64);
+            let mut io = PhysLayer::duplex(local);
+            tokio::select! {
+                err = task.run(&mut io, None) => panic!("the run ended: {err:?}"),
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+            assert_eq!(answered.load(Ordering::Relaxed), QUEUED);
+            let seen = seen.load(Ordering::Relaxed);
+            assert!(seen < QUEUED, "the spawned task ran after {seen} answers");
+        })
+        .await;
+    }
+
     // catches a driver that, at a task boundary, also takes the handle messages queued while it
     // takes those already queued, so handles that keep sending could hold up the tasks forever,
     // or that takes only one of those already queued, leaving the rest behind the next task
-    #[test]
-    fn a_task_boundary_takes_the_messages_queued_then_and_leaves_those_queued_meanwhile() {
+    #[tokio::test]
+    async fn a_task_boundary_takes_the_messages_queued_then_and_leaves_those_queued_meanwhile() {
         let _bound = WallClockBound::new();
         let (sender, messages) = request_queue(NonZeroUsize::new(3).unwrap());
         let mut control = TaskControl::<NullHandler> {
@@ -757,6 +828,7 @@ mod tests {
 
         control
             .process_queued(&mut core, TokioClock::new())
+            .await
             .unwrap();
 
         assert_eq!(answers.try_iter().collect::<Vec<_>>(), ["first", "second"]);
