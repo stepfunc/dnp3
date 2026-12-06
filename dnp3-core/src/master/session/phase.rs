@@ -19,6 +19,7 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{parse_fragment, Response};
 use crate::app::{ControlField, FunctionCode, Sequence, Timeout};
 use crate::decode::AppDecodeLevel;
+use crate::driver::token;
 use crate::link::error::{LinkFault, LogicError};
 use crate::master::association::AssociationId;
 use crate::master::association::{AssociationMap, Next as Scheduled, StartFailed};
@@ -31,9 +32,8 @@ use crate::master::tasks::{
     SolicitedTask, Task, TaskSink,
 };
 use crate::master::{MasterApplication, TaskType};
-use crate::transport::real::reader::{Offer, Receiver, Stack};
-use crate::transport::real::token;
-use crate::transport::real::writer::Transmission;
+use crate::transport::reader::{Offer, Receiver, Stack};
+use crate::transport::writer::Transmission;
 use crate::transport::{
     FragmentAddr, LinkLayerMessage, LinkLayerMessageType, Outbound, TransportData,
     TransportResponse, TransportResponseError,

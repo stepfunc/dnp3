@@ -42,9 +42,9 @@ use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode, LinkReadMode, Link
 use crate::master::extract::{extract_header, Extracted, ProcessableResponse};
 use crate::master::{HeaderInfo, ReadHandler};
 use crate::phys::PhysAddr;
-use crate::transport::real::assembler::Assembler;
-use crate::transport::real::header::Header;
-use crate::transport::real::reader::{ReceiveConfig, ReceiveStep, Receiver};
+use crate::transport::assembler::Assembler;
+use crate::transport::header::Header;
+use crate::transport::reader::{ReceiveConfig, ReceiveStep, Receiver};
 
 /// the bytes of the file named by `DNP3_NO_PANIC_INPUT`, which the compiler can't know
 fn input() -> Vec<u8> {

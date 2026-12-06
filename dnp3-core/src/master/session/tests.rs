@@ -6,9 +6,9 @@
 
 //! Checks of the master core driven directly, without the Tokio driver
 
+use crate::driver::token::commit;
 use crate::link::LinkReadMode;
 use crate::master::MasterSetup;
-use crate::transport::real::token::commit;
 use alloc::rc::Rc;
 use core::cell::Cell;
 use core::future::Future;
@@ -32,6 +32,7 @@ use crate::app::{
     BufferSize, FileStatus, FunctionCode, Group70Var4, Group70Var5, Period, ResponseHeader,
     RetryStrategy, Sequence, Timeout, Timestamp, Variation,
 };
+use crate::driver::token::{Output, ReadStep};
 use crate::link::{test_data, EndpointAddress, LinkErrorMode};
 use crate::master::association::AssociationConfig;
 use crate::master::completion::Completions;
@@ -53,10 +54,9 @@ use crate::master::{
     MasterConfig, NoReader, ReadHandler, ReadType, TaskError, TaskType,
 };
 use crate::phys::PhysAddr;
-use crate::transport::real::reader::ReceiveConfig;
-use crate::transport::real::sequence::Sequence as TransportSequence;
-use crate::transport::real::token::{Output, ReadStep};
-use crate::transport::real::writer::{Chunk, Transmission};
+use crate::transport::reader::ReceiveConfig;
+use crate::transport::sequence::Sequence as TransportSequence;
+use crate::transport::writer::{Chunk, Transmission};
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
 use crate::util::test_support::{

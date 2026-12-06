@@ -17,12 +17,12 @@ use super::state::{
 };
 use crate::app::{FunctionCode, ResponseHeader, Sequence};
 use crate::decode::AppDecodeLevel;
+use crate::driver::token;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::BroadcastAction;
 use crate::outstation::traits::OutstationApplication;
-use crate::transport::real::reader::{Receiver, Stack};
-use crate::transport::real::token;
-use crate::transport::real::writer::Transmission;
+use crate::transport::reader::{Receiver, Stack};
+use crate::transport::writer::Transmission;
 use crate::transport::{FragmentAddr, Outbound};
 use crate::util::clock::MonotonicTime;
 

@@ -11,7 +11,7 @@
 //! when they fail ([`named_case`]), polling a future once, link frames and outstation
 //! configurations
 
-use crate::transport::real::token::Role;
+use crate::driver::token::Role;
 use alloc::sync::Arc;
 use core::fmt::{Debug, Display};
 use core::future::Future;
@@ -22,12 +22,12 @@ use std::io::Write;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::driver::token::{Input, ReadStep, Wait};
 use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::error::LinkFault;
 use crate::link::{test_data, EndpointAddress, LinkRole};
 use crate::outstation::OutstationApplication;
 use crate::phys::PhysAddr;
-use crate::transport::real::token::{Input, ReadStep, Wait};
 use crate::util::clock::MonotonicTime;
 
 /// request link status from outstation 1024 to master 1, and the master's reply

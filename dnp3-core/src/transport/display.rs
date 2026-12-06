@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::decode::TransportDecodeLevel;
-use crate::transport::real::header::Header;
+use crate::transport::header::Header;
 
 pub(crate) struct SegmentDisplay<'a> {
     pub(crate) header: Header,

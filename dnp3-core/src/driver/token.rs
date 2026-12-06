@@ -17,8 +17,8 @@ use tracing::Span;
 use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::error::LinkFault;
 use crate::phys::PhysAddr;
-use crate::transport::real::reader::{Offer, ReceiveStep, Stack};
-use crate::transport::real::writer::Chunk;
+use crate::transport::reader::{Offer, ReceiveStep, Stack};
+use crate::transport::writer::Chunk;
 use crate::util::clock::{MonotonicTime, Now};
 
 /// What the tokens need from a core

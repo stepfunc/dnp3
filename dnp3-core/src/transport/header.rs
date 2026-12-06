@@ -4,8 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::transport::real::constants::{FIN_MASK, FIR_MASK};
-use crate::transport::real::sequence::Sequence;
+use crate::transport::constants::{FIN_MASK, FIR_MASK};
+use crate::transport::sequence::Sequence;
 
 #[derive(Copy, Clone)]
 pub(crate) struct Header {

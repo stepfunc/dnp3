@@ -30,7 +30,7 @@ use crate::master::tests::harness::requests::{
 use crate::master::tests::harness::{AssocInfoEvent, ReadEvent, TestApp, OTHER};
 use crate::master::{ReadType, TaskError, TaskType};
 use crate::phys::PhysAddr;
-use crate::transport::real::sequence::Sequence as TransportSequence;
+use crate::transport::sequence::Sequence as TransportSequence;
 use crate::util::test_support::named_case;
 
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);

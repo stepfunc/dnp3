@@ -18,9 +18,9 @@ use crate::link::format::{format_data_frame, format_header_only, FrameData, Payl
 use crate::link::header::Header as LinkHeader;
 use crate::link::{EndpointAddress, LinkRole};
 use crate::phys::PhysAddr;
-use crate::transport::real::display::SegmentDisplay;
-use crate::transport::real::header::Header;
-use crate::transport::real::sequence::Sequence;
+use crate::transport::display::SegmentDisplay;
+use crate::transport::header::Header;
+use crate::transport::sequence::Sequence;
 use crate::transport::Outbound;
 
 /// where a segment falls in its fragment

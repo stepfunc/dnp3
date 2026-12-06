@@ -6,7 +6,7 @@
 
 use crate::link::header::FrameInfo;
 use crate::link::EndpointAddress;
-use crate::transport::real::header::Header;
+use crate::transport::header::Header;
 use crate::transport::{Fragment, FragmentAddr, FragmentInfo};
 use alloc::boxed::Box;
 use alloc::vec;
@@ -689,7 +689,7 @@ mod tests {
         use proptest::sample::Index;
 
         use super::*;
-        use crate::transport::real::sequence::Sequence;
+        use crate::transport::sequence::Sequence;
         use crate::util::test_support::{insert_at, remove_at};
 
         #[derive(Clone, Debug, PartialEq)]

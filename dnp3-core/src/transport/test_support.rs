@@ -16,8 +16,8 @@ use crate::link::test_data;
 use crate::link::LinkErrorMode;
 use crate::link::{EndpointAddress, LinkRole};
 use crate::phys::PhysAddr;
-use crate::transport::real::reader::{ReceiveConfig, ReceiveStep, Receiver};
-use crate::transport::real::writer::{FrameFormatter, Transmission};
+use crate::transport::reader::{ReceiveConfig, ReceiveStep, Receiver};
+use crate::transport::writer::{FrameFormatter, Transmission};
 use crate::transport::{FragmentAddr, LinkLayerMessageType, Outbound, TransportData};
 use crate::util::div_ceil;
 

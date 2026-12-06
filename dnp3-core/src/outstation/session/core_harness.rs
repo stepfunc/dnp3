@@ -34,10 +34,10 @@
 //!
 //! [`POLLS_PER_INSTANT`]: crate::util::test_support::POLLS_PER_INSTANT
 
+use crate::driver::token::commit;
 use crate::link::LinkErrorMode;
 use crate::outstation::database::PreparedDatabase;
 use crate::outstation::OutstationTransport;
-use crate::transport::real::token::commit;
 use alloc::collections::VecDeque;
 use core::ops::Range;
 use core::pin::pin;
@@ -48,6 +48,7 @@ use std::sync::{Arc, Mutex};
 use super::core::Outstation;
 use crate::app::control::CommandStatus;
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
+use crate::driver::token::{Input, Output};
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::BroadcastConfirmMode;
 use crate::link::{EndpointAddress, LinkRole};
@@ -61,9 +62,8 @@ use crate::outstation::tests::harness::{
 use crate::outstation::traits::OutstationApplication;
 use crate::outstation::BufferState;
 use crate::phys::PhysAddr;
-use crate::transport::real::sequence::Sequence;
-use crate::transport::real::token::{Input, Output};
-use crate::transport::real::writer::fragment_frames;
+use crate::transport::sequence::Sequence;
+use crate::transport::writer::fragment_frames;
 use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::div_ceil;

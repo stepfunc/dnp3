@@ -10,7 +10,7 @@ use core::net::SocketAddr;
 
 use crate::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
 use crate::phys::PhysAddr;
-use crate::transport::real::reader::ReceiveConfig;
+use crate::transport::reader::ReceiveConfig;
 
 /// Outstation configuration parameters
 ///

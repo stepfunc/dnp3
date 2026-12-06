@@ -75,7 +75,7 @@ use crate::master::{
     EventClasses, FileCredentials, FileHandle, FileMode, OpenMode, ReadRequest, Request,
 };
 use crate::outstation::FreezeInterval;
-use crate::transport::real::writer::{Formatted, FrameFormatter, Transmission};
+use crate::transport::writer::{Formatted, FrameFormatter, Transmission};
 use crate::transport::{FragmentAddr, Outbound};
 
 use super::{phys_addr, Source};

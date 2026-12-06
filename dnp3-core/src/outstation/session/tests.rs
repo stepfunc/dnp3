@@ -8,6 +8,7 @@
 //! staged, in-flight drop recovery on an abandoned input, confirm-wait tracking, and callback
 //! DB-lock reentrancy) and cancellable-write tests on [`OutstationTask`].
 
+use crate::driver::token::commit;
 use crate::link::LinkErrorMode;
 use crate::link::LinkReadMode;
 use crate::outstation::database::Add;
@@ -24,7 +25,6 @@ use crate::outstation::database::Update;
 use crate::outstation::database::UpdateOptions;
 use crate::outstation::OutstationTransport;
 use crate::phys::PhysAddr;
-use crate::transport::real::token::commit;
 use crate::util::test_support::poll_once;
 use crate::util::test_support::NullApplication;
 use crate::util::test_support::WallClockBound;
@@ -40,15 +40,15 @@ use crate::app::attr::{AttrProp, AttrSet, Attribute, OwnedAttrValue, OwnedAttrib
 use crate::app::control::{CommandStatus, Group12Var1};
 use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::{BufferSize, FunctionCode, RequestHeader, Sequence, Timeout};
+use crate::driver::token::{Input, Output, Transmit};
 use crate::link::{test_data, EndpointAddress};
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::session::core::Outstation;
 use crate::outstation::session::core_harness::{read_input, request_frames};
 use crate::outstation::session::state::ConfirmWaitInfo;
 use crate::outstation::traits::{OperateType, OutstationApplication, RestartDelay};
-use crate::transport::real::header as transport;
-use crate::transport::real::sequence::Sequence as TransportSequence;
-use crate::transport::real::token::{Input, Output, Transmit};
+use crate::transport::header as transport;
+use crate::transport::sequence::Sequence as TransportSequence;
 use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
 

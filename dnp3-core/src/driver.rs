@@ -50,13 +50,14 @@
 //! [`ReadStep::Close`]: crate::driver::ReadStep::Close
 //! [`EndReason`]: crate::driver::EndReason
 
+pub use token::{Input, Output, Read, ReadStep, Reply, Role, Transmit, Wait};
+
 pub use crate::link::error::LinkFault;
 pub use crate::link::parser::LinkIdentity;
 pub use crate::phys::PhysAddr;
-pub use crate::transport::real::reader::ReceiveConfig;
-pub use crate::transport::real::token::{
-    Input, Output, Read, ReadStep, Reply, Role, Transmit, Wait,
-};
-pub use crate::transport::real::writer::Chunk;
+pub use crate::transport::reader::ReceiveConfig;
+pub use crate::transport::writer::Chunk;
 pub use crate::util::clock::{MonotonicTime, Now};
 pub use crate::util::end::{EndReason, IoFault};
+
+pub(crate) mod token;

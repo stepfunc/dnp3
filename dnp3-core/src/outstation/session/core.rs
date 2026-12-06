@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::transport::real::token::PollOutcome;
+use crate::driver::token::PollOutcome;
 use core::convert::Infallible;
 use core::future::Future;
 
@@ -15,14 +15,14 @@ use super::phase::Phase;
 use super::response::Slots;
 use super::state::ConfirmWaitInfo;
 use crate::decode::DecodeLevel;
+use crate::driver::token::{Core, Input, Output, Role};
 use crate::link::{EndpointAddress, LinkRole};
 use crate::outstation::config::{OutstationConfig, OutstationTransport};
 use crate::outstation::database::{Database, DatabaseAccess, PreparedDatabase};
 use crate::outstation::traits::OutstationApplication;
-use crate::transport::real::reader::Stack;
-use crate::transport::real::token::{Core, Input, Output, Role};
+use crate::transport::reader::Stack;
 #[cfg(test)]
-use crate::transport::real::writer::Transmission;
+use crate::transport::writer::Transmission;
 use crate::util::clock::{MonotonicTime, Now};
 
 /// Sans-I/O DNP3 outstation: the application-layer protocol state machine, with its transport and

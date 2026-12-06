@@ -37,12 +37,12 @@
 //!
 //! [`POLLS_PER_INSTANT`]: crate::util::test_support::POLLS_PER_INSTANT
 
+use crate::driver::token::commit;
 use crate::link::LinkErrorMode;
 use crate::master::AssociationError;
 use crate::master::MasterSetup;
 use crate::master::OpenMode;
 use crate::master::PollError;
-use crate::transport::real::token::commit;
 use alloc::collections::VecDeque;
 use core::pin::pin;
 use core::time::Duration;
@@ -50,6 +50,7 @@ use core::time::Duration;
 use super::core::Master;
 use crate::app::{BufferSize, FunctionCode, Period, Permissions, Sequence, Timeout, Timestamp};
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
+use crate::driver::token::{Input, Output, Transmit};
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::{ControlField, Header};
 use crate::link::{test_data, EndpointAddress, LinkRole};
@@ -73,10 +74,9 @@ use crate::master::{
     TimeSyncProcedure,
 };
 use crate::phys::PhysAddr;
-use crate::transport::real::reader::ReceiveConfig;
-use crate::transport::real::sequence::Sequence as TransportSequence;
-use crate::transport::real::token::{Input, Output, Transmit};
-use crate::transport::real::writer::fragment_frames;
+use crate::transport::reader::ReceiveConfig;
+use crate::transport::sequence::Sequence as TransportSequence;
+use crate::transport::writer::fragment_frames;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::div_ceil;
 use crate::util::end::EndReason;

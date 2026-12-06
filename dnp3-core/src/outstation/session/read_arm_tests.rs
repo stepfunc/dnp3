@@ -8,6 +8,7 @@
 //! what the core transmits, and what the core forgets when a connection ends or a session starts.
 
 use crate::app::measurement::{BinaryInput, Flags, Time};
+use crate::driver::token::commit;
 use crate::link::LinkErrorMode;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::database::PreparedDatabase;
@@ -17,9 +18,8 @@ use crate::outstation::session::core_harness::read_input;
 use crate::outstation::session::core_harness::request_frames;
 use crate::outstation::OutstationTransport;
 use crate::phys::PhysAddr;
-use crate::transport::real::header as transport;
-use crate::transport::real::sequence::Sequence;
-use crate::transport::real::token::commit;
+use crate::transport::header as transport;
+use crate::transport::sequence::Sequence;
 use crate::util::test_support::poll_once;
 use crate::util::test_support::NullApplication;
 use crate::util::test_support::WallClockBound;
@@ -28,6 +28,7 @@ use std::pin::pin;
 use std::time::Duration;
 
 use crate::app::Timeout;
+use crate::driver::token::{Output, ReadStep};
 use crate::link::header::{ControlField, Header};
 use crate::link::{test_data, EndpointAddress, LinkReadMode};
 use crate::outstation::config::OutstationConfig;
@@ -35,8 +36,7 @@ use crate::outstation::database::{
     Add, BinaryInputConfig, DatabaseConfig, DatabaseOwner, EventBufferConfig, EventClass,
 };
 use crate::outstation::session::core::Outstation;
-use crate::transport::real::token::{Output, ReadStep};
-use crate::transport::real::writer::Transmission;
+use crate::transport::writer::Transmission;
 use crate::util::clock::{MonotonicTime, Now};
 
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(10);

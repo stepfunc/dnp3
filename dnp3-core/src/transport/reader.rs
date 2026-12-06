@@ -16,10 +16,10 @@ use crate::link::layer::{self, Layer};
 use crate::link::parser::FramePayload;
 use crate::link::{EndpointAddress, LinkConfig, LinkRole};
 use crate::phys::PhysAddr;
-use crate::transport::real::assembler::{Assembler, Discard};
-use crate::transport::real::display::SegmentDisplay;
-use crate::transport::real::header::Header;
-use crate::transport::real::writer::{Chunk, FrameFormatter, Transmission};
+use crate::transport::assembler::{Assembler, Discard};
+use crate::transport::display::SegmentDisplay;
+use crate::transport::header::Header;
+use crate::transport::writer::{Chunk, FrameFormatter, Transmission};
 use crate::transport::{LinkLayerMessage, LinkLayerMessageType, Outbound, TransportData};
 
 /// What [`Receiver::step`] reports, which [`Event::log`] logs
@@ -383,8 +383,8 @@ mod tests {
 
     use crate::link::constant::{MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
     use crate::link::{LinkReadMode, LinkRole};
-    use crate::transport::real::reader::{ReceiveConfig, Receiver};
-    use crate::transport::real::test_support::*;
+    use crate::transport::reader::{ReceiveConfig, Receiver};
+    use crate::transport::test_support::*;
 
     #[test]
     fn returns_a_fragment_assembled_from_several_segments() {

@@ -19,7 +19,7 @@ use crate::link::EndpointAddress;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::session::core_harness::request_frames;
 use crate::outstation::traits::{BroadcastAction, OperateType};
-use crate::transport::real::sequence::Sequence;
+use crate::transport::sequence::Sequence;
 
 use super::harness::*;
 

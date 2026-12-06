@@ -265,8 +265,8 @@ pub(crate) mod test_data {
     use crate::link::format::{format_data_frame, format_header_only, Payload};
     use crate::link::function::Function;
     use crate::link::header::{AnyAddress, ControlField, Header};
-    use crate::transport::real::header as transport;
-    use crate::transport::real::sequence::Sequence;
+    use crate::transport::header as transport;
+    use crate::transport::sequence::Sequence;
 
     pub(crate) struct TestFrame {
         pub(crate) bytes: &'static [u8],

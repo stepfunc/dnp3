@@ -4,12 +4,12 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::driver::token::PollOutcome;
 use crate::link::parser::LinkIdentity;
 use crate::master::AssociationError;
 use crate::master::MasterSetup;
 use crate::master::PollError;
 use crate::phys::PhysAddr;
-use crate::transport::real::token::PollOutcome;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -22,6 +22,7 @@ use super::phase::Phase;
 use crate::app::parse::options::ParseOptions;
 use crate::app::{FunctionCode, Period};
 use crate::decode::DecodeLevel;
+use crate::driver::token::{Core, Input, Output, Role};
 use crate::link::{EndpointAddress, LinkRole};
 use crate::master::association::{AssociationConfig, AssociationMap};
 use crate::master::completion::Completions;
@@ -48,10 +49,9 @@ use crate::master::{
     AuthKey, BlockNumber, DeadBandHeader, FileCredentials, FileError, FileHandle, FileInfo,
     FileReadConfig, MasterApplication, MasterConfig, OpenFile, Request, TaskError,
 };
-use crate::transport::real::reader::{ReceiveConfig, Stack};
-use crate::transport::real::token::{Core, Input, Output, Role};
+use crate::transport::reader::{ReceiveConfig, Stack};
 #[cfg(test)]
-use crate::transport::real::writer::Transmission;
+use crate::transport::writer::Transmission;
 use crate::transport::FragmentAddr;
 use crate::util::buffer::Buffer;
 use crate::util::clock::{MonotonicTime, Now};
