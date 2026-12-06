@@ -5,20 +5,21 @@ Commercial library by [Step Function I/O](https://stepfunc.io/)
 The sans-I/O DNP3 (IEEE 1815) master and outstation that the [`dnp3`](https://crates.io/crates/dnp3)
 crate runs on [Tokio](https://tokio.rs/). Each role is a full stack, its application layer state
 machine with the link and transport layers beneath it, that does no I/O, reads no clock and spawns
-nothing, so any runtime can drive it: Tokio, an embedded executor, or a blocking loop on bare
+nothing, so you can run it on any runtime: Tokio, an embedded executor, or a blocking loop on bare
 metal. It's `no_std` with `alloc`; its `std` feature adds the I/O causes of `std::io` and wall time
-from `SystemTime`. The master shares its poll requests through `alloc::sync::Arc`, so the target
-needs pointer-width atomics: Cortex-M3 and later (`thumbv7m` and up) have them, `thumbv6m` doesn't.
+from `SystemTime`. The target needs atomic pointer operations: Cortex-M3 and up are supported, while
+Cortex-M0 and M0+ (`thumbv6m`) and `riscv32imc` are not.
 
-A driver calls a role's `poll` with the time, and the role says what to do next: write the bytes
-of one frame, or run its read arm until a deadline. The read arm says whether to write a link-layer
-reply, read more bytes, or hand the role input, whose callbacks run in the future it returns. The
-tokens in `driver` borrow the role while each step is underway, so the steps can only be taken in
-the order the role hands them out. The driver ends a session when its connection ends, giving the
-master the reason, which it reports to the requests it fails.
+Your I/O loop calls a role's `poll` with the time, and the role says what to do next: write the
+bytes of one frame, or run its read arm until a deadline. The read arm says whether to write a
+link-layer reply, read more bytes, or hand the role input, whose callbacks run in the future it
+returns. The tokens in `driver` borrow the role while each step is underway, so the steps can only
+be taken in the order the role hands them out. Your I/O code ends a session when its connection
+ends, giving the master the reason, which it reports to the requests it fails.
 
-Most applications use the `dnp3` crate, which provides TCP, TLS, UDP and serial transports, the
-Tokio drivers and their handles, and bindings for C, C++, .NET and Java.
+Most applications use the `dnp3` crate, which provides TCP, TLS, UDP and serial transports, Tokio
+I/O loops that run both roles, the handles that control them, and bindings for C, C++, .NET and
+Java.
 
 The minimum supported Rust version is 1.100.
 

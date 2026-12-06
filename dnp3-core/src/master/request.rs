@@ -240,6 +240,9 @@ enum ReadInner<H = Vec<ReadHeader>> {
 
 /// The READ of a poll, frozen when the poll is added. A request with several headers shares them,
 /// so a run of the poll copies a reference to them instead of allocating.
+// `Arc` is why the crate needs atomic pointer operations, which targets such as `thumbv6m` and
+// `riscv32imc` lack: `Rc` would make the master `!Send`, and `dnp3` runs it on a multi-threaded
+// runtime
 #[derive(Clone, Debug)]
 pub(crate) struct PollRequest(ReadInner<Arc<[ReadHeader]>>);
 
