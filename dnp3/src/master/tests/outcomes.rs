@@ -328,7 +328,7 @@ fn final_block() -> BlockNumber {
 
 /// The limits of [`Kind::ReadDirectory`]
 fn directory_config() -> FileReadConfig {
-    FileReadConfig::directory()
+    FileReadConfig::default()
         .max_block_size(300)
         .max_file_size(100)
 }
@@ -735,7 +735,7 @@ async fn a_directory_read_drained_at_shutdown_fails_with_the_shutdown() {
         barrier(&mut harness.master).await;
 
         let association = harness.association.clone();
-        let mut read = pin!(association.read_directory("dir", FileReadConfig::directory(), None));
+        let mut read = pin!(association.read_directory("dir", FileReadConfig::default(), None));
         // queued, and waiting for its reply: still in the request queue when the shutdown is seen
         assert!(poll_once(read.as_mut()).is_pending());
         harness.master.shutdown();

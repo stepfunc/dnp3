@@ -1374,7 +1374,7 @@ fn a_directory_read_completes_with_its_last_block_before_the_file_is_closed() {
     let _bound = WallClockBound::new();
     let log = Log::default();
     let mut core = logged_core(&log, AssociationConfig::quiet());
-    let config = FileReadConfig::directory();
+    let config = FileReadConfig::default();
     let done = log.sink("directory");
     core.read_directory(OUTSTATION, "dir".to_string(), config, None, done)
         .unwrap();
@@ -1460,7 +1460,7 @@ fn a_file_read_refused_when_queued_tells_its_reader_once_why() {
     let mut core: Master<_, TestCompletions> = core_with(app, AssociationConfig::quiet());
     let unknown = EndpointAddress::raw(2048);
     let config = FileReadConfig::default();
-    let dir_config = FileReadConfig::directory();
+    let dir_config = FileReadConfig::default();
 
     assert_eq!(
         core.read_file(unknown, "f".to_string(), config, None, log.reader("file")),

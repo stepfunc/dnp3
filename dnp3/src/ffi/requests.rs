@@ -395,7 +395,7 @@ mod tests {
                 made.update(|count| count.saturating_add(1));
                 |_result| {}
             };
-            let config = FileReadConfig::directory();
+            let config = FileReadConfig::default();
             read_directory(
                 &channel,
                 endpoint(OUTSTATION),

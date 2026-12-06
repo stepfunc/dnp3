@@ -177,8 +177,8 @@ a background file transfer, accumulating the file data over possibly multiple bl
 of `FileInfo` instances.
 
 :::warning
-The master limits the size of a directory listing it accumulates. Raise the maximum file size of the directory's read
-configuration (`FileReadConfig::directory()` in Rust, `DirReadConfig` in the bindings) if listings are large.
+The master limits the size of a directory listing it accumulates, to 2048 bytes unless the read configuration sets a
+maximum file size (`FileReadConfig` in Rust, `DirReadConfig` in the bindings). Raise it if listings are large.
 :::
 
 <Tabs

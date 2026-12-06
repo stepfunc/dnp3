@@ -79,15 +79,6 @@ impl FileReadConfig {
         }
     }
 
-    /// Creates a configuration for reading a directory, with the maximum block size and a limit
-    /// of 2048 bytes
-    pub fn directory() -> Self {
-        Self {
-            max_block_size: u16::MAX,
-            max_file_size: Some(Self::DIRECTORY_LIMIT),
-        }
-    }
-
     /// The limit on the bytes a file read accepts
     pub(crate) fn file_limit(self) -> usize {
         self.max_file_size.unwrap_or(usize::MAX)

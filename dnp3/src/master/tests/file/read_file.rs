@@ -133,7 +133,7 @@ async fn file_and_directory_reads_through_the_handle_authenticate_first() {
             // a directory read waits for its reply, so it runs as a task of its own
             let _read = spawn(async move {
                 if directory {
-                    let config = FileReadConfig::directory();
+                    let config = FileReadConfig::default();
                     let _entries = association
                         .read_directory("f.txt", config, Some(credentials()))
                         .await;
@@ -166,7 +166,7 @@ async fn file_and_directory_reads_through_the_handle_keep_the_maximum_file_size(
             // a directory read waits for its reply, so it runs as a task of its own
             let read = spawn(async move {
                 if directory {
-                    let config = FileReadConfig::directory()
+                    let config = FileReadConfig::default()
                         .max_block_size(256)
                         .max_file_size(3);
                     let entries = association.read_directory("f.txt", config, None).await;
