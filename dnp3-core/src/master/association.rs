@@ -264,15 +264,14 @@ impl AutoTaskState {
 
     /// The task failed and needs rescheduling
     fn failure(&mut self, retry_strategy: RetryStrategy, now: MonotonicTime) {
-        *self = match self {
-            Self::Failed(backoff, _) => {
-                let delay = backoff.on_failure();
-                Self::Failed(*backoff, now.saturating_add(delay))
+        match self {
+            Self::Failed(backoff, retry_at) => {
+                *retry_at = now.saturating_add(backoff.on_failure());
             }
             Self::Idle | Self::Pending => {
                 let mut backoff = ExponentialBackOff::new(retry_strategy);
                 let delay = backoff.on_failure();
-                Self::Failed(backoff, now.saturating_add(delay))
+                *self = Self::Failed(backoff, now.saturating_add(delay));
             }
         }
     }

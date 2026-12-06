@@ -46,7 +46,11 @@ impl Default for RetryStrategy {
 
 /// The delays between attempts that a [`RetryStrategy`] gives: its minimum delay after the first
 /// failure, then double the delay before, up to its maximum, until an attempt succeeds
-#[derive(Copy, Clone, Debug)]
+#[derive(Clone, Debug)]
+#[expect(
+    missing_copy_implementations,
+    reason = "stateful: a copy would go on from a delay its original has since moved past"
+)]
 pub struct ExponentialBackOff {
     strategy: RetryStrategy,
     last: Option<Duration>,
