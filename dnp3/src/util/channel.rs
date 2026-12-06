@@ -4,9 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::Shutdown;
 use std::num::NonZeroUsize;
+use tokio::sync::mpsc::error::TryRecvError;
 
+use crate::app::Shutdown;
 use crate::util::shutdown::{shutdown_signal, ShutdownListener, ShutdownSignal};
 
 /// How many requests a queue holds unless configured otherwise
@@ -145,26 +146,19 @@ impl<T> RequestReceiver<T> {
         }
     }
 
-    /// Receive a value already queued, `None` if none is, or fail once shutdown is requested,
-    /// even with values still queued
+    /// Receive a value already queued without waiting, `None` if none is, or fail once shutdown
+    /// is requested, even with values still queued
     ///
-    /// It takes the value through the channel's cooperative receive, so it spends the task's
-    /// budget as any receive does: a queue that is always ready lets the runtime run other tasks.
-    /// While the budget is spent the queued value isn't returned, so it yields until it can be.
-    pub(crate) async fn receive_queued(&mut self) -> Result<Option<T>, Shutdown> {
-        loop {
-            if self.is_shutdown() {
-                return Err(Shutdown::default());
-            }
-            tokio::select! {
-                biased;
-                x = self.inner.recv() => return x.map(Some).ok_or(Shutdown::default()),
-                _ = std::future::ready(()) => {}
-            }
-            if self.inner.is_empty() {
-                return Ok(None);
-            }
-            tokio::task::yield_now().await;
+    /// It doesn't spend the task's cooperative budget, so a task that takes values this way in a
+    /// loop spends it itself, or a queue that is always ready keeps other tasks from running.
+    pub(crate) fn try_receive(&mut self) -> Result<Option<T>, Shutdown> {
+        if self.is_shutdown() {
+            return Err(Shutdown::default());
+        }
+        match self.inner.try_recv() {
+            Ok(x) => Ok(Some(x)),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => Err(Shutdown::default()),
         }
     }
 

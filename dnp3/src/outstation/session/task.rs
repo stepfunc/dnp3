@@ -23,6 +23,7 @@ use std::pin::pin;
 use std::sync::Arc;
 
 use tokio::sync::Notify;
+use tokio::task::coop::consume_budget;
 
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
@@ -171,6 +172,9 @@ impl<A: OutstationApplication> OutstationTask<A> {
             if let ControlFlow::Break(val) = driver.step(io, core, &mut cancel).await? {
                 return Ok(val);
             }
+            // a step can complete without waiting, as when it takes a queued handle message, so
+            // a queue that stays ready would keep other tasks on the worker from running
+            consume_budget().await;
         }
     }
 
@@ -284,7 +288,7 @@ impl Driver {
         // a message already queued, a requested shutdown, and a deadline already passed go
         // before anything the read arm holds, such as input buffered behind the input just
         // handled. The deadline check matters only if the clock moved since the poll
-        if let Some(res) = self.control.next_queued_message().await {
+        if let Some(res) = self.control.next_queued_message() {
             res?;
             return Ok(None);
         }
@@ -344,8 +348,8 @@ impl TaskControl {
     }
 
     /// Process the message already queued, if there is one, or fail once shutdown is requested
-    async fn next_queued_message(&mut self) -> Option<Result<(), StopReason>> {
-        match self.messages.receive_queued().await {
+    fn next_queued_message(&mut self) -> Option<Result<(), StopReason>> {
+        match self.messages.try_receive() {
             Ok(message) => Some(self.process(message?)),
             Err(shutdown) => Some(Err(shutdown.into())),
         }

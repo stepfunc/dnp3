@@ -420,8 +420,8 @@ mod tests {
     // catches a bridge that fails a request with a function code whose response isn't empty
     // before the queue admits it: it would make and call the completion inline, on the binding's
     // thread, and report success while the queue is full or the channel is shut down
-    #[tokio::test]
-    async fn an_empty_response_request_with_another_function_is_admitted_or_refused_like_any() {
+    #[test]
+    fn an_empty_response_request_with_another_function_is_admitted_or_refused_like_any() {
         let _bound = WallClockBound::new();
         let (sender, mut receiver) = request_queue(NonZeroUsize::MIN);
         let channel: Requests<TestApp> = Requests(Channel { sender });
@@ -451,7 +451,7 @@ mod tests {
         assert_eq!(request(), Ok(()));
         assert_eq!(*made.lock().unwrap(), [None]);
         assert!(matches!(
-            receiver.receive_queued().await,
+            receiver.try_receive(),
             Ok(Some(Message::Request(
                 _,
                 RequestMsg::ExpectEmptyResponse(FunctionCode::Read, ..)

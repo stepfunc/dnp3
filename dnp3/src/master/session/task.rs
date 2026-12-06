@@ -4,15 +4,13 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::decode::PhysDecodeLevel;
-use dnp3_core::driver::LinkIdentity;
-use dnp3_core::driver::Output;
-use dnp3_core::driver::ReadStep;
-use dnp3_core::driver::Transmit;
-use dnp3_core::master::{EmptyResponseFunction, StreamMasterSetup};
 use std::mem::DropGuard;
 
-use crate::decode::DecodeLevel;
+use dnp3_core::driver::{EndReason, LinkIdentity, MonotonicTime, Now, Output, ReadStep, Transmit};
+use dnp3_core::master::{Complete, EmptyResponseFunction, Master, StreamMasterSetup};
+use tokio::task::coop::consume_budget;
+
+use crate::decode::{DecodeLevel, PhysDecodeLevel};
 use crate::link::{EndpointAddress, LinkErrorMode};
 use crate::master::messages::{MasterMsg, Message, RequestMsg};
 use crate::master::poll::PollMsg;
@@ -24,10 +22,6 @@ use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::shutdown::ShutdownListener;
-use dnp3_core::driver::EndReason;
-use dnp3_core::driver::{MonotonicTime, Now};
-use dnp3_core::master::Complete;
-use dnp3_core::master::Master;
 
 /// The core the driver runs, whose requesters wait on promises
 type Core<A> = Master<A, PromiseFamily>;
@@ -103,6 +97,9 @@ impl<A: MasterApplication> MasterTask<A> {
             if let Err(err) = driver.step(io, core).await {
                 return driver.end(core, err);
             }
+            // a step can complete without waiting, as when it takes a queued handle message, so
+            // a queue that stays ready would keep other tasks on the worker from running
+            consume_budget().await;
         }
     }
 
@@ -182,20 +179,12 @@ impl<A: MasterApplication> Driver<A> {
             Output::Wait { read, deadline, .. } => (read, deadline),
             // tasks that keep ending without a write or a wait never reach the wait's handle
             // messages, so take the ones already queued here
-            Output::Repoll { .. } => {
-                return Ok(self.control.process_queued(core, self.clock).await?);
-            }
+            Output::Repoll { .. } => return Ok(self.control.process_queued(core, self.clock)?),
         };
         // a message already queued, a requested shutdown, and a deadline already passed go
         // before anything the read arm holds, such as the identifying header a connection starts
         // with. The deadline check matters only if the clock moved since the poll
-        let queued = self
-            .control
-            .messages
-            .receive_queued()
-            .await
-            .map_err(StopReason::from)?;
-        if let Some(message) = queued {
+        if let Some(message) = self.control.messages.try_receive()? {
             return Ok(self.control.process(message, core, self.clock.now())?);
         }
         if self.clock.has_passed(deadline) {
@@ -290,13 +279,9 @@ impl<A: MasterApplication> TaskControl<A> {
     /// Process the handle messages queued now without waiting, during a session, each at the time
     /// it's received on `clock`. Those queued meanwhile wait, so handles that keep sending can't
     /// hold up the tasks
-    async fn process_queued(
-        &mut self,
-        core: &mut Core<A>,
-        clock: TokioClock,
-    ) -> Result<(), StopReason> {
+    fn process_queued(&mut self, core: &mut Core<A>, clock: TokioClock) -> Result<(), StopReason> {
         for _ in 0..self.messages.queued() {
-            let Some(message) = self.messages.receive_queued().await? else {
+            let Some(message) = self.messages.try_receive()? else {
                 return Ok(());
             };
             self.process(message, core, clock.now())?;
@@ -735,8 +720,8 @@ mod tests {
     // catches a driver that, at a task boundary, also takes the handle messages queued while it
     // takes those already queued, so handles that keep sending could hold up the tasks forever,
     // or that takes only one of those already queued, leaving the rest behind the next task
-    #[tokio::test]
-    async fn a_task_boundary_takes_the_messages_queued_then_and_leaves_those_queued_meanwhile() {
+    #[test]
+    fn a_task_boundary_takes_the_messages_queued_then_and_leaves_those_queued_meanwhile() {
         let _bound = WallClockBound::new();
         let (sender, messages) = request_queue(NonZeroUsize::new(3).unwrap());
         let mut control = TaskControl::<NullHandler> {
@@ -772,7 +757,6 @@ mod tests {
 
         control
             .process_queued(&mut core, TokioClock::new())
-            .await
             .unwrap();
 
         assert_eq!(answers.try_iter().collect::<Vec<_>>(), ["first", "second"]);
