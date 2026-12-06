@@ -246,7 +246,7 @@ impl ClientConnectionHandler for ScriptedHandler {
 fn header_to(master: u16, length: u8) -> [u8; 10] {
     use crate::util::test_support::{link_frame, OUTSTATION_USER_DATA};
     // a frame of `length - 5` bytes of user data starts with the header to check
-    let body = vec![0; usize::from(length) - 5];
+    let body = vec![0; usize::from(length).checked_sub(5).unwrap()];
     let frame = link_frame(OUTSTATION_USER_DATA, master, OUTSTATION, &body);
     frame[..10].try_into().unwrap()
 }

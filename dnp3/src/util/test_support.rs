@@ -58,7 +58,11 @@ pub(crate) const OUTSTATION_USER_DATA: u8 = 0x44;
 
 /// A link frame with `control` from `source` to `destination` carrying `body`, its CRCs included
 pub(crate) fn link_frame(control: u8, destination: u16, source: u16, body: &[u8]) -> Vec<u8> {
-    let length = u8::try_from(body.len() + 5).expect("a body of a frame");
+    let length = body
+        .len()
+        .checked_add(5)
+        .and_then(|x| u8::try_from(x).ok())
+        .expect("a body of a frame");
     let [dest_0, dest_1] = destination.to_le_bytes();
     let [src_0, src_1] = source.to_le_bytes();
     let mut frame = vec![0x05, 0x64, length, control, dest_0, dest_1, src_0, src_1];
