@@ -646,7 +646,9 @@ mod tests {
     }
 
     // catches a datagram reader that gives a frame the address of an earlier datagram's sender,
-    // or joins part of a frame at the end of one sender's datagram with the next datagram
+    // whether or not that datagram ended in part of a frame (a reader that carries the part into
+    // the next datagram is caught by
+    // `only_a_datagram_reader_discards_an_incomplete_frame_and_reports_its_length`)
     #[test]
     fn later_datagram_from_another_sender_has_its_address() {
         let rows: [(&str, &[u8]); 2] = [

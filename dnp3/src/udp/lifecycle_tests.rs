@@ -283,6 +283,80 @@ async fn outstation_keeps_answering_after_an_oversized_datagram() {
     .await;
 }
 
+/// A UDP master enabled and bound at a free local address, which it returns
+async fn bound_master() -> (UdpMasterChannel<NullHandler>, SocketAddr) {
+    let (address, reservation) = reserve();
+    let (mut builder, channel) = UdpMasterBuilder::<NullHandler>::new(master_config());
+    builder.enable();
+    drop(reservation);
+    tokio::spawn(builder.udp(UdpEndpoint::new(address)).run());
+    while !is_bound_by_another(address) {
+        tokio::time::sleep(millis(1)).await;
+    }
+    (channel, address)
+}
+
+/// Whether a socket other than one this binds holds `address`
+fn is_bound_by_another(address: SocketAddr) -> bool {
+    std::net::UdpSocket::bind(address).is_err()
+}
+
+/// Expect the master at `master` to reply to `count` requests for link status on `socket`, in
+/// the case `case`
+async fn expect_master_replies(socket: &UdpSocket, master: SocketAddr, count: usize, case: &str) {
+    let mut buffer = [0; 64];
+    for _ in 0..count {
+        let (received, source) = socket.recv_from(&mut buffer).await.unwrap();
+        assert_eq!(
+            (&buffer[..received], source),
+            (MASTER_REPLY.as_slice(), master),
+            "{case}"
+        );
+    }
+}
+
+// catches a UDP session that replies to a frame at the address of an earlier datagram's sender,
+// whether or not that datagram ended in part of a frame
+#[tokio::test]
+async fn master_replies_to_each_sender_of_a_request_at_its_address() {
+    watchdog(async {
+        let (_channel, master) = bound_master().await;
+        let rows: [(&str, &[u8]); 2] = [
+            ("whole frames", &OUTSTATION_REQUEST),
+            (
+                "ending in part of a frame",
+                &[OUTSTATION_REQUEST.as_slice(), &OUTSTATION_REQUEST[..4]].concat(),
+            ),
+        ];
+        for (name, first_datagram) in rows {
+            let first = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let second = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            first.send_to(first_datagram, master).await.unwrap();
+            expect_master_replies(&first, master, 1, name).await;
+            second.send_to(&OUTSTATION_REQUEST, master).await.unwrap();
+            expect_master_replies(&second, master, 1, name).await;
+            assert_nothing_received(first);
+        }
+    })
+    .await;
+}
+
+// catches a UDP session that replies only to the first frame of a datagram, or sends the replies
+// to the others elsewhere
+#[tokio::test]
+async fn master_replies_to_every_request_in_one_datagram_at_its_sender() {
+    watchdog(async {
+        let (_channel, master) = bound_master().await;
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        socket
+            .send_to(&[OUTSTATION_REQUEST, OUTSTATION_REQUEST].concat(), master)
+            .await
+            .unwrap();
+        expect_master_replies(&socket, master, 2, "two requests").await;
+    })
+    .await;
+}
+
 /// Receive the null unsolicited response that the outstation at `outstation` sends when it starts
 async fn expect_null_unsolicited(socket: &UdpSocket, outstation: SocketAddr) {
     let mut buffer = [0; 64];
