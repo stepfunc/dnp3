@@ -650,14 +650,14 @@ impl From<ReadType> for ffi::ReadType {
 impl From<Iin1> for ffi::Iin1 {
     fn from(x: Iin1) -> Self {
         Self {
-            broadcast: x.get_broadcast(),
-            class_1_events: x.get_class_1_events(),
-            class_2_events: x.get_class_2_events(),
-            class_3_events: x.get_class_3_events(),
-            device_restart: x.get_device_restart(),
-            device_trouble: x.get_device_trouble(),
-            local_control: x.get_local_control(),
-            need_time: x.get_need_time(),
+            broadcast: x.broadcast(),
+            class_1_events: x.class_1_events(),
+            class_2_events: x.class_2_events(),
+            class_3_events: x.class_3_events(),
+            device_restart: x.device_restart(),
+            device_trouble: x.device_trouble(),
+            local_control: x.local_control(),
+            need_time: x.need_time(),
         }
     }
 }
@@ -665,14 +665,14 @@ impl From<Iin1> for ffi::Iin1 {
 impl From<Iin2> for ffi::Iin2 {
     fn from(x: Iin2) -> Self {
         Self {
-            no_func_code_support: x.get_no_func_code_support(),
-            object_unknown: x.get_object_unknown(),
-            parameter_error: x.get_parameter_error(),
-            event_buffer_overflow: x.get_event_buffer_overflow(),
-            already_executing: x.get_already_executing(),
-            config_corrupt: x.get_config_corrupt(),
-            reserved_2: x.get_reserved_2(),
-            reserved_1: x.get_reserved_1(),
+            no_func_code_support: x.no_func_code_support(),
+            object_unknown: x.object_unknown(),
+            parameter_error: x.parameter_error(),
+            event_buffer_overflow: x.event_buffer_overflow(),
+            already_executing: x.already_executing(),
+            config_corrupt: x.config_corrupt(),
+            reserved_2: x.reserved_2(),
+            reserved_1: x.reserved_1(),
         }
     }
 }

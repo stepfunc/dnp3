@@ -97,7 +97,7 @@ where
     };
     for (index, value) in points {
         assert!(db.add(*index, Some(EventClass::Class1), config));
-        assert!(db.update(*index, value, options));
+        assert_ne!(db.update(*index, value, options), UpdateInfo::NoPoint);
     }
 }
 

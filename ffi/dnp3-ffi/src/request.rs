@@ -7,6 +7,7 @@
 use dnp3::app::attr::*;
 use dnp3::app::Timestamp;
 use dnp3::master::{Classes, EventClasses};
+use dnp3::outstation::FreezeInterval;
 use std::ffi::CStr;
 
 use crate::ffi;
@@ -238,6 +239,7 @@ pub(crate) unsafe fn request_add_time_and_interval(
     interval_ms: u32,
 ) {
     if let Some(request) = request.as_mut() {
-        request.update(|r| r.add_time_and_interval(Timestamp::new(time), interval_ms));
+        let interval = FreezeInterval::new(Timestamp::new(time), interval_ms);
+        request.update(|r| r.add_freeze_interval(interval));
     }
 }

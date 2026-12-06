@@ -21,7 +21,6 @@ pub use dnp3_core::outstation::database::{
 
 use std::sync::{Arc, Mutex};
 
-use dnp3_core::outstation::database::DatabaseOwner;
 use tokio::sync::Notify;
 
 /// Handle type that can be used to perform transactions on an underlying database
@@ -61,10 +60,10 @@ impl DatabaseHandle {
         self.database.lock(func)
     }
 
-    /// Share the database of `owner`
-    pub(crate) fn from_owner(owner: DatabaseOwner) -> Self {
+    /// Share `database`
+    pub(crate) fn share(database: Database) -> Self {
         Self {
-            database: SilentDatabase(Arc::new(Mutex::new(owner))),
+            database: SilentDatabase(Arc::new(Mutex::new(database))),
             notify: Arc::new(Notify::new()),
         }
     }
@@ -89,7 +88,7 @@ impl DatabaseAccess for DatabaseHandle {
 /// of the callbacks it calls, so the session's own accesses never wake it, and the session looks
 /// for changes after every callback anyway
 #[derive(Clone)]
-pub(crate) struct SilentDatabase(Arc<Mutex<DatabaseOwner>>);
+pub(crate) struct SilentDatabase(Arc<Mutex<Database>>);
 
 impl SilentDatabase {
     /// Run `func` with the database locked
@@ -127,7 +126,7 @@ mod tests {
 
         use crate::util::test_support::poll_once;
 
-        let handle = DatabaseHandle::from_owner(DatabaseOwner::new(DatabaseConfig::new(
+        let handle = DatabaseHandle::share(Database::new(DatabaseConfig::new(
             EventBufferConfig::all_types(5),
         )));
         let (_, changes) = handle.clone().split();
@@ -153,7 +152,7 @@ mod tests {
 
         use crate::util::test_support::poll_once;
 
-        let mut handle = DatabaseHandle::from_owner(DatabaseOwner::new(DatabaseConfig::new(
+        let mut handle = DatabaseHandle::share(Database::new(DatabaseConfig::new(
             EventBufferConfig::all_types(5),
         )));
         let (mut database, changes) = handle.clone().split();

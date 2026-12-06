@@ -38,6 +38,7 @@ use crate::master::CommandError;
 use crate::master::CommandHeaders;
 use crate::master::CommandMode;
 use crate::master::DeadBandHeader;
+use crate::master::EmptyResponseFunction;
 use crate::master::EventClasses;
 use crate::master::FileCredentials;
 use crate::master::FileError;
@@ -227,7 +228,7 @@ impl Kind {
             Kind::ColdRestart => Pending::new(harness.cold_restart(), Reply::Restart),
             Kind::EmptyResponse => Pending::new(
                 harness.send_and_expect_empty_response(
-                    FunctionCode::ImmediateFreeze,
+                    EmptyResponseFunction::ImmediateFreeze,
                     immediate_freeze(),
                 ),
                 Reply::Write,
@@ -1150,7 +1151,8 @@ fn writing_an_attribute_whose_variation_cannot_carry_a_value_sends_nothing() {
                 variation,
                 OwnedAttrValue::UnsignedInt(0),
             ));
-            let result = harness.send_and_expect_empty_response(FunctionCode::Write, headers);
+            let result =
+                harness.send_and_expect_empty_response(EmptyResponseFunction::Write, headers);
             let err = BadEncoding::Attribute(BadAttribute::BadVariation(variation));
             assert_eq!(result.take(), Some(Err(err.into())));
             harness.expect_nothing_sent();
@@ -1158,8 +1160,8 @@ fn writing_an_attribute_whose_variation_cannot_carry_a_value_sends_nothing() {
     }
 }
 
-// catches a read of g0v0, which has no defined meaning, that is sent instead of rejected, as a
-// read, as a request expecting an empty response, or as a poll
+// catches a request for g0v0, which has no defined meaning, that is sent instead of rejected, as a
+// read, as a write expecting an empty response, or as a poll
 #[test]
 fn reading_group0_var0_sends_nothing() {
     let mut harness = create_association(AssociationConfig::quiet());
@@ -1171,7 +1173,7 @@ fn reading_group0_var0_sends_nothing() {
     harness.expect_nothing_sent();
 
     let request = Request::new().add_all_objects(g0v0);
-    let result = harness.send_and_expect_empty_response(FunctionCode::Read, request);
+    let result = harness.send_and_expect_empty_response(EmptyResponseFunction::Write, request);
     assert_eq!(result.take(), Some(Err(err)));
     harness.expect_nothing_sent();
 

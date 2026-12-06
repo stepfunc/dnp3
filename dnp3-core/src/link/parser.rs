@@ -74,7 +74,7 @@ pub(crate) fn parse_header_bytes(
 ///
 /// A session takes it when it begins, and it can't be copied: one connection's first header can't
 /// start another's session.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 #[expect(
     missing_copy_implementations,
     reason = "single-use: a copy would let one connection's first header start a second session"
@@ -333,7 +333,7 @@ mod test {
         ];
         for (name, header, error) in cases {
             named_case(name, || {
-                assert_eq!(LinkIdentity::from_header(&header), Err(error.into()));
+                assert_eq!(LinkIdentity::from_header(&header).err(), Some(error.into()));
             });
         }
     }

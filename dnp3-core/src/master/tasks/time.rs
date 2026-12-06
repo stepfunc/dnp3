@@ -130,7 +130,7 @@ fn get_timestamp(
 /// Check the response to the WRITE that sets the outstation's time
 fn check_write_response(response: &Response) -> Result<(), TimeSyncErrorDetail> {
     expect_empty(response)?;
-    if response.header.iin.iin1.get_need_time() {
+    if response.header.iin.iin1.need_time() {
         return Err(TimeSyncErrorDetail::StillNeedsTime);
     }
     Ok(())

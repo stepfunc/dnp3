@@ -108,14 +108,14 @@ fn command_status_values_match_the_table() {
 #[test]
 fn function_code_values_match_the_table() {
     for &(function, value) in FUNCTION_CODES {
-        assert_eq!(FunctionCode::from(value), Some(function), "{value}");
+        assert_eq!(FunctionCode::try_from(value), Ok(function), "{value}");
         assert_eq!(function.as_u8(), value, "{function:?}");
     }
 
     // every value missing from the table is rejected
     for byte in 0..=u8::MAX {
         if !FUNCTION_CODES.iter().any(|&(_, value)| value == byte) {
-            assert_eq!(FunctionCode::from(byte), None, "{byte}");
+            assert_eq!(FunctionCode::try_from(byte), Err(byte), "{byte}");
         }
     }
 }

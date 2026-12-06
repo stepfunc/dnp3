@@ -38,7 +38,7 @@ impl<'a> RangedVariation<'a> {
             RangedVariation::Group1Var1(seq) => {
                 handler.handle_binary_input(
                     HeaderInfo::new(self.variation(), qualifier, false, false),
-                    &mut seq.iter().map(|(v,i)| (v.into(), i))
+                    &mut seq.iter().map(|(v,i)| (crate::app::measurement::BinaryInput::packed(v), i))
                 );
                 true
             }
@@ -55,7 +55,7 @@ impl<'a> RangedVariation<'a> {
             RangedVariation::Group3Var1(seq) => {
                 handler.handle_double_bit_binary_input(
                     HeaderInfo::new(self.variation(), qualifier, false, false),
-                    &mut seq.iter().map(|(v,i)| (v.into(), i))
+                    &mut seq.iter().map(|(v,i)| (crate::app::measurement::DoubleBitBinaryInput::packed(v), i))
                 );
                 true
             }
@@ -72,7 +72,7 @@ impl<'a> RangedVariation<'a> {
             RangedVariation::Group10Var1(seq) => {
                 handler.handle_binary_output_status(
                     HeaderInfo::new(self.variation(), qualifier, false, false),
-                    &mut seq.iter().map(|(v,i)| (v.into(), i))
+                    &mut seq.iter().map(|(v,i)| (crate::app::measurement::BinaryOutputStatus::packed(v), i))
                 );
                 true
             }

@@ -42,7 +42,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             // These functions don't process objects.
             FunctionCode::DelayMeasure => {
                 let g52v2 = Group52Var2 {
-                    time: self.application.get_processing_delay_ms(),
+                    time: self.application.processing_delay_ms(),
                 };
                 single_object_response(sol, seq, g52v2)
             }
@@ -302,7 +302,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 .application
                 .freeze_counter(indices, freeze_type, &mut self.db)
                 .await
-                .map_or_else(|err| err.into(), |_| Iin2::default()),
+                .map_or_else(|err| err.iin2(), |_| Iin2::default()),
             Err(err) => err,
         }
     }

@@ -56,8 +56,8 @@ impl Event<'_> {
 /// How a master or outstation reads what its transport receives: a stream, whose link layer treats
 /// a malformed frame as configured and whose frames may span reads, or a UDP socket, whose reads
 /// return whole datagrams and whose link layer discards malformed frames
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct ReceiveConfig(Receive);
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct ReceiveConfig(Receive);
 
 /// What a [`ReceiveConfig`] reads, so no other combination can be built
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -69,14 +69,14 @@ enum Receive {
 impl ReceiveConfig {
     /// Read a stream, such as TCP, TLS or a serial port, whose link layer treats a malformed frame
     /// as `error_mode` says. Link frames may span reads.
-    pub const fn stream(error_mode: LinkErrorMode) -> Self {
+    pub(crate) const fn stream(error_mode: LinkErrorMode) -> Self {
         Self(Receive::Stream(error_mode))
     }
 
     /// Read a UDP socket, whose reads return whole datagrams, with a link layer that discards
     /// malformed frames, since any sender can send one, and treats frames that span datagrams as
     /// `read_mode` says
-    pub const fn udp(read_mode: LinkReadMode) -> Self {
+    pub(crate) const fn udp(read_mode: LinkReadMode) -> Self {
         Self(Receive::Udp(read_mode))
     }
 

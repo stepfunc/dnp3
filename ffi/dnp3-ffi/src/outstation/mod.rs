@@ -8,7 +8,7 @@ use std::ffi::CStr;
 use std::net::AddrParseError;
 use std::time::Duration;
 
-use dnp3::app::{BufferSize, BufferSizeError, Listener, MaybeAsync, Timeout};
+use dnp3::app::{BufferSize, BufferSizeError, Listener, MaybeAsync, Period, Timeout};
 use dnp3::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
 use dnp3::outstation::database::{ClassZeroConfig, DatabaseConfig, EventBufferConfig};
 use dnp3::outstation::{
@@ -552,7 +552,10 @@ pub(crate) unsafe fn outstation_config_set_unsolicited_retry_delay(
     instance: *mut crate::OutstationConfig,
     value: Duration,
 ) -> Result<(), ffi::ParamError> {
-    Config::update(instance, |x| x.unsolicited_retry_delay(value))
+    // a delay shorter than a period's minimum is raised to it
+    Config::update(instance, |x| {
+        x.unsolicited_retry_delay(Period::saturating(value))
+    })
 }
 
 pub(crate) unsafe fn outstation_config_set_keep_alive(

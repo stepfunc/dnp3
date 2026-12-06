@@ -189,16 +189,6 @@ pub enum AnyAttribute<'a> {
     Known(KnownAttribute<'a>),
 }
 
-/// Unit value used to specify a g0v254 request
-#[derive(Copy, Clone, Debug)]
-pub struct AllAttributes;
-
-impl From<AllAttributes> for u8 {
-    fn from(_: AllAttributes) -> Self {
-        254
-    }
-}
-
 /// Enumeration of all the variation list attributes
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum VariationListAttr {
@@ -883,11 +873,10 @@ impl AttrProp {
             is_writable: props & Self::READ_BIT != 0,
         }
     }
-}
 
-impl From<AttrProp> for u8 {
-    fn from(value: AttrProp) -> Self {
-        value.is_writable.into()
+    /// The properties' byte in a list of attribute variations
+    pub(crate) fn to_u8(self) -> u8 {
+        self.is_writable.into()
     }
 }
 
@@ -1819,7 +1808,7 @@ mod test {
         let mut bytes = vec![EXT_ATTR_LIST, 0x90];
         for item in &items {
             bytes.push(item.variation);
-            bytes.push(item.properties.into());
+            bytes.push(item.properties.to_u8());
         }
         assert_eq!(bytes.len(), 2 + 400);
 

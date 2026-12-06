@@ -28,7 +28,7 @@ use crate::phys::PhysLayer;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::test_support::{quiet, watchdog};
-use dnp3_core::driver::ReceiveConfig;
+use dnp3_core::master::MasterTransport;
 
 // catches a time sync requested through an association's handle that the handle or the driver
 // passes on with another procedure: the non-LAN one would start with RECORD_CURRENT_TIME instead
@@ -61,7 +61,7 @@ async fn time_syncs_that_keep_failing_to_start_do_not_hold_up_handle_requests() 
             .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
         let channel_config = MasterChannelConfig::new(MasterConfig::new(endpoint(MASTER)))
             .decode_level(DecodeLevel::nothing());
-        let receive = ReceiveConfig::stream(LinkErrorMode::Discard);
+        let receive = MasterTransport::stream(LinkErrorMode::Discard);
         let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
         let mut task = MasterTask::new(Enabled::Yes, receive, channel_config, rx);
         let (io, mut io_handle) = sfio_tokio_mock_io::mock();

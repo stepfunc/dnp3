@@ -454,15 +454,9 @@ pub enum UpdateInfo {
 
 /// Trait for updating an existing value in the database
 pub trait Update<T> {
-    /// Update a value at a particular index. The options control
-    /// how static/event data is modified
-    /// Returns true if the update succeeded (i.e. the point exists)
-    fn update(&mut self, index: u16, value: &T, options: UpdateOptions) -> bool {
-        self.update2(index, value, options) != UpdateInfo::NoPoint
-    }
-
-    /// An overload of [`Update::update()`] that provides more information about what occurred
-    fn update2(&mut self, index: u16, value: &T, options: UpdateOptions) -> UpdateInfo;
+    /// Update the value at `index`, modifying static and event data as `options` say, and return
+    /// what happened, which is [`UpdateInfo::NoPoint`] if the point doesn't exist
+    fn update(&mut self, index: u16, value: &T, options: UpdateOptions) -> UpdateInfo;
 }
 
 /// Point type on which to update the flags
@@ -579,7 +573,7 @@ impl From<AttrDefErrorDetail> for AttrDefError {
 
 /// The points, events and attributes of an outstation
 ///
-/// A [`DatabaseOwner`] creates it from a [`DatabaseConfig`] and lends it, to add its points, and the
+/// A [`Database`] creates it from a [`DatabaseConfig`] and lends it, to add its points, and the
 /// outstation then accesses it through a [`DatabaseAccess`], such as a handle that other tasks
 /// change it through in transactions. It has no public constructor, so a transaction can't
 /// replace the outstation's database with another.
@@ -595,8 +589,9 @@ impl core::fmt::Debug for Database {
 }
 
 impl Database {
-    /// An empty database, configured by `config`
-    pub(crate) fn new(config: DatabaseConfig) -> Self {
+    /// An empty database, configured by `config`: fill it, then hand it to an outstation in a
+    /// [`PreparedDatabase`], or share it through another [`DatabaseAccess`]
+    pub fn new(config: DatabaseConfig) -> Self {
         Self::create(
             config.max_read_selection,
             config.class_zero,
@@ -714,28 +709,6 @@ fn warn_output_status_events_outside_class_zero(
     }
 }
 
-/// Owns the outstation's database and lends it: fill it through [`DatabaseAccess`], then hand it
-/// to the outstation in a [`PreparedDatabase`]. Since the database has no public constructor,
-/// nothing can replace it by assignment.
-pub struct DatabaseOwner {
-    db: Database,
-}
-
-impl core::fmt::Debug for DatabaseOwner {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("DatabaseOwner").finish_non_exhaustive()
-    }
-}
-
-impl DatabaseOwner {
-    /// An empty database, configured by `config`
-    pub fn new(config: DatabaseConfig) -> Self {
-        Self {
-            db: Database::new(config),
-        }
-    }
-}
-
 /// A database ready for an outstation: its access, and the limit on the headers a READ selects,
 /// read through that access when it was prepared, so building the outstation never waits on it
 pub struct PreparedDatabase<D> {
@@ -752,9 +725,10 @@ impl<D> core::fmt::Debug for PreparedDatabase<D> {
 }
 
 impl<D: DatabaseAccess> PreparedDatabase<D> {
-    /// The database `database` reaches, such as a [`DatabaseOwner`], or a shared access that
+    /// The database `database` reaches, such as a [`Database`] itself, or a shared access that
     /// other tasks also reach. It reads the limit on the headers a READ selects through that
-    /// access, once, so building the outstation never takes it
+    /// access, once, so building the outstation never takes it: the access must reach the same
+    /// database for the outstation's life, as [`DatabaseAccess`] says
     pub fn new(mut database: D) -> Self {
         let max_read_selection = database.with_database(|db| db.max_read_selection());
         Self {
@@ -768,12 +742,6 @@ impl<D> PreparedDatabase<D> {
     /// The access to the database, and its limit on the headers a READ selects
     pub(crate) fn into_parts(self) -> (D, u16) {
         (self.database, self.max_read_selection)
-    }
-}
-
-impl DatabaseAccess for DatabaseOwner {
-    fn with_database<R>(&mut self, func: impl FnOnce(&mut Database) -> R) -> R {
-        func(&mut self.db)
     }
 }
 
@@ -793,8 +761,12 @@ pub(crate) fn select_read<D: DatabaseAccess>(db: &mut D, headers: &HeaderCollect
 /// Callbacks that change the database, such as
 /// [`OutstationApplication::operate_crob`](crate::outstation::OutstationApplication::operate_crob),
 /// receive it as `&mut impl DatabaseAccess`, so a helper written against this trait works there,
-/// on a [`Database`] lent by a transaction, and on whatever else gives access to the database,
-/// such as a [`DatabaseOwner`].
+/// on a [`Database`] lent by a transaction, and on whatever else gives access to the database.
+///
+/// An access an outstation is built with must reach one database for the outstation's life: the
+/// outstation keeps what it read from it when it was prepared, such as the limit on the headers a
+/// READ selects. Swapping the database for another behind it isn't detected, though nothing
+/// panics: the outstation goes on with the limits it read.
 pub trait DatabaseAccess {
     /// Run `func` with exclusive access to the database
     ///
@@ -823,13 +795,13 @@ impl UpdateFlags for Database {
 }
 
 impl Update<BinaryInput> for Database {
-    fn update2(&mut self, index: u16, value: &BinaryInput, options: UpdateOptions) -> UpdateInfo {
+    fn update(&mut self, index: u16, value: &BinaryInput, options: UpdateOptions) -> UpdateInfo {
         self.inner.update(value, index, options)
     }
 }
 
 impl Update<DoubleBitBinaryInput> for Database {
-    fn update2(
+    fn update(
         &mut self,
         index: u16,
         value: &DoubleBitBinaryInput,
@@ -840,7 +812,7 @@ impl Update<DoubleBitBinaryInput> for Database {
 }
 
 impl Update<BinaryOutputStatus> for Database {
-    fn update2(
+    fn update(
         &mut self,
         index: u16,
         value: &BinaryOutputStatus,
@@ -851,25 +823,25 @@ impl Update<BinaryOutputStatus> for Database {
 }
 
 impl Update<Counter> for Database {
-    fn update2(&mut self, index: u16, value: &Counter, options: UpdateOptions) -> UpdateInfo {
+    fn update(&mut self, index: u16, value: &Counter, options: UpdateOptions) -> UpdateInfo {
         self.inner.update(value, index, options)
     }
 }
 
 impl Update<FrozenCounter> for Database {
-    fn update2(&mut self, index: u16, value: &FrozenCounter, options: UpdateOptions) -> UpdateInfo {
+    fn update(&mut self, index: u16, value: &FrozenCounter, options: UpdateOptions) -> UpdateInfo {
         self.inner.update(value, index, options)
     }
 }
 
 impl Update<AnalogInput> for Database {
-    fn update2(&mut self, index: u16, value: &AnalogInput, options: UpdateOptions) -> UpdateInfo {
+    fn update(&mut self, index: u16, value: &AnalogInput, options: UpdateOptions) -> UpdateInfo {
         self.inner.update(value, index, options)
     }
 }
 
 impl Update<AnalogOutputStatus> for Database {
-    fn update2(
+    fn update(
         &mut self,
         index: u16,
         value: &AnalogOutputStatus,
@@ -880,7 +852,7 @@ impl Update<AnalogOutputStatus> for Database {
 }
 
 impl Update<OctetString> for Database {
-    fn update2(&mut self, index: u16, value: &OctetString, options: UpdateOptions) -> UpdateInfo {
+    fn update(&mut self, index: u16, value: &OctetString, options: UpdateOptions) -> UpdateInfo {
         self.inner.update(value, index, options)
     }
 }
@@ -1131,7 +1103,7 @@ mod test {
         );
         assert_eq!(
             UpdateInfo::NoPoint,
-            db.update2(0, &binary(true), UpdateOptions::default())
+            db.update(0, &binary(true), UpdateOptions::default())
         );
     }
 
@@ -1145,7 +1117,7 @@ mod test {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
         assert_eq!(
             UpdateInfo::NoEvent,
-            db.update2(0, &binary(true), UpdateOptions::default())
+            db.update(0, &binary(true), UpdateOptions::default())
         );
     }
 
@@ -1159,15 +1131,15 @@ mod test {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
         assert_eq!(
             UpdateInfo::Created(0),
-            db.update2(0, &binary(true), UpdateOptions::default())
+            db.update(0, &binary(true), UpdateOptions::default())
         );
         assert_eq!(
             UpdateInfo::Created(1),
-            db.update2(0, &binary(false), UpdateOptions::default())
+            db.update(0, &binary(false), UpdateOptions::default())
         );
         assert_eq!(
             UpdateInfo::Created(2),
-            db.update2(0, &binary(true), UpdateOptions::default())
+            db.update(0, &binary(true), UpdateOptions::default())
         );
     }
 
@@ -1181,21 +1153,21 @@ mod test {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
         assert_eq!(
             UpdateInfo::Created(0),
-            db.update2(0, &binary(true), UpdateOptions::default())
+            db.update(0, &binary(true), UpdateOptions::default())
         );
         assert_eq!(
             UpdateInfo::Overflow {
                 created: 1,
                 discarded: 0
             },
-            db.update2(0, &binary(false), UpdateOptions::default())
+            db.update(0, &binary(false), UpdateOptions::default())
         );
         assert_eq!(
             UpdateInfo::Overflow {
                 created: 2,
                 discarded: 1
             },
-            db.update2(0, &binary(true), UpdateOptions::default())
+            db.update(0, &binary(true), UpdateOptions::default())
         );
     }
 
@@ -1209,11 +1181,11 @@ mod test {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
         assert_eq!(
             UpdateInfo::Created(0),
-            db.update2(0, &binary(true), UpdateOptions::default())
+            db.update(0, &binary(true), UpdateOptions::default())
         );
         assert_eq!(
             UpdateInfo::NoEvent,
-            db.update2(0, &binary(true), UpdateOptions::default())
+            db.update(0, &binary(true), UpdateOptions::default())
         );
     }
 
@@ -1279,31 +1251,31 @@ mod test {
         // RESTART -> ONLINE
         assert_eq!(
             UpdateInfo::Created(0),
-            db.update2(0, &AnalogInput::new(0.0, online, time()), options)
+            db.update(0, &AnalogInput::new(0.0, online, time()), options)
         );
         for value in [f64::MAX, f64::MIN, f64::INFINITY, f64::NEG_INFINITY] {
             assert_eq!(
                 UpdateInfo::NoEvent,
-                db.update2(0, &AnalogInput::new(value, online, time()), options),
+                db.update(0, &AnalogInput::new(value, online, time()), options),
                 "{value}"
             );
         }
         // a change to or from NaN is an event, NaN to NaN isn't
         assert_eq!(
             UpdateInfo::Created(1),
-            db.update2(0, &AnalogInput::new(f64::NAN, online, time()), options)
+            db.update(0, &AnalogInput::new(f64::NAN, online, time()), options)
         );
         assert_eq!(
             UpdateInfo::NoEvent,
-            db.update2(0, &AnalogInput::new(f64::NAN, online, time()), options)
+            db.update(0, &AnalogInput::new(f64::NAN, online, time()), options)
         );
         assert_eq!(
             UpdateInfo::Created(2),
-            db.update2(0, &AnalogInput::new(1.0, online, time()), options)
+            db.update(0, &AnalogInput::new(1.0, online, time()), options)
         );
         assert_eq!(
             UpdateInfo::Created(3),
-            db.update2(0, &AnalogInput::new(1.0, forced, time()), options)
+            db.update(0, &AnalogInput::new(1.0, forced, time()), options)
         );
     }
 
@@ -1327,19 +1299,19 @@ mod test {
         // RESTART -> ONLINE
         assert_eq!(
             UpdateInfo::Created(0),
-            db.update2(0, &AnalogOutputStatus::new(0.0, online, time()), options)
+            db.update(0, &AnalogOutputStatus::new(0.0, online, time()), options)
         );
         for value in [f64::MAX, f64::MIN, f64::INFINITY, f64::NEG_INFINITY] {
             assert_eq!(
                 UpdateInfo::NoEvent,
-                db.update2(0, &AnalogOutputStatus::new(value, online, time()), options),
+                db.update(0, &AnalogOutputStatus::new(value, online, time()), options),
                 "{value}"
             );
         }
         // a change to or from NaN is an event, NaN to NaN isn't
         assert_eq!(
             UpdateInfo::Created(1),
-            db.update2(
+            db.update(
                 0,
                 &AnalogOutputStatus::new(f64::NAN, online, time()),
                 options
@@ -1347,7 +1319,7 @@ mod test {
         );
         assert_eq!(
             UpdateInfo::NoEvent,
-            db.update2(
+            db.update(
                 0,
                 &AnalogOutputStatus::new(f64::NAN, online, time()),
                 options
@@ -1355,11 +1327,11 @@ mod test {
         );
         assert_eq!(
             UpdateInfo::Created(2),
-            db.update2(0, &AnalogOutputStatus::new(1.0, online, time()), options)
+            db.update(0, &AnalogOutputStatus::new(1.0, online, time()), options)
         );
         assert_eq!(
             UpdateInfo::Created(3),
-            db.update2(0, &AnalogOutputStatus::new(1.0, forced, time()), options)
+            db.update(0, &AnalogOutputStatus::new(1.0, forced, time()), options)
         );
     }
 }

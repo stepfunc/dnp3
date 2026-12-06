@@ -74,7 +74,7 @@ object ConversionsModule extends Module {
       def measToVariation : Iterator[String] = {
           def fieldGetter(field: FixedSizeField): String = {
             field.typ match {
-              case TimestampField => "self.time.into()"
+              case TimestampField => "Time::or_epoch(self.time).timestamp()"
               case UInt8Field if field.isFlags => "self.get_wire_flags()"
               case _ => throw new Exception(s"Unhandled field type in binary conversion: ${field.typ}")
             }
@@ -125,7 +125,7 @@ object ConversionsModule extends Module {
       def measToVariation : Iterator[String] = {
         def fieldGetter(field: FixedSizeField): String = {
           field.typ match {
-            case TimestampField => "self.time.into()"
+            case TimestampField => "Time::or_epoch(self.time).timestamp()"
             case UInt8Field if field.isFlags => "self.get_wire_flags()"
             case _ => throw new Exception(s"Unhandled field type in double bit binary conversion: ${field.typ}")
           }
@@ -186,7 +186,7 @@ object ConversionsModule extends Module {
       def measToVariation : Iterator[String] = {
         def fieldGetter(field: FixedSizeField): String = {
           field.typ match {
-            case TimestampField => "self.time.into()"
+            case TimestampField => "Time::or_epoch(self.time).timestamp()"
             case UInt16Field if field.isValue => "low_16_bits(self.value)"
             case UInt32Field if field.isValue => "self.value"
             case UInt8Field if field.isFlags => "self.flags.value"
@@ -272,7 +272,7 @@ object ConversionsModule extends Module {
       def measToVariation : Iterator[String] = {
         def fieldGetter(field: FixedSizeField): String = {
           field.typ match {
-            case TimestampField => "self.time.into()"
+            case TimestampField => "Time::or_epoch(self.time).timestamp()"
             case UInt8Field if field.isFlags => "self.flags.value"
             case EnumFieldType(_) => s"self.${field.name}"
             case _ if field.isValue => "self.value"
@@ -297,7 +297,7 @@ object ConversionsModule extends Module {
 
         def fieldGetter(field: FixedSizeField): String = {
           field.typ match {
-            case TimestampField => "self.time.into()"
+            case TimestampField => "Time::or_epoch(self.time).timestamp()"
             case UInt8Field if field.isFlags => "_wire_flags.value"
             case EnumFieldType(_) => s"self.${field.name}"
             case _ if field.isValue => "_wire_value"

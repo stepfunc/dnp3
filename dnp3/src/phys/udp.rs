@@ -337,7 +337,7 @@ mod tests {
     use crate::phys::PhysLayer;
     use crate::util::lifecycle::Enabled;
     use crate::util::test_support::{MASTER_REPLY, OUTSTATION_REQUEST};
-    use dnp3_core::driver::ReceiveConfig;
+    use dnp3_core::master::MasterTransport;
     use std::time::Duration;
 
     const LOCAL: &str = "127.0.0.1:0";
@@ -631,7 +631,7 @@ mod tests {
         >::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
         let mut session = MasterTask::new(
             Enabled::Yes,
-            ReceiveConfig::udp(LinkReadMode::Datagram),
+            MasterTransport::udp(LinkReadMode::Datagram),
             MasterChannelConfig::new(crate::master::MasterConfig::new(
                 EndpointAddress::try_new(1).unwrap(),
             )),

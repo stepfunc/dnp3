@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dnp3_core::driver::{MonotonicTime, Now, Output, ReadStep};
-use dnp3_core::outstation::database::{DatabaseOwner, PreparedDatabase};
+use dnp3_core::outstation::database::{Database, PreparedDatabase};
 use dnp3_core::outstation::Outstation;
 use dnp3_core::outstation::OutstationTransport;
 
@@ -167,8 +167,8 @@ impl ReentrantCallbacks {
 }
 
 impl OutstationApplication for ReentrantCallbacks {
-    fn get_processing_delay_ms(&self) -> u16 {
-        self.touch_db("get_processing_delay_ms");
+    fn processing_delay_ms(&self) -> u16 {
+        self.touch_db("processing_delay_ms");
         0
     }
 
@@ -177,8 +177,8 @@ impl OutstationApplication for ReentrantCallbacks {
         Ok(())
     }
 
-    fn get_application_iin(&self) -> ApplicationIin {
-        self.touch_db("get_application_iin");
+    fn application_iin(&self) -> ApplicationIin {
+        self.touch_db("application_iin");
         ApplicationIin::default()
     }
 
@@ -360,7 +360,7 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
         .keep_alive(None)
         .confirm_timeout(Timeout::from_secs(2).unwrap());
 
-    let mut owner = DatabaseOwner::new(DatabaseConfig::new(EventBufferConfig::all_types(10)));
+    let mut owner = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(10)));
     owner.with_database(|db| {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
         db.add(0, Some(EventClass::Class1), CounterConfig::default());
@@ -377,7 +377,7 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
     });
 
     // the session's access and the callbacks' share the handle's lock
-    let db = DatabaseHandle::from_owner(owner);
+    let db = DatabaseHandle::share(owner);
     let database = PreparedDatabase::new(db.clone());
     let called = Arc::new(Mutex::new(BTreeSet::new()));
     let callbacks = ReentrantCallbacks::new(db.clone(), called.clone());
@@ -474,9 +474,9 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
     assert!(matches!(core.poll(clock.now()), Output::Wait { .. }));
 
     let expected: BTreeSet<&'static str> = [
-        "get_processing_delay_ms",
+        "processing_delay_ms",
         "write_absolute_time",
-        "get_application_iin",
+        "application_iin",
         "cold_restart",
         "warm_restart",
         "freeze_counter",
@@ -524,7 +524,7 @@ fn new_stalled_write_task() -> (
     let config = OutstationConfig::new(address(OUTSTATION), address(MASTER))
         .unsolicited(true)
         .keep_alive(None);
-    let database = DatabaseOwner::new(DatabaseConfig::new(EventBufferConfig::all_types(5)));
+    let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(5)));
     let (setup, handle) = OutstationSetup::new(config, database, DecodeLevel::nothing());
 
     let task = OutstationTask::with_transport(

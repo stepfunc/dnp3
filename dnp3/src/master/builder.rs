@@ -32,7 +32,7 @@ use crate::udp::UdpEndpoint;
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
 use crate::util::lifecycle::Enabled;
-use dnp3_core::driver::ReceiveConfig;
+use dnp3_core::master::MasterTransport;
 
 /// Builds a master on a stream-based channel (TCP, TLS or serial)
 ///
@@ -293,7 +293,7 @@ impl<A: MasterApplication> Setup<A> {
     /// The master task, running a core built with the associations, whose timers start now,
     /// receiving as `receive` says. It's built here, in the first poll of the master's future, so
     /// the future holds the core once
-    fn into_inner(self, receive: ReceiveConfig) -> InnerMasterTask<A> {
+    fn into_inner(self, receive: MasterTransport) -> InnerMasterTask<A> {
         let clock = TokioClock::new();
         let core = Master::new(&self.config.master, receive, self.associations, clock.now());
         InnerMasterTask::with_core(self.enabled, clock, core, self.config, self.rx)
@@ -302,12 +302,12 @@ impl<A: MasterApplication> Setup<A> {
 
 impl PhysLayerKind {
     /// How the master receives on this physical layer
-    fn receive_config(&self) -> ReceiveConfig {
+    fn receive_config(&self) -> MasterTransport {
         match self {
-            Self::Tcp(client) => ReceiveConfig::stream(client.link_error_mode),
+            Self::Tcp(client) => MasterTransport::stream(client.link_error_mode),
             #[cfg(feature = "serial")]
             Self::Serial(..) => crate::serial::receive_config(),
-            Self::Udp(endpoint) => ReceiveConfig::udp(endpoint.read_mode),
+            Self::Udp(endpoint) => MasterTransport::udp(endpoint.read_mode),
         }
     }
 

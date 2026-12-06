@@ -33,7 +33,7 @@ use crate::link::header::{ControlField, Header};
 use crate::link::{test_data, EndpointAddress, LinkReadMode};
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{
-    Add, BinaryInputConfig, DatabaseConfig, DatabaseOwner, EventBufferConfig, EventClass,
+    Add, BinaryInputConfig, Database, DatabaseConfig, EventBufferConfig, EventClass,
 };
 use crate::outstation::session::core::Outstation;
 use crate::transport::writer::Transmission;
@@ -115,8 +115,8 @@ const STREAM: OutstationTransport = OutstationTransport::stream(LinkErrorMode::C
 fn new_core(
     config: &OutstationConfig,
     transport: OutstationTransport,
-) -> Outstation<NullApplication, DatabaseOwner> {
-    let mut db = DatabaseOwner::new(DatabaseConfig::new(EventBufferConfig::all_types(10)));
+) -> Outstation<NullApplication, Database> {
+    let mut db = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(10)));
     db.with_database(|db| {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
     });
@@ -134,7 +134,7 @@ fn new_core(
 /// The transport header and data of every frame of the transmission the core offers at `now`,
 /// written at `now`, with the destination of each
 fn transmission(
-    core: &mut Outstation<NullApplication, DatabaseOwner>,
+    core: &mut Outstation<NullApplication, Database>,
     now: Now,
 ) -> Vec<(Vec<u8>, PhysAddr)> {
     let mut frames = Vec::new();
@@ -155,7 +155,7 @@ fn transmission(
 }
 
 /// The fragment the core transmits next at `now`, in a single frame
-fn response(core: &mut Outstation<NullApplication, DatabaseOwner>, now: Now) -> Vec<u8> {
+fn response(core: &mut Outstation<NullApplication, Database>, now: Now) -> Vec<u8> {
     let frames = transmission(core, now);
     assert_eq!(frames.len(), 1);
     let (header, data) = test_data::user_data(&frames[0].0).expect("a response");
@@ -166,7 +166,7 @@ fn response(core: &mut Outstation<NullApplication, DatabaseOwner>, now: Now) -> 
 /// Feed `bytes` from `source` to the core's read arm while it holds nothing, without stepping
 /// past the read
 fn buffer(
-    core: &mut Outstation<NullApplication, DatabaseOwner>,
+    core: &mut Outstation<NullApplication, Database>,
     now: Now,
     bytes: &[u8],
     source: PhysAddr,
@@ -192,7 +192,7 @@ fn buffer(
 
 /// Feed `request` from the master at `source` to the core's read arm at `now`, and handle it
 fn run_request(
-    core: &mut Outstation<NullApplication, DatabaseOwner>,
+    core: &mut Outstation<NullApplication, Database>,
     now: Now,
     source: PhysAddr,
     request: &[u8],
@@ -211,7 +211,7 @@ fn awaiting_unsolicited_confirm(
     remote: PhysAddr,
     now: Now,
 ) -> (
-    Outstation<NullApplication, DatabaseOwner>,
+    Outstation<NullApplication, Database>,
     (transport::Header, Vec<u8>),
 ) {
     let mut config = base_config();
@@ -317,7 +317,7 @@ fn a_reply_to_one_udp_peer_goes_there_ahead_of_a_retry_to_the_configured_remote(
 
 /// A core that owes the ACK to confirmed user data carrying a request, which it holds until the
 /// ACK is written, and holds part of the frame that follows
-fn owing_an_ack() -> Outstation<NullApplication, DatabaseOwner> {
+fn owing_an_ack() -> Outstation<NullApplication, Database> {
     let now = at(Duration::ZERO);
     let mut core = new_core(&base_config(), STREAM);
     let partial = from_master(REQUEST_LINK_STATUS);
@@ -342,7 +342,7 @@ fn owing_an_ack() -> Outstation<NullApplication, DatabaseOwner> {
 }
 
 /// The read arm asks for new bytes, and the frame they hold is the first it answers
-fn reads_only_new_frames(core: &mut Outstation<NullApplication, DatabaseOwner>) {
+fn reads_only_new_frames(core: &mut Outstation<NullApplication, Database>) {
     let now = at(Duration::ZERO);
     buffer(core, now, &from_master(REQUEST_LINK_STATUS), PhysAddr::NONE);
     let Output::Wait { read, .. } = core.poll(now) else {

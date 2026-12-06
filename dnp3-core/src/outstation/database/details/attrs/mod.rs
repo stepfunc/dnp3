@@ -167,7 +167,7 @@ pub(crate) fn write_attr_list(
         cur.write_u8(len)?;
         for item in items {
             cur.write_u8(item.variation)?;
-            cur.write_u8(item.properties.into())?;
+            cur.write_u8(item.properties.to_u8())?;
         }
         Ok(())
     });

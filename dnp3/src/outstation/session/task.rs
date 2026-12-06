@@ -13,7 +13,7 @@ use dnp3_core::driver::Output;
 use dnp3_core::driver::ReadStep;
 use dnp3_core::driver::Transmit;
 use dnp3_core::driver::Wait;
-use dnp3_core::outstation::database::DatabaseOwner;
+use dnp3_core::outstation::database::Database;
 use dnp3_core::outstation::database::PreparedDatabase;
 use dnp3_core::outstation::OutstationTransport;
 use std::future::Future;
@@ -62,10 +62,10 @@ impl OutstationSetup {
     /// The setup of an outstation with the database of `database`, and the handle that controls it
     pub(crate) fn new(
         config: OutstationConfig,
-        database: DatabaseOwner,
+        database: Database,
         decode_level: DecodeLevel,
     ) -> (Self, OutstationHandle) {
-        let handle = DatabaseHandle::from_owner(database);
+        let handle = DatabaseHandle::share(database);
         let (silent, database_changes) = handle.clone().split();
         // before the handle is published, so the lock this takes is uncontended
         let database = PreparedDatabase::new(silent);

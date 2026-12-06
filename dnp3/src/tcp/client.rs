@@ -322,7 +322,7 @@ mod tests {
     use crate::util::lifecycle::Enabled;
     use crate::util::test_support::NullHandler;
     use crate::util::test_support::{watchdog, Timeline};
-    use dnp3_core::driver::ReceiveConfig;
+    use dnp3_core::master::MasterTransport;
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
     /// Connect as `task` does when it opens, without the session around it
@@ -473,7 +473,7 @@ mod tests {
         let (channel, messages) = MasterChannel::create(config.request_queue_size);
         let task = MasterTask::new(
             Enabled::No,
-            ReceiveConfig::stream(LinkErrorMode::Close),
+            MasterTransport::stream(LinkErrorMode::Close),
             config,
             messages,
         );

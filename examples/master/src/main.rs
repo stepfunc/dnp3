@@ -538,7 +538,10 @@ impl CliHandler {
             "rda" => {
                 // ANCHOR: read_attributes
                 self.association
-                    .read(ReadRequest::new().add_device_attribute(AllAttributes, AttrSet::Default))
+                    .read(
+                        ReadRequest::new()
+                            .add_device_attribute(var::ALL_ATTRIBUTES_REQUEST, AttrSet::Default),
+                    )
                     .await?;
                 // ANCHOR_END: read_attributes
             }
@@ -610,7 +613,7 @@ impl CliHandler {
                         AuthKey::none(),
                         Permissions::default(),
                         0xFFFFFFFF, // indicate that we don't know the size
-                        FileMode::Write,
+                        OpenMode::Write,
                         512,
                     )
                     .await?;
@@ -738,7 +741,7 @@ impl ReadHandler for ExampleApplication {
     async fn begin_fragment(&mut self, read_type: ReadType, header: ResponseHeader) {
         println!(
             "begin fragment: {read_type:?} (broadcast: {})",
-            header.iin.iin1.get_broadcast()
+            header.iin.iin1.broadcast()
         );
     }
 

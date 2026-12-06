@@ -261,7 +261,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         }
 
         // Application-controlled IIN bits (outside DB lock)
-        iin |= self.application.get_application_iin();
+        iin = self.application.application_iin().apply(iin);
 
         iin
     }

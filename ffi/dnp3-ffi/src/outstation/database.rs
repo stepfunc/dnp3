@@ -94,9 +94,11 @@ macro_rules! implement_database_point_operations {
             options: ffi::UpdateOptions,
         ) -> bool {
             if let Some(database) = database.as_mut() {
-                return database
-                    .update(value.index, &<$lib_point_type>::from(value), options.into())
-                    .into();
+                return database.update(
+                    value.index,
+                    &<$lib_point_type>::from(value),
+                    options.into(),
+                ) != UpdateInfo::NoPoint;
             }
             false
         }
@@ -108,7 +110,7 @@ macro_rules! implement_database_point_operations {
         ) -> ffi::UpdateInfo {
             if let Some(database) = database.as_mut() {
                 return database
-                    .update2(value.index, &<$lib_point_type>::from(value), options.into())
+                    .update(value.index, &<$lib_point_type>::from(value), options.into())
                     .into();
             }
             ffi::UpdateInfoFields::default().into()
@@ -294,7 +296,7 @@ pub(crate) unsafe fn database_update_octet_string(
     if let Some(database) = database.as_mut() {
         if let Some(value) = value.as_ref() {
             if let Some(value) = value.into() {
-                return database.update(index, &value, options.into());
+                return database.update(index, &value, options.into()) != UpdateInfo::NoPoint;
             }
         }
     }
@@ -310,7 +312,7 @@ pub(crate) unsafe fn database_update_octet_string_2(
     if let Some(database) = database.as_mut() {
         if let Some(value) = value.as_ref() {
             if let Some(value) = value.into() {
-                return database.update2(index, &value, options.into()).into();
+                return database.update(index, &value, options.into()).into();
             }
         }
     }

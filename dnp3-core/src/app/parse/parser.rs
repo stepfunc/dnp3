@@ -158,10 +158,8 @@ impl<'a> ParsedFragment<'a> {
 
         let control = ControlField::parse(&mut cursor)?;
         let raw_func = cursor.read_u8()?;
-        let function = match FunctionCode::from(raw_func) {
-            None => return Err(HeaderParseError::UnknownFunction(control.seq, raw_func)),
-            Some(x) => x,
-        };
+        let function = FunctionCode::try_from(raw_func)
+            .map_err(|raw| HeaderParseError::UnknownFunction(control.seq, raw))?;
         let kind = match ResponseFunction::from_function(function) {
             Some(function) => FragmentKind::Response(function, Iin::parse(&mut cursor)?),
             None => FragmentKind::Request(function),
@@ -700,10 +698,7 @@ impl Variation {
 impl QualifierCode {
     pub(crate) fn parse(cursor: &mut ReadCursor) -> Result<QualifierCode, ObjectParseError> {
         let x = cursor.read_u8()?;
-        match Self::from(x) {
-            Some(qc) => Ok(qc),
-            None => Err(ObjectParseError::UnknownQualifier(x)),
-        }
+        Self::try_from(x).map_err(ObjectParseError::UnknownQualifier)
     }
 }
 
@@ -1553,7 +1548,7 @@ mod test {
     #[test]
     fn every_function_code_parses_as_a_request_or_a_response() {
         for raw in 0..=u8::MAX {
-            let Some(function) = FunctionCode::from(raw) else {
+            let Some(function) = FunctionCode::try_from(raw).ok() else {
                 let fragment = [0xC5, raw, 0xAA, 0x55];
                 assert_eq!(
                     parse_header(&fragment).err(),

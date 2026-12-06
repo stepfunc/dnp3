@@ -265,7 +265,7 @@ fn update(db: &mut Database, kind: Kind, index: u16, x: &Sample, options: Update
         }
         Kind::OctetString => db.update(index, &OctetString::new(&x.bytes).unwrap(), options),
     };
-    assert!(updated);
+    assert_ne!(updated, UpdateInfo::NoPoint);
 }
 
 fn add(db: &mut Database, x: &Point) -> bool {

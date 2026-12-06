@@ -141,11 +141,11 @@ impl MockOutstationApplication {
 }
 
 impl OutstationApplication for MockOutstationApplication {
-    fn get_processing_delay_ms(&self) -> u16 {
+    fn processing_delay_ms(&self) -> u16 {
         self.data.lock().unwrap().processing_delay
     }
 
-    fn get_application_iin(&self) -> ApplicationIin {
+    fn application_iin(&self) -> ApplicationIin {
         self.data().application_iin
     }
 

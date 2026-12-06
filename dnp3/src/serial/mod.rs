@@ -7,7 +7,7 @@
 use tokio_serial::SerialStream;
 
 use crate::link::LinkErrorMode;
-use dnp3_core::driver::ReceiveConfig;
+use dnp3_core::master::MasterTransport;
 
 /// Number of data bits per character
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -212,6 +212,6 @@ pub enum PortState {
 pub(crate) const LINK_ERROR_MODE: LinkErrorMode = LinkErrorMode::Discard;
 
 /// How a serial port is received: as a stream whose link layer discards malformed frames
-pub(crate) const fn receive_config() -> ReceiveConfig {
-    ReceiveConfig::stream(LINK_ERROR_MODE)
+pub(crate) const fn receive_config() -> MasterTransport {
+    MasterTransport::stream(LINK_ERROR_MODE)
 }

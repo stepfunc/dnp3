@@ -32,15 +32,16 @@ use crate::master::tests::harness::{
 };
 use crate::master::{
     AssociationErrorKind, AssociationHandle, AuthKey, BlockNumber, CommandError, CommandMode,
-    DeadBandHeader, FileCredentials, FileError, FileErrorKind, FileHandle, FileMode,
-    FileReadConfig, MasterChannel, MasterChannelConfig, MasterConfig, OpenFile, PollErrorKind,
-    ReadRequest, Request, TaskError, TaskErrorKind, TaskType, TimeSyncError, TimeSyncProcedure,
+    DeadBandHeader, FileCredentials, FileError, FileHandle, FileReadConfig, MasterChannel,
+    MasterChannelConfig, MasterConfig, OpenFile, OpenMode, PollErrorKind, ReadRequest, Request,
+    TaskError, TaskErrorKind, TaskType, TimeSyncError, TimeSyncProcedure,
 };
 use crate::phys::PhysLayer;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::test_support::{poll_once, quiet, watchdog};
-use dnp3_core::driver::{EndReason, IoFault, ReceiveConfig};
+use dnp3_core::driver::{EndReason, IoFault};
+use dnp3_core::master::MasterTransport;
 
 /// Fragments that aren't valid responses: one too short for the IIN, and a solicited response with
 /// the UNS bit
@@ -659,7 +660,7 @@ async fn shutdown_during_a_stalled_write_ends_the_session_without_a_link_error()
         let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
         let mut task = MasterTask::new(
             Enabled::Yes,
-            ReceiveConfig::stream(LinkErrorMode::Close),
+            MasterTransport::stream(LinkErrorMode::Close),
             MasterChannelConfig::new(MasterConfig::new(endpoint(1))),
             rx,
         );
@@ -937,7 +938,7 @@ impl Kind {
                             AuthKey::new(OPEN_AUTH_KEY),
                             open_permissions(),
                             OPEN_FILE_SIZE,
-                            FileMode::Append,
+                            OpenMode::Append,
                             OPEN_MAX_BLOCK_SIZE,
                         )
                         .await,
@@ -967,28 +968,21 @@ impl Kind {
     }
 }
 
-// catches a handle that puts a mode that can't open a file on the wire: `Null` is the code of
-// requests that aren't OPENs, and a reserved value isn't a mode the standard defines
+// catches a handle that sends a request expecting an empty response with a function code whose
+// response isn't empty, such as a READ, whose response the task would then reject
 #[tokio::test(start_paused = true)]
-async fn opening_a_file_in_a_mode_that_cannot_open_one_fails_without_sending_it() {
+async fn an_empty_response_request_with_another_function_fails_without_sending_it() {
     watchdog(async {
         let mut harness = LinkHarness::new().await;
-        for mode in [FileMode::Null, FileMode::Reserved(4)] {
+        for function in [FunctionCode::Read, FunctionCode::ColdRestart] {
             let result = harness
                 .association
-                .open_file(
-                    OPEN_PATH,
-                    AuthKey::new(OPEN_AUTH_KEY),
-                    open_permissions(),
-                    OPEN_FILE_SIZE,
-                    mode,
-                    OPEN_MAX_BLOCK_SIZE,
-                )
+                .send_and_expect_empty_response(function, Request::new())
                 .await;
             assert_eq!(
                 result.map_err(|err| err.kind()),
-                Err(FileErrorKind::Task(TaskErrorKind::BadEncoding)),
-                "{mode:?}"
+                Err(TaskErrorKind::BadEncoding),
+                "{function:?}"
             );
         }
         harness.expect_silence_for(Duration::from_secs(1)).await;

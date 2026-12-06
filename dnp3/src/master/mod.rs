@@ -9,10 +9,10 @@ pub use dnp3_core::master::{
     AssociationConfig, AssociationError, AssociationErrorKind, AuthKey, BlockNumber, Classes,
     CommandBuilder, CommandError, CommandErrorKind, CommandHeaders, CommandMode, CommandSupport,
     DeadBandHeader, EventClasses, FailedBlockIncrement, FileAction, FileCredentials, FileError,
-    FileErrorKind, FileHandle, FileInfo, FileMode, FileReadConfig, FileReader, HeaderInfo,
-    MasterApplication, MasterConfig, NoReader, OpenFile, PollError, PollErrorKind, ReadHandler,
-    ReadRequest, ReadType, Request, TaskError, TaskErrorKind, TaskType, TimeSyncError,
-    TimeSyncErrorKind, TimeSyncProcedure,
+    FileErrorKind, FileHandle, FileInfo, FileReadConfig, FileReader, HeaderInfo, MasterApplication,
+    MasterConfig, NoReader, OpenFile, OpenMode, PollError, PollErrorKind, ReadHandler, ReadRequest,
+    ReadType, Request, TaskError, TaskErrorKind, TaskType, TimeSyncError, TimeSyncErrorKind,
+    TimeSyncProcedure,
 };
 
 pub use builder::*;

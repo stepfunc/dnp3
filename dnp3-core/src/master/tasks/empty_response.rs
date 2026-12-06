@@ -8,10 +8,88 @@ use crate::app::format::write::HeaderWriter;
 use crate::app::parse::parser::Response;
 use crate::app::FunctionCode;
 use crate::master::completion::Completions;
-use crate::master::error::TaskErrorDetail;
+use crate::master::error::{BadEncoding, TaskError, TaskErrorDetail};
 use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::MasterApplication;
 use crate::master::{Request, TaskType};
+
+/// A function code whose response carries no objects: a request that expects an empty response
+/// is sent with one
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EmptyResponseFunction {
+    /// [`FunctionCode::Write`], whose response is empty unless it writes a file's data
+    Write,
+    /// [`FunctionCode::ImmediateFreeze`]
+    ImmediateFreeze,
+    /// [`FunctionCode::FreezeClear`]
+    FreezeClear,
+    /// [`FunctionCode::FreezeAtTime`]
+    FreezeAtTime,
+    /// [`FunctionCode::InitializeData`], which is obsolete
+    InitializeData,
+    /// [`FunctionCode::InitializeApplication`]
+    InitializeApplication,
+    /// [`FunctionCode::StartApplication`]
+    StartApplication,
+    /// [`FunctionCode::StopApplication`]
+    StopApplication,
+    /// [`FunctionCode::EnableUnsolicited`]
+    EnableUnsolicited,
+    /// [`FunctionCode::DisableUnsolicited`]
+    DisableUnsolicited,
+    /// [`FunctionCode::AssignClass`]
+    AssignClass,
+    /// [`FunctionCode::RecordCurrentTime`]
+    RecordCurrentTime,
+}
+
+impl EmptyResponseFunction {
+    /// The function code
+    pub(crate) fn function(self) -> FunctionCode {
+        match self {
+            Self::Write => FunctionCode::Write,
+            Self::ImmediateFreeze => FunctionCode::ImmediateFreeze,
+            Self::FreezeClear => FunctionCode::FreezeClear,
+            Self::FreezeAtTime => FunctionCode::FreezeAtTime,
+            Self::InitializeData => FunctionCode::InitializeData,
+            Self::InitializeApplication => FunctionCode::InitializeApplication,
+            Self::StartApplication => FunctionCode::StartApplication,
+            Self::StopApplication => FunctionCode::StopApplication,
+            Self::EnableUnsolicited => FunctionCode::EnableUnsolicited,
+            Self::DisableUnsolicited => FunctionCode::DisableUnsolicited,
+            Self::AssignClass => FunctionCode::AssignClass,
+            Self::RecordCurrentTime => FunctionCode::RecordCurrentTime,
+        }
+    }
+}
+
+/// The function code, if its response is empty, or the error a request that expects an empty
+/// response fails with when sent with another, which is the error of a request that can't be
+/// encoded
+impl TryFrom<FunctionCode> for EmptyResponseFunction {
+    type Error = TaskError;
+
+    fn try_from(function: FunctionCode) -> Result<Self, TaskError> {
+        match function {
+            FunctionCode::Write => Ok(Self::Write),
+            FunctionCode::ImmediateFreeze => Ok(Self::ImmediateFreeze),
+            FunctionCode::FreezeClear => Ok(Self::FreezeClear),
+            FunctionCode::FreezeAtTime => Ok(Self::FreezeAtTime),
+            FunctionCode::InitializeData => Ok(Self::InitializeData),
+            FunctionCode::InitializeApplication => Ok(Self::InitializeApplication),
+            FunctionCode::StartApplication => Ok(Self::StartApplication),
+            FunctionCode::StopApplication => Ok(Self::StopApplication),
+            FunctionCode::EnableUnsolicited => Ok(Self::EnableUnsolicited),
+            FunctionCode::DisableUnsolicited => Ok(Self::DisableUnsolicited),
+            FunctionCode::AssignClass => Ok(Self::AssignClass),
+            FunctionCode::RecordCurrentTime => Ok(Self::RecordCurrentTime),
+            other => {
+                Err(TaskErrorDetail::BadEncoding(BadEncoding::EmptyResponseFunction(other)).into())
+            }
+        }
+    }
+}
 
 /// Any request whose response has no object headers
 pub(crate) struct EmptyResponseRequest {
@@ -20,8 +98,11 @@ pub(crate) struct EmptyResponseRequest {
 }
 
 impl EmptyResponseRequest {
-    pub(crate) fn new(function: FunctionCode, request: Request) -> Self {
-        Self { function, request }
+    pub(crate) fn new(function: EmptyResponseFunction, request: Request) -> Self {
+        Self {
+            function: function.function(),
+            request,
+        }
     }
 }
 

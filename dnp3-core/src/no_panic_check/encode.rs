@@ -72,7 +72,8 @@ use crate::master::tasks::restart::RestartType;
 use crate::master::tasks::OneShotRequest;
 use crate::master::{
     AuthKey, BlockNumber, Classes, CommandBuilder, CommandHeaders, CommandSupport, DeadBandHeader,
-    EventClasses, FileCredentials, FileHandle, FileMode, OpenMode, ReadRequest, Request,
+    EmptyResponseFunction, EventClasses, FileCredentials, FileHandle, FileMode, OpenMode,
+    ReadRequest, Request,
 };
 use crate::outstation::FreezeInterval;
 use crate::transport::writer::{Formatted, FrameFormatter, Transmission};
@@ -515,7 +516,7 @@ fn encoders(source: &mut Source) {
     }
 
     let control = AppControlField::from(source.u8());
-    let function = FunctionCode::from(source.u8()).unwrap_or(FunctionCode::Confirm);
+    let function = FunctionCode::try_from(source.u8()).unwrap_or(FunctionCode::Confirm);
     request_header(control, function, &mut source.buffer());
 
     read_request(&read(source), &mut source.buffer());
@@ -530,7 +531,9 @@ fn encoders(source: &mut Source) {
 
     let dead_bands = DeadBandsRequest::new(source.many(dead_band_header));
     one_shot(&dead_bands, &mut source.buffer());
-    let function = FunctionCode::from(source.u8()).unwrap_or(FunctionCode::Write);
+    let function = FunctionCode::try_from(source.u8()).unwrap_or(FunctionCode::Write);
+    let function =
+        EmptyResponseFunction::try_from(function).unwrap_or(EmptyResponseFunction::Write);
     let generic = EmptyResponseRequest::new(function, request(source));
     one_shot(&generic, &mut source.buffer());
     let restart = if source.bool() {

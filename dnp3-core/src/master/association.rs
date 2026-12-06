@@ -22,7 +22,7 @@ use crate::app::{Period, Sequence, Timeout};
 use crate::link::EndpointAddress;
 use crate::master::completion::Completions;
 use crate::master::error::{
-    AssociationErrorDetail, PollErrorDetail, Refused, TaskErrorDetail, TimeSyncErrorDetail,
+    AssociationErrorDetail, PollErrorDetail, TaskError, TaskErrorDetail, TimeSyncErrorDetail,
 };
 use crate::master::extract::{extract_measurements, Delivered, ProcessableResponse};
 use crate::master::poll::{ActivePoll, PollId, PollMap, PollRun};
@@ -606,20 +606,20 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
     }
 
     pub(crate) fn process_iin(&mut self, iin: Iin) {
-        if iin.iin1.get_device_restart() {
+        if iin.iin1.device_restart() {
             self.on_restart_iin_observed()
         }
-        if iin.iin1.get_need_time() {
+        if iin.iin1.need_time() {
             self.on_need_time_observed();
         }
-        if iin.iin2.get_event_buffer_overflow() {
+        if iin.iin2.event_buffer_overflow() {
             self.on_event_buffer_overflow_observed();
         }
 
         // Check events
-        self.events_available.class1 = iin.iin1.get_class_1_events();
-        self.events_available.class2 = iin.iin1.get_class_2_events();
-        self.events_available.class3 = iin.iin1.get_class_3_events();
+        self.events_available.class1 = iin.iin1.class_1_events();
+        self.events_available.class2 = iin.iin1.class_2_events();
+        self.events_available.class3 = iin.iin1.class_3_events();
         if self.events_to_scan().any() && self.auto_tasks.event_scan.demand() {
             tracing::info!("scheduled auto event scan");
         }
@@ -1266,31 +1266,34 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         &mut self,
         address: EndpointAddress,
         task: QueuedTask<A, S>,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), TaskError> {
         match self.admit(address) {
             Ok(association) => {
                 association.request_queue.push_back(task);
                 Ok(())
             }
-            Err(refused) => {
-                task.on_task_error(refused.task_error(address));
-                Err(refused)
+            Err(err) => {
+                task.on_task_error(err);
+                Err(err.into())
             }
         }
     }
 
     /// The association with `address`, if it can queue another user request: the master must be
     /// communicating, and the association's queue have room
-    fn admit(&mut self, address: EndpointAddress) -> Result<&mut Association<A, S>, Refused> {
+    fn admit(
+        &mut self,
+        address: EndpointAddress,
+    ) -> Result<&mut Association<A, S>, TaskErrorDetail> {
         let association = self
             .map
             .get_mut(&address)
-            .ok_or(Refused::NoSuchAssociation)?;
+            .ok_or(TaskErrorDetail::NoSuchAssociation(address))?;
         if self.lifecycle != Lifecycle::Online {
-            return Err(Refused::NoConnection);
+            return Err(TaskErrorDetail::NoConnection);
         }
         if association.is_full() {
-            return Err(Refused::TooManyRequests);
+            return Err(TaskErrorDetail::TooManyRequests);
         }
         Ok(association)
     }

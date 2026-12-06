@@ -35,13 +35,16 @@ class EnumModule(enums: List[EnumModel]) extends Module {
       model.values.flatMap(v => s"///  ${v.comment} (value == ${model.render(v.value)})".eol ++ s"${v.name},".eol).iterator
     }
 
-    def fromValueToOption: Iterator[String] = {
-      "/// try to create the enum from the underlying value, returning None".eol ++
-      "/// if the specified value is undefined".eol ++
-      bracket("pub fn from(x: u8) -> Option<Self>") {
-        bracket("match x") {
-          model.values.iterator.map(v => s"${model.render(v.value)} => Some(${model.name}::${v.name}),") ++ "_ => None,".eol
-        }
+    def tryFromValue: Iterator[String] = {
+      s"/// The ${model.name} whose underlying value is the byte, or the byte itself if it names none".eol ++
+      bracket(s"impl TryFrom<u8> for ${model.name}") {
+        "type Error = u8;".eol ++
+          space ++
+          bracket("fn try_from(x: u8) -> Result<Self, u8>") {
+            bracket("match x") {
+              model.values.iterator.map(v => s"${model.render(v.value)} => Ok(${model.name}::${v.name}),") ++ "_ => Err(x),".eol
+            }
+          }
       }
     }
 
@@ -73,11 +76,7 @@ class EnumModule(enums: List[EnumModel]) extends Module {
 
     def enumDefinition : Iterator[String] = {
 
-      def derives = if(model.implOrd) {
-        "#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]"
-      } else {
-        "#[derive(Copy, Clone, Debug, PartialEq, Eq)]"
-      }
+      def derives = "#[derive(Copy, Clone, Debug, PartialEq, Eq)]"
 
       model.comments.map(commented).iterator ++
         derives.eol ++
@@ -104,14 +103,17 @@ class EnumModule(enums: List[EnumModel]) extends Module {
 
     def enumImpl : Iterator[String] = {
       bracket(s"impl ${model.name}") {
-        (if(model.captureUnknownValues) fromValue else fromValueToOption) ++
-          space ++
+        (if(model.captureUnknownValues) fromValue ++ space else Iterator.empty) ++
           asValue ++
           write
       }
     }
 
-    enumDefinition ++ space ++ enumImpl
+    def conversions : Iterator[String] = {
+      if(model.captureUnknownValues) Iterator.empty else space ++ tryFromValue
+    }
+
+    enumDefinition ++ space ++ enumImpl ++ conversions
   }
 
   // rustfmt-clean: blank lines carry no indentation and no blank line follows the last enum

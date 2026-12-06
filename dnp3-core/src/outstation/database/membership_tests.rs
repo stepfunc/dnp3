@@ -205,7 +205,7 @@ impl Model {
 /// update a binary input's state and flags without an event, returning whether it exists
 fn update_binary(db: &mut Database, index: u16, state: bool, flags: u8) -> bool {
     let value = BinaryInput::new(state, Flags::new(flags), Time::synchronized(0));
-    db.update(index, &value, UpdateOptions::no_event())
+    db.update(index, &value, UpdateOptions::no_event()) != UpdateInfo::NoPoint
 }
 
 fn request(reads: &[Read]) -> Vec<u8> {

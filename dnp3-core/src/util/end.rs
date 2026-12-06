@@ -40,12 +40,6 @@ impl core::fmt::Display for EndReason {
 // the fault a link or I/O failure carries is in the text, so it isn't also a source
 impl core::error::Error for EndReason {}
 
-impl From<LinkFault> for EndReason {
-    fn from(fault: LinkFault) -> Self {
-        EndReason::Link(fault)
-    }
-}
-
 /// An I/O failure of the underlying channel, including the channel closing
 ///
 /// Opaque, so that new causes are additive. Without the `std` feature, nothing can create one: a
@@ -81,12 +75,5 @@ impl core::error::Error for IoFault {}
 impl From<std::io::ErrorKind> for IoFault {
     fn from(kind: std::io::ErrorKind) -> Self {
         Self(kind)
-    }
-}
-
-#[cfg(feature = "std")]
-impl From<std::io::Error> for EndReason {
-    fn from(err: std::io::Error) -> Self {
-        EndReason::Io(err.kind().into())
     }
 }

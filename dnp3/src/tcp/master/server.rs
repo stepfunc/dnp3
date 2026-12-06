@@ -27,7 +27,7 @@ use crate::tcp::{ServerHandle, TcpServer};
 use crate::util::lifecycle::{Enabled, RunError};
 use crate::util::shutdown::ShutdownListener;
 use dnp3_core::driver::LinkIdentity;
-use dnp3_core::driver::ReceiveConfig;
+use dnp3_core::master::MasterTransport;
 
 /// Configuration that controls how the server performs remote link identification
 #[derive(Copy, Clone, Debug)]
@@ -558,7 +558,7 @@ impl<A: MasterApplication> SessionTask<A> {
         identity: Option<LinkIdentity>,
     ) -> (Self, MasterChannel<A>) {
         let (channel, rx) = MasterChannel::create(accept.config.request_queue_size);
-        let receive = ReceiveConfig::stream(accept.link_error_mode);
+        let receive = MasterTransport::stream(accept.link_error_mode);
         let task = MasterTask::new(Enabled::No, receive, accept.config, rx);
         let task = Self {
             phys,
@@ -1154,20 +1154,20 @@ mod tests {
         (result, phys)
     }
 
+    /// The source and destination an identity holds, the fields the server reads from it
+    fn addresses(identity: LinkIdentity) -> (u16, u16) {
+        (identity.source(), identity.destination())
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_header_split_across_reads_is_identified_like_one_read() {
         watchdog(async {
             let (whole, _) = identify_from(&[&OUTSTATION_REQUEST]).await;
             let (split, _) =
                 identify_from(&[&OUTSTATION_REQUEST[..4], &OUTSTATION_REQUEST[4..]]).await;
-            let whole = whole.unwrap();
-            assert_eq!(
-                whole,
-                LinkIdentity::from_header(&OUTSTATION_REQUEST).unwrap()
-            );
-            assert_eq!(whole.source(), 1024);
-            assert_eq!(whole.destination(), 1);
-            assert_eq!(split.unwrap(), whole);
+            let whole = addresses(whole.unwrap());
+            assert_eq!(whole, (1024, 1));
+            assert_eq!(addresses(split.unwrap()), whole);
         })
         .await;
     }
@@ -1187,10 +1187,7 @@ mod tests {
             let trailing = [0xAA, 0xBB, 0xCC];
             let (result, mut phys) =
                 identify_from(&[&[OUTSTATION_REQUEST.as_slice(), &trailing].concat()]).await;
-            assert_eq!(
-                result.unwrap(),
-                LinkIdentity::from_header(&OUTSTATION_REQUEST).unwrap()
-            );
+            assert_eq!(addresses(result.unwrap()), (1024, 1));
             let mut buffer = [0; 16];
             let (count, _) = phys
                 .read(&mut buffer, PhysDecodeLevel::Nothing)

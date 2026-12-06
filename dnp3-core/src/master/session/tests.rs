@@ -37,7 +37,7 @@ use crate::link::{test_data, EndpointAddress, LinkErrorMode};
 use crate::master::association::AssociationConfig;
 use crate::master::completion::Completions;
 use crate::master::error::{
-    BadEncoding, CommandError, PollErrorDetail, Refused, TaskErrorDetail, TimeSyncError,
+    BadEncoding, CommandError, PollErrorDetail, TaskErrorDetail, TimeSyncError,
 };
 use crate::master::poll::PollId;
 use crate::master::request::{
@@ -49,12 +49,12 @@ use crate::master::test_fixtures::{null, test_result, NullHandler, TestCompletio
 use crate::master::tests::harness::requests::{
     delay_measure_response, empty_response, free_format_response,
 };
+use crate::master::MasterTransport;
 use crate::master::{
     BlockNumber, FileAction, FileError, FileHandle, FileReadConfig, FileReader, MasterApplication,
     MasterConfig, NoReader, ReadHandler, ReadType, TaskError, TaskType,
 };
 use crate::phys::PhysAddr;
-use crate::transport::reader::ReceiveConfig;
 use crate::transport::sequence::Sequence as TransportSequence;
 use crate::transport::writer::{Chunk, Transmission};
 use crate::util::clock::{MonotonicTime, Now};
@@ -104,8 +104,8 @@ impl TestClock {
 }
 
 /// How a UDP master receives
-fn udp() -> ReceiveConfig {
-    ReceiveConfig::udp(LinkReadMode::Datagram)
+fn udp() -> MasterTransport {
+    MasterTransport::udp(LinkReadMode::Datagram)
 }
 
 /// The master's configuration: requests fit one frame
@@ -1420,7 +1420,7 @@ fn a_request_refused_when_queued_completes_at_once_without_task_callbacks() {
     assert_eq!(log.take(), []);
     assert_eq!(
         core.read(OUTSTATION, class0(), log.task_sink("full")),
-        Err(Refused::TooManyRequests)
+        Err(TaskErrorDetail::TooManyRequests.into())
     );
     assert_eq!(
         log.take(),
@@ -1430,7 +1430,7 @@ fn a_request_refused_when_queued_completes_at_once_without_task_callbacks() {
     core.abandon();
     assert_eq!(
         core.read(OUTSTATION, class0(), log.task_sink("offline")),
-        Err(Refused::NoConnection)
+        Err(TaskErrorDetail::NoConnection.into())
     );
     assert_eq!(
         log.take(),
@@ -1438,7 +1438,7 @@ fn a_request_refused_when_queued_completes_at_once_without_task_callbacks() {
     );
     assert_eq!(
         core.read(unknown, class0(), log.task_sink("unknown")),
-        Err(Refused::NoSuchAssociation)
+        Err(TaskErrorDetail::NoSuchAssociation(unknown).into())
     );
     assert_eq!(
         log.take(),
@@ -1464,12 +1464,12 @@ fn a_file_read_refused_when_queued_tells_its_reader_once_why() {
 
     assert_eq!(
         core.read_file(unknown, "f".to_string(), config, None, log.reader("file")),
-        Err(Refused::NoSuchAssociation)
+        Err(TaskErrorDetail::NoSuchAssociation(unknown).into())
     );
     let done = log.directory_sink("dir");
     assert_eq!(
         core.read_directory(unknown, "d".to_string(), dir_config, None, done),
-        Err(Refused::NoSuchAssociation)
+        Err(TaskErrorDetail::NoSuchAssociation(unknown).into())
     );
     let err = FileError::from(TaskErrorDetail::NoSuchAssociation(unknown));
     assert_eq!(
@@ -1486,12 +1486,12 @@ fn a_file_read_refused_when_queued_tells_its_reader_once_why() {
             None,
             log.reader("file")
         ),
-        Err(Refused::NoConnection)
+        Err(TaskErrorDetail::NoConnection.into())
     );
     let done = log.directory_sink("dir");
     assert_eq!(
         core.read_directory(OUTSTATION, "d".to_string(), dir_config, None, done),
-        Err(Refused::NoConnection)
+        Err(TaskErrorDetail::NoConnection.into())
     );
     let err = FileError::from(TaskErrorDetail::NoConnection);
     assert_eq!(
@@ -1590,7 +1590,7 @@ fn between_sessions_the_core_waits_without_a_deadline_refuses_requests_and_ignor
     assert_eq!(poll(&mut core, overdue), Polled::Wait(None));
     assert_eq!(
         core.read(OUTSTATION, class0(), log.task_sink("read")),
-        Err(Refused::NoConnection)
+        Err(TaskErrorDetail::NoConnection.into())
     );
     let frames = response_frames(
         OUTSTATION,
@@ -1948,7 +1948,7 @@ fn a_session_that_ends_mid_request_fails_it_and_the_next_session_starts_over() {
     assert!(write_frame(&mut core, START).1);
 
     #[cfg(feature = "std")]
-    let lost = EndReason::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+    let lost = EndReason::Io(std::io::ErrorKind::ConnectionReset.into());
     #[cfg(not(feature = "std"))]
     let lost = EndReason::Disconnected;
     core.end_session(lost, START.monotonic);
@@ -2172,7 +2172,7 @@ fn between_sessions_the_read_arm_reads_and_discards_without_replying_or_closing(
         |core| core.end_session(EndReason::Disabled, START.monotonic);
     for end_session in [abandon, end] {
         let master = master_config();
-        let receive = ReceiveConfig::stream(LinkErrorMode::Close);
+        let receive = MasterTransport::stream(LinkErrorMode::Close);
         let mut core: Master<_, TestCompletions> =
             Master::new(&master, receive, MasterSetup::new(), START.monotonic);
         let whole = offline_space(&mut core);

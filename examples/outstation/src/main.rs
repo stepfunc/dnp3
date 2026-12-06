@@ -634,7 +634,7 @@ impl ExampleOutstationApplication {
 
 impl OutstationApplication for ExampleOutstationApplication {
     // ANCHOR: time_sync
-    fn get_application_iin(&self) -> ApplicationIin {
+    fn application_iin(&self) -> ApplicationIin {
         ApplicationIin {
             need_time: self.need_time,
             ..Default::default()

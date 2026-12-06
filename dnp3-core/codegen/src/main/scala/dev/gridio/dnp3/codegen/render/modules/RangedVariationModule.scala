@@ -148,14 +148,20 @@ object RangedVariationModule extends Module {
 
       val isEvent = v.parent.groupType.isEvent;
 
-      def simpleExtract(v: Variation): Iterator[String] = {
+      def extract(v: Variation, conversion: String): Iterator[String] = {
         bracket(s"RangedVariation::${v.name}(seq) =>") {
           parenSemi(s"handler.handle_${getMeasName(v)}") {
             s"HeaderInfo::new(self.variation(), qualifier, ${isEvent}, ${v.hasFlags}),".eol ++
-            "&mut seq.iter().map(|(v,i)| (v.into(), i))".eol
+            s"&mut seq.iter().map(|(v,i)| (${conversion}, i))".eol
           } ++ "true".eol
         }
       }
+
+      def simpleExtract(v: Variation): Iterator[String] = extract(v, "v.into()")
+
+      // a packed state carries no flags or time, which the measurement's constructor fills in
+      def packedExtract(v: Variation, measurement: String): Iterator[String] =
+        extract(v, s"crate::app::measurement::${measurement}::packed(v)")
 
       def notSupported = bracket(s"RangedVariation::${v.name} =>") {
         "false // extraction not supported".eol
@@ -172,9 +178,9 @@ object RangedVariationModule extends Module {
             "false // internal indications".eol
           }
         }
-        case Group1Var1 => simpleExtract(v)
-        case Group10Var1 => simpleExtract(v)
-        case _ : DoubleBitField => simpleExtract(v)
+        case Group1Var1 => packedExtract(v, "BinaryInput")
+        case Group10Var1 => packedExtract(v, "BinaryOutputStatus")
+        case _ : DoubleBitField => packedExtract(v, "DoubleBitBinaryInput")
         case _ : FixedSize => simpleExtract(v)
         case Group110AnyVar => {
           bracket(s"RangedVariation::${v.parent.name}VarX(_,seq) =>") {

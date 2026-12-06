@@ -7,7 +7,9 @@
 use crate::driver::token::PollOutcome;
 use crate::link::parser::LinkIdentity;
 use crate::master::AssociationError;
+use crate::master::EmptyResponseFunction;
 use crate::master::MasterSetup;
+use crate::master::MasterTransport;
 use crate::master::PollError;
 use crate::phys::PhysAddr;
 use alloc::boxed::Box;
@@ -20,13 +22,13 @@ use tracing::Span;
 
 use super::phase::Phase;
 use crate::app::parse::options::ParseOptions;
-use crate::app::{FunctionCode, Period};
+use crate::app::Period;
 use crate::decode::DecodeLevel;
 use crate::driver::token::{Core, Input, Output, Role};
 use crate::link::{EndpointAddress, LinkRole};
 use crate::master::association::{AssociationConfig, AssociationMap};
 use crate::master::completion::Completions;
-use crate::master::error::{CommandError, PollErrorDetail, Refused, TimeSyncError};
+use crate::master::error::{CommandError, PollErrorDetail, TimeSyncError};
 use crate::master::poll::PollId;
 use crate::master::request::{
     CommandHeaders, CommandMode, PollRequest, ReadRequest, TimeSyncProcedure,
@@ -49,7 +51,7 @@ use crate::master::{
     AuthKey, BlockNumber, DeadBandHeader, FileCredentials, FileError, FileHandle, FileInfo,
     FileReadConfig, MasterApplication, MasterConfig, OpenFile, Request, TaskError,
 };
-use crate::transport::reader::{ReceiveConfig, Stack};
+use crate::transport::reader::Stack;
 #[cfg(test)]
 use crate::transport::writer::Transmission;
 use crate::transport::FragmentAddr;
@@ -89,12 +91,12 @@ impl<A: MasterApplication, S: Completions> core::fmt::Debug for Master<A, S> {
 }
 
 impl<A: MasterApplication, S: Completions> Master<A, S> {
-    /// A master with `config`'s address, buffers and parsing, receiving as `receive` says, and
-    /// the associations of `setup` with their polls, whose timers start at `now`, logging nothing
-    /// until [`Self::set_decode_level`]
+    /// A master with `config`'s address, buffers and parsing, reaching its outstations over
+    /// `transport`, and the associations of `setup` with their polls, whose timers start at `now`,
+    /// logging nothing until [`Self::set_decode_level`]
     pub fn new(
         config: &MasterConfig,
-        receive: ReceiveConfig,
+        transport: MasterTransport,
         setup: MasterSetup<A, S>,
         now: MonotonicTime,
     ) -> Self {
@@ -103,7 +105,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
             phase: Phase::new(),
             tx: config.tx_buffer_size.create_buffer(),
             stack: Stack::new(
-                receive,
+                transport.receive(),
                 LinkRole::Master,
                 config.master_address,
                 config.rx_buffer_size.value(),
@@ -242,7 +244,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         address: EndpointAddress,
         request: ReadRequest,
         done: S::Sink<Result<(), TaskError>>,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), TaskError> {
         let task = SingleReadTask::new(request, done);
         self.associations.enqueue(address, Task::from(task).into())
     }
@@ -256,7 +258,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         request: ReadRequest,
         reader: B,
         done: S::Sink<Result<(), TaskError>>,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), TaskError> {
         let task = SingleReadTask::new_with_custom_handler(request, reader.into(), done);
         self.associations.enqueue(address, Task::from(task).into())
     }
@@ -265,10 +267,10 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     pub fn expect_empty_response(
         &mut self,
         address: EndpointAddress,
-        function: FunctionCode,
+        function: EmptyResponseFunction,
         request: Request,
         done: S::Sink<Result<(), TaskError>>,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), TaskError> {
         let task = OneShot::new(EmptyResponseRequest::new(function, request), done);
         self.associations.enqueue(address, Task::from(task).into())
     }
@@ -280,7 +282,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         mode: CommandMode,
         headers: CommandHeaders,
         done: S::Sink<Result<(), CommandError>>,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), TaskError> {
         let task = CommandTask::from_mode(mode, headers, done);
         self.associations.enqueue(address, Task::from(task).into())
     }
@@ -291,7 +293,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         address: EndpointAddress,
         headers: CommandHeaders,
         done: S::Sink<Result<(), TaskError>>,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), TaskError> {
         let task = CommandNoAckTask::new(headers, done);
         self.associations.enqueue(address, Task::from(task).into())
     }
@@ -301,7 +303,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         &mut self,
         address: EndpointAddress,
         done: S::Sink<Result<Duration, TaskError>>,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), TaskError> {
         let task = OneShot::new(RestartType::ColdRestart, done);
         self.associations.enqueue(address, Task::from(task).into())
     }
@@ -311,7 +313,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         &mut self,
         address: EndpointAddress,
         done: S::Sink<Result<Duration, TaskError>>,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), TaskError> {
         let task = OneShot::new(RestartType::WarmRestart, done);
         self.associations.enqueue(address, Task::from(task).into())
     }
@@ -322,7 +324,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         address: EndpointAddress,
         procedure: TimeSyncProcedure,
         done: S::Sink<Result<(), TimeSyncError>>,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), TaskError> {
         let task = PendingTimeSync::user(procedure, done);
         self.associations.enqueue(address, task.into())
     }
@@ -333,7 +335,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         address: EndpointAddress,
         headers: Vec<DeadBandHeader>,
         done: S::Sink<Result<(), TaskError>>,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), TaskError> {
         let task = OneShot::new(DeadBandsRequest::new(headers), done);
         self.associations.enqueue(address, Task::from(task).into())
     }
@@ -343,7 +345,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         &mut self,
         address: EndpointAddress,
         done: S::Sink<Result<(), TaskError>>,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), TaskError> {
         self.associations
             .enqueue(address, Task::LinkStatus(Some(done)).into())
     }
@@ -355,7 +357,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         address: EndpointAddress,
         credentials: FileCredentials,
         done: S::Sink<Result<AuthKey, FileError>>,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), TaskError> {
         let task = OneShot::new(AuthFileRequest { credentials }, done);
         self.associations.enqueue(address, Task::from(task).into())
     }
@@ -366,7 +368,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         address: EndpointAddress,
         request: OpenFileRequest,
         done: S::Sink<Result<OpenFile, FileError>>,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), TaskError> {
         let task = OneShot::new(request, done);
         self.associations.enqueue(address, Task::from(task).into())
     }
@@ -380,7 +382,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         block_number: BlockNumber,
         block_data: Vec<u8>,
         done: S::Sink<Result<(), FileError>>,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), TaskError> {
         let request = WriteBlockRequest {
             handle,
             block_number,
@@ -396,7 +398,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         address: EndpointAddress,
         handle: FileHandle,
         done: S::Sink<Result<(), FileError>>,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), TaskError> {
         let task = OneShot::new(CloseFileRequest { handle }, done);
         self.associations.enqueue(address, Task::from(task).into())
     }
@@ -407,7 +409,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         address: EndpointAddress,
         file_path: String,
         done: S::Sink<Result<FileInfo, FileError>>,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), TaskError> {
         let task = OneShot::new(GetFileInfoRequest::new(file_path), done);
         self.associations.enqueue(address, Task::from(task).into())
     }
@@ -422,7 +424,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         config: FileReadConfig,
         credentials: Option<FileCredentials>,
         reader: B,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), TaskError> {
         // built before it's queued, so a refused read tells the reader why
         let reader = FileReaderType::user(reader.into());
         let task = FileReadTask::start(path, config, config.file_limit(), reader, credentials);
@@ -438,7 +440,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         config: FileReadConfig,
         credentials: Option<FileCredentials>,
         done: S::Sink<Result<Vec<FileInfo>, FileError>>,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), TaskError> {
         // built before it's queued, so a refused read tells `done` why
         let reader = FileReaderType::directory(done);
         let limit = config.directory_limit();

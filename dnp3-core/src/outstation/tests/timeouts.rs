@@ -9,6 +9,7 @@
 //! retry delay. `request_intake.rs` checks that advancing the core harness's clock stops at every
 //! deadline on the way
 
+use crate::app::Period;
 use core::time::Duration;
 
 use crate::app::{FunctionCode, Timeout};
@@ -25,7 +26,7 @@ const RETRY_DELAY: Duration = Duration::from_secs(11);
 fn with_distinct_timeouts(mut config: OutstationConfig) -> OutstationConfig {
     config.confirm_timeout = Timeout::from_secs(CONFIRM_TIMEOUT.as_secs()).unwrap();
     config.select_timeout = Timeout::from_secs(SELECT_TIMEOUT.as_secs()).unwrap();
-    config.unsolicited_retry_delay = RETRY_DELAY;
+    config.unsolicited_retry_delay = Period::saturating(RETRY_DELAY);
     config
 }
 

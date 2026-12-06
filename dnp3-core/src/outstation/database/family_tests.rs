@@ -639,7 +639,7 @@ const FAMILIES: [Family; 8] = [
         add: |db, class| db.add(INDEX, class, BinaryInputConfig::default()),
         update: |db, step, options| {
             let value = BinaryInput::new(step % 2 == 1, Flags::ONLINE, time());
-            db.update2(INDEX, &value, options)
+            db.update(INDEX, &value, options)
         },
         remove: |db| Remove::<BinaryInput>::remove(db, INDEX),
         exists: |db| Get::<BinaryInput>::get(db, INDEX).is_some(),
@@ -650,7 +650,7 @@ const FAMILIES: [Family; 8] = [
         add: |db, class| db.add(INDEX, class, DoubleBitBinaryInputConfig::default()),
         update: |db, step, options| {
             let value = DoubleBitBinaryInput::new(double_bit(step), Flags::ONLINE, time());
-            db.update2(INDEX, &value, options)
+            db.update(INDEX, &value, options)
         },
         remove: |db| Remove::<DoubleBitBinaryInput>::remove(db, INDEX),
         exists: |db| Get::<DoubleBitBinaryInput>::get(db, INDEX).is_some(),
@@ -661,7 +661,7 @@ const FAMILIES: [Family; 8] = [
         add: |db, class| db.add(INDEX, class, BinaryOutputStatusConfig::default()),
         update: |db, step, options| {
             let value = BinaryOutputStatus::new(step % 2 == 1, Flags::ONLINE, time());
-            db.update2(INDEX, &value, options)
+            db.update(INDEX, &value, options)
         },
         remove: |db| Remove::<BinaryOutputStatus>::remove(db, INDEX),
         exists: |db| Get::<BinaryOutputStatus>::get(db, INDEX).is_some(),
@@ -672,7 +672,7 @@ const FAMILIES: [Family; 8] = [
         add: |db, class| db.add(INDEX, class, CounterConfig::default()),
         update: |db, step, options| {
             let value = Counter::new(step.into(), Flags::ONLINE, time());
-            db.update2(INDEX, &value, options)
+            db.update(INDEX, &value, options)
         },
         remove: |db| Remove::<Counter>::remove(db, INDEX),
         exists: |db| Get::<Counter>::get(db, INDEX).is_some(),
@@ -683,7 +683,7 @@ const FAMILIES: [Family; 8] = [
         add: |db, class| db.add(INDEX, class, FrozenCounterConfig::default()),
         update: |db, step, options| {
             let value = FrozenCounter::new(step.into(), Flags::ONLINE, time());
-            db.update2(INDEX, &value, options)
+            db.update(INDEX, &value, options)
         },
         remove: |db| Remove::<FrozenCounter>::remove(db, INDEX),
         exists: |db| Get::<FrozenCounter>::get(db, INDEX).is_some(),
@@ -694,7 +694,7 @@ const FAMILIES: [Family; 8] = [
         add: |db, class| db.add(INDEX, class, AnalogInputConfig::default()),
         update: |db, step, options| {
             let value = AnalogInput::new(step.into(), Flags::ONLINE, time());
-            db.update2(INDEX, &value, options)
+            db.update(INDEX, &value, options)
         },
         remove: |db| Remove::<AnalogInput>::remove(db, INDEX),
         exists: |db| Get::<AnalogInput>::get(db, INDEX).is_some(),
@@ -705,7 +705,7 @@ const FAMILIES: [Family; 8] = [
         add: |db, class| db.add(INDEX, class, AnalogOutputStatusConfig::default()),
         update: |db, step, options| {
             let value = AnalogOutputStatus::new(step.into(), Flags::ONLINE, time());
-            db.update2(INDEX, &value, options)
+            db.update(INDEX, &value, options)
         },
         remove: |db| Remove::<AnalogOutputStatus>::remove(db, INDEX),
         exists: |db| Get::<AnalogOutputStatus>::get(db, INDEX).is_some(),
@@ -714,7 +714,7 @@ const FAMILIES: [Family; 8] = [
         static_group: 110,
         event_group: 111,
         add: |db, class| db.add(INDEX, class, OctetStringConfig::default()),
-        update: |db, step, options| db.update2(INDEX, &octet_string(1, step), options),
+        update: |db, step, options| db.update(INDEX, &octet_string(1, step), options),
         remove: |db| Remove::<OctetString>::remove(db, INDEX),
         exists: |db| Get::<OctetString>::get(db, INDEX).is_some(),
     },
@@ -829,7 +829,7 @@ fn update_can_leave_the_static_value_unchanged() {
         let value = |v| Counter::new(v, Flags::ONLINE, time());
         db.update(INDEX, &value(1), UpdateOptions::no_event());
         assert_eq!(
-            db.update2(
+            db.update(
                 INDEX,
                 &value(2),
                 UpdateOptions::new(false, EventMode::Detect)
@@ -838,7 +838,7 @@ fn update_can_leave_the_static_value_unchanged() {
         );
         assert_eq!(Get::<Counter>::get(db, INDEX), Some(value(1)));
         assert_eq!(
-            db.update2(INDEX, &value(2), UpdateOptions::default()),
+            db.update(INDEX, &value(2), UpdateOptions::default()),
             UpdateInfo::NoEvent
         );
         assert_eq!(Get::<Counter>::get(db, INDEX), Some(value(2)));
@@ -899,20 +899,20 @@ fn binary_types_detect_value_and_flag_changes_but_not_time() {
         let t1 = Time::synchronized(1);
         let t2 = Time::synchronized(2);
 
-        assert_eq!(db.update2(INDEX, &BinaryInput::new(true, Flags::ONLINE, t1), options), UpdateInfo::Created(0));
-        assert_eq!(db.update2(INDEX, &BinaryInput::new(true, Flags::ONLINE, t2), options), UpdateInfo::NoEvent);
-        assert_eq!(db.update2(INDEX, &BinaryInput::new(false, Flags::ONLINE, t2), options), UpdateInfo::Created(1));
-        assert_eq!(db.update2(INDEX, &BinaryInput::new(false, Flags::COMM_LOST, t2), options), UpdateInfo::Created(2));
+        assert_eq!(db.update(INDEX, &BinaryInput::new(true, Flags::ONLINE, t1), options), UpdateInfo::Created(0));
+        assert_eq!(db.update(INDEX, &BinaryInput::new(true, Flags::ONLINE, t2), options), UpdateInfo::NoEvent);
+        assert_eq!(db.update(INDEX, &BinaryInput::new(false, Flags::ONLINE, t2), options), UpdateInfo::Created(1));
+        assert_eq!(db.update(INDEX, &BinaryInput::new(false, Flags::COMM_LOST, t2), options), UpdateInfo::Created(2));
 
-        assert_eq!(db.update2(INDEX, &DoubleBitBinaryInput::new(DoubleBit::DeterminedOn, Flags::ONLINE, t1), options), UpdateInfo::Created(3));
-        assert_eq!(db.update2(INDEX, &DoubleBitBinaryInput::new(DoubleBit::DeterminedOn, Flags::ONLINE, t2), options), UpdateInfo::NoEvent);
-        assert_eq!(db.update2(INDEX, &DoubleBitBinaryInput::new(DoubleBit::Intermediate, Flags::ONLINE, t2), options), UpdateInfo::Created(4));
-        assert_eq!(db.update2(INDEX, &DoubleBitBinaryInput::new(DoubleBit::Intermediate, Flags::COMM_LOST, t2), options), UpdateInfo::Created(5));
+        assert_eq!(db.update(INDEX, &DoubleBitBinaryInput::new(DoubleBit::DeterminedOn, Flags::ONLINE, t1), options), UpdateInfo::Created(3));
+        assert_eq!(db.update(INDEX, &DoubleBitBinaryInput::new(DoubleBit::DeterminedOn, Flags::ONLINE, t2), options), UpdateInfo::NoEvent);
+        assert_eq!(db.update(INDEX, &DoubleBitBinaryInput::new(DoubleBit::Intermediate, Flags::ONLINE, t2), options), UpdateInfo::Created(4));
+        assert_eq!(db.update(INDEX, &DoubleBitBinaryInput::new(DoubleBit::Intermediate, Flags::COMM_LOST, t2), options), UpdateInfo::Created(5));
 
-        assert_eq!(db.update2(INDEX, &BinaryOutputStatus::new(true, Flags::ONLINE, t1), options), UpdateInfo::Created(6));
-        assert_eq!(db.update2(INDEX, &BinaryOutputStatus::new(true, Flags::ONLINE, t2), options), UpdateInfo::NoEvent);
-        assert_eq!(db.update2(INDEX, &BinaryOutputStatus::new(false, Flags::ONLINE, t2), options), UpdateInfo::Created(7));
-        assert_eq!(db.update2(INDEX, &BinaryOutputStatus::new(false, Flags::COMM_LOST, t2), options), UpdateInfo::Created(8));
+        assert_eq!(db.update(INDEX, &BinaryOutputStatus::new(true, Flags::ONLINE, t1), options), UpdateInfo::Created(6));
+        assert_eq!(db.update(INDEX, &BinaryOutputStatus::new(true, Flags::ONLINE, t2), options), UpdateInfo::NoEvent);
+        assert_eq!(db.update(INDEX, &BinaryOutputStatus::new(false, Flags::ONLINE, t2), options), UpdateInfo::Created(7));
+        assert_eq!(db.update(INDEX, &BinaryOutputStatus::new(false, Flags::COMM_LOST, t2), options), UpdateInfo::Created(8));
     });
 }
 
@@ -928,19 +928,19 @@ fn counter_types_detect_changes_past_the_deadband() {
         let frozen = |v| FrozenCounter::new(v, Flags::ONLINE, time());
 
         // the RESTART flag clears
-        assert_eq!(db.update2(INDEX, &counter(10), options), UpdateInfo::Created(0));
-        assert_eq!(db.update2(INDEX, &counter(15), options), UpdateInfo::NoEvent);
-        assert_eq!(db.update2(INDEX, &counter(5), options), UpdateInfo::NoEvent);
-        assert_eq!(db.update2(INDEX, &counter(16), options), UpdateInfo::Created(1));
-        assert_eq!(db.update2(INDEX, &counter(10), options), UpdateInfo::Created(2));
-        assert_eq!(db.update2(INDEX, &Counter::new(10, Flags::COMM_LOST, time()), options), UpdateInfo::Created(3));
+        assert_eq!(db.update(INDEX, &counter(10), options), UpdateInfo::Created(0));
+        assert_eq!(db.update(INDEX, &counter(15), options), UpdateInfo::NoEvent);
+        assert_eq!(db.update(INDEX, &counter(5), options), UpdateInfo::NoEvent);
+        assert_eq!(db.update(INDEX, &counter(16), options), UpdateInfo::Created(1));
+        assert_eq!(db.update(INDEX, &counter(10), options), UpdateInfo::Created(2));
+        assert_eq!(db.update(INDEX, &Counter::new(10, Flags::COMM_LOST, time()), options), UpdateInfo::Created(3));
 
-        assert_eq!(db.update2(INDEX, &frozen(10), options), UpdateInfo::Created(4));
-        assert_eq!(db.update2(INDEX, &frozen(15), options), UpdateInfo::NoEvent);
-        assert_eq!(db.update2(INDEX, &frozen(5), options), UpdateInfo::NoEvent);
-        assert_eq!(db.update2(INDEX, &frozen(16), options), UpdateInfo::Created(5));
-        assert_eq!(db.update2(INDEX, &frozen(10), options), UpdateInfo::Created(6));
-        assert_eq!(db.update2(INDEX, &FrozenCounter::new(10, Flags::COMM_LOST, time()), options), UpdateInfo::Created(7));
+        assert_eq!(db.update(INDEX, &frozen(10), options), UpdateInfo::Created(4));
+        assert_eq!(db.update(INDEX, &frozen(15), options), UpdateInfo::NoEvent);
+        assert_eq!(db.update(INDEX, &frozen(5), options), UpdateInfo::NoEvent);
+        assert_eq!(db.update(INDEX, &frozen(16), options), UpdateInfo::Created(5));
+        assert_eq!(db.update(INDEX, &frozen(10), options), UpdateInfo::Created(6));
+        assert_eq!(db.update(INDEX, &FrozenCounter::new(10, Flags::COMM_LOST, time()), options), UpdateInfo::Created(7));
     });
 }
 
@@ -955,17 +955,17 @@ fn analog_types_detect_changes_past_the_deadband() {
         let analog = |v| AnalogInput::new(v, Flags::ONLINE, time());
         let output = |v| AnalogOutputStatus::new(v, Flags::ONLINE, time());
 
-        assert_eq!(db.update2(INDEX, &analog(10.0), options), UpdateInfo::Created(0));
-        assert_eq!(db.update2(INDEX, &analog(11.5), options), UpdateInfo::NoEvent);
-        assert_eq!(db.update2(INDEX, &analog(8.5), options), UpdateInfo::NoEvent);
-        assert_eq!(db.update2(INDEX, &analog(11.75), options), UpdateInfo::Created(1));
-        assert_eq!(db.update2(INDEX, &AnalogInput::new(11.75, Flags::COMM_LOST, time()), options), UpdateInfo::Created(2));
+        assert_eq!(db.update(INDEX, &analog(10.0), options), UpdateInfo::Created(0));
+        assert_eq!(db.update(INDEX, &analog(11.5), options), UpdateInfo::NoEvent);
+        assert_eq!(db.update(INDEX, &analog(8.5), options), UpdateInfo::NoEvent);
+        assert_eq!(db.update(INDEX, &analog(11.75), options), UpdateInfo::Created(1));
+        assert_eq!(db.update(INDEX, &AnalogInput::new(11.75, Flags::COMM_LOST, time()), options), UpdateInfo::Created(2));
 
-        assert_eq!(db.update2(INDEX, &output(10.0), options), UpdateInfo::Created(3));
-        assert_eq!(db.update2(INDEX, &output(11.5), options), UpdateInfo::NoEvent);
-        assert_eq!(db.update2(INDEX, &output(8.5), options), UpdateInfo::NoEvent);
-        assert_eq!(db.update2(INDEX, &output(11.75), options), UpdateInfo::Created(4));
-        assert_eq!(db.update2(INDEX, &AnalogOutputStatus::new(11.75, Flags::COMM_LOST, time()), options), UpdateInfo::Created(5));
+        assert_eq!(db.update(INDEX, &output(10.0), options), UpdateInfo::Created(3));
+        assert_eq!(db.update(INDEX, &output(11.5), options), UpdateInfo::NoEvent);
+        assert_eq!(db.update(INDEX, &output(8.5), options), UpdateInfo::NoEvent);
+        assert_eq!(db.update(INDEX, &output(11.75), options), UpdateInfo::Created(4));
+        assert_eq!(db.update(INDEX, &AnalogOutputStatus::new(11.75, Flags::COMM_LOST, time()), options), UpdateInfo::Created(5));
     });
 }
 
@@ -1008,11 +1008,11 @@ fn analog_types_detect_changes_to_and_from_nan_and_infinity() {
         };
         for (value, event) in steps {
             let input = AnalogInput::new(value, Flags::ONLINE, time());
-            assert_eq!(db.update2(INDEX, &input, options), expect(event), "input {value}");
+            assert_eq!(db.update(INDEX, &input, options), expect(event), "input {value}");
         }
         for (value, event) in steps {
             let output = AnalogOutputStatus::new(value, Flags::ONLINE, time());
-            assert_eq!(db.update2(INDEX, &output, options), expect(event), "output {value}");
+            assert_eq!(db.update(INDEX, &output, options), expect(event), "output {value}");
         }
     });
 
@@ -1066,11 +1066,11 @@ fn infinite_analog_deadband_reports_changes_to_and_from_nan() {
         };
         for (value, event) in steps {
             let input = AnalogInput::new(value, Flags::ONLINE, time());
-            assert_eq!(db.update2(INDEX, &input, options), expect(event), "input {value}");
+            assert_eq!(db.update(INDEX, &input, options), expect(event), "input {value}");
         }
         for (value, event) in steps {
             let output = AnalogOutputStatus::new(value, Flags::ONLINE, time());
-            assert_eq!(db.update2(INDEX, &output, options), expect(event), "output {value}");
+            assert_eq!(db.update(INDEX, &output, options), expect(event), "output {value}");
         }
     });
 
@@ -1096,16 +1096,16 @@ fn analog_deadband_written_to_the_database_applies_to_detection() {
         let options = UpdateOptions::default();
         let analog = |v| AnalogInput::new(v, Flags::ONLINE, time());
         assert_eq!(
-            db.update2(INDEX, &analog(10.0), options),
+            db.update(INDEX, &analog(10.0), options),
             UpdateInfo::Created(0)
         );
         assert_eq!(db.inner.set_analog_deadband(INDEX, 2.0), Some(2.0));
         assert_eq!(
-            db.update2(INDEX, &analog(12.0), options),
+            db.update(INDEX, &analog(12.0), options),
             UpdateInfo::NoEvent
         );
         assert_eq!(
-            db.update2(INDEX, &analog(12.5), options),
+            db.update(INDEX, &analog(12.5), options),
             UpdateInfo::Created(1)
         );
     });
@@ -1127,23 +1127,23 @@ fn octet_strings_detect_any_change_in_their_bytes() {
         let options = UpdateOptions::default();
         // the initial value is a single zero
         assert_eq!(
-            db.update2(INDEX, &octet_string(1, 0), options),
+            db.update(INDEX, &octet_string(1, 0), options),
             UpdateInfo::NoEvent
         );
         assert_eq!(
-            db.update2(INDEX, &octet_string(1, 1), options),
+            db.update(INDEX, &octet_string(1, 1), options),
             UpdateInfo::Created(0)
         );
         assert_eq!(
-            db.update2(INDEX, &octet_string(2, 1), options),
+            db.update(INDEX, &octet_string(2, 1), options),
             UpdateInfo::Created(1)
         );
         assert_eq!(
-            db.update2(INDEX, &octet_string(2, 1), options),
+            db.update(INDEX, &octet_string(2, 1), options),
             UpdateInfo::NoEvent
         );
         assert_eq!(
-            db.update2(INDEX, &octet_string(0, 0), options),
+            db.update(INDEX, &octet_string(0, 0), options),
             UpdateInfo::Created(2)
         );
     });

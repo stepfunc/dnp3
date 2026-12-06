@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use core::future::{ready, Future};
-use core::ops::{BitOr, BitOrAssign};
 
 use crate::app::attr::Attribute;
 use crate::app::variations::Group50Var2;
@@ -46,39 +45,33 @@ pub enum RequestError {
     NotSupported,
 }
 
-impl BitOr<ApplicationIin> for Iin {
-    type Output = Self;
-
-    fn bitor(mut self, rhs: ApplicationIin) -> Self::Output {
-        if rhs.need_time {
-            self |= Iin1::NEED_TIME;
+impl ApplicationIin {
+    /// The bits of `iin` with the application's bits set too
+    pub(crate) fn apply(self, mut iin: Iin) -> Iin {
+        if self.need_time {
+            iin |= Iin1::NEED_TIME;
         }
 
-        if rhs.local_control {
-            self |= Iin1::LOCAL_CONTROL;
+        if self.local_control {
+            iin |= Iin1::LOCAL_CONTROL;
         }
 
-        if rhs.device_trouble {
-            self |= Iin1::DEVICE_TROUBLE;
+        if self.device_trouble {
+            iin |= Iin1::DEVICE_TROUBLE;
         }
 
-        if rhs.config_corrupt {
-            self |= Iin2::CONFIG_CORRUPT;
+        if self.config_corrupt {
+            iin |= Iin2::CONFIG_CORRUPT;
         }
 
-        self
+        iin
     }
 }
 
-impl BitOrAssign<ApplicationIin> for Iin {
-    fn bitor_assign(&mut self, rhs: ApplicationIin) {
-        *self = *self | rhs;
-    }
-}
-
-impl From<RequestError> for Iin2 {
-    fn from(from: RequestError) -> Self {
-        match from {
+impl RequestError {
+    /// The IIN2 bit that reports the error
+    pub(crate) fn iin2(self) -> Iin2 {
+        match self {
             RequestError::ParameterError => Iin2::PARAMETER_ERROR,
             RequestError::NotSupported => Iin2::OBJECT_UNKNOWN,
         }
@@ -147,7 +140,7 @@ pub struct BufferState {
 ///
 /// # Application decisions
 ///
-/// [`Self::get_processing_delay_ms`], [`Self::get_application_iin`],
+/// [`Self::processing_delay_ms`], [`Self::application_iin`],
 /// [`Self::write_absolute_time`], [`Self::cold_restart`], [`Self::warm_restart`] and
 /// [`Self::freeze_counter`].
 ///
@@ -203,12 +196,12 @@ pub trait OutstationApplication {
     /// This parameter should almost always use the default value of zero as only an RTOS
     /// or bare metal system would have access to this level of timing. Modern hardware
     /// can almost always respond in less than 1 millisecond anyway.
-    fn get_processing_delay_ms(&self) -> u16 {
+    fn processing_delay_ms(&self) -> u16 {
         0
     }
 
     /// Returns the application-controlled IIN bits
-    fn get_application_iin(&self) -> ApplicationIin {
+    fn application_iin(&self) -> ApplicationIin {
         ApplicationIin::default()
     }
 
@@ -721,7 +714,7 @@ impl FreezeInterval {
     }
 
     /// decompose a FreezeTiming instance into the raw timestamp and interval fields
-    pub fn get_time_and_interval(&self) -> (Timestamp, u32) {
+    pub fn time_and_interval(&self) -> (Timestamp, u32) {
         match self {
             FreezeInterval::FreezeOnceImmediately => (Timestamp::zero(), 0),
             FreezeInterval::FreezeOnceAtTime(t) => (*t, 0),
@@ -739,7 +732,7 @@ impl From<Group50Var2> for FreezeInterval {
 
 impl From<FreezeInterval> for Group50Var2 {
     fn from(value: FreezeInterval) -> Self {
-        let (time, interval) = value.get_time_and_interval();
+        let (time, interval) = value.time_and_interval();
         Self { time, interval }
     }
 }
@@ -761,12 +754,12 @@ pub enum FreezeType {
 mod tests {
     use super::*;
     use crate::app::attr::{AttrSet, AttrValue};
-    use crate::outstation::database::DatabaseOwner;
+    use crate::outstation::database::Database;
     use crate::outstation::database::{DatabaseConfig, EventBufferConfig};
     use crate::util::test_support::ready_now;
 
-    fn database() -> DatabaseOwner {
-        DatabaseOwner::new(DatabaseConfig::new(EventBufferConfig::no_events()))
+    fn database() -> Database {
+        Database::new(DatabaseConfig::new(EventBufferConfig::no_events()))
     }
 
     /// an application that keeps every default
@@ -781,12 +774,12 @@ mod tests {
             let mut app = Defaults;
             let mut db = database();
 
-            assert_eq!(app.get_processing_delay_ms(), 0);
+            assert_eq!(app.processing_delay_ms(), 0);
             assert_eq!(
                 app.write_absolute_time(Timestamp::new(0)).await,
                 Err(RequestError::NotSupported)
             );
-            assert_eq!(app.get_application_iin(), ApplicationIin::default());
+            assert_eq!(app.application_iin(), ApplicationIin::default());
             assert_eq!(app.cold_restart().await, None);
             assert_eq!(app.warm_restart().await, None);
             assert_eq!(
@@ -845,7 +838,7 @@ mod tests {
 
         for (time, interval, expected) in cases {
             assert_eq!(FreezeInterval::new(time, interval), expected);
-            assert_eq!(expected.get_time_and_interval(), (time, interval));
+            assert_eq!(expected.time_and_interval(), (time, interval));
 
             let g50v2 = Group50Var2 { time, interval };
             assert_eq!(FreezeInterval::from(g50v2), expected);

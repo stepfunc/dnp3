@@ -115,7 +115,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     async fn handle_write_abs_time(&mut self, seq: CountSequence<'_, Group50Var1>) -> Iin2 {
         if let Some(value) = seq.single() {
             match self.application.write_absolute_time(value.time).await {
-                Err(err) => err.into(),
+                Err(err) => err.iin2(),
                 Ok(()) => Iin2::default(),
             }
         } else {
@@ -161,7 +161,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
         self.state.last_recorded_time = None;
         match self.application.write_absolute_time(timestamp).await {
-            Err(err) => err.into(),
+            Err(err) => err.iin2(),
             Ok(()) => Iin2::default(),
         }
     }

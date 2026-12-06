@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::app::Period;
 use ::core::time::Duration;
 
 use super::state::{KeepAlive, SessionState};
@@ -17,7 +18,7 @@ use crate::phys::PhysAddr;
 use crate::transport::FragmentAddr;
 use crate::util::clock::MonotonicTime;
 
-/// Protocol state, database owner, handlers, and the time of the current call, owned by
+/// Protocol state, database access, handlers, and the time of the current call, owned by
 /// [`super::core::Outstation`] separately from its active [`super::phase::Phase`] and response
 /// [`super::response::Slots`].
 pub(super) struct SessionContext<A: OutstationApplication, D: DatabaseAccess> {
@@ -115,7 +116,7 @@ pub(super) struct SessionConfig {
     pub(super) broadcast: bool,
     pub(super) respond_to_any_master: bool,
     pub(super) max_unsolicited_retries: Option<usize>,
-    pub(super) unsolicited_retry_delay: Duration,
+    pub(super) unsolicited_retry_delay: Period,
     pub(super) max_controls_per_request: Option<u16>,
 }
 

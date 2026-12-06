@@ -106,6 +106,7 @@
     reason = "the model adds small sequence numbers, ids, counts and millisecond times"
 )]
 
+use crate::app::Period;
 use alloc::collections::VecDeque;
 use core::ops::Range;
 use core::time::Duration;
@@ -1659,7 +1660,8 @@ fn setup() -> impl Strategy<Value = Setup> {
         prop::bool::weighted(0.9),
         prop_oneof![Just(None), (0usize..3).prop_map(Some)],
         prop_oneof![Just(1u64), 2u64..3000],
-        0u64..3000,
+        // a retry delay is a period, which is never shorter than 1 ms
+        1u64..3000,
         limit(),
         limit(),
         size(),
@@ -1700,7 +1702,7 @@ fn config(setup: Setup) -> OutstationConfig {
     config.unsolicited = setup.unsolicited;
     config.broadcast = setup.broadcast;
     config.confirm_timeout = Timeout::from_millis(setup.confirm_ms).unwrap();
-    config.unsolicited_retry_delay = Duration::from_millis(setup.retry_ms);
+    config.unsolicited_retry_delay = Period::saturating(Duration::from_millis(setup.retry_ms));
     config.max_unsolicited_retries = setup.max_retries;
     config.solicited_buffer_size = BufferSize::new(setup.solicited_size).unwrap();
     config.unsolicited_buffer_size = BufferSize::new(setup.unsolicited_size).unwrap();
@@ -1735,8 +1737,8 @@ fn update(db: &mut Database, kind: Kind, index: u16, id: u64) -> UpdateInfo {
     let time = Time::synchronized(0);
     let options = UpdateOptions::detect_event();
     match kind {
-        Kind::Counter => db.update2(index, &Counter::new(value, Flags::ONLINE, time), options),
-        Kind::Analog => db.update2(
+        Kind::Counter => db.update(index, &Counter::new(value, Flags::ONLINE, time), options),
+        Kind::Analog => db.update(
             index,
             &AnalogInput::new(f64::from(value), Flags::ONLINE, time),
             options,

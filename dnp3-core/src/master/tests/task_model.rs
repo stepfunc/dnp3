@@ -355,7 +355,7 @@ impl Write {
         if let [control, function, rest @ ..] = bytes.as_slice() {
             let seq = control & 0x0F;
             let to_outstation = to == OUTSTATION;
-            match (control & 0xF0, FunctionCode::from(*function)) {
+            match (control & 0xF0, FunctionCode::try_from(*function).ok()) {
                 (0xD0, Some(FunctionCode::Confirm)) if rest.is_empty() => {
                     return Write::UnsolicitedConfirm(to, seq)
                 }

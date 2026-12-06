@@ -45,7 +45,7 @@ impl Application {
 // forwarded here
 #[deny(clippy::missing_trait_methods)]
 impl OutstationApplication for Application {
-    fn get_processing_delay_ms(&self) -> u16 {
+    fn processing_delay_ms(&self) -> u16 {
         ffi::OutstationApplication::get_processing_delay_ms(&self.app).unwrap_or(0)
     }
 
@@ -59,7 +59,7 @@ impl OutstationApplication for Application {
         ready(result)
     }
 
-    fn get_application_iin(&self) -> ApplicationIin {
+    fn application_iin(&self) -> ApplicationIin {
         ffi::OutstationApplication::get_application_iin(&self.app)
             .map(|iin| iin.into())
             .unwrap_or_default()
@@ -113,7 +113,7 @@ impl OutstationApplication for Application {
                 )
             }
             (PointIndices::All, FreezeType::FreezeAtTime(timing)) => {
-                let (time, interval) = timing.get_time_and_interval();
+                let (time, interval) = timing.time_and_interval();
                 ffi::OutstationApplication::freeze_counters_all_at_time(
                     &self.app,
                     &mut self.database as *mut _,
@@ -122,7 +122,7 @@ impl OutstationApplication for Application {
                 )
             }
             (PointIndices::Range(start, stop), FreezeType::FreezeAtTime(timing)) => {
-                let (time, interval) = timing.get_time_and_interval();
+                let (time, interval) = timing.time_and_interval();
                 ffi::OutstationApplication::freeze_counters_range_at_time(
                     &self.app,
                     start,

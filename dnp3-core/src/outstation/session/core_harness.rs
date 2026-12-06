@@ -53,7 +53,7 @@ use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::BroadcastConfirmMode;
 use crate::link::{EndpointAddress, LinkRole};
 use crate::outstation::config::OutstationConfig;
-use crate::outstation::database::{Database, DatabaseAccess, DatabaseConfig, DatabaseOwner};
+use crate::outstation::database::{Database, DatabaseAccess, DatabaseConfig};
 use crate::outstation::tests::harness::{
     add_binary_event, confirm, default_database, empty_response, event_handlers, g2v1_events, iin1,
     null_unsolicited, unsolicited, unsolicited_confirm, ApplicationData, ControlStatuses, Event,
@@ -80,7 +80,7 @@ const DECODE_LEVEL: DecodeLevel = DecodeLevel {
 
 /// An outstation core with the mock application, its database and its test clock
 pub(crate) struct CoreHarness {
-    core: Outstation<MockOutstationApplication, DatabaseOwner>,
+    core: Outstation<MockOutstationApplication, Database>,
     pub(crate) application_data: Arc<Mutex<ApplicationData>>,
     control_statuses: ControlStatuses,
     requests_from_idle: Arc<AtomicBool>,
@@ -205,7 +205,7 @@ impl CoreHarness {
             setup(&mut data);
         }
 
-        let database = PreparedDatabase::new(DatabaseOwner::new(database));
+        let database = PreparedDatabase::new(Database::new(database));
         let mut core = Outstation::new(
             &config,
             OutstationTransport::stream(LinkErrorMode::Close),

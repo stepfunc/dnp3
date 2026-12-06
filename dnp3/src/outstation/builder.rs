@@ -7,7 +7,6 @@
 use crate::outstation::database::Database;
 use crate::outstation::database::DatabaseConfig;
 use dnp3_core::outstation::database::DatabaseAccess;
-use dnp3_core::outstation::database::DatabaseOwner;
 use dnp3_core::outstation::OutstationTransport;
 use std::future::Future;
 
@@ -30,7 +29,7 @@ use crate::util::lifecycle::Enabled;
 /// to a [`Server`](crate::tcp::Server).
 pub struct OutstationBuilder {
     config: OutstationConfig,
-    database: DatabaseOwner,
+    database: Database,
     decode_level: DecodeLevel,
 }
 
@@ -78,7 +77,7 @@ impl OutstationBuilder {
     pub fn new(config: OutstationConfig, database: DatabaseConfig) -> Self {
         Self {
             config,
-            database: DatabaseOwner::new(database),
+            database: Database::new(database),
             decode_level: DecodeLevel::nothing(),
         }
     }
@@ -232,7 +231,7 @@ mod tests {
     use super::*;
     use crate::app::measurement::{BinaryInput, Flags, Time};
     use crate::outstation::database::{
-        Add, BinaryInputConfig, EventBufferConfig, Update, UpdateOptions,
+        Add, BinaryInputConfig, EventBufferConfig, Update, UpdateInfo, UpdateOptions,
     };
     use crate::util::test_support::outstation_config;
 
@@ -252,6 +251,7 @@ mod tests {
             .udp(udp);
 
         let value = BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0));
-        assert!(handle.transaction(|db| db.update(0, &value, UpdateOptions::no_event())));
+        let updated = handle.transaction(|db| db.update(0, &value, UpdateOptions::no_event()));
+        assert_ne!(updated, UpdateInfo::NoPoint);
     }
 }

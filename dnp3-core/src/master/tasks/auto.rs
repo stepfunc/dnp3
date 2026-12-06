@@ -66,9 +66,7 @@ impl AutoTask {
             tracing::warn!("ignoring object headers in reply to {}", self.description());
         }
 
-        if matches!(self, AutoTask::ClearRestartBit)
-            && response.header.iin.iin1.get_device_restart()
-        {
+        if matches!(self, AutoTask::ClearRestartBit) && response.header.iin.iin1.device_restart() {
             tracing::warn!("device failed to clear restart IIN bit");
             return Err(TaskErrorDetail::UnexpectedResponseHeaders);
         }
@@ -90,7 +88,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
             Err(TaskErrorDetail::RejectedByIin2(iin)) => {
                 tracing::warn!("Auto task '{}' rejected by outstation IIN.2: {}. Check your outstation configuration?", task.description(), iin.iin2);
                 // a rejection still answers the task, unless the restart bit is still set
-                if matches!(task, AutoTask::ClearRestartBit) && iin.iin1.get_device_restart() {
+                if matches!(task, AutoTask::ClearRestartBit) && iin.iin1.device_restart() {
                     tracing::warn!("device failed to clear restart IIN bit");
                     self.on_auto_task_failure(now, task);
                 } else {

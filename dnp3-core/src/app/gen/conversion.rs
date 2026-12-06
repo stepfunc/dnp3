@@ -34,7 +34,7 @@ impl ToVariation<Group2Var2> for BinaryInput {
     fn to_variation(&self) -> Group2Var2 {
         Group2Var2 {
             flags: self.get_wire_flags(),
-            time: self.time.into(),
+            time: Time::or_epoch(self.time).timestamp(),
         }
     }
 }
@@ -93,7 +93,7 @@ impl ToVariation<Group11Var2> for BinaryOutputStatus {
     fn to_variation(&self) -> Group11Var2 {
         Group11Var2 {
             flags: self.get_wire_flags(),
-            time: self.time.into(),
+            time: Time::or_epoch(self.time).timestamp(),
         }
     }
 }
@@ -152,7 +152,7 @@ impl ToVariation<Group4Var2> for DoubleBitBinaryInput {
     fn to_variation(&self) -> Group4Var2 {
         Group4Var2 {
             flags: self.get_wire_flags(),
-            time: self.time.into(),
+            time: Time::or_epoch(self.time).timestamp(),
         }
     }
 }
@@ -211,7 +211,7 @@ impl ToVariation<Group22Var6> for Counter {
         Group22Var6 {
             flags: self.flags.value,
             value: low_16_bits(self.value),
-            time: self.time.into(),
+            time: Time::or_epoch(self.time).timestamp(),
         }
     }
 }
@@ -231,7 +231,7 @@ impl ToVariation<Group22Var5> for Counter {
         Group22Var5 {
             flags: self.flags.value,
             value: self.value,
-            time: self.time.into(),
+            time: Time::or_epoch(self.time).timestamp(),
         }
     }
 }
@@ -364,7 +364,7 @@ impl ToVariation<Group23Var6> for FrozenCounter {
         Group23Var6 {
             flags: self.flags.value,
             value: low_16_bits(self.value),
-            time: self.time.into(),
+            time: Time::or_epoch(self.time).timestamp(),
         }
     }
 }
@@ -384,7 +384,7 @@ impl ToVariation<Group23Var5> for FrozenCounter {
         Group23Var5 {
             flags: self.flags.value,
             value: self.value,
-            time: self.time.into(),
+            time: Time::or_epoch(self.time).timestamp(),
         }
     }
 }
@@ -478,7 +478,7 @@ impl ToVariation<Group21Var6> for FrozenCounter {
         Group21Var6 {
             flags: self.flags.value,
             value: low_16_bits(self.value),
-            time: self.time.into(),
+            time: Time::or_epoch(self.time).timestamp(),
         }
     }
 }
@@ -498,7 +498,7 @@ impl ToVariation<Group21Var5> for FrozenCounter {
         Group21Var5 {
             flags: self.flags.value,
             value: self.value,
-            time: self.time.into(),
+            time: Time::or_epoch(self.time).timestamp(),
         }
     }
 }
@@ -557,7 +557,7 @@ impl ToVariation<Group32Var8> for AnalogInput {
         Group32Var8 {
             flags: self.flags.value,
             value: self.value,
-            time: self.time.into(),
+            time: Time::or_epoch(self.time).timestamp(),
         }
     }
 }
@@ -578,7 +578,7 @@ impl ToVariation<Group32Var7> for AnalogInput {
         Group32Var7 {
             flags: _wire_flags.value,
             value: _wire_value,
-            time: self.time.into(),
+            time: Time::or_epoch(self.time).timestamp(),
         }
     }
 }
@@ -638,7 +638,7 @@ impl ToVariation<Group32Var4> for AnalogInput {
         Group32Var4 {
             flags: _wire_flags.value,
             value: _wire_value,
-            time: self.time.into(),
+            time: Time::or_epoch(self.time).timestamp(),
         }
     }
 }
@@ -659,7 +659,7 @@ impl ToVariation<Group32Var3> for AnalogInput {
         Group32Var3 {
             flags: _wire_flags.value,
             value: _wire_value,
-            time: self.time.into(),
+            time: Time::or_epoch(self.time).timestamp(),
         }
     }
 }
@@ -837,7 +837,7 @@ impl ToVariation<Group42Var8> for AnalogOutputStatus {
         Group42Var8 {
             flags: self.flags.value,
             value: self.value,
-            time: self.time.into(),
+            time: Time::or_epoch(self.time).timestamp(),
         }
     }
 }
@@ -858,7 +858,7 @@ impl ToVariation<Group42Var7> for AnalogOutputStatus {
         Group42Var7 {
             flags: _wire_flags.value,
             value: _wire_value,
-            time: self.time.into(),
+            time: Time::or_epoch(self.time).timestamp(),
         }
     }
 }
@@ -918,7 +918,7 @@ impl ToVariation<Group42Var4> for AnalogOutputStatus {
         Group42Var4 {
             flags: _wire_flags.value,
             value: _wire_value,
-            time: self.time.into(),
+            time: Time::or_epoch(self.time).timestamp(),
         }
     }
 }
@@ -939,7 +939,7 @@ impl ToVariation<Group42Var3> for AnalogOutputStatus {
         Group42Var3 {
             flags: _wire_flags.value,
             value: _wire_value,
-            time: self.time.into(),
+            time: Time::or_epoch(self.time).timestamp(),
         }
     }
 }
@@ -1079,7 +1079,7 @@ impl ToVariation<Group33Var8> for FrozenAnalogInput {
         Group33Var8 {
             flags: self.flags.value,
             value: self.value,
-            time: self.time.into(),
+            time: Time::or_epoch(self.time).timestamp(),
         }
     }
 }
@@ -1100,7 +1100,7 @@ impl ToVariation<Group33Var7> for FrozenAnalogInput {
         Group33Var7 {
             flags: _wire_flags.value,
             value: _wire_value,
-            time: self.time.into(),
+            time: Time::or_epoch(self.time).timestamp(),
         }
     }
 }
@@ -1160,7 +1160,7 @@ impl ToVariation<Group33Var4> for FrozenAnalogInput {
         Group33Var4 {
             flags: _wire_flags.value,
             value: _wire_value,
-            time: self.time.into(),
+            time: Time::or_epoch(self.time).timestamp(),
         }
     }
 }
@@ -1181,7 +1181,7 @@ impl ToVariation<Group33Var3> for FrozenAnalogInput {
         Group33Var3 {
             flags: _wire_flags.value,
             value: _wire_value,
-            time: self.time.into(),
+            time: Time::or_epoch(self.time).timestamp(),
         }
     }
 }
@@ -1319,7 +1319,7 @@ impl ToVariation<Group31Var4> for FrozenAnalogInput {
         Group31Var4 {
             flags: _wire_flags.value,
             value: _wire_value,
-            time: self.time.into(),
+            time: Time::or_epoch(self.time).timestamp(),
         }
     }
 }
@@ -1340,7 +1340,7 @@ impl ToVariation<Group31Var3> for FrozenAnalogInput {
         Group31Var3 {
             flags: _wire_flags.value,
             value: _wire_value,
-            time: self.time.into(),
+            time: Time::or_epoch(self.time).timestamp(),
         }
     }
 }

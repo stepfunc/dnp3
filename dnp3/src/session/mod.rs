@@ -156,14 +156,14 @@ mod tests {
     use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
     use crate::util::channel::DEFAULT_QUEUE_SIZE;
     use crate::util::test_support::NullHandler;
-    use dnp3_core::driver::ReceiveConfig;
+    use dnp3_core::master::MasterTransport;
 
     #[tokio::test]
     async fn retry_wait_accepts_a_delay_too_long_to_represent() {
         let (channel, rx) = MasterChannel::<NullHandler>::create(DEFAULT_QUEUE_SIZE);
         let mut session = MasterTask::new(
             Enabled::Yes,
-            ReceiveConfig::stream(LinkErrorMode::Close),
+            MasterTransport::stream(LinkErrorMode::Close),
             MasterChannelConfig::new(MasterConfig::new(EndpointAddress::try_new(1).unwrap())),
             rx,
         );

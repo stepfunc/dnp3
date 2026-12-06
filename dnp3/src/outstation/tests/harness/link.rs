@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dnp3_core::driver::IoFault;
-use dnp3_core::outstation::database::DatabaseOwner;
+use dnp3_core::outstation::database::Database;
 use dnp3_core::outstation::OutstationTransport;
 use tokio::task::JoinHandle;
 
@@ -91,7 +91,7 @@ pub(crate) struct LinkHarness {
 impl LinkHarness {
     pub(crate) fn new(config: OutstationConfig, level: DecodeLevel) -> Self {
         let (application, control_delay, events) = RecordingApplication::create();
-        let database = DatabaseOwner::new(DatabaseConfig::new(EventBufferConfig::all_types(5)));
+        let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(5)));
         let (setup, handle) = OutstationSetup::new(config, database, level);
         let task = LinkTask::with_transport(
             Enabled::Yes,

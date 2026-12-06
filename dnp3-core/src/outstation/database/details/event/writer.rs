@@ -53,7 +53,10 @@ impl<T> Encoder<T> for StartHeader<'_, T> {
         V: FixedSizeVariation,
         T: ToVariationCto<V>,
     {
-        Ok(EventHeader::Cto(V::VARIATION, self.0.get_time().into()))
+        Ok(EventHeader::Cto(
+            V::VARIATION,
+            Time::or_epoch(self.0.get_time()),
+        ))
     }
 
     fn octet_string(self) -> Self::Output

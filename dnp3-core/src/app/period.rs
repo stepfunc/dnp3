@@ -13,7 +13,7 @@ use crate::util::clock::MonotonicTime;
 /// Unlike a [`Timeout`](crate::app::Timeout), which bounds a wait for a reply, a period has no
 /// maximum. Shorter values than [`Period::MIN`] are raised to it, since a zero period would repeat
 /// the action without pause.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Period(Duration);
 
 impl Period {

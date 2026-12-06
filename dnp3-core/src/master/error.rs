@@ -7,11 +7,11 @@
 use crate::app::attr::{AttrWriteError, BadAttribute};
 use crate::app::control::{CommandStatus, ControlCode};
 use crate::app::parse::parser::SingleHeaderError;
+use crate::app::FunctionCode;
 use crate::app::{Iin, ObjectParseError, ParseErrorCause, Shutdown, Variation};
 use crate::link::error::LinkFault;
 use crate::link::EndpointAddress;
 use crate::master::association::NoAssociation;
-use crate::master::file::FileMode;
 use crate::master::poll::PollId;
 use crate::transport::TransportResponseError;
 use crate::util::end::{EndReason, IoFault};
@@ -63,9 +63,9 @@ pub(crate) enum BadEncoding {
     /// Variation that names no object, such as group 0 variation 0, which a READ can't request
     #[error("{0} is not a defined object variation")]
     UndefinedVariation(Variation),
-    /// File mode that can't open a file
-    #[error("file mode {0:?} can't open a file")]
-    FileMode(FileMode),
+    /// Function code whose response isn't empty, sent by a request that expects an empty one
+    #[error("the response to {0:?} isn't empty")]
+    EmptyResponseFunction(FunctionCode),
 }
 
 /// Errors that can occur while executing a master task
@@ -254,33 +254,6 @@ pub(crate) enum PollErrorDetail {
     NoSuchPoll(PollId),
 }
 
-/// Why the master core refused a request. It already completed the request with the matching
-/// error, so this is only for information
-#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum Refused {
-    /// the master has no association with the request's address
-    #[error("the master has no association with the request's address")]
-    NoSuchAssociation,
-    /// the master isn't communicating
-    #[error("the master isn't communicating")]
-    NoConnection,
-    /// the association's queue of user requests is full
-    #[error("the association's queue of user requests is full")]
-    TooManyRequests,
-}
-
-impl Refused {
-    /// The error a request to `address` refused for this reason fails with
-    pub(crate) fn task_error(self, address: EndpointAddress) -> TaskErrorDetail {
-        match self {
-            Self::NoSuchAssociation => TaskErrorDetail::NoSuchAssociation(address),
-            Self::NoConnection => TaskErrorDetail::NoConnection,
-            Self::TooManyRequests => TaskErrorDetail::TooManyRequests,
-        }
-    }
-}
-
 /// Errors that can occur when verifying the response to a command request
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum CommandResponseError {
@@ -399,16 +372,6 @@ pub(crate) enum CommandErrorDetail {
     /// Failed b/c of an unexpected response to Select, Operate, or DirectOperate
     #[error("{0}")]
     Response(CommandResponseError),
-}
-
-impl CommandError {
-    /// Returns the command status if the outstation rejected a command with a non-success status
-    pub fn command_status(&self) -> Option<CommandStatus> {
-        match self.0 {
-            CommandErrorDetail::Response(CommandResponseError::BadStatus(status)) => Some(status),
-            CommandErrorDetail::Task(_) | CommandErrorDetail::Response(_) => None,
-        }
-    }
 }
 
 impl From<AssociationErrorDetail> for AssociationError {
@@ -609,22 +572,6 @@ mod test {
     use crate::link::error::ParseError;
     use crate::master::file::FileErrorDetail;
     use crate::master::{FileError, FileErrorKind};
-
-    #[test]
-    fn command_status_accessor_returns_status_only_for_bad_status() {
-        let status_err: CommandError =
-            CommandResponseError::BadStatus(CommandStatus::NotSupported).into();
-        assert_eq!(
-            status_err.command_status(),
-            Some(CommandStatus::NotSupported)
-        );
-
-        let mismatch: CommandError = CommandResponseError::HeaderCountMismatch.into();
-        assert_eq!(mismatch.command_status(), None);
-
-        let task_err: CommandError = TaskErrorDetail::ResponseTimeout.into();
-        assert_eq!(task_err.command_status(), None);
-    }
 
     #[test]
     fn task_error_words_parse_failures_by_cause() {

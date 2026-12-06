@@ -533,7 +533,7 @@ fn unknown_variations_and_qualifiers_are_rejected() {
             }
         }
         for qualifier in 0..=u8::MAX {
-            if QualifierCode::from(qualifier).is_none() {
+            if QualifierCode::try_from(qualifier).is_err() {
                 let input = [1, 2, qualifier, 0, 0, 0];
                 assert_eq!(
                     HeaderCollection::parse(ParseOptions::default(), function, &input).err(),

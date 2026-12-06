@@ -16,14 +16,14 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{ObjectHeader, ParsedFragment};
 use crate::app::{BufferSize, FunctionCode, Timestamp};
 use crate::link::header::BroadcastConfirmMode;
-use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::*;
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::BroadcastAction;
 use crate::outstation::PointType;
 use crate::util::test_support::named_case;
 
-const CONFIRM_TIMEOUT: Duration = OutstationConfig::DEFAULT_CONFIRM_TIMEOUT;
+/// the default confirm timeout
+const CONFIRM_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// longer than the confirm timeout plus the unsolicited retry delay, and shorter than the keep-alive
 /// timeout, so any unsolicited response the outstation would send goes out within it
@@ -98,7 +98,7 @@ fn g32v1_fragment(bytes: &[u8]) -> (u8, Vec<u64>, bool) {
     (
         response.header.control.seq.value(),
         indices,
-        response.header.iin.iin1.get_class_1_events(),
+        response.header.iin.iin1.class_1_events(),
     )
 }
 

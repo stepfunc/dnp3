@@ -16,6 +16,8 @@
 //! task stays in the queue until every handle to the channel is dropped (tokio-rs/tokio#7714),
 //! so its completion is dropped only when the bindings release the channel.
 
+use dnp3_core::master::Complete;
+use dnp3_core::master::EmptyResponseFunction;
 use std::time::Duration;
 
 use tokio::sync::mpsc::error::TrySendError;
@@ -128,6 +130,14 @@ pub fn send_and_expect_empty_response<
     request: Request,
     make: M,
 ) -> Result<(), Refused> {
+    // a function code whose response isn't empty fails the request at once, unsent
+    let function = match EmptyResponseFunction::try_from(function) {
+        Ok(function) => function,
+        Err(err) => {
+            promise(make).complete(Err(err));
+            return Ok(());
+        }
+    };
     try_request(channel, address, || {
         RequestMsg::ExpectEmptyResponse(function, request, promise(make))
     })

@@ -29,30 +29,34 @@ impl Group4Var3 {
     }
 }
 
-impl From<bool> for BinaryInput {
-    fn from(x: bool) -> Self {
+impl BinaryInput {
+    /// The state of a packed binary input (g1v1), which carries no flags or time: online
+    pub(crate) fn packed(value: bool) -> Self {
         Self {
-            value: x,
+            value,
             flags: Flags::ONLINE,
             time: None,
         }
     }
 }
 
-impl From<bool> for BinaryOutputStatus {
-    fn from(x: bool) -> Self {
+impl BinaryOutputStatus {
+    /// The state of a packed binary output status (g10v1), which carries no flags or time: online
+    pub(crate) fn packed(value: bool) -> Self {
         Self {
-            value: x,
+            value,
             flags: Flags::ONLINE,
             time: None,
         }
     }
 }
 
-impl From<DoubleBit> for DoubleBitBinaryInput {
-    fn from(x: DoubleBit) -> Self {
+impl DoubleBitBinaryInput {
+    /// The state of a packed double-bit binary input (g3v1), which carries no flags or time:
+    /// online
+    pub(crate) fn packed(value: DoubleBit) -> Self {
         Self {
-            value: x,
+            value,
             flags: Flags::ONLINE,
             time: None,
         }

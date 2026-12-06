@@ -25,10 +25,10 @@ use crate::util::clock::TokioClock;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::shutdown::ShutdownListener;
 use dnp3_core::driver::EndReason;
-use dnp3_core::driver::ReceiveConfig;
 use dnp3_core::driver::{MonotonicTime, Now};
 use dnp3_core::master::Complete;
 use dnp3_core::master::Master;
+use dnp3_core::master::MasterTransport;
 
 /// The core the driver runs, whose requesters wait on promises
 type Core<A> = Master<A, PromiseFamily>;
@@ -43,7 +43,7 @@ impl<A: MasterApplication> MasterTask<A> {
     /// A master with no associations yet, receiving as `receive` says
     pub(crate) fn new(
         initial_state: Enabled,
-        receive: ReceiveConfig,
+        receive: MasterTransport,
         config: MasterChannelConfig,
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
@@ -442,8 +442,8 @@ mod tests {
 
     const START: MonotonicTime = MonotonicTime::from_elapsed(Duration::ZERO);
 
-    fn stream() -> ReceiveConfig {
-        ReceiveConfig::stream(LinkErrorMode::Close)
+    fn stream() -> MasterTransport {
+        MasterTransport::stream(LinkErrorMode::Close)
     }
 
     // catches a driver that cancels a stalled link-layer reply for a handle message and writes it

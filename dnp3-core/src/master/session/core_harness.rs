@@ -40,6 +40,7 @@
 use crate::driver::token::commit;
 use crate::link::LinkErrorMode;
 use crate::master::AssociationError;
+use crate::master::EmptyResponseFunction;
 use crate::master::MasterSetup;
 use crate::master::OpenMode;
 use crate::master::PollError;
@@ -48,7 +49,7 @@ use core::pin::pin;
 use core::time::Duration;
 
 use super::core::Master;
-use crate::app::{BufferSize, FunctionCode, Period, Permissions, Sequence, Timeout, Timestamp};
+use crate::app::{BufferSize, Period, Permissions, Sequence, Timeout, Timestamp};
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
 use crate::driver::token::{Input, Output, Transmit};
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
@@ -56,7 +57,6 @@ use crate::link::header::{ControlField, Header};
 use crate::link::{test_data, EndpointAddress, LinkRole};
 use crate::master::association::AssociationConfig;
 use crate::master::completion::Completions;
-use crate::master::error::Refused;
 use crate::master::poll::PollId;
 use crate::master::tasks::file::open::OpenFileRequest;
 use crate::master::test_fixtures::{Slot, TestCompletions, TestSink};
@@ -67,6 +67,7 @@ use crate::master::tests::harness::{
     startup_events, AssocInfoEventQueue, ReadEvent, ReadEventQueue, TestApp, TestFileReader,
     TestTime,
 };
+use crate::master::MasterTransport;
 use crate::master::{
     AuthKey, BlockNumber, CommandError, CommandHeaders, CommandMode, DeadBandHeader,
     FileCredentials, FileError, FileHandle, FileInfo, FileReadConfig, MasterApplication,
@@ -74,7 +75,6 @@ use crate::master::{
     TimeSyncProcedure,
 };
 use crate::phys::PhysAddr;
-use crate::transport::reader::ReceiveConfig;
 use crate::transport::sequence::Sequence as TransportSequence;
 use crate::transport::writer::fragment_frames;
 use crate::util::clock::{MonotonicTime, Now};
@@ -280,7 +280,7 @@ impl MasterHarness {
 
     pub(crate) fn send_and_expect_empty_response(
         &mut self,
-        function: FunctionCode,
+        function: EmptyResponseFunction,
         request: Request,
     ) -> Slot<Result<(), TaskError>> {
         self.request(|core, address, done| {
@@ -371,7 +371,7 @@ impl MasterHarness {
         config: FileReadConfig,
         reader: TestFileReader,
         credentials: Option<FileCredentials>,
-    ) -> Result<(), Refused> {
+    ) -> Result<(), TaskError> {
         let admission = self.core.read_file(
             self.address,
             path.to_string(),
@@ -387,7 +387,7 @@ impl MasterHarness {
     fn request<T, F>(&mut self, submit: F) -> Slot<T>
     where
         T: 'static,
-        F: FnOnce(&mut Core, EndpointAddress, TestSink<T>) -> Result<(), Refused>,
+        F: FnOnce(&mut Core, EndpointAddress, TestSink<T>) -> Result<(), TaskError>,
     {
         self.request_to(self.address, submit)
     }
@@ -397,7 +397,7 @@ impl MasterHarness {
     fn request_to<T, F>(&mut self, address: EndpointAddress, submit: F) -> Slot<T>
     where
         T: 'static,
-        F: FnOnce(&mut Core, EndpointAddress, TestSink<T>) -> Result<(), Refused>,
+        F: FnOnce(&mut Core, EndpointAddress, TestSink<T>) -> Result<(), TaskError>,
     {
         let (done, slot) = TestSink::kept();
         // a refused request is completed at once, which its slot shows
@@ -783,8 +783,8 @@ impl MasterHarness {
 }
 
 /// How the master receives: a stream
-pub(super) fn stream() -> ReceiveConfig {
-    ReceiveConfig::stream(LinkErrorMode::Close)
+pub(super) fn stream() -> MasterTransport {
+    MasterTransport::stream(LinkErrorMode::Close)
 }
 
 /// The link frames that carry `fragment` from the outstation at `source` to the master, numbered

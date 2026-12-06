@@ -12,7 +12,7 @@ use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
 use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::MasterApplication;
-use crate::master::{AuthKey, FileMode, OpenFile, OpenMode, TaskType};
+use crate::master::{AuthKey, OpenFile, OpenMode, TaskType};
 use alloc::string::String;
 
 /// A request to open a file on the outstation
@@ -96,7 +96,7 @@ impl OneShotRequest for OpenFileRequest {
             self.auth_key,
             self.permissions,
             self.file_size,
-            FileMode::from(self.file_mode),
+            self.file_mode.file_mode(),
             self.max_block_size,
             writer,
         )?)

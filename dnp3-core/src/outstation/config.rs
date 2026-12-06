@@ -29,7 +29,7 @@ pub struct OutstationConfig {
     pub(crate) unsolicited: bool,
     pub(crate) respond_to_any_master: bool,
     pub(crate) max_unsolicited_retries: Option<usize>,
-    pub(crate) unsolicited_retry_delay: core::time::Duration,
+    pub(crate) unsolicited_retry_delay: Period,
     pub(crate) keep_alive: Option<Period>,
     pub(crate) max_controls_per_request: Option<u16>,
     pub(crate) parse_zero_length_strings: bool,
@@ -40,17 +40,9 @@ impl OutstationConfig {
         Some(Period::saturating(core::time::Duration::from_secs(60)))
     }
 
-    const fn default_unsolicited_retry_delay() -> core::time::Duration {
-        core::time::Duration::from_secs(5)
-    }
-
-    /// Default confirmation timeout
-    pub const DEFAULT_CONFIRM_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(5);
-    /// Default select timeout
-    pub const DEFAULT_SELECT_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(5);
     /// Default unsolicited retry delay between series
-    pub const DEFAULT_UNSOLICITED_RETRY_DELAY: core::time::Duration =
-        Self::default_unsolicited_retry_delay();
+    pub const DEFAULT_UNSOLICITED_RETRY_DELAY: Period =
+        Period::saturating(core::time::Duration::from_secs(5));
 
     /// How requests are parsed
     pub(crate) fn parse_options(&self) -> ParseOptions {
@@ -186,7 +178,7 @@ impl OutstationConfig {
     /// Time to wait after a failed unsolicited response series before starting another series
     /// (default: [`OutstationConfig::DEFAULT_UNSOLICITED_RETRY_DELAY`])
     #[must_use]
-    pub fn unsolicited_retry_delay(self, value: core::time::Duration) -> Self {
+    pub fn unsolicited_retry_delay(self, value: Period) -> Self {
         Self {
             unsolicited_retry_delay: value,
             ..self
@@ -226,7 +218,7 @@ impl OutstationConfig {
 
 /// How an outstation reaches its master: what it reads, and where unsolicited responses and link
 /// status requests go
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug)]
 pub struct OutstationTransport {
     receive: ReceiveConfig,
     remote: PhysAddr,

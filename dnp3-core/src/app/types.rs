@@ -29,11 +29,6 @@ impl Timestamp {
         }
     }
 
-    /// Minimum valid timestamp
-    pub const fn min() -> Self {
-        Self::zero()
-    }
-
     /// Timestamp value of zero corresponding to the epoch
     pub const fn zero() -> Self {
         Self::new(0)
@@ -160,7 +155,7 @@ mod test {
 
     #[test]
     fn timestamp_display_formats_bounds_and_masks_to_48_bits() {
-        assert_eq!(format!("{}", Timestamp::min()), "1970-01-01T00:00:00.000Z");
+        assert_eq!(format!("{}", Timestamp::zero()), "1970-01-01T00:00:00.000Z");
         assert_eq!(
             format!("{}", Timestamp::max()),
             "+10889-08-02T05:31:50.655Z"

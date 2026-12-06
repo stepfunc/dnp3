@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use core::fmt::Formatter;
-use core::ops::{Add, BitOr, BitOrAssign};
+use core::ops::{BitOr, BitOrAssign};
 
 use crate::app::sequence::Sequence;
 use crate::app::FunctionCode;
@@ -177,42 +177,42 @@ impl Iin1 {
     }
 
     /// test IIN.1 to see if the BROADCAST bit is set
-    pub fn get_broadcast(&self) -> bool {
+    pub fn broadcast(self) -> bool {
         self.value.bit_0()
     }
 
     /// test IIN.1 to see if the CLASS_1_EVENTS bit is set
-    pub fn get_class_1_events(self) -> bool {
+    pub fn class_1_events(self) -> bool {
         self.value.bit_1()
     }
 
     /// test IIN.1 to see if the CLASS_2_EVENTS bit is set
-    pub fn get_class_2_events(self) -> bool {
+    pub fn class_2_events(self) -> bool {
         self.value.bit_2()
     }
 
     /// test IIN.1 to see if the CLASS_3_EVENTS bit is set
-    pub fn get_class_3_events(self) -> bool {
+    pub fn class_3_events(self) -> bool {
         self.value.bit_3()
     }
 
     /// test IIN.1 to see if the NEED_TIME bit is set
-    pub fn get_need_time(self) -> bool {
+    pub fn need_time(self) -> bool {
         self.value.bit_4()
     }
 
     /// test IIN.1 to see if the LOCAL_CONTROL bit is set
-    pub fn get_local_control(self) -> bool {
+    pub fn local_control(self) -> bool {
         self.value.bit_5()
     }
 
     /// test IIN.1 to see if the DEVICE_TROUBLE bit is set
-    pub fn get_device_trouble(self) -> bool {
+    pub fn device_trouble(self) -> bool {
         self.value.bit_6()
     }
 
     /// test IIN.1 to see if the DEVICE_RESTART bit is set
-    pub fn get_device_restart(self) -> bool {
+    pub fn device_restart(self) -> bool {
         self.value.bit_7()
     }
 }
@@ -257,42 +257,42 @@ impl Iin2 {
     }
 
     /// test IIN.2 to see if the NO_FUNC_CODE_SUPPORT bit is set
-    pub fn get_no_func_code_support(self) -> bool {
+    pub fn no_func_code_support(self) -> bool {
         self.value.bit_0()
     }
 
     /// test IIN.2 to see if the OBJECT_UNKNOWN bit is set
-    pub fn get_object_unknown(self) -> bool {
+    pub fn object_unknown(self) -> bool {
         self.value.bit_1()
     }
 
     /// test IIN.2 to see if the GET_PARAMETER_ERROR bit is set
-    pub fn get_parameter_error(self) -> bool {
+    pub fn parameter_error(self) -> bool {
         self.value.bit_2()
     }
 
     /// test IIN.2 to see if the EVENT_BUFFER_OVERFLOW bit is set
-    pub fn get_event_buffer_overflow(self) -> bool {
+    pub fn event_buffer_overflow(self) -> bool {
         self.value.bit_3()
     }
 
     /// test IIN.2 to see if the ALREADY_EXECUTING bit is set
-    pub fn get_already_executing(self) -> bool {
+    pub fn already_executing(self) -> bool {
         self.value.bit_4()
     }
 
     /// test IIN.2 to see if the CONFIG_CORRUPT bit is set
-    pub fn get_config_corrupt(self) -> bool {
+    pub fn config_corrupt(self) -> bool {
         self.value.bit_5()
     }
 
     /// test IIN.2 to see if the RESERVED_2 bit is set
-    pub fn get_reserved_2(self) -> bool {
+    pub fn reserved_2(self) -> bool {
         self.value.bit_6()
     }
 
     /// test IIN.2 to see if the RESERVED_1 bit is set
-    pub fn get_reserved_1(self) -> bool {
+    pub fn reserved_1(self) -> bool {
         self.value.bit_7()
     }
 }
@@ -371,14 +371,6 @@ impl BitOr<Iin2> for Iin {
 impl BitOrAssign<Iin2> for Iin {
     fn bitor_assign(&mut self, rhs: Iin2) {
         *self = *self | rhs;
-    }
-}
-
-impl Add<Iin2> for Iin1 {
-    type Output = Iin;
-
-    fn add(self, rhs: Iin2) -> Self::Output {
-        Iin::new(self, rhs)
     }
 }
 
@@ -568,14 +560,14 @@ mod test {
     #[test]
     fn iin1_getters_and_constants_match_their_bits() {
         let bits: [(Getter<Iin1>, Iin1, u8); 8] = [
-            (|x| x.get_broadcast(), Iin1::BROADCAST, 0x01),
-            (Iin1::get_class_1_events, Iin1::CLASS_1_EVENTS, 0x02),
-            (Iin1::get_class_2_events, Iin1::CLASS_2_EVENTS, 0x04),
-            (Iin1::get_class_3_events, Iin1::CLASS_3_EVENTS, 0x08),
-            (Iin1::get_need_time, Iin1::NEED_TIME, 0x10),
-            (Iin1::get_local_control, Iin1::LOCAL_CONTROL, 0x20),
-            (Iin1::get_device_trouble, Iin1::DEVICE_TROUBLE, 0x40),
-            (Iin1::get_device_restart, Iin1::RESTART, 0x80),
+            (|x| x.broadcast(), Iin1::BROADCAST, 0x01),
+            (Iin1::class_1_events, Iin1::CLASS_1_EVENTS, 0x02),
+            (Iin1::class_2_events, Iin1::CLASS_2_EVENTS, 0x04),
+            (Iin1::class_3_events, Iin1::CLASS_3_EVENTS, 0x08),
+            (Iin1::need_time, Iin1::NEED_TIME, 0x10),
+            (Iin1::local_control, Iin1::LOCAL_CONTROL, 0x20),
+            (Iin1::device_trouble, Iin1::DEVICE_TROUBLE, 0x40),
+            (Iin1::device_restart, Iin1::RESTART, 0x80),
         ];
 
         for (getter, constant, mask) in bits {
@@ -594,25 +586,21 @@ mod test {
     fn iin2_getters_and_constants_match_their_bits() {
         let bits: [(Getter<Iin2>, Option<Iin2>, u8); 8] = [
             (
-                Iin2::get_no_func_code_support,
+                Iin2::no_func_code_support,
                 Some(Iin2::NO_FUNC_CODE_SUPPORT),
                 0x01,
             ),
-            (Iin2::get_object_unknown, Some(Iin2::OBJECT_UNKNOWN), 0x02),
-            (Iin2::get_parameter_error, Some(Iin2::PARAMETER_ERROR), 0x04),
+            (Iin2::object_unknown, Some(Iin2::OBJECT_UNKNOWN), 0x02),
+            (Iin2::parameter_error, Some(Iin2::PARAMETER_ERROR), 0x04),
             (
-                Iin2::get_event_buffer_overflow,
+                Iin2::event_buffer_overflow,
                 Some(Iin2::EVENT_BUFFER_OVERFLOW),
                 0x08,
             ),
-            (
-                Iin2::get_already_executing,
-                Some(Iin2::ALREADY_EXECUTING),
-                0x10,
-            ),
-            (Iin2::get_config_corrupt, Some(Iin2::CONFIG_CORRUPT), 0x20),
-            (Iin2::get_reserved_2, None, 0x40),
-            (Iin2::get_reserved_1, None, 0x80),
+            (Iin2::already_executing, Some(Iin2::ALREADY_EXECUTING), 0x10),
+            (Iin2::config_corrupt, Some(Iin2::CONFIG_CORRUPT), 0x20),
+            (Iin2::reserved_2, None, 0x40),
+            (Iin2::reserved_1, None, 0x80),
         ];
 
         for (getter, constant, mask) in bits {

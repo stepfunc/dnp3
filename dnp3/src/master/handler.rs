@@ -13,6 +13,7 @@ use crate::master::MasterConfig;
 use crate::master::PollHandle;
 use crate::master::ReadRequest;
 use crate::master::TimeSyncProcedure;
+use dnp3_core::master::EmptyResponseFunction;
 use dnp3_core::master::PollId;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
@@ -27,12 +28,12 @@ use crate::master::promise::Promise;
 use crate::master::{AssociationError, CommandError, PollError, TaskError, TimeSyncError};
 use crate::master::{
     AuthKey, BlockNumber, DeadBandHeader, FileCredentials, FileError, FileHandle, FileInfo,
-    FileMode, FileReadConfig, OpenFile, Request,
+    FileReadConfig, OpenFile, OpenMode, Request,
 };
 use crate::phys::PhysAddr;
 use crate::util::channel::{RequestReceiver, RequestSender};
 use crate::util::lifecycle::Enabled;
-use dnp3_core::master::{OpenFileRequest, OpenMode};
+use dnp3_core::master::OpenFileRequest;
 
 /// Handle to a master task on a stream-based channel (TCP, TLS or serial)
 ///
@@ -434,13 +435,16 @@ impl<A: MasterApplication> AssociationHandle<A> {
     /// an empty response is expected from the outstation, and the only indication of success
     /// are bits in IIN.2
     ///
-    /// The request is sent with whatever function code is given. Reads go through
-    /// [`AssociationHandle::read`] with a [`ReadRequest`], which can't carry values.
+    /// The function code must be one whose response is empty, such as WRITE or a freeze: another
+    /// fails the request at once, without sending it, with an error of the kind
+    /// `TaskErrorKind::BadEncoding`. Reads go through [`AssociationHandle::read`] with a
+    /// [`ReadRequest`], which can't carry values.
     pub async fn send_and_expect_empty_response(
         &self,
         function: FunctionCode,
         request: Request,
     ) -> Result<(), TaskError> {
+        let function = EmptyResponseFunction::try_from(function)?;
         let (promise, rx) = Promise::one_shot();
         self.send_request(RequestMsg::ExpectEmptyResponse(function, request, promise))
             .await?;
@@ -551,20 +555,16 @@ impl<A: MasterApplication> AssociationHandle<A> {
         self.channel.sender.reply(rx).await
     }
 
-    /// Open a file on the outstation with the requested parameters. A `file_mode` that can't open
-    /// a file, [`FileMode::Null`] or [`FileMode::Reserved`], fails the request without sending it,
-    /// with an error of the kind `FileErrorKind::Task(TaskErrorKind::BadEncoding)`
+    /// Open a file on the outstation with the requested parameters
     pub async fn open_file<T: ToString>(
         &self,
         file_name: T,
         auth_key: AuthKey,
         permissions: Permissions,
         file_size: u32,
-        file_mode: FileMode,
+        file_mode: OpenMode,
         max_block_size: u16,
     ) -> Result<OpenFile, FileError> {
-        // a mode that can't open a file fails as a request that can't be encoded, before sending
-        let file_mode = OpenMode::try_from(file_mode)?;
         let (promise, rx) = Promise::one_shot();
         let request = OpenFileRequest::new(file_name.to_string(), file_mode)
             .auth_key(auth_key)

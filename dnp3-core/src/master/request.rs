@@ -19,7 +19,6 @@ use crate::app::parse::prefix::Prefix;
 use crate::app::parse::traits::Index;
 use crate::app::variations::*;
 use crate::app::CommandObject;
-use crate::app::Timestamp;
 use crate::app::Variation::Group0;
 use crate::master::error::{BadEncoding, CommandResponseError, TaskErrorDetail};
 use crate::outstation::FreezeInterval;
@@ -496,16 +495,6 @@ impl Request {
     /// Add a limited count (0x07) with a single g50v2
     ///
     /// This is useful when constructing freeze-at-requests
-    pub fn add_time_and_interval(self, time: Timestamp, interval_ms: u32) -> Self {
-        self.add_freeze_interval(FreezeInterval::new(time, interval_ms))
-    }
-
-    /// Add a limited count (0x07) with a single g50v2
-    ///
-    /// This is useful when constructing freeze-at-requests
-    ///
-    /// This can also be accomplished using the `add_time_and_interval` method although
-    /// this method provides cleaner semantics.
     pub fn add_freeze_interval(self, interval: FreezeInterval) -> Self {
         self.add(Header::TimeAndInterval(interval))
     }
@@ -1302,6 +1291,7 @@ mod tests {
         use crate::app::gen::count::CountVariation;
         use crate::app::parse::header_identity_tests::{read_accepts, ReadKind};
         use crate::app::parse::parser::{ReadQualifier, Width};
+        use crate::app::Timestamp;
         use crate::app::{ObjectParseError, QualifierCode};
 
         use proptest::prelude::*;
@@ -1632,7 +1622,7 @@ mod tests {
                 }
                 Item::Classes(classes) => request.add_classes(classes),
                 Item::Freeze(time, interval) => {
-                    request.add_time_and_interval(Timestamp::new(time), interval)
+                    request.add_freeze_interval(FreezeInterval::new(Timestamp::new(time), interval))
                 }
             }
         }

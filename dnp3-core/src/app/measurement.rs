@@ -120,19 +120,13 @@ pub(crate) trait WireFlags {
     fn get_wire_flags(&self) -> u8;
 }
 
-impl From<Option<Time>> for Time {
-    fn from(x: Option<Time>) -> Self {
-        x.unwrap_or_else(|| Time::Unsynchronized(Timestamp::new(0)))
-    }
-}
-
-impl From<Option<Time>> for Timestamp {
-    fn from(x: Option<Time>) -> Self {
-        Time::from(x).timestamp()
-    }
-}
-
 impl Time {
+    /// `time`, or the unsynchronized epoch when there's none, which a variation that always carries
+    /// a time encodes
+    pub(crate) fn or_epoch(time: Option<Time>) -> Time {
+        time.unwrap_or_else(|| Time::Unsynchronized(Timestamp::new(0)))
+    }
+
     pub(crate) fn checked_add(self, x: u16) -> Option<Self> {
         match self {
             Time::Synchronized(ts) => ts

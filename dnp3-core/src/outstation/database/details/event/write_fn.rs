@@ -70,7 +70,7 @@ where
     T: ToVariationCto<V>,
     V: FixedSize,
 {
-    let time: Time = event.get_time().into();
+    let time = Time::or_epoch(event.get_time());
 
     // do they both have the same synchronization?
     if time.is_synchronized() != cto.is_synchronized() {

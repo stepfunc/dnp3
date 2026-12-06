@@ -40,22 +40,6 @@ pub enum QualifierCode {
 }
 
 impl QualifierCode {
-    /// try to create the enum from the underlying value, returning None
-    /// if the specified value is undefined
-    pub fn from(x: u8) -> Option<Self> {
-        match x {
-            0x00 => Some(QualifierCode::Range8),
-            0x01 => Some(QualifierCode::Range16),
-            0x06 => Some(QualifierCode::AllObjects),
-            0x07 => Some(QualifierCode::Count8),
-            0x08 => Some(QualifierCode::Count16),
-            0x17 => Some(QualifierCode::CountAndPrefix8),
-            0x28 => Some(QualifierCode::CountAndPrefix16),
-            0x5B => Some(QualifierCode::FreeFormat16),
-            _ => None,
-        }
-    }
-
     /// convert the enum to its underlying value
     pub fn as_u8(self) -> u8 {
         match self {
@@ -75,8 +59,27 @@ impl QualifierCode {
     }
 }
 
+/// The QualifierCode whose underlying value is the byte, or the byte itself if it names none
+impl TryFrom<u8> for QualifierCode {
+    type Error = u8;
+
+    fn try_from(x: u8) -> Result<Self, u8> {
+        match x {
+            0x00 => Ok(QualifierCode::Range8),
+            0x01 => Ok(QualifierCode::Range16),
+            0x06 => Ok(QualifierCode::AllObjects),
+            0x07 => Ok(QualifierCode::Count8),
+            0x08 => Ok(QualifierCode::Count16),
+            0x17 => Ok(QualifierCode::CountAndPrefix8),
+            0x28 => Ok(QualifierCode::CountAndPrefix16),
+            0x5B => Ok(QualifierCode::FreeFormat16),
+            _ => Err(x),
+        }
+    }
+}
+
 /// Application layer function code enumeration
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FunctionCode {
     ///  Master sends this to an outstation to confirm the receipt of an Application Layer fragment (value == 0)
     Confirm,
@@ -147,47 +150,6 @@ pub enum FunctionCode {
 }
 
 impl FunctionCode {
-    /// try to create the enum from the underlying value, returning None
-    /// if the specified value is undefined
-    pub fn from(x: u8) -> Option<Self> {
-        match x {
-            0 => Some(FunctionCode::Confirm),
-            1 => Some(FunctionCode::Read),
-            2 => Some(FunctionCode::Write),
-            3 => Some(FunctionCode::Select),
-            4 => Some(FunctionCode::Operate),
-            5 => Some(FunctionCode::DirectOperate),
-            6 => Some(FunctionCode::DirectOperateNoResponse),
-            7 => Some(FunctionCode::ImmediateFreeze),
-            8 => Some(FunctionCode::ImmediateFreezeNoResponse),
-            9 => Some(FunctionCode::FreezeClear),
-            10 => Some(FunctionCode::FreezeClearNoResponse),
-            11 => Some(FunctionCode::FreezeAtTime),
-            12 => Some(FunctionCode::FreezeAtTimeNoResponse),
-            13 => Some(FunctionCode::ColdRestart),
-            14 => Some(FunctionCode::WarmRestart),
-            15 => Some(FunctionCode::InitializeData),
-            16 => Some(FunctionCode::InitializeApplication),
-            17 => Some(FunctionCode::StartApplication),
-            18 => Some(FunctionCode::StopApplication),
-            19 => Some(FunctionCode::SaveConfiguration),
-            20 => Some(FunctionCode::EnableUnsolicited),
-            21 => Some(FunctionCode::DisableUnsolicited),
-            22 => Some(FunctionCode::AssignClass),
-            23 => Some(FunctionCode::DelayMeasure),
-            24 => Some(FunctionCode::RecordCurrentTime),
-            25 => Some(FunctionCode::OpenFile),
-            26 => Some(FunctionCode::CloseFile),
-            27 => Some(FunctionCode::DeleteFile),
-            28 => Some(FunctionCode::GetFileInfo),
-            29 => Some(FunctionCode::AuthenticateFile),
-            30 => Some(FunctionCode::AbortFile),
-            129 => Some(FunctionCode::Response),
-            130 => Some(FunctionCode::UnsolicitedResponse),
-            _ => None,
-        }
-    }
-
     /// convert the enum to its underlying value
     pub fn as_u8(self) -> u8 {
         match self {
@@ -229,5 +191,49 @@ impl FunctionCode {
 
     pub(crate) fn write(self, cursor: &mut WriteCursor) -> Result<(), WriteError> {
         cursor.write_u8(self.as_u8())
+    }
+}
+
+/// The FunctionCode whose underlying value is the byte, or the byte itself if it names none
+impl TryFrom<u8> for FunctionCode {
+    type Error = u8;
+
+    fn try_from(x: u8) -> Result<Self, u8> {
+        match x {
+            0 => Ok(FunctionCode::Confirm),
+            1 => Ok(FunctionCode::Read),
+            2 => Ok(FunctionCode::Write),
+            3 => Ok(FunctionCode::Select),
+            4 => Ok(FunctionCode::Operate),
+            5 => Ok(FunctionCode::DirectOperate),
+            6 => Ok(FunctionCode::DirectOperateNoResponse),
+            7 => Ok(FunctionCode::ImmediateFreeze),
+            8 => Ok(FunctionCode::ImmediateFreezeNoResponse),
+            9 => Ok(FunctionCode::FreezeClear),
+            10 => Ok(FunctionCode::FreezeClearNoResponse),
+            11 => Ok(FunctionCode::FreezeAtTime),
+            12 => Ok(FunctionCode::FreezeAtTimeNoResponse),
+            13 => Ok(FunctionCode::ColdRestart),
+            14 => Ok(FunctionCode::WarmRestart),
+            15 => Ok(FunctionCode::InitializeData),
+            16 => Ok(FunctionCode::InitializeApplication),
+            17 => Ok(FunctionCode::StartApplication),
+            18 => Ok(FunctionCode::StopApplication),
+            19 => Ok(FunctionCode::SaveConfiguration),
+            20 => Ok(FunctionCode::EnableUnsolicited),
+            21 => Ok(FunctionCode::DisableUnsolicited),
+            22 => Ok(FunctionCode::AssignClass),
+            23 => Ok(FunctionCode::DelayMeasure),
+            24 => Ok(FunctionCode::RecordCurrentTime),
+            25 => Ok(FunctionCode::OpenFile),
+            26 => Ok(FunctionCode::CloseFile),
+            27 => Ok(FunctionCode::DeleteFile),
+            28 => Ok(FunctionCode::GetFileInfo),
+            29 => Ok(FunctionCode::AuthenticateFile),
+            30 => Ok(FunctionCode::AbortFile),
+            129 => Ok(FunctionCode::Response),
+            130 => Ok(FunctionCode::UnsolicitedResponse),
+            _ => Err(x),
+        }
     }
 }

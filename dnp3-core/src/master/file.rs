@@ -12,7 +12,7 @@ use core::future::Future;
 use crate::app::file::{FileStatus, FileType, Permissions};
 use crate::app::parse::parser::SingleHeaderError;
 use crate::app::{ObjectParseError, Shutdown, Timestamp};
-use crate::master::error::{BadEncoding, TaskError, TaskErrorDetail};
+use crate::master::error::{TaskError, TaskErrorDetail};
 
 /// Credentials for obtaining a file authorization token from the outstation
 #[derive(Clone)]
@@ -191,19 +191,6 @@ impl FileError {
             FileErrorDetail::Task(err) => FileErrorKind::Task(err.kind()),
         }
     }
-
-    /// Returns the file status if the outstation reported a non-success file status
-    pub fn file_status(&self) -> Option<FileStatus> {
-        match self.0 {
-            FileErrorDetail::BadStatus(status) => Some(status),
-            FileErrorDetail::WrongHandle
-            | FileErrorDetail::NoPermission
-            | FileErrorDetail::BadBlockNum
-            | FileErrorDetail::AbortByUser
-            | FileErrorDetail::MaxLengthExceeded
-            | FileErrorDetail::Task(_) => None,
-        }
-    }
 }
 
 impl From<FileErrorDetail> for FileError {
@@ -265,36 +252,20 @@ pub enum OpenMode {
     Append,
 }
 
-impl From<OpenMode> for FileMode {
-    fn from(mode: OpenMode) -> Self {
-        match mode {
-            OpenMode::Read => Self::Read,
-            OpenMode::Write => Self::Write,
-            OpenMode::Append => Self::Append,
-        }
-    }
-}
-
-/// A mode that opens a file, or the error a request to open a file in another fails with, which
-/// is the error of a request that can't be encoded
-impl TryFrom<FileMode> for OpenMode {
-    type Error = FileError;
-
-    fn try_from(mode: FileMode) -> Result<Self, FileError> {
-        match mode {
-            FileMode::Read => Ok(Self::Read),
-            FileMode::Write => Ok(Self::Write),
-            FileMode::Append => Ok(Self::Append),
-            FileMode::Null | FileMode::Reserved(_) => Err(FileError::from(
-                TaskErrorDetail::BadEncoding(BadEncoding::FileMode(mode)),
-            )),
+impl OpenMode {
+    /// The mode's code in an OPEN request
+    pub(crate) fn file_mode(self) -> FileMode {
+        match self {
+            Self::Read => FileMode::Read,
+            Self::Write => FileMode::Write,
+            Self::Append => FileMode::Append,
         }
     }
 }
 
 /// Mode used when opening files
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum FileMode {
+pub(crate) enum FileMode {
     /// Code used for non-open command requests
     Null,
     /// Specifies that an existing file is to be opened for reading
@@ -502,18 +473,6 @@ pub struct OpenFile {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn file_status_accessor_returns_status_only_for_bad_status() {
-        let status_err: FileError = FileErrorDetail::BadStatus(FileStatus::FileNotFound).into();
-        assert_eq!(status_err.file_status(), Some(FileStatus::FileNotFound));
-
-        let task_err: FileError = TaskErrorDetail::ResponseTimeout.into();
-        assert_eq!(task_err.file_status(), None);
-
-        let wrong_handle: FileError = FileErrorDetail::WrongHandle.into();
-        assert_eq!(wrong_handle.file_status(), None);
-    }
 
     // catches an increment that stops short of the maximum, or that wraps past it
     #[test]

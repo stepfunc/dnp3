@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dnp3_core::driver::{Input, LinkIdentity, MonotonicTime, Now, Output, ReadStep};
-use dnp3_core::outstation::database::{DatabaseOwner, PreparedDatabase};
+use dnp3_core::outstation::database::{Database, PreparedDatabase};
 use dnp3_core::outstation::Outstation;
 use dnp3_core::outstation::OutstationTransport;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -107,8 +107,8 @@ const STREAM: OutstationTransport = OutstationTransport::stream(LinkErrorMode::C
 fn new_core(
     config: &OutstationConfig,
     transport: OutstationTransport,
-) -> Outstation<NullApplication, DatabaseOwner> {
-    let mut db = DatabaseOwner::new(DatabaseConfig::new(EventBufferConfig::all_types(10)));
+) -> Outstation<NullApplication, Database> {
+    let mut db = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(10)));
     db.with_database(|db| {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
     });
@@ -126,7 +126,7 @@ fn new_core(
 /// The transport header and data of every frame of the transmission the core offers at `now`,
 /// written at `now`, with the destination of each
 fn transmission(
-    core: &mut Outstation<NullApplication, DatabaseOwner>,
+    core: &mut Outstation<NullApplication, Database>,
     now: Now,
 ) -> Vec<(Vec<u8>, PhysAddr)> {
     let mut frames = Vec::new();
@@ -143,7 +143,7 @@ fn transmission(
 }
 
 /// The fragment the core transmits next at `now`, in a single frame
-fn response(core: &mut Outstation<NullApplication, DatabaseOwner>, now: Now) -> Vec<u8> {
+fn response(core: &mut Outstation<NullApplication, Database>, now: Now) -> Vec<u8> {
     let frames = transmission(core, now);
     assert_eq!(frames.len(), 1);
     let (header, data) = user_data(&frames[0].0).expect("a response");
@@ -155,7 +155,7 @@ fn response(core: &mut Outstation<NullApplication, DatabaseOwner>, now: Now) -> 
 /// Feed `bytes` from `source` to the core's read arm while it holds nothing, without stepping
 /// past the read
 fn buffer(
-    core: &mut Outstation<NullApplication, DatabaseOwner>,
+    core: &mut Outstation<NullApplication, Database>,
     now: Now,
     bytes: &[u8],
     source: PhysAddr,
@@ -181,7 +181,7 @@ fn buffer(
 
 /// Feed `request` from the master at `source` to the core's read arm at `now`, and handle it
 fn run_request(
-    core: &mut Outstation<NullApplication, DatabaseOwner>,
+    core: &mut Outstation<NullApplication, Database>,
     now: Now,
     source: PhysAddr,
     request: &[u8],
@@ -194,11 +194,11 @@ fn run_request(
 /// Poll `core` at `now`, which must have nothing to send, and feed its read arm `bytes` read from
 /// `source`, until it yields input or has read them all without any
 fn read_input<'a>(
-    core: &'a mut Outstation<NullApplication, DatabaseOwner>,
+    core: &'a mut Outstation<NullApplication, Database>,
     now: Now,
     mut bytes: &[u8],
     source: PhysAddr,
-) -> Option<Input<'a, Outstation<NullApplication, DatabaseOwner>>> {
+) -> Option<Input<'a, Outstation<NullApplication, Database>>> {
     let Output::Wait { mut read, .. } = core.poll(now) else {
         panic!("the outstation had something to send before the bytes arrived");
     };
@@ -233,7 +233,7 @@ fn awaiting_unsolicited_confirm(
     transport: OutstationTransport,
     remote: PhysAddr,
     now: Now,
-) -> (Outstation<NullApplication, DatabaseOwner>, (u8, Vec<u8>)) {
+) -> (Outstation<NullApplication, Database>, (u8, Vec<u8>)) {
     let config = base_config().unsolicited(true);
     let mut core = new_core(&config, transport);
     let master = remote;
@@ -405,7 +405,7 @@ fn new_task<A: OutstationApplication>(
     let config = OutstationConfig::new(address(OUTSTATION), address(MASTER))
         .unsolicited(unsolicited)
         .keep_alive(None);
-    let database = DatabaseOwner::new(DatabaseConfig::new(EventBufferConfig::all_types(5)));
+    let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(5)));
     let (setup, handle) = OutstationSetup::new(config, database, DecodeLevel::nothing());
     let task = OutstationTask::with_transport(
         Enabled::Yes,

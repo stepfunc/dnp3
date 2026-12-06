@@ -28,7 +28,7 @@ use crate::util::test_support::{
     link_frame, quiet, segment_frame, transport_header, user_data, MASTER_USER_DATA,
     OUTSTATION_USER_DATA,
 };
-use dnp3_core::driver::ReceiveConfig;
+use dnp3_core::master::MasterTransport;
 
 pub(crate) const MASTER: u16 = 1;
 pub(crate) const OUTSTATION: u16 = 1024;
@@ -181,7 +181,7 @@ impl LinkHarness {
         let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
         let task = MasterTask::new(
             Enabled::Yes,
-            ReceiveConfig::stream(error_mode),
+            MasterTransport::stream(error_mode),
             MasterChannelConfig::new(config).decode_level(DecodeLevel::nothing()),
             rx,
         );

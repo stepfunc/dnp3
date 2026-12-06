@@ -12,7 +12,7 @@ use crate::phys::PhysAddr;
 use std::mem::DropGuard;
 use std::time::Duration;
 
-use crate::app::{FunctionCode, Shutdown};
+use crate::app::Shutdown;
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
 use crate::master::poll::PollMsg;
@@ -23,6 +23,7 @@ use crate::master::{
 };
 use crate::master::{AssociationError, CommandError, TaskError, TimeSyncError};
 use crate::util::lifecycle::Enabled;
+use dnp3_core::master::EmptyResponseFunction;
 use dnp3_core::master::OpenFileRequest;
 
 /// Messages sent from the handles to the master task via an mpsc.
@@ -65,7 +66,11 @@ pub(crate) enum RequestMsg<A: MasterApplication> {
         Box<A::RequestReader>,
         Promise<Result<(), TaskError>>,
     ),
-    ExpectEmptyResponse(FunctionCode, Request, Promise<Result<(), TaskError>>),
+    ExpectEmptyResponse(
+        EmptyResponseFunction,
+        Request,
+        Promise<Result<(), TaskError>>,
+    ),
     Operate(
         CommandMode,
         CommandHeaders,

@@ -14,7 +14,7 @@ use crate::util::clock::MonotonicTime;
 
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     pub(super) fn new_unsolicited_retry_deadline(&self) -> MonotonicTime {
-        self.deadline(self.config.unsolicited_retry_delay)
+        self.config.unsolicited_retry_delay.deadline(self.now)
     }
 
     /// Try to publish a NULL or event unsolicited response into `unsol`.
