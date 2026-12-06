@@ -254,7 +254,7 @@ pub fn get_file_auth_key<
 }
 
 /// The request [`open_file`] makes
-pub use dnp3_core::master::OpenFileRequest;
+pub use dnp3_core::master::{OpenFileRequest, OpenMode};
 
 /// See [`AssociationHandle::open_file`](crate::master::AssociationHandle::open_file)
 pub fn open_file<

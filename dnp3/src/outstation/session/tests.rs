@@ -13,9 +13,10 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dnp3_core::driver::{MonotonicTime, Now, Output, ReadStep, ReceiveConfig};
+use dnp3_core::driver::{MonotonicTime, Now, Output, ReadStep};
 use dnp3_core::outstation::database::{DatabaseOwner, PreparedDatabase};
 use dnp3_core::outstation::Outstation;
+use dnp3_core::outstation::OutstationTransport;
 
 use super::task::{OutstationSetup, OutstationTask};
 use crate::app::attr::{AttrProp, AttrSet, Attribute, OwnedAttrValue, OwnedAttribute, StringAttr};
@@ -133,7 +134,7 @@ fn send_expect_fragment<A: OutstationApplication, D: DatabaseAccess>(
         let Output::Transmit { tx, .. } = core.poll(clock.now()) else {
             panic!("expected staged fragment");
         };
-        let frame = tx.bytes().bytes();
+        let frame = tx.chunk().bytes();
         assert_eq!(frame[4..6], MASTER.to_le_bytes());
         let (header, data) = user_data(frame).expect("unexpected link status");
         tx.written(clock.now());
@@ -377,16 +378,13 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
     });
 
     // the session's access and the callbacks' share the handle's lock
-    let (database, db) = PreparedDatabase::new(owner).share(|owner| {
-        let handle = DatabaseHandle::from_owner(owner);
-        (handle.clone(), handle)
-    });
+    let db = DatabaseHandle::from_owner(owner);
+    let database = PreparedDatabase::new(db.clone());
     let called = Arc::new(Mutex::new(BTreeSet::new()));
     let callbacks = ReentrantCallbacks::new(db.clone(), called.clone());
     let mut core = Outstation::new(
         &config,
-        ReceiveConfig::stream(LinkErrorMode::Close),
-        PhysAddr::NONE,
+        OutstationTransport::stream(LinkErrorMode::Close),
         database,
         callbacks,
         clock.monotonic(),
@@ -532,8 +530,7 @@ fn new_stalled_write_task() -> (
 
     let task = OutstationTask::with_transport(
         Enabled::Yes,
-        ReceiveConfig::stream(LinkErrorMode::Close),
-        PhysAddr::NONE,
+        OutstationTransport::stream(LinkErrorMode::Close),
         setup,
         NullApplication,
     );

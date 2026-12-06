@@ -27,7 +27,7 @@ pub(crate) async fn read_arm<'a, C: Role>(
 ) -> Result<Input<'a, C>, RunError> {
     loop {
         read = match read.step() {
-            ReadStep::Reply { mut reply, .. } => {
+            ReadStep::Reply { reply, .. } => {
                 let chunk = reply.chunk();
                 io.write_frame(chunk.bytes(), chunk.destination(), progress, level)
                     .await?;
@@ -58,11 +58,11 @@ pub(crate) async fn write_frames<C: Role, N: Fn() -> Now>(
     mut tx: Transmit<'_, C>,
 ) -> Result<(), std::io::Error> {
     loop {
-        let chunk = tx.bytes();
+        let chunk = tx.chunk();
         io.write_frame(chunk.bytes(), chunk.destination(), progress, level)
             .await?;
         // nothing runs between the write and the next offer, so they share one reading
-        match tx.next(now()) {
+        match tx.written(now()) {
             Some(next) => tx = next,
             None => return Ok(()),
         }

@@ -243,7 +243,7 @@ impl From<dnp3::app::PermissionSet> for ffi::PermissionSet {
 impl From<FileError> for ffi::FileError {
     fn from(value: FileError) -> Self {
         match value.kind() {
-            FileErrorKind::BadStatus => ffi::FileError::BadStatus,
+            FileErrorKind::BadStatus(_) => ffi::FileError::BadStatus,
             FileErrorKind::NoPermission => ffi::FileError::NoPermission,
             FileErrorKind::BadBlockNum => ffi::FileError::BadBlockNum,
             FileErrorKind::AbortByUser => ffi::FileError::AbortByUser,

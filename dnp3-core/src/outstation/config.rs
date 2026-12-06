@@ -6,7 +6,11 @@
 
 use crate::app::parse::options::ParseOptions;
 use crate::app::{BufferSize, Period, Timeout};
-use crate::link::EndpointAddress;
+use core::net::SocketAddr;
+
+use crate::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
+use crate::phys::PhysAddr;
+use crate::transport::real::reader::ReceiveConfig;
 
 /// Outstation configuration parameters
 ///
@@ -217,5 +221,48 @@ impl OutstationConfig {
             parse_zero_length_strings: value,
             ..self
         }
+    }
+}
+
+/// How an outstation reaches its master: what it reads, and where unsolicited responses and link
+/// status requests go
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct OutstationTransport {
+    receive: ReceiveConfig,
+    remote: PhysAddr,
+}
+
+impl OutstationTransport {
+    /// A stream, such as TCP, TLS or a serial port, whose link layer treats a malformed frame as
+    /// `error_mode` says
+    pub const fn stream(error_mode: LinkErrorMode) -> Self {
+        Self {
+            receive: ReceiveConfig::stream(error_mode),
+            remote: PhysAddr::NONE,
+        }
+    }
+
+    /// A UDP socket connected to the master, which reads only its datagrams and writes only to it,
+    /// reading frames that span datagrams as `read_mode` says
+    pub const fn connected_udp(read_mode: LinkReadMode) -> Self {
+        Self {
+            receive: ReceiveConfig::udp(read_mode),
+            remote: PhysAddr::NONE,
+        }
+    }
+
+    /// A bound UDP socket, which reads datagrams from any sender and answers each request where it
+    /// came from, sending unsolicited responses and link status requests to `remote`, and reading
+    /// frames that span datagrams as `read_mode` says
+    pub fn bound_udp(read_mode: LinkReadMode, remote: SocketAddr) -> Self {
+        Self {
+            receive: ReceiveConfig::udp(read_mode),
+            remote: PhysAddr::from(remote),
+        }
+    }
+
+    /// What the outstation reads, and where it sends what it starts
+    pub(crate) fn into_parts(self) -> (ReceiveConfig, PhysAddr) {
+        (self.receive, self.remote)
     }
 }

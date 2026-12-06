@@ -15,6 +15,7 @@ use crate::outstation::database::Update;
 use crate::outstation::database::UpdateOptions;
 use crate::outstation::session::core_harness::read_input;
 use crate::outstation::session::core_harness::request_frames;
+use crate::outstation::OutstationTransport;
 use crate::phys::PhysAddr;
 use crate::transport::real::header as transport;
 use crate::transport::real::sequence::Sequence;
@@ -34,7 +35,6 @@ use crate::outstation::database::{
     Add, BinaryInputConfig, DatabaseConfig, DatabaseOwner, EventBufferConfig, EventClass,
 };
 use crate::outstation::session::core::Outstation;
-use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::token::{Output, ReadStep};
 use crate::transport::real::writer::Transmission;
 use crate::util::clock::{MonotonicTime, Now};
@@ -109,14 +109,12 @@ fn base_config() -> OutstationConfig {
     config
 }
 
-/// How the cores read: a stream, or a UDP socket, with the test link configuration
-const STREAM: ReceiveConfig = ReceiveConfig::stream(LinkErrorMode::Close);
-const UDP: ReceiveConfig = ReceiveConfig::udp(LinkErrorMode::Close, LinkReadMode::Stream);
+/// A stream that closes on a malformed frame
+const STREAM: OutstationTransport = OutstationTransport::stream(LinkErrorMode::Close);
 
 fn new_core(
     config: &OutstationConfig,
-    receive: ReceiveConfig,
-    remote: PhysAddr,
+    transport: OutstationTransport,
 ) -> Outstation<NullApplication, DatabaseOwner> {
     let mut db = DatabaseOwner::new(DatabaseConfig::new(EventBufferConfig::all_types(10)));
     db.with_database(|db| {
@@ -124,8 +122,7 @@ fn new_core(
     });
     let mut core = Outstation::new(
         config,
-        receive,
-        remote,
+        transport,
         PreparedDatabase::new(db),
         NullApplication,
         at(Duration::ZERO).monotonic,
@@ -145,7 +142,7 @@ fn transmission(
         panic!("expected a transmission");
     };
     loop {
-        let chunk = tx.bytes();
+        let chunk = tx.chunk();
         frames.push((chunk.bytes.to_vec(), chunk.destination));
         let Some(core) = commit(tx, now) else {
             return frames;
@@ -210,7 +207,7 @@ fn run_request(
 /// the master at `remote`, and then sent binary input 0's event in an unsolicited response at
 /// `now`, whose transport header and data it returns, and which waits for its confirm
 fn awaiting_unsolicited_confirm(
-    receive: ReceiveConfig,
+    transport: OutstationTransport,
     remote: PhysAddr,
     now: Now,
 ) -> (
@@ -219,14 +216,14 @@ fn awaiting_unsolicited_confirm(
 ) {
     let mut config = base_config();
     config.unsolicited = true;
-    let mut core = new_core(&config, receive, remote);
+    let mut core = new_core(&config, transport);
     let master = remote;
     assert_eq!(response(&mut core, now), [0xF0, 0x82, 0x80, 0x00]);
     run_request(&mut core, now, master, &[0xD0, 0x00]);
     // ENABLE_UNSOLICITED for class 1
     run_request(&mut core, now, master, &[0xC0, 0x14, 60, 2, 0x06]);
     assert_eq!(response(&mut core, now), [0xC0, 0x81, 0x80, 0x00]);
-    core.transaction(|db| {
+    core.with_database(|db| {
         db.update(
             0,
             &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
@@ -269,15 +266,15 @@ fn a_transmission_waits_unformatted_behind_a_reply() {
         let Output::Transmit { tx, .. } = core.poll(at(Duration::from_secs(5))) else {
             panic!("expected the reply");
         };
-        assert_eq!(tx.bytes().bytes, reply(LINK_STATUS));
+        assert_eq!(tx.chunk().bytes, reply(LINK_STATUS));
     }
     // the retry is staged, but not formatted
     assert_eq!(core.formatting(), (Some(Transmission::START), seq));
 }
 
 /// The UDP address of a peer on the local network, whose host part is `host`
-fn udp_peer(host: u8) -> PhysAddr {
-    PhysAddr::from(SocketAddr::from(([192, 168, 0, host], 20000)))
+fn udp_peer(host: u8) -> SocketAddr {
+    SocketAddr::from(([192, 168, 0, host], 20000))
 }
 
 // catches a reply that goes to where the core sends unsolicited responses, as the transmission it
@@ -286,10 +283,11 @@ fn udp_peer(host: u8) -> PhysAddr {
 #[test]
 fn a_reply_to_one_udp_peer_goes_there_ahead_of_a_retry_to_the_configured_remote() {
     let _bound = WallClockBound::new();
-    let remote = udp_peer(1);
-    let other = udp_peer(2);
+    let remote = PhysAddr::from(udp_peer(1));
+    let other = PhysAddr::from(udp_peer(2));
     let start = at(Duration::ZERO);
-    let (mut core, _) = awaiting_unsolicited_confirm(UDP, remote, start);
+    let transport = OutstationTransport::bound_udp(LinkReadMode::Stream, udp_peer(1));
+    let (mut core, _) = awaiting_unsolicited_confirm(transport, remote, start);
 
     // another peer requests link status, and the reply isn't written before the retry is due
     buffer(&mut core, start, &from_master(REQUEST_LINK_STATUS), other);
@@ -298,8 +296,7 @@ fn a_reply_to_one_udp_peer_goes_there_ahead_of_a_retry_to_the_configured_remote(
             panic!("expected the read arm");
         };
         let ReadStep::Reply {
-            reply: mut reply_token,
-            ..
+            reply: reply_token, ..
         } = read.step()
         else {
             panic!("expected the reply");
@@ -322,7 +319,7 @@ fn a_reply_to_one_udp_peer_goes_there_ahead_of_a_retry_to_the_configured_remote(
 /// ACK is written, and holds part of the frame that follows
 fn owing_an_ack() -> Outstation<NullApplication, DatabaseOwner> {
     let now = at(Duration::ZERO);
-    let mut core = new_core(&base_config(), STREAM, PhysAddr::NONE);
+    let mut core = new_core(&base_config(), STREAM);
     let partial = from_master(REQUEST_LINK_STATUS);
     let frames = [
         &from_master(RESET_LINK_STATES)[..],
@@ -352,8 +349,7 @@ fn reads_only_new_frames(core: &mut Outstation<NullApplication, DatabaseOwner>) 
         panic!("expected the read arm");
     };
     let ReadStep::Reply {
-        reply: mut reply_token,
-        ..
+        reply: reply_token, ..
     } = read.step()
     else {
         panic!("expected the reply to the new frame");

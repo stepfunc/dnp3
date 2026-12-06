@@ -12,7 +12,7 @@ use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
 use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::MasterApplication;
-use crate::master::{AuthKey, FileMode, OpenFile, TaskType};
+use crate::master::{AuthKey, FileMode, OpenFile, OpenMode, TaskType};
 use alloc::string::String;
 
 /// A request to open a file on the outstation
@@ -21,7 +21,7 @@ pub struct OpenFileRequest {
     file_name: String,
     auth_key: AuthKey,
     file_size: u32,
-    file_mode: FileMode,
+    file_mode: OpenMode,
     permissions: Permissions,
     max_block_size: u16,
 }
@@ -30,7 +30,7 @@ impl OpenFileRequest {
     /// Open the file `file_name` in `file_mode`, without an authentication key, creating it, if
     /// the mode creates one, with no permissions and a size of 0, and accepting the largest block
     /// size the outstation offers
-    pub fn new(file_name: String, file_mode: FileMode) -> Self {
+    pub fn new(file_name: String, file_mode: OpenMode) -> Self {
         Self {
             file_name,
             auth_key: AuthKey::none(),
@@ -96,7 +96,7 @@ impl OneShotRequest for OpenFileRequest {
             self.auth_key,
             self.permissions,
             self.file_size,
-            self.file_mode,
+            FileMode::from(self.file_mode),
             self.max_block_size,
             writer,
         )?)

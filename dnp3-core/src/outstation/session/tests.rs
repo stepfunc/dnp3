@@ -9,6 +9,7 @@
 //! DB-lock reentrancy) and cancellable-write tests on [`OutstationTask`].
 
 use crate::link::LinkErrorMode;
+use crate::link::LinkReadMode;
 use crate::outstation::database::Add;
 use crate::outstation::database::AnalogInputConfig;
 use crate::outstation::database::BinaryInputConfig;
@@ -21,6 +22,7 @@ use crate::outstation::database::EventClass;
 use crate::outstation::database::PreparedDatabase;
 use crate::outstation::database::Update;
 use crate::outstation::database::UpdateOptions;
+use crate::outstation::OutstationTransport;
 use crate::phys::PhysAddr;
 use crate::transport::real::token::commit;
 use crate::util::test_support::poll_once;
@@ -45,7 +47,6 @@ use crate::outstation::session::core_harness::{read_input, request_frames};
 use crate::outstation::session::state::ConfirmWaitInfo;
 use crate::outstation::traits::{OperateType, OutstationApplication, RestartDelay};
 use crate::transport::real::header as transport;
-use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence as TransportSequence;
 use crate::transport::real::token::{Input, Output, Transmit};
 use crate::transport::FragmentAddr;
@@ -204,7 +205,7 @@ fn send_expect_fragment<A: OutstationApplication, D: DatabaseAccess>(
 fn response_segment<A: OutstationApplication, D: DatabaseAccess>(
     tx: &Transmit<'_, Outstation<A, D>>,
 ) -> (transport::Header, Vec<u8>) {
-    let frame = tx.bytes().bytes;
+    let frame = tx.chunk().bytes;
     assert_eq!(frame[4..6], MASTER.raw_value().to_le_bytes());
     test_data::user_data(frame).expect("unexpected link status")
 }
@@ -231,8 +232,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
 
     let mut core = Outstation::new(
         &config,
-        ReceiveConfig::stream(LinkErrorMode::Close),
-        PhysAddr::NONE,
+        OutstationTransport::stream(LinkErrorMode::Close),
         PreparedDatabase::new(db),
         info.clone(),
         clock.monotonic(),
@@ -265,7 +265,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
     );
     assert!(
         !core
-            .transaction(|db| db.get_events_info())
+            .with_database(|db| db.get_events_info())
             .unwritten_classes
             .class1
     );
@@ -296,7 +296,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
 fn offered<A: OutstationApplication, D: DatabaseAccess>(
     tx: &Transmit<'_, Outstation<A, D>>,
 ) -> (Vec<u8>, PhysAddr) {
-    let chunk = tx.bytes();
+    let chunk = tx.chunk();
     (chunk.bytes.to_vec(), chunk.destination)
 }
 
@@ -342,8 +342,7 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
     let info = RecordingInfo::default();
     let mut core = Outstation::new(
         &base_config(),
-        ReceiveConfig::stream(LinkErrorMode::Close),
-        PhysAddr::NONE,
+        OutstationTransport::stream(LinkErrorMode::Close),
         PreparedDatabase::new(three_frames_of_events()),
         info.clone(),
         clock.monotonic(),
@@ -411,8 +410,7 @@ fn every_frame_of_a_solicited_response_goes_to_the_master_that_asked() {
     config.respond_to_any_master = true;
     let mut core = Outstation::new(
         &config,
-        ReceiveConfig::stream(LinkErrorMode::Close),
-        PhysAddr::NONE,
+        OutstationTransport::stream(LinkErrorMode::Close),
         PreparedDatabase::new(three_frames_of_events()),
         NullApplication,
         clock.monotonic(),
@@ -446,10 +444,10 @@ fn begin_session_drops_a_half_written_transmission_and_starts_with_the_new_maste
     let mut config = base_config();
     config.unsolicited = true;
     let remote = udp_peer(4);
+    let socket = remote.socket_addr().unwrap();
     let mut core = Outstation::new(
         &config,
-        ReceiveConfig::stream(LinkErrorMode::Close),
-        remote,
+        OutstationTransport::bound_udp(LinkReadMode::Stream, socket),
         PreparedDatabase::new(three_frames_of_events()),
         NullApplication,
         clock.monotonic(),
@@ -516,8 +514,7 @@ fn multi_fragment_continuation_updates_confirm_wait() {
 
     let mut core = Outstation::new(
         &config,
-        ReceiveConfig::stream(LinkErrorMode::Close),
-        PhysAddr::NONE,
+        OutstationTransport::stream(LinkErrorMode::Close),
         PreparedDatabase::new(db),
         NullApplication,
         clock.monotonic(),
@@ -580,8 +577,7 @@ fn static_final_continuation_fragment_does_not_hold_confirm_wait() {
 
     let mut core = Outstation::new(
         &config,
-        ReceiveConfig::stream(LinkErrorMode::Close),
-        PhysAddr::NONE,
+        OutstationTransport::stream(LinkErrorMode::Close),
         PreparedDatabase::new(owner),
         NullApplication,
         clock.monotonic(),
@@ -641,8 +637,7 @@ fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {
 
     let mut core = Outstation::new(
         &config,
-        ReceiveConfig::stream(LinkErrorMode::Close),
-        PhysAddr::NONE,
+        OutstationTransport::stream(LinkErrorMode::Close),
         PreparedDatabase::new(db),
         PendingAttrApp,
         clock.monotonic(),
@@ -673,7 +668,7 @@ fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {
     );
     assert!(
         !core
-            .transaction(|db| db.get_events_info())
+            .with_database(|db| db.get_events_info())
             .unwritten_classes
             .class1
     );
@@ -691,7 +686,7 @@ fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {
     // and `phase` is `InFlight` (`confirm_wait_info()` is `None`).
     assert!(
         !core
-            .transaction(|db| db.get_events_info())
+            .with_database(|db| db.get_events_info())
             .unwritten_classes
             .class1
     );
@@ -753,8 +748,7 @@ fn input_dropped_during_an_operate_clears_the_repeat_history() {
     let app = StuckOperate::default();
     let mut core = Outstation::new(
         &base_config(),
-        ReceiveConfig::stream(LinkErrorMode::Close),
-        PhysAddr::NONE,
+        OutstationTransport::stream(LinkErrorMode::Close),
         PreparedDatabase::new(new_db()),
         app.clone(),
         clock.monotonic(),
@@ -791,15 +785,14 @@ fn abandoning_a_session_re_arms_an_event_sent_but_not_confirmed() {
     add_class_1_binary_event(&mut db);
     let mut core = Outstation::new(
         &base_config(),
-        ReceiveConfig::stream(LinkErrorMode::Close),
-        PhysAddr::NONE,
+        OutstationTransport::stream(LinkErrorMode::Close),
         PreparedDatabase::new(db),
         NullApplication,
         clock.monotonic(),
     );
     core.begin_session(None);
     let unwritten = |core: &mut Outstation<NullApplication, DatabaseOwner>| {
-        core.transaction(|db| db.get_events_info())
+        core.with_database(|db| db.get_events_info())
             .unwritten_classes
             .class1
     };
@@ -829,8 +822,7 @@ fn a_session_end_right_after_a_select_ends_its_selection() {
     let clock = TestClock::new();
     let mut core = Outstation::new(
         &base_config(),
-        ReceiveConfig::stream(LinkErrorMode::Close),
-        PhysAddr::NONE,
+        OutstationTransport::stream(LinkErrorMode::Close),
         PreparedDatabase::new(new_db()),
         StuckOperate::default(),
         clock.monotonic(),
@@ -867,8 +859,7 @@ fn an_outstation_without_a_session_sends_nothing_and_waits_without_a_deadline() 
     config.unsolicited = true;
     let mut core = Outstation::new(
         &config,
-        ReceiveConfig::stream(LinkErrorMode::Close),
-        PhysAddr::NONE,
+        OutstationTransport::stream(LinkErrorMode::Close),
         PreparedDatabase::new(new_db()),
         NullApplication,
         clock.monotonic(),
@@ -919,8 +910,7 @@ fn core_runs_a_borrowed_application_that_is_not_send() {
         };
         let mut core = Outstation::new(
             &base_config(),
-            ReceiveConfig::stream(LinkErrorMode::Close),
-            PhysAddr::NONE,
+            OutstationTransport::stream(LinkErrorMode::Close),
             PreparedDatabase::new(new_db()),
             app,
             clock.monotonic(),
@@ -941,8 +931,7 @@ fn input_future_fits_its_budget() {
     let clock = TestClock::new();
     let mut core = Outstation::new(
         &base_config(),
-        ReceiveConfig::stream(LinkErrorMode::Close),
-        PhysAddr::NONE,
+        OutstationTransport::stream(LinkErrorMode::Close),
         PreparedDatabase::new(new_db()),
         NullApplication,
         clock.monotonic(),

@@ -15,12 +15,11 @@ use super::response::Slots;
 use super::state::ConfirmWaitInfo;
 use crate::decode::DecodeLevel;
 use crate::link::{EndpointAddress, LinkRole};
-use crate::outstation::config::OutstationConfig;
+use crate::outstation::config::{OutstationConfig, OutstationTransport};
 use crate::outstation::database::{Database, DatabaseAccess, PreparedDatabase};
 use crate::outstation::traits::OutstationApplication;
-use crate::phys::PhysAddr;
-use crate::transport::real::reader::{ReceiveConfig, Stack};
-use crate::transport::real::token::{Core, Input, Output};
+use crate::transport::real::reader::Stack;
+use crate::transport::real::token::{Core, Input, Output, Role};
 #[cfg(test)]
 use crate::transport::real::writer::Transmission;
 use crate::util::clock::{MonotonicTime, Now};
@@ -57,23 +56,20 @@ impl<A: OutstationApplication, D: DatabaseAccess> core::fmt::Debug for Outstatio
 }
 
 impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
-    /// An outstation over `database`, receiving as `receive` says, whose timers start at `now`,
-    /// logging nothing until [`Self::set_decode_level`]
-    ///
-    /// Unsolicited responses and link status requests go to the configured master at `remote`,
-    /// such as the remote of a UDP socket, or [`PhysAddr::NONE`] on a connection with one peer.
+    /// An outstation over `database`, reaching its master over `transport`, whose timers start at
+    /// `now`, logging nothing until [`Self::set_decode_level`]
     ///
     /// Constructing it never takes the database's access: the limit on the headers a READ selects,
-    /// which a deferred READ also holds, was read while the database was owned.
+    /// which a deferred READ also holds, was read when the database was prepared.
     pub fn new(
         config: &OutstationConfig,
-        receive: ReceiveConfig,
-        remote: PhysAddr,
+        transport: OutstationTransport,
         database: PreparedDatabase<D>,
         application: A,
         now: MonotonicTime,
     ) -> Self {
         let (db, max_read_selection) = database.into_parts();
+        let (receive, remote) = transport.into_parts();
         let role = LinkRole::Outstation {
             self_address: config.self_address,
         };
@@ -147,12 +143,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
         self.span = ConfirmSpan::none();
     }
 
-    /// Run `func` with the database, without telling anyone it changed: the outstation sees the
-    /// change at its next `poll`
-    pub fn transaction<R, F: FnOnce(&mut Database) -> R>(&mut self, func: F) -> R {
-        self.ctx.db.with_database(func)
-    }
-
     /// The confirm the core waits for, if any
     #[cfg(test)]
     pub(super) fn confirm_wait_info(&self) -> Option<ConfirmWaitInfo> {
@@ -176,9 +166,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
 }
 
 impl<A: OutstationApplication, D: DatabaseAccess> Core for Outstation<A, D> {
-    /// every poll transmits or waits
-    type Boundary = Infallible;
-
     fn stack(&self) -> &Stack {
         &self.stack
     }
@@ -234,6 +221,19 @@ impl<A: OutstationApplication, D: DatabaseAccess> Core for Outstation<A, D> {
             PollOutcome::Transmit(offer) => Output::transmit(self, offer),
         }
     }
+}
+
+/// The outstation's database, changed without telling anyone: the outstation sees a change at its
+/// next `poll`
+impl<A: OutstationApplication, D: DatabaseAccess> DatabaseAccess for Outstation<A, D> {
+    fn with_database<R>(&mut self, func: impl FnOnce(&mut Database) -> R) -> R {
+        self.ctx.db.with_database(func)
+    }
+}
+
+impl<A: OutstationApplication, D: DatabaseAccess> Role for Outstation<A, D> {
+    /// every poll transmits or waits
+    type Boundary = Infallible;
 }
 
 /// The span of the confirm the core awaits, if any, which what the core does for it logs in. It's

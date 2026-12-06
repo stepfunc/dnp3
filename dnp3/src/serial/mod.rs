@@ -207,7 +207,11 @@ pub enum PortState {
     Shutdown,
 }
 
+/// How a serial port's link layer treats a malformed frame: it discards it, since a serial line
+/// carries noise
+pub(crate) const LINK_ERROR_MODE: LinkErrorMode = LinkErrorMode::Discard;
+
 /// How a serial port is received: as a stream whose link layer discards malformed frames
 pub(crate) const fn receive_config() -> ReceiveConfig {
-    ReceiveConfig::stream(LinkErrorMode::Discard)
+    ReceiveConfig::stream(LINK_ERROR_MODE)
 }

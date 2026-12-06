@@ -11,6 +11,7 @@ use crate::app::{Iin, ObjectParseError, ParseErrorCause, Shutdown, Variation};
 use crate::link::error::LinkFault;
 use crate::link::EndpointAddress;
 use crate::master::association::NoAssociation;
+use crate::master::file::FileMode;
 use crate::master::poll::PollId;
 use crate::transport::TransportResponseError;
 use crate::util::end::{EndReason, IoFault};
@@ -62,6 +63,9 @@ pub(crate) enum BadEncoding {
     /// Variation that names no object, such as group 0 variation 0, which a READ can't request
     #[error("{0} is not a defined object variation")]
     UndefinedVariation(Variation),
+    /// File mode that can't open a file
+    #[error("file mode {0:?} can't open a file")]
+    FileMode(FileMode),
 }
 
 /// Errors that can occur while executing a master task
@@ -253,6 +257,7 @@ pub(crate) enum PollErrorDetail {
 /// Why the master core refused a request. It already completed the request with the matching
 /// error, so this is only for information
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum Refused {
     /// the master has no association with the request's address
     #[error("the master has no association with the request's address")]
@@ -360,8 +365,8 @@ pub struct CommandError(pub(crate) CommandErrorDetail);
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CommandErrorKind {
-    /// The outstation returned a command status other than success
-    BadStatus,
+    /// The outstation returned this command status, which isn't success
+    BadStatus(CommandStatus),
     /// The headers or values of the response don't echo the request
     HeaderMismatch,
     /// The task failed
@@ -373,8 +378,8 @@ impl CommandError {
     pub fn kind(&self) -> CommandErrorKind {
         match self.0 {
             CommandErrorDetail::Task(err) => CommandErrorKind::Task(err.kind()),
-            CommandErrorDetail::Response(CommandResponseError::BadStatus(_)) => {
-                CommandErrorKind::BadStatus
+            CommandErrorDetail::Response(CommandResponseError::BadStatus(status)) => {
+                CommandErrorKind::BadStatus(status)
             }
             CommandErrorDetail::Response(
                 CommandResponseError::HeaderCountMismatch
@@ -729,7 +734,7 @@ mod test {
         let rows = [
             (
                 FileErrorDetail::BadStatus(FileStatus::PermissionDenied),
-                FileErrorKind::BadStatus,
+                FileErrorKind::BadStatus(FileStatus::PermissionDenied),
             ),
             (FileErrorDetail::WrongHandle, FileErrorKind::WrongHandle),
             (FileErrorDetail::NoPermission, FileErrorKind::NoPermission),
@@ -813,7 +818,7 @@ mod test {
         let command = [
             (
                 CommandError::from(CommandResponseError::BadStatus(CommandStatus::NotSupported)),
-                CommandErrorKind::BadStatus,
+                CommandErrorKind::BadStatus(CommandStatus::NotSupported),
             ),
             (
                 CommandResponseError::HeaderCountMismatch.into(),

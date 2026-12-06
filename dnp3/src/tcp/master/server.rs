@@ -514,15 +514,14 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
         link_id: Option<LinkIdentity>,
     ) {
         let conn_id = self.next_conn_id();
+        // the session takes the identity, so its addresses are read first
+        let addresses = link_id.as_ref().map(|id| (id.source(), id.destination()));
         let (session, channel) = AcceptedSession::create(phys, addr, conn_id, accept, link_id);
-        match link_id {
-            Some(id) => self.handler.start_with_link_id(
-                channel,
-                session,
-                addr,
-                id.source(),
-                id.destination(),
-            ),
+        match addresses {
+            Some((source, destination)) => {
+                self.handler
+                    .start_with_link_id(channel, session, addr, source, destination)
+            }
             None => self.handler.start(channel, session, addr),
         }
     }

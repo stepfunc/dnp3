@@ -11,8 +11,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dnp3_core::driver::{IoFault, ReceiveConfig};
+use dnp3_core::driver::IoFault;
 use dnp3_core::outstation::database::DatabaseOwner;
+use dnp3_core::outstation::OutstationTransport;
 use tokio::task::JoinHandle;
 
 use super::application::{Event, EventReceiver, RecordingApplication};
@@ -21,7 +22,7 @@ use crate::link::{EndpointAddress, LinkErrorMode};
 use crate::outstation::database::{DatabaseConfig, EventBufferConfig};
 use crate::outstation::session::task::{OutstationSetup, OutstationTask};
 use crate::outstation::{OutstationConfig, OutstationHandle};
-use crate::phys::{PhysAddr, PhysLayer};
+use crate::phys::PhysLayer;
 use crate::util::lifecycle::{Enabled, RunError};
 use crate::util::test_support::{
     segment_frame, transport_header, MASTER_USER_DATA, OUTSTATION_USER_DATA,
@@ -94,8 +95,7 @@ impl LinkHarness {
         let (setup, handle) = OutstationSetup::new(config, database, level);
         let task = LinkTask::with_transport(
             Enabled::Yes,
-            ReceiveConfig::stream(LinkErrorMode::Close),
-            PhysAddr::NONE,
+            OutstationTransport::stream(LinkErrorMode::Close),
             setup,
             application,
         );

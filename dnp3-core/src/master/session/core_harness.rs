@@ -40,6 +40,7 @@
 use crate::link::LinkErrorMode;
 use crate::master::AssociationError;
 use crate::master::MasterSetup;
+use crate::master::OpenMode;
 use crate::master::PollError;
 use crate::transport::real::token::commit;
 use alloc::collections::VecDeque;
@@ -67,7 +68,7 @@ use crate::master::tests::harness::{
 };
 use crate::master::{
     AuthKey, BlockNumber, CommandError, CommandHeaders, CommandMode, DeadBandHeader, DirReadConfig,
-    FileCredentials, FileError, FileHandle, FileInfo, FileMode, FileReadConfig, MasterApplication,
+    FileCredentials, FileError, FileHandle, FileInfo, FileReadConfig, MasterApplication,
     MasterConfig, OpenFile, ReadRequest, ReadType, Request, TaskError, TimeSyncError,
     TimeSyncProcedure,
 };
@@ -215,8 +216,8 @@ impl MasterHarness {
         let start = at(Duration::ZERO);
         let mut core = Master::new(&master, stream(), MasterSetup::new(), start.monotonic);
         core.set_decode_level(DECODE_LEVEL);
-        core.begin_session(start, None);
-        core.add_association(OUTSTATION, PhysAddr::NONE, config, app, start)
+        core.begin_session(None, start.monotonic);
+        core.add_association(OUTSTATION, PhysAddr::NONE, config, app, start.monotonic)
             .unwrap();
 
         let mut harness = Self {
@@ -304,7 +305,7 @@ impl MasterHarness {
         auth_key: AuthKey,
         permissions: Permissions,
         file_size: u32,
-        file_mode: FileMode,
+        file_mode: OpenMode,
         max_block_size: u16,
     ) -> Slot<Result<OpenFile, FileError>> {
         let request = OpenFileRequest::new(file_name.to_string(), file_mode)
@@ -414,16 +415,19 @@ impl MasterHarness {
         request: ReadRequest,
         period: Duration,
     ) -> Result<PollId, PollError> {
-        let added = self
-            .core
-            .add_poll(address, request, Period::saturating(period), self.now());
+        let added = self.core.add_poll(
+            address,
+            request,
+            Period::saturating(period),
+            self.now().monotonic,
+        );
         self.run_until_idle(&mut Progress::new("add_poll"));
         added
     }
 
     /// Demand the poll with `id`, then run the core until it waits
     pub(crate) fn demand_poll(&mut self, id: PollId) {
-        self.core.demand_poll(id, self.now()).unwrap();
+        self.core.demand_poll(id, self.now().monotonic).unwrap();
         self.run_until_idle(&mut Progress::new("demand_poll"));
     }
 
@@ -443,9 +447,9 @@ impl MasterHarness {
         config: AssociationConfig,
         app: TestApp,
     ) -> Result<(), AssociationError> {
-        let added = self
-            .core
-            .add_association(address, PhysAddr::NONE, config, app, self.now());
+        let added =
+            self.core
+                .add_association(address, PhysAddr::NONE, config, app, self.now().monotonic);
         self.run_until_idle(&mut Progress::new("add_association"));
         added
     }
@@ -472,7 +476,7 @@ impl MasterHarness {
     /// End the session for `reason`, as the driver does when communication is disabled or the
     /// connection is lost, then run the core until it waits
     pub(crate) fn end_session(&mut self, reason: EndReason) {
-        self.core.end_session(reason, self.now());
+        self.core.end_session(reason, self.now().monotonic);
         self.run_until_idle(&mut Progress::new("end_session"));
     }
 
@@ -485,14 +489,14 @@ impl MasterHarness {
     /// Fail the task in progress for `reason` without ending the session, as the driver does
     /// before it checks for a shutdown, then run the core until it waits
     pub(crate) fn fail_active(&mut self, reason: EndReason) {
-        self.core.fail_active(reason, self.now());
+        self.core.fail_active(reason, self.now().monotonic);
         self.run_until_idle(&mut Progress::new("fail_active"));
     }
 
     /// Begin a session on a new connection, whatever happened to the last, then run the core
     /// until it waits, so whatever it sends at the start is there to expect
     pub(crate) fn begin_session(&mut self) {
-        self.core.begin_session(self.now(), None);
+        self.core.begin_session(None, self.now().monotonic);
         self.seq = TransportSequence::default();
         self.run_until_idle(&mut Progress::new("begin_session"));
     }
@@ -802,7 +806,7 @@ pub(super) fn write_transmission<A: MasterApplication, S: Completions>(
     };
     let mut frames = FrameCollector::new(LinkRole::Master, most);
     loop {
-        let frame = tx.bytes().bytes.to_vec();
+        let frame = tx.chunk().bytes.to_vec();
         let core = commit(tx, now);
         if let Some(transmission) = frames.collect(&frame, core.is_none()) {
             return transmission;

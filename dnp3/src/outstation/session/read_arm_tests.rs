@@ -14,9 +14,10 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
-use dnp3_core::driver::{Input, LinkIdentity, MonotonicTime, Now, Output, ReadStep, ReceiveConfig};
+use dnp3_core::driver::{Input, LinkIdentity, MonotonicTime, Now, Output, ReadStep};
 use dnp3_core::outstation::database::{DatabaseOwner, PreparedDatabase};
 use dnp3_core::outstation::Outstation;
+use dnp3_core::outstation::OutstationTransport;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
 use super::task::{OutstationSetup, OutstationTask};
@@ -108,13 +109,12 @@ fn base_config() -> OutstationConfig {
         .confirm_timeout(Timeout::from_secs(5).unwrap())
 }
 
-/// How the cores read: a stream, or a UDP socket, with the test link configuration
-const STREAM: ReceiveConfig = ReceiveConfig::stream(LinkErrorMode::Close);
+/// A stream that closes on a malformed frame
+const STREAM: OutstationTransport = OutstationTransport::stream(LinkErrorMode::Close);
 
 fn new_core(
     config: &OutstationConfig,
-    receive: ReceiveConfig,
-    remote: PhysAddr,
+    transport: OutstationTransport,
 ) -> Outstation<NullApplication, DatabaseOwner> {
     let mut db = DatabaseOwner::new(DatabaseConfig::new(EventBufferConfig::all_types(10)));
     db.with_database(|db| {
@@ -122,8 +122,7 @@ fn new_core(
     });
     let mut core = Outstation::new(
         config,
-        receive,
-        remote,
+        transport,
         PreparedDatabase::new(db),
         NullApplication,
         MonotonicTime::from_elapsed(Duration::ZERO),
@@ -144,9 +143,9 @@ fn transmission(
     };
     let mut next = Some(tx);
     while let Some(tx) = next {
-        let chunk = tx.bytes();
+        let chunk = tx.chunk();
         frames.push((chunk.bytes().to_vec(), chunk.destination()));
-        next = tx.next(now);
+        next = tx.written(now);
     }
     frames
 }
@@ -202,7 +201,7 @@ impl ArmHarness {
     fn new(capacity: usize) -> Self {
         let (io, peer) = tokio::io::duplex(capacity);
         Self {
-            core: new_core(&base_config(), STREAM, PhysAddr::NONE),
+            core: new_core(&base_config(), STREAM),
             io: PhysLayer::duplex(io),
             peer,
             progress: WriteProgress::default(),
@@ -426,19 +425,19 @@ fn read_input<'a>(
 /// the master at `remote`, and then sent binary input 0's event in an unsolicited response at
 /// `now`, whose transport header and data it returns, and which waits for its confirm
 fn awaiting_unsolicited_confirm(
-    receive: ReceiveConfig,
+    transport: OutstationTransport,
     remote: PhysAddr,
     now: Now,
 ) -> (Outstation<NullApplication, DatabaseOwner>, (u8, Vec<u8>)) {
     let config = base_config().unsolicited(true);
-    let mut core = new_core(&config, receive, remote);
+    let mut core = new_core(&config, transport);
     let master = remote;
     assert_eq!(response(&mut core, now), [0xF0, 0x82, 0x80, 0x00]);
     run_request(&mut core, now, master, &[0xD0, 0x00]);
     // ENABLE_UNSOLICITED for class 1
     run_request(&mut core, now, master, &[0xC0, 0x14, 60, 2, 0x06]);
     assert_eq!(response(&mut core, now), [0xC0, 0x81, 0x80, 0x00]);
-    core.transaction(|db| {
+    core.with_database(|db| {
         db.update(
             0,
             &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
@@ -495,7 +494,7 @@ async fn a_stalled_reply_goes_out_before_the_retry_it_held_up_and_its_input_afte
         let Output::Transmit { tx, .. } = core.poll(timeout) else {
             panic!("expected the reply");
         };
-        let chunk = tx.bytes();
+        let chunk = tx.chunk();
         let (written, read) = tokio::join!(
             io.write_frame(
                 chunk.bytes(),
@@ -508,9 +507,9 @@ async fn a_stalled_reply_goes_out_before_the_retry_it_held_up_and_its_input_afte
         written.unwrap();
         read.unwrap();
         assert_eq!(received[..5], ack[5..]);
-        let tx = tx.next(timeout).expect("the retry after the reply");
+        let tx = tx.written(timeout).expect("the retry after the reply");
 
-        let retry = tx.bytes().bytes().to_vec();
+        let retry = tx.chunk().bytes().to_vec();
         let (header, data) = user_data(&retry).expect("a response");
         assert_eq!(data, unsolicited.1);
         // FIR and FIN, and the next transport sequence number
@@ -519,7 +518,7 @@ async fn a_stalled_reply_goes_out_before_the_retry_it_held_up_and_its_input_afte
             transport_header(true, true, unsolicited.0.wrapping_add(1) & 0x3F)
         );
         let sent = at(Duration::from_secs(6));
-        assert!(tx.next(sent).is_none());
+        assert!(tx.written(sent).is_none());
         let Output::Wait { deadline, .. } = core.poll(sent) else {
             panic!("expected the confirm wait");
         };
@@ -625,8 +624,7 @@ fn new_task<A: OutstationApplication>(
     let (setup, handle) = OutstationSetup::new(config, database, DecodeLevel::nothing());
     let task = OutstationTask::with_transport(
         Enabled::Yes,
-        ReceiveConfig::stream(LinkErrorMode::Close),
-        PhysAddr::NONE,
+        OutstationTransport::stream(LinkErrorMode::Close),
         setup,
         application,
     );
@@ -866,7 +864,7 @@ mod properties {
     impl Case {
         fn new(capacity: usize) -> Self {
             let config = base_config().keep_alive(Some(Period::saturating(KEEP_ALIVE)));
-            let mut core = new_core(&config, STREAM, PhysAddr::NONE);
+            let mut core = new_core(&config, STREAM);
             buffer(
                 &mut core,
                 at(START),
@@ -999,7 +997,7 @@ mod properties {
         let mut next = Some(tx);
         while let Some(tx) = next {
             {
-                let chunk = tx.bytes();
+                let chunk = tx.chunk();
                 let mut write = pin!(io.write_frame(
                     chunk.bytes(),
                     chunk.destination(),
@@ -1017,7 +1015,7 @@ mod properties {
                 }
                 prop_assert!(finished);
             }
-            next = tx.next(later);
+            next = tx.written(later);
         }
         for _ in 0..2 {
             drain(peer, 16, received);
@@ -1078,7 +1076,7 @@ mod tls {
             ));
             let mut io = DuplexStream::into_tls_phys(tokio_rustls::TlsStream::from(client));
             let now = at(Duration::ZERO);
-            let mut core = new_core(&base_config(), STREAM, PhysAddr::NONE);
+            let mut core = new_core(&base_config(), STREAM);
             buffer(
                 &mut core,
                 now,

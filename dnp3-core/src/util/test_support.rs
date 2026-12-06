@@ -11,6 +11,7 @@
 //! when they fail ([`named_case`]), polling a future once, link frames and outstation
 //! configurations
 
+use crate::transport::real::token::Role;
 use alloc::sync::Arc;
 use core::fmt::{Debug, Display};
 use core::future::Future;
@@ -26,7 +27,7 @@ use crate::link::error::LinkFault;
 use crate::link::{test_data, EndpointAddress, LinkRole};
 use crate::outstation::OutstationApplication;
 use crate::phys::PhysAddr;
-use crate::transport::real::token::{Core, Input, ReadStep, Wait};
+use crate::transport::real::token::{Input, ReadStep, Wait};
 use crate::util::clock::MonotonicTime;
 
 /// request link status from outstation 1024 to master 1, and the master's reply
@@ -186,7 +187,7 @@ impl Progress {
 /// Feed the read arm `wait` the bytes `bytes`, read from `source` as many at a time as it lends
 /// space for, until it yields input or has read them all without any. Fails if the core replies
 /// to them, closes the session or yields input before reading them all
-pub(crate) fn feed<'a, C: Core>(
+pub(crate) fn feed<'a, C: Role>(
     wait: Wait<'a, C>,
     bytes: &[u8],
     source: PhysAddr,
@@ -205,7 +206,7 @@ pub(crate) fn feed<'a, C: Core>(
 /// any, and the bytes it hasn't read yet: a caller that handles the input feeds the rest, even
 /// none, to the next read arm, which may still hold frames it read. A malformed frame the core
 /// closes the session on returns its fault.
-pub(crate) fn feed_raw<'a, 'b, C: Core>(
+pub(crate) fn feed_raw<'a, 'b, C: Role>(
     mut wait: Wait<'a, C>,
     mut bytes: &'b [u8],
     source: PhysAddr,
@@ -229,7 +230,7 @@ pub(crate) fn feed_raw<'a, 'b, C: Core>(
                 space.received(count, source)
             }
             ReadStep::Input { input, .. } => return Ok((Some(input), bytes)),
-            ReadStep::Reply { mut reply, .. } => {
+            ReadStep::Reply { reply, .. } => {
                 let chunk = reply.chunk();
                 replies.push((chunk.bytes().to_vec(), chunk.destination()));
                 reply.written()

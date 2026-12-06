@@ -105,7 +105,7 @@ impl TestClock {
 
 /// How a UDP master receives
 fn udp() -> ReceiveConfig {
-    ReceiveConfig::udp(LinkErrorMode::Discard, LinkReadMode::Datagram)
+    ReceiveConfig::udp(LinkReadMode::Datagram)
 }
 
 /// The master's configuration: requests fit one frame
@@ -135,8 +135,8 @@ fn core_configured<A: MasterApplication, S: Completions>(
     config: AssociationConfig,
 ) -> Master<A, S> {
     let mut core = Master::new(master, stream(), MasterSetup::new(), START.monotonic);
-    core.begin_session(START, None);
-    core.add_association(OUTSTATION, PhysAddr::NONE, config, app, START)
+    core.begin_session(None, START.monotonic);
+    core.add_association(OUTSTATION, PhysAddr::NONE, config, app, START.monotonic)
         .unwrap();
     core
 }
@@ -761,7 +761,8 @@ fn core_with_polls<A: MasterApplication, P: IntoIterator<Item = (ReadRequest, Pe
 ) -> Master<A, TestCompletions> {
     let mut core = core(app);
     for (request, period) in polls {
-        core.add_poll(OUTSTATION, request, period, START).unwrap();
+        core.add_poll(OUTSTATION, request, period, START.monotonic)
+            .unwrap();
     }
     core
 }
@@ -919,11 +920,11 @@ fn a_periodic_poll_that_cannot_be_formatted_never_runs_again() {
             OUTSTATION,
             too_large_to_format(),
             Period::saturating(Duration::from_secs(1)),
-            START,
+            START.monotonic,
         )
         .unwrap();
     let (request, other_period) = class0_poll(period);
-    core.add_poll(OUTSTATION, request, other_period, START)
+    core.add_poll(OUTSTATION, request, other_period, START.monotonic)
         .unwrap();
 
     assert_eq!(poll(&mut core, failed), Polled::Repoll);
@@ -934,7 +935,7 @@ fn a_periodic_poll_that_cannot_be_formatted_never_runs_again() {
             TaskEvent::Fail(TaskType::PeriodicPoll, TaskErrorDetail::WriteError.into()),
         ]
     );
-    core.demand_poll(unformattable, failed).unwrap();
+    core.demand_poll(unformattable, failed.monotonic).unwrap();
     assert_eq!(
         poll(&mut core, failed),
         Polled::Wait(Some(after(period).monotonic))
@@ -971,10 +972,10 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
         MasterSetup::new(),
         START.monotonic,
     );
-    core.begin_session(START, None);
+    core.begin_session(None, START.monotonic);
     for address in [1, 2] {
         let address = EndpointAddress::raw(address);
-        core.add_association(address, PhysAddr::NONE, time_sync, app(), START)
+        core.add_association(address, PhysAddr::NONE, time_sync, app(), START.monotonic)
             .unwrap();
         core.associations()
             .get_mut(address)
@@ -988,11 +989,12 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
         PhysAddr::NONE,
         AssociationConfig::quiet(),
         app(),
-        START,
+        START.monotonic,
     )
     .unwrap();
     let (request, period) = class0_poll(retry);
-    core.add_poll(polled, request, period, START).unwrap();
+    core.add_poll(polled, request, period, START.monotonic)
+        .unwrap();
 
     assert_eq!(poll(&mut core, clock.now()), Polled::Repoll);
     assert_eq!(poll(&mut core, clock.now()), Polled::Repoll);
@@ -1508,18 +1510,21 @@ fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next
     let log = Log::default();
     let mut core = logged_core(&log, AssociationConfig::quiet());
     let (request, period) = class0_poll(Duration::from_secs(10));
-    core.add_poll(OUTSTATION, request, period, START).unwrap();
+    core.add_poll(OUTSTATION, request, period, START.monotonic)
+        .unwrap();
     let (request, period) = class0_poll(Duration::from_secs(100));
-    let demanded = core.add_poll(OUTSTATION, request, period, START).unwrap();
+    let demanded = core
+        .add_poll(OUTSTATION, request, period, START.monotonic)
+        .unwrap();
     for name in ["active", "first", "second"] {
         core.read(OUTSTATION, class0(), log.task_sink(name))
             .unwrap();
     }
     send(&mut core, START);
     assert_eq!(log.take(), [Event::Start(TaskType::UserRead)]);
-    core.demand_poll(demanded, START).unwrap();
+    core.demand_poll(demanded, START.monotonic).unwrap();
 
-    core.end_session(EndReason::Disabled, after(Duration::from_secs(1)));
+    core.end_session(EndReason::Disabled, after(Duration::from_secs(1)).monotonic);
     assert_eq!(
         log.take(),
         [
@@ -1531,7 +1536,7 @@ fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next
     );
 
     let resumed = after(Duration::from_secs(3));
-    core.begin_session(resumed, None);
+    core.begin_session(None, resumed.monotonic);
     // the demanded poll runs at once
     send(&mut core, resumed);
     receive(&mut core, &empty_response(Sequence::new(1)), resumed);
@@ -1552,9 +1557,9 @@ fn a_new_session_keeps_the_keep_alive_deadline() {
     let config = AssociationConfig::quiet().keep_alive(Some(period));
     let mut core = core_with::<_, TestCompletions>(null(), config);
 
-    core.end_session(EndReason::Disabled, after(Duration::from_secs(1)));
+    core.end_session(EndReason::Disabled, after(Duration::from_secs(1)).monotonic);
     let resumed = after(Duration::from_secs(3));
-    core.begin_session(resumed, None);
+    core.begin_session(None, resumed.monotonic);
     assert_eq!(
         poll(&mut core, resumed),
         Polled::Wait(Some(after(Duration::from_secs(10)).monotonic))
@@ -1571,7 +1576,8 @@ fn between_sessions_the_core_waits_without_a_deadline_refuses_requests_and_ignor
     let log = Log::default();
     let mut core = logged_core(&log, AssociationConfig::quiet());
     let (request, period) = class0_poll(Duration::from_secs(1));
-    core.add_poll(OUTSTATION, request, period, START).unwrap();
+    core.add_poll(OUTSTATION, request, period, START.monotonic)
+        .unwrap();
     // without a wall time, it fails to start, and its requester is told at the next entry
     core.synchronize_time(OUTSTATION, TimeSyncProcedure::Lan, log.sink("sync"))
         .unwrap();
@@ -1604,7 +1610,8 @@ fn add_class0_poll<A: MasterApplication, S: Completions>(
     address: EndpointAddress,
 ) -> PollId {
     let (request, period) = class0_poll(Duration::from_secs(10));
-    core.add_poll(address, request, period, START).unwrap()
+    core.add_poll(address, request, period, START.monotonic)
+        .unwrap()
 }
 
 // catches poll serials numbered per association: the stale id of a poll of the removed
@@ -1620,13 +1627,13 @@ fn a_poll_of_a_removed_association_is_not_found_once_its_address_is_added_again(
         PhysAddr::NONE,
         AssociationConfig::quiet(),
         null(),
-        START,
+        START.monotonic,
     )
     .unwrap();
     let current = add_class0_poll(&mut core, OUTSTATION);
 
     assert_eq!(
-        core.demand_poll(stale, START),
+        core.demand_poll(stale, START.monotonic),
         Err(PollErrorDetail::NoSuchPoll(stale).into())
     );
     assert_eq!(
@@ -1653,7 +1660,7 @@ fn a_poll_id_paired_with_another_association_is_not_found() {
         PhysAddr::NONE,
         AssociationConfig::quiet(),
         null(),
-        START,
+        START.monotonic,
     )
     .unwrap();
     let id = add_class0_poll(&mut core, OUTSTATION);
@@ -1661,7 +1668,7 @@ fn a_poll_id_paired_with_another_association_is_not_found() {
     let wrong = PollId::from_raw_parts(other, id.serial());
 
     assert_eq!(
-        core.demand_poll(wrong, START),
+        core.demand_poll(wrong, START.monotonic),
         Err(PollErrorDetail::NoSuchPoll(wrong).into())
     );
     assert_eq!(
@@ -1687,16 +1694,18 @@ fn a_poll_demanded_between_sessions_runs_when_the_next_begins() {
         PhysAddr::NONE,
         AssociationConfig::quiet(),
         null(),
-        START,
+        START.monotonic,
     )
     .unwrap();
     let (request, period) = class0_poll(Duration::from_secs(100));
-    let id = core.add_poll(OUTSTATION, request, period, START).unwrap();
-    core.demand_poll(id, START).unwrap();
+    let id = core
+        .add_poll(OUTSTATION, request, period, START.monotonic)
+        .unwrap();
+    core.demand_poll(id, START.monotonic).unwrap();
     add_class0_poll(&mut core, OUTSTATION);
 
     let started = after(Duration::from_secs(5));
-    core.begin_session(started, None);
+    core.begin_session(None, started.monotonic);
     send(&mut core, started);
     receive(&mut core, &empty_response(Sequence::new(0)), started);
     assert_eq!(poll(&mut core, started), Polled::Repoll);
@@ -1712,7 +1721,7 @@ fn staged<A: MasterApplication, S: Completions>(core: &mut Master<A, S>, now: No
     let Output::Transmit { tx, .. } = core.poll(now) else {
         panic!("nothing to transmit");
     };
-    tx.bytes().bytes.to_vec()
+    tx.chunk().bytes.to_vec()
 }
 
 /// A read with two headers, which a poll shares rather than holding inline
@@ -1733,7 +1742,7 @@ fn a_staged_poll_run_offered_again_after_its_poll_is_removed_sends_the_same_requ
             OUTSTATION,
             two_headers(),
             Period::saturating(Duration::from_secs(10)),
-            START,
+            START.monotonic,
         )
         .unwrap();
     let due = after(Duration::from_secs(10));
@@ -1795,7 +1804,7 @@ fn write_frame<A: MasterApplication, S: Completions>(
     let Output::Transmit { tx, .. } = core.poll(now) else {
         panic!("nothing to transmit");
     };
-    let frame = tx.bytes().bytes.to_vec();
+    let frame = tx.chunk().bytes.to_vec();
     let more = commit(tx, now).is_some();
     (frame, more)
 }
@@ -1864,7 +1873,7 @@ fn a_dropped_middle_frame_is_offered_again_and_the_response_timer_starts_after_t
     let Output::Transmit { tx, .. } = core.poll(after(Duration::from_secs(11))) else {
         panic!("nothing to transmit");
     };
-    let last = tx.bytes().bytes.to_vec();
+    let last = tx.chunk().bytes.to_vec();
     let written = after(Duration::from_secs(12));
     assert!(commit(tx, written).is_none());
 
@@ -1942,12 +1951,12 @@ fn a_session_that_ends_mid_request_fails_it_and_the_next_session_starts_over() {
     let lost = EndReason::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
     #[cfg(not(feature = "std"))]
     let lost = EndReason::Disconnected;
-    core.end_session(lost, START);
+    core.end_session(lost, START.monotonic);
     assert_eq!(rx.try_recv(), Ok(Err(TaskErrorDetail::from(lost).into())));
     assert_eq!(core.formatting(), (None, 0));
 
     let resumed = after(Duration::from_secs(1));
-    core.begin_session(resumed, None);
+    core.begin_session(None, resumed.monotonic);
     let _rx = queue_forty_crobs(&mut core);
     let (first, _) = write_frame(&mut core, resumed);
     // FIR with sequence 0
@@ -1968,7 +1977,7 @@ fn a_session_started_mid_request_drops_it_and_starts_over() {
     assert!(write_frame(&mut core, START).1);
 
     let resumed = after(Duration::from_secs(1));
-    core.begin_session(resumed, None);
+    core.begin_session(None, resumed.monotonic);
     assert_eq!(core.formatting(), (None, 0));
 
     let _rx = queue_forty_crobs(&mut core);
@@ -2010,7 +2019,7 @@ fn hold_reply<A: MasterApplication, S: Completions>(
         .zip(frame)
         .map(|(dest, src)| *dest = *src)
         .count();
-    let ReadStep::Reply { mut reply, .. } = space.received(count, source).step() else {
+    let ReadStep::Reply { reply, .. } = space.received(count, source).step() else {
         panic!("expected a reply");
     };
     owned(reply.chunk())
@@ -2031,7 +2040,7 @@ fn a_held_reply_goes_ahead_of_a_newly_scheduled_request_whose_first_frame_waits_
     let Output::Transmit { tx, .. } = core.poll(START) else {
         panic!("nothing to transmit");
     };
-    assert_eq!(owned(tx.bytes()), reply);
+    assert_eq!(owned(tx.chunk()), reply);
     // the READ, with sequence 0, class 0, is formatted, and none of its frames
     assert_eq!(
         tx.core().formatting(),
@@ -2081,10 +2090,7 @@ fn a_request_that_cannot_be_formatted_fails_at_once_while_a_reply_waits() {
     let Output::Wait { read, .. } = core.poll(START) else {
         panic!("expected the read arm");
     };
-    let ReadStep::Reply {
-        reply: mut token, ..
-    } = read.step()
-    else {
+    let ReadStep::Reply { reply: token, .. } = read.step() else {
         panic!("the reply was lost");
     };
     assert_eq!(owned(token.chunk()), reply);
@@ -2104,13 +2110,13 @@ fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outst
     let (outstation, other) = udp_peers();
     let mut core: Master<_, TestCompletions> =
         Master::new(&master_config(), udp(), MasterSetup::new(), START.monotonic);
-    core.begin_session(START, None);
+    core.begin_session(None, START.monotonic);
     core.add_association(
         OUTSTATION,
         outstation,
         AssociationConfig::quiet(),
         null(),
-        START,
+        START.monotonic,
     )
     .unwrap();
     let reply = hold_reply(&mut core, START, &OUTSTATION_REQUEST, other);
@@ -2121,13 +2127,13 @@ fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outst
     let Output::Transmit { tx, .. } = core.poll(START) else {
         panic!("nothing to transmit");
     };
-    assert_eq!(owned(tx.bytes()), reply);
+    assert_eq!(owned(tx.chunk()), reply);
     let core = commit(tx, START).unwrap();
     let Output::Transmit { tx, .. } = core.poll(START) else {
         panic!("nothing to transmit");
     };
     assert_eq!(
-        tx.bytes(),
+        tx.chunk(),
         Chunk {
             bytes: &MASTER_REQUEST,
             destination: outstation,
@@ -2163,20 +2169,20 @@ fn between_sessions_the_read_arm_reads_and_discards_without_replying_or_closing(
     let _bound = WallClockBound::new();
     let abandon: fn(&mut Master<NullHandler, TestCompletions>) = |core| core.abandon();
     let end: fn(&mut Master<NullHandler, TestCompletions>) =
-        |core| core.end_session(EndReason::Disabled, START);
+        |core| core.end_session(EndReason::Disabled, START.monotonic);
     for end_session in [abandon, end] {
         let master = master_config();
         let receive = ReceiveConfig::stream(LinkErrorMode::Close);
         let mut core: Master<_, TestCompletions> =
             Master::new(&master, receive, MasterSetup::new(), START.monotonic);
         let whole = offline_space(&mut core);
-        core.begin_session(START, None);
+        core.begin_session(None, START.monotonic);
         core.add_association(
             OUTSTATION,
             PhysAddr::NONE,
             AssociationConfig::quiet(),
             null(),
-            START,
+            START.monotonic,
         )
         .unwrap();
         // the session ends with a reply unwritten, the input it holds up and part of a frame

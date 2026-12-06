@@ -43,9 +43,9 @@ use crate::master::EventClasses;
 use crate::master::FileCredentials;
 use crate::master::FileError;
 use crate::master::FileHandle;
-use crate::master::FileMode;
 use crate::master::FileReadConfig;
 use crate::master::OpenFile;
+use crate::master::OpenMode;
 use crate::master::ReadRequest;
 use crate::master::ReadType;
 use crate::master::Request;
@@ -247,7 +247,7 @@ impl Kind {
                     AuthKey::new(OPEN_AUTH_KEY),
                     open_permissions(),
                     OPEN_FILE_SIZE,
-                    FileMode::Append,
+                    OpenMode::Append,
                     OPEN_MAX_BLOCK_SIZE,
                 ),
                 Reply::Open,

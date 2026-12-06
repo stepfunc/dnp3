@@ -48,7 +48,7 @@ use crate::master::{
     FileInfo, FileReadConfig, MasterApplication, MasterConfig, OpenFile, Request, TaskError,
 };
 use crate::transport::real::reader::{ReceiveConfig, Stack};
-use crate::transport::real::token::{Core, Input, Output};
+use crate::transport::real::token::{Core, Input, Output, Role};
 #[cfg(test)]
 use crate::transport::real::writer::Transmission;
 use crate::transport::FragmentAddr;
@@ -137,7 +137,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     ///
     /// A connection identified by the link `identity` it received first starts with its header,
     /// which the first read arm processes as if it had been read then.
-    pub fn begin_session(&mut self, now: Now, identity: Option<LinkIdentity>) {
+    pub fn begin_session(&mut self, identity: Option<LinkIdentity>, now: MonotonicTime) {
         if self.associations.session_open() {
             self.end_session(EndReason::Disconnected, now);
         }
@@ -149,10 +149,11 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// Fail the task in progress, if any, at `now`, as the session ends for `reason`, and stop
     /// communicating: a poll after it starts nothing, and user requests are refused, while the
     /// queued ones wait for [`Self::end_session`] or the next session to fail them
-    pub fn fail_active(&mut self, reason: EndReason, now: Now) {
+    pub fn fail_active(&mut self, reason: EndReason, now: MonotonicTime) {
         let span = self.phase.span().clone();
         let _span = span.enter();
-        self.associations.enter(now);
+        // failing a task reads no wall time
+        self.associations.enter(Now::new(now, None));
         self.phase.fail(&mut self.associations, reason.into());
         self.associations.disconnect();
     }
@@ -162,7 +163,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// were queued, and start each association over for the next session. The associations and
     /// their polls stay, while the connection is forgotten as [`Self::begin_session`] forgets it,
     /// so the reads between sessions get the whole read buffer
-    pub fn end_session(&mut self, reason: EndReason, now: Now) {
+    pub fn end_session(&mut self, reason: EndReason, now: MonotonicTime) {
         self.fail_active(reason, now);
         self.stack.reset(None);
         self.associations.end_session(reason.into());
@@ -189,14 +190,13 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         destination: PhysAddr,
         config: AssociationConfig,
         app: A,
-        now: Now,
+        now: MonotonicTime,
     ) -> Result<(), AssociationError> {
         let address = FragmentAddr {
             link: address,
             phys: destination,
         };
-        self.associations
-            .register(address, config, app, now.monotonic)?;
+        self.associations.register(address, config, app, now)?;
         Ok(())
     }
 
@@ -207,19 +207,19 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         address: EndpointAddress,
         request: ReadRequest,
         period: Period,
-        now: Now,
+        now: MonotonicTime,
     ) -> Result<PollId, PollError> {
         let request = PollRequest::from(request);
         let id = self
             .associations
-            .add_poll(address, request, period, now.monotonic)
+            .add_poll(address, request, period, now)
             .map_err(PollErrorDetail::from)?;
         Ok(id)
     }
 
     /// Run the poll with `id` at `now`
-    pub fn demand_poll(&mut self, id: PollId, now: Now) -> Result<(), PollError> {
-        Ok(self.associations.demand_poll(id, now.monotonic)?)
+    pub fn demand_poll(&mut self, id: PollId, now: MonotonicTime) -> Result<(), PollError> {
+        Ok(self.associations.demand_poll(id, now)?)
     }
 
     /// Remove the poll with `id`
@@ -470,9 +470,6 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
 }
 
 impl<A: MasterApplication, S: Completions> Core for Master<A, S> {
-    /// a task can end without anything to transmit or wait for
-    type Boundary = ();
-
     fn stack(&self) -> &Stack {
         &self.stack
     }
@@ -526,6 +523,11 @@ impl<A: MasterApplication, S: Completions> Core for Master<A, S> {
             PollOutcome::Transmit(offer) => Output::transmit(self, offer),
         }
     }
+}
+
+impl<A: MasterApplication, S: Completions> Role for Master<A, S> {
+    /// a task boundary with nothing to send or wait for
+    type Boundary = ();
 }
 
 impl<'a, A: MasterApplication, S: Completions> Input<'a, Master<A, S>> {

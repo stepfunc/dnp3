@@ -24,8 +24,8 @@ use crate::util::clock::TokioClock;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::shutdown::ShutdownListener;
 use dnp3_core::driver::EndReason;
-use dnp3_core::driver::Now;
 use dnp3_core::driver::ReceiveConfig;
+use dnp3_core::driver::{MonotonicTime, Now};
 use dnp3_core::master::Complete;
 use dnp3_core::master::Master;
 
@@ -91,7 +91,7 @@ impl<A: MasterApplication> MasterTask<A> {
     ) -> RunError {
         let mut task = DropGuard::new(self, Self::abandon);
         let Self { core, driver } = &mut **task;
-        core.begin_session(driver.now(), identity);
+        core.begin_session(identity, driver.clock.now());
         // how much of the bytes being written this connection has taken
         let mut progress = WriteProgress::default();
         loop {
@@ -137,7 +137,7 @@ impl<A: MasterApplication> MasterTask<A> {
     pub(crate) async fn finish(self) {
         let Self { mut core, driver } = self;
         driver.control.messages.close_and_drain().await;
-        core.end_session(EndReason::Shutdown, driver.clock.read());
+        core.end_session(EndReason::Shutdown, driver.clock.now());
     }
 }
 
@@ -153,7 +153,7 @@ impl<A: MasterApplication> Driver<A> {
     /// requested shutdown: then report it instead, so the connection doesn't retry, and leave the
     /// queued work to `finish`, which drains the handle queue first
     fn end(&mut self, core: &mut Core<A>, err: RunError) -> RunError {
-        let now = self.now();
+        let now = self.clock.now();
         core.fail_active(err.into(), now);
         if let Err(shutdown) = self.check_shutdown() {
             return shutdown;
@@ -200,7 +200,7 @@ impl<A: MasterApplication> Driver<A> {
             biased;
             res = self.control.messages.receive() => {
                 let message = res.map_err(StopReason::from)?;
-                return Ok(self.control.process(message, core, self.now())?);
+                return Ok(self.control.process(message, core, self.clock.now())?);
             }
             _ = self.clock.sleep_until(deadline) => return Ok(()),
             res = read_arm(io, progress, level, read) => res?,
@@ -257,7 +257,7 @@ impl<A: MasterApplication> TaskControl<A> {
         clock: TokioClock,
     ) -> Result<(), StopReason> {
         let message = self.messages.receive().await?;
-        self.process(message, core, clock.read())
+        self.process(message, core, clock.now())
     }
 
     /// Process the handle messages queued now without waiting, during a session, each at the time
@@ -268,7 +268,7 @@ impl<A: MasterApplication> TaskControl<A> {
             let Some(message) = self.messages.try_receive() else {
                 return Ok(());
             };
-            self.process(message, core, clock.read())?;
+            self.process(message, core, clock.now())?;
         }
         Ok(())
     }
@@ -280,7 +280,7 @@ impl<A: MasterApplication> TaskControl<A> {
         &mut self,
         message: Message<A>,
         core: &mut Core<A>,
-        now: Now,
+        now: MonotonicTime,
     ) -> Result<(), StopReason> {
         match message {
             Message::Master(msg) => self.process_master_message(msg, core, now)?,
@@ -294,7 +294,7 @@ impl<A: MasterApplication> TaskControl<A> {
         &mut self,
         msg: MasterMsg<A>,
         core: &mut Core<A>,
-        now: Now,
+        now: MonotonicTime,
     ) -> Result<(), StopReason> {
         match msg {
             MasterMsg::EnableCommunication(enabled) => {
@@ -375,7 +375,11 @@ fn process_request<A: MasterApplication>(
 
 /// Process a poll message received `now`. A handle that demands or removes a poll is told only
 /// that its message was queued, so a poll that no longer exists is only logged
-fn process_poll_message<A: MasterApplication>(msg: PollMsg, core: &mut Core<A>, now: Now) {
+fn process_poll_message<A: MasterApplication>(
+    msg: PollMsg,
+    core: &mut Core<A>,
+    now: MonotonicTime,
+) {
     match msg {
         PollMsg::Add(address, request, period, promise) => {
             promise.complete(core.add_poll(address, request, period, now))
@@ -418,7 +422,7 @@ mod tests {
     use dnp3_core::decode::DecodeLevel as CoreDecodeLevel;
     use dnp3_core::driver::{MonotonicTime, PhysAddr};
 
-    const START: Now = Now::new(MonotonicTime::from_elapsed(Duration::ZERO), None);
+    const START: MonotonicTime = MonotonicTime::from_elapsed(Duration::ZERO);
 
     fn stream() -> ReceiveConfig {
         ReceiveConfig::stream(LinkErrorMode::Close)

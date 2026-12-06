@@ -684,7 +684,7 @@ impl From<CommandError> for ffi::CommandError {
     fn from(value: CommandError) -> Self {
         match value.kind() {
             CommandErrorKind::Task(err) => err.into(),
-            CommandErrorKind::BadStatus => Self::BadStatus,
+            CommandErrorKind::BadStatus(_) => Self::BadStatus,
             CommandErrorKind::HeaderMismatch => Self::HeaderMismatch,
             // a kind added before the bindings have a value for it
             _ => Self::NoConnection,
@@ -908,7 +908,7 @@ pub(crate) unsafe fn master_channel_open_file(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
     let file_name = file_name.to_str()?.to_string();
-    let request = requests::OpenFileRequest::new(file_name, file_mode.into())
+    let request = requests::OpenFileRequest::new(file_name, open_mode(file_mode))
         .auth_key(AuthKey::new(auth_key))
         .permissions(permissions.into())
         .file_size(file_size)
@@ -1124,13 +1124,11 @@ impl From<ffi::SerialSettings> for SerialSettings {
     }
 }
 
-impl From<ffi::FileMode> for FileMode {
-    fn from(value: ffi::FileMode) -> Self {
-        match value {
-            ffi::FileMode::Read => Self::Read,
-            ffi::FileMode::Write => Self::Write,
-            ffi::FileMode::Append => Self::Append,
-        }
+fn open_mode(value: ffi::FileMode) -> requests::OpenMode {
+    match value {
+        ffi::FileMode::Read => requests::OpenMode::Read,
+        ffi::FileMode::Write => requests::OpenMode::Write,
+        ffi::FileMode::Append => requests::OpenMode::Append,
     }
 }
 

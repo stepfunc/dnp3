@@ -9,8 +9,8 @@
 //!
 //! Each token borrows the core, so nothing else reaches it while a write or a read is underway.
 //! What differs between cores is behind [`Core`], which stays private: a driver reaches a core
-//! only through the operations of [`Role`], each of which takes the token that allows it. Each
-//! core handles its own [`Input`].
+//! only through the tokens' operations, each of which takes the token that allows it. Each core
+//! handles its own [`Input`].
 
 use tracing::Span;
 
@@ -23,10 +23,6 @@ use crate::util::clock::{MonotonicTime, Now};
 
 /// What the tokens need from a core
 pub(crate) trait Core: Sized {
-    /// What [`Output::Repoll`] carries: `()` for a core whose work has boundaries with nothing to
-    /// send or wait for, or an uninhabited type for one that always sends or waits
-    type Boundary;
-
     /// The core's stack
     fn stack(&self) -> &Stack;
 
@@ -43,125 +39,23 @@ pub(crate) trait Core: Sized {
     fn frame_written(&mut self, now: Now) -> bool;
 
     /// Drive the core at `now`: what to write, or the read arm to run until a deadline
-    fn poll(&mut self, now: Now) -> Output<'_, Self>;
+    fn poll(&mut self, now: Now) -> Output<'_, Self>
+    where
+        Self: Role;
 }
 
 /// A core a driver drives with the tokens of this module: an outstation or a master
 ///
-/// Each operation takes the token that allows it, so a driver performs them only in the order the
-/// core hands out the tokens. The tokens' own methods call these, and are the ones to use. The
-/// trait is sealed: only this crate's cores implement it.
-pub trait Role: sealed::Sealed + Sized {
+/// Each of the tokens' operations takes the token that allows it, so a driver performs them only
+/// in the order the core hands out the tokens. Only this crate's cores are roles.
+#[expect(
+    private_bounds,
+    reason = "a role is one of the crate's cores, which a driver reaches only through the tokens"
+)]
+pub trait Role: Core {
     /// What [`Output::Repoll`] carries: `()` for a core whose work has boundaries with nothing to
     /// send or wait for, or an uninhabited type for one that always sends or waits
     type Boundary;
-
-    /// See [`Transmit::bytes`]
-    fn bytes<'b>(tx: &'b Transmit<'_, Self>) -> Chunk<'b>;
-
-    /// See [`Transmit::written`]
-    fn written(tx: Transmit<'_, Self>, now: Now);
-
-    /// See [`Transmit::next`]
-    fn next(tx: Transmit<'_, Self>, now: Now) -> Option<Transmit<'_, Self>>;
-
-    /// See [`Wait::step`]
-    fn step(read: Wait<'_, Self>) -> ReadStep<'_, Self>;
-
-    /// See [`Reply::chunk`]
-    fn chunk<'b>(reply: &'b mut Reply<'_, Self>) -> Chunk<'b>;
-
-    /// See [`Reply::written`]
-    fn reply_written(reply: Reply<'_, Self>) -> Wait<'_, Self>;
-
-    /// See [`Read::space`]
-    fn space<'b>(read: &'b mut Read<'_, Self>) -> &'b mut [u8];
-
-    /// See [`Read::received`]
-    fn received(read: Read<'_, Self>, count: usize, source: PhysAddr) -> Wait<'_, Self>;
-}
-
-mod sealed {
-    use super::Core;
-
-    /// Only the crate's cores are roles: a driver can't pass a type of its own where the tokens
-    /// expect one
-    #[expect(
-        unnameable_types,
-        reason = "sealing Role takes a public trait that can't be named outside the crate"
-    )]
-    pub trait Sealed {}
-
-    impl<C: Core> Sealed for C {}
-}
-
-impl<C: Core<Boundary = B>, B> Role for C {
-    type Boundary = B;
-
-    fn bytes<'b>(tx: &'b Transmit<'_, Self>) -> Chunk<'b> {
-        tx.core.stack().bytes(&tx.offer)
-    }
-
-    fn written(tx: Transmit<'_, Self>, now: Now) {
-        commit(tx, now);
-    }
-
-    fn next(tx: Transmit<'_, Self>, now: Now) -> Option<Transmit<'_, Self>> {
-        match commit(tx, now)?.poll(now) {
-            Output::Transmit { tx } => Some(tx),
-            // unreachable: a core returned by `commit` has bytes of the transmission left, which
-            // its next poll offers before anything else
-            Output::Wait { .. } | Output::Repoll { .. } => None,
-        }
-    }
-
-    fn step(read: Wait<'_, Self>) -> ReadStep<'_, Self> {
-        let Wait(Input(core)) = read;
-        let online = core.online();
-        let (stack, span) = core.parts();
-        let level = stack.level();
-        let step = if online {
-            span.in_scope(|| stack.receiver().step_logged(level))
-        } else {
-            stack.receiver().prepare_read()
-        };
-        match step {
-            ReceiveStep::Reply(frame) => ReadStep::Reply {
-                reply: Reply { core, frame },
-            },
-            ReceiveStep::Input => ReadStep::Input { input: Input(core) },
-            ReceiveStep::Read => ReadStep::Read { read: Read(core) },
-            ReceiveStep::Close(fault) => ReadStep::Close { fault },
-        }
-    }
-
-    fn chunk<'b>(reply: &'b mut Reply<'_, Self>) -> Chunk<'b> {
-        Chunk {
-            bytes: &reply.frame,
-            destination: reply.core.parts().0.receiver().source(),
-        }
-    }
-
-    fn reply_written(reply: Reply<'_, Self>) -> Wait<'_, Self> {
-        let Reply { core, .. } = reply;
-        core.parts().0.reply_written();
-        Wait(Input(core))
-    }
-
-    fn space<'b>(read: &'b mut Read<'_, Self>) -> &'b mut [u8] {
-        read.0.parts().0.receiver().space()
-    }
-
-    fn received(read: Read<'_, Self>, count: usize, source: PhysAddr) -> Wait<'_, Self> {
-        let Read(core) = read;
-        if core.online() {
-            let (stack, span) = core.parts();
-            if let Err(err) = stack.receiver().received(count, source) {
-                span.in_scope(|| tracing::error!("ignoring a read of {count} bytes: {err}"));
-            }
-        }
-        Wait(Input(core))
-    }
 }
 
 /// What a core's `poll` returns: write bytes, run the read arm, or poll again
@@ -220,20 +114,21 @@ pub struct Transmit<'a, C> {
 
 impl<'a, C: Role> Transmit<'a, C> {
     /// The next bytes to write, and where to: the same on every call until [`Self::written`]
-    pub fn bytes(&self) -> Chunk<'_> {
-        C::bytes(self)
-    }
-
-    /// All of the bytes were written at `now`. After the last bytes of a transmission, the core
-    /// commits it.
-    pub fn written(self, now: Now) {
-        C::written(self, now)
+    pub fn chunk(&self) -> Chunk<'_> {
+        self.core.stack().bytes(&self.offer)
     }
 
     /// All of the bytes were written at `now`: the token for the transmission's next bytes, or
-    /// `None` once it has no more
-    pub fn next(self, now: Now) -> Option<Self> {
-        C::next(self, now)
+    /// `None` once it has no more, after the last bytes of a transmission, when the core commits
+    /// it. A driver that goes back to its poll loop after each write can drop the token, which
+    /// changes nothing: the next poll offers the same bytes.
+    pub fn written(self, now: Now) -> Option<Self> {
+        match commit(self, now)?.poll(now) {
+            Output::Transmit { tx } => Some(tx),
+            // unreachable: a core returned by `commit` has bytes of the transmission left, which
+            // its next poll offers before anything else
+            Output::Wait { .. } | Output::Repoll { .. } => None,
+        }
     }
 }
 
@@ -285,7 +180,23 @@ impl<'a, C: Role> Wait<'a, C> {
     /// then process the frames read so far, which may need a reply or complete an input, and read
     /// once none remain. While the core doesn't process input, it only reads.
     pub fn step(self) -> ReadStep<'a, C> {
-        C::step(self)
+        let Wait(Input(core)) = self;
+        let online = core.online();
+        let (stack, span) = core.parts();
+        let level = stack.level();
+        let step = if online {
+            span.in_scope(|| stack.receiver().step_logged(level))
+        } else {
+            stack.receiver().prepare_read()
+        };
+        match step {
+            ReceiveStep::Reply(frame) => ReadStep::Reply {
+                reply: Reply { core, frame },
+            },
+            ReceiveStep::Input => ReadStep::Input { input: Input(core) },
+            ReceiveStep::Read => ReadStep::Read { read: Read(core) },
+            ReceiveStep::Close(fault) => ReadStep::Close { fault },
+        }
     }
 }
 
@@ -328,13 +239,18 @@ pub struct Reply<'a, C> {
 impl<'a, C: Role> Reply<'a, C> {
     /// The reply, and where it goes: where the bytes it answers came from, the same on every call
     /// until [`Self::written`]
-    pub fn chunk(&mut self) -> Chunk<'_> {
-        C::chunk(self)
+    pub fn chunk(&self) -> Chunk<'_> {
+        Chunk {
+            bytes: &self.frame,
+            destination: self.core.stack().source(),
+        }
     }
 
     /// The whole reply was written
     pub fn written(self) -> Wait<'a, C> {
-        C::reply_written(self)
+        let Reply { core, .. } = self;
+        core.parts().0.reply_written();
+        Wait(Input(core))
     }
 }
 
@@ -345,7 +261,7 @@ pub struct Read<'a, C>(&'a mut C);
 impl<'a, C: Role> Read<'a, C> {
     /// The space to read into
     pub fn space(&mut self) -> &mut [u8] {
-        C::space(self)
+        self.0.parts().0.receiver().space()
     }
 
     /// `count` bytes from `source` were read into [`Self::space`]. Reading nothing changes nothing,
@@ -353,7 +269,14 @@ impl<'a, C: Role> Read<'a, C> {
     /// doesn't end the session. While the core doesn't process input, the bytes are discarded,
     /// changing neither what the stack received nor where it came from.
     pub fn received(self, count: usize, source: PhysAddr) -> Wait<'a, C> {
-        C::received(self, count, source)
+        let Read(core) = self;
+        if core.online() {
+            let (stack, span) = core.parts();
+            if let Err(err) = stack.receiver().received(count, source) {
+                span.in_scope(|| tracing::error!("ignoring a read of {count} bytes: {err}"));
+            }
+        }
+        Wait(Input(core))
     }
 }
 

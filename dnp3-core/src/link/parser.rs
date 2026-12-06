@@ -71,7 +71,14 @@ pub(crate) fn parse_header_bytes(
 
 /// The validated link header a connection to a master server sends first, whose addresses
 /// identify the outstation
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+///
+/// A session takes it when it begins, and it can't be copied: one connection's first header can't
+/// start another's session.
+#[derive(Debug, PartialEq, Eq)]
+#[expect(
+    missing_copy_implementations,
+    reason = "single-use: a copy would let one connection's first header start a second session"
+)]
 pub struct LinkIdentity {
     header: [u8; constant::LINK_HEADER_LENGTH],
 }

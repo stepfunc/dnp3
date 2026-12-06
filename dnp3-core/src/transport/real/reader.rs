@@ -53,45 +53,47 @@ impl Event<'_> {
     }
 }
 
-/// How a master or outstation reads what its transport receives: how its link layer treats a
-/// malformed frame and frames that span reads, and whether the transport's reads return whole
-/// datagrams, which decides the space each read gets
-#[derive(Copy, Clone, Debug)]
-pub struct ReceiveConfig {
-    link: LinkConfig,
-    datagram_socket: bool,
+/// How a master or outstation reads what its transport receives: a stream, whose link layer treats
+/// a malformed frame as configured and whose frames may span reads, or a UDP socket, whose reads
+/// return whole datagrams and whose link layer discards malformed frames
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct ReceiveConfig(Receive);
+
+/// What a [`ReceiveConfig`] reads, so no other combination can be built
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Receive {
+    Stream(LinkErrorMode),
+    Udp(LinkReadMode),
 }
 
 impl ReceiveConfig {
     /// Read a stream, such as TCP, TLS or a serial port, whose link layer treats a malformed frame
     /// as `error_mode` says. Link frames may span reads.
     pub const fn stream(error_mode: LinkErrorMode) -> Self {
-        Self {
-            link: LinkConfig::stream(error_mode),
-            datagram_socket: false,
-        }
+        Self(Receive::Stream(error_mode))
     }
 
-    /// Read with `link`, a datagram socket or not, including the combinations the other
-    /// constructors don't make, such as a stream read in datagram mode
-    #[cfg(all(test, dnp3_no_panic))]
-    pub(crate) const fn any(link: LinkConfig, datagram_socket: bool) -> Self {
-        Self {
-            link,
-            datagram_socket,
-        }
+    /// Read a UDP socket, whose reads return whole datagrams, with a link layer that discards
+    /// malformed frames, since any sender can send one, and treats frames that span datagrams as
+    /// `read_mode` says
+    pub const fn udp(read_mode: LinkReadMode) -> Self {
+        Self(Receive::Udp(read_mode))
     }
 
-    /// Read a UDP socket, whose reads return whole datagrams, with a link layer that treats a
-    /// malformed frame as `error_mode` says and frames that span datagrams as `read_mode` says
-    pub const fn udp(error_mode: LinkErrorMode, read_mode: LinkReadMode) -> Self {
-        Self {
-            link: LinkConfig {
-                error_mode,
+    /// The link layer's configuration
+    fn link(self) -> LinkConfig {
+        match self.0 {
+            Receive::Stream(error_mode) => LinkConfig::stream(error_mode),
+            Receive::Udp(read_mode) => LinkConfig {
+                error_mode: LinkErrorMode::Discard,
                 read_mode,
             },
-            datagram_socket: true,
         }
+    }
+
+    /// Whether the transport's reads return whole datagrams, which decides the space each gets
+    fn datagram_socket(self) -> bool {
+        matches!(self.0, Receive::Udp(_))
     }
 }
 
@@ -139,6 +141,11 @@ impl Stack {
     }
 
     /// The receive side
+    /// Where the bytes the receiver holds came from, where a link-layer reply goes
+    pub(crate) fn source(&self) -> PhysAddr {
+        self.receiver.source()
+    }
+
     pub(crate) fn receiver(&mut self) -> &mut Receiver {
         &mut self.receiver
     }
@@ -235,10 +242,10 @@ impl Receiver {
         max_rx_fragment: usize,
     ) -> Self {
         Self {
-            link: Layer::new(config.link, max_rx_fragment, role, local),
+            link: Layer::new(config.link(), max_rx_fragment, role, local),
             assembler: Assembler::new(max_rx_fragment),
             pending_link_layer_message: None,
-            datagram_socket: config.datagram_socket,
+            datagram_socket: config.datagram_socket(),
             reply: None,
         }
     }
@@ -375,7 +382,7 @@ impl Receiver {
 mod tests {
 
     use crate::link::constant::{MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
-    use crate::link::{LinkErrorMode, LinkReadMode, LinkRole};
+    use crate::link::{LinkReadMode, LinkRole};
     use crate::transport::real::reader::{ReceiveConfig, Receiver};
     use crate::transport::real::test_support::*;
 
@@ -508,7 +515,7 @@ mod tests {
     fn udp_socket_with_a_stream_parser_reads_full_size_datagrams_that_end_in_part_of_a_frame() {
         // the smallest fragment size, which one frame carries
         let mut h = Harness::new(Receiver::new(
-            ReceiveConfig::udp(LinkErrorMode::Discard, LinkReadMode::Stream),
+            ReceiveConfig::udp(LinkReadMode::Stream),
             LinkRole::Outstation {
                 self_address: false,
             },

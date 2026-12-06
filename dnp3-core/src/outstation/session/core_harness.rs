@@ -36,6 +36,7 @@
 
 use crate::link::LinkErrorMode;
 use crate::outstation::database::PreparedDatabase;
+use crate::outstation::OutstationTransport;
 use crate::transport::real::token::commit;
 use alloc::collections::VecDeque;
 use core::ops::Range;
@@ -60,7 +61,6 @@ use crate::outstation::tests::harness::{
 use crate::outstation::traits::OutstationApplication;
 use crate::outstation::BufferState;
 use crate::phys::PhysAddr;
-use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence;
 use crate::transport::real::token::{Input, Output};
 use crate::transport::real::writer::fragment_frames;
@@ -208,8 +208,7 @@ impl CoreHarness {
         let database = PreparedDatabase::new(DatabaseOwner::new(database));
         let mut core = Outstation::new(
             &config,
-            ReceiveConfig::stream(LinkErrorMode::Close),
-            PhysAddr::NONE,
+            OutstationTransport::stream(LinkErrorMode::Close),
             database,
             application,
             start,
@@ -346,7 +345,7 @@ impl CoreHarness {
     /// Change the database without notifying the core, as its own accesses don't, then run the core
     /// until it waits, as a driver woken by the change would
     pub(crate) fn transaction<R, F: FnOnce(&mut Database) -> R>(&mut self, func: F) -> R {
-        let result = self.core.transaction(func);
+        let result = self.core.with_database(func);
         self.run_until_idle(&mut Progress::new("transaction"));
         result
     }
@@ -429,7 +428,7 @@ impl CoreHarness {
                     }
                 }
                 Output::Transmit { tx, .. } => {
-                    let frame = tx.bytes().bytes.to_vec();
+                    let frame = tx.chunk().bytes.to_vec();
                     assert_eq!(
                         frame.get(6..8),
                         Some(&self.outstation.raw_value().to_le_bytes()[..]),

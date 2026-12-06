@@ -12,7 +12,7 @@ use core::future::Future;
 use crate::app::file::{FileStatus, FileType, Permissions};
 use crate::app::parse::parser::SingleHeaderError;
 use crate::app::{ObjectParseError, Shutdown, Timestamp};
-use crate::master::error::{TaskError, TaskErrorDetail};
+use crate::master::error::{BadEncoding, TaskError, TaskErrorDetail};
 
 /// Credentials for obtaining a file authorization token from the outstation
 #[derive(Clone)]
@@ -183,8 +183,8 @@ pub struct FileError(pub(crate) FileErrorDetail);
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FileErrorKind {
-    /// The outstation returned a file status other than success
-    BadStatus,
+    /// The outstation returned this file status, which isn't success
+    BadStatus(FileStatus),
     /// The outstation denied permission
     NoPermission,
     /// A block arrived with an unexpected number
@@ -228,7 +228,7 @@ impl FileError {
     /// What kind of error this is
     pub fn kind(&self) -> FileErrorKind {
         match self.0 {
-            FileErrorDetail::BadStatus(_) => FileErrorKind::BadStatus,
+            FileErrorDetail::BadStatus(status) => FileErrorKind::BadStatus(status),
             FileErrorDetail::WrongHandle => FileErrorKind::WrongHandle,
             FileErrorDetail::NoPermission => FileErrorKind::NoPermission,
             FileErrorDetail::BadBlockNum => FileErrorKind::BadBlockNum,
@@ -297,6 +297,44 @@ impl From<TaskErrorDetail> for FileErrorDetail {
 impl From<TaskError> for FileError {
     fn from(err: TaskError) -> Self {
         Self(FileErrorDetail::Task(err.0))
+    }
+}
+
+/// How an OPEN request opens a file
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum OpenMode {
+    /// Open an existing file for reading
+    Read,
+    /// Open the file for writing, truncating an existing file to length 0
+    Write,
+    /// Open the file for writing, appending to the end of an existing file
+    Append,
+}
+
+impl From<OpenMode> for FileMode {
+    fn from(mode: OpenMode) -> Self {
+        match mode {
+            OpenMode::Read => Self::Read,
+            OpenMode::Write => Self::Write,
+            OpenMode::Append => Self::Append,
+        }
+    }
+}
+
+/// A mode that opens a file, or the error a request to open a file in another fails with, which
+/// is the error of a request that can't be encoded
+impl TryFrom<FileMode> for OpenMode {
+    type Error = FileError;
+
+    fn try_from(mode: FileMode) -> Result<Self, FileError> {
+        match mode {
+            FileMode::Read => Ok(Self::Read),
+            FileMode::Write => Ok(Self::Write),
+            FileMode::Append => Ok(Self::Append),
+            FileMode::Null | FileMode::Reserved(_) => Err(FileError::from(
+                TaskErrorDetail::BadEncoding(BadEncoding::FileMode(mode)),
+            )),
+        }
     }
 }
 

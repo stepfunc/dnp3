@@ -38,7 +38,7 @@ use crate::link::header::{
 use crate::link::layer::Layer;
 use crate::link::parser::{FramePayload, LinkIdentity, Parser};
 use crate::link::reader::{Reader, Step};
-use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode, LinkRole};
+use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode, LinkReadMode, LinkRole};
 use crate::master::extract::{extract_header, Extracted, ProcessableResponse};
 use crate::master::{HeaderInfo, ReadHandler};
 use crate::phys::PhysAddr;
@@ -470,7 +470,16 @@ fn read_arm_steps(data: &[u8]) {
         return;
     };
     let datagram_socket = config & 0x04 != 0;
-    let receive = ReceiveConfig::any(link_config(*config), datagram_socket);
+    let receive = if datagram_socket {
+        let read_mode = if config & 0x02 == 0 {
+            LinkReadMode::Stream
+        } else {
+            LinkReadMode::Datagram
+        };
+        ReceiveConfig::udp(read_mode)
+    } else {
+        ReceiveConfig::stream(link_config(*config).error_mode)
+    };
     let role = if config & 0x08 == 0 {
         LinkRole::Master
     } else {

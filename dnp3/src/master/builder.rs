@@ -22,7 +22,7 @@ use super::promise::PromiseFamily;
 use super::session::task::MasterTask as InnerMasterTask;
 use super::{AssociationConfig, AssociationError, MasterApplication};
 use crate::app::Period;
-use crate::link::{EndpointAddress, LinkErrorMode};
+use crate::link::EndpointAddress;
 use crate::phys::PhysAddr;
 use crate::tcp::client::ClientTask;
 use crate::tcp::TcpClient;
@@ -307,7 +307,7 @@ impl PhysLayerKind {
             Self::Tcp(client) => ReceiveConfig::stream(client.link_error_mode),
             #[cfg(feature = "serial")]
             Self::Serial(..) => crate::serial::receive_config(),
-            Self::Udp(endpoint) => ReceiveConfig::udp(LinkErrorMode::Discard, endpoint.read_mode),
+            Self::Udp(endpoint) => ReceiveConfig::udp(endpoint.read_mode),
         }
     }
 

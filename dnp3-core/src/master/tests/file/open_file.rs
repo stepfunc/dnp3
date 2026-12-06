@@ -5,13 +5,14 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::{FileStatus, FunctionCode, Group70Var2, PermissionSet, Permissions, Sequence};
+use crate::master::OpenMode;
 
 use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
 use crate::master::tests::harness::requests::{
     free_format_response, open_file_request, OpenFields,
 };
-use crate::master::{AuthKey, FileHandle, FileMode, OpenFile, TaskType};
+use crate::master::{AuthKey, FileHandle, OpenFile, TaskType};
 
 // catches a request that misplaces any of its fields, and an open file taken from the wrong fields
 // of the response
@@ -23,7 +24,7 @@ fn open_sends_every_field_and_returns_the_open_file() {
         AuthKey::new(0x01020304),
         Permissions::same(PermissionSet::all()),
         0x0A0B0C0D,
-        FileMode::Append,
+        OpenMode::Append,
         0x0E0F,
     );
     harness.expect_write_and_respond(
@@ -95,7 +96,7 @@ fn open_fails_on_a_bad_status_or_an_unexpected_variation() {
                 AuthKey::none(),
                 Permissions::default(),
                 42,
-                FileMode::Write,
+                OpenMode::Write,
                 512,
             );
             harness.expect_write_and_respond(&write_request(), response);

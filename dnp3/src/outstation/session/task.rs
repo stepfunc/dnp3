@@ -14,6 +14,7 @@ use dnp3_core::driver::Transmit;
 use dnp3_core::driver::Wait;
 use dnp3_core::outstation::database::DatabaseOwner;
 use dnp3_core::outstation::database::PreparedDatabase;
+use dnp3_core::outstation::OutstationTransport;
 use std::future::Future;
 use std::mem::DropGuard;
 use std::ops::ControlFlow;
@@ -25,13 +26,12 @@ use tokio::sync::Notify;
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
 use crate::outstation::OutstationHandle;
-use crate::phys::{PhysAddr, PhysLayer, WriteProgress};
+use crate::phys::{PhysLayer, WriteProgress};
 use crate::session::io::{read_arm, write_frames};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::shutdown::ShutdownListener;
-use dnp3_core::driver::ReceiveConfig;
 use dnp3_core::driver::{MonotonicTime, Now};
 use dnp3_core::outstation::Outstation;
 
@@ -64,12 +64,10 @@ impl OutstationSetup {
         database: DatabaseOwner,
         decode_level: DecodeLevel,
     ) -> (Self, OutstationHandle) {
-        let (database, (handle, database_changes)) =
-            PreparedDatabase::new(database).share(|owner| {
-                let handle = DatabaseHandle::from_owner(owner);
-                let (silent, changes) = handle.clone().split();
-                (silent, (handle, changes))
-            });
+        let handle = DatabaseHandle::from_owner(database);
+        let (silent, database_changes) = handle.clone().split();
+        // before the handle is published, so the lock this takes is uncontended
+        let database = PreparedDatabase::new(silent);
         let (handle, messages) = OutstationHandle::create(handle);
         let setup = Self {
             config,
@@ -83,12 +81,10 @@ impl OutstationSetup {
 }
 
 impl<A: OutstationApplication> OutstationTask<A> {
-    /// The session of `setup`, over a transport read as `receive` says, whose remote is `remote`,
-    /// such as the remote of a UDP socket, or [`PhysAddr::NONE`] on a connection with one peer
+    /// The session of `setup`, reaching its master over `transport`
     pub(crate) fn with_transport(
         initial_state: Enabled,
-        receive: ReceiveConfig,
-        remote: PhysAddr,
+        transport: OutstationTransport,
         setup: OutstationSetup,
         application: A,
     ) -> Self {
@@ -100,8 +96,7 @@ impl<A: OutstationApplication> OutstationTask<A> {
             decode_level,
         } = setup;
         let clock = TokioClock::new();
-        let mut core =
-            Outstation::new(&config, receive, remote, database, application, clock.now());
+        let mut core = Outstation::new(&config, transport, database, application, clock.now());
         core.set_decode_level(decode_level.core());
         Self {
             core,

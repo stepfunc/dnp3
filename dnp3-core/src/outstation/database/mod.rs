@@ -737,7 +737,7 @@ impl DatabaseOwner {
 }
 
 /// A database ready for an outstation: its access, and the limit on the headers a READ selects,
-/// read while the database was owned, so building the outstation never waits on the access
+/// read through that access when it was prepared, so building the outstation never waits on it
 pub struct PreparedDatabase<D> {
     database: D,
     max_read_selection: u16,
@@ -751,30 +751,16 @@ impl<D> core::fmt::Debug for PreparedDatabase<D> {
     }
 }
 
-impl PreparedDatabase<DatabaseOwner> {
-    /// The database of `owner`, which the outstation accesses directly
-    pub fn new(owner: DatabaseOwner) -> Self {
-        let max_read_selection = owner.db.max_read_selection();
+impl<D: DatabaseAccess> PreparedDatabase<D> {
+    /// The database `database` reaches, such as a [`DatabaseOwner`], or a shared access that
+    /// other tasks also reach. It reads the limit on the headers a READ selects through that
+    /// access, once, so building the outstation never takes it
+    pub fn new(mut database: D) -> Self {
+        let max_read_selection = database.with_database(|db| db.max_read_selection());
         Self {
-            database: owner,
+            database,
             max_read_selection,
         }
-    }
-
-    /// The database, shared: `wrap` turns the owner into the access the outstation uses and
-    /// whatever else shares it, such as a handle for other tasks, which it returns. The access
-    /// must reach the database of the owner it's given.
-    pub fn share<D, H, F>(self, wrap: F) -> (PreparedDatabase<D>, H)
-    where
-        D: DatabaseAccess,
-        F: FnOnce(DatabaseOwner) -> (D, H),
-    {
-        let (database, shared) = wrap(self.database);
-        let prepared = PreparedDatabase {
-            database,
-            max_read_selection: self.max_read_selection,
-        };
-        (prepared, shared)
     }
 }
 

@@ -32,7 +32,7 @@ use crate::master::tests::harness::{
 };
 use crate::master::{
     AssociationErrorKind, AssociationHandle, AuthKey, BlockNumber, CommandError, CommandMode,
-    DeadBandHeader, DirReadConfig, FileCredentials, FileError, FileHandle, FileMode,
+    DeadBandHeader, DirReadConfig, FileCredentials, FileError, FileErrorKind, FileHandle, FileMode,
     FileReadConfig, MasterChannel, MasterChannelConfig, MasterConfig, OpenFile, PollErrorKind,
     ReadRequest, Request, TaskError, TaskErrorKind, TaskType, TimeSyncError, TimeSyncProcedure,
 };
@@ -963,4 +963,33 @@ impl Kind {
             }
         })
     }
+}
+
+// catches a handle that puts a mode that can't open a file on the wire: `Null` is the code of
+// requests that aren't OPENs, and a reserved value isn't a mode the standard defines
+#[tokio::test(start_paused = true)]
+async fn opening_a_file_in_a_mode_that_cannot_open_one_fails_without_sending_it() {
+    watchdog(async {
+        let mut harness = LinkHarness::new().await;
+        for mode in [FileMode::Null, FileMode::Reserved(4)] {
+            let result = harness
+                .association
+                .open_file(
+                    OPEN_PATH,
+                    AuthKey::new(OPEN_AUTH_KEY),
+                    open_permissions(),
+                    OPEN_FILE_SIZE,
+                    mode,
+                    OPEN_MAX_BLOCK_SIZE,
+                )
+                .await;
+            assert_eq!(
+                result.map_err(|err| err.kind()),
+                Err(FileErrorKind::Task(TaskErrorKind::BadEncoding)),
+                "{mode:?}"
+            );
+        }
+        harness.expect_silence_for(Duration::from_secs(1)).await;
+    })
+    .await;
 }

@@ -25,7 +25,7 @@ use crate::master::{
     ReadHandler, ReadType, TaskError, TaskType,
 };
 use crate::util::test_support::{null, quiet, NullHandler};
-use dnp3_core::driver::{EndReason, MonotonicTime, Now, PhysAddr, ReceiveConfig};
+use dnp3_core::driver::{EndReason, MonotonicTime, PhysAddr, ReceiveConfig};
 use dnp3_core::master::{Master, MasterSetup};
 
 pub(crate) mod link;
@@ -384,14 +384,13 @@ pub(crate) async fn barrier<A: MasterApplication>(master: &mut MasterChannel<A>)
 pub(crate) fn ended_by(reason: EndReason) -> TaskError {
     let config = MasterConfig::new(endpoint(MASTER));
     let receive = ReceiveConfig::stream(LinkErrorMode::Close);
-    let start = MonotonicTime::from_elapsed(Duration::ZERO);
-    let now = Now::new(start, None);
+    let now = MonotonicTime::from_elapsed(Duration::ZERO);
     let mut core =
-        Master::<NullHandler, PromiseFamily>::new(&config, receive, MasterSetup::new(), start);
+        Master::<NullHandler, PromiseFamily>::new(&config, receive, MasterSetup::new(), now);
     let outstation = endpoint(OUTSTATION);
     core.add_association(outstation, PhysAddr::NONE, quiet(), null(), now)
         .unwrap();
-    core.begin_session(now, None);
+    core.begin_session(None, now);
     let (promise, mut reply) = Promise::one_shot();
     core.read(outstation, class_0(), promise).unwrap();
     core.end_session(reason, now);

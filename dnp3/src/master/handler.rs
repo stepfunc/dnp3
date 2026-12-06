@@ -32,7 +32,7 @@ use crate::master::{
 use crate::phys::PhysAddr;
 use crate::util::channel::{RequestReceiver, RequestSender};
 use crate::util::lifecycle::Enabled;
-use dnp3_core::master::OpenFileRequest;
+use dnp3_core::master::{OpenFileRequest, OpenMode};
 
 /// Handle to a master task on a stream-based channel (TCP, TLS or serial)
 ///
@@ -551,7 +551,9 @@ impl<A: MasterApplication> AssociationHandle<A> {
         self.channel.sender.reply(rx).await
     }
 
-    /// Open a file on the outstation with the requested parameters
+    /// Open a file on the outstation with the requested parameters. A `file_mode` that can't open
+    /// a file, [`FileMode::Null`] or [`FileMode::Reserved`], fails the request without sending it,
+    /// with an error of the kind `FileErrorKind::Task(TaskErrorKind::BadEncoding)`
     pub async fn open_file<T: ToString>(
         &self,
         file_name: T,
@@ -561,6 +563,8 @@ impl<A: MasterApplication> AssociationHandle<A> {
         file_mode: FileMode,
         max_block_size: u16,
     ) -> Result<OpenFile, FileError> {
+        // a mode that can't open a file fails as a request that can't be encoded, before sending
+        let file_mode = OpenMode::try_from(file_mode)?;
         let (promise, rx) = Promise::one_shot();
         let request = OpenFileRequest::new(file_name.to_string(), file_mode)
             .auth_key(auth_key)
