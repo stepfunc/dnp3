@@ -72,7 +72,7 @@ use crate::master::tasks::restart::RestartType;
 use crate::master::tasks::OneShotRequest;
 use crate::master::{
     AuthKey, BlockNumber, Classes, CommandBuilder, CommandHeaders, CommandSupport, DeadBandHeader,
-    EventClasses, FileCredentials, FileHandle, FileMode, ReadRequest, Request,
+    EventClasses, FileCredentials, FileHandle, FileMode, OpenMode, ReadRequest, Request,
 };
 use crate::outstation::FreezeInterval;
 use crate::transport::real::writer::{Formatted, FrameFormatter, Transmission};
@@ -456,13 +456,11 @@ fn permissions(source: &mut Source) -> Permissions {
     }
 }
 
-fn file_mode(source: &mut Source) -> FileMode {
-    match source.u8() % 5 {
-        0 => FileMode::Null,
-        1 => FileMode::Read,
-        2 => FileMode::Write,
-        3 => FileMode::Append,
-        _ => FileMode::Reserved(source.u16()),
+fn open_mode(source: &mut Source) -> OpenMode {
+    match source.u8() % 3 {
+        0 => OpenMode::Read,
+        1 => OpenMode::Write,
+        _ => OpenMode::Append,
     }
 }
 
@@ -549,7 +547,7 @@ fn encoders(source: &mut Source) {
     let file_name = source.string();
     let auth_key = AuthKey::new(source.u32());
     let file_size = source.u32();
-    let mode = file_mode(source);
+    let mode = open_mode(source);
     let permissions = permissions(source);
     let open = OpenFileRequest::new(file_name, mode)
         .auth_key(auth_key)
