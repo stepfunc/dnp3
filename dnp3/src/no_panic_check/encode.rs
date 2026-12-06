@@ -471,7 +471,7 @@ fn file_handle(source: &mut Source) -> FileHandle {
 }
 
 fn block_number(source: &mut Source) -> BlockNumber {
-    BlockNumber::new(source.u32())
+    BlockNumber::from_raw(source.u32())
 }
 
 fn auto(source: &mut Source) -> AutoTask {

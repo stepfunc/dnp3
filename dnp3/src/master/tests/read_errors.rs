@@ -18,7 +18,7 @@ use crate::app::{
 };
 use crate::link::LinkErrorMode;
 use crate::master::association::AssociationConfig;
-use crate::master::error::TaskErrorKind;
+use crate::master::error::TaskErrorDetail;
 use crate::master::session::core_harness::{started_association, MasterHarness};
 use crate::master::test_fixtures::Slot;
 use crate::master::test_objects::{RELATIVE_TIME_EVENT, SYNCHRONIZED_CTO, TRUNCATED_ANALOG_EVENT};
@@ -58,7 +58,7 @@ fn after(seq: Sequence) -> Sequence {
 /// What a read whose response has IIN2.1 and no data fails with
 fn rejected_by_object_unknown() -> TaskError {
     let iin = Iin::new(Iin1::default(), Iin2::OBJECT_UNKNOWN);
-    TaskErrorKind::RejectedByIin2(iin).into()
+    TaskErrorDetail::RejectedByIin2(iin).into()
 }
 
 /// A class 0 read from a started master, sent and waiting for its response; returns the read and
@@ -236,14 +236,14 @@ fn malformed_read_responses_fail_the_read_without_confirming_or_delivering_anyth
             "relative time without a CTO",
             true,
             &[RELATIVE_TIME_EVENT],
-            TaskErrorKind::UnexpectedResponseHeaders.into(),
+            TaskErrorDetail::UnexpectedResponseHeaders.into(),
         ),
         // catches the measurements before the error delivered as soon as they're read
         (
             "valid measurements, then relative time without a CTO",
             true,
             &[&analog, RELATIVE_TIME_EVENT],
-            TaskErrorKind::UnexpectedResponseHeaders.into(),
+            TaskErrorDetail::UnexpectedResponseHeaders.into(),
         ),
         // catches the missing CTO reported in place of the parse error that follows it
         (
@@ -345,7 +345,7 @@ fn multi_fragment_read_with_cto_only_in_the_first_fragment_fails() {
 
     assert_eq!(
         read.take(),
-        Some(Err(TaskErrorKind::UnexpectedResponseHeaders.into()))
+        Some(Err(TaskErrorDetail::UnexpectedResponseHeaders.into()))
     );
     // only the first fragment was delivered, and the second wasn't confirmed
     assert_eq!(
@@ -447,7 +447,10 @@ async fn a_master_parses_zero_length_strings_only_if_its_config_says_to() {
             (true, Ok(())),
             (
                 false,
-                Err(TaskErrorKind::MalformedResponse(ObjectParseError::ZeroLengthOctetData).into()),
+                Err(
+                    TaskErrorDetail::MalformedResponse(ObjectParseError::ZeroLengthOctetData)
+                        .into(),
+                ),
             ),
         ] {
             let config = master_config().parse_zero_length_strings(parse);

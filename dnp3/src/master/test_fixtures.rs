@@ -51,10 +51,7 @@ pub(crate) fn association<A: MasterApplication, S: Completions>(
     config: AssociationConfig,
     app: A,
 ) -> Association<A, S> {
-    let epoch = Now {
-        monotonic: MonotonicTime::from_elapsed(Duration::ZERO),
-        wall: None,
-    };
+    let epoch = Now::new(MonotonicTime::from_elapsed(Duration::ZERO), None);
     let mut association = Association::new(fragment_addr(link), config, app);
     association.start(epoch);
     association

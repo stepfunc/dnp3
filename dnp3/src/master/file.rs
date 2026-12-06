@@ -4,13 +4,14 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::master::TaskErrorKind;
 use std::fmt::Debug;
 use std::future::Future;
 
 use crate::app::file::{FileStatus, FileType, Permissions};
 use crate::app::parse::parser::SingleHeaderError;
 use crate::app::{ObjectParseError, Shutdown, Timestamp};
-use crate::master::error::{TaskError, TaskErrorKind};
+use crate::master::error::{TaskError, TaskErrorDetail};
 
 /// Credentials for obtaining a file authorization token from the outstation
 #[derive(Clone)]
@@ -175,10 +176,30 @@ impl Default for DirReadConfig {
 /// Errors that can occur during file operations
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
-pub struct FileError(pub(crate) FileErrorKind);
+pub struct FileError(pub(crate) FileErrorDetail);
+
+/// What kind of [`FileError`] occurred
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FileErrorKind {
+    /// The outstation returned a file status other than success
+    BadStatus,
+    /// The outstation denied permission
+    NoPermission,
+    /// A block arrived with an unexpected number
+    BadBlockNum,
+    /// The user aborted the transfer
+    AbortByUser,
+    /// The file exceeded the maximum length configured
+    MaxLengthExceeded,
+    /// The file handle the outstation returned doesn't match the request
+    WrongHandle,
+    /// The task failed
+    Task(TaskErrorKind),
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum FileErrorKind {
+pub(crate) enum FileErrorDetail {
     /// Outstation returned an error status code
     #[error("bad status code: {0:?}")]
     BadStatus(FileStatus),
@@ -199,32 +220,45 @@ pub(crate) enum FileErrorKind {
     MaxLengthExceeded,
     /// Generic task error occurred
     #[error("{0}")]
-    Task(TaskErrorKind),
+    Task(TaskErrorDetail),
 }
 
 impl FileError {
+    /// What kind of error this is
+    pub fn kind(&self) -> FileErrorKind {
+        match self.0 {
+            FileErrorDetail::BadStatus(_) => FileErrorKind::BadStatus,
+            FileErrorDetail::WrongHandle => FileErrorKind::WrongHandle,
+            FileErrorDetail::NoPermission => FileErrorKind::NoPermission,
+            FileErrorDetail::BadBlockNum => FileErrorKind::BadBlockNum,
+            FileErrorDetail::AbortByUser => FileErrorKind::AbortByUser,
+            FileErrorDetail::MaxLengthExceeded => FileErrorKind::MaxLengthExceeded,
+            FileErrorDetail::Task(err) => FileErrorKind::Task(err.kind()),
+        }
+    }
+
     /// Returns the file status if the outstation reported a non-success file status
     pub fn file_status(&self) -> Option<FileStatus> {
         match self.0 {
-            FileErrorKind::BadStatus(status) => Some(status),
-            FileErrorKind::WrongHandle
-            | FileErrorKind::NoPermission
-            | FileErrorKind::BadBlockNum
-            | FileErrorKind::AbortByUser
-            | FileErrorKind::MaxLengthExceeded
-            | FileErrorKind::Task(_) => None,
+            FileErrorDetail::BadStatus(status) => Some(status),
+            FileErrorDetail::WrongHandle
+            | FileErrorDetail::NoPermission
+            | FileErrorDetail::BadBlockNum
+            | FileErrorDetail::AbortByUser
+            | FileErrorDetail::MaxLengthExceeded
+            | FileErrorDetail::Task(_) => None,
         }
     }
 }
 
-impl From<FileErrorKind> for FileError {
-    fn from(kind: FileErrorKind) -> Self {
+impl From<FileErrorDetail> for FileError {
+    fn from(kind: FileErrorDetail) -> Self {
         Self(kind)
     }
 }
 
-impl From<TaskErrorKind> for FileError {
-    fn from(err: TaskErrorKind) -> Self {
+impl From<TaskErrorDetail> for FileError {
+    fn from(err: TaskErrorDetail) -> Self {
         Self(err.into())
     }
 }
@@ -237,31 +271,31 @@ impl From<ObjectParseError> for FileError {
 
 impl From<Shutdown> for FileError {
     fn from(_: Shutdown) -> Self {
-        TaskErrorKind::Shutdown.into()
+        TaskErrorDetail::Shutdown.into()
     }
 }
 
-impl From<ObjectParseError> for FileErrorKind {
+impl From<ObjectParseError> for FileErrorDetail {
     fn from(value: ObjectParseError) -> Self {
         Self::Task(value.into())
     }
 }
 
-impl From<SingleHeaderError> for FileErrorKind {
+impl From<SingleHeaderError> for FileErrorDetail {
     fn from(err: SingleHeaderError) -> Self {
         Self::Task(err.into())
     }
 }
 
-impl From<TaskErrorKind> for FileErrorKind {
-    fn from(err: TaskErrorKind) -> Self {
+impl From<TaskErrorDetail> for FileErrorDetail {
+    fn from(err: TaskErrorDetail) -> Self {
         Self::Task(err)
     }
 }
 
 impl From<TaskError> for FileError {
     fn from(err: TaskError) -> Self {
-        Self(FileErrorKind::Task(err.0))
+        Self(FileErrorDetail::Task(err.0))
     }
 }
 
@@ -438,7 +472,8 @@ impl BlockNumber {
         Ok(())
     }
 
-    pub(crate) fn new(raw: u32) -> BlockNumber {
+    /// The block number whose wire value is `raw`, including its last-block bit
+    pub const fn from_raw(raw: u32) -> BlockNumber {
         Self(raw)
     }
 
@@ -474,13 +509,13 @@ mod tests {
 
     #[test]
     fn file_status_accessor_returns_status_only_for_bad_status() {
-        let status_err: FileError = FileErrorKind::BadStatus(FileStatus::FileNotFound).into();
+        let status_err: FileError = FileErrorDetail::BadStatus(FileStatus::FileNotFound).into();
         assert_eq!(status_err.file_status(), Some(FileStatus::FileNotFound));
 
-        let task_err: FileError = TaskErrorKind::ResponseTimeout.into();
+        let task_err: FileError = TaskErrorDetail::ResponseTimeout.into();
         assert_eq!(task_err.file_status(), None);
 
-        let wrong_handle: FileError = FileErrorKind::WrongHandle.into();
+        let wrong_handle: FileError = FileErrorDetail::WrongHandle.into();
         assert_eq!(wrong_handle.file_status(), None);
     }
 

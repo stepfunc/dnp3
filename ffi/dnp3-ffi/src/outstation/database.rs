@@ -432,12 +432,14 @@ where
 
 impl From<AttrDefError> for ffi::AttrDefError {
     fn from(value: AttrDefError) -> Self {
-        match dnp3::ffi::AttrDefErrorClass::from(value) {
-            dnp3::ffi::AttrDefErrorClass::AlreadyDefined => ffi::AttrDefError::AlreadyDefined,
-            dnp3::ffi::AttrDefErrorClass::BadType => ffi::AttrDefError::BadType,
-            dnp3::ffi::AttrDefErrorClass::ReservedVariation => ffi::AttrDefError::ReservedVariation,
-            dnp3::ffi::AttrDefErrorClass::NotWritable => ffi::AttrDefError::NotWritable,
-            dnp3::ffi::AttrDefErrorClass::BadValue => ffi::AttrDefError::BadValue,
+        match value.kind() {
+            AttrDefErrorKind::AlreadyDefined => ffi::AttrDefError::AlreadyDefined,
+            AttrDefErrorKind::BadType => ffi::AttrDefError::BadType,
+            AttrDefErrorKind::ReservedVariation => ffi::AttrDefError::ReservedVariation,
+            AttrDefErrorKind::NotWritable => ffi::AttrDefError::NotWritable,
+            AttrDefErrorKind::BadValue => ffi::AttrDefError::BadValue,
+            // a kind added before the bindings have a value for it
+            _ => ffi::AttrDefError::BadValue,
         }
     }
 }

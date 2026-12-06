@@ -8,7 +8,7 @@ use crate::app::format::write::HeaderWriter;
 use crate::app::parse::parser::Response;
 use crate::app::FunctionCode;
 use crate::master::completion::{Complete, Completions};
-use crate::master::error::{CommandError, CommandErrorKind, TaskErrorKind};
+use crate::master::error::{CommandError, CommandErrorDetail, TaskErrorDetail};
 use crate::master::request::*;
 use crate::master::tasks::{NonReadTask, ResponseTask, SolicitedTask, Step, Task};
 use crate::master::{MasterApplication, TaskType};
@@ -55,7 +55,7 @@ impl<D: Complete<Result<(), CommandError>>> CommandTask<D> {
 
 impl<D: Complete<Result<(), CommandError>>> ResponseTask for CommandTask<D> {
     type Output = ();
-    type Error = CommandErrorKind;
+    type Error = CommandErrorDetail;
 
     fn function(&self) -> FunctionCode {
         match self.state {
@@ -69,12 +69,17 @@ impl<D: Complete<Result<(), CommandError>>> ResponseTask for CommandTask<D> {
         TaskType::Command
     }
 
-    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         self.headers.write(writer)
     }
 
-    async fn on_response(&mut self, response: Response<'_>) -> Result<Step<()>, CommandErrorKind> {
-        let headers = response.objects.map_err(TaskErrorKind::MalformedResponse)?;
+    async fn on_response(
+        &mut self,
+        response: Response<'_>,
+    ) -> Result<Step<()>, CommandErrorDetail> {
+        let headers = response
+            .objects
+            .map_err(TaskErrorDetail::MalformedResponse)?;
 
         self.headers.compare(headers)?;
 
@@ -87,7 +92,7 @@ impl<D: Complete<Result<(), CommandError>>> ResponseTask for CommandTask<D> {
         }
     }
 
-    fn complete(self, result: Result<(), CommandErrorKind>) {
+    fn complete(self, result: Result<(), CommandErrorDetail>) {
         self.done.complete(result.map_err(Into::into))
     }
 }

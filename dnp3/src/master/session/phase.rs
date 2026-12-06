@@ -22,7 +22,7 @@ use crate::decode::AppDecodeLevel;
 use crate::link::error::{LinkFault, LogicError};
 use crate::master::association::{AssociationMap, Next as Scheduled, StartFailed};
 use crate::master::completion::Completions;
-use crate::master::error::TaskErrorKind;
+use crate::master::error::TaskErrorDetail;
 use crate::master::extract::ProcessableResponse;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
 use crate::master::tasks::{
@@ -70,7 +70,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     }
 
     /// Fail the task with `err`, wherever the phase holds it, ending its span with it
-    pub(super) fn fail(&mut self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
+    pub(super) fn fail(&mut self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self.take() {
             State::Finished | State::Idle => {}
             State::Waiting(waiting, _) => waiting.fail(associations, err),
@@ -160,7 +160,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
                     tracing::error!("unable to format staged transmission: {fault}");
                     sending
                         .formatted
-                        .fail(associations, TaskErrorKind::Link(fault));
+                        .fail(associations, TaskErrorDetail::Link(fault));
                 });
                 PollOutcome::Repoll
             }
@@ -378,7 +378,7 @@ fn request<A: MasterApplication, S: Completions>(
 fn next_request<A: MasterApplication, S: Completions>(
     associations: &mut AssociationMap<A, S>,
     dest: FragmentAddr,
-) -> Result<(Sequence, Timeout), TaskErrorKind> {
+) -> Result<(Sequence, Timeout), TaskErrorDetail> {
     let association = associations.get_mut(dest.link)?;
     Ok((association.increment_seq(), association.response_timeout()))
 }
@@ -399,9 +399,9 @@ impl Deadline {
         }
     }
 
-    fn expired(self) -> TaskErrorKind {
+    fn expired(self) -> TaskErrorDetail {
         tracing::warn!("no response within timeout: {}", self.timeout);
-        TaskErrorKind::ResponseTimeout
+        TaskErrorDetail::ResponseTimeout
     }
 }
 
@@ -431,7 +431,7 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
         }
     }
 
-    fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
+    fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self {
             Self::AwaitFirst { task, .. } => task.fail(associations, err),
             Self::Assembly { read, .. } => read.read.fail(associations, err),
@@ -537,7 +537,7 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
                 Next::Finished
             }
             Self::AwaitLinkStatus { check, .. } if fails_task(source, check.dest) => {
-                check.fail(TaskErrorKind::UnexpectedResponseHeaders);
+                check.fail(TaskErrorDetail::UnexpectedResponseHeaders);
                 Next::Finished
             }
             waiting => Next::Waiting(waiting),
@@ -685,7 +685,7 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
         }
     }
 
-    fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
+    fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self {
             Self::Fragment(fragment) => fragment.fail(associations, err),
             Self::LinkStatus { check, .. } => check.fail(err),
@@ -735,7 +735,7 @@ impl<A: MasterApplication, S: Completions> FormattedTx<A, S> {
         }
     }
 
-    fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
+    fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self {
             Self::Fragment { fragment, .. } => fragment.fail(associations, err),
             Self::LinkStatus { check, .. } => check.fail(err),
@@ -765,7 +765,7 @@ enum FragmentTx<A: MasterApplication, S: Completions> {
 
 impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
     /// Format the fragment into `tx`, returning its length
-    fn serialize(&self, tx: &mut Buffer) -> Result<usize, TaskErrorKind> {
+    fn serialize(&self, tx: &mut Buffer) -> Result<usize, TaskErrorDetail> {
         match self {
             Self::Request { task, seq, .. } => format(tx, *seq, &task.task),
             Self::NoResponse { task, seq } => format(tx, *seq, &task.task),
@@ -775,7 +775,7 @@ impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
 
     /// Fail a transmission that can't be formatted. A read's request never will be, so a
     /// periodic poll that makes it is disabled
-    fn fail_format(self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
+    fn fail_format(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self {
             Self::Request {
                 task:
@@ -815,7 +815,7 @@ impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
         }
     }
 
-    fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
+    fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self {
             Self::Request { task, .. } => task.fail(associations, err),
             Self::NoResponse { task, .. } => task.fail(associations, err),
@@ -825,7 +825,7 @@ impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
 }
 
 /// Format a confirm with `control` into `tx`, returning its length
-fn format_confirm(tx: &mut Buffer, control: ControlField) -> Result<usize, TaskErrorKind> {
+fn format_confirm(tx: &mut Buffer, control: ControlField) -> Result<usize, TaskErrorDetail> {
     let mut cursor = tx.write_cursor();
     write::start_request(control, FunctionCode::Confirm, &mut cursor)?;
     Ok(cursor.written().len())
@@ -836,7 +836,7 @@ fn format<T: RequestWriter>(
     tx: &mut Buffer,
     seq: Sequence,
     request: &T,
-) -> Result<usize, TaskErrorKind> {
+) -> Result<usize, TaskErrorDetail> {
     let mut cursor = tx.write_cursor();
     let mut writer =
         write::start_request(ControlField::request(seq), request.function(), &mut cursor)?;
@@ -874,13 +874,13 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
             }
             Self::NonRead(step, seq) => step.proceed(associations, seq),
             Self::FailLinkCheck(check) => {
-                check.fail(TaskErrorKind::UnexpectedResponseHeaders);
+                check.fail(TaskErrorDetail::UnexpectedResponseHeaders);
                 Next::Finished
             }
         }
     }
 
-    fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
+    fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self {
             Self::Idle => {}
             Self::Wait(waiting) => waiting.fail(associations, err),
@@ -946,16 +946,16 @@ impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
         associations: &mut AssociationMap<A, S>,
         response: Response<'_>,
         first: bool,
-    ) -> Result<(), TaskErrorKind> {
+    ) -> Result<(), TaskErrorDetail> {
         let control = response.header.control;
         if control.fir && !first {
-            return Err(TaskErrorKind::UnexpectedFir);
+            return Err(TaskErrorDetail::UnexpectedFir);
         }
         if !control.fir && first {
-            return Err(TaskErrorKind::NeverReceivedFir);
+            return Err(TaskErrorDetail::NeverReceivedFir);
         }
         if !control.fin && !control.con {
-            return Err(TaskErrorKind::NonFinWithoutCon);
+            return Err(TaskErrorDetail::NonFinWithoutCon);
         }
 
         // a response with IIN2 errors is still processed, and the errors decide the outcome at the end
@@ -998,7 +998,7 @@ impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
         response: Response<'_>,
     ) -> Next<A, S> {
         if !response.header.control.is_fir_and_fin() {
-            self.fail(associations, TaskErrorKind::MultiFragmentResponse);
+            self.fail(associations, TaskErrorDetail::MultiFragmentResponse);
             return Next::Finished;
         }
 
@@ -1020,7 +1020,7 @@ impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
         use NonReadDone as D;
         use NonReadTask as T;
         let step = if iin.has_bad_request_error() {
-            NonReadStep::Done(D::Failed(task, TaskErrorKind::RejectedByIin2(iin)))
+            NonReadStep::Done(D::Failed(task, TaskErrorDetail::RejectedByIin2(iin)))
         } else {
             match task {
                 T::Auto(task) => {

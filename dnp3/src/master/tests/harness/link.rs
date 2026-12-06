@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 use crate::app::{BufferSize, Shutdown, Timeout};
 use crate::decode::DecodeLevel;
 use crate::link::header::{ControlField, Header};
-use crate::link::{test_data, EndpointAddress, LinkConfig, LinkErrorMode};
+use crate::link::{test_data, EndpointAddress, LinkErrorMode};
 use crate::master::association::AssociationConfig;
 use crate::master::session::task::MasterTask;
 use crate::master::tests::harness::{AssocInfoEventQueue, TestApp};
@@ -167,7 +167,7 @@ impl LinkHarness {
         let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
         let task = MasterTask::new(
             Enabled::Yes,
-            ReceiveConfig::stream(LinkConfig::stream(error_mode)),
+            ReceiveConfig::stream(error_mode),
             MasterChannelConfig::new(config).decode_level(DecodeLevel::nothing()),
             rx,
         );

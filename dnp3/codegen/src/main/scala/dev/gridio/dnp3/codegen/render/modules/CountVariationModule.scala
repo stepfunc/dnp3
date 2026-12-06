@@ -60,7 +60,7 @@ object CountVariationModule extends Module {
           nonReadVariations.flatMap(variationMatcher)
         }
       } ++ space ++
-      bracket("pub(crate) fn format_objects(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result") {
+      bracket("pub(crate) fn format_objects(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result") {
         bracket("match self") {
           nonReadVariations.flatMap(fmtMatcher)
         }

@@ -330,7 +330,8 @@ mod tests {
     use super::scripted::{Datagram, Fault};
     use super::*;
     use crate::decode::PhysDecodeLevel;
-    use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode};
+    use crate::link::LinkReadMode;
+    use crate::link::{EndpointAddress, LinkErrorMode};
     use crate::master::session::task::MasterTask;
     use crate::master::MasterChannelConfig;
     use crate::phys::{PhysLayer, WriteProgress};
@@ -651,7 +652,7 @@ mod tests {
         >::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
         let mut session = MasterTask::new(
             Enabled::Yes,
-            ReceiveConfig::udp(LinkConfig::datagram(LinkErrorMode::Discard)),
+            ReceiveConfig::udp(LinkErrorMode::Discard, LinkReadMode::Datagram),
             MasterChannelConfig::new(crate::master::MasterConfig::new(EndpointAddress::raw(1))),
             rx,
         );

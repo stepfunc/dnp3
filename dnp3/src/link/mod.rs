@@ -88,18 +88,11 @@ impl LinkConfig {
         }
     }
 
+    #[cfg(test)]
     pub(crate) const fn datagram(error_mode: LinkErrorMode) -> Self {
         Self {
             error_mode,
             read_mode: LinkReadMode::Datagram,
-        }
-    }
-
-    #[cfg(feature = "serial")]
-    pub(crate) const fn serial() -> Self {
-        Self {
-            error_mode: LinkErrorMode::Discard,
-            read_mode: LinkReadMode::Stream,
         }
     }
 

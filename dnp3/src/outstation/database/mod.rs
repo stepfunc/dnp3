@@ -513,10 +513,39 @@ pub trait Get<T> {
 /// Errors that can occur when manipulating attributes
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
-pub struct AttrDefError(pub(crate) AttrDefErrorKind);
+pub struct AttrDefError(pub(crate) AttrDefErrorDetail);
+
+/// What kind of [`AttrDefError`] occurred
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AttrDefErrorKind {
+    /// The attribute is already defined
+    AlreadyDefined,
+    /// The attribute doesn't have the type expected for set 0
+    BadType,
+    /// The variation is reserved and can't be defined
+    ReservedVariation,
+    /// The attribute isn't writable
+    NotWritable,
+    /// The attribute's value can't be encoded
+    BadValue,
+}
+
+impl AttrDefError {
+    /// What kind of error this is
+    pub fn kind(&self) -> AttrDefErrorKind {
+        match self.0 {
+            AttrDefErrorDetail::AlreadyDefined => AttrDefErrorKind::AlreadyDefined,
+            AttrDefErrorDetail::BadType(_) => AttrDefErrorKind::BadType,
+            AttrDefErrorDetail::ReservedVariation(_) => AttrDefErrorKind::ReservedVariation,
+            AttrDefErrorDetail::NotWritable(_, _) => AttrDefErrorKind::NotWritable,
+            AttrDefErrorDetail::BadValue(_) => AttrDefErrorKind::BadValue,
+        }
+    }
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum AttrDefErrorKind {
+pub(crate) enum AttrDefErrorDetail {
     /// The attribute is already defined
     #[error("The requested attribute is already defined")]
     AlreadyDefined,
@@ -534,20 +563,20 @@ pub(crate) enum AttrDefErrorKind {
     BadValue(BadAttribute),
 }
 
-impl From<TypeError> for AttrDefErrorKind {
+impl From<TypeError> for AttrDefErrorDetail {
     fn from(value: TypeError) -> Self {
         Self::BadType(value)
     }
 }
 
-impl From<BadAttribute> for AttrDefErrorKind {
+impl From<BadAttribute> for AttrDefErrorDetail {
     fn from(value: BadAttribute) -> Self {
         Self::BadValue(value)
     }
 }
 
-impl From<AttrDefErrorKind> for AttrDefError {
-    fn from(kind: AttrDefErrorKind) -> Self {
+impl From<AttrDefErrorDetail> for AttrDefError {
+    fn from(kind: AttrDefErrorDetail) -> Self {
         Self(kind)
     }
 }

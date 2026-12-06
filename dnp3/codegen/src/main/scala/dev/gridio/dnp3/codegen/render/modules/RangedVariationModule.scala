@@ -118,7 +118,7 @@ object RangedVariationModule extends Module {
             variations.flatMap(getVariationMatcher).iterator
           }
         } ++ space ++
-        bracket("pub(crate) fn format_objects(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result") {
+        bracket("pub(crate) fn format_objects(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result") {
           bracket("match self") {
             variations.flatMap(getFmtMatcher).iterator
           }

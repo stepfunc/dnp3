@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use crate::app::{FunctionCode, Iin, Iin1, Iin2, RetryStrategy, Sequence};
 use crate::master::association::AssociationConfig;
-use crate::master::error::TaskErrorKind;
+use crate::master::error::TaskErrorDetail;
 use crate::master::request::{Classes, EventClasses};
 use crate::master::session::core_harness::{
     create_association, started_association, MasterHarness,
@@ -139,7 +139,7 @@ fn startup_continues_when_auto_tasks_return_iin2_errors() {
     assert_eq!(
         harness.assoc_events.pop(),
         [
-            AssocInfoEvent::TaskFailure(disable.0, TaskErrorKind::RejectedByIin2(iin).into()),
+            AssocInfoEvent::TaskFailure(disable.0, TaskErrorDetail::RejectedByIin2(iin).into()),
             started(integrity.0, integrity.1, 1),
         ]
     );

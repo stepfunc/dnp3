@@ -13,10 +13,11 @@ use crate::app::ResponseHeader;
 use crate::master::association::Association;
 use crate::master::completion::{Complete, Completions};
 use crate::master::error::{
-    CommandError, CommandErrorKind, TaskError, TaskErrorKind, TimeSyncError, TimeSyncErrorKind,
+    CommandError, CommandErrorDetail, TaskError, TaskErrorDetail, TimeSyncError,
+    TimeSyncErrorDetail,
 };
 use crate::master::extract::{extract_measurements, Delivered, ProcessableResponse};
-use crate::master::file::{FileError, FileErrorKind};
+use crate::master::file::{FileError, FileErrorDetail};
 use crate::master::poll::{ActivePoll, PollRun};
 use crate::master::request::{Classes, EventClasses};
 use crate::master::tasks::auto::AutoTask;
@@ -108,7 +109,7 @@ impl<A: MasterApplication, S: Completions> From<PendingTimeSync<TimeSyncSink<S>>
 
 impl<A: MasterApplication, S: Completions> QueuedTask<A, S> {
     /// Fail a task that never ran, reporting to its requester
-    pub(crate) fn on_task_error(self, err: TaskErrorKind) {
+    pub(crate) fn on_task_error(self, err: TaskErrorDetail) {
         match self {
             Self::Ready(task) => task.on_task_error(err),
             Self::TimeSync(task) => task.on_task_error(err),
@@ -132,7 +133,7 @@ impl<A: MasterApplication, S: Completions> SolicitedTask<A, S> {
     }
 
     /// Fail the task, reporting to its requester
-    pub(crate) fn on_task_error(self, err: TaskErrorKind) {
+    pub(crate) fn on_task_error(self, err: TaskErrorDetail) {
         match self {
             Self::NonRead(task) => task.on_task_error(err),
             Self::Read(task) => task.on_task_error(err),
@@ -142,7 +143,7 @@ impl<A: MasterApplication, S: Completions> SolicitedTask<A, S> {
 
 impl<A: MasterApplication, S: Completions> Task<A, S> {
     /// Fail the task, reporting to its requester
-    pub(crate) fn on_task_error(self, err: TaskErrorKind) {
+    pub(crate) fn on_task_error(self, err: TaskErrorDetail) {
         match self {
             Self::Solicited(task) => task.on_task_error(err),
             Self::NoResponse(task) => task.on_task_error(err),
@@ -162,7 +163,7 @@ impl<A: MasterApplication, S: Completions> Task<A, S> {
 
 pub(crate) trait RequestWriter {
     fn function(&self) -> FunctionCode;
-    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind>;
+    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail>;
 }
 
 pub(crate) enum ReadTask<A: MasterApplication, S: Completions> {
@@ -180,7 +181,7 @@ pub(crate) enum ReadTask<A: MasterApplication, S: Completions> {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ReadFailureLog {
     /// Log a warning that names the cause
-    Warn(TaskErrorKind),
+    Warn(TaskErrorDetail),
     /// Log nothing
     Nothing,
 }
@@ -209,7 +210,7 @@ pub(crate) trait ResponseTask: Sized {
 
     fn task_type(&self) -> TaskType;
 
-    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind>;
+    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail>;
 
     /// Handle the response to the last request
     fn on_response(
@@ -222,59 +223,59 @@ pub(crate) trait ResponseTask: Sized {
 }
 
 /// Why a task failed, as its requester sees it
-pub(crate) trait RequestError: Copy + From<TaskErrorKind> {
+pub(crate) trait RequestError: Copy + From<TaskErrorDetail> {
     /// Public opaque error returned to the caller
     type Public: From<Self> + 'static;
 
     /// The error the session and the association see when the task fails
-    fn task_error(self) -> TaskErrorKind;
+    fn task_error(self) -> TaskErrorDetail;
 }
 
-impl RequestError for TaskErrorKind {
+impl RequestError for TaskErrorDetail {
     type Public = TaskError;
 
-    fn task_error(self) -> TaskErrorKind {
+    fn task_error(self) -> TaskErrorDetail {
         self
     }
 }
 
-impl RequestError for CommandErrorKind {
+impl RequestError for CommandErrorDetail {
     type Public = CommandError;
 
-    fn task_error(self) -> TaskErrorKind {
+    fn task_error(self) -> TaskErrorDetail {
         match self {
-            CommandErrorKind::Task(err) => err,
-            CommandErrorKind::Response(_) => TaskErrorKind::UnexpectedResponseHeaders,
+            CommandErrorDetail::Task(err) => err,
+            CommandErrorDetail::Response(_) => TaskErrorDetail::UnexpectedResponseHeaders,
         }
     }
 }
 
-impl RequestError for TimeSyncErrorKind {
+impl RequestError for TimeSyncErrorDetail {
     type Public = TimeSyncError;
 
-    fn task_error(self) -> TaskErrorKind {
+    fn task_error(self) -> TaskErrorDetail {
         match self {
-            TimeSyncErrorKind::Task(err) => err,
-            TimeSyncErrorKind::ClockRollback
-            | TimeSyncErrorKind::BadOutstationTimeDelay(_)
-            | TimeSyncErrorKind::Overflow
-            | TimeSyncErrorKind::StillNeedsTime => TaskErrorKind::UnexpectedResponseHeaders,
+            TimeSyncErrorDetail::Task(err) => err,
+            TimeSyncErrorDetail::ClockRollback
+            | TimeSyncErrorDetail::BadOutstationTimeDelay(_)
+            | TimeSyncErrorDetail::Overflow
+            | TimeSyncErrorDetail::StillNeedsTime => TaskErrorDetail::UnexpectedResponseHeaders,
         }
     }
 }
 
-impl RequestError for FileErrorKind {
+impl RequestError for FileErrorDetail {
     type Public = FileError;
 
-    fn task_error(self) -> TaskErrorKind {
+    fn task_error(self) -> TaskErrorDetail {
         match self {
-            FileErrorKind::Task(err) => err,
-            FileErrorKind::BadStatus(_)
-            | FileErrorKind::WrongHandle
-            | FileErrorKind::NoPermission
-            | FileErrorKind::BadBlockNum
-            | FileErrorKind::AbortByUser
-            | FileErrorKind::MaxLengthExceeded => TaskErrorKind::UnexpectedResponseHeaders,
+            FileErrorDetail::Task(err) => err,
+            FileErrorDetail::BadStatus(_)
+            | FileErrorDetail::WrongHandle
+            | FileErrorDetail::NoPermission
+            | FileErrorDetail::BadBlockNum
+            | FileErrorDetail::AbortByUser
+            | FileErrorDetail::MaxLengthExceeded => TaskErrorDetail::UnexpectedResponseHeaders,
         }
     }
 }
@@ -301,7 +302,7 @@ where
     NonReadStep::Done(done(Done { task, result }))
 }
 
-fn fail<T: ResponseTask>(task: T, err: TaskErrorKind) {
+fn fail<T: ResponseTask>(task: T, err: TaskErrorDetail) {
     task.complete(Err(err.into()))
 }
 
@@ -314,7 +315,7 @@ pub(crate) struct Done<T: ResponseTask> {
 
 impl<T: ResponseTask> Done<T> {
     /// Report the outcome to the requester, returning it as the session sees it
-    fn complete(self) -> Result<(), TaskErrorKind> {
+    fn complete(self) -> Result<(), TaskErrorDetail> {
         let result = match &self.result {
             Ok(_) => Ok(()),
             Err(err) => Err(err.task_error()),
@@ -334,9 +335,12 @@ pub(crate) enum NonReadStep<A: MasterApplication, S: Completions> {
 
 /// A non-read task that is done, holding its outcome until it completes
 pub(crate) enum NonReadDone<A: MasterApplication, S: Completions> {
-    Auto(AutoTask, Result<(), TaskErrorKind>),
+    Auto(AutoTask, Result<(), TaskErrorDetail>),
     Command(Done<CommandTask<S::Sink<Result<(), CommandError>>>>),
-    TimeSync(TimeSyncTask<TimeSyncSink<S>>, Result<(), TimeSyncErrorKind>),
+    TimeSync(
+        TimeSyncTask<TimeSyncSink<S>>,
+        Result<(), TimeSyncErrorDetail>,
+    ),
     Restart(Done<OneShotTask<RestartType, S>>),
     DeadBands(Done<OneShotTask<DeadBandsRequest, S>>),
     EmptyResponseTask(Done<OneShotTask<EmptyResponseRequest, S>>),
@@ -347,7 +351,7 @@ pub(crate) enum NonReadDone<A: MasterApplication, S: Completions> {
     WriteFileBlock(Done<OneShotTask<WriteBlockRequest, S>>),
     GetFileInfo(Done<OneShotTask<GetFileInfoRequest, S>>),
     /// failed before or instead of handling a response, such as a rejection by IIN2
-    Failed(NonReadTask<A, S>, TaskErrorKind),
+    Failed(NonReadTask<A, S>, TaskErrorDetail),
 }
 
 impl<A: MasterApplication, S: Completions> NonReadDone<A, S> {
@@ -380,7 +384,7 @@ pub(crate) trait OneShotRequest: Sized {
 
     fn task_type(&self) -> TaskType;
 
-    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind>;
+    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail>;
 
     fn parse(&self, response: Response<'_>) -> Result<Self::Output, Self::Error>;
 
@@ -426,7 +430,7 @@ impl<R: OneShotRequest, D: Complete<OneShotResult<R>>> ResponseTask for OneShot<
         self.request.task_type()
     }
 
-    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         self.request.write(writer)
     }
 
@@ -474,7 +478,7 @@ impl<A: MasterApplication, S: Completions> RequestWriter for SolicitedTask<A, S>
         }
     }
 
-    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         match self {
             Self::Read(task) => task.write(writer),
             Self::NonRead(task) => task.write(writer),
@@ -487,7 +491,7 @@ impl<A: MasterApplication, S: Completions> RequestWriter for ReadTask<A, S> {
         FunctionCode::Read
     }
 
-    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         match self {
             ReadTask::PeriodicPoll(poll) => poll.format(writer)?,
             ReadTask::StartupIntegrity(classes) => classes.write(writer)?,
@@ -503,7 +507,7 @@ impl<A: MasterApplication, S: Completions> RequestWriter for NonReadTask<A, S> {
         self.identity().1
     }
 
-    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         match self {
             NonReadTask::Auto(t) => t.write(writer),
             NonReadTask::Command(t) => t.write(writer),
@@ -521,9 +525,9 @@ impl<A: MasterApplication, S: Completions> RequestWriter for NonReadTask<A, S> {
     }
 }
 
-impl From<crate::app::format::WriteError> for TaskErrorKind {
+impl From<crate::app::format::WriteError> for TaskErrorDetail {
     fn from(_: crate::app::format::WriteError) -> Self {
-        TaskErrorKind::WriteError
+        TaskErrorDetail::WriteError
     }
 }
 
@@ -553,35 +557,35 @@ impl<A: MasterApplication, S: Completions> ReadTask<A, S> {
 
     /// How a failure of this task is logged. User reads don't log a shutdown or disable, which
     /// fails every queued read
-    fn failure_log(&self, err: TaskErrorKind) -> ReadFailureLog {
+    fn failure_log(&self, err: TaskErrorDetail) -> ReadFailureLog {
         match self {
             ReadTask::StartupIntegrity(_) | ReadTask::PeriodicPoll(_) | ReadTask::EventScan(_) => {
                 ReadFailureLog::Warn(err)
             }
             ReadTask::SingleRead(_) => match err {
-                TaskErrorKind::Shutdown | TaskErrorKind::Disabled => ReadFailureLog::Nothing,
-                TaskErrorKind::TooManyRequests
-                | TaskErrorKind::Link(_)
-                | TaskErrorKind::Io(_)
-                | TaskErrorKind::Transport
-                | TaskErrorKind::RejectedByIin2(_)
-                | TaskErrorKind::MalformedResponse(_)
-                | TaskErrorKind::UnexpectedResponseHeaders
-                | TaskErrorKind::NonFinWithoutCon
-                | TaskErrorKind::NeverReceivedFir
-                | TaskErrorKind::UnexpectedFir
-                | TaskErrorKind::MultiFragmentResponse
-                | TaskErrorKind::ResponseTimeout
-                | TaskErrorKind::WriteError
-                | TaskErrorKind::BadEncoding(_)
-                | TaskErrorKind::NoSuchAssociation(_)
-                | TaskErrorKind::NoConnection
-                | TaskErrorKind::SystemTimeNotAvailable => ReadFailureLog::Warn(err),
+                TaskErrorDetail::Shutdown | TaskErrorDetail::Disabled => ReadFailureLog::Nothing,
+                TaskErrorDetail::TooManyRequests
+                | TaskErrorDetail::Link(_)
+                | TaskErrorDetail::Io(_)
+                | TaskErrorDetail::Transport
+                | TaskErrorDetail::RejectedByIin2(_)
+                | TaskErrorDetail::MalformedResponse(_)
+                | TaskErrorDetail::UnexpectedResponseHeaders
+                | TaskErrorDetail::NonFinWithoutCon
+                | TaskErrorDetail::NeverReceivedFir
+                | TaskErrorDetail::UnexpectedFir
+                | TaskErrorDetail::MultiFragmentResponse
+                | TaskErrorDetail::ResponseTimeout
+                | TaskErrorDetail::WriteError
+                | TaskErrorDetail::BadEncoding(_)
+                | TaskErrorDetail::NoSuchAssociation(_)
+                | TaskErrorDetail::NoConnection
+                | TaskErrorDetail::SystemTimeNotAvailable => ReadFailureLog::Warn(err),
             },
         }
     }
 
-    fn log_failure(&self, err: TaskErrorKind) {
+    fn log_failure(&self, err: TaskErrorDetail) {
         let ReadFailureLog::Warn(cause) = self.failure_log(err) else {
             return;
         };
@@ -598,7 +602,7 @@ impl<A: MasterApplication, S: Completions> ReadTask<A, S> {
     }
 
     /// Fail the read, reporting to its requester. An automatic read has none, so it's only logged
-    pub(crate) fn on_task_error(self, err: TaskErrorKind) {
+    pub(crate) fn on_task_error(self, err: TaskErrorDetail) {
         self.log_failure(err);
         if let ReadTask::SingleRead(task) = self {
             task.on_task_error(err);
@@ -670,7 +674,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         &mut self,
         now: Now,
         task: ReadTask<A, S>,
-        err: TaskErrorKind,
+        err: TaskErrorDetail,
     ) -> Option<PollRun> {
         task.log_failure(err);
         match task {
@@ -684,7 +688,12 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
 
     /// Fail a non-read task that ran: an automatic task or time synchronization updates the
     /// schedule, any other task reports to its requester
-    pub(crate) fn fail_non_read(&mut self, now: Now, task: NonReadTask<A, S>, err: TaskErrorKind) {
+    pub(crate) fn fail_non_read(
+        &mut self,
+        now: Now,
+        task: NonReadTask<A, S>,
+        err: TaskErrorDetail,
+    ) {
         match task {
             NonReadTask::Auto(task) => self.complete_auto_task(now, &task, Err(err)),
             NonReadTask::TimeSync(task) => self.complete_time_sync(now, task, Err(err.into())),
@@ -698,7 +707,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         &mut self,
         now: Now,
         done: NonReadDone<A, S>,
-    ) -> Result<(), TaskErrorKind> {
+    ) -> Result<(), TaskErrorDetail> {
         match done {
             NonReadDone::Auto(task, result) => {
                 self.complete_auto_task(now, &task, result);
@@ -747,7 +756,7 @@ impl<A: MasterApplication, S: Completions> NonReadTask<A, S> {
     }
 
     /// Fail the task, reporting to its requester. An automatic task has none
-    pub(crate) fn on_task_error(self, err: TaskErrorKind) {
+    pub(crate) fn on_task_error(self, err: TaskErrorDetail) {
         match self {
             Self::Command(task) => fail(task, err),
             Self::TimeSync(task) => task.on_task_error(err),
@@ -810,10 +819,10 @@ mod test {
     #[test]
     fn every_read_task_warns_with_the_cause() {
         let causes = [
-            TaskErrorKind::MalformedResponse(ObjectParseError::InsufficientBytes),
-            TaskErrorKind::ResponseTimeout,
-            TaskErrorKind::TooManyRequests,
-            TaskErrorKind::NoConnection,
+            TaskErrorDetail::MalformedResponse(ObjectParseError::InsufficientBytes),
+            TaskErrorDetail::ResponseTimeout,
+            TaskErrorDetail::TooManyRequests,
+            TaskErrorDetail::NoConnection,
         ];
         for task in read_tasks() {
             for cause in causes {
@@ -831,7 +840,7 @@ mod test {
     fn only_user_reads_skip_shutdown_and_disable() {
         for task in read_tasks() {
             let user_read = matches!(task, ReadTask::SingleRead(_));
-            for cause in [TaskErrorKind::Shutdown, TaskErrorKind::Disabled] {
+            for cause in [TaskErrorDetail::Shutdown, TaskErrorDetail::Disabled] {
                 let expected = if user_read {
                     ReadFailureLog::Nothing
                 } else {

@@ -25,7 +25,7 @@ use scursor::*;
 
 /// All variations supported by the library
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(not(feature = "ffi"), non_exhaustive)]
+#[non_exhaustive]
 pub enum Variation {
     /// Device Attributes - All attributes request
     Group0Var254,
@@ -3386,590 +3386,590 @@ impl FixedSize for Group1Var2 {
 }
 
 
-impl std::fmt::Display for Group102Var1 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group102Var1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "value: {}", self.value)
     }
 }
 
-impl std::fmt::Display for Group52Var2 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group52Var2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "time: {}", self.time)
     }
 }
 
-impl std::fmt::Display for Group52Var1 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group52Var1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "time: {}", self.time)
     }
 }
 
-impl std::fmt::Display for Group51Var2 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group51Var2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "time: {}", self.time)
     }
 }
 
-impl std::fmt::Display for Group51Var1 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group51Var1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "time: {}", self.time)
     }
 }
 
-impl std::fmt::Display for Group50Var4 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group50Var4 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "time: {} interval: {} units: {}", self.time, self.interval, self.units)
     }
 }
 
-impl std::fmt::Display for Group50Var3 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group50Var3 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "time: {}", self.time)
     }
 }
 
-impl std::fmt::Display for Group50Var2 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group50Var2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "time: {} interval: {}", self.time, self.interval)
     }
 }
 
-impl std::fmt::Display for Group50Var1 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group50Var1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "time: {}", self.time)
     }
 }
 
-impl std::fmt::Display for Group43Var8 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group43Var8 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "status: {:?} value: {} time: {}", self.status, self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group43Var7 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group43Var7 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "status: {:?} value: {} time: {}", self.status, self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group43Var6 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group43Var6 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "status: {:?} value: {}", self.status, self.value)
     }
 }
 
-impl std::fmt::Display for Group43Var5 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group43Var5 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "status: {:?} value: {}", self.status, self.value)
     }
 }
 
-impl std::fmt::Display for Group43Var4 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group43Var4 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "status: {:?} value: {} time: {}", self.status, self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group43Var3 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group43Var3 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "status: {:?} value: {} time: {}", self.status, self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group43Var2 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group43Var2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "status: {:?} value: {}", self.status, self.value)
     }
 }
 
-impl std::fmt::Display for Group43Var1 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group43Var1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "status: {:?} value: {}", self.status, self.value)
     }
 }
 
-impl std::fmt::Display for Group42Var8 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group42Var8 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {} time: {}", FlagFormatter::analog(self.flags), self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group42Var7 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group42Var7 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {} time: {}", FlagFormatter::analog(self.flags), self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group42Var6 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group42Var6 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group42Var5 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group42Var5 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group42Var4 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group42Var4 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {} time: {}", FlagFormatter::analog(self.flags), self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group42Var3 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group42Var3 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {} time: {}", FlagFormatter::analog(self.flags), self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group42Var2 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group42Var2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group42Var1 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group42Var1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group41Var4 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group41Var4 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "value: {} status: {:?}", self.value, self.status)
     }
 }
 
-impl std::fmt::Display for Group41Var3 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group41Var3 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "value: {} status: {:?}", self.value, self.status)
     }
 }
 
-impl std::fmt::Display for Group41Var2 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group41Var2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "value: {} status: {:?}", self.value, self.status)
     }
 }
 
-impl std::fmt::Display for Group41Var1 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group41Var1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "value: {} status: {:?}", self.value, self.status)
     }
 }
 
-impl std::fmt::Display for Group40Var4 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group40Var4 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group40Var3 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group40Var3 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group40Var2 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group40Var2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group40Var1 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group40Var1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group34Var3 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group34Var3 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "value: {}", self.value)
     }
 }
 
-impl std::fmt::Display for Group34Var2 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group34Var2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "value: {}", self.value)
     }
 }
 
-impl std::fmt::Display for Group34Var1 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group34Var1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "value: {}", self.value)
     }
 }
 
-impl std::fmt::Display for Group33Var8 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group33Var8 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {} time: {}", FlagFormatter::analog(self.flags), self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group33Var7 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group33Var7 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {} time: {}", FlagFormatter::analog(self.flags), self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group33Var6 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group33Var6 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group33Var5 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group33Var5 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group33Var4 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group33Var4 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {} time: {}", FlagFormatter::analog(self.flags), self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group33Var3 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group33Var3 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {} time: {}", FlagFormatter::analog(self.flags), self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group33Var2 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group33Var2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group33Var1 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group33Var1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group32Var8 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group32Var8 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {} time: {}", FlagFormatter::analog(self.flags), self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group32Var7 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group32Var7 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {} time: {}", FlagFormatter::analog(self.flags), self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group32Var6 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group32Var6 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group32Var5 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group32Var5 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group32Var4 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group32Var4 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {} time: {}", FlagFormatter::analog(self.flags), self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group32Var3 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group32Var3 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {} time: {}", FlagFormatter::analog(self.flags), self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group32Var2 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group32Var2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group32Var1 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group32Var1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group31Var8 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group31Var8 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group31Var7 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group31Var7 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group31Var6 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group31Var6 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "value: {}", self.value)
     }
 }
 
-impl std::fmt::Display for Group31Var5 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group31Var5 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "value: {}", self.value)
     }
 }
 
-impl std::fmt::Display for Group31Var4 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group31Var4 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {} time: {}", FlagFormatter::analog(self.flags), self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group31Var3 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group31Var3 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {} time: {}", FlagFormatter::analog(self.flags), self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group31Var2 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group31Var2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group31Var1 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group31Var1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group30Var6 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group30Var6 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group30Var5 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group30Var5 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group30Var4 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group30Var4 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "value: {}", self.value)
     }
 }
 
-impl std::fmt::Display for Group30Var3 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group30Var3 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "value: {}", self.value)
     }
 }
 
-impl std::fmt::Display for Group30Var2 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group30Var2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group30Var1 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group30Var1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::analog(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group23Var6 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group23Var6 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {} time: {}", FlagFormatter::counter(self.flags), self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group23Var5 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group23Var5 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {} time: {}", FlagFormatter::counter(self.flags), self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group23Var2 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group23Var2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::counter(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group23Var1 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group23Var1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::counter(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group22Var6 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group22Var6 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {} time: {}", FlagFormatter::counter(self.flags), self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group22Var5 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group22Var5 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {} time: {}", FlagFormatter::counter(self.flags), self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group22Var2 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group22Var2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::counter(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group22Var1 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group22Var1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::counter(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group21Var10 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group21Var10 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "value: {}", self.value)
     }
 }
 
-impl std::fmt::Display for Group21Var9 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group21Var9 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "value: {}", self.value)
     }
 }
 
-impl std::fmt::Display for Group21Var6 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group21Var6 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {} time: {}", FlagFormatter::counter(self.flags), self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group21Var5 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group21Var5 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {} time: {}", FlagFormatter::counter(self.flags), self.value, self.time)
     }
 }
 
-impl std::fmt::Display for Group21Var2 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group21Var2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::counter(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group21Var1 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group21Var1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::counter(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group20Var6 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group20Var6 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "value: {}", self.value)
     }
 }
 
-impl std::fmt::Display for Group20Var5 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group20Var5 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "value: {}", self.value)
     }
 }
 
-impl std::fmt::Display for Group20Var2 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group20Var2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::counter(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group20Var1 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group20Var1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} value: {}", FlagFormatter::counter(self.flags), self.value)
     }
 }
 
-impl std::fmt::Display for Group13Var2 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group13Var2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} time: {}", FlagFormatter::binary(self.flags), self.time)
     }
 }
 
-impl std::fmt::Display for Group13Var1 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group13Var1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {}", FlagFormatter::binary(self.flags))
     }
 }
 
-impl std::fmt::Display for Group12Var1 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group12Var1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "code: {} count: {} on_time: {} off_time: {} status: {:?}", self.code, self.count, self.on_time, self.off_time, self.status)
     }
 }
 
-impl std::fmt::Display for Group11Var2 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group11Var2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} time: {}", FlagFormatter::binary_output_status(self.flags), self.time)
     }
 }
 
-impl std::fmt::Display for Group11Var1 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group11Var1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {}", FlagFormatter::binary_output_status(self.flags))
     }
 }
 
-impl std::fmt::Display for Group10Var2 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group10Var2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {}", FlagFormatter::binary_output_status(self.flags))
     }
 }
 
-impl std::fmt::Display for Group4Var3 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group4Var3 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} time: {}", FlagFormatter::double_bit_binary(self.flags), self.time)
     }
 }
 
-impl std::fmt::Display for Group4Var2 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group4Var2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} time: {}", FlagFormatter::double_bit_binary(self.flags), self.time)
     }
 }
 
-impl std::fmt::Display for Group4Var1 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group4Var1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {}", FlagFormatter::double_bit_binary(self.flags))
     }
 }
 
-impl std::fmt::Display for Group3Var2 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group3Var2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {}", FlagFormatter::double_bit_binary(self.flags))
     }
 }
 
-impl std::fmt::Display for Group2Var3 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group2Var3 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} time: {}", FlagFormatter::binary(self.flags), self.time)
     }
 }
 
-impl std::fmt::Display for Group2Var2 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group2Var2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {} time: {}", FlagFormatter::binary(self.flags), self.time)
     }
 }
 
-impl std::fmt::Display for Group2Var1 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group2Var1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {}", FlagFormatter::binary(self.flags))
     }
 }
 
-impl std::fmt::Display for Group1Var2 {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+impl core::fmt::Display for Group1Var2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "flags: {}", FlagFormatter::binary(self.flags))
     }
 }

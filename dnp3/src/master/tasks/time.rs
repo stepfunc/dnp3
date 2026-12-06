@@ -14,7 +14,7 @@ use crate::app::FunctionCode;
 use crate::app::Timestamp;
 use crate::master::association::Association;
 use crate::master::completion::{Complete, Completions};
-use crate::master::error::{TaskErrorKind, TimeSyncError, TimeSyncErrorKind};
+use crate::master::error::{TaskErrorDetail, TimeSyncError, TimeSyncErrorDetail};
 use crate::master::request::TimeSyncProcedure;
 use crate::master::tasks::empty_response::expect_empty;
 use crate::master::tasks::{NonReadDone, NonReadStep, NonReadTask, SolicitedTask, Step, Task};
@@ -35,9 +35,9 @@ enum Requester<D> {
 
 impl<D: Complete<Result<(), TimeSyncError>>> Requester<D> {
     /// Fail a time synchronization without an association. An automatic one has no one to tell
-    fn fail(self, err: TaskErrorKind) {
+    fn fail(self, err: TaskErrorDetail) {
         match self {
-            Self::User(done) => done.complete(Err(TimeSyncErrorKind::from(err).into())),
+            Self::User(done) => done.complete(Err(TimeSyncErrorDetail::from(err).into())),
             Self::Auto => {}
         }
     }
@@ -51,7 +51,7 @@ impl<D: Complete<Result<(), TimeSyncError>>> FailedStart<D> {
     /// Tell the requester, when its association was removed before it could be told: the user,
     /// as [`Association::fail_time_sync_start`] does. An automatic one has no one to tell
     pub(crate) fn fail_removed(self) {
-        self.0.fail(TaskErrorKind::SystemTimeNotAvailable)
+        self.0.fail(TaskErrorDetail::SystemTimeNotAvailable)
     }
 }
 
@@ -91,7 +91,7 @@ impl<D> PendingTimeSync<D> {
 
 impl<D: Complete<Result<(), TimeSyncError>>> PendingTimeSync<D> {
     /// Fail the time synchronization before it started, reporting to its requester
-    pub(crate) fn on_task_error(self, err: TaskErrorKind) {
+    pub(crate) fn on_task_error(self, err: TaskErrorDetail) {
         self.requester.fail(err)
     }
 }
@@ -120,18 +120,18 @@ impl<A: MasterApplication, S: Completions> From<TimeSyncTask<TimeSyncSink<S>>> f
 fn get_timestamp(
     now: Timestamp,
     propagation_delay: Duration,
-) -> Result<Timestamp, TimeSyncErrorKind> {
+) -> Result<Timestamp, TimeSyncErrorDetail> {
     match now.checked_add(propagation_delay) {
         Some(x) => Ok(x),
-        None => Err(TimeSyncErrorKind::Overflow),
+        None => Err(TimeSyncErrorDetail::Overflow),
     }
 }
 
 /// Check the response to the WRITE that sets the outstation's time
-fn check_write_response(response: &Response) -> Result<(), TimeSyncErrorKind> {
+fn check_write_response(response: &Response) -> Result<(), TimeSyncErrorDetail> {
     expect_empty(response)?;
     if response.header.iin.iin1.get_need_time() {
-        return Err(TimeSyncErrorKind::StillNeedsTime);
+        return Err(TimeSyncErrorDetail::StillNeedsTime);
     }
     Ok(())
 }
@@ -154,7 +154,7 @@ impl<D> TimeSyncTask<D> {
         TaskType::TimeSync
     }
 
-    pub(crate) fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    pub(crate) fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         match self.state {
             State::MeasureDelay(_) => {}
             State::WriteAbsoluteTime(time) => writer.write_count_of_one(Group50Var1 { time })?,
@@ -174,7 +174,7 @@ impl<D> TimeSyncTask<D> {
 
 impl<D: Complete<Result<(), TimeSyncError>>> TimeSyncTask<D> {
     /// Fail the time synchronization, reporting to its requester if it has one
-    pub(crate) fn on_task_error(self, err: TaskErrorKind) {
+    pub(crate) fn on_task_error(self, err: TaskErrorDetail) {
         self.requester.fail(err)
     }
 }
@@ -202,7 +202,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
                     self.notify_task_start(TaskType::TimeSync, task.first_function(), seq);
                     self.notify_task_fail(
                         TaskType::TimeSync,
-                        TaskErrorKind::SystemTimeNotAvailable,
+                        TaskErrorDetail::SystemTimeNotAvailable,
                     );
                 }
                 Err(FailedStart(task.requester))
@@ -213,7 +213,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
     /// Tell the requester of a time synchronization that failed to start, `now`: the user, or
     /// for an automatic one, the schedule, which retries it
     pub(crate) fn fail_time_sync_start(&mut self, now: Now, failed: FailedStart<TimeSyncSink<S>>) {
-        let err = TaskErrorKind::SystemTimeNotAvailable;
+        let err = TaskErrorDetail::SystemTimeNotAvailable;
         self.complete_time_sync_requester(now, failed.0, Err(err.into()));
     }
 
@@ -238,7 +238,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         &mut self,
         now: Now,
         task: TimeSyncTask<TimeSyncSink<S>>,
-        result: Result<(), TimeSyncErrorKind>,
+        result: Result<(), TimeSyncErrorDetail>,
     ) {
         self.complete_time_sync_requester(now, task.requester, result)
     }
@@ -249,19 +249,19 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         now: Now,
         request_tx: MonotonicTime,
         response: Response,
-    ) -> Result<Timestamp, TimeSyncErrorKind> {
+    ) -> Result<Timestamp, TimeSyncErrorDetail> {
         let interval = match now.monotonic.checked_duration_since(request_tx) {
             Some(x) => x,
             None => {
                 // This should NEVER happen. The master's clock is monotonic
                 tracing::error!("clock rollback detected while synchronizing outstation");
-                return Err(TimeSyncErrorKind::ClockRollback);
+                return Err(TimeSyncErrorDetail::ClockRollback);
             }
         };
 
         let header = response
             .get_only_object_header()
-            .map_err(TaskErrorKind::from)?;
+            .map_err(TaskErrorDetail::from)?;
 
         let delay_ms: Option<u16> = if let Some(CountVariation::Group52Var2(seq)) = header.count() {
             seq.single().map(|x| x.time)
@@ -273,7 +273,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
             Some(x) => x,
             None => {
                 tracing::warn!("received unexpected header(s) in response to delay measure");
-                return Err(TaskErrorKind::UnexpectedResponseHeaders.into());
+                return Err(TaskErrorDetail::UnexpectedResponseHeaders.into());
             }
         };
 
@@ -287,7 +287,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
                 Some(x) => x / 2,
                 None => {
                     tracing::warn!("outstation time delay is larger than the response delay");
-                    return Err(TimeSyncErrorKind::BadOutstationTimeDelay(delay_ms));
+                    return Err(TimeSyncErrorDetail::BadOutstationTimeDelay(delay_ms));
                 }
             };
 
@@ -295,7 +295,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
             Some(time) => time,
             None => {
                 tracing::warn!("system time not available");
-                return Err(TaskErrorKind::SystemTimeNotAvailable.into());
+                return Err(TaskErrorDetail::SystemTimeNotAvailable.into());
             }
         };
 
@@ -308,7 +308,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         now: Now,
         task: &mut TimeSyncTask<TimeSyncSink<S>>,
         response: Response<'_>,
-    ) -> Result<Step<()>, TimeSyncErrorKind> {
+    ) -> Result<Step<()>, TimeSyncErrorDetail> {
         match task.state {
             State::MeasureDelay(request_tx) => {
                 let timestamp = self.handle_delay_measure(now, request_tx, response)?;
@@ -332,7 +332,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         &mut self,
         now: Now,
         requester: Requester<TimeSyncSink<S>>,
-        result: Result<(), TimeSyncErrorKind>,
+        result: Result<(), TimeSyncErrorDetail>,
     ) {
         match requester {
             Requester::User(done) => done.complete(result.map_err(Into::into)),
@@ -395,17 +395,14 @@ mod tests {
     type TestPending = PendingTimeSync<TimeSyncSink<TestCompletions>>;
 
     /// When a time sync starts. The applications have their own time, and ignore the clock's
-    const START: Now = Now {
-        monotonic: MonotonicTime::from_elapsed(Duration::ZERO),
-        wall: None,
-    };
+    const START: Now = Now::new(MonotonicTime::from_elapsed(Duration::ZERO), None);
 
     /// `millis` after the time sync starts
     fn after(millis: u16) -> Now {
-        Now {
-            monotonic: MonotonicTime::from_elapsed(Duration::from_millis(millis.into())),
-            wall: None,
-        }
+        Now::new(
+            MonotonicTime::from_elapsed(Duration::from_millis(millis.into())),
+            None,
+        )
     }
     type TestTask = NonReadTask<TimeApp, TestCompletions>;
 
@@ -417,7 +414,7 @@ mod tests {
         now: Now,
         iin: Iin,
         objects: &[u8],
-    ) -> Result<Option<TestTask>, TaskErrorKind> {
+    ) -> Result<Option<TestTask>, TaskErrorDetail> {
         match answer(task, association, now, iin, objects) {
             NonReadStep::Next(task) => Ok(Some(task)),
             NonReadStep::Done(done) => association.complete_non_read(now, done).map(|()| None),
@@ -599,10 +596,10 @@ mod tests {
             // the response arrives sooner than the outstation's reported delay
             assert_eq!(
                 send_measure_delay_response(task, &mut association, after(1)).err(),
-                Some(TaskErrorKind::UnexpectedResponseHeaders)
+                Some(TaskErrorDetail::UnexpectedResponseHeaders)
             );
             assert_eq!(
-                Err(TimeSyncErrorKind::BadOutstationTimeDelay(OUTSTATION_DELAY_MS).into()),
+                Err(TimeSyncErrorDetail::BadOutstationTimeDelay(OUTSTATION_DELAY_MS).into()),
                 result.take().unwrap()
             );
         }
@@ -621,11 +618,11 @@ mod tests {
                     &[]
                 )
                 .err(),
-                Some(TaskErrorKind::UnexpectedResponseHeaders)
+                Some(TaskErrorDetail::UnexpectedResponseHeaders)
             );
             assert_eq!(
                 result.take().unwrap(),
-                Err(TaskErrorKind::UnexpectedResponseHeaders.into())
+                Err(TaskErrorDetail::UnexpectedResponseHeaders.into())
             );
         }
 
@@ -640,11 +637,11 @@ mod tests {
             let task = check_write_request(task, system_time);
             assert_eq!(
                 respond(task, &mut association, START, Iin::default(), CLASS_1230).err(),
-                Some(TaskErrorKind::UnexpectedResponseHeaders)
+                Some(TaskErrorDetail::UnexpectedResponseHeaders)
             );
             assert_eq!(
                 result.take().unwrap(),
-                Err(TaskErrorKind::UnexpectedResponseHeaders.into())
+                Err(TaskErrorDetail::UnexpectedResponseHeaders.into())
             );
         }
 
@@ -660,11 +657,11 @@ mod tests {
             let task = check_write_request(task, system_time);
             assert_eq!(
                 respond(task, &mut association, START, NEED_TIME, &[]).err(),
-                Some(TaskErrorKind::UnexpectedResponseHeaders)
+                Some(TaskErrorDetail::UnexpectedResponseHeaders)
             );
             assert_eq!(
                 result.take().unwrap(),
-                Err(TimeSyncErrorKind::StillNeedsTime.into())
+                Err(TimeSyncErrorDetail::StillNeedsTime.into())
             );
         }
 
@@ -677,10 +674,10 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let task = check_write_request(task, system_time);
-            association.fail_non_read(START, task, TaskErrorKind::ResponseTimeout);
+            association.fail_non_read(START, task, TaskErrorDetail::ResponseTimeout);
             assert_eq!(
                 result.take().unwrap(),
-                Err(TaskErrorKind::ResponseTimeout.into())
+                Err(TaskErrorDetail::ResponseTimeout.into())
             );
         }
 
@@ -696,7 +693,7 @@ mod tests {
             association.fail_time_sync_start(START, failed);
             assert_eq!(
                 result.take().unwrap(),
-                Err(TaskErrorKind::SystemTimeNotAvailable.into())
+                Err(TaskErrorDetail::SystemTimeNotAvailable.into())
             );
         }
 
@@ -708,11 +705,11 @@ mod tests {
             let task = check_measure_delay_request(task, &mut association);
             assert_eq!(
                 send_measure_delay_response(task, &mut association, after(TOTAL_DELAY_MS)).err(),
-                Some(TaskErrorKind::SystemTimeNotAvailable)
+                Some(TaskErrorDetail::SystemTimeNotAvailable)
             );
             assert_eq!(
                 result.take().unwrap(),
-                Err(TaskErrorKind::SystemTimeNotAvailable.into())
+                Err(TaskErrorDetail::SystemTimeNotAvailable.into())
             );
         }
 
@@ -743,7 +740,7 @@ mod tests {
             task: TestTask,
             association: &mut TestAssociation,
             now: Now,
-        ) -> Result<Option<TestTask>, TaskErrorKind> {
+        ) -> Result<Option<TestTask>, TaskErrorDetail> {
             // g52v2 with a count of one
             let [low, high] = OUTSTATION_DELAY_MS.to_le_bytes();
             respond(
@@ -815,11 +812,11 @@ mod tests {
             let task = check_write_request(task, system_time);
             assert_eq!(
                 respond(task, &mut association, START, Iin::default(), CLASS_1230).err(),
-                Some(TaskErrorKind::UnexpectedResponseHeaders)
+                Some(TaskErrorDetail::UnexpectedResponseHeaders)
             );
             assert_eq!(
                 result.take().unwrap(),
-                Err(TaskErrorKind::UnexpectedResponseHeaders.into())
+                Err(TaskErrorDetail::UnexpectedResponseHeaders.into())
             );
         }
 
@@ -832,10 +829,10 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let task = check_write_request(task, system_time);
-            association.fail_non_read(START, task, TaskErrorKind::ResponseTimeout);
+            association.fail_non_read(START, task, TaskErrorDetail::ResponseTimeout);
             assert_eq!(
                 result.take().unwrap(),
-                Err(TaskErrorKind::ResponseTimeout.into())
+                Err(TaskErrorDetail::ResponseTimeout.into())
             );
         }
 
@@ -850,7 +847,7 @@ mod tests {
             association.fail_time_sync_start(START, failed);
             assert_eq!(
                 result.take().unwrap(),
-                Err(TaskErrorKind::SystemTimeNotAvailable.into())
+                Err(TaskErrorDetail::SystemTimeNotAvailable.into())
             );
         }
 
@@ -889,7 +886,7 @@ mod tests {
         fn send_record_current_time_response(
             task: TestTask,
             association: &mut TestAssociation,
-        ) -> Result<Option<TestTask>, TaskErrorKind> {
+        ) -> Result<Option<TestTask>, TaskErrorDetail> {
             respond(task, association, START, Iin::default(), &[])
         }
 
@@ -961,7 +958,7 @@ mod tests {
             association.fail_time_sync_start(START, failed);
             assert_eq!(
                 result.take().unwrap(),
-                Err(TaskErrorKind::SystemTimeNotAvailable.into())
+                Err(TaskErrorDetail::SystemTimeNotAvailable.into())
             );
         }
 

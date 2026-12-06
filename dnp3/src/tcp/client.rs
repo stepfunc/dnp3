@@ -314,7 +314,8 @@ impl ClientLink {
 mod tests {
     use super::*;
     use crate::app::NullListener;
-    use crate::link::{EndpointAddress, LinkConfig};
+    use crate::link::EndpointAddress;
+    use crate::link::LinkErrorMode;
     use crate::master::session::task::MasterTask;
     use crate::master::test_fixtures::NullHandler;
     use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
@@ -471,7 +472,7 @@ mod tests {
         let (channel, messages) = MasterChannel::create(config.request_queue_size);
         let task = MasterTask::new(
             Enabled::No,
-            ReceiveConfig::stream(LinkConfig::test()),
+            ReceiveConfig::stream(LinkErrorMode::Close),
             config,
             messages,
         );

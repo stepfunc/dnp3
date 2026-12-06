@@ -15,7 +15,7 @@ use tokio::time::Instant;
 use crate::app::{FunctionCode, Sequence};
 use crate::link::error::{FrameError, LinkFault, ParseError};
 use crate::link::LinkErrorMode;
-use crate::master::error::TaskErrorKind;
+use crate::master::error::TaskErrorDetail;
 use crate::master::tests::harness::link::{
     association_config, fragment, header_only, master_config, segment, LinkHarness, LINK_STATUS,
     OTHER, OUTSTATION, REQUEST_LINK_STATUS,
@@ -144,7 +144,7 @@ async fn deadline_holds(kind: Kind, trickle: Trickle) {
     let (result, completed) = task.await.unwrap();
     assert_eq!(
         result,
-        Err(TaskErrorKind::ResponseTimeout.into()),
+        Err(TaskErrorDetail::ResponseTimeout.into()),
         "{kind:?} {trickle:?}"
     );
     let elapsed = completed.duration_since(start);
@@ -235,7 +235,7 @@ async fn link_status_request_ignores_other_link_layer_messages_and_times_out() {
             assert!(!task.is_finished(), "{frame:?}");
             assert_eq!(
                 task.await.unwrap().0,
-                Err(TaskErrorKind::ResponseTimeout.into()),
+                Err(TaskErrorDetail::ResponseTimeout.into()),
                 "{frame:?}"
             );
         }
@@ -271,7 +271,7 @@ async fn link_status_request_fails_on_a_fragment() {
             .await;
         assert_eq!(
             task.await.unwrap().0,
-            Err(TaskErrorKind::UnexpectedResponseHeaders.into())
+            Err(TaskErrorDetail::UnexpectedResponseHeaders.into())
         );
 
         // a fragment too short to be a response
@@ -281,7 +281,7 @@ async fn link_status_request_fails_on_a_fragment() {
             .await;
         assert_eq!(
             task.await.unwrap().0,
-            Err(TaskErrorKind::UnexpectedResponseHeaders.into())
+            Err(TaskErrorDetail::UnexpectedResponseHeaders.into())
         );
 
         // a solicited response with the UNS bit
@@ -291,7 +291,7 @@ async fn link_status_request_fails_on_a_fragment() {
             .await;
         assert_eq!(
             task.await.unwrap().0,
-            Err(TaskErrorKind::UnexpectedResponseHeaders.into())
+            Err(TaskErrorDetail::UnexpectedResponseHeaders.into())
         );
 
         // an unsolicited response, which is still processed and confirmed
@@ -302,7 +302,7 @@ async fn link_status_request_fails_on_a_fragment() {
         assert_eq!(harness.pop_request_to(OUTSTATION).await, [0xD3, 0x00]);
         assert_eq!(
             task.await.unwrap().0,
-            Err(TaskErrorKind::UnexpectedResponseHeaders.into())
+            Err(TaskErrorDetail::UnexpectedResponseHeaders.into())
         );
     })
     .await;
@@ -322,7 +322,7 @@ async fn a_task_fails_with_the_link_fault_that_ends_the_session() {
         let fault = LinkFault::from(ParseError::BadFrame(FrameError::UnexpectedStart2(0x65)));
         assert_eq!(
             task.await.unwrap().0,
-            Err(TaskErrorKind::Link(fault).into())
+            Err(TaskErrorDetail::Link(fault).into())
         );
         assert_eq!(harness.session.await.unwrap().0, RunError::Link(fault));
     })
@@ -403,7 +403,7 @@ async fn malformed_fragments_from_other_outstations_do_not_extend_the_response_d
             let (result, completed) = task.await.unwrap();
             assert_eq!(
                 result,
-                Err(TaskErrorKind::ResponseTimeout.into()),
+                Err(TaskErrorDetail::ResponseTimeout.into()),
                 "{kind:?}"
             );
             assert_eq!(completed, start + RESPONSE_TIMEOUT, "{kind:?}");

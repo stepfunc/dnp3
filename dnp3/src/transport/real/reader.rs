@@ -4,6 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::link::LinkErrorMode;
+use crate::link::LinkReadMode;
 use std::num::NonZeroU16;
 
 use crate::decode::CoreDecodeLevel;
@@ -60,18 +62,23 @@ pub(crate) struct ReceiveConfig {
 }
 
 impl ReceiveConfig {
-    /// Read a stream, such as TCP, TLS or a serial port, with `link`
-    pub(crate) const fn stream(link: LinkConfig) -> Self {
+    /// Read a stream, such as TCP, TLS or a serial port, whose link layer treats a malformed frame
+    /// as `error_mode` says. Link frames may span reads.
+    pub(crate) const fn stream(error_mode: LinkErrorMode) -> Self {
         Self {
-            link,
+            link: LinkConfig::stream(error_mode),
             datagram_socket: false,
         }
     }
 
-    /// Read a UDP socket, whose reads return whole datagrams, with `link`
-    pub(crate) const fn udp(link: LinkConfig) -> Self {
+    /// Read a UDP socket, whose reads return whole datagrams, with a link layer that treats a
+    /// malformed frame as `error_mode` says and frames that span datagrams as `read_mode` says
+    pub(crate) const fn udp(error_mode: LinkErrorMode, read_mode: LinkReadMode) -> Self {
         Self {
-            link,
+            link: LinkConfig {
+                error_mode,
+                read_mode,
+            },
             datagram_socket: true,
         }
     }
@@ -355,6 +362,7 @@ impl Receiver {
 
 #[cfg(test)]
 mod tests {
+    use crate::link::LinkReadMode;
     use std::time::Duration;
 
     use tokio::net::UdpSocket;
@@ -542,7 +550,7 @@ mod tests {
 
             // the smallest fragment size, which one frame carries
             let mut receiver = Receiver::new(
-                ReceiveConfig::udp(LinkConfig::stream(LinkErrorMode::Discard)),
+                ReceiveConfig::udp(LinkErrorMode::Discard, LinkReadMode::Stream),
                 LinkRole::Outstation {
                     self_address: false,
                 },

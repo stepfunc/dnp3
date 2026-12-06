@@ -72,7 +72,7 @@ impl<'a> CountVariation<'a> {
         }
     }
     
-    pub(crate) fn format_objects(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+    pub(crate) fn format_objects(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         match self {
             CountVariation::Group50Var1(seq) => format_count_of_items(f, seq.iter()),
             CountVariation::Group50Var2(seq) => format_count_of_items(f, seq.iter()),

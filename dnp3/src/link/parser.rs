@@ -69,16 +69,15 @@ pub(crate) fn parse_header_bytes(
     parse_header_fields(fields)
 }
 
-/// The link addresses in the header a connection to a master server sends first, which identify
-/// the outstation, as the header carries them
+/// The validated link header a connection to a master server sends first, whose addresses
+/// identify the outstation
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LinkIdentity {
-    pub(crate) source: u16,
-    pub(crate) destination: u16,
+    header: [u8; constant::LINK_HEADER_LENGTH],
 }
 
 impl LinkIdentity {
-    /// The addresses in `bytes`, a link header with both start octets, a length that covers the
+    /// The identity in `bytes`, a link header with both start octets, a length that covers the
     /// header's fields and a header CRC that matches. Whether its direction, function and
     /// addresses are ones the session accepts, and the data that follows, are for the session to
     /// check.
@@ -86,11 +85,25 @@ impl LinkIdentity {
     pub(crate) fn from_header(
         bytes: &[u8; constant::LINK_HEADER_LENGTH],
     ) -> Result<Self, LinkFault> {
-        let (header, _) = parse_header_bytes(*bytes)?;
-        Ok(Self {
-            source: header.source.value(),
-            destination: header.destination.value(),
-        })
+        parse_header_bytes(*bytes)?;
+        Ok(Self { header: *bytes })
+    }
+
+    /// The source address in the header, as it carries it
+    pub(crate) fn source(&self) -> u16 {
+        let [_, _, _, _, _, _, src_0, src_1, _, _] = self.header;
+        u16::from_le_bytes([src_0, src_1])
+    }
+
+    /// The destination address in the header, as it carries it
+    pub(crate) fn destination(&self) -> u16 {
+        let [_, _, _, _, dest_0, dest_1, _, _, _, _] = self.header;
+        u16::from_le_bytes([dest_0, dest_1])
+    }
+
+    /// The header, which a session processes first
+    pub(crate) fn header(&self) -> &[u8; constant::LINK_HEADER_LENGTH] {
+        &self.header
     }
 }
 
@@ -277,20 +290,14 @@ mod test {
         [*crc_0, *crc_1] =
             super::super::crc::calc_crc_with_0564(&[len, control, dest_0, dest_1, src_0, src_1])
                 .to_le_bytes();
-        assert_eq!(
-            LinkIdentity::from_header(&header),
-            Ok(LinkIdentity {
-                source: 0xFFFC,
-                destination: 0xFFFF,
-            })
-        );
-        assert_eq!(
-            LinkIdentity::from_header(&OUTSTATION_REQUEST),
-            Ok(LinkIdentity {
-                source: 1024,
-                destination: 1,
-            })
-        );
+        let identity = LinkIdentity::from_header(&header).unwrap();
+        assert_eq!(identity.source(), 0xFFFC);
+        assert_eq!(identity.destination(), 0xFFFF);
+        assert_eq!(identity.header(), &header);
+        let identity = LinkIdentity::from_header(&OUTSTATION_REQUEST).unwrap();
+        assert_eq!(identity.source(), 1024);
+        assert_eq!(identity.destination(), 1);
+        assert_eq!(identity.header(), &OUTSTATION_REQUEST);
     }
 
     // catches a header accepted with either start octet wrong, a length too short to cover the

@@ -21,7 +21,7 @@ use super::session::core::MasterCore;
 use super::session::task::MasterTask as InnerMasterTask;
 use super::{AssociationConfig, AssociationError, MasterApplication};
 use crate::app::Period;
-use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode};
+use crate::link::{EndpointAddress, LinkErrorMode};
 use crate::phys::PhysAddr;
 use crate::tcp::client::ClientTask;
 use crate::tcp::TcpClient;
@@ -123,10 +123,7 @@ struct Setup<A: MasterApplication> {
 
 /// The time associations and polls are added at before the master runs. The core ignores it until
 /// it starts, so their timers start when the master runs, on a clock created in its runtime
-const BEFORE_RUN: Now = Now {
-    monotonic: MonotonicTime::from_elapsed(Duration::ZERO),
-    wall: None,
-};
+const BEFORE_RUN: Now = Now::new(MonotonicTime::from_elapsed(Duration::ZERO), None);
 
 enum PhysLayerKind {
     Tcp(TcpClient),
@@ -317,13 +314,10 @@ impl PhysLayerKind {
     /// How the master receives on this physical layer
     fn receive_config(&self) -> ReceiveConfig {
         match self {
-            Self::Tcp(client) => ReceiveConfig::stream(LinkConfig::stream(client.link_error_mode)),
+            Self::Tcp(client) => ReceiveConfig::stream(client.link_error_mode),
             #[cfg(feature = "serial")]
-            Self::Serial(..) => ReceiveConfig::stream(LinkConfig::serial()),
-            Self::Udp(endpoint) => ReceiveConfig::udp(LinkConfig {
-                error_mode: LinkErrorMode::Discard,
-                read_mode: endpoint.read_mode,
-            }),
+            Self::Serial(..) => crate::serial::receive_config(),
+            Self::Udp(endpoint) => ReceiveConfig::udp(LinkErrorMode::Discard, endpoint.read_mode),
         }
     }
 
@@ -486,14 +480,8 @@ mod tests {
         assert_eq!(
             ids,
             [
-                PollId {
-                    address: endpoint(2048),
-                    serial: 0
-                },
-                PollId {
-                    address: endpoint(1024),
-                    serial: 1
-                }
+                PollId::from_raw_parts(endpoint(2048), 0),
+                PollId::from_raw_parts(endpoint(1024), 1)
             ]
         );
     }
@@ -508,7 +496,7 @@ mod tests {
 
         assert_eq!(
             add_stream_association(&mut builder, address).unwrap_err(),
-            crate::master::error::AssociationErrorKind::DuplicateAddress(address).into()
+            crate::master::error::AssociationErrorDetail::DuplicateAddress(address).into()
         );
     }
 

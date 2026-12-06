@@ -17,8 +17,8 @@ use tokio::sync::oneshot;
 
 use crate::app::{FileStatus, FunctionCode, Iin, Iin1, Iin2, ObjectParseError, Sequence, Shutdown};
 use crate::link::EndpointAddress;
-use crate::master::error::TaskErrorKind;
-use crate::master::file::FileErrorKind;
+use crate::master::error::TaskErrorDetail;
+use crate::master::file::FileErrorDetail;
 use crate::master::session::core_harness::MasterHarness;
 use crate::master::tasks::file::directory::DirectoryResult;
 use crate::master::test_fixtures::Slot;
@@ -160,7 +160,7 @@ fn expect_outcome(harness: &mut MasterHarness, first: FunctionCode, outcome: Out
 
 /// The outcome of a read failed by a response that doesn't validate
 fn unexpected() -> Outcome {
-    Err(TaskErrorKind::UnexpectedResponseHeaders.into())
+    Err(TaskErrorDetail::UnexpectedResponseHeaders.into())
 }
 
 /// The outcome of a read failed by a response that doesn't parse
@@ -256,11 +256,11 @@ impl OpenFailure {
 
     fn error(self) -> FileError {
         match self {
-            Self::NoPermission => FileErrorKind::NoPermission.into(),
+            Self::NoPermission => FileErrorDetail::NoPermission.into(),
             Self::AuthVariation | Self::OpenVariation | Self::NoObjectHeader => {
-                TaskErrorKind::UnexpectedResponseHeaders.into()
+                TaskErrorDetail::UnexpectedResponseHeaders.into()
             }
-            Self::OpenStatus => FileErrorKind::BadStatus(FileStatus::FileNotFound).into(),
+            Self::OpenStatus => FileErrorDetail::BadStatus(FileStatus::FileNotFound).into(),
             Self::AuthUnparseable | Self::OpenUnparseable => UNPARSEABLE.into(),
         }
     }
@@ -415,15 +415,15 @@ impl Ending {
     fn error(self) -> FileError {
         match self {
             Self::BlockVariation | Self::NoObjectHeader => {
-                TaskErrorKind::UnexpectedResponseHeaders.into()
+                TaskErrorDetail::UnexpectedResponseHeaders.into()
             }
-            Self::BlockNumber => FileErrorKind::BadBlockNum.into(),
-            Self::Handle => FileErrorKind::WrongHandle.into(),
+            Self::BlockNumber => FileErrorDetail::BadBlockNum.into(),
+            Self::Handle => FileErrorDetail::WrongHandle.into(),
             Self::Unparseable => UNPARSEABLE.into(),
             Self::MaxFileSize | Self::MaxFileSizeOnLastBlock => {
-                FileErrorKind::MaxLengthExceeded.into()
+                FileErrorDetail::MaxLengthExceeded.into()
             }
-            Self::ReaderAbort | Self::ReaderAbortOnLastBlock => FileErrorKind::AbortByUser.into(),
+            Self::ReaderAbort | Self::ReaderAbortOnLastBlock => FileErrorDetail::AbortByUser.into(),
         }
     }
 
@@ -524,7 +524,7 @@ fn reader_abort_on_open_closes_the_file_without_another_callback() {
                 reader.pop(),
                 [
                     ReaderEvent::Opened(8),
-                    ReaderEvent::Aborted(FileErrorKind::AbortByUser.into())
+                    ReaderEvent::Aborted(FileErrorDetail::AbortByUser.into())
                 ]
             );
             harness.process_response(&close);
@@ -606,18 +606,18 @@ fn interrupted_file_read_fails_the_task_and_tells_the_reader_once_without_a_clos
                         harness.advance(Duration::from_millis(999));
                         assert_eq!(reader.pop(), []);
                         harness.advance(Duration::from_millis(1));
-                        TaskErrorKind::ResponseTimeout
+                        TaskErrorDetail::ResponseTimeout
                     }
                     Interruption::RejectedByIin2 => {
                         harness.process_response(&empty_response_custom_iin(
                             Sequence::new(seq),
                             REJECTED,
                         ));
-                        TaskErrorKind::RejectedByIin2(REJECTED)
+                        TaskErrorDetail::RejectedByIin2(REJECTED)
                     }
                     Interruption::Malformed(fragment) => {
                         harness.process_response(fragment);
-                        TaskErrorKind::Transport
+                        TaskErrorDetail::Transport
                     }
                     Interruption::SessionEnds(reason) => {
                         harness.end_session(reason);
@@ -715,7 +715,7 @@ fn directory_read_cleanup_that_fails_keeps_the_original_error() {
                 end_directory_read(&mut harness, ending);
                 let err = if timeout {
                     harness.advance(Duration::from_secs(2));
-                    TaskErrorKind::ResponseTimeout
+                    TaskErrorDetail::ResponseTimeout
                 } else {
                     harness.process_response(&super::file_status_response(
                         2,
@@ -724,7 +724,7 @@ fn directory_read_cleanup_that_fails_keeps_the_original_error() {
                         0,
                         FileStatus::InvalidHandle,
                     ));
-                    TaskErrorKind::UnexpectedResponseHeaders
+                    TaskErrorDetail::UnexpectedResponseHeaders
                 };
                 expect_outcome(&mut harness, FunctionCode::OpenFile, Err(err.into()));
             });
@@ -815,7 +815,7 @@ async fn a_shutdown_while_the_reader_holds_a_block_aborts_the_read_once_the_bloc
             reader.pop(),
             [
                 ReaderEvent::Block(0, b"abcd".to_vec()),
-                ReaderEvent::Aborted(TaskErrorKind::Shutdown.into())
+                ReaderEvent::Aborted(TaskErrorDetail::Shutdown.into())
             ]
         );
     })
@@ -834,7 +834,7 @@ async fn dropping_the_master_while_the_reader_holds_a_block_aborts_the_read_once
         abort(&mut harness).await;
         assert_eq!(
             reader.pop(),
-            [ReaderEvent::Aborted(TaskErrorKind::Shutdown.into())]
+            [ReaderEvent::Aborted(TaskErrorDetail::Shutdown.into())]
         );
         drop(release);
     })
@@ -915,7 +915,7 @@ async fn file_and_directory_reads_through_the_handle_keep_the_maximum_file_size(
                 .expect_request(2, &close_request_bytes_for(0xC2, HANDLE))
                 .await;
 
-            let exceeded = FileError::from(FileErrorKind::MaxLengthExceeded);
+            let exceeded = FileError::from(FileErrorDetail::MaxLengthExceeded);
             let (told, returned) = if directory {
                 (vec![], Some(Err(exceeded)))
             } else {
@@ -950,7 +950,7 @@ async fn file_read_requested_after_the_master_stops_aborts_the_reader_once() {
         assert_eq!(result, Err(Shutdown));
         assert_eq!(
             reader.pop(),
-            [ReaderEvent::Aborted(TaskErrorKind::Shutdown.into())]
+            [ReaderEvent::Aborted(TaskErrorDetail::Shutdown.into())]
         );
     })
     .await;
@@ -973,7 +973,7 @@ async fn file_read_cancelled_while_waiting_for_room_aborts_the_reader_once() {
         }
         assert_eq!(
             reader.pop(),
-            [ReaderEvent::Aborted(TaskErrorKind::Shutdown.into())]
+            [ReaderEvent::Aborted(TaskErrorDetail::Shutdown.into())]
         );
     })
     .await;

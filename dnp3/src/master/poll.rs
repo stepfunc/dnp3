@@ -10,7 +10,7 @@ use crate::app::format::write::HeaderWriter;
 use crate::app::{Period, Shutdown};
 use crate::link::EndpointAddress;
 use crate::master::association::Next;
-use crate::master::error::{PollError, TaskErrorKind};
+use crate::master::error::{PollError, TaskErrorDetail};
 use crate::master::handler::Channel;
 use crate::master::promise::Promise;
 use crate::master::request::{PollRequest, ReadRequest};
@@ -24,8 +24,26 @@ use crate::util::clock::MonotonicTime;
 /// wraps after 2^64 polls.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PollId {
-    pub(crate) address: EndpointAddress,
-    pub(crate) serial: u64,
+    address: EndpointAddress,
+    serial: u64,
+}
+
+impl PollId {
+    /// The id of the poll of the association with `address` whose serial is `serial`. The master
+    /// checks that it names a poll when it's used.
+    pub(crate) const fn from_raw_parts(address: EndpointAddress, serial: u64) -> Self {
+        Self { address, serial }
+    }
+
+    /// The address of the poll's association
+    pub(crate) const fn address(self) -> EndpointAddress {
+        self.address
+    }
+
+    /// The serial the master gave the poll
+    pub(crate) const fn serial(self) -> u64 {
+        self.serial
+    }
 }
 
 /// A periodic poll of an association
@@ -62,7 +80,7 @@ impl ActivePoll {
         self.run
     }
 
-    pub(crate) fn format(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    pub(crate) fn format(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         self.request.format(writer)
     }
 }

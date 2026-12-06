@@ -10,7 +10,7 @@ use super::read::ReadOutcome;
 use crate::app::{FunctionCode, Sequence};
 use crate::master::association::{Association, AssociationMap};
 use crate::master::completion::{Complete, Completions};
-use crate::master::error::{TaskError, TaskErrorKind};
+use crate::master::error::{TaskError, TaskErrorDetail};
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
 use crate::master::tasks::{
     NonReadDone, NonReadStep, NonReadTask, ReadTask, RequestError, SolicitedTask,
@@ -62,7 +62,7 @@ impl TaskMeta {
     fn notify_end<A: MasterApplication, S: Completions>(
         self,
         association: &mut Association<A, S>,
-        result: Result<Sequence, TaskErrorKind>,
+        result: Result<Sequence, TaskErrorDetail>,
     ) {
         match result {
             Ok(seq) => association.notify_task_success(self.task_type, self.function, seq),
@@ -72,7 +72,7 @@ impl TaskMeta {
 }
 
 impl<A: MasterApplication, S: Completions> Started<SolicitedTask<A, S>> {
-    pub(super) fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
+    pub(super) fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         let Self { task, meta } = self;
         match task {
             SolicitedTask::Read(task) => Started { task, meta }.fail(associations, err),
@@ -108,13 +108,13 @@ impl<A: MasterApplication, S: Completions> Started<ReadTask<A, S>> {
     }
 
     /// Fail a read when no callback ran since the master was entered
-    pub(super) fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
+    pub(super) fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         self.end(associations, Err(err), false, NextRun::FromEntry);
     }
 
     /// Fail a read whose request can't be formatted. A periodic poll's never will be, so it's
     /// disabled
-    pub(super) fn fail_format(self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
+    pub(super) fn fail_format(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         self.end(associations, Err(err), false, NextRun::Never);
     }
 
@@ -123,7 +123,7 @@ impl<A: MasterApplication, S: Completions> Started<ReadTask<A, S>> {
     fn end(
         self,
         associations: &mut AssociationMap<A, S>,
-        result: Result<Sequence, TaskErrorKind>,
+        result: Result<Sequence, TaskErrorDetail>,
         events_without_request_errors: bool,
         next_run: NextRun,
     ) {
@@ -158,7 +158,7 @@ impl<A: MasterApplication, S: Completions> Started<ReadTask<A, S>> {
 }
 
 impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
-    pub(super) fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
+    pub(super) fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         let now = associations.now();
         match associations.get_mut(self.meta.dest.link) {
             Ok(assoc) => {
@@ -196,7 +196,7 @@ impl<A: MasterApplication, S: Completions> Started<NonReadDone<A, S>> {
 
 impl<A: MasterApplication, S: Completions> Started<NonReadStep<A, S>> {
     /// Fail a task that has another request to send, or that is done, replacing its outcome
-    pub(super) fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorKind) {
+    pub(super) fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         let task = match self.task {
             NonReadStep::Next(task) => task,
             NonReadStep::Done(done) => done.into_task(),
@@ -225,7 +225,7 @@ impl<D: Complete<Result<(), TaskError>>> Started<CommandNoAckTask<D>> {
     pub(super) fn fail<A: MasterApplication, S: Completions>(
         self,
         associations: &mut AssociationMap<A, S>,
-        err: TaskErrorKind,
+        err: TaskErrorDetail,
     ) {
         self.task.on_task_error(err);
         if let Ok(assoc) = associations.get_mut(self.meta.dest.link) {
@@ -246,7 +246,7 @@ impl<D: Complete<Result<(), TaskError>>> LinkCheck<D> {
         self.finish(Ok(()));
     }
 
-    pub(super) fn fail(self, err: TaskErrorKind) {
+    pub(super) fn fail(self, err: TaskErrorDetail) {
         self.finish(Err(err.into()));
     }
 

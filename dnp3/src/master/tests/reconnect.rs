@@ -9,6 +9,7 @@
 //! poll completes, and doesn't take the first unsolicited response for a repeat of the last one
 //! before the run ended. A run that is dropped leaves no task for the next.
 
+use crate::link::LinkErrorMode;
 use std::io::ErrorKind;
 use std::pin::pin;
 
@@ -16,7 +17,7 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::oneshot::error::TryRecvError;
 
 use crate::app::Sequence;
-use crate::link::{EndpointAddress, LinkConfig};
+use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
 use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
@@ -203,7 +204,7 @@ async fn a_dropped_run_leaves_no_task_for_the_next_connection() {
         let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
         let mut task = MasterTask::new(
             Enabled::Yes,
-            ReceiveConfig::stream(LinkConfig::test()),
+            ReceiveConfig::stream(LinkErrorMode::Close),
             MasterChannelConfig::new(MasterConfig::new(EndpointAddress::raw(1))),
             rx,
         );

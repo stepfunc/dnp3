@@ -8,6 +8,7 @@
 //! staged, in-flight drop recovery on an abandoned input, confirm-wait tracking, and callback
 //! DB-lock reentrancy) and cancellable-write tests on [`OutstationTask`].
 
+use crate::link::LinkErrorMode;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
@@ -23,7 +24,7 @@ use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::{BufferSize, FunctionCode, RequestHeader, Sequence, Timeout, Timestamp};
 use crate::decode::DecodeLevel;
 use crate::link::header::BroadcastConfirmMode;
-use crate::link::{test_data, EndpointAddress, LinkConfig};
+use crate::link::{test_data, EndpointAddress};
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{
     Add, AnalogInputConfig, BinaryInputConfig, CounterConfig, DatabaseAccess, DatabaseConfig,
@@ -71,10 +72,7 @@ impl TestClock {
 
     // the outstation never reads the wall time
     fn now(&self) -> Now {
-        Now {
-            monotonic: self.monotonic(),
-            wall: None,
-        }
+        Now::new(self.monotonic(), None)
     }
 }
 
@@ -241,7 +239,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
 
     let mut core = OutstationCore::new(
         &config,
-        ReceiveConfig::stream(LinkConfig::test()),
+        ReceiveConfig::stream(LinkErrorMode::Close),
         PhysAddr::NONE,
         db.clone(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -351,7 +349,7 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
     let info = RecordingInfo::default();
     let mut core = OutstationCore::new(
         &base_config(),
-        ReceiveConfig::stream(LinkConfig::test()),
+        ReceiveConfig::stream(LinkErrorMode::Close),
         PhysAddr::NONE,
         three_frames_of_events(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -420,7 +418,7 @@ fn every_frame_of_a_solicited_response_goes_to_the_master_that_asked() {
     config.respond_to_any_master = true;
     let mut core = OutstationCore::new(
         &config,
-        ReceiveConfig::stream(LinkConfig::test()),
+        ReceiveConfig::stream(LinkErrorMode::Close),
         PhysAddr::NONE,
         three_frames_of_events(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -457,7 +455,7 @@ fn begin_session_drops_a_half_written_transmission_and_starts_with_the_new_maste
     let remote = udp_peer(4);
     let mut core = OutstationCore::new(
         &config,
-        ReceiveConfig::stream(LinkConfig::test()),
+        ReceiveConfig::stream(LinkErrorMode::Close),
         remote,
         three_frames_of_events(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -525,7 +523,7 @@ fn multi_fragment_continuation_updates_confirm_wait() {
 
     let mut core = OutstationCore::new(
         &config,
-        ReceiveConfig::stream(LinkConfig::test()),
+        ReceiveConfig::stream(LinkErrorMode::Close),
         PhysAddr::NONE,
         db,
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -589,7 +587,7 @@ fn static_final_continuation_fragment_does_not_hold_confirm_wait() {
 
     let mut core = OutstationCore::new(
         &config,
-        ReceiveConfig::stream(LinkConfig::test()),
+        ReceiveConfig::stream(LinkErrorMode::Close),
         PhysAddr::NONE,
         owner,
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -650,7 +648,7 @@ fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {
 
     let mut core = OutstationCore::new(
         &config,
-        ReceiveConfig::stream(LinkConfig::test()),
+        ReceiveConfig::stream(LinkErrorMode::Close),
         PhysAddr::NONE,
         db.clone(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -948,7 +946,7 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
     let callbacks = ReentrantCallbacks::new(db.clone(), called.clone());
     let mut core = OutstationCore::new(
         &config,
-        ReceiveConfig::stream(LinkConfig::test()),
+        ReceiveConfig::stream(LinkErrorMode::Close),
         PhysAddr::NONE,
         db.clone(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -1101,7 +1099,7 @@ fn new_stalled_write_task() -> (
 
     let task = OutstationTask::with_transport(
         Enabled::Yes,
-        ReceiveConfig::stream(LinkConfig::test()),
+        ReceiveConfig::stream(LinkErrorMode::Close),
         PhysAddr::NONE,
         setup,
         NullApplication,
@@ -1222,7 +1220,7 @@ fn input_dropped_during_an_operate_clears_the_repeat_history() {
     let app = StuckOperate::default();
     let mut core = OutstationCore::new(
         &base_config(),
-        ReceiveConfig::stream(LinkConfig::test()),
+        ReceiveConfig::stream(LinkErrorMode::Close),
         PhysAddr::NONE,
         new_db(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -1260,7 +1258,7 @@ fn abandoning_a_session_re_arms_an_event_sent_but_not_confirmed() {
     add_class_1_binary_event(&mut db);
     let mut core = OutstationCore::new(
         &base_config(),
-        ReceiveConfig::stream(LinkConfig::test()),
+        ReceiveConfig::stream(LinkErrorMode::Close),
         PhysAddr::NONE,
         db.clone(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -1298,7 +1296,7 @@ fn a_session_end_right_after_a_select_ends_its_selection() {
     let clock = TestClock::new();
     let mut core = OutstationCore::new(
         &base_config(),
-        ReceiveConfig::stream(LinkConfig::test()),
+        ReceiveConfig::stream(LinkErrorMode::Close),
         PhysAddr::NONE,
         new_db(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -1353,7 +1351,7 @@ fn core_runs_a_borrowed_application_that_is_not_send() {
         };
         let mut core = OutstationCore::new(
             &base_config(),
-            ReceiveConfig::stream(LinkConfig::test()),
+            ReceiveConfig::stream(LinkErrorMode::Close),
             PhysAddr::NONE,
             new_db(),
             DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
@@ -1375,7 +1373,7 @@ fn input_future_fits_its_budget() {
     let clock = TestClock::new();
     let mut core = OutstationCore::new(
         &base_config(),
-        ReceiveConfig::stream(LinkConfig::test()),
+        ReceiveConfig::stream(LinkErrorMode::Close),
         PhysAddr::NONE,
         new_db(),
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,

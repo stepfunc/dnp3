@@ -453,7 +453,7 @@ mod tls {
 mod lifecycle {
     use super::*;
     use crate::app::{Listener, MaybeAsync};
-    use crate::master::error::TaskErrorKind;
+    use crate::master::error::TaskErrorDetail;
     use crate::master::messages::RequestMsg;
     use crate::master::promise::Promise;
     use crate::master::{AssociationHandle, Classes, FileReadConfig, ReadRequest, TaskError};
@@ -938,7 +938,7 @@ mod lifecycle {
                 [
                     Seen::State(ClientState::Disabled),
                     Seen::Released(ClientState::Disabled),
-                    Seen::Aborted(TaskErrorKind::Shutdown.into()),
+                    Seen::Aborted(TaskErrorDetail::Shutdown.into()),
                     Seen::RequestFailed(true),
                     Seen::State(ClientState::Shutdown),
                 ]
@@ -977,7 +977,7 @@ mod lifecycle {
             timeline.expect(secs(0), ClientState::Shutdown).await;
             assert_eq!(
                 *log.lock().unwrap(),
-                [Seen::Aborted(TaskErrorKind::Shutdown.into())]
+                [Seen::Aborted(TaskErrorDetail::Shutdown.into())]
             );
         })
         .await;

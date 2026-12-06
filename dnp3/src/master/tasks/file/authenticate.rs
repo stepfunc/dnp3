@@ -8,8 +8,8 @@ use crate::app::format::write::HeaderWriter;
 use crate::app::parse::parser::Response;
 use crate::app::FunctionCode;
 use crate::master::completion::Completions;
-use crate::master::error::TaskErrorKind;
-use crate::master::file::FileErrorKind;
+use crate::master::error::TaskErrorDetail;
+use crate::master::file::FileErrorDetail;
 use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::MasterApplication;
 use crate::master::{AuthKey, FileCredentials, TaskType};
@@ -20,7 +20,7 @@ pub(crate) struct AuthFileRequest {
 
 impl OneShotRequest for AuthFileRequest {
     type Output = AuthKey;
-    type Error = FileErrorKind;
+    type Error = FileErrorDetail;
 
     fn function(&self) -> FunctionCode {
         FunctionCode::AuthenticateFile
@@ -30,11 +30,11 @@ impl OneShotRequest for AuthFileRequest {
         TaskType::FileAuth
     }
 
-    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         Ok(super::write_auth(&self.credentials, writer)?)
     }
 
-    fn parse(&self, response: Response<'_>) -> Result<AuthKey, FileErrorKind> {
+    fn parse(&self, response: Response<'_>) -> Result<AuthKey, FileErrorDetail> {
         super::parse_auth_response(response.objects?.get_only_header()?)
     }
 

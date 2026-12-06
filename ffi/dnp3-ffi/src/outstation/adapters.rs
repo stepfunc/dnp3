@@ -132,6 +132,8 @@ impl OutstationApplication for Application {
                     interval,
                 )
             }
+            // a freeze type added before the bindings have a value for it isn't supported
+            _ => None,
         };
 
         ready(

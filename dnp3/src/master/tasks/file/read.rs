@@ -9,7 +9,7 @@ use crate::app::file::*;
 use crate::app::parse::parser::Response;
 use crate::app::FunctionCode;
 use crate::master::completion::{Complete, Completions};
-use crate::master::file::{BlockNumber, FileErrorKind};
+use crate::master::file::{BlockNumber, FileErrorDetail};
 use crate::master::tasks::file::directory::{DirectoryReader, DirectoryResult};
 use crate::master::tasks::{NonReadTask, ResponseTask, SolicitedTask, Step, Task};
 use crate::master::TaskType;
@@ -61,7 +61,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReaderType<F, D> {
         }
     }
 
-    fn aborted(&mut self, err: FileErrorKind) {
+    fn aborted(&mut self, err: FileErrorDetail) {
         match self.inner.take() {
             Some(Reader::User(mut x)) => x.aborted(err.into()),
             Some(Reader::Directory(x)) => x.aborted(err.into()),
@@ -80,7 +80,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReaderType<F, D> {
 
 impl<F: FileReader, D: Complete<DirectoryResult>> Drop for FileReaderType<F, D> {
     fn drop(&mut self) {
-        self.aborted(TaskErrorKind::Shutdown.into());
+        self.aborted(TaskErrorDetail::Shutdown.into());
     }
 }
 
@@ -119,7 +119,7 @@ enum State {
     ///
     /// If the transfer ended early, this holds the error that ended it, which the reader was
     /// already given, until the CLOSE response arrives
-    Close(FileHandle, Option<FileErrorKind>),
+    Close(FileHandle, Option<FileErrorDetail>),
 }
 
 /// A read of a file, or of a directory's listing, which reports to `D`
@@ -162,7 +162,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
     }
 
     /// Abort the reader with `err`, and close the file once without retries
-    fn end_early(&mut self, handle: FileHandle, err: FileErrorKind) {
+    fn end_early(&mut self, handle: FileHandle, err: FileErrorDetail) {
         self.settings.reader.aborted(err);
         self.state = State::Close(handle, Some(err));
     }
@@ -172,7 +172,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
         settings: &mut Settings<F, D>,
         rs: ReadState,
         header: ObjectHeader<'_>,
-    ) -> Result<Option<ReadState>, FileErrorKind> {
+    ) -> Result<Option<ReadState>, FileErrorDetail> {
         let obj = match header {
             ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var5(obj)) => obj,
             _ => {
@@ -180,7 +180,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
                     "File READ response contains unexpected variation: {}",
                     header.variation()
                 );
-                return Err(TaskErrorKind::UnexpectedResponseHeaders.into());
+                return Err(TaskErrorDetail::UnexpectedResponseHeaders.into());
             }
         };
 
@@ -190,10 +190,10 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
                 obj.file_handle,
                 u32::from(rs.handle)
             );
-            return Err(FileErrorKind::WrongHandle);
+            return Err(FileErrorDetail::WrongHandle);
         }
 
-        let rx_block = BlockNumber::new(obj.block_number);
+        let rx_block = BlockNumber::from_raw(obj.block_number);
 
         if rx_block.bottom_bits() != rs.block.bottom_bits() {
             tracing::warn!(
@@ -201,13 +201,13 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
                 rs.block.bottom_bits(),
                 rx_block.bottom_bits()
             );
-            return Err(FileErrorKind::BadBlockNum);
+            return Err(FileErrorDetail::BadBlockNum);
         }
 
         let new_total = match rs.total_rx.checked_add(obj.file_data.len()) {
             None => {
                 tracing::error!("Total rx file data overflow");
-                return Err(FileErrorKind::MaxLengthExceeded);
+                return Err(FileErrorDetail::MaxLengthExceeded);
             }
             Some(x) => x,
         };
@@ -217,7 +217,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
                 "Received bytes ({new_total}) exceeds configured maximum {}",
                 settings.config.max_file_size
             );
-            return Err(FileErrorKind::MaxLengthExceeded);
+            return Err(FileErrorDetail::MaxLengthExceeded);
         }
 
         if settings
@@ -227,14 +227,16 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
             .is_abort()
         {
             tracing::warn!("File transfer aborted by user");
-            return Err(FileErrorKind::AbortByUser);
+            return Err(FileErrorDetail::AbortByUser);
         }
 
         Ok(if rx_block.is_last() {
             None
         } else {
-            let mut block = BlockNumber::new(obj.block_number);
-            block.increment().map_err(|_| FileErrorKind::BadBlockNum)?;
+            let mut block = BlockNumber::from_raw(obj.block_number);
+            block
+                .increment()
+                .map_err(|_| FileErrorDetail::BadBlockNum)?;
 
             Some(ReadState {
                 handle: rs.handle,
@@ -247,7 +249,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
 
 impl<F: FileReader, D: Complete<DirectoryResult>> ResponseTask for FileReadTask<F, D> {
     type Output = ();
-    type Error = FileErrorKind;
+    type Error = FileErrorDetail;
 
     fn function(&self) -> FunctionCode {
         match self.state {
@@ -262,7 +264,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> ResponseTask for FileReadTask<
         TaskType::FileRead
     }
 
-    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         let result = match &self.state {
             State::GetAuth(auth) => write_auth(auth, writer),
             State::Open(auth) => write_open(
@@ -280,10 +282,10 @@ impl<F: FileReader, D: Complete<DirectoryResult>> ResponseTask for FileReadTask<
         Ok(result?)
     }
 
-    async fn on_response(&mut self, response: Response<'_>) -> Result<Step<()>, FileErrorKind> {
+    async fn on_response(&mut self, response: Response<'_>) -> Result<Step<()>, FileErrorDetail> {
         let header = response
             .get_only_object_header()
-            .map_err(FileErrorKind::from);
+            .map_err(FileErrorDetail::from);
 
         match self.state {
             State::GetAuth(_) => {
@@ -294,7 +296,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> ResponseTask for FileReadTask<
                 let file = parse_open_response(header?)?;
                 if self.settings.reader.opened(file.file_size).is_abort() {
                     tracing::warn!("File transfer aborted by user");
-                    self.end_early(file.file_handle, FileErrorKind::AbortByUser);
+                    self.end_early(file.file_handle, FileErrorDetail::AbortByUser);
                 } else {
                     self.state = State::Read(ReadState::new(file.file_handle));
                 }
@@ -325,7 +327,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> ResponseTask for FileReadTask<
         }
     }
 
-    fn complete(mut self, result: Result<(), FileErrorKind>) {
+    fn complete(mut self, result: Result<(), FileErrorDetail>) {
         if let Err(err) = result {
             if let State::Close(_, Some(early)) = self.state {
                 tracing::warn!(
@@ -339,21 +341,21 @@ impl<F: FileReader, D: Complete<DirectoryResult>> ResponseTask for FileReadTask<
 
 /// How a task whose transfer ended early with `err` ends, once the outstation answered the CLOSE
 fn closed_early(
-    err: FileErrorKind,
-    closed: Result<(), FileErrorKind>,
-) -> Result<(), FileErrorKind> {
+    err: FileErrorDetail,
+    closed: Result<(), FileErrorDetail>,
+) -> Result<(), FileErrorDetail> {
     if let Err(close_err) = closed {
         tracing::warn!("Unable to close the file after the transfer ended ({err}): {close_err}");
     }
 
     match err {
         // the master ended the transfer itself, which only fails the task if the CLOSE fails
-        FileErrorKind::AbortByUser | FileErrorKind::MaxLengthExceeded => closed,
-        FileErrorKind::BadStatus(_)
-        | FileErrorKind::WrongHandle
-        | FileErrorKind::NoPermission
-        | FileErrorKind::BadBlockNum
-        | FileErrorKind::Task(_) => Err(err),
+        FileErrorDetail::AbortByUser | FileErrorDetail::MaxLengthExceeded => closed,
+        FileErrorDetail::BadStatus(_)
+        | FileErrorDetail::WrongHandle
+        | FileErrorDetail::NoPermission
+        | FileErrorDetail::BadBlockNum
+        | FileErrorDetail::Task(_) => Err(err),
     }
 }
 
@@ -397,7 +399,7 @@ mod tests {
     async fn respond<F: FileReader, D: Complete<DirectoryResult>>(
         task: &mut FileReadTask<F, D>,
         fragment: &[u8],
-    ) -> Result<Step<()>, FileErrorKind> {
+    ) -> Result<Step<()>, FileErrorDetail> {
         let response = ParsedFragment::parse(ParseOptions::default(), fragment)
             .unwrap()
             .to_response()

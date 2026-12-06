@@ -11,7 +11,7 @@ use crate::app::gen::count::CountVariation;
 use crate::app::parse::parser::Response;
 use crate::app::FunctionCode;
 use crate::master::completion::Completions;
-use crate::master::error::TaskErrorKind;
+use crate::master::error::TaskErrorDetail;
 use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::MasterApplication;
 use crate::master::TaskType;
@@ -31,7 +31,7 @@ pub(crate) enum RestartType {
 
 impl OneShotRequest for RestartType {
     type Output = Duration;
-    type Error = TaskErrorKind;
+    type Error = TaskErrorDetail;
 
     fn function(&self) -> FunctionCode {
         match self {
@@ -44,27 +44,27 @@ impl OneShotRequest for RestartType {
         TaskType::Restart
     }
 
-    fn write(&self, _writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    fn write(&self, _writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         Ok(())
     }
 
-    fn parse(&self, response: Response<'_>) -> Result<Duration, TaskErrorKind> {
+    fn parse(&self, response: Response<'_>) -> Result<Duration, TaskErrorDetail> {
         let header = response.get_only_object_header()?;
 
         let count = header
             .count()
-            .ok_or(TaskErrorKind::UnexpectedResponseHeaders)?;
+            .ok_or(TaskErrorDetail::UnexpectedResponseHeaders)?;
 
         match count {
             CountVariation::Group52Var1(val) => match val.single() {
                 Some(val) => Ok(Duration::from_secs(val.time.into())),
-                None => Err(TaskErrorKind::UnexpectedResponseHeaders),
+                None => Err(TaskErrorDetail::UnexpectedResponseHeaders),
             },
             CountVariation::Group52Var2(val) => match val.single() {
                 Some(val) => Ok(Duration::from_millis(val.time.into())),
-                None => Err(TaskErrorKind::UnexpectedResponseHeaders),
+                None => Err(TaskErrorDetail::UnexpectedResponseHeaders),
             },
-            _ => Err(TaskErrorKind::UnexpectedResponseHeaders),
+            _ => Err(TaskErrorDetail::UnexpectedResponseHeaders),
         }
     }
 

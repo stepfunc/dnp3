@@ -8,8 +8,8 @@ use crate::app::format::write::HeaderWriter;
 use crate::app::parse::parser::Response;
 use crate::app::{FunctionCode, Permissions};
 use crate::master::completion::Completions;
-use crate::master::error::TaskErrorKind;
-use crate::master::file::FileErrorKind;
+use crate::master::error::TaskErrorDetail;
+use crate::master::file::FileErrorDetail;
 use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::MasterApplication;
 use crate::master::{AuthKey, FileMode, OpenFile, TaskType};
@@ -25,7 +25,7 @@ pub(crate) struct OpenFileRequest {
 
 impl OneShotRequest for OpenFileRequest {
     type Output = OpenFile;
-    type Error = FileErrorKind;
+    type Error = FileErrorDetail;
 
     fn function(&self) -> FunctionCode {
         FunctionCode::OpenFile
@@ -35,7 +35,7 @@ impl OneShotRequest for OpenFileRequest {
         TaskType::FileOpen
     }
 
-    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         Ok(super::write_open(
             &self.file_name,
             self.auth_key,
@@ -47,7 +47,7 @@ impl OneShotRequest for OpenFileRequest {
         )?)
     }
 
-    fn parse(&self, response: Response<'_>) -> Result<OpenFile, FileErrorKind> {
+    fn parse(&self, response: Response<'_>) -> Result<OpenFile, FileErrorDetail> {
         super::parse_open_response(response.objects?.get_only_header()?)
     }
 

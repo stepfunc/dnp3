@@ -2123,7 +2123,7 @@ mod test {
         use crate::app::parse::options::ParseOptions;
         use crate::app::parse::parser::{HeaderCollection, ObjectHeader, Width};
         use crate::app::FunctionCode;
-        use crate::master::error::TaskErrorKind;
+        use crate::master::error::TaskErrorDetail;
         use crate::master::Request;
         use proptest::prelude::*;
 
@@ -2343,7 +2343,10 @@ mod test {
 
         /// writes the attribute as a master request does, returning the result and the bytes
         /// written
-        fn write(attr: &OwnedAttribute, buffer: &mut [u8]) -> (Result<(), TaskErrorKind>, Vec<u8>) {
+        fn write(
+            attr: &OwnedAttribute,
+            buffer: &mut [u8],
+        ) -> (Result<(), TaskErrorDetail>, Vec<u8>) {
             let mut cursor = WriteCursor::new(buffer);
             let result = Request::new()
                 .add_attribute(attr.clone())
@@ -2351,7 +2354,7 @@ mod test {
             (result, cursor.written().to_vec())
         }
 
-        fn bad_attribute(err: BadAttribute) -> Result<(), TaskErrorKind> {
+        fn bad_attribute(err: BadAttribute) -> Result<(), TaskErrorDetail> {
             Err(BadEncoding::Attribute(err).into())
         }
 
@@ -2470,7 +2473,7 @@ mod test {
                     let mut buffer = vec![0u8; encoded_size(len)];
                     prop_assert_eq!(write(&attr, &mut buffer).0, Ok(()));
                     let one_short = buffer.split_last_mut().map(|(_, rest)| write(&attr, rest).0);
-                    prop_assert_eq!(one_short, Some(Err(TaskErrorKind::WriteError)));
+                    prop_assert_eq!(one_short, Some(Err(TaskErrorDetail::WriteError)));
                 }
             }
         }

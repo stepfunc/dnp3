@@ -8,7 +8,7 @@ use crate::app::format::write::HeaderWriter;
 use crate::app::parse::parser::Response;
 use crate::app::FunctionCode;
 use crate::master::completion::Completions;
-use crate::master::error::TaskErrorKind;
+use crate::master::error::TaskErrorDetail;
 use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::MasterApplication;
 use crate::master::{Request, TaskType};
@@ -26,17 +26,17 @@ impl EmptyResponseRequest {
 }
 
 /// Check that a response has no object headers
-pub(crate) fn expect_empty(response: &Response<'_>) -> Result<(), TaskErrorKind> {
+pub(crate) fn expect_empty(response: &Response<'_>) -> Result<(), TaskErrorDetail> {
     if response.objects?.is_empty() {
         Ok(())
     } else {
-        Err(TaskErrorKind::UnexpectedResponseHeaders)
+        Err(TaskErrorDetail::UnexpectedResponseHeaders)
     }
 }
 
 impl OneShotRequest for EmptyResponseRequest {
     type Output = ();
-    type Error = TaskErrorKind;
+    type Error = TaskErrorDetail;
 
     fn function(&self) -> FunctionCode {
         self.function
@@ -46,11 +46,11 @@ impl OneShotRequest for EmptyResponseRequest {
         TaskType::GenericEmptyResponse(self.function)
     }
 
-    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         self.request.write(writer)
     }
 
-    fn parse(&self, response: Response<'_>) -> Result<(), TaskErrorKind> {
+    fn parse(&self, response: Response<'_>) -> Result<(), TaskErrorDetail> {
         expect_empty(&response)
     }
 

@@ -9,6 +9,7 @@
 //! ahead of what the core transmits; what the core forgets when a connection ends or a session
 //! starts; and what the driver does with what the arm yields.
 
+use crate::link::LinkErrorMode;
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,7 +28,7 @@ use crate::decode::{DecodeLevel, PhysDecodeLevel};
 use crate::link::constant::{LINK_HEADER_LENGTH, MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
 use crate::link::error::{FrameError, LinkFault, ParseError};
 use crate::link::header::{ControlField, Header};
-use crate::link::{test_data, EndpointAddress, LinkConfig, LinkReadMode};
+use crate::link::{test_data, EndpointAddress, LinkReadMode};
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{
     Add, BinaryInputConfig, DatabaseConfig, DatabaseHandle, DatabaseOwner, EventBufferConfig,
@@ -113,10 +114,7 @@ fn reply(control: u8) -> Vec<u8> {
 
 /// `elapsed` after the core started, as the core sees it
 fn at(elapsed: Duration) -> Now {
-    Now {
-        monotonic: MonotonicTime::from_elapsed(elapsed),
-        wall: None,
-    }
+    Now::new(MonotonicTime::from_elapsed(elapsed), None)
 }
 
 fn base_config() -> OutstationConfig {
@@ -128,8 +126,8 @@ fn base_config() -> OutstationConfig {
 }
 
 /// How the cores read: a stream, or a UDP socket, with the test link configuration
-const STREAM: ReceiveConfig = ReceiveConfig::stream(LinkConfig::test());
-const UDP: ReceiveConfig = ReceiveConfig::udp(LinkConfig::test());
+const STREAM: ReceiveConfig = ReceiveConfig::stream(LinkErrorMode::Close);
+const UDP: ReceiveConfig = ReceiveConfig::udp(LinkErrorMode::Close, LinkReadMode::Stream);
 
 fn new_core(
     config: &OutstationConfig,
@@ -758,7 +756,7 @@ fn new_task<A: OutstationApplication>(
     let (setup, handle) = OutstationSetup::new(config, database, DecodeLevel::nothing());
     let task = OutstationTask::with_transport(
         Enabled::Yes,
-        ReceiveConfig::stream(LinkConfig::test()),
+        ReceiveConfig::stream(LinkErrorMode::Close),
         PhysAddr::NONE,
         setup,
         application,

@@ -4,11 +4,11 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::link::parser::LinkIdentity;
 use std::mem::DropGuard;
 
 use super::core::MasterCore;
 use crate::decode::DecodeLevel;
-use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::EndpointAddress;
 use crate::master::association::AssociationMap;
 use crate::master::completion::Complete;
@@ -57,7 +57,7 @@ impl<A: MasterApplication> MasterTask<A> {
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
         core.set_decode_level(config.decode_level.into());
-        core.start(Now::read(&clock));
+        core.start(clock.read());
         Self {
             core,
             driver: Driver {
@@ -77,18 +77,19 @@ impl<A: MasterApplication> MasterTask<A> {
 
     /// Run a session of the master until an error or shutdown occurs, then fail the task in
     /// progress with it, and end the session unless it was shut down, which [`Self::finish`]
-    /// does. A connection identified by the link `header` it received first starts with it.
+    /// does. A connection identified by the link `identity` it received first starts with its
+    /// header.
     ///
     /// Dropping this future drops the task in progress without notifying its association, so its
     /// requester sees what a dropped promise or file reader reports.
     pub(crate) async fn run(
         &mut self,
         io: &mut PhysLayer,
-        header: Option<[u8; LINK_HEADER_LENGTH]>,
+        identity: Option<LinkIdentity>,
     ) -> RunError {
         let mut task = DropGuard::new(self, Self::abandon);
         let Self { core, driver } = &mut **task;
-        core.begin_session(driver.now(), header.as_ref());
+        core.begin_session(driver.now(), identity);
         // how much of the bytes being written this connection has taken
         let mut progress = WriteProgress::default();
         loop {
@@ -134,7 +135,7 @@ impl<A: MasterApplication> MasterTask<A> {
     pub(crate) async fn finish(self) {
         let Self { mut core, driver } = self;
         driver.control.messages.close_and_drain().await;
-        core.end_session(EndReason::Shutdown, Now::read(&driver.clock));
+        core.end_session(EndReason::Shutdown, driver.clock.read());
     }
 }
 
@@ -168,7 +169,7 @@ impl<A: MasterApplication> Driver<A> {
 
     /// The time to pass the core
     fn now(&self) -> Now {
-        Now::read(&self.clock)
+        self.clock.read()
     }
 
     /// Poll the core, and write what it offers, or wait for the next handle message, the
@@ -230,9 +231,9 @@ impl<A: MasterApplication> Driver<A> {
             _ = self.control.messages.wait_for_shutdown() => {
                 return Err(RunError::Stop(StopReason::Shutdown));
             }
-            res = write_frames(io, progress, level, move || Now::read(&clock), tx) => res,
+            res = write_frames(io, progress, level, move || clock.read(), tx) => res,
         };
-        write_result.map_err(EndReason::from)?;
+        write_result?;
         Ok(())
     }
 }
@@ -253,7 +254,7 @@ impl<A: MasterApplication> TaskControl<A> {
         clock: TokioClock,
     ) -> Result<(), StopReason> {
         let message = self.messages.receive().await?;
-        self.process(message, core, Now::read(&clock))
+        self.process(message, core, clock.read())
     }
 
     /// Process the handle messages queued now without waiting, during a session, each at the time
@@ -264,7 +265,7 @@ impl<A: MasterApplication> TaskControl<A> {
             let Some(message) = self.messages.try_receive() else {
                 return Ok(());
             };
-            self.process(message, core, Now::read(&clock))?;
+            self.process(message, core, clock.read())?;
         }
         Ok(())
     }
@@ -389,6 +390,7 @@ fn process_poll_message<A: MasterApplication>(msg: PollMsg, core: &mut Core<A>, 
 
 #[cfg(test)]
 mod tests {
+    use crate::link::LinkErrorMode;
     use std::num::NonZeroUsize;
     use std::pin::pin;
     use std::time::Duration;
@@ -399,7 +401,7 @@ mod tests {
     use crate::decode::{
         AppDecodeLevel, CoreDecodeLevel, LinkDecodeLevel, PhysDecodeLevel, TransportDecodeLevel,
     };
-    use crate::link::{EndpointAddress, LinkConfig, LinkRole};
+    use crate::link::{EndpointAddress, LinkRole};
     use crate::master::association::AssociationConfig;
     use crate::master::messages::Message;
     use crate::master::promise::Promise;
@@ -417,13 +419,10 @@ mod tests {
     const MASTER: EndpointAddress = EndpointAddress::raw(1);
     const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
 
-    const START: Now = Now {
-        monotonic: MonotonicTime::from_elapsed(Duration::ZERO),
-        wall: None,
-    };
+    const START: Now = Now::new(MonotonicTime::from_elapsed(Duration::ZERO), None);
 
     fn stream() -> ReceiveConfig {
-        ReceiveConfig::stream(LinkConfig::test())
+        ReceiveConfig::stream(LinkErrorMode::Close)
     }
 
     // catches a driver whose read arm doesn't write with the connection's write progress: a
@@ -501,7 +500,7 @@ mod tests {
             let expected = [request.as_slice(), &MASTER_REPLY].concat();
             let mut received = vec![0; expected.len()];
             tokio::select! {
-                err = task.run(&mut io, Some(OUTSTATION_REQUEST)) => panic!("the run ended: {err:?}"),
+                err = task.run(&mut io, Some(LinkIdentity::from_header(&OUTSTATION_REQUEST).unwrap())) => panic!("the run ended: {err:?}"),
                 res = peer.read_exact(&mut received) => {
                     res.unwrap();
                 }

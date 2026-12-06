@@ -6,7 +6,7 @@
 
 use crate::app::{Iin, Iin1, Iin2};
 use crate::master::completion::Completions;
-use crate::master::error::TaskErrorKind;
+use crate::master::error::TaskErrorDetail;
 use crate::master::extract::Delivered;
 use crate::master::tasks::ReadTask;
 use crate::master::MasterApplication;
@@ -39,7 +39,7 @@ impl ReadOutcome {
     pub(crate) fn result<A: MasterApplication, S: Completions>(
         &self,
         task: &ReadTask<A, S>,
-    ) -> Result<(), TaskErrorKind> {
+    ) -> Result<(), TaskErrorDetail> {
         if self.errors == Iin2::default() {
             return Ok(());
         }
@@ -50,7 +50,7 @@ impl ReadOutcome {
             );
             return Ok(());
         }
-        Err(TaskErrorKind::RejectedByIin2(Iin::new(
+        Err(TaskErrorDetail::RejectedByIin2(Iin::new(
             self.iin1,
             self.errors,
         )))

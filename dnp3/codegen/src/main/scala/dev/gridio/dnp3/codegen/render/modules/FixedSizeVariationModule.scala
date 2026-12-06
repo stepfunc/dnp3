@@ -148,8 +148,8 @@ object FixedSizeVariationModule extends Module {
       gv.fields.map(fieldArgExpression).mkString(", ")
     }
 
-    bracket(s"impl std::fmt::Display for ${gv.name}") {
-      bracket("fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result") {
+    bracket(s"impl core::fmt::Display for ${gv.name}") {
+      bracket("fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result") {
         s"write!(f, ${fieldNames}, ${fieldArgs})".eol
       }
     }

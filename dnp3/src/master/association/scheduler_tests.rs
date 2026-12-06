@@ -63,7 +63,7 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
 use crate::app::{ControlField, Iin1, Iin2, Period, ResponseFunction};
 use crate::master::completion::Complete;
-use crate::master::error::{TaskError, TaskErrorKind};
+use crate::master::error::{TaskError, TaskErrorDetail};
 use crate::master::request::ReadRequest;
 use crate::master::session::read::ReadOutcome;
 use crate::master::tasks::read::SingleReadTask;
@@ -790,10 +790,7 @@ impl System {
     fn new() -> Self {
         let time = MonotonicTime::from_elapsed(Duration::ZERO);
         let mut map = AssociationMap::new();
-        map.begin_session(Now {
-            monotonic: time,
-            wall: None,
-        });
+        map.begin_session(Now::new(time, None));
         Self {
             map,
             time,
@@ -818,10 +815,7 @@ impl System {
     }
 
     fn now(&self) -> Now {
-        Now {
-            monotonic: self.time,
-            wall: None,
-        }
+        Now::new(self.time, None)
     }
 
     /// Scan the schedule as the session does, entering the master again after each time sync
@@ -868,7 +862,7 @@ impl System {
                 ReadTask::EventScan(classes) => Work::EventScan(*classes),
                 ReadTask::PeriodicPoll(poll) => self.polls[assoc]
                     .iter()
-                    .position(|id| id.serial == poll.run().serial)
+                    .position(|id| id.serial() == poll.run().serial)
                     .map_or(Work::Unexpected, Work::Poll),
             },
             Task::Solicited(SolicitedTask::NonRead(NonReadTask::Auto(task))) => match task {
@@ -891,7 +885,7 @@ impl System {
         let now = self.now();
         let Ok(association) = self.map.get_mut(task.dest.link) else {
             task.details
-                .on_task_error(TaskErrorKind::NoSuchAssociation(task.dest.link));
+                .on_task_error(TaskErrorDetail::NoSuchAssociation(task.dest.link));
             return Ok(());
         };
         let answer = match outcome {
@@ -900,7 +894,7 @@ impl System {
                     association,
                     now,
                     task.details,
-                    TaskErrorKind::ResponseTimeout,
+                    TaskErrorDetail::ResponseTimeout,
                 );
                 return Ok(());
             }
@@ -937,7 +931,7 @@ impl System {
             Task::Solicited(SolicitedTask::NonRead(task)) => {
                 association.process_iin(iin);
                 if iin.has_bad_request_error() {
-                    association.fail_non_read(now, task, TaskErrorKind::RejectedByIin2(iin));
+                    association.fail_non_read(now, task, TaskErrorDetail::RejectedByIin2(iin));
                 } else {
                     let mut buffer = [0; 4];
                     let response = empty_response(&mut buffer, iin);
@@ -956,10 +950,10 @@ impl System {
                     let NonReadStep::Done(done) = step else {
                         return Err(TestCaseError::fail("a task took a second request"));
                     };
-                    let _: Result<(), TaskErrorKind> = association.complete_non_read(now, done);
+                    let _: Result<(), TaskErrorDetail> = association.complete_non_read(now, done);
                 }
             }
-            Task::NoResponse(task) => task.on_task_error(TaskErrorKind::ResponseTimeout),
+            Task::NoResponse(task) => task.on_task_error(TaskErrorDetail::ResponseTimeout),
         }
         Ok(())
     }
@@ -986,7 +980,7 @@ fn fail_running(
     association: &mut Association<Clock, TestCompletions>,
     now: Now,
     task: Task<Clock, TestCompletions>,
-    err: TaskErrorKind,
+    err: TaskErrorDetail,
 ) {
     match task {
         Task::Solicited(SolicitedTask::Read(task)) => {
@@ -1067,7 +1061,7 @@ fn apply(model: &mut Model, system: &mut System, mut running: Option<&mut Runnin
                 }
             }
             // a removed poll isn't found
-            let _: Result<(), PollErrorKind> =
+            let _: Result<(), PollErrorDetail> =
                 system.map.demand_poll(system.polls[index][poll], now);
         }
         Event::RemovePoll(n, poll) => {
@@ -1082,7 +1076,7 @@ fn apply(model: &mut Model, system: &mut System, mut running: Option<&mut Runnin
                 association.polls[poll] = None;
             }
             // a removed poll isn't found
-            let _: Result<(), PollErrorKind> = system.map.remove_poll(system.polls[index][poll]);
+            let _: Result<(), PollErrorDetail> = system.map.remove_poll(system.polls[index][poll]);
         }
     }
 }
@@ -1166,7 +1160,7 @@ fn run(case: Case) -> Result<(), TestCaseError> {
             }
             Op::Reconnect => {
                 model.reconnect();
-                system.map.reset(TaskErrorKind::Io(IoFault::from(
+                system.map.reset(TaskErrorDetail::Io(IoFault::from(
                     std::io::ErrorKind::ConnectionReset,
                 )));
             }

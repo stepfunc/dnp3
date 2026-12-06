@@ -9,7 +9,7 @@ use crate::app::attr::{
     OwnedAttribute, TypeError,
 };
 use crate::app::Iin2;
-use crate::outstation::database::AttrDefErrorKind;
+use crate::outstation::database::AttrDefErrorDetail;
 use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 
@@ -21,7 +21,7 @@ struct Variation {
 
 struct Reserved(u8);
 
-impl From<Reserved> for AttrDefErrorKind {
+impl From<Reserved> for AttrDefErrorDetail {
     fn from(value: Reserved) -> Self {
         Self::ReservedVariation(value.0)
     }
@@ -130,7 +130,7 @@ impl SetMap {
         &mut self,
         prop: AttrProp,
         mut attr: OwnedAttribute,
-    ) -> Result<(), AttrDefErrorKind> {
+    ) -> Result<(), AttrDefErrorDetail> {
         attr.set = AttrSet::new(attr.set.value());
 
         // reject reserved variations
@@ -144,7 +144,7 @@ impl SetMap {
 
         // constraints that apply to certain items in the default set
         if attr.set == AttrSet::Default && prop.is_writable() && !variation.can_be_written() {
-            return Err(AttrDefErrorKind::NotWritable(attr.set, attr.variation));
+            return Err(AttrDefErrorDetail::NotWritable(attr.set, attr.variation));
         }
 
         self.insert(variation, prop, attr)
@@ -157,7 +157,7 @@ impl SetMap {
         &mut self,
         prop: AttrProp,
         attr: OwnedAttribute,
-    ) -> Result<(), AttrDefErrorKind> {
+    ) -> Result<(), AttrDefErrorDetail> {
         let variation = Variation::create(attr.variation)?;
         self.insert(variation, prop, attr)
     }
@@ -167,11 +167,11 @@ impl SetMap {
         variation: Variation,
         prop: AttrProp,
         attr: OwnedAttribute,
-    ) -> Result<(), AttrDefErrorKind> {
+    ) -> Result<(), AttrDefErrorDetail> {
         // lookup or create the set
         match self.sets.entry(attr.set) {
             Entry::Occupied(mut e) => match e.get_mut().entry(variation) {
-                Entry::Occupied(_) => Err(AttrDefErrorKind::AlreadyDefined),
+                Entry::Occupied(_) => Err(AttrDefErrorDetail::AlreadyDefined),
                 Entry::Vacant(x) => {
                     x.insert((prop, attr));
                     Ok(())
@@ -330,7 +330,7 @@ mod test {
         for attr in too_long {
             assert_eq!(
                 map.define(AttrProp::default(), attr),
-                Err(AttrDefErrorKind::BadValue(BadAttribute::BadLength(256)))
+                Err(AttrDefErrorDetail::BadValue(BadAttribute::BadLength(256)))
             );
         }
     }
@@ -346,7 +346,7 @@ mod test {
         let err = map.define(AttrProp::writable(), attr).unwrap_err();
         assert_eq!(
             err,
-            AttrDefErrorKind::BadType(TypeError {
+            AttrDefErrorDetail::BadType(TypeError {
                 expected: AttrDataType::VisibleString,
                 actual: AttrDataType::SignedInt
             })
@@ -370,7 +370,7 @@ mod test {
                     let attr = OwnedAttribute::new(set, variation, value);
                     assert_eq!(
                         map.define(AttrProp::default(), attr),
-                        Err(AttrDefErrorKind::ReservedVariation(variation))
+                        Err(AttrDefErrorDetail::ReservedVariation(variation))
                     );
                 }
                 assert_eq!(
@@ -399,7 +399,7 @@ mod test {
         let err = map.define(AttrProp::writable(), attr).unwrap_err();
         assert_eq!(
             err,
-            AttrDefErrorKind::NotWritable(
+            AttrDefErrorDetail::NotWritable(
                 AttrSet::Default,
                 StringAttr::DeviceSubsetAndConformance.variation()
             )
@@ -430,7 +430,7 @@ mod test {
         let again = StringAttr::UserAssignedLocation.with_value("Bend");
         assert_eq!(
             map.define(AttrProp::writable(), again).unwrap_err(),
-            AttrDefErrorKind::AlreadyDefined
+            AttrDefErrorDetail::AlreadyDefined
         );
     }
 
@@ -444,7 +444,7 @@ mod test {
         );
         assert_eq!(
             map.define(AttrProp::writable(), attr).unwrap_err(),
-            AttrDefErrorKind::BadType(TypeError {
+            AttrDefErrorDetail::BadType(TypeError {
                 expected: AttrDataType::VisibleString,
                 actual: AttrDataType::SignedInt
             })
@@ -457,7 +457,7 @@ mod test {
         );
         assert_eq!(
             map.define(AttrProp::writable(), attr).unwrap_err(),
-            AttrDefErrorKind::NotWritable(
+            AttrDefErrorDetail::NotWritable(
                 AttrSet::Default,
                 StringAttr::DeviceSubsetAndConformance.variation()
             )

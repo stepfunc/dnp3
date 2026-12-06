@@ -5,8 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::{FileStatus, FunctionCode, Group70Var2, Sequence};
-use crate::master::error::TaskErrorKind;
-use crate::master::file::FileErrorKind;
+use crate::master::error::TaskErrorDetail;
+use crate::master::file::FileErrorDetail;
 use crate::master::tests::harness::requests::free_format_response;
 use crate::master::{FileCredentials, TaskType};
 
@@ -27,12 +27,12 @@ fn auth_sends_the_credentials_and_fails_without_an_auth_key() {
         (
             "auth key of zero",
             auth_response(0, 0),
-            FileErrorKind::NoPermission.into(),
+            FileErrorDetail::NoPermission.into(),
         ),
         (
             "unexpected variation",
             super::file_status_response(0, 1, 0, 0, FileStatus::Success),
-            TaskErrorKind::UnexpectedResponseHeaders.into(),
+            TaskErrorDetail::UnexpectedResponseHeaders.into(),
         ),
     ];
     super::expect_failures(

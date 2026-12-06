@@ -19,7 +19,7 @@ use crate::app::variations::*;
 use crate::app::CommandObject;
 use crate::app::Timestamp;
 use crate::app::Variation::Group0;
-use crate::master::error::{BadEncoding, CommandResponseError, TaskErrorKind};
+use crate::master::error::{BadEncoding, CommandResponseError, TaskErrorDetail};
 use crate::outstation::FreezeInterval;
 
 /// Controls how a command request is issued
@@ -353,7 +353,7 @@ impl ReadRequest {
         self.add(ReadHeader::device_attribute(variation.into(), set))
     }
 
-    pub(crate) fn format(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    pub(crate) fn format(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         self.inner.format(writer)
     }
 
@@ -371,7 +371,7 @@ impl ReadRequest {
 }
 
 impl PollRequest {
-    pub(crate) fn format(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    pub(crate) fn format(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         self.0.format(writer)
     }
 }
@@ -394,7 +394,7 @@ impl From<ReadRequest> for PollRequest {
 }
 
 impl<H: Deref<Target = [ReadHeader]>> ReadInner<H> {
-    fn format(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    fn format(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         match self {
             ReadInner::Empty => {}
             ReadInner::Single(header) => {
@@ -513,7 +513,7 @@ impl Request {
         self.add(Header::Attribute(attr))
     }
 
-    pub(crate) fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    pub(crate) fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         for header in self.headers.iter() {
             header.validate()?;
         }
@@ -531,7 +531,7 @@ impl Request {
 }
 
 impl Header {
-    fn format(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    fn format(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         match self {
             Header::Read(x) => {
                 x.format(writer)?;
@@ -781,7 +781,7 @@ impl CommandHeaders {
         }
     }
 
-    pub(crate) fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    pub(crate) fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         for header in self.headers.iter() {
             header.validate()?;
         }
@@ -1229,7 +1229,8 @@ mod tests {
     #[test]
     fn read_of_group0_var0_leaves_the_cursor_untouched() {
         const G0V0: Variation = Variation::Group0(0);
-        let expected: Result<(), TaskErrorKind> = Err(BadEncoding::UndefinedVariation(G0V0).into());
+        let expected: Result<(), TaskErrorDetail> =
+            Err(BadEncoding::UndefinedVariation(G0V0).into());
 
         let valid = || ReadRequest::new().add_all_objects(Variation::Group60Var1);
         for request in [

@@ -9,8 +9,8 @@ use crate::app::parse::free_format::FreeFormatVariation;
 use crate::app::parse::parser::{ObjectHeader, Response};
 use crate::app::{FileStatus, FunctionCode, Group70Var5};
 use crate::master::completion::Completions;
-use crate::master::error::TaskErrorKind;
-use crate::master::file::FileErrorKind;
+use crate::master::error::TaskErrorDetail;
+use crate::master::file::FileErrorDetail;
 use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::MasterApplication;
 use crate::master::{BlockNumber, FileHandle, TaskType};
@@ -23,7 +23,7 @@ pub(crate) struct WriteBlockRequest {
 
 impl OneShotRequest for WriteBlockRequest {
     type Output = ();
-    type Error = FileErrorKind;
+    type Error = FileErrorDetail;
 
     fn function(&self) -> FunctionCode {
         FunctionCode::Write
@@ -33,7 +33,7 @@ impl OneShotRequest for WriteBlockRequest {
         TaskType::FileWriteBlock
     }
 
-    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         let obj = Group70Var5 {
             file_handle: self.handle.into(),
             block_number: self.block_number.wire_value(),
@@ -43,7 +43,7 @@ impl OneShotRequest for WriteBlockRequest {
         Ok(writer.write_free_format(&obj)?)
     }
 
-    fn parse(&self, response: Response<'_>) -> Result<(), FileErrorKind> {
+    fn parse(&self, response: Response<'_>) -> Result<(), FileErrorDetail> {
         let header = response.objects?.get_only_header()?;
 
         let obj = match header {
@@ -53,7 +53,7 @@ impl OneShotRequest for WriteBlockRequest {
                     "File WRITE response contains unexpected variation: {}",
                     header.variation()
                 );
-                return Err(TaskErrorKind::UnexpectedResponseHeaders.into());
+                return Err(TaskErrorDetail::UnexpectedResponseHeaders.into());
             }
         };
 
@@ -62,7 +62,7 @@ impl OneShotRequest for WriteBlockRequest {
                 "Unable to write file block (status code == {:?})",
                 obj.status_code
             );
-            return Err(FileErrorKind::BadStatus(obj.status_code));
+            return Err(FileErrorDetail::BadStatus(obj.status_code));
         }
 
         Ok(())

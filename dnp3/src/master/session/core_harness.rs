@@ -37,6 +37,7 @@
 //!
 //! [`POLLS_PER_INSTANT`]: crate::util::test_support::POLLS_PER_INSTANT
 
+use crate::link::LinkErrorMode;
 use std::collections::VecDeque;
 use std::pin::pin;
 use std::time::Duration;
@@ -46,10 +47,10 @@ use crate::app::{BufferSize, FunctionCode, Period, Permissions, Sequence, Timeou
 use crate::decode::{AppDecodeLevel, CoreDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::{ControlField, Header};
-use crate::link::{test_data, EndpointAddress, LinkConfig, LinkRole};
+use crate::link::{test_data, EndpointAddress, LinkRole};
 use crate::master::association::{AssociationConfig, AssociationMap};
 use crate::master::completion::Completions;
-use crate::master::error::{AssociationErrorKind, PollErrorKind, Refused};
+use crate::master::error::{AssociationErrorDetail, PollErrorDetail, Refused};
 use crate::master::poll::PollId;
 use crate::master::tasks::file::open::OpenFileRequest;
 use crate::master::test_fixtures::{fragment_addr, Slot, TestCompletions, TestSink};
@@ -152,10 +153,10 @@ pub(crate) struct Transmission {
 
 /// The time on the test clock `elapsed` after it started, as the core sees it
 fn at(elapsed: Duration) -> Now {
-    Now {
-        monotonic: MonotonicTime::from_elapsed(elapsed),
-        wall: WALL_EPOCH.checked_add(elapsed),
-    }
+    Now::new(
+        MonotonicTime::from_elapsed(elapsed),
+        WALL_EPOCH.checked_add(elapsed),
+    )
 }
 
 /// A master core with one association and its test clock
@@ -389,7 +390,7 @@ impl MasterHarness {
         &mut self,
         request: ReadRequest,
         period: Duration,
-    ) -> Result<PollId, PollErrorKind> {
+    ) -> Result<PollId, PollErrorDetail> {
         self.add_poll_to(self.address, request, period)
     }
 
@@ -400,7 +401,7 @@ impl MasterHarness {
         address: EndpointAddress,
         request: ReadRequest,
         period: Duration,
-    ) -> Result<PollId, PollErrorKind> {
+    ) -> Result<PollId, PollErrorDetail> {
         let added = self
             .core
             .add_poll(address, request, Period::saturating(period), self.now());
@@ -429,7 +430,7 @@ impl MasterHarness {
         address: EndpointAddress,
         config: AssociationConfig,
         app: TestApp,
-    ) -> Result<(), AssociationErrorKind> {
+    ) -> Result<(), AssociationErrorDetail> {
         let added = self
             .core
             .add_association(fragment_addr(address), config, app, self.now())
@@ -670,7 +671,7 @@ impl MasterHarness {
 
 /// How the master receives: a stream
 pub(super) fn stream() -> ReceiveConfig {
-    ReceiveConfig::stream(LinkConfig::test())
+    ReceiveConfig::stream(LinkErrorMode::Close)
 }
 
 /// The link frames that carry `fragment` from the outstation at `source` to the master, numbered

@@ -18,9 +18,9 @@ use crate::app::{
     FunctionCode, Iin, Iin1, Iin2, ObjectParseError, RetryStrategy, Sequence, Timestamp,
 };
 use crate::decode::DecodeLevel;
-use crate::link::{LinkConfig, LinkErrorMode};
+use crate::link::LinkErrorMode;
 use crate::master::association::{AssociationConfig, AssociationMap};
-use crate::master::error::{TaskErrorKind, TimeSyncErrorKind};
+use crate::master::error::{TaskErrorDetail, TimeSyncErrorDetail};
 use crate::master::session::core::MasterCore;
 use crate::master::session::core_harness::{create_association_with_time, MasterHarness};
 use crate::master::session::task::MasterTask;
@@ -32,7 +32,7 @@ use crate::master::{
 use crate::phys::PhysLayer;
 use crate::transport::real::reader::ReceiveConfig;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
-use crate::util::clock::{Now, TokioClock};
+use crate::util::clock::TokioClock;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::test_support::{named_case, watchdog};
 
@@ -193,7 +193,7 @@ fn auto_time_sync_without_system_time_reports_failure_and_retries_with_a_growing
         ),
         AssocInfoEvent::TaskFailure(
             TaskType::TimeSync,
-            TaskErrorKind::SystemTimeNotAvailable.into(),
+            TaskErrorDetail::SystemTimeNotAvailable.into(),
         ),
     ];
 
@@ -286,7 +286,7 @@ fn non_lan_time_sync_fails_without_a_write_if_the_delay_is_not_one_g52v2() {
         );
         assert_eq!(
             sync.take(),
-            Some(Err(TaskErrorKind::UnexpectedResponseHeaders.into())),
+            Some(Err(TaskErrorDetail::UnexpectedResponseHeaders.into())),
             "{objects:?}"
         );
     }
@@ -310,7 +310,7 @@ fn user_time_sync_timeout_is_reported_to_the_caller_and_not_retried() {
     harness.advance(SECOND);
     assert_eq!(
         sync.take(),
-        Some(Err(TaskErrorKind::ResponseTimeout.into()))
+        Some(Err(TaskErrorDetail::ResponseTimeout.into()))
     );
     harness.expect_silence_for(QUIET);
 }
@@ -324,7 +324,7 @@ fn user_time_sync_without_system_time_fails_without_scheduling_a_retry() {
     let sync = harness.synchronize_time(TimeSyncProcedure::Lan);
     assert_eq!(
         sync.take(),
-        Some(Err(TaskErrorKind::SystemTimeNotAvailable.into()))
+        Some(Err(TaskErrorDetail::SystemTimeNotAvailable.into()))
     );
 
     harness.expect_silence_for(QUIET);
@@ -346,7 +346,7 @@ fn user_time_sync_that_still_needs_time_fails_and_starts_the_auto_time_sync() {
     );
     assert_eq!(
         sync.take(),
-        Some(Err(TimeSyncErrorKind::StillNeedsTime.into()))
+        Some(Err(TimeSyncErrorDetail::StillNeedsTime.into()))
     );
 
     complete_time_sync(&mut harness, TimeSyncProcedure::Lan, &mut seq);
@@ -361,7 +361,7 @@ fn user_time_sync_that_still_needs_time_fails_and_starts_the_auto_time_sync() {
             ),
             AssocInfoEvent::TaskFailure(
                 TaskType::TimeSync,
-                TaskErrorKind::UnexpectedResponseHeaders.into()
+                TaskErrorDetail::UnexpectedResponseHeaders.into()
             ),
             AssocInfoEvent::TaskStart(
                 TaskType::TimeSync,
@@ -399,7 +399,7 @@ fn user_non_lan_time_sync_fails_with_the_cause_when_the_delay_measure_response_d
             let sync = harness.synchronize_time(TimeSyncProcedure::NonLan);
             harness.expect_write_and_respond(&delay_measure(seq), &response_with(seq, objects));
 
-            let err: TaskErrorKind = cause.into();
+            let err: TaskErrorDetail = cause.into();
             assert_eq!(sync.take(), Some(Err(err.into())));
             harness.expect_silence_for(QUIET);
             assert_eq!(
@@ -417,11 +417,11 @@ fn user_non_lan_time_sync_fails_with_the_cause_when_the_delay_measure_response_d
 // malformed, or objects that don't parse reported without their cause, for every procedure
 #[test]
 fn user_time_sync_fails_when_the_write_response_has_objects() {
-    let cases: [(&[u8], TaskErrorKind); 3] = [
+    let cases: [(&[u8], TaskErrorDetail); 3] = [
         // a g52v2 time delay
         (
             &[52, 2, 0x07, 1, 0x00, 0x00],
-            TaskErrorKind::UnexpectedResponseHeaders,
+            TaskErrorDetail::UnexpectedResponseHeaders,
         ),
         // a header cut short after its group
         (&[0x01], ObjectParseError::InsufficientBytes.into()),
@@ -665,11 +665,11 @@ async fn time_syncs_that_keep_failing_to_start_do_not_hold_up_handle_requests() 
         let clock = TokioClock::new();
         let channel_config = MasterChannelConfig::new(MasterConfig::new(MASTER))
             .decode_level(DecodeLevel::nothing());
-        let receive = ReceiveConfig::stream(LinkConfig::stream(LinkErrorMode::Discard));
+        let receive = ReceiveConfig::stream(LinkErrorMode::Discard);
         let mut core = MasterCore::new(&channel_config.master, receive, AssociationMap::new());
         for address in [OUTSTATION, OTHER] {
             let app = SlowFailures { slow: slow.clone() };
-            core.add_association(fragment_addr(address), config, app, Now::read(&clock))
+            core.add_association(fragment_addr(address), config, app, clock.read())
                 .unwrap();
             core.associations()
                 .get_mut(address)

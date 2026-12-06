@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::app::{FileStatus, FunctionCode, Group70Var4, Group70Var5, Sequence};
 use crate::master::association::AssociationConfig;
-use crate::master::error::TaskErrorKind;
+use crate::master::error::TaskErrorDetail;
 use crate::master::session::core_harness::{create_association, MasterHarness};
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::free_format_response;
@@ -126,7 +126,7 @@ pub(super) fn expect_failures<T, F>(
             let result = request(&mut harness, &response);
 
             assert_eq!(result.take().map(|x| x.map(|_| ())), Some(Err(error)));
-            let failed = Err(TaskErrorKind::UnexpectedResponseHeaders.into());
+            let failed = Err(TaskErrorDetail::UnexpectedResponseHeaders.into());
             assert_eq!(
                 harness.assoc_events.pop(),
                 task_events(task, function, failed)

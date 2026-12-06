@@ -5,8 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::{FileStatus, FunctionCode, Group70Var5, Sequence};
-use crate::master::error::TaskErrorKind;
-use crate::master::file::FileErrorKind;
+use crate::master::error::TaskErrorDetail;
+use crate::master::file::FileErrorDetail;
 use crate::master::session::core_harness::MasterHarness;
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::free_format_response;
@@ -68,17 +68,17 @@ fn close_fails_on_a_response_that_does_not_confirm_it() {
         (
             "wrong handle",
             super::file_status_response(0, OTHER_HANDLE, 0, 0, FileStatus::Success),
-            FileErrorKind::WrongHandle.into(),
+            FileErrorDetail::WrongHandle.into(),
         ),
         (
             "bad status",
             super::file_status_response(0, HANDLE, 0, 0, invalid),
-            FileErrorKind::BadStatus(invalid).into(),
+            FileErrorDetail::BadStatus(invalid).into(),
         ),
         (
             "wrong handle and bad status",
             super::file_status_response(0, OTHER_HANDLE, 0, 0, invalid),
-            FileErrorKind::WrongHandle.into(),
+            FileErrorDetail::WrongHandle.into(),
         ),
         (
             "unexpected variation",
@@ -90,7 +90,7 @@ fn close_fails_on_a_response_that_does_not_confirm_it() {
                     file_data: &[],
                 },
             ),
-            TaskErrorKind::UnexpectedResponseHeaders.into(),
+            TaskErrorDetail::UnexpectedResponseHeaders.into(),
         ),
     ];
     super::expect_failures(

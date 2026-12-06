@@ -762,7 +762,7 @@ impl From<FreezeInterval> for Group50Var2 {
 }
 
 /// Freeze operation type
-#[cfg_attr(not(feature = "ffi"), non_exhaustive)]
+#[non_exhaustive]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum FreezeType {
     /// Copy the current value of a counter to the associated point

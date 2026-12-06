@@ -20,7 +20,7 @@ use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::test_data;
 use crate::link::LinkErrorMode;
 use crate::master::association::AssociationConfig;
-use crate::master::error::{BadEncoding, TaskErrorKind};
+use crate::master::error::{BadEncoding, TaskErrorDetail};
 use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
 use crate::master::session::core_harness::{create_association, MasterHarness};
@@ -163,7 +163,7 @@ fn requests_beyond_the_queue_limit_fail_with_too_many_requests() {
     let rejected = harness.operate_no_ack(crob());
     assert_eq!(
         rejected.take(),
-        Some(Err(TaskErrorKind::TooManyRequests.into()))
+        Some(Err(TaskErrorDetail::TooManyRequests.into()))
     );
     assert_eq!(queued.take(), None);
 
@@ -201,13 +201,13 @@ fn operate_no_ack_fails_if_the_request_does_not_fit() {
     }
 
     let result = harness.operate_no_ack(builder.build());
-    assert_eq!(result.take(), Some(Err(TaskErrorKind::WriteError.into())));
+    assert_eq!(result.take(), Some(Err(TaskErrorDetail::WriteError.into())));
     harness.expect_nothing_sent();
     assert_eq!(
         harness.assoc_events.pop(),
         [
             AssocInfoEvent::TaskStart(TaskType::Command, NO_ACK, Sequence::new(0)),
-            AssocInfoEvent::TaskFailure(TaskType::Command, TaskErrorKind::WriteError.into()),
+            AssocInfoEvent::TaskFailure(TaskType::Command, TaskErrorDetail::WriteError.into()),
         ]
     );
 }
@@ -222,13 +222,13 @@ fn queued_operate_no_ack_fails_when_the_session_ends_and_one_made_after_is_refus
     let no_ack = harness.operate_no_ack(crob());
 
     harness.end_session(EndReason::Disabled);
-    assert_eq!(no_ack.take(), Some(Err(TaskErrorKind::Disabled.into())));
-    assert_eq!(blocker.take(), Some(Err(TaskErrorKind::Disabled.into())));
+    assert_eq!(no_ack.take(), Some(Err(TaskErrorDetail::Disabled.into())));
+    assert_eq!(blocker.take(), Some(Err(TaskErrorDetail::Disabled.into())));
 
     let refused = harness.operate_no_ack(crob());
     assert_eq!(
         refused.take(),
-        Some(Err(TaskErrorKind::NoConnection.into()))
+        Some(Err(TaskErrorDetail::NoConnection.into()))
     );
     harness.expect_nothing_sent();
 }
@@ -302,7 +302,7 @@ fn non_canonical_control_codes_are_rejected_before_anything_is_sent() {
     let mut harness = quiet_association();
 
     for code in non_canonical_codes() {
-        let expected: TaskErrorKind = BadEncoding::ControlCode(code).into();
+        let expected: TaskErrorDetail = BadEncoding::ControlCode(code).into();
 
         for mode in [CommandMode::DirectOperate, CommandMode::SelectBeforeOperate] {
             for headers in requests_containing(code) {
@@ -388,14 +388,14 @@ async fn operate_no_ack_fails_if_the_write_fails() {
         harness.io.write_error(ErrorKind::BrokenPipe);
         let result = harness.association.operate_no_ack(crob()).await;
         let err = IoFault::from(ErrorKind::BrokenPipe);
-        assert_eq!(result, Err(TaskErrorKind::Io(err).into()));
+        assert_eq!(result, Err(TaskErrorDetail::Io(err).into()));
 
         assert_eq!(harness.session.await.unwrap().0, RunError::Io(err));
         assert_eq!(
             info.pop(),
             [
                 AssocInfoEvent::TaskStart(TaskType::Command, NO_ACK, Sequence::new(0)),
-                AssocInfoEvent::TaskFailure(TaskType::Command, TaskErrorKind::Io(err).into()),
+                AssocInfoEvent::TaskFailure(TaskType::Command, TaskErrorDetail::Io(err).into()),
             ]
         );
     })
@@ -428,11 +428,14 @@ async fn disabling_fails_the_queued_operate_no_ack_and_one_made_while_disabled_i
 
         harness.master.disable().await.unwrap();
         assert_eq!(harness.respawn().await, RunError::Stop(StopReason::Disable));
-        assert_eq!(no_ack.try_recv(), Ok(Err(TaskErrorKind::Disabled.into())));
-        assert_eq!(blocker.await.unwrap(), Err(TaskErrorKind::Disabled.into()));
+        assert_eq!(no_ack.try_recv(), Ok(Err(TaskErrorDetail::Disabled.into())));
+        assert_eq!(
+            blocker.await.unwrap(),
+            Err(TaskErrorDetail::Disabled.into())
+        );
 
         let refused = harness.association.operate_no_ack(crob()).await;
-        assert_eq!(refused, Err(TaskErrorKind::NoConnection.into()));
+        assert_eq!(refused, Err(TaskErrorDetail::NoConnection.into()));
     })
     .await;
 }

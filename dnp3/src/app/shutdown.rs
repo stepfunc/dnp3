@@ -6,6 +6,6 @@
 
 /// Indicates that a task has been shut down
 #[non_exhaustive]
-#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, thiserror::Error)]
 #[error("request could not be completed because the task has shut down")]
 pub struct Shutdown;

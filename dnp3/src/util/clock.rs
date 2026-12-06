@@ -54,39 +54,14 @@ pub(crate) struct Now {
 }
 
 impl Now {
-    /// Read `clock`
-    pub(crate) fn read<C: MonotonicClock>(clock: &C) -> Self {
-        Self {
-            monotonic: clock.now(),
-            wall: clock.wall_time(),
-        }
+    /// The time `monotonic` on the driver's monotonic clock, and `wall` on its wall clock, if it
+    /// has one
+    pub(crate) const fn new(monotonic: MonotonicTime, wall: Option<Timestamp>) -> Self {
+        Self { monotonic, wall }
     }
 }
 
-/// Monotonic time source for protocol state machines.
-pub(crate) trait MonotonicClock {
-    /// Current monotonic time.
-    fn now(&self) -> MonotonicTime;
-
-    /// The wall-clock time a master synchronizes outstations to, or `None` if this clock has none
-    fn wall_time(&self) -> Option<Timestamp> {
-        None
-    }
-}
-
-// a method left to its default would ignore the borrowed clock's own, such as its wall time
-#[deny(clippy::missing_trait_methods)]
-impl<C: MonotonicClock + ?Sized> MonotonicClock for &C {
-    fn now(&self) -> MonotonicTime {
-        (**self).now()
-    }
-
-    fn wall_time(&self) -> Option<Timestamp> {
-        (**self).wall_time()
-    }
-}
-
-/// [`MonotonicClock`] backed by [`tokio::time::Instant`], capturing its epoch once at creation.
+/// Monotonic clock backed by [`tokio::time::Instant`], capturing its epoch once at creation.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct TokioClock {
     epoch: tokio::time::Instant,
@@ -128,14 +103,20 @@ impl TokioClock {
     }
 }
 
-impl MonotonicClock for TokioClock {
-    fn now(&self) -> MonotonicTime {
+impl TokioClock {
+    /// The current monotonic time
+    pub(crate) fn now(&self) -> MonotonicTime {
         self.elapsed(tokio::time::Instant::now())
     }
 
     /// The system time, or `None` if it can't be represented as a timestamp
-    fn wall_time(&self) -> Option<Timestamp> {
+    pub(crate) fn wall_time(&self) -> Option<Timestamp> {
         Timestamp::try_from_system_time(SystemTime::now())
+    }
+
+    /// Read the clock: its monotonic time and the system time
+    pub(crate) fn read(&self) -> Now {
+        Now::new(self.now(), self.wall_time())
     }
 }
 
@@ -188,12 +169,6 @@ mod tests {
         tokio::time::advance(Duration::from_secs(12)).await;
         assert_eq!(
             clock.now(),
-            MonotonicTime::from_elapsed(Duration::from_secs(12))
-        );
-
-        let clock_ref: &dyn MonotonicClock = &clock;
-        assert_eq!(
-            clock_ref.now(),
             MonotonicTime::from_elapsed(Duration::from_secs(12))
         );
 

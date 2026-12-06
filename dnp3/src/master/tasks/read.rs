@@ -6,7 +6,7 @@
 
 use crate::app::format::write::HeaderWriter;
 use crate::master::completion::{Complete, Completions};
-use crate::master::error::{TaskError, TaskErrorKind};
+use crate::master::error::{TaskError, TaskErrorDetail};
 use crate::master::request::ReadRequest;
 use crate::master::tasks::{ReadTask, Task, TaskSink};
 use crate::master::MasterApplication;
@@ -48,11 +48,11 @@ impl<R, D: Complete<Result<(), TaskError>>> SingleReadTask<R, D> {
         }
     }
 
-    pub(crate) fn format(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    pub(crate) fn format(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         self.request.format(writer)
     }
 
-    pub(crate) fn on_task_error(self, err: TaskErrorKind) {
+    pub(crate) fn on_task_error(self, err: TaskErrorDetail) {
         self.done.complete(Err(err.into()))
     }
 

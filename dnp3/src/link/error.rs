@@ -84,12 +84,6 @@ impl From<BadWrite> for LinkFault {
     }
 }
 
-impl From<scursor::WriteError> for LinkFault {
-    fn from(_: scursor::WriteError) -> Self {
-        LogicError::Write.into()
-    }
-}
-
 impl std::fmt::Display for FrameError {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {

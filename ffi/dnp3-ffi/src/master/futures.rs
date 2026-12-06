@@ -5,7 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::{ffi, FileInfoIterator};
-use dnp3::ffi::{shutdown, FileErrorClass};
+use dnp3::ffi::shutdown;
+use dnp3::master::FileErrorKind;
 use dnp3::master::*;
 use std::ffi::CString;
 use std::time::Duration;
@@ -241,14 +242,16 @@ impl From<dnp3::app::PermissionSet> for ffi::PermissionSet {
 
 impl From<FileError> for ffi::FileError {
     fn from(value: FileError) -> Self {
-        match FileErrorClass::from(value) {
-            FileErrorClass::BadStatus => ffi::FileError::BadStatus,
-            FileErrorClass::NoPermission => ffi::FileError::NoPermission,
-            FileErrorClass::BadBlockNum => ffi::FileError::BadBlockNum,
-            FileErrorClass::AbortByUser => ffi::FileError::AbortByUser,
-            FileErrorClass::MaxLengthExceeded => ffi::FileError::MaxLengthExceeded,
-            FileErrorClass::Task(x) => x.into(),
-            FileErrorClass::WrongHandle => ffi::FileError::WrongHandle,
+        match value.kind() {
+            FileErrorKind::BadStatus => ffi::FileError::BadStatus,
+            FileErrorKind::NoPermission => ffi::FileError::NoPermission,
+            FileErrorKind::BadBlockNum => ffi::FileError::BadBlockNum,
+            FileErrorKind::AbortByUser => ffi::FileError::AbortByUser,
+            FileErrorKind::MaxLengthExceeded => ffi::FileError::MaxLengthExceeded,
+            FileErrorKind::Task(x) => x.into(),
+            FileErrorKind::WrongHandle => ffi::FileError::WrongHandle,
+            // a kind added before the bindings have a value for it
+            _ => ffi::FileError::NoConnection,
         }
     }
 }

@@ -288,7 +288,7 @@ impl<'a, I> PrefixedVariation<'a, I> where I : Index {
         matches!(self, PrefixedVariation::Group2Var3(_) | PrefixedVariation::Group4Var3(_))
     }
     
-    pub(crate) fn format_objects(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+    pub(crate) fn format_objects(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         match self {
             PrefixedVariation::Group0(attr) => attr.format(f),
             PrefixedVariation::Group2Var1(seq) => format_prefixed_items(f, seq.iter()),

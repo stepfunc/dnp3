@@ -154,7 +154,8 @@ pub(crate) async fn wait_for_retry<S: RoleSession>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::link::LinkConfig;
+    use crate::link::LinkErrorMode;
+
     use crate::master::test_fixtures::NullHandler;
     use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
     use crate::transport::real::reader::ReceiveConfig;
@@ -165,7 +166,7 @@ mod tests {
         let (channel, rx) = MasterChannel::<NullHandler>::create(DEFAULT_QUEUE_SIZE);
         let mut session = MasterTask::new(
             Enabled::Yes,
-            ReceiveConfig::stream(LinkConfig::test()),
+            ReceiveConfig::stream(LinkErrorMode::Close),
             MasterChannelConfig::new(MasterConfig::new(EndpointAddress::raw(1))),
             rx,
         );

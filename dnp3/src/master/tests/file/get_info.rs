@@ -8,8 +8,8 @@ use crate::app::{
     FileStatus, FileType, FunctionCode, Group70Var2, Group70Var7, PermissionSet, Permissions,
     Sequence, Timestamp,
 };
-use crate::master::error::TaskErrorKind;
-use crate::master::file::FileErrorKind;
+use crate::master::error::TaskErrorDetail;
+use crate::master::file::FileErrorDetail;
 use crate::master::session::core_harness::MasterHarness;
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::free_format_response;
@@ -76,12 +76,12 @@ fn get_info_fails_on_a_response_without_the_information() {
         (
             "status object reporting failure",
             super::file_status_response(0, 0, 0, 0, not_found),
-            FileErrorKind::BadStatus(not_found).into(),
+            FileErrorDetail::BadStatus(not_found).into(),
         ),
         (
             "status object reporting success",
             super::file_status_response(0, 0, 0, 0, FileStatus::Success),
-            FileErrorKind::BadStatus(FileStatus::Success).into(),
+            FileErrorDetail::BadStatus(FileStatus::Success).into(),
         ),
         (
             "unexpected variation",
@@ -93,7 +93,7 @@ fn get_info_fails_on_a_response_without_the_information() {
                     password: "",
                 },
             ),
-            TaskErrorKind::UnexpectedResponseHeaders.into(),
+            TaskErrorDetail::UnexpectedResponseHeaders.into(),
         ),
     ];
     super::expect_failures(

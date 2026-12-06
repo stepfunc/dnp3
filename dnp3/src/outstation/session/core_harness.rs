@@ -29,6 +29,7 @@
 //!
 //! [`POLLS_PER_INSTANT`]: crate::util::test_support::POLLS_PER_INSTANT
 
+use crate::link::LinkErrorMode;
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::pin::pin;
@@ -41,7 +42,7 @@ use crate::app::control::CommandStatus;
 use crate::decode::{AppDecodeLevel, CoreDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::BroadcastConfirmMode;
-use crate::link::{EndpointAddress, LinkConfig, LinkRole};
+use crate::link::{EndpointAddress, LinkRole};
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{Database, DatabaseAccess, DatabaseConfig, DatabaseOwner};
 use crate::outstation::tests::harness::{
@@ -157,10 +158,7 @@ fn read_clock(data: &Mutex<ApplicationData>) -> MonotonicTime {
 
 /// `time` as the core sees it: the outstation never reads the wall time
 fn at(time: MonotonicTime) -> Now {
-    Now {
-        monotonic: time,
-        wall: None,
-    }
+    Now::new(time, None)
 }
 
 impl CoreHarness {
@@ -185,7 +183,7 @@ impl CoreHarness {
         let max_read_selection = database.with_database(|db| db.max_read_selection());
         let mut core = OutstationCore::new(
             &config,
-            ReceiveConfig::stream(LinkConfig::test()),
+            ReceiveConfig::stream(LinkErrorMode::Close),
             PhysAddr::NONE,
             database,
             max_read_selection,

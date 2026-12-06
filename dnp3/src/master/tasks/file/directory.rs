@@ -8,7 +8,7 @@ use scursor::ReadCursor;
 
 use crate::app::{Group70Var7, ObjectParseError};
 use crate::master::completion::Complete;
-use crate::master::file::FileErrorKind;
+use crate::master::file::FileErrorDetail;
 use crate::master::{FileError, FileInfo};
 
 /// What a directory read reports to its requester
@@ -45,7 +45,7 @@ impl<D: Complete<DirectoryResult>> DirectoryReader<D> {
         fn read_entries<'a>(
             data: &'a [u8],
             mut each: impl FnMut(Group70Var7<'a>),
-        ) -> Result<(), FileErrorKind> {
+        ) -> Result<(), FileErrorDetail> {
             let mut cursor = ReadCursor::new(data);
             while !cursor.is_empty() {
                 match Group70Var7::read(&mut cursor) {
@@ -59,7 +59,7 @@ impl<D: Complete<DirectoryResult>> DirectoryReader<D> {
             Ok(())
         }
 
-        fn parse(data: &[u8]) -> Result<Vec<FileInfo>, FileErrorKind> {
+        fn parse(data: &[u8]) -> Result<Vec<FileInfo>, FileErrorDetail> {
             // every entry is read before any is converted, so a rejected directory allocates
             // nothing
             let mut count: usize = 0;

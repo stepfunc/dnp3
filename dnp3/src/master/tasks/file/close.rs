@@ -8,8 +8,8 @@ use crate::app::format::write::HeaderWriter;
 use crate::app::parse::parser::Response;
 use crate::app::FunctionCode;
 use crate::master::completion::Completions;
-use crate::master::error::TaskErrorKind;
-use crate::master::file::FileErrorKind;
+use crate::master::error::TaskErrorDetail;
+use crate::master::file::FileErrorDetail;
 use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::MasterApplication;
 use crate::master::{FileHandle, TaskType};
@@ -20,7 +20,7 @@ pub(crate) struct CloseFileRequest {
 
 impl OneShotRequest for CloseFileRequest {
     type Output = ();
-    type Error = FileErrorKind;
+    type Error = FileErrorDetail;
 
     fn function(&self) -> FunctionCode {
         FunctionCode::CloseFile
@@ -30,11 +30,11 @@ impl OneShotRequest for CloseFileRequest {
         TaskType::FileClose
     }
 
-    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         Ok(super::write_close(self.handle, writer)?)
     }
 
-    fn parse(&self, response: Response<'_>) -> Result<(), FileErrorKind> {
+    fn parse(&self, response: Response<'_>) -> Result<(), FileErrorDetail> {
         super::check_close_response(self.handle, response.objects?.get_only_header()?)
     }
 

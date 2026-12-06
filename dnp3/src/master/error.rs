@@ -18,10 +18,30 @@ use crate::util::end::{EndReason, IoFault};
 /// Errors that can occur when adding an association
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
-pub struct AssociationError(pub(crate) AssociationErrorKind);
+pub struct AssociationError(pub(crate) AssociationErrorDetail);
+
+/// What kind of [`AssociationError`] occurred
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AssociationErrorKind {
+    /// The master has shut down
+    Shutdown,
+    /// The master already has an association with the address
+    DuplicateAddress,
+}
+
+impl AssociationError {
+    /// What kind of error this is
+    pub fn kind(&self) -> AssociationErrorKind {
+        match self.0 {
+            AssociationErrorDetail::Shutdown => AssociationErrorKind::Shutdown,
+            AssociationErrorDetail::DuplicateAddress(_) => AssociationErrorKind::DuplicateAddress,
+        }
+    }
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum AssociationErrorKind {
+pub(crate) enum AssociationErrorDetail {
     /// Master task has shutdown
     #[error("operation failed b/c the master has been shutdown")]
     Shutdown,
@@ -47,10 +67,77 @@ pub(crate) enum BadEncoding {
 /// Errors that can occur while executing a master task
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
-pub struct TaskError(pub(crate) TaskErrorKind);
+pub struct TaskError(pub(crate) TaskErrorDetail);
+
+/// What kind of [`TaskError`] occurred
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TaskErrorKind {
+    /// Too many user requests are queued
+    TooManyRequests,
+    /// There is no connection, or it failed at the link or transport layer
+    NoConnection,
+    /// The objects of the response use an encoding the master doesn't support
+    UnsupportedResponse,
+    /// The response is malformed or doesn't match the request
+    BadResponse,
+    /// The objects of the response use a qualifier the master doesn't support, or one that is
+    /// invalid
+    UnsupportedOrBadResponse,
+    /// No response was received within the timeout
+    ResponseTimeout,
+    /// The request doesn't fit in the transmit buffer
+    WriteError,
+    /// The association was removed, or doesn't exist
+    AssociationRemoved,
+    /// The master has shut down
+    Shutdown,
+    /// The request's data can't be encoded
+    BadEncoding,
+    /// The outstation rejected the request with IIN2 error bits
+    IinError,
+    /// The master had no system time to synchronize the outstation with
+    SystemTimeNotAvailable,
+}
+
+impl TaskError {
+    /// What kind of error this is
+    pub fn kind(&self) -> TaskErrorKind {
+        self.0.kind()
+    }
+}
+
+impl TaskErrorDetail {
+    /// What kind of task error this is
+    pub(crate) fn kind(self) -> TaskErrorKind {
+        match self {
+            Self::TooManyRequests => TaskErrorKind::TooManyRequests,
+            Self::Link(_) | Self::Io(_) | Self::Transport | Self::NoConnection | Self::Disabled => {
+                TaskErrorKind::NoConnection
+            }
+            Self::MalformedResponse(err) => match err.cause() {
+                ParseErrorCause::Unsupported => TaskErrorKind::UnsupportedResponse,
+                ParseErrorCause::Invalid => TaskErrorKind::BadResponse,
+                ParseErrorCause::UnsupportedOrInvalid => TaskErrorKind::UnsupportedOrBadResponse,
+            },
+            Self::UnexpectedResponseHeaders
+            | Self::NonFinWithoutCon
+            | Self::NeverReceivedFir
+            | Self::UnexpectedFir
+            | Self::MultiFragmentResponse => TaskErrorKind::BadResponse,
+            Self::ResponseTimeout => TaskErrorKind::ResponseTimeout,
+            Self::WriteError => TaskErrorKind::WriteError,
+            Self::NoSuchAssociation(_) => TaskErrorKind::AssociationRemoved,
+            Self::Shutdown => TaskErrorKind::Shutdown,
+            Self::BadEncoding(_) => TaskErrorKind::BadEncoding,
+            Self::RejectedByIin2(_) => TaskErrorKind::IinError,
+            Self::SystemTimeNotAvailable => TaskErrorKind::SystemTimeNotAvailable,
+        }
+    }
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum TaskErrorKind {
+pub(crate) enum TaskErrorDetail {
     /// There are too many user requests queued
     #[error("the number of queued user requests has reached the configured limit")]
     TooManyRequests,
@@ -113,7 +200,7 @@ pub(crate) enum TaskErrorKind {
     SystemTimeNotAvailable,
 }
 
-/// How a [`TaskErrorKind::MalformedResponse`] describes the response, by the parse error's cause
+/// How a [`TaskErrorDetail::MalformedResponse`] describes the response, by the parse error's cause
 fn response_content(cause: ParseErrorCause) -> &'static str {
     match cause {
         ParseErrorCause::Unsupported => "unsupported response content",
@@ -125,10 +212,33 @@ fn response_content(cause: ParseErrorCause) -> &'static str {
 /// Errors that can occur when adding/modifying polls
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
-pub struct PollError(pub(crate) PollErrorKind);
+pub struct PollError(pub(crate) PollErrorDetail);
+
+/// What kind of [`PollError`] occurred
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PollErrorKind {
+    /// The master has shut down
+    Shutdown,
+    /// The master has no association with the address
+    NoSuchAssociation,
+    /// The association has no poll with the id: it was removed, or belongs to another association
+    NoSuchPoll,
+}
+
+impl PollError {
+    /// What kind of error this is
+    pub fn kind(&self) -> PollErrorKind {
+        match self.0 {
+            PollErrorDetail::Shutdown => PollErrorKind::Shutdown,
+            PollErrorDetail::NoSuchAssociation(_) => PollErrorKind::NoSuchAssociation,
+            PollErrorDetail::NoSuchPoll(_) => PollErrorKind::NoSuchPoll,
+        }
+    }
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum PollErrorKind {
+pub(crate) enum PollErrorDetail {
     /// the master task has shutdown
     #[error("operation failed b/c the master has been shutdown")]
     Shutdown,
@@ -136,7 +246,7 @@ pub(crate) enum PollErrorKind {
     #[error("no association with address: {0}")]
     NoSuchAssociation(EndpointAddress),
     /// the association has no poll with this id: it was removed, or belongs to another association
-    #[error("association {} has no poll {}", .0.address, .0.serial)]
+    #[error("association {} has no poll {}", .0.address(), .0.serial())]
     NoSuchPoll(PollId),
 }
 
@@ -154,11 +264,11 @@ pub(crate) enum Refused {
 
 impl Refused {
     /// The error a request to `address` refused for this reason fails with
-    pub(crate) fn task_error(self, address: EndpointAddress) -> TaskErrorKind {
+    pub(crate) fn task_error(self, address: EndpointAddress) -> TaskErrorDetail {
         match self {
-            Self::NoSuchAssociation => TaskErrorKind::NoSuchAssociation(address),
-            Self::NoConnection => TaskErrorKind::NoConnection,
-            Self::TooManyRequests => TaskErrorKind::TooManyRequests,
+            Self::NoSuchAssociation => TaskErrorDetail::NoSuchAssociation(address),
+            Self::NoConnection => TaskErrorDetail::NoConnection,
+            Self::TooManyRequests => TaskErrorDetail::TooManyRequests,
         }
     }
 }
@@ -186,13 +296,44 @@ pub(crate) enum CommandResponseError {
 /// Parent error type for time sync tasks
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
-pub struct TimeSyncError(pub(crate) TimeSyncErrorKind);
+pub struct TimeSyncError(pub(crate) TimeSyncErrorDetail);
+
+/// What kind of [`TimeSyncError`] occurred
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TimeSyncErrorKind {
+    /// A clock rollback was detected
+    ClockRollback,
+    /// The time delay the outstation reported exceeded the response delay
+    BadOutstationTimeDelay,
+    /// The time calculation would overflow its representation
+    Overflow,
+    /// The outstation didn't clear its NEED_TIME bit
+    StillNeedsTime,
+    /// The task failed
+    Task(TaskErrorKind),
+}
+
+impl TimeSyncError {
+    /// What kind of error this is
+    pub fn kind(&self) -> TimeSyncErrorKind {
+        match self.0 {
+            TimeSyncErrorDetail::Task(err) => TimeSyncErrorKind::Task(err.kind()),
+            TimeSyncErrorDetail::ClockRollback => TimeSyncErrorKind::ClockRollback,
+            TimeSyncErrorDetail::BadOutstationTimeDelay(_) => {
+                TimeSyncErrorKind::BadOutstationTimeDelay
+            }
+            TimeSyncErrorDetail::Overflow => TimeSyncErrorKind::Overflow,
+            TimeSyncErrorDetail::StillNeedsTime => TimeSyncErrorKind::StillNeedsTime,
+        }
+    }
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum TimeSyncErrorKind {
+pub(crate) enum TimeSyncErrorDetail {
     /// Error occurred during task execution
     #[error("{0}")]
-    Task(TaskErrorKind),
+    Task(TaskErrorDetail),
     /// Clock rollback was detected
     #[error("detected a clock rollback")]
     ClockRollback,
@@ -210,13 +351,43 @@ pub(crate) enum TimeSyncErrorKind {
 /// Parent error type for command tasks
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
-pub struct CommandError(pub(crate) CommandErrorKind);
+pub struct CommandError(pub(crate) CommandErrorDetail);
+
+/// What kind of [`CommandError`] occurred
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CommandErrorKind {
+    /// The outstation returned a command status other than success
+    BadStatus,
+    /// The headers or values of the response don't echo the request
+    HeaderMismatch,
+    /// The task failed
+    Task(TaskErrorKind),
+}
+
+impl CommandError {
+    /// What kind of error this is
+    pub fn kind(&self) -> CommandErrorKind {
+        match self.0 {
+            CommandErrorDetail::Task(err) => CommandErrorKind::Task(err.kind()),
+            CommandErrorDetail::Response(CommandResponseError::BadStatus(_)) => {
+                CommandErrorKind::BadStatus
+            }
+            CommandErrorDetail::Response(
+                CommandResponseError::HeaderCountMismatch
+                | CommandResponseError::HeaderTypeMismatch
+                | CommandResponseError::ObjectCountMismatch
+                | CommandResponseError::ObjectValueMismatch,
+            ) => CommandErrorKind::HeaderMismatch,
+        }
+    }
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum CommandErrorKind {
+pub(crate) enum CommandErrorDetail {
     /// Failed b/c of a generic task execution error
     #[error("{0}")]
-    Task(TaskErrorKind),
+    Task(TaskErrorDetail),
     /// Failed b/c of an unexpected response to Select, Operate, or DirectOperate
     #[error("{0}")]
     Response(CommandResponseError),
@@ -226,20 +397,20 @@ impl CommandError {
     /// Returns the command status if the outstation rejected a command with a non-success status
     pub fn command_status(&self) -> Option<CommandStatus> {
         match self.0 {
-            CommandErrorKind::Response(CommandResponseError::BadStatus(status)) => Some(status),
-            CommandErrorKind::Task(_) | CommandErrorKind::Response(_) => None,
+            CommandErrorDetail::Response(CommandResponseError::BadStatus(status)) => Some(status),
+            CommandErrorDetail::Task(_) | CommandErrorDetail::Response(_) => None,
         }
     }
 }
 
-impl From<AssociationErrorKind> for AssociationError {
-    fn from(kind: AssociationErrorKind) -> Self {
+impl From<AssociationErrorDetail> for AssociationError {
+    fn from(kind: AssociationErrorDetail) -> Self {
         Self(kind)
     }
 }
 
-impl From<TaskErrorKind> for TaskError {
-    fn from(kind: TaskErrorKind) -> Self {
+impl From<TaskErrorDetail> for TaskError {
+    fn from(kind: TaskErrorDetail) -> Self {
         Self(kind)
     }
 }
@@ -256,14 +427,14 @@ impl From<BadEncoding> for TaskError {
     }
 }
 
-impl From<PollErrorKind> for PollError {
-    fn from(kind: PollErrorKind) -> Self {
+impl From<PollErrorDetail> for PollError {
+    fn from(kind: PollErrorDetail) -> Self {
         Self(kind)
     }
 }
 
-impl From<CommandErrorKind> for CommandError {
-    fn from(kind: CommandErrorKind) -> Self {
+impl From<CommandErrorDetail> for CommandError {
+    fn from(kind: CommandErrorDetail) -> Self {
         Self(kind)
     }
 }
@@ -274,148 +445,149 @@ impl From<CommandResponseError> for CommandError {
     }
 }
 
-impl From<TaskErrorKind> for CommandError {
-    fn from(err: TaskErrorKind) -> Self {
+impl From<TaskErrorDetail> for CommandError {
+    fn from(err: TaskErrorDetail) -> Self {
         Self(err.into())
     }
 }
 
-impl From<TimeSyncErrorKind> for TimeSyncError {
-    fn from(kind: TimeSyncErrorKind) -> Self {
+impl From<TimeSyncErrorDetail> for TimeSyncError {
+    fn from(kind: TimeSyncErrorDetail) -> Self {
         Self(kind)
     }
 }
 
-impl From<TaskErrorKind> for TimeSyncError {
-    fn from(err: TaskErrorKind) -> Self {
+impl From<TaskErrorDetail> for TimeSyncError {
+    fn from(err: TaskErrorDetail) -> Self {
         Self(err.into())
     }
 }
 
-impl From<BadEncoding> for TaskErrorKind {
+impl From<BadEncoding> for TaskErrorDetail {
     fn from(err: BadEncoding) -> Self {
-        TaskErrorKind::BadEncoding(err)
+        TaskErrorDetail::BadEncoding(err)
     }
 }
 
-impl From<AttrWriteError> for TaskErrorKind {
+impl From<AttrWriteError> for TaskErrorDetail {
     fn from(value: AttrWriteError) -> Self {
         match value {
-            AttrWriteError::Cursor => TaskErrorKind::WriteError,
+            AttrWriteError::Cursor => TaskErrorDetail::WriteError,
             AttrWriteError::BadAttribute(x) => BadEncoding::Attribute(x).into(),
         }
     }
 }
 
-impl From<scursor::WriteError> for TaskErrorKind {
+impl From<scursor::WriteError> for TaskErrorDetail {
     fn from(_: scursor::WriteError) -> Self {
-        TaskErrorKind::WriteError
+        TaskErrorDetail::WriteError
     }
 }
 
-impl From<EndReason> for TaskErrorKind {
+impl From<EndReason> for TaskErrorDetail {
     fn from(reason: EndReason) -> Self {
         match reason {
-            EndReason::Disabled => TaskErrorKind::Disabled,
-            EndReason::Shutdown => TaskErrorKind::Shutdown,
-            EndReason::Link(fault) => TaskErrorKind::Link(fault),
-            EndReason::Io(fault) => TaskErrorKind::Io(fault),
+            EndReason::Disconnected => TaskErrorDetail::NoConnection,
+            EndReason::Disabled => TaskErrorDetail::Disabled,
+            EndReason::Shutdown => TaskErrorDetail::Shutdown,
+            EndReason::Link(fault) => TaskErrorDetail::Link(fault),
+            EndReason::Io(fault) => TaskErrorDetail::Io(fault),
         }
     }
 }
 
-impl From<TransportResponseError> for TaskErrorKind {
+impl From<TransportResponseError> for TaskErrorDetail {
     fn from(_: TransportResponseError) -> Self {
-        TaskErrorKind::Transport
+        TaskErrorDetail::Transport
     }
 }
 
-impl From<ObjectParseError> for TaskErrorKind {
+impl From<ObjectParseError> for TaskErrorDetail {
     fn from(err: ObjectParseError) -> Self {
-        TaskErrorKind::MalformedResponse(err)
+        TaskErrorDetail::MalformedResponse(err)
     }
 }
 
-impl From<SingleHeaderError> for TaskErrorKind {
+impl From<SingleHeaderError> for TaskErrorDetail {
     fn from(err: SingleHeaderError) -> Self {
         match err {
-            SingleHeaderError::BadParse(err) => TaskErrorKind::MalformedResponse(err),
+            SingleHeaderError::BadParse(err) => TaskErrorDetail::MalformedResponse(err),
             SingleHeaderError::NoHeaders | SingleHeaderError::MoreThanOneHeader => {
-                TaskErrorKind::UnexpectedResponseHeaders
+                TaskErrorDetail::UnexpectedResponseHeaders
             }
         }
     }
 }
 
-impl From<NoAssociation> for TaskErrorKind {
+impl From<NoAssociation> for TaskErrorDetail {
     fn from(x: NoAssociation) -> Self {
-        TaskErrorKind::NoSuchAssociation(x.address)
+        TaskErrorDetail::NoSuchAssociation(x.address)
     }
 }
 
-impl From<NoAssociation> for PollErrorKind {
+impl From<NoAssociation> for PollErrorDetail {
     fn from(x: NoAssociation) -> Self {
-        PollErrorKind::NoSuchAssociation(x.address)
+        PollErrorDetail::NoSuchAssociation(x.address)
     }
 }
 
-impl From<CommandResponseError> for CommandErrorKind {
+impl From<CommandResponseError> for CommandErrorDetail {
     fn from(err: CommandResponseError) -> Self {
-        CommandErrorKind::Response(err)
+        CommandErrorDetail::Response(err)
     }
 }
 
-impl From<TaskErrorKind> for CommandErrorKind {
-    fn from(err: TaskErrorKind) -> Self {
-        CommandErrorKind::Task(err)
+impl From<TaskErrorDetail> for CommandErrorDetail {
+    fn from(err: TaskErrorDetail) -> Self {
+        CommandErrorDetail::Task(err)
     }
 }
 
 impl From<TaskError> for CommandError {
     fn from(err: TaskError) -> Self {
-        CommandError(CommandErrorKind::Task(err.0))
+        CommandError(CommandErrorDetail::Task(err.0))
     }
 }
 
-impl From<TaskErrorKind> for TimeSyncErrorKind {
-    fn from(err: TaskErrorKind) -> Self {
-        TimeSyncErrorKind::Task(err)
+impl From<TaskErrorDetail> for TimeSyncErrorDetail {
+    fn from(err: TaskErrorDetail) -> Self {
+        TimeSyncErrorDetail::Task(err)
     }
 }
 
 impl From<TaskError> for TimeSyncError {
     fn from(err: TaskError) -> Self {
-        TimeSyncError(TimeSyncErrorKind::Task(err.0))
+        TimeSyncError(TimeSyncErrorDetail::Task(err.0))
     }
 }
 
 impl From<Shutdown> for AssociationError {
     fn from(_: Shutdown) -> Self {
-        AssociationError(AssociationErrorKind::Shutdown)
+        AssociationError(AssociationErrorDetail::Shutdown)
     }
 }
 
 impl From<Shutdown> for TaskError {
     fn from(_: Shutdown) -> Self {
-        TaskError(TaskErrorKind::Shutdown)
+        TaskError(TaskErrorDetail::Shutdown)
     }
 }
 
 impl From<Shutdown> for CommandError {
     fn from(_: Shutdown) -> Self {
-        TaskErrorKind::Shutdown.into()
+        TaskErrorDetail::Shutdown.into()
     }
 }
 
 impl From<Shutdown> for TimeSyncError {
     fn from(_: Shutdown) -> Self {
-        TaskErrorKind::Shutdown.into()
+        TaskErrorDetail::Shutdown.into()
     }
 }
 
 impl From<Shutdown> for PollError {
     fn from(_: Shutdown) -> Self {
-        PollError(PollErrorKind::Shutdown)
+        PollError(PollErrorDetail::Shutdown)
     }
 }
 
@@ -424,6 +596,8 @@ mod test {
     use super::*;
     use crate::app::variations::Variation;
     use crate::app::QualifierCode;
+    use crate::link::error::FrameError;
+    use crate::link::error::ParseError;
 
     #[test]
     fn command_status_accessor_returns_status_only_for_bad_status() {
@@ -437,7 +611,7 @@ mod test {
         let mismatch: CommandError = CommandResponseError::HeaderCountMismatch.into();
         assert_eq!(mismatch.command_status(), None);
 
-        let task_err: CommandError = TaskErrorKind::ResponseTimeout.into();
+        let task_err: CommandError = TaskErrorDetail::ResponseTimeout.into();
         assert_eq!(task_err.command_status(), None);
     }
 
@@ -462,6 +636,56 @@ mod test {
         assert_eq!(
             malformed.to_string(),
             "malformed response: insufficient bytes for object header"
+        );
+    }
+
+    #[test]
+    fn a_task_failed_by_an_io_error_is_no_connection() {
+        let err = TaskError(TaskErrorDetail::Io(IoFault::from(
+            std::io::ErrorKind::ConnectionReset,
+        )));
+        assert_eq!(err.kind(), TaskErrorKind::NoConnection);
+    }
+
+    #[test]
+    fn a_task_failed_by_a_link_fault_is_no_connection() {
+        let fault = LinkFault::from(ParseError::BadFrame(FrameError::BadHeaderCrc));
+        let err = TaskError(TaskErrorDetail::Link(fault));
+        assert_eq!(err.kind(), TaskErrorKind::NoConnection);
+    }
+
+    // catches a malformed response classified without its parse error's cause
+    #[test]
+    fn a_malformed_response_is_classified_by_its_cause() {
+        let kind = |err: ObjectParseError| TaskError::from(err).kind();
+        assert_eq!(
+            kind(ObjectParseError::UnknownGroupVariation(1, 9)),
+            TaskErrorKind::UnsupportedResponse
+        );
+        assert_eq!(
+            kind(ObjectParseError::InvalidQualifierForVariation(
+                Variation::Group111(5),
+                QualifierCode::Range8,
+            )),
+            TaskErrorKind::UnsupportedOrBadResponse
+        );
+        assert_eq!(
+            kind(ObjectParseError::InsufficientBytes),
+            TaskErrorKind::BadResponse
+        );
+    }
+
+    // catches a nested task error classified as something other than its own kind
+    #[test]
+    fn a_task_error_inside_another_keeps_its_kind() {
+        let task = TaskErrorDetail::ResponseTimeout;
+        assert_eq!(
+            CommandError::from(task).kind(),
+            CommandErrorKind::Task(TaskErrorKind::ResponseTimeout)
+        );
+        assert_eq!(
+            TimeSyncError::from(task).kind(),
+            TimeSyncErrorKind::Task(TaskErrorKind::ResponseTimeout)
         );
     }
 }

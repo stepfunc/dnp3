@@ -7,7 +7,7 @@
 use crate::app::format::write::HeaderWriter;
 use crate::app::FunctionCode;
 use crate::master::completion::{Complete, Completions};
-use crate::master::error::{TaskError, TaskErrorKind};
+use crate::master::error::{TaskError, TaskErrorDetail};
 use crate::master::request::CommandHeaders;
 use crate::master::tasks::{RequestWriter, Task, TaskSink};
 use crate::master::MasterApplication;
@@ -30,7 +30,7 @@ impl<D> RequestWriter for CommandNoAckTask<D> {
         self.function()
     }
 
-    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         self.headers.write(writer)
     }
 }
@@ -46,7 +46,7 @@ impl<D: Complete<Result<(), TaskError>>> CommandNoAckTask<D> {
         Self { headers, done }
     }
 
-    pub(crate) fn on_task_error(self, err: TaskErrorKind) {
+    pub(crate) fn on_task_error(self, err: TaskErrorDetail) {
         self.done.complete(Err(err.into()))
     }
 

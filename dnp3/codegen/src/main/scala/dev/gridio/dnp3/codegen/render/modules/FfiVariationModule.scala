@@ -48,7 +48,7 @@ private object FfiVariation {
    */
   def schemaDoc(v: Variation): String = v match {
     case SpecificAttribute =>
-      s"${v.fullDesc}. Only reported in {struct:header_info}: it can't name the attribute, so a request that uses it fails with {enum:read_error.bad_encoding}. Read a specific attribute with {class:request.add_specific_attribute()} and all of them with {enum:variation.group0_var254}"
+      s"${v.fullDesc}. Only reported in {struct:header_info}: it can't name the attribute, so a request that uses it fails with {enum:read_error.bad_encoding}. Read a specific attribute with {class:read_request.add_device_attribute()} and all of them with {enum:variation.group0_var254}"
     case _ => v.fullDesc
   }
 
@@ -109,14 +109,17 @@ object FfiVariationConversionModule extends Module {
       }
     } ++
     space ++
-    bracket("impl From<Variation> for ffi::Variation") {
-      bracket("fn from(from: Variation) -> ffi::Variation") {
-        bracket("match from") {
-          FfiVariation.all.iterator.flatMap { v =>
-            s"${FfiVariation.rustPattern(v)} => ${FfiVariation.ffiValue(v)},".eol
-          }
-        }
-      }
+    "/// The binding's variation, or `None` for a variation added before the bindings have a value for it".eol ++
+    bracket("pub(crate) fn ffi_variation(from: Variation) -> Option<ffi::Variation>") {
+      "let variation = match from {".eol ++
+      indent {
+        FfiVariation.all.iterator.flatMap { v =>
+          s"${FfiVariation.rustPattern(v)} => ${FfiVariation.ffiValue(v)},".eol
+        } ++
+        "_ => return None,".eol
+      } ++
+      "};".eol ++
+      "Some(variation)".eol
     }
   }
 }

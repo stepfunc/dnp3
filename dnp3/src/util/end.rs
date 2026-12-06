@@ -10,7 +10,11 @@ use crate::link::error::LinkFault;
 
 /// Why a communication session ended
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub(crate) enum EndReason {
+    /// The connection was lost, without an I/O error to say why
+    #[cfg_attr(not(test), expect(dead_code, reason = "TEMP-M: public in dnp3-core"))]
+    Disconnected,
     /// Communication was disabled
     Disabled,
     /// Communication was permanently shut down
@@ -24,6 +28,7 @@ pub(crate) enum EndReason {
 impl std::fmt::Display for EndReason {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
+            EndReason::Disconnected => f.write_str("disconnected"),
             EndReason::Disabled => f.write_str("disabled"),
             EndReason::Shutdown => f.write_str("shutdown"),
             EndReason::Link(fault) => write!(f, "{fault}"),
@@ -42,20 +47,21 @@ impl From<LinkFault> for EndReason {
 ///
 /// Opaque, so that new causes are additive.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) struct IoFault {
-    kind: std::io::ErrorKind,
-}
+pub(crate) struct IoFault(IoRepr);
+
+/// What an [`IoFault`] holds: the kind of the I/O error
+type IoRepr = std::io::ErrorKind;
 
 impl std::fmt::Display for IoFault {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{}", self.kind)
+        self.0.fmt(f)
     }
 }
 
 // conversions from std I/O errors, kept together so that a `no_std` build can leave them out
 impl From<std::io::ErrorKind> for IoFault {
     fn from(kind: std::io::ErrorKind) -> Self {
-        Self { kind }
+        Self(kind)
     }
 }
 

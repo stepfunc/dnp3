@@ -253,7 +253,7 @@ impl<'a> RangedVariation<'a> {
         }
     }
     
-    pub(crate) fn format_objects(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+    pub(crate) fn format_objects(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         match self {
             RangedVariation::Group0Var254 => Ok(()),
             RangedVariation::Group0(x) => x.format(f),

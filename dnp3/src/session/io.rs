@@ -11,7 +11,7 @@ use crate::decode::PhysDecodeLevel;
 use crate::phys::{PhysLayer, WriteProgress};
 use crate::transport::real::token::{Core, Input, ReadStep, Transmit, Wait};
 use crate::util::clock::Now;
-use crate::util::end::EndReason;
+use crate::util::lifecycle::RunError;
 
 /// Write the link-layer replies and read the bytes the read arm `read` asks for, until it yields
 /// input for the core
@@ -24,7 +24,7 @@ pub(crate) async fn read_arm<'a, C: Core>(
     progress: &mut WriteProgress,
     level: PhysDecodeLevel,
     mut read: Wait<'a, C>,
-) -> Result<Input<'a, C>, EndReason> {
+) -> Result<Input<'a, C>, RunError> {
     loop {
         read = match read.step() {
             ReadStep::Reply(mut reply) => {

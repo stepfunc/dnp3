@@ -70,14 +70,15 @@ impl From<StopReason> for RunError {
     }
 }
 
-impl From<EndReason> for RunError {
-    fn from(reason: EndReason) -> Self {
-        match reason {
-            EndReason::Disabled => RunError::Stop(StopReason::Disable),
-            EndReason::Shutdown => RunError::Stop(StopReason::Shutdown),
-            EndReason::Link(fault) => RunError::Link(fault),
-            EndReason::Io(fault) => RunError::Io(fault),
-        }
+impl From<LinkFault> for RunError {
+    fn from(fault: LinkFault) -> Self {
+        RunError::Link(fault)
+    }
+}
+
+impl From<std::io::Error> for RunError {
+    fn from(err: std::io::Error) -> Self {
+        RunError::Io(err.kind().into())
     }
 }
 

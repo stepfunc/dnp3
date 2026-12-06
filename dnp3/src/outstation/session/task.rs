@@ -24,8 +24,7 @@ use crate::session::io::{read_arm, write_frames};
 use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::token::{Core as _, Input, Output, Transmit, Wait};
 use crate::util::channel::RequestReceiver;
-use crate::util::clock::{MonotonicClock, MonotonicTime, Now, TokioClock};
-use crate::util::end::EndReason;
+use crate::util::clock::{MonotonicTime, Now, TokioClock};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::shutdown::ShutdownListener;
 
@@ -289,7 +288,7 @@ impl Driver {
             res = write_frames(io, progress, level, move || now(clock), tx) => res,
         };
 
-        write_result.map_err(EndReason::from)?;
+        write_result?;
         Ok(())
     }
 
@@ -323,10 +322,7 @@ impl Driver {
 
 /// The time to pass the core: the outstation never reads the wall time
 fn now(clock: TokioClock) -> Now {
-    Now {
-        monotonic: clock.now(),
-        wall: None,
-    }
+    Now::new(clock.now(), None)
 }
 
 /// Handle-driven control state kept separate from I/O so `tokio::select!` can borrow it alongside

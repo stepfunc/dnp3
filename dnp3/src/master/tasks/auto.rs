@@ -9,7 +9,7 @@ use crate::app::parse::parser::Response;
 use crate::app::FunctionCode;
 use crate::master::association::Association;
 use crate::master::completion::Completions;
-use crate::master::error::TaskErrorKind;
+use crate::master::error::TaskErrorDetail;
 use crate::master::request::EventClasses;
 use crate::master::tasks::{NonReadTask, SolicitedTask, Task};
 use crate::master::{MasterApplication, TaskType};
@@ -51,7 +51,7 @@ impl AutoTask {
         }
     }
 
-    pub(crate) fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    pub(crate) fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         match self {
             AutoTask::ClearRestartBit => writer.write_clear_restart()?,
             AutoTask::EnableUnsolicited(classes) => classes.write(writer)?,
@@ -61,7 +61,7 @@ impl AutoTask {
     }
 
     /// Check the response, whose outcome completes the task
-    pub(crate) fn check_response(&self, response: Response<'_>) -> Result<(), TaskErrorKind> {
+    pub(crate) fn check_response(&self, response: Response<'_>) -> Result<(), TaskErrorDetail> {
         if !response.raw_objects.is_empty() {
             tracing::warn!("ignoring object headers in reply to {}", self.description());
         }
@@ -70,7 +70,7 @@ impl AutoTask {
             && response.header.iin.iin1.get_device_restart()
         {
             tracing::warn!("device failed to clear restart IIN bit");
-            return Err(TaskErrorKind::UnexpectedResponseHeaders);
+            return Err(TaskErrorDetail::UnexpectedResponseHeaders);
         }
 
         Ok(())
@@ -83,11 +83,11 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         &mut self,
         now: Now,
         task: &AutoTask,
-        result: Result<(), TaskErrorKind>,
+        result: Result<(), TaskErrorDetail>,
     ) {
         match result {
             Ok(()) => self.on_auto_task_success(task),
-            Err(TaskErrorKind::RejectedByIin2(iin)) => {
+            Err(TaskErrorDetail::RejectedByIin2(iin)) => {
                 tracing::warn!("Auto task '{}' rejected by outstation IIN.2: {}. Check your outstation configuration?", task.description(), iin.iin2);
                 // a rejection still answers the task, unless the restart bit is still set
                 if matches!(task, AutoTask::ClearRestartBit) && iin.iin1.get_device_restart() {

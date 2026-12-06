@@ -5,8 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::{FileStatus, FunctionCode, Group70Var4, Group70Var6, Sequence};
-use crate::master::error::TaskErrorKind;
-use crate::master::file::FileErrorKind;
+use crate::master::error::TaskErrorDetail;
+use crate::master::file::FileErrorDetail;
 use crate::master::session::core_harness::MasterHarness;
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::free_format_response;
@@ -57,7 +57,7 @@ fn write_block_fails_on_a_bad_status_or_an_unexpected_variation() {
         (
             "bad status",
             block_status_response(FileStatus::BlockSeq),
-            FileErrorKind::BadStatus(FileStatus::BlockSeq).into(),
+            FileErrorDetail::BadStatus(FileStatus::BlockSeq).into(),
         ),
         (
             "unexpected variation",
@@ -72,7 +72,7 @@ fn write_block_fails_on_a_bad_status_or_an_unexpected_variation() {
                     text: "",
                 },
             ),
-            TaskErrorKind::UnexpectedResponseHeaders.into(),
+            TaskErrorDetail::UnexpectedResponseHeaders.into(),
         ),
     ];
     super::expect_failures(

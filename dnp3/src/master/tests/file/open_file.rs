@@ -6,8 +6,8 @@
 
 use crate::app::{FileStatus, FunctionCode, Group70Var2, PermissionSet, Permissions, Sequence};
 
-use crate::master::error::TaskErrorKind;
-use crate::master::file::FileErrorKind;
+use crate::master::error::TaskErrorDetail;
+use crate::master::file::FileErrorDetail;
 use crate::master::tests::harness::requests::{
     free_format_response, open_file_request, OpenFields,
 };
@@ -65,12 +65,12 @@ fn open_fails_on_a_bad_status_or_an_unexpected_variation() {
         (
             "permission denied",
             super::file_status_response(0, 21, 0, 512, FileStatus::PermissionDenied),
-            FileErrorKind::BadStatus(FileStatus::PermissionDenied).into(),
+            FileErrorDetail::BadStatus(FileStatus::PermissionDenied).into(),
         ),
         (
             "file locked",
             super::file_status_response(0, 21, 0, 512, FileStatus::FileLocked),
-            FileErrorKind::BadStatus(FileStatus::FileLocked).into(),
+            FileErrorDetail::BadStatus(FileStatus::FileLocked).into(),
         ),
         (
             "unexpected variation",
@@ -82,7 +82,7 @@ fn open_fails_on_a_bad_status_or_an_unexpected_variation() {
                     password: "",
                 },
             ),
-            TaskErrorKind::UnexpectedResponseHeaders.into(),
+            TaskErrorDetail::UnexpectedResponseHeaders.into(),
         ),
     ];
     super::expect_failures(

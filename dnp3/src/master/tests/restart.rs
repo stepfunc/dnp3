@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::app::{ControlField, Iin, ObjectParseError, Sequence};
 use crate::master::association::AssociationConfig;
-use crate::master::error::TaskErrorKind;
+use crate::master::error::TaskErrorDetail;
 use crate::master::session::core_harness::create_association;
 use crate::master::tests::harness::link::{fragment, LinkHarness, OUTSTATION};
 use crate::master::tests::harness::requests::response;
@@ -35,7 +35,7 @@ impl Restart {
 struct Case {
     restart: Restart,
     objects: &'static [u8],
-    expected: Result<Duration, TaskErrorKind>,
+    expected: Result<Duration, TaskErrorDetail>,
 }
 
 const CASES: [Case; 16] = [
@@ -73,61 +73,61 @@ const CASES: [Case; 16] = [
     Case {
         restart: Restart::Cold,
         objects: &[51, 1, 0x07, 1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
-        expected: Err(TaskErrorKind::UnexpectedResponseHeaders),
+        expected: Err(TaskErrorDetail::UnexpectedResponseHeaders),
     },
     // g1v2 with a 1-byte start/stop instead of a counted time delay
     Case {
         restart: Restart::Cold,
         objects: &[1, 2, 0x00, 0, 0, 0x01],
-        expected: Err(TaskErrorKind::UnexpectedResponseHeaders),
+        expected: Err(TaskErrorDetail::UnexpectedResponseHeaders),
     },
     // g52v1 with a count of zero
     Case {
         restart: Restart::Cold,
         objects: &[52, 1, 0x07, 0],
-        expected: Err(TaskErrorKind::UnexpectedResponseHeaders),
+        expected: Err(TaskErrorDetail::UnexpectedResponseHeaders),
     },
     // g52v1 with a count of two
     Case {
         restart: Restart::Cold,
         objects: &[52, 1, 0x07, 2, 0x02, 0x00, 0x03, 0x00],
-        expected: Err(TaskErrorKind::UnexpectedResponseHeaders),
+        expected: Err(TaskErrorDetail::UnexpectedResponseHeaders),
     },
     // g52v2 with a count of zero
     Case {
         restart: Restart::Warm,
         objects: &[52, 2, 0x07, 0],
-        expected: Err(TaskErrorKind::UnexpectedResponseHeaders),
+        expected: Err(TaskErrorDetail::UnexpectedResponseHeaders),
     },
     // g52v2 with a count of two
     Case {
         restart: Restart::Warm,
         objects: &[52, 2, 0x07, 2, 0x02, 0x00, 0x03, 0x00],
-        expected: Err(TaskErrorKind::UnexpectedResponseHeaders),
+        expected: Err(TaskErrorDetail::UnexpectedResponseHeaders),
     },
     // two g52v2 headers, each with a count of one
     Case {
         restart: Restart::Warm,
         objects: &[52, 2, 0x07, 1, 0x02, 0x00, 52, 2, 0x07, 1, 0x03, 0x00],
-        expected: Err(TaskErrorKind::UnexpectedResponseHeaders),
+        expected: Err(TaskErrorDetail::UnexpectedResponseHeaders),
     },
     // no object header
     Case {
         restart: Restart::Cold,
         objects: &[],
-        expected: Err(TaskErrorKind::UnexpectedResponseHeaders),
+        expected: Err(TaskErrorDetail::UnexpectedResponseHeaders),
     },
     // two g52v1 time delays
     Case {
         restart: Restart::Cold,
         objects: &[52, 1, 0x07, 1, 0x02, 0x00, 52, 1, 0x07, 1, 0x03, 0x00],
-        expected: Err(TaskErrorKind::UnexpectedResponseHeaders),
+        expected: Err(TaskErrorDetail::UnexpectedResponseHeaders),
     },
     // g52v1 cut short after its qualifier
     Case {
         restart: Restart::Cold,
         objects: &[52, 1, 0x07],
-        expected: Err(TaskErrorKind::MalformedResponse(
+        expected: Err(TaskErrorDetail::MalformedResponse(
             ObjectParseError::InsufficientBytes,
         )),
     },
@@ -135,7 +135,7 @@ const CASES: [Case; 16] = [
     Case {
         restart: Restart::Warm,
         objects: &[52, 9, 0x07, 1, 0x02, 0x00],
-        expected: Err(TaskErrorKind::MalformedResponse(
+        expected: Err(TaskErrorDetail::MalformedResponse(
             ObjectParseError::UnknownGroupVariation(52, 9),
         )),
     },

@@ -9,7 +9,6 @@ use std::future::Future;
 use tracing::Instrument;
 
 use crate::decode::DecodeLevel;
-use crate::link::LinkConfig;
 use crate::outstation::database::{Database, DatabaseAccess, DatabaseConfig, DatabaseOwner};
 use crate::outstation::session::task::{OutstationSetup, OutstationTask as Session};
 use crate::outstation::{OutstationApplication, OutstationConfig, OutstationHandle};
@@ -167,10 +166,10 @@ impl PhysLayerKind {
                     } else {
                         tracing::info_span!("dnp3-outstation-tcp-client", "endpoint" = ?name)
                     };
-                    let link_config = LinkConfig::stream(client.link_error_mode);
+
                     let session = Session::with_transport(
                         Enabled::No,
-                        ReceiveConfig::stream(link_config),
+                        ReceiveConfig::stream(client.link_error_mode),
                         PhysAddr::NONE,
                         setup,
                         application,
@@ -185,7 +184,7 @@ impl PhysLayerKind {
                     let span = tracing::info_span!("dnp3-outstation-serial", "port" = ?port.path);
                     let session = Session::with_transport(
                         Enabled::Yes,
-                        ReceiveConfig::stream(LinkConfig::serial()),
+                        crate::serial::receive_config(),
                         PhysAddr::NONE,
                         setup,
                         application,
@@ -200,7 +199,7 @@ impl PhysLayerKind {
                         tracing::info_span!("dnp3-outstation-udp", "endpoint" = ?config.local);
                     let session = Session::with_transport(
                         Enabled::Yes,
-                        ReceiveConfig::udp(config.link_config()),
+                        config.receive_config(),
                         PhysAddr::from(config.remote),
                         setup,
                         application,
@@ -215,7 +214,7 @@ impl PhysLayerKind {
                     let (adapter, span) = {
                         let session = Session::with_transport(
                             Enabled::Yes,
-                            ReceiveConfig::stream(route.link_config),
+                            ReceiveConfig::stream(route.link_error_mode),
                             PhysAddr::NONE,
                             setup,
                             application,

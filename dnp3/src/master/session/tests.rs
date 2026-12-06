@@ -6,6 +6,7 @@
 
 //! Checks of the master core driven directly, without the Tokio driver
 
+use crate::link::LinkReadMode;
 use std::cell::Cell;
 use std::future::Future;
 use std::marker::PhantomData;
@@ -30,11 +31,11 @@ use crate::app::{
     BufferSize, FileStatus, FunctionCode, Group70Var4, Group70Var5, Period, ResponseHeader,
     RetryStrategy, Sequence, Timeout, Timestamp, Variation,
 };
-use crate::link::{test_data, EndpointAddress, LinkConfig, LinkErrorMode};
+use crate::link::{test_data, EndpointAddress, LinkErrorMode};
 use crate::master::association::{AssociationConfig, AssociationMap};
 use crate::master::completion::Completions;
 use crate::master::error::{
-    BadEncoding, CommandError, PollErrorKind, Refused, TaskErrorKind, TimeSyncError,
+    BadEncoding, CommandError, PollErrorDetail, Refused, TaskErrorDetail, TimeSyncError,
 };
 use crate::master::poll::PollId;
 use crate::master::promise::{Promise, PromiseFamily};
@@ -67,17 +68,11 @@ const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
 const HANDLE: u32 = 7;
 
 /// The time the tests start at
-const START: Now = Now {
-    monotonic: MonotonicTime::from_elapsed(Duration::ZERO),
-    wall: None,
-};
+const START: Now = Now::new(MonotonicTime::from_elapsed(Duration::ZERO), None);
 
 /// The time `delay` after [`START`]
 fn after(delay: Duration) -> Now {
-    Now {
-        monotonic: START.monotonic.saturating_add(delay),
-        wall: None,
-    }
+    Now::new(START.monotonic.saturating_add(delay), None)
 }
 
 /// A clock whose monotonic and wall times change only when told to, for tests whose callbacks
@@ -105,16 +100,13 @@ impl TestClock {
 
     /// The time to pass the core
     fn now(&self) -> Now {
-        Now {
-            monotonic: self.now.get(),
-            wall: self.wall.get(),
-        }
+        Now::new(self.now.get(), self.wall.get())
     }
 }
 
 /// How a UDP master receives
 fn udp() -> ReceiveConfig {
-    ReceiveConfig::udp(LinkConfig::datagram(LinkErrorMode::Discard))
+    ReceiveConfig::udp(LinkErrorMode::Discard, LinkReadMode::Datagram)
 }
 
 /// The master's configuration: requests fit one frame
@@ -464,7 +456,7 @@ fn non_lan_time_sync_fails_when_the_clock_has_no_wall_time_after_the_delay_measu
     );
     assert_eq!(
         rx.try_recv().unwrap(),
-        Err(TaskErrorKind::SystemTimeNotAvailable.into())
+        Err(TaskErrorDetail::SystemTimeNotAvailable.into())
     );
 }
 
@@ -568,7 +560,7 @@ fn each_user_time_sync_that_fails_to_start_is_a_task_boundary() {
     let mut core = core(null());
     let mut first = queue_time_sync(&mut core, TimeSyncProcedure::Lan);
     let mut second = queue_time_sync(&mut core, TimeSyncProcedure::Lan);
-    let not_started = Err(TaskErrorKind::SystemTimeNotAvailable.into());
+    let not_started = Err(TaskErrorDetail::SystemTimeNotAvailable.into());
 
     assert_eq!(poll(&mut core, START), Polled::Repoll);
     assert_eq!(poll(&mut core, START), Polled::Repoll);
@@ -593,7 +585,7 @@ fn removing_an_association_tells_the_requester_of_a_time_sync_that_failed_to_sta
     assert_eq!(poll(&mut core, START), Polled::Wait(None));
     assert_eq!(
         rx.try_recv(),
-        Ok(Err(TaskErrorKind::SystemTimeNotAvailable.into()))
+        Ok(Err(TaskErrorDetail::SystemTimeNotAvailable.into()))
     );
 }
 
@@ -645,7 +637,7 @@ fn an_expired_response_deadline_ends_its_task_with_a_repoll() {
     assert_eq!(poll(&mut core, deadline), Polled::Repoll);
     assert_eq!(
         rx.try_recv(),
-        Ok(Err(TaskErrorKind::ResponseTimeout.into()))
+        Ok(Err(TaskErrorDetail::ResponseTimeout.into()))
     );
     assert_eq!(poll(&mut core, deadline), Polled::Wait(None));
 }
@@ -938,7 +930,7 @@ fn a_periodic_poll_that_cannot_be_formatted_never_runs_again() {
         events.take(),
         [
             TaskEvent::Start(TaskType::PeriodicPoll, FunctionCode::Read, Sequence::new(0)),
-            TaskEvent::Fail(TaskType::PeriodicPoll, TaskErrorKind::WriteError.into()),
+            TaskEvent::Fail(TaskType::PeriodicPoll, TaskErrorDetail::WriteError.into()),
         ]
     );
     core.demand_poll(unformattable, failed).unwrap();
@@ -1072,7 +1064,7 @@ enum Event {
     /// the requester with this name was told whether its request succeeded
     Completed(&'static str, bool),
     /// the requester with this name was told its request failed with this error
-    Failed(&'static str, TaskErrorKind),
+    Failed(&'static str, TaskErrorDetail),
     /// the file reader or directory requester with this name was told its read failed with this
     /// error
     Aborted(&'static str, FileError),
@@ -1428,7 +1420,7 @@ fn a_request_refused_when_queued_completes_at_once_without_task_callbacks() {
     );
     assert_eq!(
         log.take(),
-        [Event::Failed("full", TaskErrorKind::TooManyRequests)]
+        [Event::Failed("full", TaskErrorDetail::TooManyRequests)]
     );
     // a dropped driver stops communicating without failing what's queued, so the queue stays full
     core.abandon();
@@ -1438,7 +1430,7 @@ fn a_request_refused_when_queued_completes_at_once_without_task_callbacks() {
     );
     assert_eq!(
         log.take(),
-        [Event::Failed("offline", TaskErrorKind::NoConnection)]
+        [Event::Failed("offline", TaskErrorDetail::NoConnection)]
     );
     assert_eq!(
         core.read(unknown, class0(), log.task_sink("unknown")),
@@ -1448,7 +1440,7 @@ fn a_request_refused_when_queued_completes_at_once_without_task_callbacks() {
         log.take(),
         [Event::Failed(
             "unknown",
-            TaskErrorKind::NoSuchAssociation(unknown)
+            TaskErrorDetail::NoSuchAssociation(unknown)
         )]
     );
 }
@@ -1475,7 +1467,7 @@ fn a_file_read_refused_when_queued_tells_its_reader_once_why() {
         core.read_directory(unknown, "d".to_string(), dir_config, None, done),
         Err(Refused::NoSuchAssociation)
     );
-    let err = FileError::from(TaskErrorKind::NoSuchAssociation(unknown));
+    let err = FileError::from(TaskErrorDetail::NoSuchAssociation(unknown));
     assert_eq!(
         log.take(),
         [Event::Aborted("file", err), Event::Aborted("dir", err)]
@@ -1497,7 +1489,7 @@ fn a_file_read_refused_when_queued_tells_its_reader_once_why() {
         core.read_directory(OUTSTATION, "d".to_string(), dir_config, None, done),
         Err(Refused::NoConnection)
     );
-    let err = FileError::from(TaskErrorKind::NoConnection);
+    let err = FileError::from(TaskErrorDetail::NoConnection);
     assert_eq!(
         log.take(),
         [Event::Aborted("file", err), Event::Aborted("dir", err)]
@@ -1529,10 +1521,10 @@ fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next
     assert_eq!(
         log.take(),
         [
-            Event::Failed("active", TaskErrorKind::Disabled),
+            Event::Failed("active", TaskErrorDetail::Disabled),
             Event::Fail(TaskType::UserRead),
-            Event::Failed("first", TaskErrorKind::Disabled),
-            Event::Failed("second", TaskErrorKind::Disabled),
+            Event::Failed("first", TaskErrorDetail::Disabled),
+            Event::Failed("second", TaskErrorDetail::Disabled),
         ]
     );
 
@@ -1600,7 +1592,7 @@ fn between_sessions_the_core_waits_without_a_deadline_refuses_requests_and_ignor
     assert!(read_input(&mut core, overdue, &frames).is_none());
     assert_eq!(
         log.take(),
-        [Event::Failed("read", TaskErrorKind::NoConnection)]
+        [Event::Failed("read", TaskErrorDetail::NoConnection)]
     );
 }
 
@@ -1632,11 +1624,11 @@ fn a_poll_of_a_removed_association_is_not_found_once_its_address_is_added_again(
 
     assert_eq!(
         core.demand_poll(stale, START),
-        Err(PollErrorKind::NoSuchPoll(stale))
+        Err(PollErrorDetail::NoSuchPoll(stale))
     );
     assert_eq!(
         core.remove_poll(stale),
-        Err(PollErrorKind::NoSuchPoll(stale))
+        Err(PollErrorDetail::NoSuchPoll(stale))
     );
     // the current poll was neither demanded nor removed
     assert_eq!(
@@ -1662,14 +1654,11 @@ fn a_poll_id_paired_with_another_association_is_not_found() {
     .unwrap();
     let id = add_class0_poll(&mut core, OUTSTATION);
     add_class0_poll(&mut core, other);
-    let wrong = PollId {
-        address: other,
-        serial: id.serial,
-    };
+    let wrong = PollId::from_raw_parts(other, id.serial());
 
     assert_eq!(
         core.demand_poll(wrong, START),
-        Err(PollErrorKind::NoSuchPoll(wrong))
+        Err(PollErrorDetail::NoSuchPoll(wrong))
     );
     assert_eq!(
         poll(&mut core, START),
@@ -1942,7 +1931,7 @@ fn a_session_that_ends_mid_request_fails_it_and_the_next_session_starts_over() {
 
     let lost = EndReason::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
     core.end_session(lost, START);
-    assert_eq!(rx.try_recv(), Ok(Err(TaskErrorKind::from(lost).into())));
+    assert_eq!(rx.try_recv(), Ok(Err(TaskErrorDetail::from(lost).into())));
     assert_eq!(core.formatting(), (None, 0));
 
     let resumed = after(Duration::from_secs(1));
@@ -2154,7 +2143,7 @@ fn between_sessions_the_read_arm_reads_and_discards_without_replying_or_closing(
         |core| core.end_session(EndReason::Disabled, START);
     for end_session in [abandon, end] {
         let master = master_config();
-        let receive = ReceiveConfig::stream(LinkConfig::stream(LinkErrorMode::Close));
+        let receive = ReceiveConfig::stream(LinkErrorMode::Close);
         let mut core: MasterCore<_, PromiseFamily> =
             MasterCore::new(&master, receive, AssociationMap::new());
         let whole = offline_space(&mut core);

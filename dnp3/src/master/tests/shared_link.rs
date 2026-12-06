@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use crate::app::{Period, Sequence};
 use crate::master::association::AssociationConfig;
-use crate::master::error::TaskErrorKind;
+use crate::master::error::TaskErrorDetail;
 use crate::master::session::core_harness::{create_association, Transmission};
 use crate::master::tests::harness::link::OTHER;
 use crate::master::tests::harness::requests::{class_0, class_0_request, empty_response};
@@ -86,7 +86,7 @@ fn response_from_another_outstation_during_any_task_refreshes_its_own_keep_alive
             harness.advance(Duration::from_millis(4_999));
             assert_eq!(task(), None);
             harness.advance(Duration::from_millis(1));
-            assert_eq!(task(), Some(Err(TaskErrorKind::ResponseTimeout.into())));
+            assert_eq!(task(), Some(Err(TaskErrorDetail::ResponseTimeout.into())));
 
             let read = harness.read(class_0());
             harness.expect_write(&class_0_request(Sequence::new(0)));

@@ -12,7 +12,7 @@ use std::time::Duration;
 use crate::app::Sequence;
 use crate::app::{ControlField, FunctionCode, Iin, Iin1, Iin2};
 use crate::master::association::AssociationConfig;
-use crate::master::error::TaskErrorKind;
+use crate::master::error::TaskErrorDetail;
 use crate::master::request::EventClasses;
 use crate::master::session::core_harness::{
     create_association, create_association_with_time, started_association, MasterHarness,
@@ -118,7 +118,7 @@ fn cold_restart_rejected_with(harness: &mut MasterHarness, seq: &mut Sequence, i
     );
     assert_eq!(
         restart.take(),
-        Some(Err(TaskErrorKind::RejectedByIin2(iin).into()))
+        Some(Err(TaskErrorDetail::RejectedByIin2(iin).into()))
     );
 }
 
@@ -540,7 +540,7 @@ fn clear_restart_answered_with_restart_iin_reports_failure_and_retries_after_the
             ),
             AssocInfoEvent::TaskFailure(
                 TaskType::ClearRestartBit,
-                TaskErrorKind::UnexpectedResponseHeaders.into(),
+                TaskErrorDetail::UnexpectedResponseHeaders.into(),
             ),
             AssocInfoEvent::TaskStart(
                 TaskType::ClearRestartBit,

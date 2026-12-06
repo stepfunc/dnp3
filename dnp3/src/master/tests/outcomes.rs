@@ -26,10 +26,10 @@ use crate::app::{
     ControlField, FileStatus, FileType, FunctionCode, Group70Var2, Group70Var6, Group70Var7, Iin,
     Iin1, Iin2, ObjectParseError, PermissionSet, Permissions, Sequence, Timestamp, Variation,
 };
-use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode};
+use crate::link::{EndpointAddress, LinkErrorMode};
 use crate::master::association::AssociationConfig;
 use crate::master::error::{
-    AssociationErrorKind, BadEncoding, CommandResponseError, PollErrorKind, TaskErrorKind,
+    AssociationErrorDetail, BadEncoding, CommandResponseError, PollErrorDetail, TaskErrorDetail,
 };
 use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
@@ -383,7 +383,7 @@ impl Kind {
         }
     }
 
-    pub(super) fn failed(self, err: TaskErrorKind) -> Reply {
+    pub(super) fn failed(self, err: TaskErrorDetail) -> Reply {
         match self {
             Kind::Read => Reply::Read(Err(err.into())),
             Kind::DirectOperate | Kind::SelectBeforeOperate => Reply::Command(Err(err.into())),
@@ -406,7 +406,7 @@ impl Kind {
         AssocInfoEvent::TaskSuccess(self.task_type(), self.function(), last)
     }
 
-    fn failure_event(self, err: TaskErrorKind) -> AssocInfoEvent {
+    fn failure_event(self, err: TaskErrorDetail) -> AssocInfoEvent {
         AssocInfoEvent::TaskFailure(self.task_type(), err.into())
     }
 
@@ -563,7 +563,7 @@ fn start(kind: Kind) -> Started {
 
 impl Started {
     /// Check that the task ended with this error
-    fn expect_failure(&mut self, err: TaskErrorKind) {
+    fn expect_failure(&mut self, err: TaskErrorDetail) {
         assert_eq!(self.reply.take(), Some(self.kind.failed(err)));
         assert_eq!(
             self.harness.assoc_events.pop(),
@@ -620,7 +620,7 @@ fn every_task_times_out_one_response_timeout_after_its_request() {
         started.harness.advance(Duration::from_millis(999));
         started.expect_waiting();
         started.harness.advance(Duration::from_millis(1));
-        started.expect_failure(TaskErrorKind::ResponseTimeout);
+        started.expect_failure(TaskErrorDetail::ResponseTimeout);
     });
 }
 
@@ -634,7 +634,7 @@ fn every_task_fails_when_its_response_is_rejected_by_iin2() {
                 let mut started = start(kind);
                 let response = empty_response_custom_iin(Sequence::new(0), REJECTED);
                 answer(&mut started.harness, con, response);
-                started.expect_failure(TaskErrorKind::RejectedByIin2(REJECTED));
+                started.expect_failure(TaskErrorDetail::RejectedByIin2(REJECTED));
                 started.harness.expect_nothing_sent();
             });
         }
@@ -649,9 +649,9 @@ fn every_task_fails_on_a_response_without_fin_or_con() {
         // FIR, but neither FIN nor CON
         started.harness.process_response(&[0x80, 0x81, 0x00, 0x00]);
         let err = if started.kind.is_read() {
-            TaskErrorKind::NonFinWithoutCon
+            TaskErrorDetail::NonFinWithoutCon
         } else {
-            TaskErrorKind::MultiFragmentResponse
+            TaskErrorDetail::MultiFragmentResponse
         };
         started.expect_failure(err);
     });
@@ -674,7 +674,7 @@ fn every_task_fails_on_a_response_with_unexpected_objects() {
                     vec![0xC0, 0x81, 0x00, 0x00, 52, 1, 0x07, 1, 0x02, 0x00]
                 };
                 answer(&mut started.harness, con, response);
-                let unexpected = TaskErrorKind::UnexpectedResponseHeaders;
+                let unexpected = TaskErrorDetail::UnexpectedResponseHeaders;
                 let reply = match kind {
                     Kind::DirectOperate | Kind::SelectBeforeOperate => {
                         Reply::Command(Err(CommandResponseError::HeaderCountMismatch.into()))
@@ -717,7 +717,7 @@ fn every_single_header_task_fails_on_a_response_with_two_headers() {
                 response.extend_from_slice(&header);
                 answer(&mut started.harness, con, response);
 
-                let err = TaskErrorKind::UnexpectedResponseHeaders;
+                let err = TaskErrorDetail::UnexpectedResponseHeaders;
                 assert_eq!(started.reply.take(), Some(kind.failed(err)));
                 assert_eq!(
                     started.harness.assoc_events.pop(),
@@ -742,7 +742,7 @@ fn every_task_fails_on_a_malformed_fragment_from_its_outstation() {
             named_case(format!("{kind:?} {fragment:?}"), || {
                 let mut started = start(kind);
                 started.harness.process_response(fragment);
-                started.expect_failure(TaskErrorKind::Transport);
+                started.expect_failure(TaskErrorDetail::Transport);
             });
         }
     }
@@ -771,7 +771,7 @@ fn malformed_fragments_from_other_outstations_do_not_extend_any_task_deadline() 
         started.harness.advance(Duration::from_millis(499));
         started.expect_waiting();
         started.harness.advance(Duration::from_millis(1));
-        started.expect_failure(TaskErrorKind::ResponseTimeout);
+        started.expect_failure(TaskErrorDetail::ResponseTimeout);
     });
 }
 
@@ -781,9 +781,9 @@ fn malformed_fragments_from_other_outstations_do_not_extend_any_task_deadline() 
 fn every_task_fails_with_the_reason_its_session_ends() {
     let reset = IoFault::from(ErrorKind::ConnectionReset);
     let reasons = [
-        (EndReason::Disabled, TaskErrorKind::Disabled),
-        (EndReason::Shutdown, TaskErrorKind::Shutdown),
-        (EndReason::Io(reset), TaskErrorKind::Io(reset)),
+        (EndReason::Disabled, TaskErrorDetail::Disabled),
+        (EndReason::Shutdown, TaskErrorDetail::Shutdown),
+        (EndReason::Io(reset), TaskErrorDetail::Io(reset)),
     ];
     for (reason, err) in reasons {
         for kind in KINDS {
@@ -806,8 +806,8 @@ fn every_task_fails_with_the_reason_its_session_ends() {
 #[test]
 fn automatic_tasks_fail_with_the_reason_their_session_ends() {
     let reasons = [
-        (EndReason::Disabled, TaskErrorKind::Disabled),
-        (EndReason::Shutdown, TaskErrorKind::Shutdown),
+        (EndReason::Disabled, TaskErrorDetail::Disabled),
+        (EndReason::Shutdown, TaskErrorDetail::Shutdown),
     ];
     for (reason, err) in reasons {
         for integrity in [false, true] {
@@ -886,7 +886,7 @@ fn queued_tasks_fail_with_no_such_association_when_the_association_is_removed() 
 
     harness.remove_association(OUTSTATION);
 
-    let err = TaskErrorKind::NoSuchAssociation(OUTSTATION);
+    let err = TaskErrorDetail::NoSuchAssociation(OUTSTATION);
     assert_eq!(queued_command.take(), Some(Err(err.into())));
     assert_eq!(queued_read.take(), Some(Err(err.into())));
     assert_eq!(queued_link_status.take(), Some(Err(err.into())));
@@ -912,7 +912,7 @@ fn every_task_fails_with_no_such_association_when_removed_while_it_waits() {
                 let response = if con { with_con(response) } else { response };
                 started.harness.process_response(&response);
 
-                let err = TaskErrorKind::NoSuchAssociation(OUTSTATION);
+                let err = TaskErrorDetail::NoSuchAssociation(OUTSTATION);
                 assert_eq!(started.reply.take(), Some(kind.failed(err)));
                 assert_eq!(started.harness.read_events.pop(), []);
                 assert_eq!(started.harness.assoc_events.pop(), []);
@@ -929,7 +929,7 @@ fn requests_to_a_removed_association_fail_with_no_such_association() {
     let mut harness = create_association_with_time(AssociationConfig::quiet(), TestTime::Fixed);
     harness.remove_association(OUTSTATION);
 
-    let err = TaskErrorKind::NoSuchAssociation(OUTSTATION);
+    let err = TaskErrorDetail::NoSuchAssociation(OUTSTATION);
     for kind in KINDS {
         named_case(format!("{kind:?}"), || {
             assert_eq!(kind.request(&mut harness).take(), Some(kind.failed(err)));
@@ -938,7 +938,7 @@ fn requests_to_a_removed_association_fail_with_no_such_association() {
     let poll = harness.try_add_poll(class_0(), Duration::from_secs(1));
     assert_eq!(
         poll.err(),
-        Some(PollErrorKind::NoSuchAssociation(OUTSTATION))
+        Some(PollErrorDetail::NoSuchAssociation(OUTSTATION))
     );
     assert_eq!(harness.assoc_events.pop(), []);
 
@@ -966,7 +966,7 @@ fn adding_an_association_fails_for_a_used_address() {
     );
     assert_eq!(
         duplicate,
-        Err(AssociationErrorKind::DuplicateAddress(OUTSTATION))
+        Err(AssociationErrorDetail::DuplicateAddress(OUTSTATION))
     );
 
     // the existing association still handles its outstation
@@ -1136,7 +1136,7 @@ fn read_fails_if_the_first_fragment_is_not_fir() {
     started
         .harness
         .process_response(&read_fragment(Sequence::new(0), false, true, false));
-    started.expect_failure(TaskErrorKind::NeverReceivedFir);
+    started.expect_failure(TaskErrorDetail::NeverReceivedFir);
 }
 
 // catches a read that takes a later fragment with FIR
@@ -1150,7 +1150,7 @@ fn read_fails_if_a_later_fragment_is_fir() {
     );
     harness.process_response(&read_fragment(Sequence::new(1), true, true, false));
     harness.read_events.pop();
-    started.expect_failure(TaskErrorKind::UnexpectedFir);
+    started.expect_failure(TaskErrorDetail::UnexpectedFir);
 }
 
 // catches a read's response timeout counted from its request rather than its last fragment
@@ -1166,7 +1166,7 @@ fn read_times_out_one_response_timeout_after_the_last_fragment() {
     started.harness.advance(Duration::from_millis(999));
     started.expect_waiting();
     started.harness.advance(Duration::from_millis(1));
-    started.expect_failure(TaskErrorKind::ResponseTimeout);
+    started.expect_failure(TaskErrorDetail::ResponseTimeout);
 }
 
 // catches an OPERATE that doesn't wait a response timeout for its response, or waits only what
@@ -1182,7 +1182,7 @@ fn select_before_operate_times_out_waiting_for_the_operate_response() {
     started.harness.advance(Duration::from_millis(999));
     started.expect_waiting();
     started.harness.advance(Duration::from_millis(1));
-    started.expect_failure(TaskErrorKind::ResponseTimeout);
+    started.expect_failure(TaskErrorDetail::ResponseTimeout);
 }
 
 // catches an attribute write whose variation can't carry a value that is sent instead of rejected
@@ -1295,7 +1295,7 @@ async fn every_task_fails_with_an_io_error_when_its_confirm_write_fails() {
 
             assert_eq!(
                 reply.await.unwrap(),
-                kind.failed(TaskErrorKind::Io(err)),
+                kind.failed(TaskErrorDetail::Io(err)),
                 "{kind:?}"
             );
             assert_eq!(
@@ -1307,7 +1307,7 @@ async fn every_task_fails_with_an_io_error_when_its_confirm_write_fails() {
                 events.pop(),
                 [
                     kind.start_event(),
-                    kind.failure_event(TaskErrorKind::Io(err))
+                    kind.failure_event(TaskErrorDetail::Io(err))
                 ],
                 "{kind:?}"
             );
@@ -1336,7 +1336,7 @@ async fn a_dropped_connection_fails_the_task_in_progress_and_the_queued_requests
         barrier(&mut harness.master).await;
 
         harness.io.read_error(ErrorKind::ConnectionReset);
-        let failed = Err(TaskErrorKind::Io(err).into());
+        let failed = Err(TaskErrorDetail::Io(err).into());
         assert_eq!(running.await.unwrap(), failed);
         assert_eq!(queued.await, Ok(failed));
         assert_eq!(harness.session.await.unwrap().0, RunError::Io(err));
@@ -1344,7 +1344,7 @@ async fn a_dropped_connection_fails_the_task_in_progress_and_the_queued_requests
             events.pop(),
             [
                 Kind::Read.start_event(),
-                Kind::Read.failure_event(TaskErrorKind::Io(err))
+                Kind::Read.failure_event(TaskErrorDetail::Io(err))
             ]
         );
     })
@@ -1363,7 +1363,7 @@ async fn a_task_failed_by_a_malformed_fragment_leaves_the_session_running() {
             .expect_request(0, &class_0_request(Sequence::new(0)))
             .await;
         harness.read(&fragment(OUTSTATION, MALFORMED[0])).await;
-        assert_eq!(read.await.unwrap(), Err(TaskErrorKind::Transport.into()));
+        assert_eq!(read.await.unwrap(), Err(TaskErrorDetail::Transport.into()));
 
         let read = spawn_read(harness.association.clone(), class_0());
         harness
@@ -1392,7 +1392,7 @@ async fn the_driver_adds_and_removes_associations_as_the_handles_ask() {
                 .await;
             assert_eq!(
                 duplicate.err(),
-                Some(AssociationErrorKind::DuplicateAddress(OUTSTATION).into())
+                Some(AssociationErrorDetail::DuplicateAddress(OUTSTATION).into())
             );
 
             let stale = harness.association.clone();
@@ -1401,7 +1401,7 @@ async fn the_driver_adds_and_removes_associations_as_the_handles_ask() {
             } else {
                 harness.master.remove_association(OUTSTATION).await.unwrap();
             }
-            let err = TaskErrorKind::NoSuchAssociation(OUTSTATION);
+            let err = TaskErrorDetail::NoSuchAssociation(OUTSTATION);
             assert_eq!(
                 stale.read(class_0()).await,
                 Err(err.into()),
@@ -1410,7 +1410,7 @@ async fn the_driver_adds_and_removes_associations_as_the_handles_ask() {
             let poll = stale.add_poll(class_0(), Duration::from_secs(1)).await;
             assert_eq!(
                 poll.err(),
-                Some(PollErrorKind::NoSuchAssociation(OUTSTATION).into()),
+                Some(PollErrorDetail::NoSuchAssociation(OUTSTATION).into()),
                 "{via_association}"
             );
         }
@@ -1488,17 +1488,17 @@ async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
             RunError::Stop(StopReason::Shutdown)
         );
 
-        let shutdown = Err(TaskErrorKind::Shutdown.into());
+        let shutdown = Err(TaskErrorDetail::Shutdown.into());
         assert_eq!(running.await, Ok(shutdown));
         assert_eq!(queued_command.await, Ok(shutdown));
-        assert_eq!(queued_read.await, Ok(Err(TaskErrorKind::Shutdown.into())));
+        assert_eq!(queued_read.await, Ok(Err(TaskErrorDetail::Shutdown.into())));
         assert_eq!(
             queued_link_status.await,
-            Ok(Err(TaskErrorKind::Shutdown.into()))
+            Ok(Err(TaskErrorDetail::Shutdown.into()))
         );
         assert_eq!(
             reader.pop(),
-            [ReaderEvent::Aborted(TaskErrorKind::Shutdown.into())]
+            [ReaderEvent::Aborted(TaskErrorDetail::Shutdown.into())]
         );
         assert_eq!(
             events.pop(),
@@ -1508,7 +1508,7 @@ async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
                     FunctionCode::DirectOperate,
                     Sequence::new(0)
                 ),
-                AssocInfoEvent::TaskFailure(TaskType::Command, TaskErrorKind::Shutdown.into()),
+                AssocInfoEvent::TaskFailure(TaskType::Command, TaskErrorDetail::Shutdown.into()),
             ]
         );
     })
@@ -1544,7 +1544,7 @@ async fn the_last_handle_dropped_after_the_requester_went_away_shuts_the_session
             events.pop(),
             [
                 Kind::Read.start_event(),
-                Kind::Read.failure_event(TaskErrorKind::Shutdown)
+                Kind::Read.failure_event(TaskErrorDetail::Shutdown)
             ]
         );
     })
@@ -1603,7 +1603,7 @@ async fn shutdown_during_a_stalled_write_ends_the_session_without_a_link_error()
         let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
         let mut task = MasterTask::new(
             Enabled::Yes,
-            ReceiveConfig::stream(LinkConfig::test()),
+            ReceiveConfig::stream(LinkErrorMode::Close),
             MasterChannelConfig::new(MasterConfig::new(EndpointAddress::raw(1))),
             rx,
         );
@@ -1626,7 +1626,7 @@ async fn shutdown_during_a_stalled_write_ends_the_session_without_a_link_error()
 
         master.shutdown();
         assert_eq!(run.await.unwrap(), RunError::Stop(StopReason::Shutdown));
-        assert_eq!(read.await.unwrap(), Err(TaskErrorKind::Shutdown.into()));
+        assert_eq!(read.await.unwrap(), Err(TaskErrorDetail::Shutdown.into()));
     })
     .await;
 }
@@ -1663,9 +1663,12 @@ async fn shutdown_fails_queued_requests_before_those_of_the_associations() {
             harness.session.await.unwrap().0,
             RunError::Stop(StopReason::Shutdown)
         );
-        let shutdown: FileError = TaskErrorKind::Shutdown.into();
+        let shutdown: FileError = TaskErrorDetail::Shutdown.into();
         assert_eq!(*aborted.lock().unwrap(), [('q', shutdown), ('a', shutdown)]);
-        assert_eq!(running.await.unwrap(), Err(TaskErrorKind::Shutdown.into()));
+        assert_eq!(
+            running.await.unwrap(),
+            Err(TaskErrorDetail::Shutdown.into())
+        );
     })
     .await;
 }
@@ -1689,7 +1692,7 @@ async fn a_directory_read_drained_at_shutdown_fails_with_the_shutdown() {
             RunError::Stop(StopReason::Shutdown)
         );
         let entries = read.await.map(|entries| entries.len());
-        assert_eq!(entries, Err(TaskErrorKind::Shutdown.into()));
+        assert_eq!(entries, Err(TaskErrorDetail::Shutdown.into()));
     })
     .await;
 }
@@ -1768,7 +1771,7 @@ async fn a_shutdown_requested_as_the_link_fails_ends_the_session_with_shutdown()
             harness.session.await.unwrap().0,
             RunError::Stop(StopReason::Shutdown)
         );
-        assert_eq!(queued.await.unwrap(), Err(TaskErrorKind::Shutdown.into()));
+        assert_eq!(queued.await.unwrap(), Err(TaskErrorDetail::Shutdown.into()));
     })
     .await;
 }
@@ -1800,9 +1803,9 @@ async fn a_shutdown_requested_by_a_task_callback_runs_no_scheduler_callback() {
         );
         assert_eq!(
             read.await.unwrap(),
-            Err(TaskErrorKind::ResponseTimeout.into())
+            Err(TaskErrorDetail::ResponseTimeout.into())
         );
-        assert_eq!(sync.await.unwrap(), Err(TaskErrorKind::Shutdown.into()));
+        assert_eq!(sync.await.unwrap(), Err(TaskErrorDetail::Shutdown.into()));
         assert_eq!(time_requests.load(Ordering::SeqCst), 0);
     })
     .await;

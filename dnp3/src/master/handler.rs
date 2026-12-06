@@ -703,7 +703,7 @@ impl<A: MasterApplication> AssociationHandle<A> {
 }
 
 /// Task types reported to the `on_task_` methods of [`MasterApplication`]
-#[cfg_attr(not(feature = "ffi"), non_exhaustive)]
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TaskType {
     /// User-defined read request

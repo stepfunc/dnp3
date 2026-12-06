@@ -18,7 +18,7 @@ use crate::app::{Period, Sequence, Timeout};
 use crate::link::EndpointAddress;
 use crate::master::completion::Completions;
 use crate::master::error::{
-    AssociationErrorKind, PollErrorKind, Refused, TaskErrorKind, TimeSyncErrorKind,
+    AssociationErrorDetail, PollErrorDetail, Refused, TaskErrorDetail, TimeSyncErrorDetail,
 };
 use crate::master::extract::{extract_measurements, Delivered, ProcessableResponse};
 use crate::master::poll::{ActivePoll, PollId, PollMap, PollRun};
@@ -537,13 +537,13 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
     }
 
     /// Fail the queued requests, in the order they were queued
-    fn fail_queued_requests(&mut self, err: TaskErrorKind) {
+    fn fail_queued_requests(&mut self, err: TaskErrorDetail) {
         while let Some(task) = self.request_queue.pop_front() {
             task.on_task_error(err);
         }
     }
 
-    fn reset(&mut self, err: TaskErrorKind) {
+    fn reset(&mut self, err: TaskErrorDetail) {
         self.fail_queued_requests(err);
 
         // Reset the auto tasks
@@ -681,7 +681,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         self.auto_tasks.time_sync.done();
     }
 
-    pub(crate) fn on_time_sync_failure(&mut self, now: Now, err: TimeSyncErrorKind) {
+    pub(crate) fn on_time_sync_failure(&mut self, now: Now, err: TimeSyncErrorDetail) {
         tracing::warn!("auto time sync failed: {err}");
         self.auto_tasks
             .time_sync
@@ -778,7 +778,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         self.app.on_task_success(task_type, fc, seq);
     }
 
-    pub(crate) fn notify_task_fail(&mut self, task_type: TaskType, err: TaskErrorKind) {
+    pub(crate) fn notify_task_fail(&mut self, task_type: TaskType, err: TaskErrorDetail) {
         self.app.on_task_fail(task_type, err.into());
     }
 
@@ -924,10 +924,7 @@ impl<A: MasterApplication, S: Completions> AssociationEntry<'_, A, S> {
         *self.next_poll_serial = serial.wrapping_add(1);
         let now = self.started.then_some(now.monotonic);
         self.association.polls.add(serial, request, period, now);
-        PollId {
-            address: self.association.address.link,
-            serial,
-        }
+        PollId::from_raw_parts(self.association.address.link, serial)
     }
 }
 
@@ -940,7 +937,7 @@ enum Deferred<D> {
     /// a time sync that failed to start: its requester is told at the next entry
     TimeSyncStart(EndpointAddress, FailedStart<D>),
     /// an automatic time sync that failed on a response
-    TimeSyncFailure(EndpointAddress, TimeSyncErrorKind),
+    TimeSyncFailure(EndpointAddress, TimeSyncErrorDetail),
 }
 
 /// A time sync failed to start, and the application's callbacks were told: scan the schedule
@@ -957,10 +954,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         Self {
             map: BTreeMap::new(),
             priority: VecDeque::new(),
-            now: Now {
-                monotonic: MonotonicTime::from_elapsed(Duration::ZERO),
-                wall: None,
-            },
+            now: Now::new(MonotonicTime::from_elapsed(Duration::ZERO), None),
             deferred: None,
             lifecycle: Lifecycle::NotStarted,
             next_poll_serial: 0,
@@ -988,7 +982,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
 
     /// Stop communicating: fail the queued requests with `err`, and reset what each association
     /// knows of its outstation
-    pub(crate) fn end_session(&mut self, err: TaskErrorKind) {
+    pub(crate) fn end_session(&mut self, err: TaskErrorDetail) {
         self.reset(err);
         self.disconnect();
     }
@@ -1045,12 +1039,12 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     pub(crate) fn fail_time_sync_later(
         &mut self,
         address: EndpointAddress,
-        err: TimeSyncErrorKind,
+        err: TimeSyncErrorDetail,
     ) {
         self.deferred = Some(Deferred::TimeSyncFailure(address, err));
     }
 
-    fn reset(&mut self, err: TaskErrorKind) {
+    fn reset(&mut self, err: TaskErrorDetail) {
         for association in &mut self.map.values_mut() {
             association.reset(err);
         }
@@ -1064,7 +1058,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         config: AssociationConfig,
         app: A,
         now: Now,
-    ) -> Result<AssociationEntry<'_, A, S>, AssociationErrorKind> {
+    ) -> Result<AssociationEntry<'_, A, S>, AssociationErrorDetail> {
         let entry = self.insert(Association::new(address, config, app))?;
         if entry.started {
             entry.association.start(now);
@@ -1095,24 +1089,24 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     }
 
     /// Run the poll with `id` at `now`, or once the master starts if it hasn't
-    pub(crate) fn demand_poll(&mut self, id: PollId, now: Now) -> Result<(), PollErrorKind> {
+    pub(crate) fn demand_poll(&mut self, id: PollId, now: Now) -> Result<(), PollErrorDetail> {
         let found = self
             .map
-            .get_mut(&id.address)
-            .is_some_and(|x| x.polls.demand(id.serial, now.monotonic));
+            .get_mut(&id.address())
+            .is_some_and(|x| x.polls.demand(id.serial(), now.monotonic));
         if !found {
-            return Err(PollErrorKind::NoSuchPoll(id));
+            return Err(PollErrorDetail::NoSuchPoll(id));
         }
         Ok(())
     }
 
-    pub(crate) fn remove_poll(&mut self, id: PollId) -> Result<(), PollErrorKind> {
+    pub(crate) fn remove_poll(&mut self, id: PollId) -> Result<(), PollErrorDetail> {
         let found = self
             .map
-            .get_mut(&id.address)
-            .is_some_and(|x| x.polls.remove(id.serial));
+            .get_mut(&id.address())
+            .is_some_and(|x| x.polls.remove(id.serial()));
         if !found {
-            return Err(PollErrorKind::NoSuchPoll(id));
+            return Err(PollErrorDetail::NoSuchPoll(id));
         }
         Ok(())
     }
@@ -1121,11 +1115,11 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     fn insert(
         &mut self,
         session: Association<A, S>,
-    ) -> Result<AssociationEntry<'_, A, S>, AssociationErrorKind> {
+    ) -> Result<AssociationEntry<'_, A, S>, AssociationErrorDetail> {
         let address = session.address.link;
         let started = self.is_started();
         match self.map.entry(address) {
-            Entry::Occupied(_) => Err(AssociationErrorKind::DuplicateAddress(address)),
+            Entry::Occupied(_) => Err(AssociationErrorDetail::DuplicateAddress(address)),
             Entry::Vacant(entry) => {
                 self.priority.push_back(address);
                 Ok(AssociationEntry {
@@ -1150,7 +1144,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         }
         self.priority.retain(|x| *x != address);
         let mut association = self.map.remove(&address)?;
-        association.fail_queued_requests(TaskErrorKind::NoSuchAssociation(address));
+        association.fail_queued_requests(TaskErrorDetail::NoSuchAssociation(address));
         Some(association.app)
     }
 

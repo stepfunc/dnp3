@@ -6,6 +6,9 @@
 
 use tokio_serial::SerialStream;
 
+use crate::link::LinkErrorMode;
+use crate::transport::real::reader::ReceiveConfig;
+
 /// Number of data bits per character
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum DataBits {
@@ -202,4 +205,9 @@ pub enum PortState {
     Open,
     /// Task has been shut down
     Shutdown,
+}
+
+/// How a serial port is received: as a stream whose link layer discards malformed frames
+pub(crate) const fn receive_config() -> ReceiveConfig {
+    ReceiveConfig::stream(LinkErrorMode::Discard)
 }

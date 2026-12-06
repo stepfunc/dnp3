@@ -10,7 +10,8 @@
 use crate::decode::CoreDecodeLevel;
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::{AnyAddress, ControlField, Header};
-use crate::link::{test_data, LinkConfig};
+use crate::link::test_data;
+use crate::link::LinkErrorMode;
 use crate::link::{EndpointAddress, LinkRole};
 use crate::phys::PhysAddr;
 use crate::transport::real::reader::{ReceiveConfig, ReceiveStep, Receiver};
@@ -41,7 +42,12 @@ pub(super) fn outstation(self_address: bool) -> Receiver {
 
 /// a receiver of a stream in `role` at `local`, of fragments of up to 2048 bytes
 pub(super) fn receiver(role: LinkRole, local: EndpointAddress) -> Receiver {
-    Receiver::new(ReceiveConfig::stream(LinkConfig::test()), role, local, 2048)
+    Receiver::new(
+        ReceiveConfig::stream(LinkErrorMode::Close),
+        role,
+        local,
+        2048,
+    )
 }
 
 pub(super) fn link_header(

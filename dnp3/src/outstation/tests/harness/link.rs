@@ -8,13 +8,14 @@
 //! tests of what the Tokio driver adds to the core: frames, wakeups, the order of its reads and
 //! writes, and what a dropped connection leaves for the next one
 
+use crate::link::LinkErrorMode;
 use std::sync::{Arc, Mutex};
 
 use tokio::task::JoinHandle;
 
 use crate::decode::DecodeLevel;
 use crate::link::header::{AnyAddress, Header};
-use crate::link::{test_data, LinkConfig};
+use crate::link::test_data;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::DatabaseOwner;
 use crate::outstation::session::task::{OutstationSetup, OutstationTask};
@@ -95,7 +96,7 @@ impl LinkHarness {
         let (setup, handle) = OutstationSetup::new(config, database, level);
         let task = LinkTask::with_transport(
             Enabled::Yes,
-            ReceiveConfig::stream(LinkConfig::test()),
+            ReceiveConfig::stream(LinkErrorMode::Close),
             PhysAddr::NONE,
             setup,
             application,

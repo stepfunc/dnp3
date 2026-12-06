@@ -18,7 +18,7 @@ use crate::app::{Shutdown, Timeout};
 use crate::decode::PhysDecodeLevel;
 use crate::link;
 use crate::link::parser::LinkIdentity;
-use crate::link::{LinkConfig, LinkErrorMode};
+use crate::link::LinkErrorMode;
 use crate::master::session::task::MasterTask;
 use crate::master::{MasterApplication, MasterChannel, MasterChannelConfig};
 use crate::phys::{PhysLayer, Socket};
@@ -367,7 +367,7 @@ impl<A: MasterApplication> AcceptedSession<A> {
     }
 }
 
-type LinkIdResult = std::io::Result<(PhysLayer, SocketAddr, Identified)>;
+type LinkIdResult = std::io::Result<(PhysLayer, SocketAddr, LinkIdentity)>;
 
 struct AcceptTask<C: ConnectionHandler, L: Listen> {
     conn_id: u64,
@@ -469,19 +469,23 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
         }
     }
 
-    async fn handle_link_identity(&mut self, phys: PhysLayer, addr: SocketAddr, id: Identified) {
-        let identity = id.identity;
+    async fn handle_link_identity(
+        &mut self,
+        phys: PhysLayer,
+        addr: SocketAddr,
+        identity: LinkIdentity,
+    ) {
         match self
             .handler
-            .accept_link_id(addr, identity.source, identity.destination)
+            .accept_link_id(addr, identity.source(), identity.destination())
             .await
         {
-            Ok(x) => self.start_session(phys, addr, x, Some(id)),
+            Ok(x) => self.start_session(phys, addr, x, Some(identity)),
             Err(Reject) => {
                 tracing::warn!(
                     "Dropping connection from {addr:?} with source = {} and destination = {}",
-                    identity.source,
-                    identity.destination
+                    identity.source(),
+                    identity.destination()
                 );
             }
         }
@@ -502,38 +506,40 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
     }
 
     /// Hand the session, disabled, and the channel that controls it to the handler, with the
-    /// link identity and the header it was read from, if the connection was identified
+    /// link identity, if the connection was identified
     fn start_session(
         &mut self,
         phys: PhysLayer,
         addr: SocketAddr,
         accept: AcceptConfig,
-        link_id: Option<Identified>,
+        link_id: Option<LinkIdentity>,
     ) {
         let conn_id = self.next_conn_id();
-        let header = link_id.map(|id| id.header);
-        let (session, channel) = AcceptedSession::create(phys, addr, conn_id, accept, header);
-        match link_id.map(|id| id.identity) {
-            Some(id) => {
-                self.handler
-                    .start_with_link_id(channel, session, addr, id.source, id.destination)
-            }
+        let (session, channel) = AcceptedSession::create(phys, addr, conn_id, accept, link_id);
+        match link_id {
+            Some(id) => self.handler.start_with_link_id(
+                channel,
+                session,
+                addr,
+                id.source(),
+                id.destination(),
+            ),
             None => self.handler.start(channel, session, addr),
         }
     }
 }
 
 impl<A: MasterApplication> AcceptedSession<A> {
-    /// The session, disabled, which starts with the link `header` that identified its connection,
-    /// if any, and the channel that controls it
+    /// The session, disabled, which starts with the link `identity` of its connection, if any,
+    /// and the channel that controls it
     fn create(
         phys: PhysLayer,
         addr: SocketAddr,
         conn_id: u64,
         accept: AcceptConfig,
-        header: Option<HeaderBytes>,
+        identity: Option<LinkIdentity>,
     ) -> (Self, MasterChannel<A>) {
-        let (task, channel) = SessionTask::create(phys, accept, header);
+        let (task, channel) = SessionTask::create(phys, accept, identity);
         let span = tracing::info_span!("master-session", remote = ?addr, conn = conn_id);
         (Self { task, span }, channel)
     }
@@ -543,23 +549,23 @@ impl<A: MasterApplication> AcceptedSession<A> {
 struct SessionTask<A: MasterApplication> {
     phys: PhysLayer,
     session: MasterTask<A>,
-    /// the link header that identified the connection, which the session processes first
-    header: Option<HeaderBytes>,
+    /// the link identity of the connection, whose header the session processes first
+    identity: Option<LinkIdentity>,
 }
 
 impl<A: MasterApplication> SessionTask<A> {
     fn create(
         phys: PhysLayer,
         accept: AcceptConfig,
-        header: Option<HeaderBytes>,
+        identity: Option<LinkIdentity>,
     ) -> (Self, MasterChannel<A>) {
         let (channel, rx) = MasterChannel::create(accept.config.request_queue_size);
-        let receive = ReceiveConfig::stream(LinkConfig::stream(accept.link_error_mode));
+        let receive = ReceiveConfig::stream(accept.link_error_mode);
         let task = MasterTask::new(Enabled::No, receive, accept.config, rx);
         let task = Self {
             phys,
             session: task,
-            header,
+            identity,
         };
         (task, channel)
     }
@@ -583,19 +589,12 @@ impl<A: MasterApplication> SessionTask<A> {
     /// Wait to be enabled, then run the session. Returns nothing if shut down while waiting.
     async fn serve(&mut self) -> Option<RunError> {
         wait_for_enabled(&mut self.session).await.ok()?;
-        let header = self.header.take();
-        Some(self.session.run(&mut self.phys, header).await)
+        let identity = self.identity.take();
+        Some(self.session.run(&mut self.phys, identity).await)
     }
 }
 
 type HeaderBytes = [u8; link::constant::LINK_HEADER_LENGTH];
-
-/// The link identity of a connection, and the header it was read from
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-struct Identified {
-    identity: LinkIdentity,
-    header: HeaderBytes,
-}
 
 /// Spawn a task to identify the remote link layer, outside the generic `AcceptTask`, which would
 /// otherwise compile it again for each handler
@@ -627,7 +626,7 @@ async fn identify_or_timeout(
     layer: &mut PhysLayer,
     decode_level: PhysDecodeLevel,
     timeout: Duration,
-) -> std::io::Result<Identified> {
+) -> std::io::Result<LinkIdentity> {
     match tokio::time::timeout(timeout, read_link_identity(layer, decode_level)).await {
         Ok(Ok(id)) => Ok(id),
         Ok(Err(err)) => Err(std::io::Error::other(err)),
@@ -638,7 +637,7 @@ async fn identify_or_timeout(
 async fn read_link_identity(
     layer: &mut PhysLayer,
     decode_level: PhysDecodeLevel,
-) -> std::io::Result<Identified> {
+) -> std::io::Result<LinkIdentity> {
     async fn read_header(
         layer: &mut PhysLayer,
         decode_level: PhysDecodeLevel,
@@ -658,9 +657,8 @@ async fn read_link_identity(
     }
 
     let header = read_header(layer, decode_level).await?;
-    let identity = LinkIdentity::from_header(&header)
-        .map_err(|err| std::io::Error::new(ErrorKind::InvalidData, err.to_string()))?;
-    Ok(Identified { identity, header })
+    LinkIdentity::from_header(&header)
+        .map_err(|err| std::io::Error::new(ErrorKind::InvalidData, err.to_string()))
 }
 
 #[cfg(test)]
@@ -670,7 +668,7 @@ mod tests {
     use crate::link::header::{AnyAddress, ControlField, Header};
     use crate::link::EndpointAddress;
     use crate::link::{test_data, LinkRole};
-    use crate::master::error::AssociationErrorKind;
+    use crate::master::error::AssociationErrorDetail;
     use crate::master::test_fixtures::{null, NullHandler};
     use crate::master::AssociationConfig;
     use crate::tcp::accept::test_util::{
@@ -979,7 +977,7 @@ mod tests {
             assert_eq!(read_zero_length_string(true).await, Ok(()));
             assert_eq!(
                 read_zero_length_string(false).await,
-                Err(crate::master::error::TaskErrorKind::MalformedResponse(
+                Err(crate::master::error::TaskErrorDetail::MalformedResponse(
                     crate::app::ObjectParseError::ZeroLengthOctetData
                 )
                 .into())
@@ -1178,7 +1176,7 @@ mod tests {
 
     /// identifies the link on a pipe while the peer writes `parts`, pausing after each one, then
     /// closes its end
-    async fn identify_from(parts: &[&[u8]]) -> (std::io::Result<Identified>, PhysLayer) {
+    async fn identify_from(parts: &[&[u8]]) -> (std::io::Result<LinkIdentity>, PhysLayer) {
         let (mut peer, stream) = tokio::io::duplex(64);
         let mut phys = PhysLayer::duplex(stream);
         let write = async move {
@@ -1203,14 +1201,10 @@ mod tests {
             let whole = whole.unwrap();
             assert_eq!(
                 whole,
-                Identified {
-                    identity: LinkIdentity {
-                        source: 1024,
-                        destination: 1,
-                    },
-                    header: OUTSTATION_REQUEST,
-                }
+                LinkIdentity::from_header(&OUTSTATION_REQUEST).unwrap()
             );
+            assert_eq!(whole.source(), 1024);
+            assert_eq!(whole.destination(), 1);
             assert_eq!(split.unwrap(), whole);
         })
         .await;
@@ -1231,7 +1225,10 @@ mod tests {
             let trailing = [0xAA, 0xBB, 0xCC];
             let (result, mut phys) =
                 identify_from(&[&[OUTSTATION_REQUEST.as_slice(), &trailing].concat()]).await;
-            assert_eq!(result.unwrap().header, OUTSTATION_REQUEST);
+            assert_eq!(
+                result.unwrap(),
+                LinkIdentity::from_header(&OUTSTATION_REQUEST).unwrap()
+            );
             let mut buffer = [0; 16];
             let (count, _) = phys
                 .read(&mut buffer, PhysDecodeLevel::Nothing)
@@ -1596,7 +1593,7 @@ mod tests {
                     null(),
                 )
                 .await;
-            assert_eq!(added.unwrap_err(), AssociationErrorKind::Shutdown.into());
+            assert_eq!(added.unwrap_err(), AssociationErrorDetail::Shutdown.into());
         })
         .await;
     }

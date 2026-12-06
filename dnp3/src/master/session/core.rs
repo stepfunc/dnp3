@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::link::parser::LinkIdentity;
 use std::future::Future;
 use std::time::Duration;
 
@@ -13,12 +14,11 @@ use super::phase::{Phase, PollOutcome};
 use crate::app::parse::options::ParseOptions;
 use crate::app::{FunctionCode, Period};
 use crate::decode::CoreDecodeLevel;
-use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::{EndpointAddress, LinkRole};
 use crate::master::association::{AssociationConfig, AssociationEntry, AssociationMap};
 use crate::master::completion::Completions;
 use crate::master::error::{
-    AssociationErrorKind, CommandError, PollErrorKind, Refused, TimeSyncError,
+    AssociationErrorDetail, CommandError, PollErrorDetail, Refused, TimeSyncError,
 };
 use crate::master::poll::PollId;
 use crate::master::request::{
@@ -126,13 +126,14 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
     /// partly written is dropped, and the connection starts over: what was received and the reply
     /// to it are forgotten, and the transport sequence starts over.
     ///
-    /// A connection identified by the link `header` it received first starts with that header,
+    /// A connection identified by the link `identity` it received first starts with its header,
     /// which the first read arm processes as if it had been read then.
-    pub(super) fn begin_session(&mut self, now: Now, header: Option<&[u8; LINK_HEADER_LENGTH]>) {
+    pub(super) fn begin_session(&mut self, now: Now, identity: Option<LinkIdentity>) {
         // a no-op after `end_session` or `abandon`, so nothing crosses into the session however
         // the last one ended
         self.phase.abandon();
-        self.stack.reset(header);
+        self.stack
+            .reset(identity.as_ref().map(LinkIdentity::header));
         self.associations.begin_session(now);
     }
 
@@ -171,7 +172,7 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         config: AssociationConfig,
         app: A,
         now: Now,
-    ) -> Result<AssociationEntry<'_, A, S>, AssociationErrorKind> {
+    ) -> Result<AssociationEntry<'_, A, S>, AssociationErrorDetail> {
         self.associations.register(address, config, app, now)
     }
 
@@ -183,17 +184,17 @@ impl<A: MasterApplication, S: Completions> MasterCore<A, S> {
         request: ReadRequest,
         period: Period,
         now: Now,
-    ) -> Result<PollId, PollErrorKind> {
+    ) -> Result<PollId, PollErrorDetail> {
         let request = PollRequest::from(request);
         Ok(self.associations.add_poll(address, request, period, now)?)
     }
 
     /// Run the poll with `id` at `now`, or as soon as the master starts if it hasn't
-    pub(crate) fn demand_poll(&mut self, id: PollId, now: Now) -> Result<(), PollErrorKind> {
+    pub(crate) fn demand_poll(&mut self, id: PollId, now: Now) -> Result<(), PollErrorDetail> {
         self.associations.demand_poll(id, now)
     }
 
-    pub(crate) fn remove_poll(&mut self, id: PollId) -> Result<(), PollErrorKind> {
+    pub(crate) fn remove_poll(&mut self, id: PollId) -> Result<(), PollErrorDetail> {
         self.associations.remove_poll(id)
     }
 

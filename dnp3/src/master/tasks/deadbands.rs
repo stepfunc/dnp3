@@ -9,7 +9,7 @@ use crate::app::parse::parser::Response;
 use crate::app::parse::traits::Index;
 use crate::app::FunctionCode;
 use crate::master::completion::Completions;
-use crate::master::error::TaskErrorKind;
+use crate::master::error::TaskErrorDetail;
 use crate::master::tasks::empty_response::expect_empty;
 use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::MasterApplication;
@@ -46,7 +46,7 @@ impl DeadBandsRequest {
 
 impl OneShotRequest for DeadBandsRequest {
     type Output = ();
-    type Error = TaskErrorKind;
+    type Error = TaskErrorDetail;
 
     fn function(&self) -> FunctionCode {
         FunctionCode::Write
@@ -56,7 +56,7 @@ impl OneShotRequest for DeadBandsRequest {
         TaskType::WriteDeadBands
     }
 
-    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorKind> {
+    fn write(&self, writer: &mut HeaderWriter) -> Result<(), TaskErrorDetail> {
         for header in self.headers.iter() {
             header.inner.write(writer)?;
         }
@@ -64,7 +64,7 @@ impl OneShotRequest for DeadBandsRequest {
         Ok(())
     }
 
-    fn parse(&self, response: Response<'_>) -> Result<(), TaskErrorKind> {
+    fn parse(&self, response: Response<'_>) -> Result<(), TaskErrorDetail> {
         expect_empty(&response)
     }
 
