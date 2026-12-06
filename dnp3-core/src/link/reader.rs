@@ -259,7 +259,7 @@ mod tests {
         TestFrame, ACK, CONFIRM_USER_DATA, MULTI_BLOCK_USER_DATA, RESET_LINK, UNCONFIRMED_USER_DATA,
     };
     use crate::link::LinkErrorMode;
-    use crate::util::test_support::WallClockBound;
+    use crate::util::test_support::{named_case, WallClockBound};
     use core::net::SocketAddr;
 
     #[test]
@@ -582,6 +582,170 @@ mod tests {
         assert_eq!(reader.step(&mut payload), Ok(Step::Frame(ACK.header)));
         assert_eq!(reader.source(), udp_addr(1));
         assert_eq!(reader.step(&mut payload), Ok(Step::NeedData));
+    }
+
+    /// A UDP socket that delivers `datagrams` in order, each from its sender, into the space a
+    /// reader lends a datagram socket, truncating one that doesn't fit as most platforms do (the
+    /// tests in `dnp3` check what a real socket does, Windows included)
+    struct Datagrams<'a>(core::slice::Iter<'a, (Vec<u8>, PhysAddr)>);
+
+    impl<'a> Datagrams<'a> {
+        fn new(datagrams: &'a [(Vec<u8>, PhysAddr)]) -> Self {
+            Self(datagrams.iter())
+        }
+
+        /// The reader's next frame, with its payload and where it came from, reading datagrams as
+        /// the transport receiver does until it finds one, or `None` once they've all been read
+        fn next_frame(&mut self, reader: &mut Reader) -> Option<(Frame, PhysAddr)> {
+            let mut payload = FramePayload::new();
+            loop {
+                if let Step::Frame(header) = reader.step(&mut payload).unwrap() {
+                    return Some(((header, payload.get().to_vec()), reader.source()));
+                }
+                let (datagram, source) = self.0.next()?;
+                let space = reader.read_space(true).unwrap();
+                let count = space
+                    .iter_mut()
+                    .zip(datagram)
+                    .map(|(dest, src)| *dest = *src)
+                    .count();
+                reader.received(count, *source).unwrap();
+            }
+        }
+
+        /// The frames the reader reads from every datagram, and where each came from
+        fn frames(mut self, reader: &mut Reader) -> Vec<(Frame, PhysAddr)> {
+            core::iter::from_fn(|| self.next_frame(reader)).collect()
+        }
+    }
+
+    // catches a datagram reader that lends a datagram less space than the most it can hold, so
+    // the frames before the cut are lost, or that carries the cut frame into the next datagram
+    #[test]
+    fn oversized_datagram_is_truncated_to_the_frames_that_fit_and_the_next_one_is_read() {
+        let mut reader = datagram_reader();
+        let full: Vec<(Vec<u8>, Frame)> = (0..9).map(full_frame).collect();
+        let oversized = [ACK.bytes.to_vec()]
+            .into_iter()
+            .chain(full.iter().map(|(bytes, _)| bytes.clone()))
+            .collect::<Vec<_>>()
+            .concat();
+        // the read buffer ends inside the last frame
+        let space = reader.read_space(true).unwrap().len();
+        assert!(oversized.len() > space);
+        assert!(oversized.len() - link::constant::MAX_LINK_FRAME_LENGTH < space);
+        let datagrams = [(oversized, udp_addr(1)), (ACK.bytes.to_vec(), udp_addr(1))];
+
+        let expected: Vec<(Frame, PhysAddr)> = [frame(&ACK)]
+            .into_iter()
+            .chain(full.into_iter().take(8).map(|(_, frame)| frame))
+            .chain([frame(&ACK)])
+            .map(|frame| (frame, udp_addr(1)))
+            .collect();
+        assert_eq!(Datagrams::new(&datagrams).frames(&mut reader), expected);
+    }
+
+    // catches a datagram reader that gives a frame the address of an earlier datagram's sender,
+    // or joins part of a frame at the end of one sender's datagram with the next datagram
+    #[test]
+    fn later_datagram_from_another_sender_has_its_address() {
+        let rows: [(&str, &[u8]); 2] = [
+            ("whole frames", RESET_LINK.bytes),
+            (
+                "ending in part of a frame",
+                &[RESET_LINK.bytes, &ACK.bytes[..4]].concat(),
+            ),
+        ];
+        for (name, first) in rows {
+            named_case(name, || {
+                let datagrams = [
+                    (first.to_vec(), udp_addr(1)),
+                    (ACK.bytes.to_vec(), udp_addr(2)),
+                ];
+                assert_eq!(
+                    Datagrams::new(&datagrams).frames(&mut datagram_reader()),
+                    [
+                        (frame(&RESET_LINK), udp_addr(1)),
+                        (frame(&ACK), udp_addr(2))
+                    ]
+                );
+            });
+        }
+    }
+
+    // catches a datagram reader that gives only the first frame of a datagram its sender
+    #[test]
+    fn frames_from_one_datagram_keep_the_sender_address() {
+        let datagrams = [([RESET_LINK.bytes, ACK.bytes].concat(), udp_addr(1))];
+        assert_eq!(
+            Datagrams::new(&datagrams).frames(&mut datagram_reader()),
+            [
+                (frame(&RESET_LINK), udp_addr(1)),
+                (frame(&ACK), udp_addr(1))
+            ]
+        );
+    }
+
+    // catches a UDP stream reader that lends less space than a datagram holds after part of a
+    // frame, truncating the datagram that completes it
+    #[test]
+    fn udp_stream_datagram_that_completes_a_buffered_frame_is_not_truncated() {
+        let (full, full_frame) = full_frame(0xAA);
+        let (start, end) = full.split_at_checked(283).unwrap();
+        let datagrams = [
+            ([ACK.bytes, start].concat(), udp_addr(1)),
+            ([end, ACK.bytes].concat(), udp_addr(1)),
+        ];
+        assert_eq!(
+            Datagrams::new(&datagrams).frames(&mut udp_stream_reader()),
+            [
+                (frame(&ACK), udp_addr(1)),
+                (full_frame, udp_addr(1)),
+                (frame(&ACK), udp_addr(1))
+            ]
+        );
+    }
+
+    // catches a UDP stream reader whose buffer can't hold a full-size datagram after the longest
+    // incomplete frame
+    #[test]
+    fn udp_stream_full_size_datagram_after_the_longest_incomplete_frame_is_not_truncated() {
+        let (truncated, _) = full_frame(0xAA);
+        let (full, full_frame) = full_frame(0xBB);
+        // all but the last byte of a frame, whose end never arrives
+        let datagrams = [
+            (truncated[..truncated.len() - 1].to_vec(), udp_addr(1)),
+            (full, udp_addr(1)),
+        ];
+        assert_eq!(
+            Datagrams::new(&datagrams).frames(&mut udp_stream_reader()),
+            [(full_frame, udp_addr(1))]
+        );
+    }
+
+    // catches a UDP stream reader that lends a full-size datagram after part of a frame a byte
+    // less than it needs, truncating it
+    #[test]
+    fn udp_stream_full_size_datagrams_that_each_end_in_an_incomplete_frame_are_not_truncated() {
+        let (first, first_frame) = full_frame(0xAA);
+        let (second, second_frame) = full_frame(0xBB);
+        let (first_start, first_end) = first.split_at_checked(283).unwrap();
+        let (second_start, second_end) = second.split_at_checked(283).unwrap();
+        let datagrams = [
+            ([ACK.bytes, first_start].concat(), udp_addr(1)),
+            ([first_end, second_start].concat(), udp_addr(1)),
+            ([second_end, ACK.bytes].concat(), udp_addr(1)),
+        ];
+        assert_eq!(datagrams[1].0.len(), link::constant::MAX_LINK_FRAME_LENGTH);
+        assert_eq!(
+            Datagrams::new(&datagrams).frames(&mut udp_stream_reader()),
+            [
+                (frame(&ACK), udp_addr(1)),
+                (first_frame, udp_addr(1)),
+                (second_frame, udp_addr(1)),
+                (frame(&ACK), udp_addr(1))
+            ]
+        );
     }
 
     #[test]

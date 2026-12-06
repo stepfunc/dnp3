@@ -374,6 +374,9 @@ impl Receiver {
 #[cfg(test)]
 mod tests {
 
+    use crate::link::constant::{MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
+    use crate::link::{LinkErrorMode, LinkReadMode, LinkRole};
+    use crate::transport::real::reader::{ReceiveConfig, Receiver};
     use crate::transport::real::test_support::*;
 
     #[test]
@@ -496,5 +499,41 @@ mod tests {
             h.writes(),
             [header_only(true, LINK_STATUS, OUTSTATION.wrap(), MASTER)]
         );
+    }
+
+    /// A UDP socket reads into the space a datagram socket gets, whatever its parser. The second
+    /// datagram here is a full-size one after part of a frame, which the space a stream gets
+    /// would be a byte short of, truncating it.
+    #[test]
+    fn udp_socket_with_a_stream_parser_reads_full_size_datagrams_that_end_in_part_of_a_frame() {
+        // the smallest fragment size, which one frame carries
+        let mut h = Harness::new(Receiver::new(
+            ReceiveConfig::udp(LinkErrorMode::Discard, LinkReadMode::Stream),
+            LinkRole::Outstation {
+                self_address: false,
+            },
+            OUTSTATION,
+            MAX_APP_BYTES_PER_FRAME,
+        ));
+        let first_data = [0xAA; MAX_APP_BYTES_PER_FRAME];
+        let second_data = [0xBB; MAX_APP_BYTES_PER_FRAME];
+        let first = segment(true, true, 0, &first_data);
+        let second = segment(true, true, 1, &second_data);
+        let (first_start, first_end) = first.split_at_checked(283).unwrap();
+        let (second_start, second_end) = second.split_at_checked(283).unwrap();
+        let ack = header_only(false, ACK, MASTER.wrap(), OUTSTATION);
+        // the outstation ignores the ACKs; the first one is what leaves the stream space short
+        let datagrams = [
+            [&ack, first_start].concat(),
+            [first_end, second_start].concat(),
+            [second_end, &ack].concat(),
+        ];
+        assert_eq!(datagrams[1].len(), MAX_LINK_FRAME_LENGTH);
+        h.queue_datagrams(datagrams);
+
+        assert!(h.read());
+        assert_eq!(h.pop(), Some(Item::Fragment(first_data.to_vec())));
+        assert!(h.read());
+        assert_eq!(h.pop(), Some(Item::Fragment(second_data.to_vec())));
     }
 }

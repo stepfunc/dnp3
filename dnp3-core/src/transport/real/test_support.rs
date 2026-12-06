@@ -7,6 +7,8 @@
 //! Frames, a harness over a receiver and delivered items shared by the transport receiver and
 //! formatter tests
 
+use std::collections::VecDeque;
+
 use crate::decode::DecodeLevel;
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::{AnyAddress, ControlField, Header};
@@ -146,11 +148,14 @@ impl From<TransportData<'_>> for Item {
 }
 
 /// A receiver given bytes as a driver would: each read takes as many of the bytes not yet read as
-/// the space holds, and each reply is written at once
+/// the space holds, or once they've all been read, the next datagram, truncated to the space as
+/// most platforms' UDP sockets do; each reply is written at once
 pub(super) struct Harness {
     pub(super) receiver: Receiver,
     /// the bytes not yet read
     unread: Vec<u8>,
+    /// the datagrams not yet read
+    datagrams: VecDeque<Vec<u8>>,
     /// the replies written since the last call to [`Self::writes`]
     writes: Vec<Vec<u8>>,
 }
@@ -160,12 +165,18 @@ impl Harness {
         Self {
             receiver,
             unread: Vec::new(),
+            datagrams: VecDeque::new(),
             writes: Vec::new(),
         }
     }
 
     pub(super) fn queue(&mut self, frames: &[Vec<u8>]) {
         self.unread.extend(frames.concat());
+    }
+
+    /// Queue `datagrams`, each read whole into the space of one read, or truncated to it
+    pub(super) fn queue_datagrams<I: IntoIterator<Item = Vec<u8>>>(&mut self, datagrams: I) {
+        self.datagrams.extend(datagrams);
     }
 
     /// Step the receiver until it has something ready, writing its replies and reading what was
@@ -178,10 +189,20 @@ impl Harness {
                     self.receiver.reply_written();
                 }
                 ReceiveStep::Input => return true,
-                ReceiveStep::Read => {
-                    if self.unread.is_empty() {
+                ReceiveStep::Read if self.unread.is_empty() => {
+                    let Some(datagram) = self.datagrams.pop_front() else {
                         return false;
-                    }
+                    };
+                    let count = self
+                        .receiver
+                        .space()
+                        .iter_mut()
+                        .zip(&datagram)
+                        .map(|(dest, src)| *dest = *src)
+                        .count();
+                    self.receiver.received(count, PhysAddr::NONE).unwrap();
+                }
+                ReceiveStep::Read => {
                     let count = self
                         .receiver
                         .space()
