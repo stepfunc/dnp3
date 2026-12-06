@@ -4,20 +4,21 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::master::AssociationSetup;
+use crate::master::MasterSetup;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::time::Duration;
 
 use tracing::Instrument;
 
-use super::association::{AssociationEntry, AssociationMap};
 use super::handler::UdpMasterChannel;
 use super::handler::{AssociationHandle, Channel, MasterChannel, MasterChannelConfig};
 use super::messages::Message;
 use super::poll::PollHandle;
 use super::promise::PromiseFamily;
-use super::request::{PollRequest, ReadRequest};
-use super::session::core::MasterCore;
+use super::request::ReadRequest;
+use super::session::core::Master;
 use super::session::task::MasterTask as InnerMasterTask;
 use super::{AssociationConfig, AssociationError, MasterApplication};
 use crate::app::Period;
@@ -26,12 +27,11 @@ use crate::phys::PhysAddr;
 use crate::tcp::client::ClientTask;
 use crate::tcp::TcpClient;
 use crate::transport::real::reader::ReceiveConfig;
-use crate::transport::FragmentAddr;
 use crate::udp::factory::UdpFactory;
 use crate::udp::task::UdpTask;
 use crate::udp::UdpEndpoint;
 use crate::util::channel::RequestReceiver;
-use crate::util::clock::{MonotonicTime, Now, TokioClock};
+use crate::util::clock::TokioClock;
 use crate::util::lifecycle::Enabled;
 
 /// Builds a master on a stream-based channel (TCP, TLS or serial)
@@ -82,7 +82,7 @@ impl<A: MasterApplication> std::fmt::Debug for UdpMasterBuilder<A> {
 #[must_use = "the association is added either way; call .into_handle() to keep a handle to it"]
 pub struct AssociationBuilder<'a, A: MasterApplication> {
     handle: AssociationHandle<A>,
-    entry: AssociationEntry<'a, A, PromiseFamily>,
+    entry: AssociationSetup<'a, A, PromiseFamily>,
 }
 
 impl<A: MasterApplication> std::fmt::Debug for AssociationBuilder<'_, A> {
@@ -118,12 +118,10 @@ struct Setup<A: MasterApplication> {
     rx: RequestReceiver<Message<A>>,
     config: MasterChannelConfig,
     enabled: Enabled,
-    associations: AssociationMap<A, PromiseFamily>,
+    /// the associations, whose timers start when the master runs, on a clock created in its
+    /// runtime
+    associations: MasterSetup<A, PromiseFamily>,
 }
-
-/// The time associations and polls are added at before the master runs. The core ignores it until
-/// it starts, so their timers start when the master runs, on a clock created in its runtime
-const BEFORE_RUN: Now = Now::new(MonotonicTime::from_elapsed(Duration::ZERO), None);
 
 enum PhysLayerKind {
     Tcp(TcpClient),
@@ -163,12 +161,8 @@ impl<A: MasterApplication> MasterBuilder<A> {
         config: AssociationConfig,
         app: A,
     ) -> Result<AssociationBuilder<'_, A>, AssociationError> {
-        let address = FragmentAddr {
-            link: address,
-            phys: PhysAddr::NONE,
-        };
         self.setup
-            .add_association(&self.channel, address, config, app)
+            .add_association(&self.channel, address, PhysAddr::NONE, config, app)
     }
 
     /// A master that connects over TCP, or TLS if the client has a TLS configuration
@@ -219,12 +213,9 @@ impl<A: MasterApplication> UdpMasterBuilder<A> {
         config: AssociationConfig,
         app: A,
     ) -> Result<AssociationBuilder<'_, A>, AssociationError> {
-        let address = FragmentAddr {
-            link: address,
-            phys: PhysAddr::from(destination),
-        };
+        let destination = PhysAddr::from(destination);
         self.setup
-            .add_association(&self.channel, address, config, app)
+            .add_association(&self.channel, address, destination, config, app)
     }
 
     /// A master on a UDP socket
@@ -242,10 +233,7 @@ impl<A: MasterApplication> AssociationBuilder<'_, A> {
     ///
     /// Requests made through the returned handle wait for the master to run.
     pub fn add_poll(&mut self, request: ReadRequest, period: Duration) -> PollHandle<A> {
-        let request = PollRequest::from(request);
-        let id = self
-            .entry
-            .add_poll(request, Period::saturating(period), BEFORE_RUN);
+        let id = self.entry.add_poll(request, Period::saturating(period));
         self.handle.poll(id)
     }
 
@@ -277,22 +265,23 @@ impl<A: MasterApplication> Setup<A> {
             rx,
             config,
             enabled: Enabled::No,
-            associations: AssociationMap::new(),
+            associations: MasterSetup::new(),
         }
     }
 
     fn add_association(
         &mut self,
         channel: &Channel<A>,
-        address: FragmentAddr,
+        address: EndpointAddress,
+        destination: PhysAddr,
         config: AssociationConfig,
         app: A,
     ) -> Result<AssociationBuilder<'_, A>, AssociationError> {
         let entry = self
             .associations
-            .register(address, config, app, BEFORE_RUN)?;
+            .add_association(address, destination, config, app)?;
         Ok(AssociationBuilder {
-            handle: AssociationHandle::new(address.link, channel.clone()),
+            handle: AssociationHandle::new(address, channel.clone()),
             entry,
         })
     }
@@ -305,7 +294,7 @@ impl<A: MasterApplication> Setup<A> {
     /// receiving as `receive` says. It's built here, in the first poll of the master's future, so
     /// the future holds the core once
     fn into_inner(self, receive: ReceiveConfig) -> InnerMasterTask<A> {
-        let core = MasterCore::new(&self.config.master, receive, self.associations);
+        let core = Master::new(&self.config.master, receive, self.associations);
         InnerMasterTask::with_core(self.enabled, TokioClock::new(), core, self.config, self.rx)
     }
 }

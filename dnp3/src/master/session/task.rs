@@ -4,13 +4,14 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::decode::PhysDecodeLevel;
 use crate::link::parser::LinkIdentity;
+use crate::master::MasterSetup;
 use std::mem::DropGuard;
 
-use super::core::MasterCore;
+use super::core::Master;
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
-use crate::master::association::AssociationMap;
 use crate::master::completion::Complete;
 use crate::master::messages::{MasterMsg, Message, RequestMsg};
 use crate::master::poll::PollMsg;
@@ -27,9 +28,9 @@ use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::shutdown::ShutdownListener;
 
 /// The core the driver runs, whose requesters wait on promises
-type Core<A> = MasterCore<A, PromiseFamily>;
+type Core<A> = Master<A, PromiseFamily>;
 
-/// Thin Tokio driver wiring [`MasterCore`] to a [`PhysLayer`] and the handles' messages.
+/// Thin Tokio driver wiring [`Master`] to a [`PhysLayer`] and the handles' messages.
 pub(crate) struct MasterTask<A: MasterApplication> {
     core: Core<A>,
     driver: Driver<A>,
@@ -43,7 +44,7 @@ impl<A: MasterApplication> MasterTask<A> {
         config: MasterChannelConfig,
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
-        let core = MasterCore::new(&config.master, receive, AssociationMap::new());
+        let core = Master::new(&config.master, receive, MasterSetup::new());
         Self::with_core(initial_state, TokioClock::new(), core, config, messages)
     }
 
@@ -65,7 +66,7 @@ impl<A: MasterApplication> MasterTask<A> {
                 control: TaskControl {
                     messages,
                     enabled,
-                    decode_level: config.decode_level,
+                    physical: config.decode_level.physical,
                 },
             },
         }
@@ -139,7 +140,7 @@ impl<A: MasterApplication> MasterTask<A> {
     }
 }
 
-/// Tokio clock and handle control owned separately from [`MasterCore`] so transmit and wait steps
+/// Tokio clock and handle control owned separately from [`Master`] so transmit and wait steps
 /// can run while borrows into the core are live.
 struct Driver<A: MasterApplication> {
     clock: TokioClock,
@@ -184,13 +185,13 @@ impl<A: MasterApplication> Driver<A> {
         core: &mut Core<A>,
     ) -> Result<(), RunError> {
         let (read, deadline) = match core.poll(self.now()) {
-            Output::Transmit(tx) => return self.transmit(io, progress, tx).await,
+            Output::Transmit { tx, .. } => return self.transmit(io, progress, tx).await,
             Output::Wait { read, deadline } => (read, deadline),
             // tasks that keep ending without a write or a wait never reach the wait's handle
             // messages, so take the ones already queued here
-            Output::Repoll(()) => return Ok(self.control.process_queued(core, self.clock)?),
+            Output::Repoll { .. } => return Ok(self.control.process_queued(core, self.clock)?),
         };
-        let level = self.control.decode_level.physical;
+        let level = self.control.physical;
         // biased, so a handle message, and with it a shutdown, wins over input or a deadline. The
         // read arm is raced as a whole, so a stalled link-layer reply doesn't hold them up. A
         // message is processed once the race, and with it the read arm, is dropped
@@ -224,7 +225,7 @@ impl<A: MasterApplication> Driver<A> {
         // only continue what was formatted, and never reach the scheduler. The core formatted and
         // logged the first frame before this race, so a shutdown requested from the task's start
         // callback leaves TX logs of a frame never written
-        let level = self.control.decode_level.physical;
+        let level = self.control.physical;
         let clock = self.clock;
         let write_result = tokio::select! {
             biased;
@@ -243,7 +244,8 @@ impl<A: MasterApplication> Driver<A> {
 struct TaskControl<A: MasterApplication> {
     messages: RequestReceiver<Message<A>>,
     enabled: Enabled,
-    decode_level: DecodeLevel,
+    /// the level physical I/O logs at; the core keeps the levels of the other layers
+    physical: PhysDecodeLevel,
 }
 
 impl<A: MasterApplication> TaskControl<A> {
@@ -270,8 +272,9 @@ impl<A: MasterApplication> TaskControl<A> {
         Ok(())
     }
 
-    /// Process a handle message received `now`. During a session, a master message that leaves
-    /// communication disabled stops it
+    /// Process a handle message received `now`. Disabling communication returns
+    /// [`StopReason::Disable`], as the outstation's does: it stops a session, and a caller waiting
+    /// between sessions decides what it means there
     fn process(
         &mut self,
         message: Message<A>,
@@ -279,46 +282,49 @@ impl<A: MasterApplication> TaskControl<A> {
         now: Now,
     ) -> Result<(), StopReason> {
         match message {
-            Message::Master(msg) => {
-                self.process_master_message(msg, core, now);
-                if core.online() && self.enabled != Enabled::Yes {
-                    return Err(StopReason::Disable);
-                }
-            }
+            Message::Master(msg) => self.process_master_message(msg, core, now)?,
             Message::Request(address, request) => process_request(core, address, request),
             Message::Poll(msg) => process_poll_message(msg, core, now),
         }
         Ok(())
     }
 
-    fn process_master_message(&mut self, msg: MasterMsg<A>, core: &mut Core<A>, now: Now) {
+    fn process_master_message(
+        &mut self,
+        msg: MasterMsg<A>,
+        core: &mut Core<A>,
+        now: Now,
+    ) -> Result<(), StopReason> {
         match msg {
             MasterMsg::EnableCommunication(enabled) => {
+                self.enabled = enabled;
                 match enabled {
                     Enabled::Yes => tracing::info!("communication enabled"),
-                    Enabled::No => tracing::info!("communication disabled"),
+                    Enabled::No => {
+                        tracing::info!("communication disabled");
+                        return Err(StopReason::Disable);
+                    }
                 }
-                self.enabled = enabled;
             }
-            MasterMsg::AddAssociation(address, config, app, promise) => {
-                promise.complete(
-                    core.add_association(address, config, *app, now)
-                        .map(|_| ())
-                        .map_err(Into::into),
-                );
+            MasterMsg::AddAssociation(address, destination, config, app, promise) => {
+                promise.complete(core.add_association(address, destination, config, *app, now));
             }
             MasterMsg::RemoveAssociation(address) => {
                 // the driver has no use for the application
                 core.remove_association(address);
             }
             MasterMsg::SetDecodeLevel(level) => {
-                self.decode_level = level;
+                self.physical = level.physical;
                 core.set_decode_level(level.into());
             }
             MasterMsg::GetDecodeLevel(promise) => {
-                promise.complete(Ok(self.decode_level));
+                promise.complete(Ok(DecodeLevel::from_parts(
+                    core.decode_level(),
+                    self.physical,
+                )));
             }
         }
+        Ok(())
     }
 }
 
@@ -370,10 +376,9 @@ fn process_request<A: MasterApplication>(
 /// that its message was queued, so a poll that no longer exists is only logged
 fn process_poll_message<A: MasterApplication>(msg: PollMsg, core: &mut Core<A>, now: Now) {
     match msg {
-        PollMsg::Add(address, request, period, promise) => promise.complete(
-            core.add_poll(address, request, period, now)
-                .map_err(Into::into),
-        ),
+        PollMsg::Add(address, request, period, promise) => {
+            promise.complete(core.add_poll(address, request, period, now))
+        }
         PollMsg::Demand(id) => {
             // the demand was only queued, so a stale handle would otherwise do nothing unseen
             if let Err(err) = core.demand_poll(id, now) {
@@ -390,7 +395,9 @@ fn process_poll_message<A: MasterApplication>(msg: PollMsg, core: &mut Core<A>, 
 
 #[cfg(test)]
 mod tests {
+
     use crate::link::LinkErrorMode;
+    use crate::phys::PhysAddr;
     use std::num::NonZeroUsize;
     use std::pin::pin;
     use std::time::Duration;
@@ -405,7 +412,7 @@ mod tests {
     use crate::master::association::AssociationConfig;
     use crate::master::messages::Message;
     use crate::master::promise::Promise;
-    use crate::master::test_fixtures::{fragment_addr, null, NullHandler};
+    use crate::master::test_fixtures::{null, NullHandler};
     use crate::master::tests::harness::requests::disable_unsol_request;
     use crate::master::{MasterChannel, MasterConfig};
     use crate::transport::real::sequence::Sequence as TransportSequence;
@@ -481,7 +488,8 @@ mod tests {
             // the association's startup disables unsolicited responses
             let (promise, _added) = Promise::one_shot();
             let add = MasterMsg::AddAssociation(
-                fragment_addr(OUTSTATION),
+                OUTSTATION,
+                PhysAddr::NONE,
                 AssociationConfig::default(),
                 Box::new(null()),
                 promise,
@@ -523,9 +531,9 @@ mod tests {
         let mut control = TaskControl::<NullHandler> {
             messages,
             enabled: Enabled::Yes,
-            decode_level: DecodeLevel::nothing(),
+            physical: PhysDecodeLevel::Nothing,
         };
-        let mut core = Core::new(&MasterConfig::new(MASTER), stream(), AssociationMap::new());
+        let mut core = Core::new(&MasterConfig::new(MASTER), stream(), MasterSetup::new());
         let (answered, answers) = std::sync::mpsc::channel();
         // a request for the decode level, whose answer is recorded as `name`
         let request = |name: &'static str| {
@@ -562,9 +570,9 @@ mod tests {
         let mut control = TaskControl::<NullHandler> {
             messages,
             enabled: Enabled::Yes,
-            decode_level: DecodeLevel::nothing(),
+            physical: PhysDecodeLevel::Nothing,
         };
-        let mut core = Core::new(&MasterConfig::new(MASTER), stream(), AssociationMap::new());
+        let mut core = Core::new(&MasterConfig::new(MASTER), stream(), MasterSetup::new());
         let level = DecodeLevel::new(
             AppDecodeLevel::ObjectHeaders,
             TransportDecodeLevel::Header,

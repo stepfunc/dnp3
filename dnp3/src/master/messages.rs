@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::phys::PhysAddr;
 use std::mem::DropGuard;
 use std::time::Duration;
 
@@ -21,7 +22,6 @@ use crate::master::{
     FileError, FileHandle, FileInfo, FileReadConfig, FileReader, MasterApplication, OpenFile,
     Request,
 };
-use crate::transport::FragmentAddr;
 use crate::util::lifecycle::Enabled;
 
 /// Messages sent from the handles to the master task via an mpsc.
@@ -38,8 +38,10 @@ pub(crate) enum MasterMsg<A: MasterApplication> {
     /// enable or disable communication
     EnableCommunication(Enabled),
     /// Add an association to the master
+    /// with the outstation's address and where it's reached
     AddAssociation(
-        FragmentAddr,
+        EndpointAddress,
+        PhysAddr,
         AssociationConfig,
         Box<A>,
         Promise<Result<(), AssociationError>>,

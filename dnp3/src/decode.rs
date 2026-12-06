@@ -89,6 +89,18 @@ impl DecodeLevel {
     }
 }
 
+impl DecodeLevel {
+    /// The level whose physical layer is `physical`, and whose other layers are those of `core`
+    pub(crate) fn from_parts(core: CoreDecodeLevel, physical: PhysDecodeLevel) -> Self {
+        Self {
+            application: core.application,
+            transport: core.transport,
+            link: core.link,
+            physical,
+        }
+    }
+}
+
 impl From<AppDecodeLevel> for DecodeLevel {
     fn from(application: AppDecodeLevel) -> Self {
         Self {

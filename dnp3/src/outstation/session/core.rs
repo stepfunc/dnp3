@@ -16,9 +16,7 @@ use super::state::ConfirmWaitInfo;
 use crate::decode::CoreDecodeLevel;
 use crate::link::{EndpointAddress, LinkRole};
 use crate::outstation::config::OutstationConfig;
-#[cfg(test)]
-use crate::outstation::database::Database;
-use crate::outstation::database::DatabaseAccess;
+use crate::outstation::database::{Database, DatabaseAccess, PreparedDatabase};
 use crate::outstation::traits::OutstationApplication;
 use crate::phys::PhysAddr;
 use crate::transport::real::reader::{ReceiveConfig, Stack};
@@ -43,7 +41,7 @@ use crate::util::clock::{MonotonicTime, Now};
 /// database, but doesn't reset the stack: input it already received survives, and the read arm
 /// yields it next. A standalone driver that wants that input gone ends or abandons the session.
 /// The master's core drops its task in progress instead.
-pub(super) struct OutstationCore<A: OutstationApplication, D: DatabaseAccess> {
+pub(super) struct Outstation<A: OutstationApplication, D: DatabaseAccess> {
     phase: Phase,
     slots: Slots,
     stack: Stack,
@@ -51,24 +49,24 @@ pub(super) struct OutstationCore<A: OutstationApplication, D: DatabaseAccess> {
     span: ConfirmSpan,
 }
 
-impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
-    /// A core over the database `db` lends, receiving as `receive` says, whose timers start at
-    /// `now`, logging nothing until [`Self::set_decode_level`]
+impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
+    /// An outstation over `database`, receiving as `receive` says, whose timers start at `now`,
+    /// logging nothing until [`Self::set_decode_level`]
     ///
     /// Unsolicited responses and link status requests go to the configured master at `remote`,
     /// such as the remote of a UDP socket, or [`PhysAddr::NONE`] on a connection with one peer.
     ///
-    /// `max_read_selection` is the database's, which a deferred READ also holds. The caller reads
-    /// it while it still owns the database, so constructing the core never takes its lock.
-    pub(super) fn new(
+    /// Constructing it never takes the database's access: the limit on the headers a READ selects,
+    /// which a deferred READ also holds, was read while the database was owned.
+    pub(crate) fn new(
         config: &OutstationConfig,
         receive: ReceiveConfig,
         remote: PhysAddr,
-        db: D,
-        max_read_selection: u16,
+        database: PreparedDatabase<D>,
         application: A,
         now: MonotonicTime,
     ) -> Self {
+        let (db, max_read_selection) = database.into_parts();
         let role = LinkRole::Outstation {
             self_address: config.self_address,
         };
@@ -87,25 +85,25 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
     }
 
     /// Log what is sent and received at `level` from now on
-    pub(super) fn set_decode_level(&mut self, level: CoreDecodeLevel) {
+    pub(crate) fn set_decode_level(&mut self, level: CoreDecodeLevel) {
         self.stack.set_level(level);
     }
 
-    /// Start a communication session with `master`, the link address it accepts requests from
-    /// (unless it responds to any master) and sends unsolicited responses and link status requests
-    /// to.
+    /// Start a communication session with `master`, or the configured master if `None`: the link
+    /// address it accepts requests from (unless it responds to any master) and sends unsolicited
+    /// responses and link status requests to.
     ///
     /// It drops any transmission staged in an earlier session, even one whose bytes weren't all
     /// written, and anything received in one, so none continues to another master. It doesn't
     /// touch the database: ending or abandoning a session re-arms it, and taking its lock here
     /// would make a session start wait behind an application's transaction.
-    pub(super) fn begin_session(&mut self, master: EndpointAddress) {
+    pub(crate) fn begin_session(&mut self, master: Option<EndpointAddress>) {
         self.reset_session();
-        self.ctx.destination.link = master;
+        self.ctx.destination.link = master.unwrap_or(self.ctx.config.master_address);
     }
 
     /// The outstation's own link address
-    pub(super) fn outstation_address(&self) -> EndpointAddress {
+    pub(crate) fn outstation_address(&self) -> EndpointAddress {
         self.ctx.config.outstation_address
     }
 
@@ -113,14 +111,14 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
     /// the reply to it, and the transport sequence, and re-arm the database, so events sent but
     /// not confirmed are sent again in the next session. The outstation has nothing to report, so
     /// unlike the master's, it needs neither why the connection ended nor when.
-    pub(super) fn end_session(&mut self) {
+    pub(crate) fn end_session(&mut self) {
         self.reset_session();
         self.ctx.reset_database();
     }
 
     /// Drop the session, as when its connection is replaced or its driver dropped, as
     /// [`Self::end_session`] ends it
-    pub(super) fn abandon(&mut self) {
+    pub(crate) fn abandon(&mut self) {
         self.end_session();
     }
 
@@ -134,10 +132,10 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
         self.span = ConfirmSpan::none();
     }
 
-    /// Run `func` with the database, without telling anyone it changed: the core sees the change
-    /// at its next `poll`
-    #[cfg(test)]
-    pub(super) fn transaction<R, F: FnOnce(&mut Database) -> R>(&mut self, func: F) -> R {
+    /// Run `func` with the database, without telling anyone it changed: the outstation sees the
+    /// change at its next `poll`
+    #[cfg_attr(not(test), expect(dead_code, reason = "TEMP-M: public in dnp3-core"))]
+    pub(crate) fn transaction<R, F: FnOnce(&mut Database) -> R>(&mut self, func: F) -> R {
         self.ctx.db.with_database(func)
     }
 
@@ -155,7 +153,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationCore<A, D> {
     }
 }
 
-impl<A: OutstationApplication, D: DatabaseAccess> Core for OutstationCore<A, D> {
+impl<A: OutstationApplication, D: DatabaseAccess> Core for Outstation<A, D> {
     /// every poll transmits or waits
     type Boundary = Infallible;
 
@@ -242,19 +240,19 @@ impl ConfirmSpan {
     }
 }
 
-impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, OutstationCore<A, D>> {
+impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, Outstation<A, D>> {
     /// Process the input that arrived at `now`, staging any response to be returned by the next
     /// [`Core::poll`], in the span of the confirm the core awaits, if any. Input comes
     /// only out of the read arm, which `poll` offers only once nothing is staged.
     ///
     /// The input is taken when the future is first polled, so dropping the future before then
     /// leaves it ready. Dropping it mid-await leaves the phase in flight, so the next `poll`
-    /// recovers, as [`OutstationCore`] describes.
+    /// recovers, as [`Outstation`] describes.
     ///
     /// The core takes `now` when this is called, not when the future is first polled. It's not an
     /// `async fn`, which would keep `now` in its future for as long as it runs.
     pub(super) fn handle(self, now: Now) -> impl Future<Output = ()> + 'a {
-        let OutstationCore {
+        let Outstation {
             phase,
             slots,
             stack,

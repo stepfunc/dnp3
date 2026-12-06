@@ -10,6 +10,8 @@
 //! starts; and what the driver does with what the arm yields.
 
 use crate::link::LinkErrorMode;
+use crate::outstation::database::DatabaseAccess;
+use crate::outstation::database::PreparedDatabase;
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,7 +21,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
-use super::core::OutstationCore;
+use super::core::Outstation;
 use super::core_harness::{read_input, request_frames};
 use super::task::{OutstationSetup, OutstationTask};
 use crate::app::measurement::{BinaryInput, Flags, Time};
@@ -31,8 +33,8 @@ use crate::link::header::{ControlField, Header};
 use crate::link::{test_data, EndpointAddress, LinkReadMode};
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{
-    Add, BinaryInputConfig, DatabaseConfig, DatabaseHandle, DatabaseOwner, EventBufferConfig,
-    EventClass, Update, UpdateOptions,
+    Add, BinaryInputConfig, DatabaseConfig, DatabaseOwner, EventBufferConfig, EventClass, Update,
+    UpdateOptions,
 };
 use crate::outstation::traits::{OutstationApplication, RestartDelay};
 use crate::outstation::OutstationHandle;
@@ -133,19 +135,16 @@ fn new_core(
     config: &OutstationConfig,
     receive: ReceiveConfig,
     remote: PhysAddr,
-) -> OutstationCore<NullApplication, DatabaseHandle> {
-    let db = DatabaseHandle::from_owner(DatabaseOwner::new(DatabaseConfig::new(
-        EventBufferConfig::all_types(10),
-    )));
-    db.with_database_silent(|db| {
+) -> Outstation<NullApplication, DatabaseOwner> {
+    let mut db = DatabaseOwner::new(DatabaseConfig::new(EventBufferConfig::all_types(10)));
+    db.with_database(|db| {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
     });
-    OutstationCore::new(
+    Outstation::new(
         config,
         receive,
         remote,
-        db,
-        DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
+        PreparedDatabase::new(db),
         NullApplication,
         at(Duration::ZERO).monotonic,
     )
@@ -154,20 +153,20 @@ fn new_core(
 /// The transport header and data of every frame of the transmission the core offers at `now`,
 /// written at `now`, with the destination of each
 fn transmission(
-    core: &mut OutstationCore<NullApplication, DatabaseHandle>,
+    core: &mut Outstation<NullApplication, DatabaseOwner>,
     now: Now,
 ) -> Vec<(Vec<u8>, PhysAddr)> {
     let mut frames = Vec::new();
-    let Output::Transmit(mut tx) = core.poll(now) else {
+    let Output::Transmit { mut tx, .. } = core.poll(now) else {
         panic!("expected a transmission");
     };
     loop {
         let chunk = tx.bytes();
         frames.push((chunk.bytes.to_vec(), chunk.destination));
-        let Some(core) = tx.written(now) else {
+        let Some(core) = tx.commit(now) else {
             return frames;
         };
-        let Output::Transmit(next) = core.poll(now) else {
+        let Output::Transmit { tx: next, .. } = core.poll(now) else {
             return frames;
         };
         tx = next;
@@ -175,7 +174,7 @@ fn transmission(
 }
 
 /// The fragment the core transmits next at `now`, in a single frame
-fn response(core: &mut OutstationCore<NullApplication, DatabaseHandle>, now: Now) -> Vec<u8> {
+fn response(core: &mut Outstation<NullApplication, DatabaseOwner>, now: Now) -> Vec<u8> {
     let frames = transmission(core, now);
     assert_eq!(frames.len(), 1);
     let (header, data) = test_data::user_data(&frames[0].0).expect("a response");
@@ -186,7 +185,7 @@ fn response(core: &mut OutstationCore<NullApplication, DatabaseHandle>, now: Now
 /// Feed `bytes` from `source` to the core's read arm while it holds nothing, without stepping
 /// past the read
 fn buffer(
-    core: &mut OutstationCore<NullApplication, DatabaseHandle>,
+    core: &mut Outstation<NullApplication, DatabaseOwner>,
     now: Now,
     bytes: &[u8],
     source: PhysAddr,
@@ -194,7 +193,10 @@ fn buffer(
     let Output::Wait { read, .. } = core.poll(now) else {
         panic!("expected the read arm");
     };
-    let ReadStep::Read(mut space) = read.step() else {
+    let ReadStep::Read {
+        read: mut space, ..
+    } = read.step()
+    else {
         panic!("expected a read");
     };
     let count = space
@@ -210,7 +212,7 @@ fn buffer(
 /// A core whose link replies go to a peer that holds `capacity` unread bytes, and the frames it
 /// reads come from that peer
 struct ArmHarness {
-    core: OutstationCore<NullApplication, DatabaseHandle>,
+    core: Outstation<NullApplication, DatabaseOwner>,
     io: PhysLayer,
     peer: DuplexStream,
     progress: WriteProgress,
@@ -396,7 +398,7 @@ async fn link_status_request_in_a_series_is_delivered_once_after_cancelling_its_
 
 /// Feed `request` from the master at `source` to the core's read arm at `now`, and handle it
 fn run_request(
-    core: &mut OutstationCore<NullApplication, DatabaseHandle>,
+    core: &mut Outstation<NullApplication, DatabaseOwner>,
     now: Now,
     source: PhysAddr,
     request: &[u8],
@@ -415,7 +417,7 @@ fn awaiting_unsolicited_confirm(
     remote: PhysAddr,
     now: Now,
 ) -> (
-    OutstationCore<NullApplication, DatabaseHandle>,
+    Outstation<NullApplication, DatabaseOwner>,
     (transport::Header, Vec<u8>),
 ) {
     let mut config = base_config();
@@ -481,7 +483,7 @@ async fn a_stalled_reply_goes_out_before_the_retry_it_held_up_and_its_input_afte
 
         // the confirm times out, so the retry is staged behind the rest of the ACK
         let timeout = at(Duration::from_secs(5));
-        let Output::Transmit(tx) = core.poll(timeout) else {
+        let Output::Transmit { tx, .. } = core.poll(timeout) else {
             panic!("expected the reply");
         };
         let chunk = tx.bytes();
@@ -497,9 +499,9 @@ async fn a_stalled_reply_goes_out_before_the_retry_it_held_up_and_its_input_afte
         written.unwrap();
         read.unwrap();
         assert_eq!(received[..5], ack[5..]);
-        let core = tx.written(timeout).expect("the retry after the reply");
+        let core = tx.commit(timeout).expect("the retry after the reply");
 
-        let Output::Transmit(tx) = core.poll(timeout) else {
+        let Output::Transmit { tx, .. } = core.poll(timeout) else {
             panic!("expected the retry");
         };
         let retry = tx.bytes().bytes.to_vec();
@@ -510,7 +512,7 @@ async fn a_stalled_reply_goes_out_before_the_retry_it_held_up_and_its_input_afte
             (true, true, unsolicited.0.seq.next())
         );
         let sent = at(Duration::from_secs(6));
-        assert!(tx.written(sent).is_none());
+        assert!(tx.commit(sent).is_none());
         let Output::Wait { deadline, .. } = core.poll(sent) else {
             panic!("expected the confirm wait");
         };
@@ -560,10 +562,10 @@ fn a_transmission_waits_unformatted_behind_a_reply() {
         let Output::Wait { read, .. } = core.poll(start) else {
             panic!("expected the read arm");
         };
-        assert!(matches!(read.step(), ReadStep::Reply(_)));
+        assert!(matches!(read.step(), ReadStep::Reply { .. }));
     }
     {
-        let Output::Transmit(tx) = core.poll(at(Duration::from_secs(5))) else {
+        let Output::Transmit { tx, .. } = core.poll(at(Duration::from_secs(5))) else {
             panic!("expected the reply");
         };
         assert_eq!(tx.bytes().bytes, reply(LINK_STATUS));
@@ -594,7 +596,11 @@ fn a_reply_to_one_udp_peer_goes_there_ahead_of_a_retry_to_the_configured_remote(
         let Output::Wait { read, .. } = core.poll(start) else {
             panic!("expected the read arm");
         };
-        let ReadStep::Reply(mut reply_token) = read.step() else {
+        let ReadStep::Reply {
+            reply: mut reply_token,
+            ..
+        } = read.step()
+        else {
             panic!("expected the reply");
         };
         assert_eq!(reply_token.chunk().destination, other);
@@ -667,7 +673,7 @@ async fn udp_outstation_with_a_stream_parser_reads_full_size_datagrams_after_par
 
 /// A core that owes the ACK to confirmed user data carrying a request, which it holds until the
 /// ACK is written, and holds part of the frame that follows
-fn owing_an_ack() -> OutstationCore<NullApplication, DatabaseHandle> {
+fn owing_an_ack() -> Outstation<NullApplication, DatabaseOwner> {
     let now = at(Duration::ZERO);
     let mut core = new_core(&base_config(), STREAM, PhysAddr::NONE);
     let partial = from_master(REQUEST_LINK_STATUS);
@@ -681,21 +687,28 @@ fn owing_an_ack() -> OutstationCore<NullApplication, DatabaseHandle> {
     let Output::Wait { read, .. } = core.poll(now) else {
         panic!("expected the read arm");
     };
-    let ReadStep::Reply(reset_ack) = read.step() else {
+    let ReadStep::Reply {
+        reply: reset_ack, ..
+    } = read.step()
+    else {
         panic!("expected the ACK to the reset");
     };
-    assert!(matches!(reset_ack.written().step(), ReadStep::Reply(_)));
+    assert!(matches!(reset_ack.written().step(), ReadStep::Reply { .. }));
     core
 }
 
 /// The read arm asks for new bytes, and the frame they hold is the first it answers
-fn reads_only_new_frames(core: &mut OutstationCore<NullApplication, DatabaseHandle>) {
+fn reads_only_new_frames(core: &mut Outstation<NullApplication, DatabaseOwner>) {
     let now = at(Duration::ZERO);
     buffer(core, now, &from_master(REQUEST_LINK_STATUS), PhysAddr::NONE);
     let Output::Wait { read, .. } = core.poll(now) else {
         panic!("expected the read arm");
     };
-    let ReadStep::Reply(mut reply_token) = read.step() else {
+    let ReadStep::Reply {
+        reply: mut reply_token,
+        ..
+    } = read.step()
+    else {
         panic!("expected the reply to the new frame");
     };
     assert_eq!(reply_token.chunk().bytes, reply(LINK_STATUS));
@@ -728,7 +741,7 @@ fn an_abandoned_session_forgets_an_owed_ack_the_request_it_holds_and_part_of_a_f
 fn a_session_start_forgets_an_owed_ack_the_request_it_holds_and_part_of_a_frame() {
     let _bound = WallClockBound::new();
     let mut core = owing_an_ack();
-    core.begin_session(MASTER);
+    core.begin_session(Some(MASTER));
     reads_only_new_frames(&mut core);
 }
 
@@ -981,7 +994,7 @@ mod properties {
     /// A core whose keep-alive is due 10 s after it starts, holding a link status request from
     /// the master, and the stream its replies go to
     struct Case {
-        core: OutstationCore<NullApplication, DatabaseHandle>,
+        core: Outstation<NullApplication, DatabaseOwner>,
         io: PhysLayer,
         peer: DuplexStream,
         progress: WriteProgress,
@@ -1008,7 +1021,7 @@ mod properties {
             let Output::Wait { read, .. } = core.poll(at(START)) else {
                 panic!("expected the read arm");
             };
-            assert!(matches!(read.step(), ReadStep::Reply(_)));
+            assert!(matches!(read.step(), ReadStep::Reply { .. }));
             let (io, peer) = tokio::io::duplex(capacity);
             Self {
                 core,
@@ -1124,7 +1137,7 @@ mod properties {
             progress,
             received,
         } = &mut case;
-        let Output::Transmit(mut tx) = core.poll(later) else {
+        let Output::Transmit { mut tx, .. } = core.poll(later) else {
             return Err(TestCaseError::fail("expected a transmission"));
         };
         loop {
@@ -1147,10 +1160,10 @@ mod properties {
                 }
                 prop_assert!(finished);
             }
-            let Some(core) = tx.written(later) else {
+            let Some(core) = tx.commit(later) else {
                 break;
             };
-            let Output::Transmit(next) = core.poll(later) else {
+            let Output::Transmit { tx: next, .. } = core.poll(later) else {
                 return Err(TestCaseError::fail("expected the rest of the transmission"));
             };
             tx = next;

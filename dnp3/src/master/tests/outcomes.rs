@@ -938,7 +938,7 @@ fn requests_to_a_removed_association_fail_with_no_such_association() {
     let poll = harness.try_add_poll(class_0(), Duration::from_secs(1));
     assert_eq!(
         poll.err(),
-        Some(PollErrorDetail::NoSuchAssociation(OUTSTATION))
+        Some(PollErrorDetail::NoSuchAssociation(OUTSTATION).into())
     );
     assert_eq!(harness.assoc_events.pop(), []);
 
@@ -966,7 +966,7 @@ fn adding_an_association_fails_for_a_used_address() {
     );
     assert_eq!(
         duplicate,
-        Err(AssociationErrorDetail::DuplicateAddress(OUTSTATION))
+        Err(AssociationErrorDetail::DuplicateAddress(OUTSTATION).into())
     );
 
     // the existing association still handles its outstation

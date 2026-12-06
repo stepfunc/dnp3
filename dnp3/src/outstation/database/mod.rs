@@ -719,10 +719,17 @@ fn warn_output_status_events_outside_class_zero(
     }
 }
 
-/// Owns the outstation's database and lends it: the builder fills it, then a [`DatabaseHandle`]
-/// shares it. Since the database has no public constructor, nothing can replace it by assignment.
+/// Owns the outstation's database and lends it: fill it through [`DatabaseAccess`], then hand it
+/// to the outstation in a [`PreparedDatabase`]. Since the database has no public constructor,
+/// nothing can replace it by assignment.
 pub(crate) struct DatabaseOwner {
     db: Database,
+}
+
+impl std::fmt::Debug for DatabaseOwner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DatabaseOwner").finish_non_exhaustive()
+    }
 }
 
 impl DatabaseOwner {
@@ -731,6 +738,55 @@ impl DatabaseOwner {
         Self {
             db: Database::new(config),
         }
+    }
+}
+
+/// A database ready for an outstation: its access, and the limit on the headers a READ selects,
+/// read while the database was owned, so building the outstation never waits on the access
+pub(crate) struct PreparedDatabase<D> {
+    database: D,
+    max_read_selection: u16,
+}
+
+impl<D> std::fmt::Debug for PreparedDatabase<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedDatabase")
+            .field("max_read_selection", &self.max_read_selection)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PreparedDatabase<DatabaseOwner> {
+    /// The database of `owner`, which the outstation accesses directly
+    pub(crate) fn new(owner: DatabaseOwner) -> Self {
+        let max_read_selection = owner.db.max_read_selection();
+        Self {
+            database: owner,
+            max_read_selection,
+        }
+    }
+
+    /// The database, shared: `wrap` turns the owner into the access the outstation uses and
+    /// whatever else shares it, such as a handle for other tasks, which it returns. The access
+    /// must reach the database of the owner it's given.
+    pub(crate) fn share<D, H, F>(self, wrap: F) -> (PreparedDatabase<D>, H)
+    where
+        D: DatabaseAccess,
+        F: FnOnce(DatabaseOwner) -> (D, H),
+    {
+        let (database, shared) = wrap(self.database);
+        let prepared = PreparedDatabase {
+            database,
+            max_read_selection: self.max_read_selection,
+        };
+        (prepared, shared)
+    }
+}
+
+impl<D> PreparedDatabase<D> {
+    /// The access to the database, and its limit on the headers a READ selects
+    pub(crate) fn into_parts(self) -> (D, u16) {
+        (self.database, self.max_read_selection)
     }
 }
 
@@ -775,17 +831,6 @@ impl DatabaseHandle {
         F: FnOnce(&mut Database) -> R,
     {
         self.database.lock(func)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn new(
-        max_read_selection: u16,
-        class_zero_config: ClassZeroConfig,
-        event_config: EventBufferConfig,
-    ) -> Self {
-        Self::from_owner(DatabaseOwner {
-            db: Database::create(max_read_selection, class_zero_config, event_config),
-        })
     }
 
     /// Share the database of `owner`
@@ -1404,11 +1449,9 @@ mod test {
 
         use crate::util::test_support::poll_once;
 
-        let handle = DatabaseHandle::new(
-            DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
-            ClassZeroConfig::default(),
+        let handle = DatabaseHandle::from_owner(DatabaseOwner::new(DatabaseConfig::new(
             EventBufferConfig::all_types(5),
-        );
+        )));
         let (_, changes) = handle.clone().split();
         let mut wait = pin!(changes.notified());
         assert!(matches!(poll_once(wait.as_mut()), Poll::Pending));
@@ -1432,11 +1475,9 @@ mod test {
 
         use crate::util::test_support::poll_once;
 
-        let mut handle = DatabaseHandle::new(
-            DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
-            ClassZeroConfig::default(),
+        let mut handle = DatabaseHandle::from_owner(DatabaseOwner::new(DatabaseConfig::new(
             EventBufferConfig::all_types(5),
-        );
+        )));
         let (mut database, changes) = handle.clone().split();
         let mut wait = pin!(changes.notified());
         assert!(matches!(poll_once(wait.as_mut()), Poll::Pending));

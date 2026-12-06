@@ -6,7 +6,7 @@
 
 //! Sans-I/O outstation protocol core and thin Tokio driver.
 //!
-//! [`OutstationCore`](self::core::OutstationCore) owns all application-layer protocol state, response buffers,
+//! [`Outstation`](self::core::Outstation) owns all application-layer protocol state, response buffers,
 //! handler callbacks, the owner of its database, the frames it sends and the frames it receives;
 //! it has no clock, so its caller passes the time.
 //! [`OutstationTask`](crate::outstation::session::task::OutstationTask) is a thin Tokio driver

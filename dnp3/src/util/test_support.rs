@@ -222,6 +222,14 @@ pub(crate) fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
     future.poll(&mut Context::from_waker(Waker::noop()))
 }
 
+/// The output of `future`, which is ready the first time it's polled
+pub(crate) fn ready_now<F: Future>(future: F) -> F::Output {
+    match poll_once(std::pin::pin!(future)) {
+        Poll::Ready(output) => output,
+        Poll::Pending => panic!("the future wasn't ready"),
+    }
+}
+
 /// How long a test may run in wall-clock time before [`watchdog`] fails it
 const WATCHDOG: Duration = Duration::from_secs(30);
 
@@ -373,7 +381,9 @@ pub(crate) fn feed<'a, C: Core>(
 ) -> Option<Input<'a, C>> {
     loop {
         wait = match wait.step() {
-            ReadStep::Read(mut space) => {
+            ReadStep::Read {
+                read: mut space, ..
+            } => {
                 if bytes.is_empty() {
                     return None;
                 }
@@ -386,9 +396,9 @@ pub(crate) fn feed<'a, C: Core>(
                 bytes = bytes.get(count..).unwrap_or_default();
                 space.received(count, source)
             }
-            ReadStep::Input(input) => return Some(input),
-            ReadStep::Reply(_) => panic!("unexpected link-layer reply"),
-            ReadStep::Close(fault) => panic!("the core closed the session: {fault}"),
+            ReadStep::Input { input, .. } => return Some(input),
+            ReadStep::Reply { .. } => panic!("unexpected link-layer reply"),
+            ReadStep::Close { fault, .. } => panic!("the core closed the session: {fault}"),
         };
     }
 }

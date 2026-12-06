@@ -545,14 +545,17 @@ fn encoders(source: &mut Source) {
         credentials: credentials(source),
     };
     one_shot(&auth, &mut source.buffer());
-    let open = OpenFileRequest {
-        file_name: source.string(),
-        auth_key: AuthKey::new(source.u32()),
-        file_size: source.u32(),
-        file_mode: file_mode(source),
-        permissions: permissions(source),
-        max_block_size: source.u16(),
-    };
+    // the source's values are taken in this order
+    let file_name = source.string();
+    let auth_key = AuthKey::new(source.u32());
+    let file_size = source.u32();
+    let mode = file_mode(source);
+    let permissions = permissions(source);
+    let open = OpenFileRequest::new(file_name, mode)
+        .auth_key(auth_key)
+        .file_size(file_size)
+        .permissions(permissions)
+        .max_block_size(source.u16());
     one_shot(&open, &mut source.buffer());
     let close = CloseFileRequest {
         handle: file_handle(source),

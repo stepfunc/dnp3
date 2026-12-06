@@ -258,13 +258,13 @@ fn check(spec: &Spec) -> Result<(), TestCaseError> {
         analog_output_status: false,
         octet_string: false,
     };
-    let mut handle = DatabaseHandle::new(
+    let mut handle = Database::create(
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         handle_config,
         EventBufferConfig::all_types(0),
     );
     let mut model = Model::default();
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         for op in &spec.initial {
             model.apply(db, *op);
         }
@@ -273,7 +273,7 @@ fn check(spec: &Spec) -> Result<(), TestCaseError> {
     let request = request(&spec.reads);
     let headers = HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &request)
         .map_err(|err| TestCaseError::fail(format!("the READ doesn't parse: {err:?}")))?;
-    handle.with_database_silent(|db| db.reset());
+    handle.with_database(|db| db.reset());
     select_read(&mut handle, &headers);
     let mut pending = model.select(&spec.reads);
 
@@ -284,7 +284,7 @@ fn check(spec: &Spec) -> Result<(), TestCaseError> {
     let mut between = spec.between.iter();
     for _ in 0..max_fragments {
         let mut cursor = WriteCursor::new(&mut buffer);
-        let info = handle.with_database_silent(|db| db.write_response_headers(&mut cursor));
+        let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
         let (result, recorder) = extract(cursor.written());
         prop_assert!(result.is_ok(), "the fragment doesn't parse");
 
@@ -306,7 +306,7 @@ fn check(spec: &Spec) -> Result<(), TestCaseError> {
             return Ok(());
         }
         if let Some(ops) = between.next() {
-            handle.transaction(|db| {
+            handle.with_database(|db| {
                 for op in ops {
                     model.apply(db, *op);
                 }

@@ -71,6 +71,16 @@ impl ReceiveConfig {
         }
     }
 
+    /// Read with `link`, a datagram socket or not, including the combinations the other
+    /// constructors don't make, such as a stream read in datagram mode
+    #[cfg(test)]
+    pub(crate) const fn any(link: LinkConfig, datagram_socket: bool) -> Self {
+        Self {
+            link,
+            datagram_socket,
+        }
+    }
+
     /// Read a UDP socket, whose reads return whole datagrams, with a link layer that treats a
     /// malformed frame as `error_mode` says and frames that span datagrams as `read_mode` says
     pub(crate) const fn udp(error_mode: LinkErrorMode, read_mode: LinkReadMode) -> Self {

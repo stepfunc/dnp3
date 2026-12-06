@@ -165,7 +165,7 @@ impl Phase {
     }
 }
 
-/// Outcome of [`Phase::poll`] for [`super::core::OutstationCore`] to wrap into
+/// Outcome of [`Phase::poll`] for [`super::core::Outstation`] to wrap into
 /// [`crate::transport::real::token::Output`]
 pub(super) enum PollOutcome {
     Wait(Option<MonotonicTime>),

@@ -125,29 +125,29 @@ fn read(objects: &[u8]) -> Outcome {
         Ok(headers) => headers,
         Err(err) => return Outcome::Malformed(err),
     };
-    let mut handle = DatabaseHandle::new(
+    let mut handle = Database::create(
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         ClassZeroConfig::default(),
         EventBufferConfig::all_types(10),
     );
-    handle.transaction(setup);
-    handle.with_database_silent(|db| db.reset());
+    handle.with_database(setup);
+    handle.with_database(|db| db.reset());
     let iin2 = select_read(&mut handle, &headers);
     let mut buffer = [0u8; 4096];
     let mut cursor = WriteCursor::new(&mut buffer);
-    let info = handle.with_database_silent(|db| db.write_response_headers(&mut cursor));
+    let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
     assert!(info.complete);
     Outcome::Read(iin2, cursor.written().to_vec())
 }
 
 #[test]
 fn new_read_discards_attributes_left_by_an_unfinished_response() {
-    let mut handle = DatabaseHandle::new(
+    let mut handle = Database::create(
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         ClassZeroConfig::default(),
         EventBufferConfig::all_types(10),
     );
-    handle.transaction(setup);
+    handle.with_database(setup);
     let headers =
         HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &[0, 254, 6]).unwrap();
     assert_eq!(select_read(&mut handle, &headers), NONE);
@@ -155,7 +155,7 @@ fn new_read_discards_attributes_left_by_an_unfinished_response() {
     // Only the serial-number attribute fits; the private-set attribute remains selected.
     let mut buffer = [0; 8];
     let mut cursor = WriteCursor::new(&mut buffer);
-    let info = handle.with_database_silent(|db| db.write_response_headers(&mut cursor));
+    let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
     assert!(!info.complete);
     assert!(!info.has_events);
     assert_eq!(cursor.written(), [0, 248, 0, 0, 0, 1, 1, b'S']);
@@ -164,7 +164,7 @@ fn new_read_discards_attributes_left_by_an_unfinished_response() {
         HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &[]).unwrap();
     assert_eq!(select_read(&mut handle, &headers), NONE);
     let mut cursor = WriteCursor::new(&mut buffer);
-    let info = handle.with_database_silent(|db| db.write_response_headers(&mut cursor));
+    let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
     assert!(info.complete);
     assert!(!info.has_events);
     assert!(cursor.written().is_empty());

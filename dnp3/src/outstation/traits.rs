@@ -778,16 +778,12 @@ pub enum FreezeType {
 mod tests {
     use super::*;
     use crate::app::attr::{AttrSet, AttrValue};
-    use crate::outstation::database::{
-        ClassZeroConfig, DatabaseConfig, DatabaseHandle, EventBufferConfig,
-    };
+    use crate::outstation::database::DatabaseOwner;
+    use crate::outstation::database::{DatabaseConfig, EventBufferConfig};
+    use crate::util::test_support::ready_now;
 
-    fn database() -> DatabaseHandle {
-        DatabaseHandle::new(
-            DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
-            ClassZeroConfig::default(),
-            EventBufferConfig::no_events(),
-        )
+    fn database() -> DatabaseOwner {
+        DatabaseOwner::new(DatabaseConfig::new(EventBufferConfig::no_events()))
     }
 
     /// an application that keeps every default
@@ -795,56 +791,59 @@ mod tests {
 
     impl OutstationApplication for Defaults {}
 
-    #[tokio::test]
-    async fn default_application_answers() {
-        let mut app = Defaults;
-        let mut db = database();
+    // every default callback is ready at once, so one poll runs the test
+    #[test]
+    fn default_application_answers() {
+        ready_now(async {
+            let mut app = Defaults;
+            let mut db = database();
 
-        assert_eq!(app.get_processing_delay_ms(), 0);
-        assert_eq!(
-            app.write_absolute_time(Timestamp::new(0)).await,
-            Err(RequestError::NotSupported)
-        );
-        assert_eq!(app.get_application_iin(), ApplicationIin::default());
-        assert_eq!(app.cold_restart().await, None);
-        assert_eq!(app.warm_restart().await, None);
-        assert_eq!(
-            app.freeze_counter(FreezeIndices::All, FreezeType::ImmediateFreeze, &mut db)
-                .await,
-            Err(RequestError::NotSupported)
-        );
-        assert!(!app.support_write_analog_dead_bands());
-        assert!(!app.support_assign_class());
-        let attr = Attribute {
-            set: AttrSet::Default,
-            variation: 240,
-            value: AttrValue::VisibleString("name"),
-        };
-        assert!(!app.write_device_attr(attr).await);
+            assert_eq!(app.get_processing_delay_ms(), 0);
+            assert_eq!(
+                app.write_absolute_time(Timestamp::new(0)).await,
+                Err(RequestError::NotSupported)
+            );
+            assert_eq!(app.get_application_iin(), ApplicationIin::default());
+            assert_eq!(app.cold_restart().await, None);
+            assert_eq!(app.warm_restart().await, None);
+            assert_eq!(
+                app.freeze_counter(FreezeIndices::All, FreezeType::ImmediateFreeze, &mut db)
+                    .await,
+                Err(RequestError::NotSupported)
+            );
+            assert!(!app.support_write_analog_dead_bands());
+            assert!(!app.support_assign_class());
+            let attr = Attribute {
+                set: AttrSet::Default,
+                variation: 240,
+                value: AttrValue::VisibleString("name"),
+            };
+            assert!(!app.write_device_attr(attr).await);
 
-        let crob = Group12Var1::from_op_type(OpType::LatchOn);
-        let op = OperateType::DirectOperate;
-        let statuses = [
-            app.select_crob(crob, 0, &mut db).await,
-            app.operate_crob(crob, 0, op, &mut db).await,
-            app.select_analog_output_i32(Group41Var1::new(1), 0, &mut db)
-                .await,
-            app.operate_analog_output_i32(Group41Var1::new(1), 0, op, &mut db)
-                .await,
-            app.select_analog_output_i16(Group41Var2::new(2), 0, &mut db)
-                .await,
-            app.operate_analog_output_i16(Group41Var2::new(2), 0, op, &mut db)
-                .await,
-            app.select_analog_output_f32(Group41Var3::new(3.0), 0, &mut db)
-                .await,
-            app.operate_analog_output_f32(Group41Var3::new(3.0), 0, op, &mut db)
-                .await,
-            app.select_analog_output_f64(Group41Var4::new(4.0), 0, &mut db)
-                .await,
-            app.operate_analog_output_f64(Group41Var4::new(4.0), 0, op, &mut db)
-                .await,
-        ];
-        assert_eq!(statuses, [CommandStatus::NotSupported; 10]);
+            let crob = Group12Var1::from_op_type(OpType::LatchOn);
+            let op = OperateType::DirectOperate;
+            let statuses = [
+                app.select_crob(crob, 0, &mut db).await,
+                app.operate_crob(crob, 0, op, &mut db).await,
+                app.select_analog_output_i32(Group41Var1::new(1), 0, &mut db)
+                    .await,
+                app.operate_analog_output_i32(Group41Var1::new(1), 0, op, &mut db)
+                    .await,
+                app.select_analog_output_i16(Group41Var2::new(2), 0, &mut db)
+                    .await,
+                app.operate_analog_output_i16(Group41Var2::new(2), 0, op, &mut db)
+                    .await,
+                app.select_analog_output_f32(Group41Var3::new(3.0), 0, &mut db)
+                    .await,
+                app.operate_analog_output_f32(Group41Var3::new(3.0), 0, op, &mut db)
+                    .await,
+                app.select_analog_output_f64(Group41Var4::new(4.0), 0, &mut db)
+                    .await,
+                app.operate_analog_output_f64(Group41Var4::new(4.0), 0, op, &mut db)
+                    .await,
+            ];
+            assert_eq!(statuses, [CommandStatus::NotSupported; 10]);
+        });
     }
 
     #[test]

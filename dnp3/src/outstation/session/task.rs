@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::outstation::database::PreparedDatabase;
 use std::future::Future;
 use std::mem::DropGuard;
 use std::ops::ControlFlow;
@@ -12,11 +13,11 @@ use std::sync::Arc;
 
 use tokio::sync::Notify;
 
-use super::core::OutstationCore;
+use super::core::Outstation;
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
 use crate::outstation::config::*;
-use crate::outstation::database::{DatabaseAccess, DatabaseHandle, DatabaseOwner, SilentDatabase};
+use crate::outstation::database::{DatabaseHandle, DatabaseOwner, SilentDatabase};
 use crate::outstation::traits::OutstationApplication;
 use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer, WriteProgress};
@@ -29,14 +30,11 @@ use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::shutdown::ShutdownListener;
 
 /// The core the driver runs, over the database its handles share
-type Core<A> = OutstationCore<A, SilentDatabase>;
+type Core<A> = Outstation<A, SilentDatabase>;
 
-/// Thin Tokio driver wiring [`OutstationCore`] to a [`PhysLayer`] and [`DatabaseHandle`].
+/// Thin Tokio driver wiring [`Outstation`] to a [`PhysLayer`] and [`DatabaseHandle`].
 pub(crate) struct OutstationTask<A: OutstationApplication> {
     core: Core<A>,
-    /// The configured master address, which a communication session uses unless its connection
-    /// supplies another
-    master_address: EndpointAddress,
     driver: Driver,
 }
 
@@ -44,12 +42,11 @@ pub(crate) struct OutstationTask<A: OutstationApplication> {
 /// configuration and database, the queue its handle sends to, and its decode level
 pub(crate) struct OutstationSetup {
     pub(crate) config: OutstationConfig,
-    pub(crate) database: SilentDatabase,
+    /// The database the handles share, prepared while the setup owned it, so starting the session
+    /// doesn't lock it
+    pub(crate) database: PreparedDatabase<SilentDatabase>,
     /// Notified of the changes made through the outstation's database handles
     pub(crate) database_changes: Arc<Notify>,
-    /// The database's limit on the headers a READ selects, read while the setup owned the
-    /// database, so starting the session doesn't lock it
-    pub(crate) max_read_selection: u16,
     pub(crate) messages: RequestReceiver<OutstationMessage>,
     pub(crate) decode_level: DecodeLevel,
 }
@@ -58,18 +55,20 @@ impl OutstationSetup {
     /// The setup of an outstation with the database of `database`, and the handle that controls it
     pub(crate) fn new(
         config: OutstationConfig,
-        mut database: DatabaseOwner,
+        database: DatabaseOwner,
         decode_level: DecodeLevel,
     ) -> (Self, OutstationHandle) {
-        let max_read_selection = database.with_database(|db| db.max_read_selection());
-        let handle = DatabaseHandle::from_owner(database);
-        let (database, database_changes) = handle.clone().split();
+        let (database, (handle, database_changes)) =
+            PreparedDatabase::new(database).share(|owner| {
+                let handle = DatabaseHandle::from_owner(owner);
+                let (silent, changes) = handle.clone().split();
+                (silent, (handle, changes))
+            });
         let (handle, messages) = OutstationHandle::create(handle);
         let setup = Self {
             config,
             database,
             database_changes,
-            max_read_selection,
             messages,
             decode_level,
         };
@@ -91,24 +90,15 @@ impl<A: OutstationApplication> OutstationTask<A> {
             config,
             database,
             database_changes,
-            max_read_selection,
             messages,
             decode_level,
         } = setup;
         let clock = TokioClock::new();
-        let mut core = OutstationCore::new(
-            &config,
-            receive,
-            remote,
-            database,
-            max_read_selection,
-            application,
-            clock.now(),
-        );
+        let mut core =
+            Outstation::new(&config, receive, remote, database, application, clock.now());
         core.set_decode_level(decode_level.into());
         Self {
             core,
-            master_address: config.master_address,
             driver: Driver {
                 clock,
                 database_changes,
@@ -172,7 +162,6 @@ impl<A: OutstationApplication> OutstationTask<A> {
         master: Option<EndpointAddress>,
         cancel: C,
     ) -> Result<R, RunError> {
-        let master = master.unwrap_or(self.master_address);
         self.core.begin_session(master);
         // the session ends however the run does: an error, the cancellation, or the run dropped
         let mut task = DropGuard::new(self, Self::abandon);
@@ -219,7 +208,7 @@ impl From<ConfigurationChange> for OutstationMessage {
 }
 
 /// Tokio clock, database notifications, and handle control owned separately from
-/// [`OutstationCore`] so transmit and wait steps can run while borrows into the core are live.
+/// [`Outstation`] so transmit and wait steps can run while borrows into the core are live.
 struct Driver {
     clock: TokioClock,
     database_changes: Arc<Notify>,
@@ -244,7 +233,7 @@ impl Driver {
         let clock = self.clock;
         let io_step = async {
             match core.poll(now(clock)) {
-                Output::Transmit(tx) => {
+                Output::Transmit { tx, .. } => {
                     self.transmit(io, progress, tx).await?;
                     Ok(None)
                 }
@@ -296,7 +285,7 @@ impl Driver {
     /// database change.
     ///
     /// Database wakeups are level-triggered hints: returning `Ok(None)` lets the next
-    /// `OutstationCore::poll` re-check whether unsolicited events can be sent.
+    /// `Outstation::poll` re-check whether unsolicited events can be sent.
     async fn wait<'a, A: OutstationApplication>(
         &mut self,
         io: &mut PhysLayer,

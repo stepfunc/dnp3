@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! A synchronous harness over [`MasterCore`], driven only through its entry points
+//! A synchronous harness over [`Master`], driven only through its entry points
 //!
 //! The harness owns a core with one association, whose application is the tests' [`TestApp`], and
 //! makes requests by calling the core's request methods, each with a sink whose result the test
@@ -38,22 +38,25 @@
 //! [`POLLS_PER_INSTANT`]: crate::util::test_support::POLLS_PER_INSTANT
 
 use crate::link::LinkErrorMode;
+use crate::master::AssociationError;
+use crate::master::MasterSetup;
+use crate::master::PollError;
 use std::collections::VecDeque;
 use std::pin::pin;
 use std::time::Duration;
 
-use super::core::MasterCore;
+use super::core::Master;
 use crate::app::{BufferSize, FunctionCode, Period, Permissions, Sequence, Timeout, Timestamp};
 use crate::decode::{AppDecodeLevel, CoreDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::{ControlField, Header};
 use crate::link::{test_data, EndpointAddress, LinkRole};
-use crate::master::association::{AssociationConfig, AssociationMap};
+use crate::master::association::AssociationConfig;
 use crate::master::completion::Completions;
-use crate::master::error::{AssociationErrorDetail, PollErrorDetail, Refused};
+use crate::master::error::Refused;
 use crate::master::poll::PollId;
 use crate::master::tasks::file::open::OpenFileRequest;
-use crate::master::test_fixtures::{fragment_addr, Slot, TestCompletions, TestSink};
+use crate::master::test_fixtures::{Slot, TestCompletions, TestSink};
 use crate::master::tests::harness::requests::{
     disable_unsol_request, empty_response, enable_unsol_request, integrity_poll_request,
 };
@@ -94,7 +97,7 @@ const DECODE_LEVEL: CoreDecodeLevel = CoreDecodeLevel {
 /// reports
 const WALL_EPOCH: Timestamp = Timestamp::new(1_600_000_000_000);
 
-type Core = MasterCore<TestApp, TestCompletions>;
+type Core = Master<TestApp, TestCompletions>;
 
 /// A master with one association, whose application has the clock's system time, waiting a second
 /// for each response whatever `config` says
@@ -188,11 +191,11 @@ impl MasterHarness {
         let master = MasterConfig::new(MASTER).tx_buffer_size(BufferSize::min());
         let read_events = app.read_events();
         let assoc_events = app.assoc_events();
-        let mut core = MasterCore::new(&master, stream(), AssociationMap::new());
+        let mut core = Master::new(&master, stream(), MasterSetup::new());
         core.set_decode_level(DECODE_LEVEL);
         let start = at(Duration::ZERO);
         core.begin_session(start, None);
-        core.add_association(fragment_addr(OUTSTATION), config, app, start)
+        core.add_association(OUTSTATION, PhysAddr::NONE, config, app, start)
             .unwrap();
 
         let mut harness = Self {
@@ -292,14 +295,11 @@ impl MasterHarness {
         file_mode: FileMode,
         max_block_size: u16,
     ) -> Slot<Result<OpenFile, FileError>> {
-        let request = OpenFileRequest {
-            file_name: file_name.to_string(),
-            auth_key,
-            file_size,
-            file_mode,
-            permissions,
-            max_block_size,
-        };
+        let request = OpenFileRequest::new(file_name.to_string(), file_mode)
+            .auth_key(auth_key)
+            .file_size(file_size)
+            .permissions(permissions)
+            .max_block_size(max_block_size);
         self.request(|core, address, done| core.open_file(address, request, done))
     }
 
@@ -390,7 +390,7 @@ impl MasterHarness {
         &mut self,
         request: ReadRequest,
         period: Duration,
-    ) -> Result<PollId, PollErrorDetail> {
+    ) -> Result<PollId, PollError> {
         self.add_poll_to(self.address, request, period)
     }
 
@@ -401,7 +401,7 @@ impl MasterHarness {
         address: EndpointAddress,
         request: ReadRequest,
         period: Duration,
-    ) -> Result<PollId, PollErrorDetail> {
+    ) -> Result<PollId, PollError> {
         let added = self
             .core
             .add_poll(address, request, Period::saturating(period), self.now());
@@ -430,11 +430,10 @@ impl MasterHarness {
         address: EndpointAddress,
         config: AssociationConfig,
         app: TestApp,
-    ) -> Result<(), AssociationErrorDetail> {
+    ) -> Result<(), AssociationError> {
         let added = self
             .core
-            .add_association(fragment_addr(address), config, app, self.now())
-            .map(|_| ());
+            .add_association(address, PhysAddr::NONE, config, app, self.now());
         self.run_until_idle(&mut Progress::new("add_association"));
         added
     }
@@ -569,8 +568,8 @@ impl MasterHarness {
                         return;
                     }
                 }
-                Output::Repoll(()) => {}
-                Output::Transmit(tx) => {
+                Output::Repoll { .. } => {}
+                Output::Transmit { tx, .. } => {
                     let (to, sent) = write_transmission(tx, now);
                     self.sent.push_back(Transmission {
                         to,
@@ -697,10 +696,10 @@ pub(super) fn link_status_from(source: EndpointAddress) -> Vec<u8> {
 /// Poll `core` at `now`, which must have nothing to send, and feed its read arm `bytes`, read from
 /// a stream, until it yields input or has read them all without any
 pub(super) fn read_input<'a, A: MasterApplication, S: Completions>(
-    core: &'a mut MasterCore<A, S>,
+    core: &'a mut Master<A, S>,
     now: Now,
     bytes: &[u8],
-) -> Option<Input<'a, MasterCore<A, S>>> {
+) -> Option<Input<'a, Master<A, S>>> {
     let Output::Wait { read, .. } = core.poll(now) else {
         panic!("the master had something to send before the bytes arrived");
     };
@@ -713,7 +712,7 @@ pub(super) fn read_input<'a, A: MasterApplication, S: Completions>(
 /// segments, or a link status request. Fails once there are more frames than the fragment the core
 /// formatted can occupy
 pub(super) fn write_transmission<A: MasterApplication, S: Completions>(
-    mut tx: Transmit<'_, MasterCore<A, S>>,
+    mut tx: Transmit<'_, Master<A, S>>,
     now: Now,
 ) -> (EndpointAddress, Sent) {
     let most = match tx.core().formatting().0 {
@@ -725,11 +724,11 @@ pub(super) fn write_transmission<A: MasterApplication, S: Completions>(
     let mut frames = FrameCollector::new(LinkRole::Master, most);
     loop {
         let frame = tx.bytes().bytes.to_vec();
-        let core = tx.written(now);
+        let core = tx.commit(now);
         if let Some(transmission) = frames.collect(&frame, core.is_none()) {
             return transmission;
         }
-        let Some(Output::Transmit(next)) = core.map(|core| core.poll(now)) else {
+        let Some(Output::Transmit { tx: next, .. }) = core.map(|core| core.poll(now)) else {
             panic!("the master stopped offering frames with a transmission partly written");
         };
         tx = next;

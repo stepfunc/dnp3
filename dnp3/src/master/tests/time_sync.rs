@@ -7,6 +7,8 @@
 //! Time syncs, automatic and requested: the requests of each procedure, how they fail, when the
 //! automatic one retries, and what it holds up
 
+use crate::master::MasterSetup;
+use crate::phys::PhysAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,12 +21,11 @@ use crate::app::{
 };
 use crate::decode::DecodeLevel;
 use crate::link::LinkErrorMode;
-use crate::master::association::{AssociationConfig, AssociationMap};
+use crate::master::association::AssociationConfig;
 use crate::master::error::{TaskErrorDetail, TimeSyncErrorDetail};
-use crate::master::session::core::MasterCore;
+use crate::master::session::core::Master;
 use crate::master::session::core_harness::{create_association_with_time, MasterHarness};
 use crate::master::session::task::MasterTask;
-use crate::master::test_fixtures::fragment_addr;
 use crate::master::{
     EventClasses, MasterApplication, MasterChannel, MasterChannelConfig, MasterConfig, NoReader,
     ReadHandler, ReadRequest, TaskError, TaskType, TimeSyncProcedure,
@@ -666,10 +667,10 @@ async fn time_syncs_that_keep_failing_to_start_do_not_hold_up_handle_requests() 
         let channel_config = MasterChannelConfig::new(MasterConfig::new(MASTER))
             .decode_level(DecodeLevel::nothing());
         let receive = ReceiveConfig::stream(LinkErrorMode::Discard);
-        let mut core = MasterCore::new(&channel_config.master, receive, AssociationMap::new());
+        let mut core = Master::new(&channel_config.master, receive, MasterSetup::new());
         for address in [OUTSTATION, OTHER] {
             let app = SlowFailures { slow: slow.clone() };
-            core.add_association(fragment_addr(address), config, app, clock.read())
+            core.add_association(address, PhysAddr::NONE, config, app, clock.read())
                 .unwrap();
             core.associations()
                 .get_mut(address)

@@ -4,11 +4,13 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! The tokens a driver drives a core with, the same for every core: what [`Core::poll`] returns,
+//! The tokens a driver drives a core with, the same for every core: what a core's `poll` returns,
 //! the next bytes of a transmission to write, the read arm, and the input it yields
 //!
 //! Each token borrows the core, so nothing else reaches it while a write or a read is underway.
-//! What differs between cores is behind [`Core`], and each core handles its own [`Input`].
+//! What differs between cores is behind [`Core`], which stays private: a driver reaches a core
+//! only through the operations of [`Role`], each of which takes the token that allows it. Each
+//! core handles its own [`Input`].
 
 use tracing::Span;
 
@@ -44,19 +46,135 @@ pub(crate) trait Core: Sized {
     fn poll(&mut self, now: Now) -> Output<'_, Self>;
 }
 
-/// What [`Core::poll`] returns
+/// A core a driver drives with the tokens of this module: an outstation or a master
+///
+/// Each operation takes the token that allows it, so a driver performs them only in the order the
+/// core hands out the tokens. The tokens' own methods call these, and are the ones to use.
+pub(crate) trait Role: Sized {
+    /// What [`Output::Repoll`] carries: `()` for a core whose work has boundaries with nothing to
+    /// send or wait for, or an uninhabited type for one that always sends or waits
+    type Boundary;
+
+    /// See [`Transmit::bytes`]
+    fn bytes<'b>(tx: &'b Transmit<'_, Self>) -> Chunk<'b>;
+
+    /// See [`Transmit::written`]
+    #[cfg_attr(not(test), expect(dead_code, reason = "TEMP-M: public in dnp3-core"))]
+    fn written(tx: Transmit<'_, Self>, now: Now);
+
+    /// See [`Transmit::next`]
+    fn next(tx: Transmit<'_, Self>, now: Now) -> Option<Transmit<'_, Self>>;
+
+    /// See [`Wait::step`]
+    fn step(read: Wait<'_, Self>) -> ReadStep<'_, Self>;
+
+    /// See [`Reply::chunk`]
+    fn chunk<'b>(reply: &'b mut Reply<'_, Self>) -> Chunk<'b>;
+
+    /// See [`Reply::written`]
+    fn reply_written(reply: Reply<'_, Self>) -> Wait<'_, Self>;
+
+    /// See [`Read::space`]
+    fn space<'b>(read: &'b mut Read<'_, Self>) -> &'b mut [u8];
+
+    /// See [`Read::received`]
+    fn received(read: Read<'_, Self>, count: usize, source: PhysAddr) -> Wait<'_, Self>;
+}
+
+impl<C: Core<Boundary = B>, B> Role for C {
+    type Boundary = B;
+
+    fn bytes<'b>(tx: &'b Transmit<'_, Self>) -> Chunk<'b> {
+        tx.core.stack().bytes(&tx.offer)
+    }
+
+    fn written(tx: Transmit<'_, Self>, now: Now) {
+        tx.commit(now);
+    }
+
+    fn next(tx: Transmit<'_, Self>, now: Now) -> Option<Transmit<'_, Self>> {
+        match tx.commit(now)?.poll(now) {
+            Output::Transmit { tx } => Some(tx),
+            // unreachable: a core returned by `commit` has bytes of the transmission left, which
+            // its next poll offers before anything else
+            Output::Wait { .. } | Output::Repoll { .. } => None,
+        }
+    }
+
+    fn step(read: Wait<'_, Self>) -> ReadStep<'_, Self> {
+        let Wait(Input(core)) = read;
+        let online = core.online();
+        let (stack, span) = core.parts();
+        let level = stack.level();
+        let step = if online {
+            span.in_scope(|| stack.receiver().step_logged(level))
+        } else {
+            stack.receiver().prepare_read()
+        };
+        match step {
+            ReceiveStep::Reply(frame) => ReadStep::Reply {
+                reply: Reply { core, frame },
+            },
+            ReceiveStep::Input => ReadStep::Input { input: Input(core) },
+            ReceiveStep::Read => ReadStep::Read { read: Read(core) },
+            ReceiveStep::Close(fault) => ReadStep::Close { fault },
+        }
+    }
+
+    fn chunk<'b>(reply: &'b mut Reply<'_, Self>) -> Chunk<'b> {
+        Chunk {
+            bytes: &reply.frame,
+            destination: reply.core.parts().0.receiver().source(),
+        }
+    }
+
+    fn reply_written(reply: Reply<'_, Self>) -> Wait<'_, Self> {
+        let Reply { core, .. } = reply;
+        core.parts().0.reply_written();
+        Wait(Input(core))
+    }
+
+    fn space<'b>(read: &'b mut Read<'_, Self>) -> &'b mut [u8] {
+        read.0.parts().0.receiver().space()
+    }
+
+    fn received(read: Read<'_, Self>, count: usize, source: PhysAddr) -> Wait<'_, Self> {
+        let Read(core) = read;
+        if core.online() {
+            let (stack, span) = core.parts();
+            if let Err(err) = stack.receiver().received(count, source) {
+                span.in_scope(|| tracing::error!("ignoring a read of {count} bytes: {err}"));
+            }
+        }
+        Wait(Input(core))
+    }
+}
+
+/// What a core's `poll` returns: write bytes, run the read arm, or poll again
 #[must_use]
-pub(crate) enum Output<'a, C: Core> {
-    /// Write these bytes, then call [`Transmit::written`] once the write completes.
-    Transmit(Transmit<'a, C>),
+pub(crate) enum Output<'a, C: Role> {
+    /// Write the bytes `tx` offers, then call [`Transmit::written`] once the write completes.
+    #[non_exhaustive]
+    Transmit {
+        /// the bytes to write
+        tx: Transmit<'a, C>,
+    },
     /// Nothing to transmit now: run the read arm until it has input, the deadline passes if there
     /// is one, or something outside the core needs it
+    #[non_exhaustive]
     Wait {
+        /// the read arm
         read: Wait<'a, C>,
+        /// when to poll again if nothing else happens first
         deadline: Option<MonotonicTime>,
     },
     /// Nothing to transmit or wait for: poll again
-    Repoll(C::Boundary),
+    #[non_exhaustive]
+    Repoll {
+        /// what the core says about the boundary it reached
+        #[cfg_attr(not(test), expect(dead_code, reason = "TEMP-M: public in dnp3-core"))]
+        boundary: C::Boundary,
+    },
 }
 
 impl<'a, C: Core> Output<'a, C> {
@@ -70,7 +188,9 @@ impl<'a, C: Core> Output<'a, C> {
 
     /// Write the bytes `offer` offers from `core`'s stack
     pub(crate) fn transmit(core: &'a mut C, offer: Offer) -> Self {
-        Self::Transmit(Transmit { core, offer })
+        Self::Transmit {
+            tx: Transmit { core, offer },
+        }
     }
 }
 
@@ -85,18 +205,33 @@ pub(crate) struct Transmit<'a, C> {
     offer: Offer,
 }
 
-impl<'a, C: Core> Transmit<'a, C> {
+impl<'a, C: Role> Transmit<'a, C> {
     /// The next bytes to write, and where to: the same on every call until [`Self::written`]
     pub(crate) fn bytes(&self) -> Chunk<'_> {
-        self.core.stack().bytes(&self.offer)
+        C::bytes(self)
     }
 
+    /// All of the bytes were written at `now`. After the last bytes of a transmission, the core
+    /// commits it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "TEMP-M: public in dnp3-core"))]
+    pub(crate) fn written(self, now: Now) {
+        C::written(self, now)
+    }
+
+    /// All of the bytes were written at `now`: the token for the transmission's next bytes, or
+    /// `None` once it has no more
+    pub(crate) fn next(self, now: Now) -> Option<Self> {
+        C::next(self, now)
+    }
+}
+
+impl<'a, C: Core> Transmit<'a, C> {
     /// All of the bytes were written at `now`. After the last bytes of a transmission, the core
     /// commits it.
     ///
     /// Returns the core while the transmission has bytes left, so the caller can poll it for the
     /// next: after a link-layer reply, the transmission it went ahead of.
-    pub(crate) fn written(self, now: Now) -> Option<&'a mut C> {
+    pub(crate) fn commit(self, now: Now) -> Option<&'a mut C> {
         let Self { core, offer } = self;
         match offer {
             Offer::Reply(_) => {
@@ -104,17 +239,6 @@ impl<'a, C: Core> Transmit<'a, C> {
                 Some(core)
             }
             Offer::Frame { .. } => core.frame_written(now).then_some(core),
-        }
-    }
-
-    /// All of the bytes were written at `now`: the token for the transmission's next bytes, or
-    /// `None` once it has no more
-    pub(crate) fn next(self, now: Now) -> Option<Self> {
-        match self.written(now)?.poll(now) {
-            Output::Transmit(next) => Some(next),
-            // unreachable: a core returned by `written` has bytes of the transmission left, which
-            // its next poll offers before anything else
-            Output::Wait { .. } | Output::Repoll(_) => None,
         }
     }
 
@@ -144,26 +268,12 @@ impl<'a, C> Input<'a, C> {
 #[must_use]
 pub(crate) struct Wait<'a, C>(Input<'a, C>);
 
-impl<'a, C: Core> Wait<'a, C> {
+impl<'a, C: Role> Wait<'a, C> {
     /// What the read arm does next: write a link-layer reply, then hand over input that is ready,
     /// then process the frames read so far, which may need a reply or complete an input, and read
     /// once none remain. While the core doesn't process input, it only reads.
     pub(crate) fn step(self) -> ReadStep<'a, C> {
-        let Self(Input(core)) = self;
-        let online = core.online();
-        let (stack, span) = core.parts();
-        let level = stack.level();
-        let step = if online {
-            span.in_scope(|| stack.receiver().step_logged(level))
-        } else {
-            stack.receiver().prepare_read()
-        };
-        match step {
-            ReceiveStep::Reply(frame) => ReadStep::Reply(Reply { core, frame }),
-            ReceiveStep::Input => ReadStep::Input(Input(core)),
-            ReceiveStep::Read => ReadStep::Read(Read(core)),
-            ReceiveStep::Close(fault) => ReadStep::Close(fault),
-        }
+        C::step(self)
     }
 }
 
@@ -171,13 +281,29 @@ impl<'a, C: Core> Wait<'a, C> {
 #[must_use]
 pub(crate) enum ReadStep<'a, C> {
     /// write a link-layer reply
-    Reply(Reply<'a, C>),
+    #[non_exhaustive]
+    Reply {
+        /// the reply to write
+        reply: Reply<'a, C>,
+    },
     /// read more bytes
-    Read(Read<'a, C>),
+    #[non_exhaustive]
+    Read {
+        /// the read to make
+        read: Read<'a, C>,
+    },
     /// a fragment or link-layer message is ready for the core
-    Input(Input<'a, C>),
+    #[non_exhaustive]
+    Input {
+        /// the input for the core
+        input: Input<'a, C>,
+    },
     /// a malformed frame ends the session
-    Close(LinkFault),
+    #[non_exhaustive]
+    Close {
+        /// what was wrong with the frame
+        fault: LinkFault,
+    },
 }
 
 /// Borrow token for a link-layer reply to write
@@ -187,21 +313,16 @@ pub(crate) struct Reply<'a, C> {
     frame: [u8; LINK_HEADER_LENGTH],
 }
 
-impl<'a, C: Core> Reply<'a, C> {
+impl<'a, C: Role> Reply<'a, C> {
     /// The reply, and where it goes: where the bytes it answers came from, the same on every call
     /// until [`Self::written`]
     pub(crate) fn chunk(&mut self) -> Chunk<'_> {
-        Chunk {
-            bytes: &self.frame,
-            destination: self.core.parts().0.receiver().source(),
-        }
+        C::chunk(self)
     }
 
     /// The whole reply was written
     pub(crate) fn written(self) -> Wait<'a, C> {
-        let Self { core, .. } = self;
-        core.parts().0.reply_written();
-        Wait(Input(core))
+        C::reply_written(self)
     }
 }
 
@@ -209,10 +330,10 @@ impl<'a, C: Core> Reply<'a, C> {
 #[must_use]
 pub(crate) struct Read<'a, C>(&'a mut C);
 
-impl<'a, C: Core> Read<'a, C> {
+impl<'a, C: Role> Read<'a, C> {
     /// The space to read into
     pub(crate) fn space(&mut self) -> &mut [u8] {
-        self.0.parts().0.receiver().space()
+        C::space(self)
     }
 
     /// `count` bytes from `source` were read into [`Self::space`]. Reading nothing changes nothing,
@@ -220,13 +341,6 @@ impl<'a, C: Core> Read<'a, C> {
     /// doesn't end the session. While the core doesn't process input, the bytes are discarded,
     /// changing neither what the stack received nor where it came from.
     pub(crate) fn received(self, count: usize, source: PhysAddr) -> Wait<'a, C> {
-        let Self(core) = self;
-        if core.online() {
-            let (stack, span) = core.parts();
-            if let Err(err) = stack.receiver().received(count, source) {
-                span.in_scope(|| tracing::error!("ignoring a read of {count} bytes: {err}"));
-            }
-        }
-        Wait(Input(core))
+        C::received(self, count, source)
     }
 }

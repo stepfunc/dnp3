@@ -18,7 +18,7 @@ use crate::transport::FragmentAddr;
 use crate::util::clock::MonotonicTime;
 
 /// Protocol state, database owner, handlers, and the time of the current call, owned by
-/// [`super::core::OutstationCore`] separately from its active [`super::phase::Phase`] and response
+/// [`super::core::Outstation`] separately from its active [`super::phase::Phase`] and response
 /// [`super::response::Slots`].
 pub(super) struct SessionContext<A: OutstationApplication, D: DatabaseAccess> {
     pub(super) config: SessionConfig,
@@ -108,6 +108,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
 pub(super) struct SessionConfig {
     pub(super) outstation_address: EndpointAddress,
+    /// the master a session accepts requests from when the driver names none
+    pub(super) master_address: EndpointAddress,
     pub(super) confirm_timeout: Timeout,
     pub(super) select_timeout: Timeout,
     pub(super) broadcast: bool,
@@ -121,6 +123,7 @@ impl From<&OutstationConfig> for SessionConfig {
     fn from(config: &OutstationConfig) -> Self {
         SessionConfig {
             outstation_address: config.outstation_address,
+            master_address: config.master_address,
             confirm_timeout: config.confirm_timeout,
             select_timeout: config.select_timeout,
             broadcast: config.broadcast,

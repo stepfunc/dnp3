@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! A synchronous harness over [`OutstationCore`], driven only through its entry points
+//! A synchronous harness over [`Outstation`], driven only through its entry points
 //!
 //! The harness frames each request fragment into link frames from the master and feeds them to the
 //! core's read arm, as a driver reading them would, and records what the core transmits in order,
@@ -30,6 +30,7 @@
 //! [`POLLS_PER_INSTANT`]: crate::util::test_support::POLLS_PER_INSTANT
 
 use crate::link::LinkErrorMode;
+use crate::outstation::database::PreparedDatabase;
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::pin::pin;
@@ -37,7 +38,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::core::OutstationCore;
+use super::core::Outstation;
 use crate::app::control::CommandStatus;
 use crate::decode::{AppDecodeLevel, CoreDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
@@ -71,7 +72,7 @@ const DECODE_LEVEL: CoreDecodeLevel = CoreDecodeLevel {
 
 /// An outstation core with the mock application, its database and its test clock
 pub(crate) struct CoreHarness {
-    core: OutstationCore<MockOutstationApplication, DatabaseOwner>,
+    core: Outstation<MockOutstationApplication, DatabaseOwner>,
     pub(crate) application_data: Arc<Mutex<ApplicationData>>,
     control_statuses: ControlStatuses,
     requests_from_idle: Arc<AtomicBool>,
@@ -137,11 +138,11 @@ pub(super) fn request_frames(
 /// Poll `core` at `now`, which must have nothing to send, and feed its read arm `bytes` read from
 /// `source`, until it yields input or has read them all without any
 pub(super) fn read_input<'a, A: OutstationApplication, D: DatabaseAccess>(
-    core: &'a mut OutstationCore<A, D>,
+    core: &'a mut Outstation<A, D>,
     now: Now,
     bytes: &[u8],
     source: PhysAddr,
-) -> Option<Input<'a, OutstationCore<A, D>>> {
+) -> Option<Input<'a, Outstation<A, D>>> {
     let Output::Wait { read, .. } = core.poll(now) else {
         panic!("the outstation had something to send before the bytes arrived");
     };
@@ -179,14 +180,12 @@ impl CoreHarness {
             setup(&mut data);
         }
 
-        let mut database = DatabaseOwner::new(database);
-        let max_read_selection = database.with_database(|db| db.max_read_selection());
-        let mut core = OutstationCore::new(
+        let database = PreparedDatabase::new(DatabaseOwner::new(database));
+        let mut core = Outstation::new(
             &config,
             ReceiveConfig::stream(LinkErrorMode::Close),
             PhysAddr::NONE,
             database,
-            max_read_selection,
             application,
             start,
         );
@@ -343,9 +342,9 @@ impl CoreHarness {
                         return;
                     }
                 }
-                Output::Transmit(tx) => {
+                Output::Transmit { tx, .. } => {
                     let frame = tx.bytes().bytes.to_vec();
-                    let ended = tx.written(at(read_clock(&self.application_data))).is_none();
+                    let ended = tx.commit(at(read_clock(&self.application_data))).is_none();
                     if let Some((_, sent)) = self.frames.collect(&frame, ended) {
                         self.sent.push_back(sent);
                     }

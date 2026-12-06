@@ -338,13 +338,13 @@ impl Spec {
             .collect()
     }
 
-    fn database(&self) -> DatabaseHandle {
-        let handle = DatabaseHandle::new(
+    fn database(&self) -> Database {
+        let mut handle = Database::create(
             DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
             ClassZeroConfig::default(),
             EventBufferConfig::all_types(64),
         );
-        handle.transaction(|db| {
+        handle.with_database(|db| {
             for point in &self.points {
                 if add(db, point) {
                     update(
@@ -453,7 +453,7 @@ fn write_fragments(spec: &Spec, size: usize, max_fragments: usize) -> Vec<(Heade
     let mut values = Vec::new();
     for _ in 0..max_fragments {
         let mut cursor = WriteCursor::new(&mut buffer);
-        let info = handle.with_database_silent(|db| db.write_response_headers(&mut cursor));
+        let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
 
         // the objects parse, and every relative-time event follows a CTO in the same fragment
         let (result, recorder) = extract(cursor.written());
@@ -464,7 +464,7 @@ fn write_fragments(spec: &Spec, size: usize, max_fragments: usize) -> Vec<(Heade
             return values;
         }
         // the master confirms the fragment
-        handle.transaction(|db| db.inner.clear_written_events(&mut |_| {}));
+        handle.with_database(|db| db.inner.clear_written_events(&mut |_| {}));
     }
     panic!("the response is not complete after {max_fragments} fragments");
 }

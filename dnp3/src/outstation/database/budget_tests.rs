@@ -38,8 +38,8 @@ const BINARY_0: &[u8] = &[1, 0, 0, 0, 0];
 /// g13v1, all objects: a binary output command event, which READ doesn't support
 const COMMAND_EVENTS: &[u8] = &[13, 1, 6];
 
-fn handle(events: EventBufferConfig) -> DatabaseHandle {
-    DatabaseHandle::new(
+fn handle(events: EventBufferConfig) -> Database {
+    Database::create(
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         ClassZeroConfig::default(),
         events,
@@ -47,10 +47,10 @@ fn handle(events: EventBufferConfig) -> DatabaseHandle {
 }
 
 /// a database of binary inputs at `indices`, with no events
-fn binary_inputs(indices: impl Iterator<Item = u16>) -> DatabaseHandle {
+fn binary_inputs(indices: impl Iterator<Item = u16>) -> Database {
     let indices: Vec<u16> = indices.collect();
-    let database = handle(EventBufferConfig::no_events());
-    database.transaction(|db| {
+    let mut database = handle(EventBufferConfig::no_events());
+    database.with_database(|db| {
         for index in &indices {
             db.add(
                 *index,
@@ -63,8 +63,8 @@ fn binary_inputs(indices: impl Iterator<Item = u16>) -> DatabaseHandle {
 }
 
 /// a database of one binary input with `count` class 1 events, in a buffer of `count` slots
-fn binary_events(count: u16) -> DatabaseHandle {
-    let database = handle(EventBufferConfig {
+fn binary_events(count: u16) -> Database {
+    let mut database = handle(EventBufferConfig {
         max_binary: count,
         max_double_binary: 0,
         max_binary_output_status: 0,
@@ -74,7 +74,7 @@ fn binary_events(count: u16) -> DatabaseHandle {
         max_analog_output_status: 0,
         max_octet_string: 0,
     });
-    database.transaction(|db| {
+    database.with_database(|db| {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
         for value in 0..count {
             let time = Time::synchronized(u64::from(value));
@@ -99,7 +99,7 @@ fn binary_range(start: u16, stop: u16) -> Vec<u8> {
 }
 
 /// select a READ of the object headers, then write everything selected into one fragment
-fn read(handle: &mut DatabaseHandle, objects: &[u8]) -> (Iin2, Vec<u8>) {
+fn read(handle: &mut Database, objects: &[u8]) -> (Iin2, Vec<u8>) {
     let headers = HeaderCollection::parse(
         ParseOptions::parse_everything(),
         FunctionCode::Read,
@@ -109,13 +109,13 @@ fn read(handle: &mut DatabaseHandle, objects: &[u8]) -> (Iin2, Vec<u8>) {
     let iin2 = select_read(handle, &headers);
     let mut buffer = vec![0u8; 1 << 20];
     let mut cursor = WriteCursor::new(&mut buffer);
-    let info = handle.with_database_silent(|db| db.write_response_headers(&mut cursor));
+    let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
     assert!(info.complete);
     (iin2, cursor.written().to_vec())
 }
 
 /// the objects of reading each of `headers` on its own, in order
-fn each_alone(handle: &mut DatabaseHandle, headers: &[&[u8]]) -> Vec<u8> {
+fn each_alone(handle: &mut Database, headers: &[&[u8]]) -> Vec<u8> {
     headers
         .iter()
         .flat_map(|header| read(handle, header).1)
@@ -215,7 +215,7 @@ fn a_rejected_read_still_reports_headers_read_does_not_support() {
 }
 
 /// apply an ASSIGN_CLASS of the object headers, returning its IIN2: none if it was applied
-fn assign(handle: &mut DatabaseHandle, objects: &[u8]) -> Iin2 {
+fn assign(handle: &mut Database, objects: &[u8]) -> Iin2 {
     let headers = HeaderCollection::parse(
         ParseOptions::parse_everything(),
         FunctionCode::AssignClass,
@@ -223,7 +223,7 @@ fn assign(handle: &mut DatabaseHandle, objects: &[u8]) -> Iin2 {
     )
     .unwrap();
     handle
-        .transaction(|db| db.inner.assign_classes(&headers))
+        .with_database(|db| db.inner.assign_classes(&headers))
         .err()
         .unwrap_or_default()
 }
@@ -260,8 +260,8 @@ fn an_assignment_over_the_allowance_changes_nothing() {
 
     // binary input 0's next event is still in class 1, and is in class 2 once an assignment
     // within the allowance moves it
-    let class_2_after_change = |db: &mut DatabaseHandle, value: bool| {
-        db.transaction(|db| {
+    let class_2_after_change = |db: &mut Database, value: bool| {
+        db.with_database(|db| {
             let value = BinaryInput::new(value, Flags::ONLINE, Time::synchronized(1000));
             db.update(0, &value, UpdateOptions::detect_event());
             db.inner.select_unsolicited(EventClass::Class2.into())

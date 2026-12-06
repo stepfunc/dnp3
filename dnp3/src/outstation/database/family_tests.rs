@@ -41,31 +41,31 @@ fn time() -> Time {
     Time::synchronized(TIME)
 }
 
-fn handle_with(class_zero: ClassZeroConfig, events: EventBufferConfig) -> DatabaseHandle {
-    DatabaseHandle::new(
+fn handle_with(class_zero: ClassZeroConfig, events: EventBufferConfig) -> Database {
+    Database::create(
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         class_zero,
         events,
     )
 }
 
-fn new_handle() -> DatabaseHandle {
+fn new_handle() -> Database {
     handle_with(ClassZeroConfig::default(), EventBufferConfig::all_types(10))
 }
 
 /// select the object headers of a READ, then write everything selected into one fragment
-fn read(handle: &mut DatabaseHandle, objects: &[u8]) -> (Iin2, Vec<u8>) {
+fn read(handle: &mut Database, objects: &[u8]) -> (Iin2, Vec<u8>) {
     let headers = HeaderCollection::parse(
         ParseOptions::parse_everything(),
         FunctionCode::Read,
         objects,
     )
     .unwrap();
-    handle.with_database_silent(|db| db.reset());
+    handle.with_database(|db| db.reset());
     let iin2 = select_read(handle, &headers);
     let mut buffer = [0u8; 4096];
     let mut cursor = WriteCursor::new(&mut buffer);
-    let info = handle.with_database_silent(|db| db.write_response_headers(&mut cursor));
+    let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
     assert!(info.complete);
     (iin2, cursor.written().to_vec())
 }
@@ -73,7 +73,7 @@ fn read(handle: &mut DatabaseHandle, objects: &[u8]) -> (Iin2, Vec<u8>) {
 /// set up a database, then READ it
 fn respond(setup: impl Fn(&mut Database), objects: &[u8]) -> (Iin2, Vec<u8>) {
     let mut handle = new_handle();
-    handle.transaction(|db| setup(db));
+    handle.with_database(|db| setup(db));
     read(&mut handle, objects)
 }
 
@@ -740,7 +740,7 @@ fn unknown_unless(condition: bool) -> Iin2 {
 fn each_type_has_its_own_points() {
     for (added, family) in FAMILIES.iter().enumerate() {
         let mut handle = new_handle();
-        handle.transaction(|db| {
+        handle.with_database(|db| {
             assert!((family.add)(db, Some(EventClass::Class1)));
             // a second point at the same index is refused
             assert!(!(family.add)(db, Some(EventClass::Class1)));
@@ -760,7 +760,7 @@ fn each_type_has_its_own_points() {
             assert_eq!(read(&mut handle, &[f.event_group, 0, 0x06]).0, expected);
         }
 
-        handle.transaction(|db| {
+        handle.with_database(|db| {
             for (other, f) in FAMILIES.iter().enumerate() {
                 assert_eq!((f.remove)(db), other == added);
                 assert!(!(f.exists)(db));
@@ -783,8 +783,8 @@ fn event_mode_and_class_apply_to_every_type() {
     let forced = UpdateOptions::new(true, EventMode::Force);
     let suppressed = UpdateOptions::new(true, EventMode::Suppress);
     for family in FAMILIES.iter() {
-        let handle = new_handle();
-        handle.transaction(|db| {
+        let mut handle = new_handle();
+        handle.with_database(|db| {
             assert!((family.add)(db, Some(EventClass::Class1)));
             assert_eq!(
                 (family.update)(db, 1, UpdateOptions::default()),
@@ -809,8 +809,8 @@ fn event_mode_and_class_apply_to_every_type() {
         });
 
         // without a class, the point never produces events
-        let handle = new_handle();
-        handle.transaction(|db| {
+        let mut handle = new_handle();
+        handle.with_database(|db| {
             assert!((family.add)(db, None));
             assert_eq!(
                 (family.update)(db, 1, UpdateOptions::default()),
@@ -823,8 +823,8 @@ fn event_mode_and_class_apply_to_every_type() {
 
 #[test]
 fn update_can_leave_the_static_value_unchanged() {
-    let handle = new_handle();
-    handle.transaction(|db| {
+    let mut handle = new_handle();
+    handle.with_database(|db| {
         db.add(INDEX, Some(EventClass::Class1), CounterConfig::default());
         let value = |v| Counter::new(v, Flags::ONLINE, time());
         db.update(INDEX, &value(1), UpdateOptions::no_event());
@@ -850,8 +850,8 @@ fn update_can_leave_the_static_value_unchanged() {
 fn update_flags_dispatches_by_type() {
     let flags = Flags::ONLINE | Flags::LOCAL_FORCED;
     let later = Time::synchronized(TIME + 1);
-    let handle = new_handle();
-    handle.transaction(|db| {
+    let mut handle = new_handle();
+    handle.with_database(|db| {
         for family in FAMILIES.iter() {
             (family.add)(db, Some(EventClass::Class1));
             (family.update)(db, 1, UpdateOptions::no_event());
@@ -890,8 +890,8 @@ fn update_flags_dispatches_by_type() {
 #[test]
 #[rustfmt::skip]
 fn binary_types_detect_value_and_flag_changes_but_not_time() {
-    let handle = new_handle();
-    handle.transaction(|db| {
+    let mut handle = new_handle();
+    handle.with_database(|db| {
         db.add(INDEX, Some(EventClass::Class1), BinaryInputConfig::default());
         db.add(INDEX, Some(EventClass::Class1), DoubleBitBinaryInputConfig::default());
         db.add(INDEX, Some(EventClass::Class1), BinaryOutputStatusConfig::default());
@@ -919,8 +919,8 @@ fn binary_types_detect_value_and_flag_changes_but_not_time() {
 #[test]
 #[rustfmt::skip]
 fn counter_types_detect_changes_past_the_deadband() {
-    let handle = new_handle();
-    handle.transaction(|db| {
+    let mut handle = new_handle();
+    handle.with_database(|db| {
         db.add(INDEX, Some(EventClass::Class1), CounterConfig { deadband: 5, ..Default::default() });
         db.add(INDEX, Some(EventClass::Class1), FrozenCounterConfig { deadband: 5, ..Default::default() });
         let options = UpdateOptions::default();
@@ -947,8 +947,8 @@ fn counter_types_detect_changes_past_the_deadband() {
 #[test]
 #[rustfmt::skip]
 fn analog_types_detect_changes_past_the_deadband() {
-    let handle = new_handle();
-    handle.transaction(|db| {
+    let mut handle = new_handle();
+    handle.with_database(|db| {
         db.add(INDEX, Some(EventClass::Class1), AnalogInputConfig { deadband: AnalogDeadband::new(1.5).unwrap(), ..Default::default() });
         db.add(INDEX, Some(EventClass::Class1), AnalogOutputStatusConfig { deadband: AnalogDeadband::new(1.5).unwrap(), ..Default::default() });
         let options = UpdateOptions::default();
@@ -985,7 +985,7 @@ fn analog_types_detect_changes_to_and_from_nan_and_infinity() {
     ];
 
     let mut handle = new_handle();
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         // the f64 event variations report every value exactly
         db.add(INDEX, Some(EventClass::Class1), AnalogInputConfig {
             deadband: AnalogDeadband::new(1.5).unwrap(),
@@ -1043,7 +1043,7 @@ fn infinite_analog_deadband_reports_changes_to_and_from_nan() {
     ];
 
     let mut handle = new_handle();
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         // the f64 event variations report every value exactly
         db.add(INDEX, Some(EventClass::Class1), AnalogInputConfig {
             deadband: AnalogDeadband::new(f64::INFINITY).unwrap(),
@@ -1087,7 +1087,7 @@ fn infinite_analog_deadband_reports_changes_to_and_from_nan() {
 #[test]
 fn analog_deadband_written_to_the_database_applies_to_detection() {
     let mut handle = new_handle();
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         db.add(
             INDEX,
             Some(EventClass::Class1),
@@ -1117,8 +1117,8 @@ fn analog_deadband_written_to_the_database_applies_to_detection() {
 
 #[test]
 fn octet_strings_detect_any_change_in_their_bytes() {
-    let handle = new_handle();
-    handle.transaction(|db| {
+    let mut handle = new_handle();
+    handle.with_database(|db| {
         db.add(
             INDEX,
             Some(EventClass::Class1),
@@ -1151,9 +1151,10 @@ fn octet_strings_detect_any_change_in_their_bytes() {
 
 // ---------- event buffer limits and counts ----------
 
-fn confirm(handle: &mut DatabaseHandle) -> (Vec<u64>, BufferState) {
+fn confirm(handle: &mut Database) -> (Vec<u64>, BufferState) {
     let mut cleared = Vec::new();
-    let state = handle.transaction(|db| db.inner.clear_written_events(&mut |id| cleared.push(id)));
+    let state =
+        handle.with_database(|db| db.inner.clear_written_events(&mut |id| cleared.push(id)));
     (cleared, state)
 }
 
@@ -1171,7 +1172,7 @@ fn each_type_has_its_own_event_limit() {
             .max_analog_output_status(7)
             .max_octet_string(8),
     );
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         let mut id = 0;
         for (max, family) in (1..).zip(FAMILIES.iter()) {
             (family.add)(db, Some(EventClass::Class2));
@@ -1210,7 +1211,7 @@ fn each_type_has_its_own_event_limit() {
 #[test]
 fn buffer_state_counts_each_type() {
     let mut handle = new_handle();
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         for (count, family) in (1..).zip(FAMILIES.iter()) {
             (family.add)(db, Some(EventClass::Class3));
             for step in 1..=count {
@@ -1282,7 +1283,7 @@ fn class_zero_reports_each_enabled_type_in_order() {
     };
     for (n, expected) in CLASS_0_HEADERS.iter().enumerate() {
         let mut handle = handle_with(only(n), EventBufferConfig::all_types(10));
-        handle.transaction(all_types);
+        handle.with_database(all_types);
         assert_eq!(read(&mut handle, &CLASS_0), ok(expected));
     }
 
@@ -1296,12 +1297,12 @@ fn class_zero_reports_each_enabled_type_in_order() {
         .analog_output_status(true)
         .octet_string(true);
     let mut handle = handle_with(all, EventBufferConfig::all_types(10));
-    handle.transaction(all_types);
+    handle.with_database(all_types);
     assert_eq!(read(&mut handle, &CLASS_0), ok(&CLASS_0_HEADERS.concat()));
 
     // octet strings are left out by default
     let mut handle = new_handle();
-    handle.transaction(all_types);
+    handle.with_database(all_types);
     assert_eq!(
         read(&mut handle, &CLASS_0),
         ok(&CLASS_0_HEADERS[..7].concat())
@@ -1318,7 +1319,7 @@ fn class_zero_reports_each_enabled_type_in_order() {
 #[rustfmt::skip]
 fn packed_binary_inputs_promote_points_with_flags_other_than_online() {
     let mut handle = new_handle();
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         for index in 0..10 {
             db.add(index, None, BinaryInputConfig::default());
             // the state is ignored
@@ -1327,7 +1328,7 @@ fn packed_binary_inputs_promote_points_with_flags_other_than_online() {
         }
     });
     assert_eq!(read(&mut handle, &[1, 0, 0x06]), ok(&[1, 1, 1, 0, 0, 9, 0, 73, 2]));
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         db.update(4, &BinaryInput::new(true, Flags::ONLINE | Flags::CHATTER_FILTER, time()), UpdateOptions::no_event());
     });
     assert_eq!(read(&mut handle, &[1, 0, 0x06]), ok(&[1, 1, 1, 0, 0, 3, 0, 9, 1, 2, 1, 4, 0, 4, 0, 161, 1, 1, 1, 5, 0, 9, 0, 18]));
@@ -1342,7 +1343,7 @@ fn packed_binary_inputs_promote_points_with_flags_other_than_online() {
 fn packed_double_bit_inputs_promote_points_with_flags_other_than_online() {
     let mut handle = new_handle();
     let states = [DoubleBit::Intermediate, DoubleBit::DeterminedOff, DoubleBit::DeterminedOn, DoubleBit::Indeterminate];
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         for (index, state) in (0..6).zip(states.iter().cycle()) {
             db.add(index, None, DoubleBitBinaryInputConfig::default());
             // the state is ignored
@@ -1351,7 +1352,7 @@ fn packed_double_bit_inputs_promote_points_with_flags_other_than_online() {
         }
     });
     assert_eq!(read(&mut handle, &[3, 0, 0x06]), ok(&[3, 1, 1, 0, 0, 5, 0, 228, 4]));
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         db.update(4, &DoubleBitBinaryInput::new(DoubleBit::DeterminedOn, Flags::ONLINE | Flags::LOCAL_FORCED, time()), UpdateOptions::no_event());
     });
     assert_eq!(read(&mut handle, &[3, 0, 0x06]), ok(&[3, 1, 1, 0, 0, 3, 0, 228, 3, 2, 1, 4, 0, 4, 0, 145, 3, 1, 1, 5, 0, 5, 0, 1]));
@@ -1362,7 +1363,7 @@ fn packed_double_bit_inputs_promote_points_with_flags_other_than_online() {
 #[rustfmt::skip]
 fn packed_binary_output_status_promotes_points_with_flags_other_than_online() {
     let mut handle = new_handle();
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         for index in 0..10 {
             db.add(index, None, packed_binary_output_status());
             let value = BinaryOutputStatus::new(index % 3 == 0, Flags::ONLINE, time());
@@ -1370,7 +1371,7 @@ fn packed_binary_output_status_promotes_points_with_flags_other_than_online() {
         }
     });
     assert_eq!(read(&mut handle, &[10, 0, 0x06]), ok(&[10, 1, 1, 0, 0, 9, 0, 73, 2]));
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         db.update(8, &BinaryOutputStatus::new(false, Flags::COMM_LOST, time()), UpdateOptions::no_event());
     });
     assert_eq!(read(&mut handle, &[10, 0, 0x06]), ok(&[10, 1, 1, 0, 0, 7, 0, 73, 10, 2, 1, 8, 0, 8, 0, 4, 10, 1, 1, 9, 0, 9, 0, 1]));
@@ -1380,7 +1381,7 @@ fn packed_binary_output_status_promotes_points_with_flags_other_than_online() {
 #[test]
 fn packed_bits_start_a_new_header_at_a_gap_in_the_indices() {
     let mut handle = new_handle();
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         for index in [0, 1, 2, 5, 6] {
             db.add(index, None, BinaryInputConfig::default());
             db.add(index, None, DoubleBitBinaryInputConfig::default());
@@ -1402,7 +1403,7 @@ fn packed_bits_start_a_new_header_at_a_gap_in_the_indices() {
 // ---------- static range boundaries ----------
 
 /// the fragments of `size` bytes that answer a READ, the last of which completes it
-fn read_in_fragments(handle: &mut DatabaseHandle, objects: &[u8], size: usize) -> Vec<Vec<u8>> {
+fn read_in_fragments(handle: &mut Database, objects: &[u8], size: usize) -> Vec<Vec<u8>> {
     let fragments = read_fragments(handle, objects, size);
     assert_eq!(fragments.last().map(|(_, complete)| *complete), Some(true));
     fragments.into_iter().map(|(bytes, _)| bytes).collect()
@@ -1418,9 +1419,9 @@ fn packed_binary_output_status() -> BinaryOutputStatusConfig {
 
 /// a database of binary inputs, double-bit inputs and binary output statuses at each index,
 /// each with the given flags and state, in their packed static variations (g1v1, g3v1, g10v1)
-fn packed_points(points: &[(u16, Flags, bool, DoubleBit)]) -> DatabaseHandle {
-    let handle = new_handle();
-    handle.transaction(|db| {
+fn packed_points(points: &[(u16, Flags, bool, DoubleBit)]) -> Database {
+    let mut handle = new_handle();
+    handle.with_database(|db| {
         for &(index, flags, value, double) in points {
             db.add(index, None, BinaryInputConfig::default());
             db.add(index, None, DoubleBitBinaryInputConfig::default());
@@ -1444,7 +1445,7 @@ fn packed_points(points: &[(u16, Flags, bool, DoubleBit)]) -> DatabaseHandle {
 
 /// ONLINE points from index 0 with alternating bits and double bits off, on, indeterminate and
 /// intermediate in turn
-fn online_points(count: u16) -> DatabaseHandle {
+fn online_points(count: u16) -> Database {
     let doubles = [
         DoubleBit::DeterminedOff,
         DoubleBit::DeterminedOn,
@@ -1529,7 +1530,7 @@ fn a_requested_packed_variation_outlasts_a_default_with_flags() {
     // the points default to the variations with flags, but the READ asks for the packed ones,
     // which the range keeps after a promoted point and across fragments
     let mut handle = new_handle();
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         let config = BinaryInputConfig { s_var: StaticBinaryInputVariation::Group1Var2, ..Default::default() };
         for index in 0..3 {
             db.add(index, None, config);
@@ -1589,7 +1590,7 @@ fn binary_cto_events(times: &[Option<Time>]) -> (Iin2, Vec<u8>) {
         ClassZeroConfig::default(),
         EventBufferConfig::all_types(100),
     );
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         let config = BinaryInputConfig {
             e_var: EventBinaryInputVariation::Group2Var3,
             ..Default::default()
@@ -1672,7 +1673,7 @@ fn event_without_time_is_reported_without_time_ahead_of_the_cto() {
 #[rustfmt::skip]
 fn cto_starts_again_after_another_header() {
     let mut handle = new_handle();
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig { e_var: EventBinaryInputVariation::Group2Var3, ..Default::default() });
         db.add(1, Some(EventClass::Class1), DoubleBitBinaryInputConfig { e_var: EventDoubleBitBinaryInputVariation::Group4Var3, ..Default::default() });
         db.add(2, Some(EventClass::Class1), BinaryInputConfig { e_var: EventBinaryInputVariation::Group2Var1, ..Default::default() });
@@ -1692,7 +1693,7 @@ fn cto_starts_again_after_another_header() {
 #[test]
 fn static_octet_strings_use_their_length_as_the_variation() {
     let mut handle = new_handle();
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         for (index, len) in [(0, 0), (1, 1), (2, 1), (3, 255), (4, 2)] {
             db.add(index, None, OctetStringConfig::default());
             db.update(index, &octet_string(len, 0xAA), UpdateOptions::no_event());
@@ -1713,7 +1714,7 @@ fn static_octet_strings_use_their_length_as_the_variation() {
 #[test]
 fn octet_string_events_use_their_length_as_the_variation() {
     let mut handle = new_handle();
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         for index in 0..4 {
             db.add(
                 index,
@@ -1743,7 +1744,7 @@ fn octet_string_events_use_their_length_as_the_variation() {
 /// class 1 g4v3 events at INDEX with each of the times, alternating the value
 fn double_bit_cto_events(times: &[Time]) -> (Iin2, Vec<u8>) {
     let mut handle = new_handle();
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         let config = DoubleBitBinaryInputConfig {
             e_var: EventDoubleBitBinaryInputVariation::Group4Var3,
             ..Default::default()
@@ -1805,9 +1806,9 @@ fn double_bit_cto_changes_with_synchronization() {
 /// events at their indices in the order given: g2v3 at 0, g4v3 at 1, g32v1 at 2, and g2v3 again
 /// at 3, all at TIME plus their position
 #[rustfmt::skip]
-fn interleaved_events(order: &[u16]) -> DatabaseHandle {
-    let handle = new_handle();
-    handle.transaction(|db| {
+fn interleaved_events(order: &[u16]) -> Database {
+    let mut handle = new_handle();
+    handle.with_database(|db| {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig { e_var: EventBinaryInputVariation::Group2Var3, ..Default::default() });
         db.add(1, Some(EventClass::Class1), DoubleBitBinaryInputConfig { e_var: EventDoubleBitBinaryInputVariation::Group4Var3, ..Default::default() });
         db.add(2, Some(EventClass::Class1), AnalogInputConfig::default());
@@ -1843,24 +1844,20 @@ fn relative_time_headers_continue_only_with_their_own_variation() {
 /// select the object headers of a READ, then write fragments of `size` bytes until everything
 /// selected is written or nothing more fits, returning each fragment and whether it completed
 /// the response
-fn read_fragments(
-    handle: &mut DatabaseHandle,
-    objects: &[u8],
-    size: usize,
-) -> Vec<(Vec<u8>, bool)> {
+fn read_fragments(handle: &mut Database, objects: &[u8], size: usize) -> Vec<(Vec<u8>, bool)> {
     let headers = HeaderCollection::parse(
         ParseOptions::parse_everything(),
         FunctionCode::Read,
         objects,
     )
     .unwrap();
-    handle.with_database_silent(|db| db.reset());
+    handle.with_database(|db| db.reset());
     assert_eq!(select_read(handle, &headers), NONE);
     let mut fragments = Vec::new();
     let mut buffer = vec![0u8; size];
     loop {
         let mut cursor = WriteCursor::new(&mut buffer);
-        let info = handle.with_database_silent(|db| db.write_response_headers(&mut cursor));
+        let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
         let written = cursor.written().to_vec();
         let stuck = written.is_empty();
         fragments.push((written, info.complete));
@@ -1871,9 +1868,9 @@ fn read_fragments(
 }
 
 /// three g2v3 events at TIME, TIME + 1 and TIME + 2, which fill 30 bytes in one header
-fn three_relative_time_events() -> DatabaseHandle {
-    let handle = new_handle();
-    handle.transaction(|db| {
+fn three_relative_time_events() -> Database {
+    let mut handle = new_handle();
+    handle.with_database(|db| {
         let config = BinaryInputConfig {
             e_var: EventBinaryInputVariation::Group2Var3,
             ..Default::default()
@@ -1956,7 +1953,7 @@ fn relative_time_header_then_another_type_at_exact_fit_and_one_byte_short() {
     // the events stay selected, and the next fragment with room delivers them
     let mut buffer = [0u8; 64];
     let mut cursor = WriteCursor::new(&mut buffer);
-    let info = handle.with_database_silent(|db| db.write_response_headers(&mut cursor));
+    let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
     assert_eq!(
         (cursor.written(), info.complete),
         (
@@ -1998,7 +1995,7 @@ fn double_bit_relative_time_header_at_exact_fit_and_one_byte_short() {
 #[test]
 fn octet_string_event_headers_at_exact_fit_and_one_byte_short() {
     let mut handle = new_handle();
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         for index in 0..3 {
             db.add(
                 index,
@@ -2054,7 +2051,7 @@ fn octet_string_event_headers_at_exact_fit_and_one_byte_short() {
 #[test]
 fn static_octet_string_headers_at_exact_fit_and_one_byte_short() {
     let mut handle = new_handle();
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         // a range of two 3-byte strings (13 bytes), then one of a 2-byte string (9 bytes)
         for (index, len) in [(0, 3), (1, 3), (2, 2)] {
             db.add(index, None, OctetStringConfig::default());
@@ -2108,7 +2105,7 @@ fn the_most_events_of_a_type_fit_in_one_header() {
         ClassZeroConfig::default(),
         EventBufferConfig::no_events().max_binary(max),
     );
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         db.add(
             INDEX,
             Some(EventClass::Class1),
@@ -2161,23 +2158,23 @@ fn a_full_header_count_starts_a_new_header() {
 }
 
 /// select the object headers of a READ, starting a new selection
-fn select(handle: &mut DatabaseHandle, objects: &[u8]) -> Iin2 {
+fn select(handle: &mut Database, objects: &[u8]) -> Iin2 {
     let headers = HeaderCollection::parse(
         ParseOptions::parse_everything(),
         FunctionCode::Read,
         objects,
     )
     .unwrap();
-    handle.with_database_silent(|db| db.reset());
+    handle.with_database(|db| db.reset());
     select_read(handle, &headers)
 }
 
 /// write the next fragment of the selection into `size` bytes, returning whether it completed
 /// the response and the bytes
-fn fragment(handle: &mut DatabaseHandle, size: usize) -> (bool, Vec<u8>) {
+fn fragment(handle: &mut Database, size: usize) -> (bool, Vec<u8>) {
     let mut buffer = vec![0u8; size];
     let mut cursor = WriteCursor::new(&mut buffer);
-    let info = handle.with_database_silent(|db| db.write_response_headers(&mut cursor));
+    let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
     (info.complete, cursor.written().to_vec())
 }
 
@@ -2196,9 +2193,9 @@ fn add_binary(db: &mut Database, index: u16, value: bool) {
 
 /// binary inputs 0, 2 and 4, on and online, all selected, with the first fragment holding only
 /// index 0
-fn binaries_after_first_fragment() -> DatabaseHandle {
+fn binaries_after_first_fragment() -> Database {
     let mut handle = new_handle();
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         for index in [0, 2, 4] {
             add_binary(db, index, true);
         }
@@ -2214,7 +2211,7 @@ fn binaries_after_first_fragment() -> DatabaseHandle {
 #[test]
 fn point_added_between_fragments_is_not_in_the_response() {
     let mut handle = binaries_after_first_fragment();
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         add_binary(db, 3, true);
         // a selected point keeps the value it had when selected
         db.update(2, &online_binary(false), UpdateOptions::no_event());
@@ -2238,7 +2235,7 @@ fn point_added_between_fragments_is_not_in_the_response() {
 #[test]
 fn point_removed_between_fragments_is_left_out() {
     let mut handle = binaries_after_first_fragment();
-    handle.transaction(|db| assert!(Remove::<BinaryInput>::remove(db, 4)));
+    handle.with_database(|db| assert!(Remove::<BinaryInput>::remove(db, 4)));
     assert_eq!(
         fragment(&mut handle, 4096),
         (true, vec![1, 2, 1, 2, 0, 2, 0, 0x81])
@@ -2246,7 +2243,7 @@ fn point_removed_between_fragments_is_left_out() {
 
     // removing every point still to be written completes the response with nothing more
     let mut handle = binaries_after_first_fragment();
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         assert!(Remove::<BinaryInput>::remove(db, 2));
         assert!(Remove::<BinaryInput>::remove(db, 4));
     });
@@ -2256,7 +2253,7 @@ fn point_removed_between_fragments_is_left_out() {
 #[test]
 fn point_removed_and_added_again_between_fragments_is_not_in_the_response() {
     let mut handle = binaries_after_first_fragment();
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         assert!(Remove::<BinaryInput>::remove(db, 2));
         add_binary(db, 2, false);
     });
@@ -2267,7 +2264,7 @@ fn point_removed_and_added_again_between_fragments_is_not_in_the_response() {
 
     // a READ that abandons an unfinished response reports the point as it is now
     let mut handle = binaries_after_first_fragment();
-    handle.transaction(|db| {
+    handle.with_database(|db| {
         assert!(Remove::<BinaryInput>::remove(db, 2));
         add_binary(db, 2, false);
     });
@@ -2299,7 +2296,7 @@ fn analog_added_between_fragments_is_not_in_a_dead_band_response() {
         (&[34, 1, 1, 0, 0, 4, 0], Iin2::PARAMETER_ERROR),
     ] {
         let mut handle = new_handle();
-        handle.transaction(|db| {
+        handle.with_database(|db| {
             add_analog(db, 0, 1.0, 5.0);
             add_analog(db, 2, 1.0, 7.0);
             add_analog(db, 4, 1.0, 8.0);
@@ -2310,7 +2307,7 @@ fn analog_added_between_fragments_is_not_in_a_dead_band_response() {
             (false, vec![34, 1, 1, 0, 0, 0, 0, 5, 0])
         );
         // inside the range still to be written
-        handle.transaction(|db| add_analog(db, 3, 1.0, 9.0));
+        handle.with_database(|db| add_analog(db, 3, 1.0, 9.0));
         assert_eq!(
             fragment(&mut handle, 4096),
             (

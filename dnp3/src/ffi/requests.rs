@@ -282,14 +282,14 @@ pub fn open_file<
     make: M,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        let request = crate::master::tasks::file::open::OpenFileRequest {
-            file_name: request.file_name,
-            auth_key: request.auth_key,
-            permissions: request.permissions,
-            file_size: request.file_size,
-            file_mode: request.file_mode,
-            max_block_size: request.max_block_size,
-        };
+        let request = crate::master::tasks::file::open::OpenFileRequest::new(
+            request.file_name,
+            request.file_mode,
+        )
+        .auth_key(request.auth_key)
+        .permissions(request.permissions)
+        .file_size(request.file_size)
+        .max_block_size(request.max_block_size);
         RequestMsg::OpenFile(request, promise(make))
     })
 }

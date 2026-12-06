@@ -87,6 +87,18 @@ pub(crate) struct Chunk<'a> {
     pub(crate) destination: PhysAddr,
 }
 
+impl<'a> Chunk<'a> {
+    /// The bytes to write
+    pub(crate) fn bytes(&self) -> &'a [u8] {
+        self.bytes
+    }
+
+    /// Where they go: a UDP peer, or [`PhysAddr::NONE`] on a connection with one peer
+    pub(crate) fn destination(&self) -> PhysAddr {
+        self.destination
+    }
+}
+
 /// Where the transmission of one staged fragment, or of a link status request, has got
 ///
 /// The owner of the transmission keeps this beside it and passes both to [`FrameFormatter`] for

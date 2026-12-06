@@ -25,7 +25,6 @@ use crate::master::{
     FileInfo, FileMode, FileReadConfig, FileReader, OpenFile, ReadHandler, Request,
 };
 use crate::phys::PhysAddr;
-use crate::transport::FragmentAddr;
 use crate::util::channel::{RequestReceiver, RequestSender};
 use crate::util::lifecycle::Enabled;
 
@@ -254,13 +253,15 @@ impl<A: MasterApplication> Channel<A> {
 
     async fn add_association(
         &self,
-        address: FragmentAddr,
+        address: EndpointAddress,
+        destination: PhysAddr,
         config: AssociationConfig,
         app: A,
     ) -> Result<AssociationHandle<A>, AssociationError> {
         let (promise, rx) = Promise::one_shot();
         self.send_master_message(MasterMsg::AddAssociation(
             address,
+            destination,
             config,
             Box::new(app),
             promise,
@@ -269,7 +270,7 @@ impl<A: MasterApplication> Channel<A> {
         self.sender
             .reply(rx)
             .await
-            .map(|_| AssociationHandle::new(address.link, self.clone()))
+            .map(|_| AssociationHandle::new(address, self.clone()))
     }
 
     pub(crate) async fn remove_association(
@@ -349,11 +350,9 @@ impl<A: MasterApplication> MasterChannel<A> {
         config: AssociationConfig,
         app: A,
     ) -> Result<AssociationHandle<A>, AssociationError> {
-        let address = FragmentAddr {
-            link: address,
-            phys: PhysAddr::NONE,
-        };
-        self.inner.add_association(address, config, app).await
+        self.inner
+            .add_association(address, PhysAddr::NONE, config, app)
+            .await
     }
 
     /// Remove an association
@@ -413,11 +412,9 @@ impl<A: MasterApplication> UdpMasterChannel<A> {
         config: AssociationConfig,
         app: A,
     ) -> Result<AssociationHandle<A>, AssociationError> {
-        let address = FragmentAddr {
-            link: address,
-            phys: PhysAddr::from(destination),
-        };
-        self.inner.add_association(address, config, app).await
+        self.inner
+            .add_association(address, PhysAddr::from(destination), config, app)
+            .await
     }
 
     /// Remove an association
@@ -615,14 +612,11 @@ impl<A: MasterApplication> AssociationHandle<A> {
         max_block_size: u16,
     ) -> Result<OpenFile, FileError> {
         let (promise, rx) = Promise::one_shot();
-        let request = OpenFileRequest {
-            file_name: file_name.to_string(),
-            auth_key,
-            permissions,
-            file_size,
-            file_mode,
-            max_block_size,
-        };
+        let request = OpenFileRequest::new(file_name.to_string(), file_mode)
+            .auth_key(auth_key)
+            .permissions(permissions)
+            .file_size(file_size)
+            .max_block_size(max_block_size);
         self.send_request(RequestMsg::OpenFile(request, promise))
             .await?;
         self.channel.sender.reply(rx).await

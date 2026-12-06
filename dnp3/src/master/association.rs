@@ -4,6 +4,9 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::master::AssociationError;
+use crate::master::ReadRequest;
+use crate::phys::PhysAddr;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
@@ -925,6 +928,84 @@ impl<A: MasterApplication, S: Completions> AssociationEntry<'_, A, S> {
         let now = self.started.then_some(now.monotonic);
         self.association.polls.add(serial, request, period, now);
         PollId::from_raw_parts(self.association.address.link, serial)
+    }
+}
+
+/// The associations of a master and their polls, added before it's built
+///
+/// Their timers start when the master does, at its first
+/// [`start`](crate::master::session::core::Master::start) or session.
+pub(crate) struct MasterSetup<A: MasterApplication, S: Completions> {
+    associations: AssociationMap<A, S>,
+}
+
+/// An association added to a [`MasterSetup`], to add polls to
+pub(crate) struct AssociationSetup<'a, A: MasterApplication, S: Completions> {
+    entry: AssociationEntry<'a, A, S>,
+}
+
+/// The time associations and polls are added at before the master starts, which it ignores: their
+/// timers start when it does
+const BEFORE_START: Now = Now::new(MonotonicTime::from_elapsed(Duration::ZERO), None);
+
+impl<A: MasterApplication, S: Completions> MasterSetup<A, S> {
+    /// No associations yet
+    pub(crate) fn new() -> Self {
+        Self {
+            associations: AssociationMap::new(),
+        }
+    }
+
+    /// Add an association with the outstation at `address`, reached at `destination`, such as its
+    /// UDP address, or `PhysAddr::NONE` on a connection with one peer, whose application is `app`.
+    /// Fails if the setup already has an association with `address`.
+    pub(crate) fn add_association(
+        &mut self,
+        address: EndpointAddress,
+        destination: PhysAddr,
+        config: AssociationConfig,
+        app: A,
+    ) -> Result<AssociationSetup<'_, A, S>, AssociationError> {
+        let address = FragmentAddr {
+            link: address,
+            phys: destination,
+        };
+        let entry = self
+            .associations
+            .register(address, config, app, BEFORE_START)?;
+        Ok(AssociationSetup { entry })
+    }
+
+    /// The associations, for the master
+    pub(crate) fn into_associations(self) -> AssociationMap<A, S> {
+        self.associations
+    }
+}
+
+impl<A: MasterApplication, S: Completions> Default for MasterSetup<A, S> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<A: MasterApplication, S: Completions> std::fmt::Debug for MasterSetup<A, S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MasterSetup").finish_non_exhaustive()
+    }
+}
+
+impl<A: MasterApplication, S: Completions> AssociationSetup<'_, A, S> {
+    /// Add a poll that reads `request` every `period`, returning its id. Its timer starts when the
+    /// master does. A poll whose request can't be formatted is disabled the first time it runs.
+    pub(crate) fn add_poll(&mut self, request: ReadRequest, period: Period) -> PollId {
+        self.entry
+            .add_poll(PollRequest::from(request), period, BEFORE_START)
+    }
+}
+
+impl<A: MasterApplication, S: Completions> std::fmt::Debug for AssociationSetup<'_, A, S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AssociationSetup").finish_non_exhaustive()
     }
 }
 

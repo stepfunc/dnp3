@@ -470,12 +470,7 @@ fn read_arm_steps(data: &[u8]) {
         return;
     };
     let datagram_socket = config & 0x04 != 0;
-    let link = link_config(*config);
-    let receive = if datagram_socket {
-        ReceiveConfig::udp(link)
-    } else {
-        ReceiveConfig::stream(link)
-    };
+    let receive = ReceiveConfig::any(link_config(*config), datagram_socket);
     let role = if config & 0x08 == 0 {
         LinkRole::Master
     } else {

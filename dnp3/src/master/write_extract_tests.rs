@@ -131,12 +131,12 @@ impl Points {
 
 /// READ every object of the variation, write the response in one fragment, then extract it
 fn write_and_extract(points: &Points, (variation, event): Read) -> Vec<(HeaderInfo, Value)> {
-    let mut handle = DatabaseHandle::new(
+    let mut handle = Database::create(
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         ClassZeroConfig::default(),
         EventBufferConfig::all_types(MAX_POINTS.try_into().unwrap()),
     );
-    handle.transaction(|db| points.load(db, event));
+    handle.with_database(|db| points.load(db, event));
 
     let (group, var) = variation.to_group_and_var();
     let request = [group, var, QualifierCode::AllObjects.as_u8()];
@@ -148,7 +148,7 @@ fn write_and_extract(points: &Points, (variation, event): Read) -> Vec<(HeaderIn
     let mut cursor = WriteCursor::new(&mut buffer);
     assert!(
         handle
-            .with_database_silent(|db| db.write_response_headers(&mut cursor))
+            .with_database(|db| db.write_response_headers(&mut cursor))
             .complete
     );
 

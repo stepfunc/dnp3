@@ -9,7 +9,7 @@
 
 use crate::decode::PhysDecodeLevel;
 use crate::phys::{PhysLayer, WriteProgress};
-use crate::transport::real::token::{Core, Input, ReadStep, Transmit, Wait};
+use crate::transport::real::token::{Input, ReadStep, Role, Transmit, Wait};
 use crate::util::clock::Now;
 use crate::util::lifecycle::RunError;
 
@@ -19,7 +19,7 @@ use crate::util::lifecycle::RunError;
 /// Dropping it at any point loses nothing: a reply keeps its place in the core and `progress`
 /// how much of it the stream took, ready input stays in the core, and the bytes read so far stay
 /// buffered there.
-pub(crate) async fn read_arm<'a, C: Core>(
+pub(crate) async fn read_arm<'a, C: Role>(
     io: &mut PhysLayer,
     progress: &mut WriteProgress,
     level: PhysDecodeLevel,
@@ -27,18 +27,20 @@ pub(crate) async fn read_arm<'a, C: Core>(
 ) -> Result<Input<'a, C>, RunError> {
     loop {
         read = match read.step() {
-            ReadStep::Reply(mut reply) => {
+            ReadStep::Reply { mut reply, .. } => {
                 let chunk = reply.chunk();
-                io.write_frame(chunk.bytes, chunk.destination, progress, level)
+                io.write_frame(chunk.bytes(), chunk.destination(), progress, level)
                     .await?;
                 reply.written()
             }
-            ReadStep::Read(mut space) => {
+            ReadStep::Read {
+                read: mut space, ..
+            } => {
                 let (count, source) = io.read(space.space(), level).await?;
                 space.received(count, source)
             }
-            ReadStep::Input(input) => return Ok(input),
-            ReadStep::Close(fault) => return Err(fault.into()),
+            ReadStep::Input { input, .. } => return Ok(input),
+            ReadStep::Close { fault, .. } => return Err(fault.into()),
         };
     }
 }
@@ -48,7 +50,7 @@ pub(crate) async fn read_arm<'a, C: Core>(
 ///
 /// `progress` records how much of the bytes being written the stream took, so a dropped call
 /// followed by another resumes them where it stopped.
-pub(crate) async fn write_frames<C: Core, N: Fn() -> Now>(
+pub(crate) async fn write_frames<C: Role, N: Fn() -> Now>(
     io: &mut PhysLayer,
     progress: &mut WriteProgress,
     level: PhysDecodeLevel,
@@ -57,7 +59,7 @@ pub(crate) async fn write_frames<C: Core, N: Fn() -> Now>(
 ) -> Result<(), std::io::Error> {
     loop {
         let chunk = tx.bytes();
-        io.write_frame(chunk.bytes, chunk.destination, progress, level)
+        io.write_frame(chunk.bytes(), chunk.destination(), progress, level)
             .await?;
         // nothing runs between the write and the next offer, so they share one reading
         match tx.next(now()) {

@@ -14,13 +14,67 @@ use crate::master::tasks::{NonReadTask, OneShotRequest, OneShotTask};
 use crate::master::MasterApplication;
 use crate::master::{AuthKey, FileMode, OpenFile, TaskType};
 
+/// A request to open a file on the outstation
+#[derive(Clone, Debug)]
 pub(crate) struct OpenFileRequest {
-    pub(crate) file_name: String,
-    pub(crate) auth_key: AuthKey,
-    pub(crate) file_size: u32,
-    pub(crate) file_mode: FileMode,
-    pub(crate) permissions: Permissions,
-    pub(crate) max_block_size: u16,
+    file_name: String,
+    auth_key: AuthKey,
+    file_size: u32,
+    file_mode: FileMode,
+    permissions: Permissions,
+    max_block_size: u16,
+}
+
+impl OpenFileRequest {
+    /// Open the file `file_name` in `file_mode`, without an authentication key, creating it, if
+    /// the mode creates one, with no permissions and a size of 0, and accepting the largest block
+    /// size the outstation offers
+    pub(crate) fn new(file_name: String, file_mode: FileMode) -> Self {
+        Self {
+            file_name,
+            auth_key: AuthKey::none(),
+            file_size: 0,
+            file_mode,
+            permissions: Permissions::default(),
+            max_block_size: u16::MAX,
+        }
+    }
+
+    /// Authenticate with `value`, a key from an authentication request
+    #[must_use]
+    pub(crate) fn auth_key(self, value: AuthKey) -> Self {
+        Self {
+            auth_key: value,
+            ..self
+        }
+    }
+
+    /// The size of a file the request creates
+    #[must_use]
+    pub(crate) fn file_size(self, value: u32) -> Self {
+        Self {
+            file_size: value,
+            ..self
+        }
+    }
+
+    /// The permissions of a file the request creates
+    #[must_use]
+    pub(crate) fn permissions(self, value: Permissions) -> Self {
+        Self {
+            permissions: value,
+            ..self
+        }
+    }
+
+    /// The largest block size to use
+    #[must_use]
+    pub(crate) fn max_block_size(self, value: u16) -> Self {
+        Self {
+            max_block_size: value,
+            ..self
+        }
+    }
 }
 
 impl OneShotRequest for OpenFileRequest {

@@ -271,7 +271,7 @@ fn start<A: MasterApplication, S: Completions>(
         .ok_or(PollOutcome::Repoll)
 }
 
-/// Outcome of [`Phase::poll`] for [`super::core::MasterCore`] to wrap into
+/// Outcome of [`Phase::poll`] for [`super::core::Master`] to wrap into
 /// [`crate::transport::real::token::Output`]
 pub(super) enum PollOutcome {
     /// what the stack offers for the transmission in the phase: its link-layer reply, or the

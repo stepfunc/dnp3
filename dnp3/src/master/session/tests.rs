@@ -7,6 +7,7 @@
 //! Checks of the master core driven directly, without the Tokio driver
 
 use crate::link::LinkReadMode;
+use crate::master::MasterSetup;
 use std::cell::Cell;
 use std::future::Future;
 use std::marker::PhantomData;
@@ -19,7 +20,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
 
-use super::core::MasterCore;
+use super::core::Master;
 use super::core_harness::{
     link_status_from, read_input, response_frames, stream, write_transmission,
 };
@@ -32,7 +33,7 @@ use crate::app::{
     RetryStrategy, Sequence, Timeout, Timestamp, Variation,
 };
 use crate::link::{test_data, EndpointAddress, LinkErrorMode};
-use crate::master::association::{AssociationConfig, AssociationMap};
+use crate::master::association::AssociationConfig;
 use crate::master::completion::Completions;
 use crate::master::error::{
     BadEncoding, CommandError, PollErrorDetail, Refused, TaskErrorDetail, TimeSyncError,
@@ -44,7 +45,7 @@ use crate::master::request::{
     TimeSyncProcedure,
 };
 use crate::master::tasks::file::directory::DirectoryResult;
-use crate::master::test_fixtures::{fragment_addr, null, NullHandler, TestCompletions, TestSink};
+use crate::master::test_fixtures::{null, NullHandler, TestCompletions, TestSink};
 use crate::master::tests::harness::requests::{
     delay_measure_response, empty_response, free_format_response,
 };
@@ -57,7 +58,6 @@ use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence as TransportSequence;
 use crate::transport::real::token::{Core, Output, ReadStep};
 use crate::transport::real::writer::{Chunk, Transmission};
-use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
 use crate::util::test_support::{
@@ -115,7 +115,7 @@ fn master_config() -> MasterConfig {
 }
 
 /// A core with one quiet association, whose application is `app`
-fn core<A: MasterApplication>(app: A) -> MasterCore<A, PromiseFamily> {
+fn core<A: MasterApplication>(app: A) -> Master<A, PromiseFamily> {
     core_with(app, AssociationConfig::quiet())
 }
 
@@ -124,7 +124,7 @@ fn core<A: MasterApplication>(app: A) -> MasterCore<A, PromiseFamily> {
 fn core_with<A: MasterApplication, S: Completions>(
     app: A,
     config: AssociationConfig,
-) -> MasterCore<A, S> {
+) -> Master<A, S> {
     core_configured(&master_config(), app, config)
 }
 
@@ -134,10 +134,10 @@ fn core_configured<A: MasterApplication, S: Completions>(
     master: &MasterConfig,
     app: A,
     config: AssociationConfig,
-) -> MasterCore<A, S> {
-    let mut core = MasterCore::new(master, stream(), AssociationMap::new());
+) -> Master<A, S> {
+    let mut core = Master::new(master, stream(), MasterSetup::new());
     core.begin_session(START, None);
-    core.add_association(fragment_addr(OUTSTATION), config, app, START)
+    core.add_association(OUTSTATION, PhysAddr::NONE, config, app, START)
         .unwrap();
     core
 }
@@ -151,11 +151,11 @@ enum Polled {
 }
 
 /// Poll the core at `now`, without writing what it stages
-fn poll<A: MasterApplication, S: Completions>(core: &mut MasterCore<A, S>, now: Now) -> Polled {
+fn poll<A: MasterApplication, S: Completions>(core: &mut Master<A, S>, now: Now) -> Polled {
     match core.poll(now) {
-        Output::Transmit(_) => Polled::Transmit,
+        Output::Transmit { .. } => Polled::Transmit,
         Output::Wait { deadline, .. } => Polled::Wait(deadline),
-        Output::Repoll(()) => Polled::Repoll,
+        Output::Repoll { .. } => Polled::Repoll,
     }
 }
 
@@ -187,16 +187,16 @@ fn last_block_response(seq: u8) -> Vec<u8> {
 }
 
 /// Write the request the core staged at `now`, returning what it was
-fn send<A: MasterApplication, S: Completions>(core: &mut MasterCore<A, S>, now: Now) -> Sent {
+fn send<A: MasterApplication, S: Completions>(core: &mut Master<A, S>, now: Now) -> Sent {
     match core.poll(now) {
-        Output::Transmit(tx) => write_transmission(tx, now).1,
-        Output::Wait { .. } | Output::Repoll(()) => panic!("nothing to transmit"),
+        Output::Transmit { tx, .. } => write_transmission(tx, now).1,
+        Output::Wait { .. } | Output::Repoll { .. } => panic!("nothing to transmit"),
     }
 }
 
 /// Feed the core's read arm `frames` at `now`, and handle the input they complete in one poll
 fn receive_frames<A: MasterApplication, S: Completions>(
-    core: &mut MasterCore<A, S>,
+    core: &mut Master<A, S>,
     frames: &[u8],
     now: Now,
 ) {
@@ -207,7 +207,7 @@ fn receive_frames<A: MasterApplication, S: Completions>(
 
 /// Pass the outstation's fragment to the core at `now`, which handles it in one poll
 fn receive<A: MasterApplication, S: Completions>(
-    core: &mut MasterCore<A, S>,
+    core: &mut Master<A, S>,
     fragment: &[u8],
     now: Now,
 ) {
@@ -375,7 +375,7 @@ const SECOND_WALL_TIME: Timestamp = Timestamp::new(2_000_000);
 
 /// Queue a time sync with `procedure`, returning the receiver of its outcome
 fn queue_time_sync<A: MasterApplication>(
-    core: &mut MasterCore<A, PromiseFamily>,
+    core: &mut Master<A, PromiseFamily>,
     procedure: TimeSyncProcedure,
 ) -> oneshot::Receiver<Result<(), TimeSyncError>> {
     let (promise, rx) = Promise::one_shot();
@@ -387,7 +387,7 @@ fn queue_time_sync<A: MasterApplication>(
 /// Write the request the core staged at `now`, returning its function and the time it carries,
 /// if it carries one
 fn send_request<A: MasterApplication, S: Completions>(
-    core: &mut MasterCore<A, S>,
+    core: &mut Master<A, S>,
     now: Now,
 ) -> (FunctionCode, Option<Timestamp>) {
     let Sent::Fragment(bytes) = send(core, now) else {
@@ -529,7 +529,7 @@ fn a_time_sync_that_fails_to_start_retries_from_after_the_callbacks() {
     let config = AssociationConfig::quiet()
         .auto_time_sync(Some(TimeSyncProcedure::Lan))
         .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
-    let mut core: MasterCore<_, TestCompletions> = core_with(app, config);
+    let mut core: Master<_, TestCompletions> = core_with(app, config);
     let Ok(association) = core.associations().get_mut(OUTSTATION) else {
         panic!("no association");
     };
@@ -591,7 +591,7 @@ fn removing_an_association_tells_the_requester_of_a_time_sync_that_failed_to_sta
 
 /// Queue a read of `request`, returning the receiver of its outcome
 fn queue_read<A: MasterApplication>(
-    core: &mut MasterCore<A, PromiseFamily>,
+    core: &mut Master<A, PromiseFamily>,
     request: ReadRequest,
 ) -> oneshot::Receiver<Result<(), TaskError>> {
     let (promise, rx) = Promise::one_shot();
@@ -626,7 +626,7 @@ fn an_expired_response_deadline_ends_its_task_with_a_repoll() {
     let written = after(Duration::from_secs(1));
     let deadline = after(Duration::from_secs(1).saturating_add(Timeout::default().into()));
 
-    let Output::Transmit(tx) = core.poll(START) else {
+    let Output::Transmit { tx, .. } = core.poll(START) else {
         panic!("nothing to transmit");
     };
     write_transmission(tx, written);
@@ -757,7 +757,7 @@ impl MasterApplication for SlowReads<'_> {
 fn core_with_polls<A: MasterApplication, P: IntoIterator<Item = (ReadRequest, Period)>>(
     app: A,
     polls: P,
-) -> MasterCore<A, PromiseFamily> {
+) -> Master<A, PromiseFamily> {
     let mut core = core(app);
     for (request, period) in polls {
         core.add_poll(OUTSTATION, request, period, START).unwrap();
@@ -965,11 +965,11 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
         .auto_time_sync(Some(TimeSyncProcedure::Lan))
         .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
     let mut core =
-        MasterCore::<_, TestCompletions>::new(&master_config(), stream(), AssociationMap::new());
+        Master::<_, TestCompletions>::new(&master_config(), stream(), MasterSetup::new());
     core.begin_session(START, None);
     for address in [1, 2] {
         let address = EndpointAddress::raw(address);
-        core.add_association(fragment_addr(address), time_sync, app(), START)
+        core.add_association(address, PhysAddr::NONE, time_sync, app(), START)
             .unwrap();
         core.associations()
             .get_mut(address)
@@ -979,7 +979,8 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
     }
     let polled = EndpointAddress::raw(3);
     core.add_association(
-        fragment_addr(polled),
+        polled,
+        PhysAddr::NONE,
         AssociationConfig::quiet(),
         app(),
         START,
@@ -1028,7 +1029,7 @@ fn an_automatic_time_sync_that_fails_on_a_response_retries_from_after_the_callba
     let config = AssociationConfig::quiet()
         .auto_time_sync(Some(TimeSyncProcedure::NonLan))
         .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
-    let mut core: MasterCore<_, TestCompletions> = core_with(app, config);
+    let mut core: Master<_, TestCompletions> = core_with(app, config);
     let Ok(association) = core.associations().get_mut(OUTSTATION) else {
         panic!("no association");
     };
@@ -1170,16 +1171,12 @@ impl<F: FileReader> MasterApplication for Logged<F> {
 }
 
 /// A core with one association with `config`, whose application and requesters record to `log`
-fn logged_core(log: &Log, config: AssociationConfig) -> MasterCore<Logged, TestCompletions> {
+fn logged_core(log: &Log, config: AssociationConfig) -> Master<Logged, TestCompletions> {
     core_with(Logged(log.clone(), PhantomData), config)
 }
 
 /// Queue a class 0 read whose requester is `name`
-fn queue_logged_read(
-    core: &mut MasterCore<Logged, TestCompletions>,
-    log: &Log,
-    name: &'static str,
-) {
+fn queue_logged_read(core: &mut Master<Logged, TestCompletions>, log: &Log, name: &'static str) {
     core.read(OUTSTATION, class0(), log.sink(name)).unwrap();
 }
 
@@ -1199,7 +1196,7 @@ fn a_read_completes_once_its_confirm_is_written_and_before_its_success_is_report
         log.take(),
         [Event::Start(TaskType::UserRead), Event::Fragment]
     );
-    let Output::Transmit(confirm) = core.poll(START) else {
+    let Output::Transmit { tx: confirm, .. } = core.poll(START) else {
         panic!("no confirm to transmit");
     };
     // offered, but not yet written
@@ -1453,7 +1450,7 @@ fn a_file_read_refused_when_queued_tells_its_reader_once_why() {
     let _bound = WallClockBound::new();
     let log = Log::default();
     let app: Logged<LoggedReader> = Logged(log.clone(), PhantomData);
-    let mut core: MasterCore<_, TestCompletions> = core_with(app, AssociationConfig::quiet());
+    let mut core: Master<_, TestCompletions> = core_with(app, AssociationConfig::quiet());
     let unknown = EndpointAddress::raw(2048);
     let config = FileReadConfig::default();
     let dir_config = DirReadConfig::default();
@@ -1598,7 +1595,7 @@ fn between_sessions_the_core_waits_without_a_deadline_refuses_requests_and_ignor
 
 /// Add a class 0 poll every ten seconds to the association with `address`
 fn add_class0_poll<A: MasterApplication, S: Completions>(
-    core: &mut MasterCore<A, S>,
+    core: &mut Master<A, S>,
     address: EndpointAddress,
 ) -> PollId {
     let (request, period) = class0_poll(Duration::from_secs(10));
@@ -1614,7 +1611,8 @@ fn a_poll_of_a_removed_association_is_not_found_once_its_address_is_added_again(
     let stale = add_class0_poll(&mut core, OUTSTATION);
     core.remove_association(OUTSTATION);
     core.add_association(
-        fragment_addr(OUTSTATION),
+        OUTSTATION,
+        PhysAddr::NONE,
         AssociationConfig::quiet(),
         null(),
         START,
@@ -1624,11 +1622,11 @@ fn a_poll_of_a_removed_association_is_not_found_once_its_address_is_added_again(
 
     assert_eq!(
         core.demand_poll(stale, START),
-        Err(PollErrorDetail::NoSuchPoll(stale))
+        Err(PollErrorDetail::NoSuchPoll(stale).into())
     );
     assert_eq!(
         core.remove_poll(stale),
-        Err(PollErrorDetail::NoSuchPoll(stale))
+        Err(PollErrorDetail::NoSuchPoll(stale).into())
     );
     // the current poll was neither demanded nor removed
     assert_eq!(
@@ -1646,7 +1644,8 @@ fn a_poll_id_paired_with_another_association_is_not_found() {
     let mut core = core(null());
     let other = EndpointAddress::raw(2048);
     core.add_association(
-        fragment_addr(other),
+        other,
+        PhysAddr::NONE,
         AssociationConfig::quiet(),
         null(),
         START,
@@ -1658,7 +1657,7 @@ fn a_poll_id_paired_with_another_association_is_not_found() {
 
     assert_eq!(
         core.demand_poll(wrong, START),
-        Err(PollErrorDetail::NoSuchPoll(wrong))
+        Err(PollErrorDetail::NoSuchPoll(wrong).into())
     );
     assert_eq!(
         poll(&mut core, START),
@@ -1673,9 +1672,10 @@ fn a_poll_id_paired_with_another_association_is_not_found() {
 fn a_poll_demanded_before_the_master_starts_runs_when_it_starts() {
     let _bound = WallClockBound::new();
     let mut core =
-        MasterCore::<_, TestCompletions>::new(&master_config(), stream(), AssociationMap::new());
+        Master::<_, TestCompletions>::new(&master_config(), stream(), MasterSetup::new());
     core.add_association(
-        fragment_addr(OUTSTATION),
+        OUTSTATION,
+        PhysAddr::NONE,
         AssociationConfig::quiet(),
         null(),
         START,
@@ -1699,8 +1699,8 @@ fn a_poll_demanded_before_the_master_starts_runs_when_it_starts() {
 }
 
 /// The frame the core offers at `now`, left unwritten
-fn staged<A: MasterApplication, S: Completions>(core: &mut MasterCore<A, S>, now: Now) -> Vec<u8> {
-    let Output::Transmit(tx) = core.poll(now) else {
+fn staged<A: MasterApplication, S: Completions>(core: &mut Master<A, S>, now: Now) -> Vec<u8> {
+    let Output::Transmit { tx, .. } = core.poll(now) else {
         panic!("nothing to transmit");
     };
     tx.bytes().bytes.to_vec()
@@ -1749,14 +1749,14 @@ const FORTY_CROBS: Option<usize> = Some(527);
 
 /// A core with one quiet association, whose application is `app`, and a transmit buffer that
 /// holds requests of several frames
-fn multi_frame_core<A: MasterApplication>(app: A) -> MasterCore<A, PromiseFamily> {
+fn multi_frame_core<A: MasterApplication>(app: A) -> Master<A, PromiseFamily> {
     let master = MasterConfig::new(EndpointAddress::raw(1));
     core_configured(&master, app, AssociationConfig::quiet())
 }
 
 /// Queue a direct operate of [`forty_crobs`], returning the receiver of its outcome
 fn queue_forty_crobs<A: MasterApplication>(
-    core: &mut MasterCore<A, PromiseFamily>,
+    core: &mut Master<A, PromiseFamily>,
 ) -> oneshot::Receiver<Result<(), CommandError>> {
     let (promise, rx) = Promise::one_shot();
     core.operate(
@@ -1780,14 +1780,14 @@ fn ready(len: u16, next: Option<usize>) -> Transmission {
 
 /// Write the frame the core offers at `now`, returning it, and whether the transmission goes on
 fn write_frame<A: MasterApplication, S: Completions>(
-    core: &mut MasterCore<A, S>,
+    core: &mut Master<A, S>,
     now: Now,
 ) -> (Vec<u8>, bool) {
-    let Output::Transmit(tx) = core.poll(now) else {
+    let Output::Transmit { tx, .. } = core.poll(now) else {
         panic!("nothing to transmit");
     };
     let frame = tx.bytes().bytes.to_vec();
-    let more = tx.written(now).is_some();
+    let more = tx.commit(now).is_some();
     (frame, more)
 }
 
@@ -1852,12 +1852,12 @@ fn a_dropped_middle_frame_is_offered_again_and_the_response_timer_starts_after_t
     // the response timeout passes while the middle frame waits
     let resumed = after(Duration::from_secs(10));
     assert_eq!(write_frame(&mut core, resumed), (middle.clone(), true));
-    let Output::Transmit(tx) = core.poll(after(Duration::from_secs(11))) else {
+    let Output::Transmit { tx, .. } = core.poll(after(Duration::from_secs(11))) else {
         panic!("nothing to transmit");
     };
     let last = tx.bytes().bytes.to_vec();
     let written = after(Duration::from_secs(12));
-    assert!(tx.written(written).is_none());
+    assert!(tx.commit(written).is_none());
 
     // FIR with sequence 0, then 1, then FIN with 2
     assert_eq!(
@@ -1882,11 +1882,11 @@ fn a_command_without_acknowledgement_completes_once_its_last_frame_is_written() 
         assert!(write_frame(&mut core, START).1);
         assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
     }
-    let Output::Transmit(last) = core.poll(START) else {
+    let Output::Transmit { tx: last, .. } = core.poll(START) else {
         panic!("nothing to transmit");
     };
     assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
-    assert!(last.written(START).is_none());
+    assert!(last.commit(START).is_none());
     assert_eq!(rx.try_recv(), Ok(Ok(())));
     assert_eq!(poll(&mut core, START), Polled::Repoll);
 }
@@ -1898,7 +1898,7 @@ fn a_request_in_more_frames_than_the_default_buffer_holds_is_collected_whole() {
     let _bound = WallClockBound::new();
     let master =
         MasterConfig::new(EndpointAddress::raw(1)).tx_buffer_size(BufferSize::new(4096).unwrap());
-    let mut core: MasterCore<_, PromiseFamily> =
+    let mut core: Master<_, PromiseFamily> =
         core_configured(&master, null(), AssociationConfig::quiet());
     let block = vec![0x55; 3000];
     let (promise, _rx) = Promise::one_shot();
@@ -1978,7 +1978,7 @@ fn owned(chunk: Chunk<'_>) -> (Vec<u8>, PhysAddr) {
 /// reply it needs unwritten, as a read arm a deadline or handle message interrupts does,
 /// returning the reply and where it goes
 fn hold_reply<A: MasterApplication, S: Completions>(
-    core: &mut MasterCore<A, S>,
+    core: &mut Master<A, S>,
     now: Now,
     frame: &[u8],
     source: PhysAddr,
@@ -1986,7 +1986,10 @@ fn hold_reply<A: MasterApplication, S: Completions>(
     let Output::Wait { read, .. } = core.poll(now) else {
         panic!("nothing to read");
     };
-    let ReadStep::Read(mut space) = read.step() else {
+    let ReadStep::Read {
+        read: mut space, ..
+    } = read.step()
+    else {
         panic!("expected a read");
     };
     let count = space
@@ -1995,7 +1998,7 @@ fn hold_reply<A: MasterApplication, S: Completions>(
         .zip(frame)
         .map(|(dest, src)| *dest = *src)
         .count();
-    let ReadStep::Reply(mut reply) = space.received(count, source).step() else {
+    let ReadStep::Reply { mut reply, .. } = space.received(count, source).step() else {
         panic!("expected a reply");
     };
     owned(reply.chunk())
@@ -2013,7 +2016,7 @@ fn a_held_reply_goes_ahead_of_a_newly_scheduled_request_whose_first_frame_waits_
     assert_eq!(reply, (MASTER_REPLY.to_vec(), PhysAddr::NONE));
     let _rx = queue_read(&mut core, class0());
 
-    let Output::Transmit(tx) = core.poll(START) else {
+    let Output::Transmit { tx, .. } = core.poll(START) else {
         panic!("nothing to transmit");
     };
     assert_eq!(owned(tx.bytes()), reply);
@@ -2022,7 +2025,7 @@ fn a_held_reply_goes_ahead_of_a_newly_scheduled_request_whose_first_frame_waits_
         tx.core().formatting(),
         (Some((Some(5), Transmission::START)), 0)
     );
-    let core = tx.written(START).unwrap();
+    let core = tx.commit(START).unwrap();
     assert_eq!(
         send(core, START),
         Sent::Fragment(vec![0xC0, 0x01, 0x3C, 0x01, 0x06])
@@ -2066,7 +2069,10 @@ fn a_request_that_cannot_be_formatted_fails_at_once_while_a_reply_waits() {
     let Output::Wait { read, .. } = core.poll(START) else {
         panic!("expected the read arm");
     };
-    let ReadStep::Reply(mut token) = read.step() else {
+    let ReadStep::Reply {
+        reply: mut token, ..
+    } = read.step()
+    else {
         panic!("the reply was lost");
     };
     assert_eq!(owned(token.chunk()), reply);
@@ -2084,26 +2090,28 @@ fn udp_peers() -> (PhysAddr, PhysAddr) {
 fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outstation() {
     let _bound = WallClockBound::new();
     let (outstation, other) = udp_peers();
-    let mut core: MasterCore<_, PromiseFamily> =
-        MasterCore::new(&master_config(), udp(), AssociationMap::new());
+    let mut core: Master<_, PromiseFamily> =
+        Master::new(&master_config(), udp(), MasterSetup::new());
     core.begin_session(START, None);
-    let address = FragmentAddr {
-        link: OUTSTATION,
-        phys: outstation,
-    };
-    core.add_association(address, AssociationConfig::quiet(), null(), START)
-        .unwrap();
+    core.add_association(
+        OUTSTATION,
+        outstation,
+        AssociationConfig::quiet(),
+        null(),
+        START,
+    )
+    .unwrap();
     let reply = hold_reply(&mut core, START, &OUTSTATION_REQUEST, other);
     assert_eq!(reply, (MASTER_REPLY.to_vec(), other));
     let (promise, _rx) = Promise::one_shot();
     core.check_link_status(OUTSTATION, promise).unwrap();
 
-    let Output::Transmit(tx) = core.poll(START) else {
+    let Output::Transmit { tx, .. } = core.poll(START) else {
         panic!("nothing to transmit");
     };
     assert_eq!(owned(tx.bytes()), reply);
-    let core = tx.written(START).unwrap();
-    let Output::Transmit(tx) = core.poll(START) else {
+    let core = tx.commit(START).unwrap();
+    let Output::Transmit { tx, .. } = core.poll(START) else {
         panic!("nothing to transmit");
     };
     assert_eq!(
@@ -2116,7 +2124,7 @@ fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outst
 }
 
 /// The length of the space the read arm of the offline `core` lends
-fn offline_space(core: &mut MasterCore<NullHandler, PromiseFamily>) -> usize {
+fn offline_space(core: &mut Master<NullHandler, PromiseFamily>) -> usize {
     let Output::Wait {
         read,
         deadline: None,
@@ -2124,7 +2132,10 @@ fn offline_space(core: &mut MasterCore<NullHandler, PromiseFamily>) -> usize {
     else {
         panic!("expected a wait without a deadline");
     };
-    let ReadStep::Read(mut token) = read.step() else {
+    let ReadStep::Read {
+        read: mut token, ..
+    } = read.step()
+    else {
         panic!("expected a read");
     };
     token.space().len()
@@ -2138,18 +2149,18 @@ fn offline_space(core: &mut MasterCore<NullHandler, PromiseFamily>) -> usize {
 #[test]
 fn between_sessions_the_read_arm_reads_and_discards_without_replying_or_closing() {
     let _bound = WallClockBound::new();
-    let abandon: fn(&mut MasterCore<NullHandler, PromiseFamily>) = |core| core.abandon();
-    let end: fn(&mut MasterCore<NullHandler, PromiseFamily>) =
+    let abandon: fn(&mut Master<NullHandler, PromiseFamily>) = |core| core.abandon();
+    let end: fn(&mut Master<NullHandler, PromiseFamily>) =
         |core| core.end_session(EndReason::Disabled, START);
     for end_session in [abandon, end] {
         let master = master_config();
         let receive = ReceiveConfig::stream(LinkErrorMode::Close);
-        let mut core: MasterCore<_, PromiseFamily> =
-            MasterCore::new(&master, receive, AssociationMap::new());
+        let mut core: Master<_, PromiseFamily> = Master::new(&master, receive, MasterSetup::new());
         let whole = offline_space(&mut core);
         core.begin_session(START, None);
         core.add_association(
-            fragment_addr(OUTSTATION),
+            OUTSTATION,
+            PhysAddr::NONE,
             AssociationConfig::quiet(),
             null(),
             START,
@@ -2176,7 +2187,10 @@ fn between_sessions_the_read_arm_reads_and_discards_without_replying_or_closing(
             _ => panic!("expected a wait without a deadline"),
         };
         for bytes in [&OUTSTATION_REQUEST[..], &malformed, &fragment] {
-            let ReadStep::Read(mut token) = read.step() else {
+            let ReadStep::Read {
+                read: mut token, ..
+            } = read.step()
+            else {
                 panic!("expected only reads");
             };
             assert_eq!(token.space().len(), whole);
