@@ -10,6 +10,7 @@ use crate::driver::token::commit;
 use crate::driver::Transmit;
 use crate::link::parser::LinkIdentity;
 use crate::link::LinkReadMode;
+use crate::master::session::core_harness::link_status_request_from;
 use crate::master::session::core_harness::stream_master;
 use crate::master::AssociationErrorKind;
 use crate::master::{StreamMasterSetup, UdpMasterSetup};
@@ -35,7 +36,6 @@ use crate::app::{
     RetryStrategy, Sequence, Timeout, Timestamp, Variation,
 };
 use crate::driver::token::{Output, ReadStep};
-use crate::link::header::{ControlField, Header};
 use crate::link::{test_data, EndpointAddress, LinkErrorMode};
 use crate::master::association::AssociationConfig;
 use crate::master::completion::Completions;
@@ -1882,16 +1882,6 @@ fn written_hands_out_a_request_after_the_reply_that_goes_ahead_of_it() {
         .map(|frame| transport_header(frame))
         .collect();
     assert_eq!(headers, [0x40, 0x01, 0x82]);
-}
-
-/// REQUEST_LINK_STATUS from the outstation at `source` to the master
-fn link_status_request_from(source: EndpointAddress) -> Vec<u8> {
-    let control = ControlField::from(0x49);
-    test_data::header_only(Header::new(
-        control,
-        EndpointAddress::raw(1).wrap(),
-        source.wrap(),
-    ))
 }
 
 // catches a request formatted again from its task for each frame, which starts it over at its

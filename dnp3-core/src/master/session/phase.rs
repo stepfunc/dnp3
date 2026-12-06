@@ -589,7 +589,7 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
                 Next::Finished
             }
             Self::AwaitLinkStatus { check, .. } if fails_task(source, check.dest()) => {
-                check.fail(TaskErrorDetail::UnexpectedResponseHeaders);
+                check.fail_unless_removed(associations, TaskErrorDetail::UnexpectedResponseHeaders);
                 Next::Finished
             }
             waiting => Next::Waiting(waiting),
@@ -952,7 +952,7 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
             }
             Self::NonRead(step, seq) => step.proceed(associations, seq),
             Self::FailLinkCheck(check) => {
-                check.fail(TaskErrorDetail::UnexpectedResponseHeaders);
+                check.fail_unless_removed(associations, TaskErrorDetail::UnexpectedResponseHeaders);
                 Next::Finished
             }
         }
@@ -1229,8 +1229,9 @@ fn fails_task(source: FragmentAddr, destination: FragmentAddr) -> bool {
 
 /// Credit link activity to the source of a fragment or link-layer message. A fragment that isn't a
 /// valid response isn't credited, and neither is input from the outstation of `awaited`, the
-/// association a task waits on, once that association was removed, unless it's an unsolicited
-/// response, which the association at that address takes, not the task
+/// association a task waits on, once that association was removed, unless it couldn't answer the
+/// task: an unsolicited response, or a link status request, which the association at that address
+/// takes
 fn credit_link_activity<A: MasterApplication, S: Completions>(
     associations: &mut AssociationMap<A, S>,
     input: &TransportResponse<'_>,
@@ -1240,7 +1241,12 @@ fn credit_link_activity<A: MasterApplication, S: Completions>(
         TransportResponse::Response(source, response) => {
             (source.link, !response.header.function.is_unsolicited())
         }
-        TransportResponse::LinkLayerMessage(msg) => (msg.source, true),
+        // only a link status answer can answer a task: a request for the link status is the
+        // outstation's own
+        TransportResponse::LinkLayerMessage(msg) => (
+            msg.source,
+            msg.message == LinkLayerMessageType::LinkStatusResponse,
+        ),
         TransportResponse::Error(..) => return,
     };
     let awaited = awaited.filter(|awaited| for_task && awaited.link() == source);

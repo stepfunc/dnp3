@@ -810,6 +810,13 @@ pub(crate) fn link_status_from(source: EndpointAddress) -> Vec<u8> {
     test_data::header_only(Header::new(control, MASTER.wrap(), source.wrap()))
 }
 
+/// REQUEST_LINK_STATUS from the outstation at `source` to the master
+pub(crate) fn link_status_request_from(source: EndpointAddress) -> Vec<u8> {
+    // DIR clear, PRM set, REQUEST_LINK_STATUS
+    let control = ControlField::from(0x49);
+    test_data::header_only(Header::new(control, MASTER.wrap(), source.wrap()))
+}
+
 /// Poll `core` at `now`, which must have nothing to send, and feed its read arm `bytes`, read from
 /// a stream, until it yields input or has read them all without any
 pub(super) fn read_input<'a, A: MasterApplication, S: Completions>(

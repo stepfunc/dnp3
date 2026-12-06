@@ -269,6 +269,20 @@ impl<D: Complete<Result<(), TaskError>>> LinkCheck<D> {
         self.finish(Err(err.into()));
     }
 
+    /// Fail the check with `err`, which a fragment from its outstation caused, or as removed if
+    /// its association was removed meanwhile, since the fragment answers no request of its own
+    pub(super) fn fail_unless_removed<A: MasterApplication, S: Completions>(
+        self,
+        associations: &AssociationMap<A, S>,
+        err: TaskErrorDetail,
+    ) {
+        let err = match associations.check_registered(self.id) {
+            Ok(()) => err,
+            Err(removed) => removed.into(),
+        };
+        self.fail(err);
+    }
+
     fn finish(self, result: Result<(), TaskError>) {
         if let Some(done) = self.done {
             done.complete(result);
