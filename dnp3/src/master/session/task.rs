@@ -9,7 +9,7 @@ use dnp3_core::driver::LinkIdentity;
 use dnp3_core::driver::Output;
 use dnp3_core::driver::ReadStep;
 use dnp3_core::driver::Transmit;
-use dnp3_core::master::StreamMasterSetup;
+use dnp3_core::master::{EmptyResponseFunction, StreamMasterSetup};
 use std::mem::DropGuard;
 
 use crate::decode::DecodeLevel;
@@ -371,8 +371,16 @@ fn process_request<A: MasterApplication>(
     let result = match request {
         R::Read(request, done) => core.read(address, request, done),
         R::ReadWith(request, reader, done) => core.read_with(address, request, reader, done),
+        // a function code whose response isn't empty fails the request here, unsent, once the
+        // queue admitted it, as the master would fail a request it can't encode
         R::ExpectEmptyResponse(function, request, done) => {
-            core.expect_empty_response(address, function, request, done)
+            match EmptyResponseFunction::try_from(function) {
+                Ok(function) => core.expect_empty_response(address, function, request, done),
+                Err(err) => {
+                    done.complete(Err(err));
+                    Ok(())
+                }
+            }
         }
         R::Operate(mode, headers, done) => core.operate(address, mode, headers, done),
         R::OperateNoAck(headers, done) => core.operate_no_ack(address, headers, done),

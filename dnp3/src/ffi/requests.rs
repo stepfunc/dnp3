@@ -16,8 +16,6 @@
 //! task stays in the queue until every handle to the channel is dropped (tokio-rs/tokio#7714),
 //! so its completion is dropped only when the bindings release the channel.
 
-use dnp3_core::master::Complete;
-use dnp3_core::master::EmptyResponseFunction;
 use std::time::Duration;
 
 use tokio::sync::mpsc::error::TrySendError;
@@ -130,14 +128,6 @@ pub fn send_and_expect_empty_response<
     request: Request,
     make: M,
 ) -> Result<(), Refused> {
-    // a function code whose response isn't empty fails the request at once, unsent
-    let function = match EmptyResponseFunction::try_from(function) {
-        Ok(function) => function,
-        Err(err) => {
-            promise(make).complete(Err(err));
-            return Ok(());
-        }
-    };
     try_request(channel, address, || {
         RequestMsg::ExpectEmptyResponse(function, request, promise(make))
     })
@@ -425,5 +415,53 @@ mod tests {
         assert_eq!(read_directory(), Err(Refused::Shutdown));
         assert_eq!(*aborted.lock().unwrap(), []);
         assert_eq!(made.get(), 0);
+    }
+
+    // catches a bridge that fails a request with a function code whose response isn't empty
+    // before the queue admits it: it would make and call the completion inline, on the binding's
+    // thread, and report success while the queue is full or the channel is shut down
+    #[tokio::test]
+    async fn an_empty_response_request_with_another_function_is_admitted_or_refused_like_any() {
+        let _bound = WallClockBound::new();
+        let (sender, mut receiver) = request_queue(NonZeroUsize::MIN);
+        let channel: Requests<TestApp> = Requests(Channel { sender });
+        let made = Arc::new(Mutex::new(Vec::new()));
+        let request = || {
+            let made = made.clone();
+            let make = move || {
+                let completed = made.clone();
+                made.lock().unwrap().push(None);
+                move |result: Result<(), TaskError>| {
+                    let mut made = completed.lock().unwrap();
+                    if let Some(last) = made.last_mut() {
+                        *last = Some(result.map_err(|err| err.kind()));
+                    }
+                }
+            };
+            send_and_expect_empty_response(
+                &channel,
+                endpoint(OUTSTATION),
+                FunctionCode::Read,
+                Request::new(),
+                make,
+            )
+        };
+
+        // queued with its completion, which isn't called until the master processes it
+        assert_eq!(request(), Ok(()));
+        assert_eq!(*made.lock().unwrap(), [None]);
+        assert!(matches!(
+            receiver.receive_queued().await,
+            Ok(Some(Message::Request(
+                _,
+                RequestMsg::ExpectEmptyResponse(FunctionCode::Read, ..)
+            )))
+        ));
+        // refused by the full queue, then by the shutdown, without a completion
+        set_decode_level(&channel, DecodeLevel::nothing()).unwrap();
+        assert_eq!(request(), Err(Refused::QueueFull));
+        channel.shutdown();
+        assert_eq!(request(), Err(Refused::Shutdown));
+        assert_eq!(made.lock().unwrap().len(), 1);
     }
 }

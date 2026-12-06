@@ -13,7 +13,6 @@ use crate::master::MasterConfig;
 use crate::master::PollHandle;
 use crate::master::ReadRequest;
 use crate::master::TimeSyncProcedure;
-use dnp3_core::master::EmptyResponseFunction;
 use dnp3_core::master::PollId;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
@@ -432,8 +431,8 @@ impl<A: MasterApplication> AssociationHandle<A> {
     /// an empty response is expected from the outstation, and the only indication of success
     /// are bits in IIN.2
     ///
-    /// The function code must be one whose response is empty, such as WRITE or a freeze: another
-    /// fails the request at once, without sending it, with an error of the kind
+    /// The function code must be one whose response is empty, such as WRITE or a freeze: the
+    /// master fails a request with another, without sending it, with an error of the kind
     /// `TaskErrorKind::BadEncoding`. Reads go through [`AssociationHandle::read`] with a
     /// [`ReadRequest`], which can't carry values.
     pub async fn send_and_expect_empty_response(
@@ -441,7 +440,6 @@ impl<A: MasterApplication> AssociationHandle<A> {
         function: FunctionCode,
         request: Request,
     ) -> Result<(), TaskError> {
-        let function = EmptyResponseFunction::try_from(function)?;
         let (promise, rx) = Promise::one_shot();
         self.send_request(RequestMsg::ExpectEmptyResponse(function, request, promise))
             .await?;
