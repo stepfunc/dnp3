@@ -14,9 +14,7 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 
-use crate::app::measurement::{
-    AnalogInput, AnalogInputDeadBand, BinaryInput, DoubleBitBinaryInput,
-};
+use crate::app::measurement::AnalogInput;
 use crate::app::{FunctionCode, ResponseHeader, Sequence, Timestamp};
 use crate::link::LinkErrorMode;
 use crate::master::promise::{Promise, PromiseFamily};
@@ -40,11 +38,7 @@ pub(crate) const SYSTEM_TIME: Timestamp = Timestamp::new(1_700_000_000_000);
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) enum ReadEvent {
     BeginFragment(ReadType),
-    BinaryInput,
-    DoubleBitBinaryInput,
     AnalogInput,
-    /// one deadband of a header, and its index
-    AnalogInputDeadBand(AnalogInputDeadBand, u16),
     EndFragment(ReadType),
 }
 
@@ -97,38 +91,12 @@ impl ReadHandler for ReadEventHandler {
         self.push(ReadEvent::EndFragment(read_type));
     }
 
-    fn handle_binary_input(
-        &mut self,
-        _info: HeaderInfo,
-        _iter: &mut dyn Iterator<Item = (BinaryInput, u16)>,
-    ) {
-        self.push(ReadEvent::BinaryInput);
-    }
-
-    fn handle_double_bit_binary_input(
-        &mut self,
-        _info: HeaderInfo,
-        _iter: &mut dyn Iterator<Item = (DoubleBitBinaryInput, u16)>,
-    ) {
-        self.push(ReadEvent::DoubleBitBinaryInput);
-    }
-
     fn handle_analog_input(
         &mut self,
         _info: HeaderInfo,
         _iter: &mut dyn Iterator<Item = (AnalogInput, u16)>,
     ) {
         self.push(ReadEvent::AnalogInput);
-    }
-
-    fn handle_analog_input_dead_band(
-        &mut self,
-        _info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (AnalogInputDeadBand, u16)>,
-    ) {
-        for (value, index) in iter {
-            self.push(ReadEvent::AnalogInputDeadBand(value, index));
-        }
     }
 }
 
@@ -257,36 +225,12 @@ impl ReadHandler for TestApp {
         }
     }
 
-    fn handle_binary_input(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (BinaryInput, u16)>,
-    ) {
-        self.read.handle_binary_input(info, iter);
-    }
-
-    fn handle_double_bit_binary_input(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (DoubleBitBinaryInput, u16)>,
-    ) {
-        self.read.handle_double_bit_binary_input(info, iter);
-    }
-
     fn handle_analog_input(
         &mut self,
         info: HeaderInfo,
         iter: &mut dyn Iterator<Item = (AnalogInput, u16)>,
     ) {
         self.read.handle_analog_input(info, iter);
-    }
-
-    fn handle_analog_input_dead_band(
-        &mut self,
-        info: HeaderInfo,
-        iter: &mut dyn Iterator<Item = (AnalogInputDeadBand, u16)>,
-    ) {
-        self.read.handle_analog_input_dead_band(info, iter);
     }
 }
 

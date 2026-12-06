@@ -12,10 +12,9 @@
 //!
 //! It uses only the public API of `dnp3-core`, whose own test fixtures are private to it.
 
-use std::fmt::{Debug, Display};
+use std::fmt::Debug;
 use std::future::Future;
 use std::io::Write;
-use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -50,6 +49,13 @@ pub(crate) const OUTSTATION_REPLY: [u8; 10] =
 /// an ACK from outstation 1024 to master 1
 pub(crate) const ACK_FROM_OUTSTATION: [u8; 10] =
     [0x05, 0x64, 0x05, 0x00, 0x01, 0x00, 0x00, 0x04, 0x27, 0x70];
+
+/// The length of a link header, a frame without data
+pub(crate) const LINK_HEADER_LENGTH: usize = 10;
+/// The most application data a link frame carries, after its transport header
+pub(crate) const MAX_APP_BYTES_PER_FRAME: usize = 249;
+/// The longest link frame
+pub(crate) const MAX_LINK_FRAME_LENGTH: usize = 292;
 
 /// The link control byte of unconfirmed user data from a master (DIR set)
 pub(crate) const MASTER_USER_DATA: u8 = 0xC4;
@@ -89,20 +95,20 @@ pub(crate) fn transport_header(fir: bool, fin: bool, seq: u8) -> u8 {
 /// transport segment
 pub(crate) fn segment_frame(
     control: u8,
-    destination: EndpointAddress,
-    source: EndpointAddress,
+    destination: u16,
+    source: u16,
     transport: u8,
     data: &[u8],
 ) -> Vec<u8> {
     let mut body = vec![transport];
     body.extend_from_slice(data);
-    link_frame(control, destination.raw_value(), source.raw_value(), &body)
+    link_frame(control, destination, source, &body)
 }
 
 /// The transport header and the data of the segment a frame carries, without the link header and
 /// the CRCs, or `None` for a frame without data
 pub(crate) fn user_data(frame: &[u8]) -> Option<(u8, Vec<u8>)> {
-    let body = frame.get(10..)?;
+    let body = frame.get(LINK_HEADER_LENGTH..)?;
     let (blocks, rest) = body.as_chunks::<18>();
     let mut data = blocks
         .iter()
@@ -319,14 +325,6 @@ pub(crate) fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
     future.poll(&mut Context::from_waker(Waker::noop()))
 }
 
-/// The output of `future`, which is ready the first time it's polled
-pub(crate) fn ready_now<F: Future>(future: F) -> F::Output {
-    match poll_once(core::pin::pin!(future)) {
-        Poll::Ready(output) => output,
-        Poll::Pending => panic!("the future wasn't ready"),
-    }
-}
-
 /// Run a test body, failing it if it takes longer than [`WATCHDOG`] of wall-clock time
 ///
 /// A paused clock can't bound a test: it only advances to pending timers, so a test waiting for
@@ -423,27 +421,6 @@ impl WallClockBound {
     }
 }
 
-/// Run one row of a table-driven test, naming the row if it fails
-///
-/// The panic hook has already reported the failure and where it happened, so this only adds which
-/// row it was.
-pub(crate) fn named_case<N: Display, T, F: FnOnce() -> T>(name: N, row: F) -> T {
-    match std::panic::catch_unwind(AssertUnwindSafe(row)) {
-        Ok(output) => output,
-        Err(_) => panic!("case {name} failed"),
-    }
-}
-
-/// Run a test on a current-thread runtime with the clock paused, under a [`watchdog`]
-pub(crate) fn run_paused<T>(test: impl Future<Output = T>) -> T {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .start_paused(true)
-        .build()
-        .unwrap()
-        .block_on(watchdog(test))
-}
-
 /// Settles a [`watchdog`] or a [`WallClockBound`] when the test finishes, panics or is dropped, so
 /// its thread can't abort the process afterwards, then wakes the thread by dropping the sender
 struct Finished {
@@ -514,23 +491,4 @@ impl<T: Debug + PartialEq + Send + Sync + 'static> Timeline<T> {
     pub(crate) fn now(&self) -> Duration {
         self.start.elapsed()
     }
-}
-
-// ---- from util/test_support.rs
-/// Put `new` before the item at `index`, like `Vec::splice(index..index, new)`
-pub(crate) fn insert_at<T>(items: &mut Vec<T>, index: usize, new: impl IntoIterator<Item = T>) {
-    assert!(index <= items.len(), "index {index} is past the end");
-    let mut old = core::mem::take(items).into_iter();
-    items.extend(old.by_ref().take(index));
-    items.extend(new);
-    items.extend(old);
-}
-
-/// Remove and return the item at `index`, like `Vec::remove`
-pub(crate) fn remove_at<T>(items: &mut Vec<T>, index: usize) -> T {
-    let mut old = core::mem::take(items).into_iter();
-    items.extend(old.by_ref().take(index));
-    let removed = old.next().expect("index is in range");
-    items.extend(old);
-    removed
 }

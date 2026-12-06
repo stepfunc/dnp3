@@ -25,7 +25,8 @@ use crate::session::wait_for_enabled;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::test_support::{
-    link_frame, quiet, transport_header, user_data, MASTER_USER_DATA, OUTSTATION_USER_DATA,
+    link_frame, quiet, segment_frame, transport_header, user_data, MASTER_USER_DATA,
+    OUTSTATION_USER_DATA,
 };
 use dnp3_core::driver::ReceiveConfig;
 
@@ -83,9 +84,13 @@ fn data_frame(
     seq: u8,
     data: &[u8],
 ) -> Vec<u8> {
-    let mut body = vec![transport_header(fir, fin, seq)];
-    body.extend_from_slice(data);
-    link_frame(control, destination, source, &body)
+    segment_frame(
+        control,
+        destination,
+        source,
+        transport_header(fir, fin, seq),
+        data,
+    )
 }
 
 /// The master's protocol settings, with the smallest buffers

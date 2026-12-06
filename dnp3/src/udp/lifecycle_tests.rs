@@ -290,15 +290,10 @@ async fn bound_master() -> (UdpMasterChannel<NullHandler>, SocketAddr) {
     builder.enable();
     drop(reservation);
     tokio::spawn(builder.udp(UdpEndpoint::new(address)).run());
-    while !is_bound_by_another(address) {
+    while !is_bound(address) {
         tokio::time::sleep(millis(1)).await;
     }
     (channel, address)
-}
-
-/// Whether a socket other than one this binds holds `address`
-fn is_bound_by_another(address: SocketAddr) -> bool {
-    std::net::UdpSocket::bind(address).is_err()
 }
 
 /// Expect the master at `master` to reply to `count` requests for link status on `socket`, in

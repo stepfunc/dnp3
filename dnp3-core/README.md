@@ -45,3 +45,6 @@ commercial, open-source, private, or competitive status, subject to the exceptio
 The license does not permit redistributing the software, including sending it to an AI service for
 any of those purposes. Text and data mining rights, including for AI training, are reserved subject
 to the permissions and exceptions stated in Section 3.3. This summary does not amend the license.
+The `LICENSE.txt` included with each release governs that release; the latest versions are
+[`LICENSE.txt`](https://github.com/stepfunc/dnp3/blob/main/LICENSE.txt) and
+[`AGENTS.md`](https://github.com/stepfunc/dnp3/blob/main/AGENTS.md).

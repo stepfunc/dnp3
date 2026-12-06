@@ -11,7 +11,8 @@ Rust implementation of DNP3 (IEEE 1815) with idiomatic bindings for C, C++, .NET
 - Supports TCP, TLS, UDP, and serial communication channels
 - TLS is implemented using [rustls](https://github.com/rustls/rustls) not OpenSSL.
 - Automatic mapping between DNP3 and higher-level measurement types
-- Built-in logging and protocol decoding
+- Built-in logging and protocol decoding. The protocol stack logs under `dnp3_core` targets and the
+  drivers under `dnp3` ones, so a log filter names both, e.g. `RUST_LOG=dnp3=info,dnp3_core=info`
 - Blazing fast (and secure) zero-copy / zero-allocation parsing of application data
 - Fully asynchronous implementation scales to the OS limit
 - Runs on all platforms and operating systems supported by the [Tokio](https://tokio.rs/) runtime:

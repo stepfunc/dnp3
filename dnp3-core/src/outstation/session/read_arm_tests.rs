@@ -389,5 +389,3 @@ fn a_session_start_forgets_an_owed_ack_the_request_it_holds_and_part_of_a_frame(
     core.begin_session(Some(MASTER));
     reads_only_new_frames(&mut core);
 }
-
-// ---------- the driver ----------

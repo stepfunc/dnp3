@@ -252,13 +252,16 @@ pub(crate) enum PollErrorDetail {
 
 /// Why the master core refused a request. It already completed the request with the matching
 /// error, so this is only for information
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Refused {
     /// the master has no association with the request's address
+    #[error("the master has no association with the request's address")]
     NoSuchAssociation,
     /// the master isn't communicating
+    #[error("the master isn't communicating")]
     NoConnection,
     /// the association's queue of user requests is full
+    #[error("the association's queue of user requests is full")]
     TooManyRequests,
 }
 
@@ -595,9 +598,12 @@ impl From<Shutdown> for PollError {
 mod test {
     use super::*;
     use crate::app::variations::Variation;
+    use crate::app::FileStatus;
     use crate::app::QualifierCode;
     use crate::link::error::FrameError;
     use crate::link::error::ParseError;
+    use crate::master::file::FileErrorDetail;
+    use crate::master::{FileError, FileErrorKind};
 
     #[test]
     fn command_status_accessor_returns_status_only_for_bad_status() {
@@ -654,11 +660,28 @@ mod test {
         assert_eq!(err.kind(), TaskErrorKind::NoConnection);
     }
 
+    // catches a session end that fails its tasks with another cause than its own, such as a link
+    // fault reported as a lost connection
     #[test]
-    fn a_task_failed_by_a_link_fault_is_no_connection() {
+    fn a_session_end_fails_tasks_with_its_own_cause() {
         let fault = LinkFault::from(ParseError::BadFrame(FrameError::BadHeaderCrc));
-        let err = TaskError(TaskErrorDetail::Link(fault));
-        assert_eq!(err.kind(), TaskErrorKind::NoConnection);
+        let rows = [
+            (EndReason::Disconnected, TaskErrorDetail::NoConnection),
+            (EndReason::Disabled, TaskErrorDetail::Disabled),
+            (EndReason::Shutdown, TaskErrorDetail::Shutdown),
+            (EndReason::Link(fault), TaskErrorDetail::Link(fault)),
+        ];
+        for (reason, detail) in rows {
+            assert_eq!(TaskErrorDetail::from(reason), detail, "{reason:?}");
+        }
+        #[cfg(feature = "std")]
+        {
+            let io = IoFault::from(std::io::ErrorKind::ConnectionReset);
+            assert_eq!(
+                TaskErrorDetail::from(EndReason::Io(io)),
+                TaskErrorDetail::Io(io)
+            );
+        }
     }
 
     // catches a malformed response classified without its parse error's cause
@@ -694,6 +717,32 @@ mod test {
             TimeSyncError::from(task).kind(),
             TimeSyncErrorKind::Task(TaskErrorKind::ResponseTimeout)
         );
+        assert_eq!(
+            FileError::from(task).kind(),
+            FileErrorKind::Task(TaskErrorKind::ResponseTimeout)
+        );
+    }
+
+    // catches a file error classified as the wrong kind
+    #[test]
+    fn every_file_error_detail_has_its_kind() {
+        let rows = [
+            (
+                FileErrorDetail::BadStatus(FileStatus::PermissionDenied),
+                FileErrorKind::BadStatus,
+            ),
+            (FileErrorDetail::WrongHandle, FileErrorKind::WrongHandle),
+            (FileErrorDetail::NoPermission, FileErrorKind::NoPermission),
+            (FileErrorDetail::BadBlockNum, FileErrorKind::BadBlockNum),
+            (FileErrorDetail::AbortByUser, FileErrorKind::AbortByUser),
+            (
+                FileErrorDetail::MaxLengthExceeded,
+                FileErrorKind::MaxLengthExceeded,
+            ),
+        ];
+        for (detail, kind) in rows {
+            assert_eq!(FileError::from(detail).kind(), kind, "{detail:?}");
+        }
     }
 
     // catches a task error detail classified as the wrong kind, which the FFI reports to users

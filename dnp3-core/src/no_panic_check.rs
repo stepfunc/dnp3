@@ -495,7 +495,10 @@ fn link_identity(data: &[u8]) {
     for (dest, src) in header.iter_mut().zip(data) {
         *dest = *src;
     }
-    black_box(LinkIdentity::from_header(&header).is_ok());
+    if let Ok(identity) = LinkIdentity::from_header(&header) {
+        black_box(identity.source());
+        black_box(identity.destination());
+    }
 }
 
 /// segments cut from the input, each with a source, broadcast mode and physical address from

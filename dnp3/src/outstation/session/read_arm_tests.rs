@@ -34,8 +34,9 @@ use crate::session::io::read_arm;
 use crate::udp::OutstationUdpConfig;
 use crate::util::lifecycle::{Enabled, RunError};
 use crate::util::test_support::{
-    link_frame, outstation_builder, outstation_config, poll_once, spawn_null_outstation,
-    transport_header, user_data, watchdog, NullApplication,
+    link_frame, outstation_builder, outstation_config, poll_once, segment_frame,
+    spawn_null_outstation, transport_header, user_data, watchdog, NullApplication,
+    LINK_HEADER_LENGTH, MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH,
 };
 
 const OUTSTATION: u16 = 10;
@@ -61,11 +62,6 @@ const FCB: u8 = 0x20;
 const REQUEST: [u8; 2] = [0xC0, 0x17];
 const RESPONSE: [u8; 10] = [0xC0, 0x81, 0x80, 0x00, 52, 2, 0x07, 0x01, 0x00, 0x00];
 
-/// the length of a link header, a frame without data
-const LINK_HEADER_LENGTH: usize = 10;
-/// the most application bytes one frame carries, and the longest frame
-const MAX_APP_BYTES_PER_FRAME: usize = 249;
-const MAX_LINK_FRAME_LENGTH: usize = 292;
 /// an ACK from link address 1 to 1024, which the outstation ignores
 const ACK_TO_ANOTHER: [u8; 10] = [0x05, 0x64, 0x05, 0x00, 0x00, 0x04, 0x01, 0x00, 0x19, 0xA6];
 
@@ -76,9 +72,13 @@ fn from_master(control: u8) -> Vec<u8> {
 
 /// A frame from the master carrying one segment of a fragment
 fn segment(control: u8, fir: bool, fin: bool, seq: u8, data: &[u8]) -> Vec<u8> {
-    let mut body = vec![transport_header(fir, fin, seq)];
-    body.extend_from_slice(data);
-    link_frame(0x80 | control, OUTSTATION, MASTER, &body)
+    segment_frame(
+        0x80 | control,
+        OUTSTATION,
+        MASTER,
+        transport_header(fir, fin, seq),
+        data,
+    )
 }
 
 /// Confirmed user data whose FCB is `fcb`, carrying `fragment` in one segment
@@ -110,7 +110,6 @@ fn base_config() -> OutstationConfig {
 
 /// How the cores read: a stream, or a UDP socket, with the test link configuration
 const STREAM: ReceiveConfig = ReceiveConfig::stream(LinkErrorMode::Close);
-const UDP: ReceiveConfig = ReceiveConfig::udp(LinkErrorMode::Close, LinkReadMode::Stream);
 
 fn new_core(
     config: &OutstationConfig,

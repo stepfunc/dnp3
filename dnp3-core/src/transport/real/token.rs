@@ -49,8 +49,9 @@ pub(crate) trait Core: Sized {
 /// A core a driver drives with the tokens of this module: an outstation or a master
 ///
 /// Each operation takes the token that allows it, so a driver performs them only in the order the
-/// core hands out the tokens. The tokens' own methods call these, and are the ones to use.
-pub trait Role: Sized {
+/// core hands out the tokens. The tokens' own methods call these, and are the ones to use. The
+/// trait is sealed: only this crate's cores implement it.
+pub trait Role: sealed::Sealed + Sized {
     /// What [`Output::Repoll`] carries: `()` for a core whose work has boundaries with nothing to
     /// send or wait for, or an uninhabited type for one that always sends or waits
     type Boundary;
@@ -78,6 +79,20 @@ pub trait Role: Sized {
 
     /// See [`Read::received`]
     fn received(read: Read<'_, Self>, count: usize, source: PhysAddr) -> Wait<'_, Self>;
+}
+
+mod sealed {
+    use super::Core;
+
+    /// Only the crate's cores are roles: a driver can't pass a type of its own where the tokens
+    /// expect one
+    #[expect(
+        unnameable_types,
+        reason = "sealing Role takes a public trait that can't be named outside the crate"
+    )]
+    pub trait Sealed {}
+
+    impl<C: Core> Sealed for C {}
 }
 
 impl<C: Core<Boundary = B>, B> Role for C {

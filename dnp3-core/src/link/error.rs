@@ -60,6 +60,8 @@ impl core::fmt::Display for LinkFault {
     }
 }
 
+impl core::error::Error for LinkFault {}
+
 impl From<ParseError> for LinkFault {
     fn from(kind: ParseError) -> Self {
         Self { kind }

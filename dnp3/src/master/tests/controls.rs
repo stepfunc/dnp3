@@ -28,13 +28,10 @@ use crate::master::tests::harness::requests::{
 use crate::master::tests::harness::{ended_by, AssocInfoEvent, ReadEvent, TestApp};
 use crate::master::{CommandBuilder, CommandHeaders, CommandMode, TaskType};
 use crate::util::lifecycle::{RunError, StopReason};
-use crate::util::test_support::{user_data, watchdog};
+use crate::util::test_support::{user_data, watchdog, MAX_APP_BYTES_PER_FRAME};
 use dnp3_core::driver::{EndReason, IoFault};
 
 const NO_ACK: FunctionCode = FunctionCode::DirectOperateNoResponse;
-
-/// The most application data a link frame carries, after its transport header
-const MAX_APP_BYTES_PER_FRAME: usize = 249;
 
 // catches a driver that reads input between tasks that end without waiting for any, which would
 // take the unsolicited response, already readable when the first DIRECT_OPERATE_NO_ACK of the batch

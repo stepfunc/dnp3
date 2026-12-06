@@ -257,10 +257,14 @@ const CLASS_0_READ_SEQ_2: [u8; 5] = [0xC2, 0x01, 0x3C, 0x01, 0x06];
 
 /// A frame from `master` carrying a whole application fragment
 fn request(master: u16, fragment: &[u8]) -> Vec<u8> {
-    use crate::util::test_support::{link_frame, transport_header, MASTER_USER_DATA};
-    let mut body = vec![transport_header(true, true, 0)];
-    body.extend_from_slice(fragment);
-    link_frame(MASTER_USER_DATA, OUTSTATION, master, &body)
+    use crate::util::test_support::{segment_frame, transport_header, MASTER_USER_DATA};
+    segment_frame(
+        MASTER_USER_DATA,
+        OUTSTATION,
+        master,
+        transport_header(true, true, 0),
+        fragment,
+    )
 }
 
 /// Expect an outstation session on `phys`, whose null unsolicited response is still unconfirmed,

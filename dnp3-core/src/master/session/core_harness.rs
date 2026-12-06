@@ -495,49 +495,26 @@ impl MasterHarness {
     }
 
     /// Feed the core's read arm `bytes` read from `source`, as many at a time as it lends space
-    /// for, writing each link-layer reply it owes, then handle the input they complete at their
-    /// end, if any, and run the core until it waits. Returns each reply with where it went.
-    /// Unlike the other steps, the bytes need not complete a fragment, nor come from the
-    /// association's outstation
+    /// for, writing each link-layer reply it owes, handling each input they complete and running
+    /// the core until it waits after each, until the read arm asks for fresh bytes with all of
+    /// them read. Returns each reply with where it went. Unlike the other steps, the bytes need not
+    /// complete a fragment, nor come from the association's outstation
     pub(crate) fn receive_raw(
         &mut self,
         bytes: &[u8],
         source: PhysAddr,
     ) -> Vec<(Vec<u8>, PhysAddr)> {
-        assert_eq!(
-            self.sent.front(),
-            None,
-            "examine what the master sent before it receives a response"
-        );
-        let mut progress = Progress::new("receive_raw");
-        let mut replies = Vec::new();
-        {
-            let now = self.now();
-            progress.poll_at(now.monotonic);
-            let Output::Wait { read, .. } = self.core.poll(now) else {
-                panic!("the master had something to send before the bytes arrived");
-            };
-            let input = feed_raw(read, bytes, source, &mut replies)
-                .unwrap_or_else(|fault| panic!("the core closed the session: {fault}"));
-            if let Some(input) = input {
-                let mut future = pin!(input.handle(now));
-                while poll_once(future.as_mut()).is_pending() {
-                    progress.poll_at(now.monotonic);
-                }
-            }
-        }
-        self.run_until_idle(&mut progress);
-        replies
+        self.feed_bytes(bytes, source, "receive_raw").0
     }
 
-    /// Log at `level` from now on
-    pub(crate) fn set_decode_level(&mut self, level: DecodeLevel) {
-        self.core.set_decode_level(level);
-    }
-
-    /// Feed the core's read arm the link frames `frames`, handle the input they complete, then
-    /// run the core until it waits
-    fn receive(&mut self, frames: &[u8]) {
+    /// The steps of [`Self::receive_raw`], returning the replies and how many inputs the bytes
+    /// completed
+    fn feed_bytes(
+        &mut self,
+        mut bytes: &[u8],
+        source: PhysAddr,
+        step: &'static str,
+    ) -> (Vec<(Vec<u8>, PhysAddr)>, usize) {
         // otherwise a request sent before the response it should wait for would look like one sent
         // after it
         assert_eq!(
@@ -545,17 +522,45 @@ impl MasterHarness {
             None,
             "examine what the master sent before it receives a response"
         );
-        let mut progress = Progress::new("input");
-        {
+        let mut progress = Progress::new(step);
+        let mut replies = Vec::new();
+        let mut inputs = 0_usize;
+        loop {
             let now = self.now();
             progress.poll_at(now.monotonic);
-            let input = read_input(&mut self.core, now, frames).expect("the frames held no input");
-            let mut future = pin!(input.handle(now));
-            while poll_once(future.as_mut()).is_pending() {
-                progress.poll_at(now.monotonic);
+            let Output::Wait { read, .. } = self.core.poll(now) else {
+                panic!("the master had something to send before the bytes arrived");
+            };
+            let (input, rest) = feed_raw(read, bytes, source, &mut replies)
+                .unwrap_or_else(|fault| panic!("the core closed the session: {fault}"));
+            let Some(input) = input else {
+                self.run_until_idle(&mut progress);
+                return (replies, inputs);
+            };
+            inputs = inputs.saturating_add(1);
+            {
+                let mut future = pin!(input.handle(now));
+                while poll_once(future.as_mut()).is_pending() {
+                    progress.poll_at(now.monotonic);
+                }
             }
+            self.run_until_idle(&mut progress);
+            // the read arm may still hold frames it read with the input's
+            bytes = rest;
         }
-        self.run_until_idle(&mut progress);
+    }
+
+    /// Log at `level` from now on
+    pub(crate) fn set_decode_level(&mut self, level: DecodeLevel) {
+        self.core.set_decode_level(level);
+    }
+
+    /// Feed the core's read arm the link frames `frames`, which must complete input and owe no
+    /// link-layer reply, handling the input and running the core until it waits
+    fn receive(&mut self, frames: &[u8]) {
+        let (replies, inputs) = self.feed_bytes(frames, PhysAddr::NONE, "input");
+        assert_eq!(replies, [], "unexpected link-layer reply");
+        assert!(inputs > 0, "the frames held no input");
     }
 
     // ---------- time ----------

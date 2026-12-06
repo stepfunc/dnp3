@@ -978,7 +978,7 @@ mod tests {
         use super::*;
         use crate::tcp::accept::test_util::assert_closed;
         use crate::util::test_support::{
-            link_frame, transport_header, Timeline, MASTER_REQUEST, MASTER_USER_DATA,
+            segment_frame, transport_header, Timeline, MASTER_REQUEST, MASTER_USER_DATA,
             OUTSTATION_REPLY, OUTSTATION_USER_DATA,
         };
         use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -1190,9 +1190,7 @@ mod tests {
             } else {
                 (OUTSTATION_USER_DATA, 1, 1024)
             };
-            let mut body = vec![transport_header(true, true, seq)];
-            body.extend_from_slice(app);
-            link_frame(control, dest, src, &body)
+            segment_frame(control, dest, src, transport_header(true, true, seq), app)
         }
 
         fn write_attr_frame() -> Vec<u8> {

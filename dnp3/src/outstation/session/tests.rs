@@ -36,7 +36,8 @@ use crate::outstation::{
 use crate::phys::{PhysAddr, PhysLayer};
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::test_support::{
-    link_frame, poll_once, transport_header, user_data, watchdog, NullApplication, MASTER_USER_DATA,
+    poll_once, segment_frame, transport_header, user_data, watchdog, NullApplication,
+    MASTER_USER_DATA,
 };
 
 const OUTSTATION: u16 = 10;
@@ -79,9 +80,14 @@ fn run_sync_input<A: OutstationApplication, D: DatabaseAccess>(
     destination: u16,
     data: &[u8],
 ) {
-    let mut body = vec![transport_header(true, true, 0)];
-    body.extend_from_slice(data);
-    let mut bytes = &link_frame(MASTER_USER_DATA, destination, MASTER, &body)[..];
+    let frame = segment_frame(
+        MASTER_USER_DATA,
+        destination,
+        MASTER,
+        transport_header(true, true, 0),
+        data,
+    );
+    let mut bytes = &frame[..];
     let Output::Wait { mut read, .. } = core.poll(clock.now()) else {
         panic!("the outstation had something to send before the request arrived");
     };

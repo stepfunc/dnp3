@@ -88,12 +88,14 @@ impl LinkIdentity {
     }
 
     /// The source address in the header, as it carries it
+    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
     pub fn source(&self) -> u16 {
         let [_, _, _, _, _, _, src_0, src_1, _, _] = self.header;
         u16::from_le_bytes([src_0, src_1])
     }
 
     /// The destination address in the header, as it carries it
+    #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
     pub fn destination(&self) -> u16 {
         let [_, _, _, _, dest_0, dest_1, _, _, _, _] = self.header;
         u16::from_le_bytes([dest_0, dest_1])

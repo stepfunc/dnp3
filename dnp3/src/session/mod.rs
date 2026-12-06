@@ -139,12 +139,8 @@ pub(crate) async fn wait_for_retry<S: RoleSession>(
 
     loop {
         tokio::select! {
-            result = session.process_next_message() => {
-               result?;
-               if session.enabled() == Enabled::No {
-                   return Err(StopReason::Disable)
-               }
-            }
+            // a disable ends the wait with its error
+            result = session.process_next_message() => result?,
             _ = tokio::time::sleep_until(deadline) => {
                return Ok(());
             }

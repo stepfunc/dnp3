@@ -90,9 +90,16 @@ pub(crate) struct CoreHarness {
     outstation: EndpointAddress,
     /// the transport sequence of the requests' frames
     seq: Sequence,
-    /// what the core transmitted that the test hasn't looked at yet, and the link address it went
-    /// to, oldest first
-    sent: VecDeque<(EndpointAddress, Sent)>,
+    /// what the core transmitted that the test hasn't looked at yet, the link address it went to
+    /// and the frames that carried it, oldest first
+    sent: VecDeque<(EndpointAddress, Sent, Vec<u8>)>,
+    /// the frames of the transmission being collected
+    pending_frames: Vec<u8>,
+    /// the transport sequence the next response frame takes, whatever its destination, counted
+    /// apart from the core's writer
+    tx_seq: Sequence,
+    /// the outstation's link role, which sets the DIR bit of its frames
+    role: LinkRole,
     /// the link-layer replies the core wrote to raw frames that the test hasn't looked at yet, and
     /// where each went, oldest first
     replies: VecDeque<(Vec<u8>, PhysAddr)>,
@@ -143,7 +150,7 @@ pub(crate) fn new_harness_with_application<F: FnOnce(&mut ApplicationData)>(
 
 /// The link frames that carry `fragment` from the master at `source` to `destination`, as
 /// unconfirmed user data numbered from `seq`
-pub(super) fn request_frames(
+pub(crate) fn request_frames(
     source: EndpointAddress,
     destination: EndpointAddress,
     seq: &mut Sequence,
@@ -212,6 +219,9 @@ impl CoreHarness {
             link: config.master_address,
             phys: PhysAddr::NONE,
         };
+        let role = LinkRole::Outstation {
+            self_address: config.self_address,
+        };
         let largest = config
             .solicited_buffer_size
             .value()
@@ -226,13 +236,11 @@ impl CoreHarness {
             outstation: config.outstation_address,
             seq: Sequence::default(),
             sent: VecDeque::new(),
+            pending_frames: Vec::new(),
+            tx_seq: Sequence::default(),
+            role,
             replies: VecDeque::new(),
-            frames: FrameCollector::new(
-                LinkRole::Outstation {
-                    self_address: config.self_address,
-                },
-                div_ceil::<MAX_APP_BYTES_PER_FRAME>(largest),
-            ),
+            frames: FrameCollector::new(role, div_ceil::<MAX_APP_BYTES_PER_FRAME>(largest)),
             deadline: None,
             events,
             _bound: bound,
@@ -266,30 +274,54 @@ impl CoreHarness {
     }
 
     /// Feed the core `bytes`, link frames from any source to any destination, as they are, writing
-    /// each link-layer reply the core owes, then run it until it waits
+    /// each link-layer reply the core owes and handling each input they complete, then run it
+    /// until it waits
     pub(crate) fn send_raw(&mut self, bytes: &[u8]) {
+        assert_eq!(
+            self.replies.front(),
+            None,
+            "examine the outstation's link-layer replies before sending it frames"
+        );
+        let replies = self.feed_bytes(bytes, "raw input");
+        self.replies.extend(replies);
+    }
+
+    /// Feed the core's read arm `bytes` from the master's physical address, as many at a time as
+    /// it lends space for, writing each link-layer reply it owes, handling each input they complete
+    /// and running the core until it waits after each, until the read arm asks for fresh bytes with
+    /// all of them read. Returns each reply with where it went
+    fn feed_bytes(&mut self, mut bytes: &[u8], step: &'static str) -> Vec<(Vec<u8>, PhysAddr)> {
+        // otherwise a response sent before the request it should wait for would look like one sent
+        // after it
         assert_eq!(
             self.sent.front(),
             None,
             "examine what the outstation sent before sending it frames"
         );
-        let mut progress = Progress::new("raw input");
-        let now = read_clock(&self.application_data);
-        progress.poll_at(now);
-        let Output::Wait { read, .. } = self.core.poll(at(now)) else {
-            panic!("the outstation had something to send before the frames arrived");
-        };
+        let mut progress = Progress::new(step);
         let mut replies = Vec::new();
-        let input = feed_raw(read, bytes, self.source.phys, &mut replies)
-            .unwrap_or_else(|fault| panic!("the outstation closed the session: {fault}"));
-        if let Some(input) = input {
-            let mut future = pin!(input.handle(at(now)));
-            while poll_once(future.as_mut()).is_pending() {
-                progress.poll_at(read_clock(&self.application_data));
+        loop {
+            let now = read_clock(&self.application_data);
+            progress.poll_at(now);
+            let Output::Wait { read, .. } = self.core.poll(at(now)) else {
+                panic!("the outstation had something to send before the frames arrived");
+            };
+            let (input, rest) = feed_raw(read, bytes, self.source.phys, &mut replies)
+                .unwrap_or_else(|fault| panic!("the outstation closed the session: {fault}"));
+            let Some(input) = input else {
+                self.run_until_idle(&mut progress);
+                return replies;
+            };
+            {
+                let mut future = pin!(input.handle(at(now)));
+                while poll_once(future.as_mut()).is_pending() {
+                    progress.poll_at(read_clock(&self.application_data));
+                }
             }
+            self.run_until_idle(&mut progress);
+            // the read arm may still hold frames it read with the input's
+            bytes = rest;
         }
-        self.replies.extend(replies);
-        self.run_until_idle(&mut progress);
     }
 
     /// Feed the core `request` sent to the broadcast address of `mode`, then run it until it waits
@@ -300,31 +332,14 @@ impl CoreHarness {
     /// Feed the core `request` as one fragment from the master, sent to the broadcast address of
     /// `broadcast` if any, then run it until it waits
     fn process(&mut self, broadcast: Option<BroadcastConfirmMode>, request: &[u8]) {
-        // otherwise a response sent before the request it should wait for would look like one sent
-        // after it
-        assert_eq!(
-            self.sent.front(),
-            None,
-            "examine what the outstation sent before sending it a request"
-        );
-        let mut progress = Progress::new("input");
         let destination = match broadcast {
             // a broadcast address goes on the wire like any other
             Some(mode) => EndpointAddress::raw(mode.address()),
             None => self.outstation,
         };
         let frames = request_frames(self.source.link, destination, &mut self.seq, request);
-        {
-            let now = read_clock(&self.application_data);
-            progress.poll_at(now);
-            if let Some(input) = read_input(&mut self.core, at(now), &frames, self.source.phys) {
-                let mut future = pin!(input.handle(at(now)));
-                while poll_once(future.as_mut()).is_pending() {
-                    progress.poll_at(read_clock(&self.application_data));
-                }
-            }
-        }
-        self.run_until_idle(&mut progress);
+        let replies = self.feed_bytes(&frames, "input");
+        assert_eq!(replies, [], "unexpected link-layer reply");
     }
 
     /// Change the database without notifying the core, as its own accesses don't, then run the core
@@ -377,6 +392,8 @@ impl CoreHarness {
     /// it sends at the start of the new connection is there to expect
     pub(crate) fn reconnect(&mut self) {
         self.core.end_session();
+        // a new session numbers its frames from the start
+        self.tx_seq = Sequence::default();
         self.run_until_idle(&mut Progress::new("reconnect"));
     }
 
@@ -408,8 +425,23 @@ impl CoreHarness {
                         "a frame came from another address"
                     );
                     let ended = commit(tx, at(read_clock(&self.application_data))).is_none();
-                    if let Some(sent) = self.frames.collect(&frame, ended) {
-                        self.sent.push_back(sent);
+                    self.pending_frames.extend_from_slice(&frame);
+                    if let Some((destination, sent)) = self.frames.collect(&frame, ended) {
+                        let frames = core::mem::take(&mut self.pending_frames);
+                        if let Sent::Fragment(fragment) = &sent {
+                            let expected = fragment_frames(
+                                self.role,
+                                self.outstation,
+                                destination,
+                                &mut self.tx_seq,
+                                fragment,
+                            );
+                            assert_eq!(
+                                frames, expected,
+                                "the frames of a response, numbered on from the last response"
+                            );
+                        }
+                        self.sent.push_back((destination, sent, frames));
                     }
                 }
             }
@@ -511,7 +543,7 @@ impl CoreHarness {
     /// went
     fn pop_response_to(&mut self) -> Option<(EndpointAddress, Vec<u8>)> {
         match self.sent.pop_front()? {
-            (destination, Sent::Fragment(bytes)) => Some((destination, bytes)),
+            (destination, Sent::Fragment(bytes), _) => Some((destination, bytes)),
             x => panic!("expected a response, but the outstation sent {x:?}"),
         }
     }
@@ -548,10 +580,28 @@ impl CoreHarness {
     }
 
     pub(crate) fn expect_link_status_request(&mut self) {
-        assert_eq!(
-            self.sent.pop_front(),
-            Some((self.source.link, Sent::LinkStatusRequest))
-        );
+        self.pop_link_status_request();
+    }
+
+    /// Expect the next thing the outstation sent to be a link status request to the master that
+    /// is exactly `frame`
+    pub(crate) fn expect_link_status_request_frame(&mut self, frame: &[u8]) {
+        assert_eq!(self.pop_link_status_request(), frame);
+    }
+
+    /// The frame of the next thing the outstation sent, which must be a link status request to
+    /// the master
+    fn pop_link_status_request(&mut self) -> Vec<u8> {
+        match self.sent.pop_front() {
+            Some((destination, Sent::LinkStatusRequest, frame))
+                if destination == self.source.link =>
+            {
+                frame
+            }
+            x => panic!(
+                "expected a link status request to the master, but the outstation sent {x:?}"
+            ),
+        }
     }
 
     /// Whether the outstation sent something the test hasn't looked at

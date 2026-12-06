@@ -53,6 +53,15 @@ impl DecodeLevel {
             physical,
         }
     }
+
+    /// The level of the layers in the core: all but the physical layer
+    pub(crate) fn core(self) -> CoreDecodeLevel {
+        CoreDecodeLevel {
+            application: self.application,
+            transport: self.transport,
+            link: self.link,
+        }
+    }
 }
 
 impl DecodeLevel {
@@ -72,16 +81,6 @@ impl From<AppDecodeLevel> for DecodeLevel {
         Self {
             application,
             ..Self::default()
-        }
-    }
-}
-
-impl From<DecodeLevel> for CoreDecodeLevel {
-    fn from(level: DecodeLevel) -> Self {
-        Self {
-            application: level.application,
-            transport: level.transport,
-            link: level.link,
         }
     }
 }

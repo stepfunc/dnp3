@@ -934,7 +934,7 @@ impl<A: MasterApplication, S: Completions> AssociationEntry<'_, A, S> {
 /// The associations of a master and their polls, added before it's built
 ///
 /// Their timers start when the master does, at its first
-/// [`start`](crate::master::session::core::Master::start) or session.
+/// [`start`](crate::master::Master::start) or session.
 pub struct MasterSetup<A: MasterApplication, S: Completions> {
     associations: AssociationMap<A, S>,
 }

@@ -24,7 +24,7 @@ use crate::outstation::{OutstationConfig, OutstationHandle};
 use crate::phys::{PhysAddr, PhysLayer};
 use crate::util::lifecycle::{Enabled, RunError};
 use crate::util::test_support::{
-    link_frame, transport_header, MASTER_USER_DATA, OUTSTATION_USER_DATA,
+    segment_frame, transport_header, MASTER_USER_DATA, OUTSTATION_USER_DATA,
 };
 
 /// the addresses of [`config`]
@@ -42,9 +42,13 @@ pub(crate) fn config() -> OutstationConfig {
 
 /// A single-segment fragment in unconfirmed user data with link control `control`
 fn frame(control: u8, destination: u16, source: u16, transport_seq: u8, app: &[u8]) -> Vec<u8> {
-    let mut body = vec![transport_header(true, true, transport_seq)];
-    body.extend_from_slice(app);
-    link_frame(control, destination, source, &body)
+    segment_frame(
+        control,
+        destination,
+        source,
+        transport_header(true, true, transport_seq),
+        app,
+    )
 }
 
 /// a request frame from the master to the outstation

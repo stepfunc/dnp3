@@ -15,8 +15,11 @@ use crate::app::FunctionCode;
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
 use crate::link::header::{AnyAddress, BroadcastConfirmMode, ControlField, Header};
 use crate::link::test_data;
+use crate::link::EndpointAddress;
 use crate::outstation::config::OutstationConfig;
+use crate::outstation::session::core_harness::request_frames;
 use crate::outstation::traits::{BroadcastAction, OperateType};
+use crate::transport::real::sequence::Sequence;
 
 use super::harness::*;
 
@@ -39,6 +42,8 @@ const UNKNOWN_FUNCTION_SEQ_1: &[u8] = &[0xC1, 0x70];
 const UNKNOWN_FUNCTIONS_SEQ_1: &[&[u8]] = &[UNKNOWN_FUNCTION_SEQ_1, &[0xC1, 0x83, 0x80, 0x00]];
 /// a fragment too short for a request header, which gets no response
 const CONTROL_ONLY_SEQ_1: &[u8] = &[0xC1];
+/// REQUEST_LINK_STATUS from the outstation to the master
+const LINK_STATUS_REQUEST: &[u8] = &[0x05, 0x64, 0x05, 0x49, 0x01, 0x00, 0x0A, 0x00, 0xDB, 0x9B];
 /// g41v2, index 7, value 513
 const SELECT_SEQ_0: &[u8] = &[0xC0, 0x03, 41, 2, 0x17, 0x01, 0x07, 0x01, 0x02, 0x00];
 const OPERATE_SEQ_1: &[u8] = &[0xC1, 0x04, 41, 2, 0x17, 0x01, 0x07, 0x01, 0x02, 0x00];
@@ -427,7 +432,7 @@ fn link_status_request_after(
     }
     harness.expect_nothing();
     let at = harness.until_sent();
-    harness.expect_link_status_request();
+    harness.expect_link_status_request_frame(LINK_STATUS_REQUEST);
     at
 }
 
@@ -541,6 +546,29 @@ impl CoreHarness {
     }
 }
 
+// catches a raw feed that stops at the first frame that completes input or a reply, leaving the
+// frames read with it unprocessed until the next feed
+#[test]
+fn every_frame_of_one_raw_feed_is_processed() {
+    let mut harness = new_harness(get_default_config());
+    let link_status_request = header_only(0xC9, OUTSTATION, MASTER);
+    let link_status = header_only(0x0B, MASTER, OUTSTATION);
+    harness.send_raw(&[link_status_request.as_slice(), &link_status_request].concat());
+    harness.expect_reply(&link_status);
+    harness.expect_reply(&link_status);
+
+    let read = request_frames(
+        EndpointAddress::raw(MASTER),
+        EndpointAddress::raw(OUTSTATION),
+        &mut Sequence::default(),
+        &read_class_0(1),
+    );
+    harness.send_raw(&[read.as_slice(), &link_status_request].concat());
+    harness.expect_response_to(MASTER, &empty_response(1, 0));
+    harness.expect_reply(&link_status);
+    harness.expect_nothing();
+}
+
 #[test]
 fn link_status_request_from_the_master_postpones_the_link_status_request() {
     let mut harness = new_harness_logging(
@@ -551,7 +579,7 @@ fn link_status_request_from_the_master_postpones_the_link_status_request() {
     harness.exchange_link_status();
     harness.expect_nothing();
     assert_eq!(harness.until_sent(), ACTIVITY_AT + KEEP_ALIVE_PERIOD);
-    harness.expect_link_status_request();
+    harness.expect_link_status_request_frame(LINK_STATUS_REQUEST);
 }
 
 #[test]
@@ -568,7 +596,7 @@ fn link_status_request_from_the_master_in_the_solicited_confirm_wait_postpones_t
 
     // the confirm wait times out at 5 seconds, before the link status request is due
     assert_eq!(harness.until_sent(), ACTIVITY_AT + KEEP_ALIVE_PERIOD);
-    harness.expect_link_status_request();
+    harness.expect_link_status_request_frame(LINK_STATUS_REQUEST);
     harness.check_events(&[Event::SolicitedConfirmTimeout(0)]);
 }
 
@@ -591,7 +619,7 @@ fn link_status_request_from_the_master_in_the_unsolicited_confirm_wait_postpones
     assert_eq!(harness.until_sent(), Duration::from_secs(10));
     harness.expect_response_to(MASTER, &null_unsolicited(2));
     assert_eq!(harness.until_sent(), Duration::from_secs(15));
-    harness.expect_link_status_request();
+    harness.expect_link_status_request_frame(LINK_STATUS_REQUEST);
     // then the retry that wait was for
     harness.expect_response_to(MASTER, &null_unsolicited(3));
     harness.check_events(&[

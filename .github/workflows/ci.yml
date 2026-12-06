@@ -163,7 +163,8 @@ jobs:
       - name: Check that the no_std crate doesn't depend on Tokio, even to test
         if: matrix.os == 'ubuntu-latest'
         run: |
-          if cargo tree -p dnp3-core -e normal,dev --prefix none | grep -E '^tokio'; then
+          tree=$(cargo tree -p dnp3-core --all-features --target all -e normal,dev --prefix none)
+          if grep -E '^tokio' <<< "$tree"; then
             echo "dnp3-core depends on Tokio" >&2
             exit 1
           fi

@@ -6,9 +6,9 @@
 
 //! Time syncs through the handle, and automatic ones that keep failing while handles make requests
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sfio_tokio_mock_io::Event;
 
@@ -70,41 +70,31 @@ async fn time_syncs_that_keep_failing_to_start_do_not_hold_up_handle_requests() 
 
         // the failures are handled at once until both associations' time syncs fail
         let slow = Arc::new(AtomicBool::new(false));
-        let mut failures = Vec::new();
+        let (failed, failures) = std::sync::mpsc::channel();
         for address in [OUTSTATION, OTHER] {
-            let failed = Arc::new(AtomicUsize::new(0));
             let app = SlowFailures {
+                address,
                 slow: slow.clone(),
-                failures: failed.clone(),
+                failed: failed.clone(),
             };
             master
                 .add_association(endpoint(address), config, app)
                 .await
                 .unwrap();
-            failures.push(failed);
         }
         // each outstation reports that it needs the time, in an unsolicited response without CON
         for address in [OUTSTATION, OTHER] {
             io_handle.read(&fragment(address, &response(0xD0, [0x10, 0x00], &[])));
             assert_eq!(io_handle.next_event().await, Event::Read);
         }
-        let failed_since = |counts: &[usize]| {
-            failures
-                .iter()
-                .zip(counts)
-                .all(|(failed, count)| failed.load(Ordering::SeqCst) > *count)
-        };
         // the session never yields while the failures are slow, so the runtime's timers may not
         // fire: this task blocks to wait, on another worker than the session
-        while !failed_since(&[0, 0]) {
-            std::thread::sleep(retry);
-        }
-        // from now on each failure takes longer than the retry, and both keep failing
-        slow.store(true, Ordering::SeqCst);
-        let counts: Vec<usize> = failures.iter().map(|x| x.load(Ordering::SeqCst)).collect();
-        while !failed_since(&counts) {
-            std::thread::sleep(retry);
-        }
+        tokio::task::block_in_place(|| {
+            wait_for_failures(&failures, false);
+            // from now on each failure takes longer than the retry, and both keep failing
+            slow.store(true, Ordering::SeqCst);
+            wait_for_failures(&failures, true);
+        });
 
         let reply = tokio::time::timeout(Duration::from_secs(5), master.get_decode_level()).await;
         // a session that never took the request can wait again, and see the shutdown
@@ -120,11 +110,13 @@ async fn time_syncs_that_keep_failing_to_start_do_not_hold_up_handle_requests() 
 /// the tests that use it
 const SLOW_FAILURE: Duration = Duration::from_millis(2);
 
-/// An application without the time, which counts the failures of its tasks, blocking for
-/// [`SLOW_FAILURE`] of real time to handle each while `slow` is set
+/// An application without the time of the association with `address`, which reports each
+/// failure of its tasks once it has handled it, and whether it handled it slowly: blocking for
+/// [`SLOW_FAILURE`] of real time, which it does while `slow` is set
 struct SlowFailures {
+    address: u16,
     slow: Arc<AtomicBool>,
-    failures: Arc<AtomicUsize>,
+    failed: std::sync::mpsc::Sender<(u16, bool)>,
 }
 
 impl ReadHandler for SlowFailures {}
@@ -138,9 +130,26 @@ impl MasterApplication for SlowFailures {
     }
 
     fn on_task_fail(&mut self, _task_type: TaskType, _error: TaskError) {
-        if self.slow.load(Ordering::SeqCst) {
+        let slow = self.slow.load(Ordering::SeqCst);
+        if slow {
             std::thread::sleep(SLOW_FAILURE);
         }
-        self.failures.fetch_add(1, Ordering::SeqCst);
+        // the test may have stopped listening
+        self.failed.send((self.address, slow)).unwrap_or(());
+    }
+}
+
+/// Block until both associations reported a failure handled slowly if `slow`, or quickly if not,
+/// failing with the ones that didn't within a few seconds
+fn wait_for_failures(failures: &std::sync::mpsc::Receiver<(u16, bool)>, slow: bool) {
+    let deadline = Instant::now().checked_add(Duration::from_secs(10)).unwrap();
+    let mut pending = vec![OUTSTATION, OTHER];
+    while !pending.is_empty() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match failures.recv_timeout(left) {
+            Ok((address, was_slow)) if was_slow == slow => pending.retain(|x| *x != address),
+            Ok(_) => {}
+            Err(_) => panic!("no failure handled with slow = {slow} from {pending:?}"),
+        }
     }
 }

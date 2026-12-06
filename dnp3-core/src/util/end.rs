@@ -72,6 +72,8 @@ impl core::fmt::Display for IoFault {
     }
 }
 
+impl core::error::Error for IoFault {}
+
 #[cfg(feature = "std")]
 impl From<std::io::ErrorKind> for IoFault {
     fn from(kind: std::io::ErrorKind) -> Self {

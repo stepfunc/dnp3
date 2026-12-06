@@ -59,7 +59,7 @@ impl<A: MasterApplication> MasterTask<A> {
         config: MasterChannelConfig,
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
-        core.set_decode_level(config.decode_level.into());
+        core.set_decode_level(config.decode_level.core());
         core.start(clock.read());
         Self {
             core,
@@ -317,7 +317,7 @@ impl<A: MasterApplication> TaskControl<A> {
             }
             MasterMsg::SetDecodeLevel(level) => {
                 self.physical = level.physical;
-                core.set_decode_level(level.into());
+                core.set_decode_level(level.core());
             }
             MasterMsg::GetDecodeLevel(promise) => {
                 promise.complete(Ok(DecodeLevel::from_parts(

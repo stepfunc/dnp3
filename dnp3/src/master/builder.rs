@@ -373,10 +373,7 @@ mod tests {
     };
     use dnp3_core::master::PollId;
 
-    /// The most application data a link frame carries, after its transport header
-    const MAX_APP_BYTES_PER_FRAME: usize = 249;
-    /// The longest link frame
-    const MAX_LINK_FRAME_LENGTH: usize = 292;
+    use crate::util::test_support::{MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
 
     struct ChannelListener<T> {
         tx: tokio::sync::mpsc::UnboundedSender<T>,

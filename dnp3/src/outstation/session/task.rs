@@ -102,7 +102,7 @@ impl<A: OutstationApplication> OutstationTask<A> {
         let clock = TokioClock::new();
         let mut core =
             Outstation::new(&config, receive, remote, database, application, clock.now());
-        core.set_decode_level(decode_level.into());
+        core.set_decode_level(decode_level.core());
         Self {
             core,
             driver: Driver {
@@ -235,7 +235,7 @@ impl Driver {
         cancel: F,
     ) -> Result<ControlFlow<R>, RunError> {
         // a level changed while a transmission was written applies from the next one
-        core.set_decode_level(self.control.decode_level.into());
+        core.set_decode_level(self.control.decode_level.core());
         let clock = self.clock;
         let io_step = async {
             match core.poll(now(clock)) {
