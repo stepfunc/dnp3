@@ -912,6 +912,16 @@ pub(crate) struct RegisteredDest {
 }
 
 impl RegisteredDest {
+    /// The association registered as `registration`, whose requests go to `dest`
+    pub(crate) fn new(dest: FragmentAddr, registration: u32) -> Self {
+        Self { dest, registration }
+    }
+
+    /// The number the association was registered with
+    pub(crate) fn registration(self) -> u32 {
+        self.registration
+    }
+
     /// Where the association's requests go
     pub(crate) fn dest(self) -> FragmentAddr {
         self.dest
