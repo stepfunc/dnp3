@@ -22,7 +22,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use super::task::{OutstationSetup, OutstationTask};
 use crate::app::control::{CommandStatus, Group12Var1};
 use crate::app::measurement::{BinaryInput, Flags, Time};
-use crate::app::{BufferSize, Timeout};
+use crate::app::{BufferSize, Sequence, Timeout};
 use crate::decode::{DecodeLevel, PhysDecodeLevel};
 use crate::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
 use crate::outstation::database::{
@@ -773,6 +773,77 @@ async fn a_stop_requested_while_handling_input_goes_before_the_input_read_with_i
         })
         .await;
     }
+}
+
+/// Counts its unsolicited confirm timeouts, and takes 6 s over the controls of a request before it
+/// shuts its outstation down
+#[derive(Clone)]
+struct SlowShutdown {
+    timeouts: Arc<AtomicUsize>,
+    handle: Arc<std::sync::Mutex<Option<OutstationHandle>>>,
+}
+
+impl OutstationApplication for SlowShutdown {
+    async fn end_controls(&mut self, _database: &mut impl DatabaseAccess) {
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        let handle = self.handle.lock().unwrap().take();
+        if let Some(handle) = handle {
+            handle.shutdown();
+        }
+    }
+
+    fn on_unsolicited_confirm_timeout(&mut self, _ecsn: Sequence, _retry: bool) {
+        self.timeouts.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+// catches a step that polls the core before it checks for a shutdown: a confirm timeout that
+// passed while the application handled a request would be reported to it after it shut the
+// outstation down
+#[tokio::test(start_paused = true)]
+async fn no_confirm_timeout_is_reported_after_a_shutdown_requested_while_handling_input() {
+    watchdog(async {
+        let timeouts = Arc::new(AtomicUsize::new(0));
+        let slot = Arc::new(std::sync::Mutex::new(None));
+        let application = SlowShutdown {
+            timeouts: timeouts.clone(),
+            handle: slot.clone(),
+        };
+        let (mut task, handle) = new_task(true, application);
+        *slot.lock().unwrap() = Some(handle.clone());
+        handle.transaction(|db| {
+            db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
+        });
+        let (stream, mut peer) = tokio::io::duplex(1024);
+        let run = async {
+            let mut phys = PhysLayer::duplex(stream);
+            task.run(&mut phys, None).await
+        };
+        let peer_side = async {
+            // the null unsolicited response, confirmed, then unsolicited responses enabled
+            read_frame(&mut peer).await;
+            let confirm = segment(UNCONFIRMED_USER_DATA, true, true, 0, &[0xD0, 0x00]);
+            peer.write_all(&confirm).await.unwrap();
+            let enable = [0xC0, 0x14, 60, 2, 0x06];
+            peer.write_all(&segment(UNCONFIRMED_USER_DATA, true, true, 1, &enable))
+                .await
+                .unwrap();
+            read_frame(&mut peer).await;
+            // an unsolicited response, whose confirm times out in 5 s, then a request whose
+            // controls take 6 s
+            change_binary_input(&handle);
+            read_frame(&mut peer).await;
+            peer.write_all(&operate_no_ack(2)).await.unwrap();
+            std::future::pending::<()>().await;
+        };
+        let stopped = tokio::select! {
+            stopped = run => stopped,
+            _ = peer_side => panic!("the peer side ended"),
+        };
+        assert_eq!(stopped, RunError::Stop(StopReason::Shutdown));
+        assert_eq!(timeouts.load(Ordering::Relaxed), 0);
+    })
+    .await;
 }
 
 // catches a read arm that ignores the fault it reads under `LinkErrorMode::Close`, or a driver that

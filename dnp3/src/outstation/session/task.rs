@@ -165,8 +165,8 @@ impl<A: OutstationApplication> OutstationTask<A> {
         let mut task = DropGuard::new(self, Self::abandon);
         // declared after the guard, so dropped before the session ends
         let mut cancel = pin!(cancel);
-        // unlike the master's, every step writes or waits, and both see a shutdown: a wait checks
-        // for one before its read arm hands over input it already holds
+        // each step checks for a shutdown before it polls the core, and a wait checks again before
+        // its read arm hands over input it already holds
         loop {
             let OutstationTask { core, driver, .. } = &mut *task;
             if let ControlFlow::Break(val) = driver.step(io, core, &mut cancel).await? {
@@ -226,6 +226,12 @@ impl Driver {
         core.set_decode_level(self.control.decode_level.core());
         let clock = self.clock;
         let io_step = async {
+            // polling the core can run its timers' callbacks, such as a confirm timeout, so a
+            // shutdown requested since the last step stops the session first. It's checked inside
+            // the race, so a replacing connection still wins
+            if self.control.messages.is_shutdown() {
+                return Err(RunError::Stop(StopReason::Shutdown));
+            }
             match core.poll(now(clock)) {
                 Output::Transmit { tx, .. } => {
                     self.transmit(io, tx).await?;
