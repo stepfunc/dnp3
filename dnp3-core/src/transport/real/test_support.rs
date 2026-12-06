@@ -25,7 +25,6 @@ pub(super) const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
 // link control fields without the DIR bit, which `link_header` adds: the function code with the
 // PRM bit, and the FCB and FCV bits where named
 pub(super) const UNCONFIRMED_USER_DATA: u8 = 0x44;
-pub(super) const CONFIRMED_USER_DATA: u8 = 0x53;
 pub(super) const CONFIRMED_USER_DATA_FCB: u8 = 0x73;
 pub(super) const RESET_LINK_STATES: u8 = 0x40;
 pub(super) const REQUEST_LINK_STATUS: u8 = 0x49;

@@ -12,11 +12,9 @@ use crate::app::{ControlField, Iin, Iin1, Iin2, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::request::EventClasses;
 use crate::master::session::core_harness::{create_association, started_association};
-use crate::master::tests::harness::link::{fragment, LinkHarness, OUTSTATION};
 use crate::master::tests::harness::requests::*;
-use crate::master::tests::harness::{ReadEvent, ReadEventHandler, TestApp};
+use crate::master::tests::harness::ReadEvent;
 use crate::master::ReadType;
-use crate::util::test_support::watchdog;
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -123,50 +121,4 @@ fn single_read_reports_single_poll() {
         harness.read_events.pop(),
         fragment_with_data(ReadType::SinglePoll)
     );
-}
-
-// catches a read with its own handler whose response also, or only, reaches the association's
-// handler, or is reported as another kind of read, and a handler the handle or the driver drops, so
-// the response reaches the association's handler instead. On the Tokio driver, since the handle
-// and the driver choose the request the core makes
-#[tokio::test(start_paused = true)]
-async fn single_read_with_custom_handler_reports_single_poll_to_that_handler_only() {
-    watchdog(async {
-        let app = TestApp::new();
-        let mut app_events = app.read_events();
-        let mut harness = LinkHarness::with_association(AssociationConfig::default(), app).await;
-        let mut seq = Sequence::default();
-        harness.expect_request(0, &disable_unsol_request(seq)).await;
-        harness
-            .read(&fragment(OUTSTATION, &empty_response(seq.increment())))
-            .await;
-        harness
-            .expect_request(1, &integrity_poll_request(seq))
-            .await;
-        harness
-            .read(&fragment(OUTSTATION, &empty_response(seq.increment())))
-            .await;
-        harness.expect_request(2, &enable_unsol_request(seq)).await;
-        harness
-            .read(&fragment(OUTSTATION, &empty_response(seq.increment())))
-            .await;
-        app_events.pop();
-
-        let handler = ReadEventHandler::new();
-        let mut custom_events = handler.events();
-        let association = harness.association.clone();
-        let read = tokio::spawn(async move { association.read_with(class_0(), handler).await });
-        harness.expect_request(3, &class_0_request(seq)).await;
-        harness
-            .read(&fragment(OUTSTATION, &response_with_data(seq)))
-            .await;
-
-        assert_eq!(read.await.unwrap(), Ok(()));
-        assert_eq!(
-            custom_events.pop(),
-            fragment_with_data(ReadType::SinglePoll)
-        );
-        assert_eq!(app_events.pop(), []);
-    })
-    .await;
 }

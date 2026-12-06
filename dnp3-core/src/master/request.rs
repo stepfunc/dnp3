@@ -271,8 +271,8 @@ impl Classes {
 /// Each `add_*` method consumes the request and returns it, so calls chain:
 ///
 /// ```
-/// # use dnp3::app::Variation;
-/// # use dnp3::master::{Classes, ReadRequest};
+/// # use dnp3_core::app::Variation;
+/// # use dnp3_core::master::{Classes, ReadRequest};
 /// let request = ReadRequest::new()
 ///     .add_classes(Classes::class123())
 ///     .add_all_objects(Variation::Group40Var0);

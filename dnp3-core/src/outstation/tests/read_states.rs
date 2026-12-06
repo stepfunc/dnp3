@@ -9,16 +9,11 @@
 
 use crate::app::measurement::*;
 use crate::app::*;
-use crate::decode::DecodeLevel;
-use crate::master::EventClasses;
 use crate::outstation::database::*;
-use crate::outstation::tests::harness::link::{from_master, LinkHarness, MASTER};
 use crate::outstation::tests::harness::*;
-use crate::outstation::ClassCount;
-use crate::util::test_support::{named_case, watchdog};
+use crate::util::test_support::named_case;
 
 const EMPTY_READ: &[u8] = &[0xC0, 0x01];
-const READ_CLASS_123: &[u8] = &[0xC0, 0x01, 60, 2, 0x06, 60, 3, 0x06, 60, 4, 0x06];
 
 #[test]
 fn read_without_objects_gets_an_empty_response() {
@@ -135,95 +130,4 @@ fn read_of_a_count_of_events_reports_that_many_at_both_widths() {
             harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
         });
     }
-}
-
-/// An outstation on the Tokio driver whose READ sent binary input 0's event, which the master
-/// hasn't confirmed
-async fn unconfirmed_event_harness() -> LinkHarness {
-    let mut harness = LinkHarness::new(get_default_config(), DecodeLevel::nothing());
-    harness.handle.database.transaction(add_binary_event);
-    harness.send(&from_master(READ_CLASS_123)).await;
-    harness
-        .expect_response(MASTER, &g2v1_response(0, iin1::RESTART, 0, 0..1))
-        .await;
-    harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
-    harness
-}
-
-// Regression test for #423: an event transmitted but not confirmed before a hard link drop must be
-// retained and re-armed on the next connection against the same database: advertised again in the
-// class IIN and reported again on a READ, and not leaked into an unrelated response. Without the
-// teardown reset the event is stranded in the `Written` state until the next READ resets the
-// selection: not advertised as pending in the response to a request that isn't a READ.
-#[tokio::test]
-async fn re_arms_unconfirmed_events_after_link_drop() {
-    watchdog(async {
-        let mut harness = unconfirmed_event_harness().await;
-
-        let task = harness.drop_link().await;
-        harness.reconnect(task);
-
-        // advertised as pending in the class IIN before any READ
-        harness.send(&from_master(&record_current_time(1))).await;
-        harness
-            .expect_response(
-                MASTER,
-                &solicited(1, false, iin1::RESTART | iin1::CLASS_1, 0),
-            )
-            .await;
-
-        // and in this unrelated (empty) read, which doesn't carry it
-        harness.send(&from_master(EMPTY_READ)).await;
-        harness
-            .expect_response(
-                MASTER,
-                &solicited(0, false, iin1::RESTART | iin1::CLASS_1, 0),
-            )
-            .await;
-
-        // and reported again when its class is read
-        harness.send(&from_master(READ_CLASS_123)).await;
-        harness
-            .expect_response(MASTER, &g2v1_response(0, iin1::RESTART, 0, 0..1))
-            .await;
-        harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
-        harness.expect_nothing();
-    })
-    .await;
-}
-
-// Test for #427: an application that discards undelivered events from its disconnect handler sees
-// them dropped rather than reported again. The #423 teardown reset runs before the application
-// observes the disconnect, so an event that was in flight (written, awaiting CONFIRM) when the link
-// dropped is back in the unselected state, and so can be discarded.
-#[tokio::test]
-async fn discards_unselected_events_on_demand_after_link_drop() {
-    watchdog(async {
-        let mut harness = unconfirmed_event_harness().await;
-
-        let task = harness.drop_link().await;
-        // what an integration would do from its disconnect handler
-        let discarded = harness
-            .handle
-            .database
-            .transaction(|db| db.discard_unselected_events(EventClasses::all()));
-        assert_eq!(
-            discarded,
-            ClassCount {
-                num_class_1: 1,
-                num_class_2: 0,
-                num_class_3: 0
-            }
-        );
-        harness.reconnect(task);
-
-        // no pending events advertised in the class IIN, and nothing reported when the class is
-        // read
-        harness.send(&from_master(EMPTY_READ)).await;
-        harness.expect_response(MASTER, &empty_response(0, 0)).await;
-        harness.send(&from_master(READ_CLASS_123)).await;
-        harness.expect_response(MASTER, &empty_response(0, 0)).await;
-        harness.expect_nothing();
-    })
-    .await;
 }

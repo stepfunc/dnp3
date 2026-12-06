@@ -97,7 +97,7 @@ mod tests {
     use super::*;
     use crate::app::format::free_format::FreeFormat;
     use crate::app::{FileType, PermissionSet, Permissions, Timestamp};
-    use crate::master::promise::Promise;
+    use crate::master::test_fixtures::test_result;
 
     const ENTRIES: [Group70Var7<'static>; 2] = [
         Group70Var7 {
@@ -146,8 +146,8 @@ mod tests {
         // the second block starts inside the second entry
         let (first, second) = cursor.written().split_at_checked(30).unwrap();
 
-        let (promise, mut rx) = Promise::one_shot();
-        let mut reader = DirectoryReader::new(promise);
+        let (sink, rx) = test_result();
+        let mut reader = DirectoryReader::new(sink);
         reader.append(first);
         reader.append(second);
         reader.completed();

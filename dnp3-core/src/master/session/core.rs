@@ -520,7 +520,7 @@ impl<A: MasterApplication, S: Completions> Core for Master<A, S> {
 
 impl<'a, A: MasterApplication, S: Completions> Input<'a, Master<A, S>> {
     /// Process the fragment or link-layer message that arrived at `now`, staging any confirm or
-    /// request to be returned by the next [`Core::poll`]. Input comes only out of the read
+    /// request to be returned by the next [`Master::poll`]. Input comes only out of the read
     /// arm, which yields it only during a session, while no transmission is staged.
     ///
     /// What the input logs goes in the span of the task in progress, if any. The input is taken

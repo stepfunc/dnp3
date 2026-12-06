@@ -92,6 +92,19 @@ impl<T: 'static> TestSink<T> {
     }
 }
 
+/// A sink that sends its result to the receiver returned with it, which reports
+/// [`TryRecvError::Empty`](std::sync::mpsc::TryRecvError::Empty) until the sink is completed, and
+/// [`TryRecvError::Disconnected`](std::sync::mpsc::TryRecvError::Disconnected) once it's dropped
+/// without being completed
+pub(crate) fn test_result<T: 'static>() -> (TestSink<T>, std::sync::mpsc::Receiver<T>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let sink = TestSink::new(move |value| {
+        // the test may have dropped the receiver
+        drop(tx.send(value));
+    });
+    (sink, rx)
+}
+
 /// Where a [`TestSink::kept`] sink keeps its result
 pub(crate) struct Slot<T>(Rc<Cell<Option<T>>>);
 

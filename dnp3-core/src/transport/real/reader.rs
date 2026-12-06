@@ -53,8 +53,9 @@ impl Event<'_> {
     }
 }
 
-/// How a [`Receiver`] reads: the link layer's configuration, and whether the transport's reads
-/// return whole datagrams, which decides the space each read gets
+/// How a master or outstation reads what its transport receives: how its link layer treats a
+/// malformed frame and frames that span reads, and whether the transport's reads return whole
+/// datagrams, which decides the space each read gets
 #[derive(Copy, Clone, Debug)]
 pub struct ReceiveConfig {
     link: LinkConfig,
@@ -73,7 +74,7 @@ impl ReceiveConfig {
 
     /// Read with `link`, a datagram socket or not, including the combinations the other
     /// constructors don't make, such as a stream read in datagram mode
-    #[cfg(test)]
+    #[cfg(all(test, dnp3_no_panic))]
     pub(crate) const fn any(link: LinkConfig, datagram_socket: bool) -> Self {
         Self {
             link,
@@ -372,20 +373,8 @@ impl Receiver {
 
 #[cfg(test)]
 mod tests {
-    use crate::link::LinkReadMode;
-    use core::time::Duration;
 
-    use tokio::net::UdpSocket;
-
-    use super::*;
-    use crate::decode::PhysDecodeLevel;
-    use crate::link::constant::{MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
-    use crate::link::test_data;
-    use crate::link::LinkErrorMode;
-    use crate::phys::udp::UdpLayer;
-    use crate::phys::PhysLayer;
     use crate::transport::real::test_support::*;
-    use crate::util::test_support::watchdog;
 
     #[test]
     fn returns_a_fragment_assembled_from_several_segments() {
@@ -507,77 +496,5 @@ mod tests {
             h.writes(),
             [header_only(true, LINK_STATUS, OUTSTATION.wrap(), MASTER)]
         );
-    }
-
-    /// Read from `io` until `receiver` has something ready, returning true then, or false if it
-    /// waits more than a second for a read
-    async fn read(receiver: &mut Receiver, io: &mut PhysLayer) -> bool {
-        let level = PhysDecodeLevel::Nothing;
-        loop {
-            match receiver.step_logged(DecodeLevel::default()) {
-                ReceiveStep::Input => return true,
-                ReceiveStep::Read => {
-                    let read = io.read(receiver.space(), level);
-                    let Ok(result) = tokio::time::timeout(Duration::from_secs(1), read).await
-                    else {
-                        return false;
-                    };
-                    let (count, source) = result.unwrap();
-                    receiver.received(count, source).unwrap();
-                }
-                step => panic!("unexpected {step:?}"),
-            }
-        }
-    }
-
-    /// A UDP socket reads into the space a datagram socket gets, whatever its parser. The second
-    /// datagram here is a full-size one after part of a frame, which the space a stream gets
-    /// would be a byte short of, truncating it.
-    #[tokio::test]
-    async fn udp_socket_with_a_stream_parser_reads_full_size_datagrams_that_end_in_part_of_a_frame()
-    {
-        watchdog(async {
-            let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-            let local = socket.local_addr().unwrap();
-            let mut io = PhysLayer::udp(UdpLayer::bound(socket));
-            let sender = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-            let first_data = [0xAA; MAX_APP_BYTES_PER_FRAME];
-            let second_data = [0xBB; MAX_APP_BYTES_PER_FRAME];
-            let first = segment(true, true, 0, &first_data);
-            let second = segment(true, true, 1, &second_data);
-            let (first_start, first_end) = first.split_at_checked(283).unwrap();
-            let (second_start, second_end) = second.split_at_checked(283).unwrap();
-            // the outstation ignores the ACKs; the first one is what leaves the stream space short
-            let datagrams = [
-                [test_data::ACK.bytes, first_start].concat(),
-                [first_end, second_start].concat(),
-                [second_end, test_data::ACK.bytes].concat(),
-            ];
-            assert_eq!(datagrams[1].len(), MAX_LINK_FRAME_LENGTH);
-            for datagram in datagrams {
-                sender.send_to(&datagram, local).await.unwrap();
-            }
-
-            // the smallest fragment size, which one frame carries
-            let mut receiver = Receiver::new(
-                ReceiveConfig::udp(LinkErrorMode::Discard, LinkReadMode::Stream),
-                LinkRole::Outstation {
-                    self_address: false,
-                },
-                OUTSTATION,
-                MAX_APP_BYTES_PER_FRAME,
-            );
-            assert!(read(&mut receiver, &mut io).await);
-            assert_eq!(
-                receiver.pop().map(Item::from),
-                Some(Item::Fragment(first_data.to_vec()))
-            );
-            assert!(read(&mut receiver, &mut io).await);
-            assert_eq!(
-                receiver.pop().map(Item::from),
-                Some(Item::Fragment(second_data.to_vec()))
-            );
-        })
-        .await;
     }
 }

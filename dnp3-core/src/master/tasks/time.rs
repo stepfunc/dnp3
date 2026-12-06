@@ -786,8 +786,6 @@ mod tests {
 
         use super::*;
 
-        const DELAY_MS: u16 = 200;
-
         #[test]
         fn success() {
             let _bound = WallClockBound::new();

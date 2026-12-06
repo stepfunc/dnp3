@@ -255,7 +255,7 @@ impl ConfirmSpan {
 
 impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, Outstation<A, D>> {
     /// Process the input that arrived at `now`, staging any response to be returned by the next
-    /// [`Core::poll`], in the span of the confirm the core awaits, if any. Input comes
+    /// [`Outstation::poll`], in the span of the confirm the core awaits, if any. Input comes
     /// only out of the read arm, which `poll` offers only once nothing is staged.
     ///
     /// The input is taken when the future is first polled, so dropping the future before then

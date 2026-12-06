@@ -8,6 +8,7 @@
 
 use crate::link::LinkReadMode;
 use crate::master::MasterSetup;
+use crate::transport::real::token::commit;
 use alloc::rc::Rc;
 use core::cell::Cell;
 use core::future::Future;
@@ -17,8 +18,7 @@ use core::pin::pin;
 use core::task::Poll;
 use core::time::Duration;
 
-use tokio::sync::oneshot;
-use tokio::sync::oneshot::error::TryRecvError;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use super::core::Master;
 use super::core_harness::{
@@ -39,13 +39,12 @@ use crate::master::error::{
     BadEncoding, CommandError, PollErrorDetail, Refused, TaskErrorDetail, TimeSyncError,
 };
 use crate::master::poll::PollId;
-use crate::master::promise::{Promise, PromiseFamily};
 use crate::master::request::{
     Classes, CommandBuilder, CommandHeaders, CommandMode, CommandSupport, ReadRequest,
     TimeSyncProcedure,
 };
 use crate::master::tasks::file::directory::DirectoryResult;
-use crate::master::test_fixtures::{null, NullHandler, TestCompletions, TestSink};
+use crate::master::test_fixtures::{null, test_result, NullHandler, TestCompletions, TestSink};
 use crate::master::tests::harness::requests::{
     delay_measure_response, empty_response, free_format_response,
 };
@@ -56,7 +55,7 @@ use crate::master::{
 use crate::phys::PhysAddr;
 use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence as TransportSequence;
-use crate::transport::real::token::{Core, Output, ReadStep};
+use crate::transport::real::token::{Output, ReadStep};
 use crate::transport::real::writer::{Chunk, Transmission};
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
@@ -115,7 +114,7 @@ fn master_config() -> MasterConfig {
 }
 
 /// A core with one quiet association, whose application is `app`
-fn core<A: MasterApplication>(app: A) -> Master<A, PromiseFamily> {
+fn core<A: MasterApplication>(app: A) -> Master<A, TestCompletions> {
     core_with(app, AssociationConfig::quiet())
 }
 
@@ -317,7 +316,9 @@ fn core_runs_a_borrowed_application_and_reader_that_are_not_send() {
 }
 
 /// A reader that holds a large value, so a task that holds it inline is large
-struct LargeReader([u8; 256]);
+struct LargeReader {
+    _bytes: [u8; 256],
+}
 
 impl ReadHandler for LargeReader {}
 
@@ -375,10 +376,10 @@ const SECOND_WALL_TIME: Timestamp = Timestamp::new(2_000_000);
 
 /// Queue a time sync with `procedure`, returning the receiver of its outcome
 fn queue_time_sync<A: MasterApplication>(
-    core: &mut Master<A, PromiseFamily>,
+    core: &mut Master<A, TestCompletions>,
     procedure: TimeSyncProcedure,
-) -> oneshot::Receiver<Result<(), TimeSyncError>> {
-    let (promise, rx) = Promise::one_shot();
+) -> Receiver<Result<(), TimeSyncError>> {
+    let (promise, rx) = test_result();
     core.synchronize_time(OUTSTATION, procedure, promise)
         .unwrap();
     rx
@@ -441,7 +442,7 @@ fn non_lan_time_sync_fails_when_the_clock_has_no_wall_time_after_the_delay_measu
     let _bound = WallClockBound::new();
     let clock = TestClock::with_wall_time(Some(FIRST_WALL_TIME));
     let mut core = core(null());
-    let mut rx = queue_time_sync(&mut core, TimeSyncProcedure::NonLan);
+    let rx = queue_time_sync(&mut core, TimeSyncProcedure::NonLan);
 
     assert_eq!(
         send_request(&mut core, clock.now()),
@@ -558,8 +559,8 @@ fn each_user_time_sync_that_fails_to_start_is_a_task_boundary() {
     let _bound = WallClockBound::new();
     // without a wall time, both fail to start
     let mut core = core(null());
-    let mut first = queue_time_sync(&mut core, TimeSyncProcedure::Lan);
-    let mut second = queue_time_sync(&mut core, TimeSyncProcedure::Lan);
+    let first = queue_time_sync(&mut core, TimeSyncProcedure::Lan);
+    let second = queue_time_sync(&mut core, TimeSyncProcedure::Lan);
     let not_started = Err(TaskErrorDetail::SystemTimeNotAvailable.into());
 
     assert_eq!(poll(&mut core, START), Polled::Repoll);
@@ -578,7 +579,7 @@ fn removing_an_association_tells_the_requester_of_a_time_sync_that_failed_to_sta
     let _bound = WallClockBound::new();
     // without a wall time, it fails to start
     let mut core = core(null());
-    let mut rx = queue_time_sync(&mut core, TimeSyncProcedure::Lan);
+    let rx = queue_time_sync(&mut core, TimeSyncProcedure::Lan);
 
     assert_eq!(poll(&mut core, START), Polled::Repoll);
     core.remove_association(OUTSTATION);
@@ -591,10 +592,10 @@ fn removing_an_association_tells_the_requester_of_a_time_sync_that_failed_to_sta
 
 /// Queue a read of `request`, returning the receiver of its outcome
 fn queue_read<A: MasterApplication>(
-    core: &mut Master<A, PromiseFamily>,
+    core: &mut Master<A, TestCompletions>,
     request: ReadRequest,
-) -> oneshot::Receiver<Result<(), TaskError>> {
-    let (promise, rx) = Promise::one_shot();
+) -> Receiver<Result<(), TaskError>> {
+    let (promise, rx) = test_result();
     core.read(OUTSTATION, request, promise).unwrap();
     rx
 }
@@ -605,7 +606,7 @@ fn a_request_that_cannot_be_formatted_ends_its_task_in_the_poll_that_starts_it()
     let _bound = WallClockBound::new();
     let mut core = core(null());
     // g0v0 names no attribute, so the request can't be formatted
-    let mut rx = queue_read(
+    let rx = queue_read(
         &mut core,
         ReadRequest::new().add_all_objects(Variation::Group0(0)),
     );
@@ -622,7 +623,7 @@ fn a_request_that_cannot_be_formatted_ends_its_task_in_the_poll_that_starts_it()
 fn an_expired_response_deadline_ends_its_task_with_a_repoll() {
     let _bound = WallClockBound::new();
     let mut core = core(null());
-    let mut rx = queue_read(&mut core, ReadRequest::new().add_classes(Classes::class0()));
+    let rx = queue_read(&mut core, ReadRequest::new().add_classes(Classes::class0()));
     let written = after(Duration::from_secs(1));
     let deadline = after(Duration::from_secs(1).saturating_add(Timeout::default().into()));
 
@@ -648,7 +649,7 @@ fn an_expired_response_deadline_ends_its_task_with_a_repoll() {
 fn a_task_completed_by_its_response_ends_with_a_repoll() {
     let _bound = WallClockBound::new();
     let mut core = core(null());
-    let mut rx = queue_read(&mut core, ReadRequest::new().add_classes(Classes::class0()));
+    let rx = queue_read(&mut core, ReadRequest::new().add_classes(Classes::class0()));
 
     send(&mut core, START);
     receive(&mut core, &empty_response(Sequence::new(0)), START);
@@ -663,7 +664,7 @@ fn a_task_completed_by_its_response_ends_with_a_repoll() {
 fn a_command_completed_by_its_write_ends_with_a_repoll() {
     let _bound = WallClockBound::new();
     let mut core = core(null());
-    let (promise, mut rx) = Promise::one_shot();
+    let (promise, rx) = test_result();
     let headers = CommandBuilder::single_header_u16(Group12Var1::from_op_type(OpType::LatchOn), 3);
     core.operate_no_ack(OUTSTATION, headers, promise).unwrap();
 
@@ -720,7 +721,7 @@ fn a_dropped_unsolicited_delivery_drops_the_task_and_is_delivered_again() {
         stall: true,
         duplicate: duplicate.clone(),
     });
-    let mut rx = queue_read(&mut core, ReadRequest::new().add_classes(Classes::class0()));
+    let rx = queue_read(&mut core, ReadRequest::new().add_classes(Classes::class0()));
     send(&mut core, START);
     let fragment = null_unsolicited(0);
     {
@@ -730,7 +731,7 @@ fn a_dropped_unsolicited_delivery_drops_the_task_and_is_delivered_again() {
         assert!(poll_once(fut).is_pending());
     }
 
-    assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Disconnected));
     assert_eq!(poll(&mut core, START), Polled::Wait(None));
     receive(&mut core, &fragment, START);
     assert_eq!(duplicate.get(), Some(false));
@@ -757,7 +758,7 @@ impl MasterApplication for SlowReads<'_> {
 fn core_with_polls<A: MasterApplication, P: IntoIterator<Item = (ReadRequest, Period)>>(
     app: A,
     polls: P,
-) -> Master<A, PromiseFamily> {
+) -> Master<A, TestCompletions> {
     let mut core = core(app);
     for (request, period) in polls {
         core.add_poll(OUTSTATION, request, period, START).unwrap();
@@ -1749,16 +1750,16 @@ const FORTY_CROBS: Option<usize> = Some(527);
 
 /// A core with one quiet association, whose application is `app`, and a transmit buffer that
 /// holds requests of several frames
-fn multi_frame_core<A: MasterApplication>(app: A) -> Master<A, PromiseFamily> {
+fn multi_frame_core<A: MasterApplication>(app: A) -> Master<A, TestCompletions> {
     let master = MasterConfig::new(EndpointAddress::raw(1));
     core_configured(&master, app, AssociationConfig::quiet())
 }
 
 /// Queue a direct operate of [`forty_crobs`], returning the receiver of its outcome
 fn queue_forty_crobs<A: MasterApplication>(
-    core: &mut Master<A, PromiseFamily>,
-) -> oneshot::Receiver<Result<(), CommandError>> {
-    let (promise, rx) = Promise::one_shot();
+    core: &mut Master<A, TestCompletions>,
+) -> Receiver<Result<(), CommandError>> {
+    let (promise, rx) = test_result();
     core.operate(
         OUTSTATION,
         CommandMode::DirectOperate,
@@ -1874,7 +1875,7 @@ fn a_dropped_middle_frame_is_offered_again_and_the_response_timer_starts_after_t
 fn a_command_without_acknowledgement_completes_once_its_last_frame_is_written() {
     let _bound = WallClockBound::new();
     let mut core = multi_frame_core(null());
-    let (promise, mut rx) = Promise::one_shot();
+    let (promise, rx) = test_result();
     core.operate_no_ack(OUTSTATION, forty_crobs(), promise)
         .unwrap();
 
@@ -1898,10 +1899,10 @@ fn a_request_in_more_frames_than_the_default_buffer_holds_is_collected_whole() {
     let _bound = WallClockBound::new();
     let master =
         MasterConfig::new(EndpointAddress::raw(1)).tx_buffer_size(BufferSize::new(4096).unwrap());
-    let mut core: Master<_, PromiseFamily> =
+    let mut core: Master<_, TestCompletions> =
         core_configured(&master, null(), AssociationConfig::quiet());
     let block = vec![0x55; 3000];
-    let (promise, _rx) = Promise::one_shot();
+    let (promise, _rx) = test_result();
     core.write_file_block(
         OUTSTATION,
         FileHandle::new(HANDLE),
@@ -1926,10 +1927,13 @@ fn a_request_in_more_frames_than_the_default_buffer_holds_is_collected_whole() {
 fn a_session_that_ends_mid_request_fails_it_and_the_next_session_starts_over() {
     let _bound = WallClockBound::new();
     let mut core = multi_frame_core(null());
-    let mut rx = queue_forty_crobs(&mut core);
+    let rx = queue_forty_crobs(&mut core);
     assert!(write_frame(&mut core, START).1);
 
+    #[cfg(feature = "std")]
     let lost = EndReason::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+    #[cfg(not(feature = "std"))]
+    let lost = EndReason::Disconnected;
     core.end_session(lost, START);
     assert_eq!(rx.try_recv(), Ok(Err(TaskErrorDetail::from(lost).into())));
     assert_eq!(core.formatting(), (None, 0));
@@ -2057,7 +2061,7 @@ fn a_request_that_cannot_be_formatted_fails_at_once_while_a_reply_waits() {
     let _bound = WallClockBound::new();
     let mut core = core(null());
     let reply = hold_reply(&mut core, START, &OUTSTATION_REQUEST, PhysAddr::NONE);
-    let mut rx = queue_read(
+    let rx = queue_read(
         &mut core,
         ReadRequest::new().add_all_objects(Variation::Group0(0)),
     );
@@ -2090,7 +2094,7 @@ fn udp_peers() -> (PhysAddr, PhysAddr) {
 fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outstation() {
     let _bound = WallClockBound::new();
     let (outstation, other) = udp_peers();
-    let mut core: Master<_, PromiseFamily> =
+    let mut core: Master<_, TestCompletions> =
         Master::new(&master_config(), udp(), MasterSetup::new());
     core.begin_session(START, None);
     core.add_association(
@@ -2103,7 +2107,7 @@ fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outst
     .unwrap();
     let reply = hold_reply(&mut core, START, &OUTSTATION_REQUEST, other);
     assert_eq!(reply, (MASTER_REPLY.to_vec(), other));
-    let (promise, _rx) = Promise::one_shot();
+    let (promise, _rx) = test_result();
     core.check_link_status(OUTSTATION, promise).unwrap();
 
     let Output::Transmit { tx, .. } = core.poll(START) else {
@@ -2124,7 +2128,7 @@ fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outst
 }
 
 /// The length of the space the read arm of the offline `core` lends
-fn offline_space(core: &mut Master<NullHandler, PromiseFamily>) -> usize {
+fn offline_space(core: &mut Master<NullHandler, TestCompletions>) -> usize {
     let Output::Wait {
         read,
         deadline: None,
@@ -2149,13 +2153,14 @@ fn offline_space(core: &mut Master<NullHandler, PromiseFamily>) -> usize {
 #[test]
 fn between_sessions_the_read_arm_reads_and_discards_without_replying_or_closing() {
     let _bound = WallClockBound::new();
-    let abandon: fn(&mut Master<NullHandler, PromiseFamily>) = |core| core.abandon();
-    let end: fn(&mut Master<NullHandler, PromiseFamily>) =
+    let abandon: fn(&mut Master<NullHandler, TestCompletions>) = |core| core.abandon();
+    let end: fn(&mut Master<NullHandler, TestCompletions>) =
         |core| core.end_session(EndReason::Disabled, START);
     for end_session in [abandon, end] {
         let master = master_config();
         let receive = ReceiveConfig::stream(LinkErrorMode::Close);
-        let mut core: Master<_, PromiseFamily> = Master::new(&master, receive, MasterSetup::new());
+        let mut core: Master<_, TestCompletions> =
+            Master::new(&master, receive, MasterSetup::new());
         let whole = offline_space(&mut core);
         core.begin_session(START, None);
         core.add_association(

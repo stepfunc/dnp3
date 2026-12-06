@@ -4,18 +4,16 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::util::test_support::named_case;
 use core::time::Duration;
 
 use crate::app::control::{CommandStatus, ControlCode};
 use crate::app::variations::{Group12Var1, Group41Var2, Group41Var3, Group41Var4};
 use crate::app::{BufferSize, FunctionCode};
-use crate::decode::DecodeLevel;
 use crate::link::header::BroadcastConfirmMode;
 use crate::outstation::config::OutstationConfig;
-use crate::outstation::tests::harness::link::{from_master, LinkHarness, MASTER};
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::{BroadcastAction, OperateType};
-use crate::util::test_support::{named_case, watchdog};
 
 /// The selection is timed from when the application answers the SELECT, not from when it arrived
 #[test]
@@ -36,34 +34,6 @@ fn select_timeout_starts_when_a_slow_select_completes() {
         &g41v2_response(1, status::SUCCESS),
     );
     harness.check_events(&operated(OperateType::SelectBeforeOperate));
-}
-
-/// The repeat of a DIRECT_OPERATE that arrives while the application is still operating waits for
-/// it, then gets the same response without operating again
-///
-/// This runs on the Tokio driver, since the repeat has to arrive while the operate callback is
-/// suspended: the driver reads it only after writing the first response
-#[tokio::test(start_paused = true)]
-async fn repeated_direct_operate_during_a_slow_operate_operates_once() {
-    watchdog(async {
-        let mut harness = LinkHarness::new(get_default_config(), DecodeLevel::nothing());
-        harness.application_data.lock().unwrap().control_delay = Some(Duration::from_secs(1));
-        let request = from_master(&g41v2_control(FunctionCode::DirectOperate, 0, 7));
-        let response = g41v2_response(0, status::SUCCESS);
-
-        harness.send(&request).await;
-        harness.io.read(&request);
-        harness.expect_response(MASTER, &response).await;
-        assert_eq!(
-            harness.io.next_event().await,
-            sfio_tokio_mock_io::Event::Read
-        );
-        harness.expect_response(MASTER, &response).await;
-
-        harness.check_events(&operated(OperateType::DirectOperate));
-        harness.expect_nothing();
-    })
-    .await;
 }
 
 // an echo of this many g41v2 controls (8 + 4 * 61 bytes) exactly fills the response buffer

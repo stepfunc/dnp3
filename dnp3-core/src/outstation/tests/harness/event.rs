@@ -105,15 +105,15 @@ pub(crate) enum Event {
 
 #[derive(Clone)]
 pub(crate) struct EventSender {
-    tx: tokio::sync::mpsc::UnboundedSender<Event>,
+    tx: std::sync::mpsc::Sender<Event>,
 }
 
 pub(crate) struct EventReceiver {
-    rx: tokio::sync::mpsc::UnboundedReceiver<Event>,
+    rx: std::sync::mpsc::Receiver<Event>,
 }
 
 pub(crate) fn event_handlers() -> (EventSender, EventReceiver) {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = std::sync::mpsc::channel();
     (EventSender { tx }, EventReceiver { rx })
 }
 

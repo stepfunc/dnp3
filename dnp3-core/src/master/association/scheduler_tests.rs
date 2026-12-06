@@ -70,7 +70,6 @@ use crate::master::tasks::read::SingleReadTask;
 use crate::master::tasks::{NonReadDone, NonReadStep, NonReadTask, SolicitedTask};
 use crate::master::test_fixtures::{fragment_addr, Slot, TestCompletions, TestSink};
 use crate::master::{NoReader, ReadHandler};
-use crate::util::end::IoFault;
 use crate::util::test_support::WallClockBound;
 use core::time::Duration;
 
@@ -1160,9 +1159,13 @@ fn run(case: Case) -> Result<(), TestCaseError> {
             }
             Op::Reconnect => {
                 model.reconnect();
-                system.map.reset(TaskErrorDetail::Io(IoFault::from(
+                #[cfg(feature = "std")]
+                let lost = TaskErrorDetail::Io(crate::util::end::IoFault::from(
                     std::io::ErrorKind::ConnectionReset,
-                )));
+                ));
+                #[cfg(not(feature = "std"))]
+                let lost = TaskErrorDetail::from(crate::util::end::EndReason::Disconnected);
+                system.map.reset(lost);
             }
             Op::AddAssociation(config) => {
                 if let Some(address) = case.addresses.get(model.associations.len()) {

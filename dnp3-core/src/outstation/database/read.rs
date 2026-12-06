@@ -26,7 +26,10 @@ pub(crate) enum StaticTarget {
     Counter(Option<StaticCounterVariation>),
     FrozenCounter(Option<StaticFrozenCounterVariation>),
     Analog(Option<StaticAnalogInputVariation>),
-    #[expect(dead_code, reason = "frozen analog reads are not supported yet")]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "frozen analog reads are not supported yet")
+    )]
     FrozenAnalog(Option<StaticFrozenAnalogInputVariation>),
     AnalogOutputStatus(Option<StaticAnalogOutputStatusVariation>),
     OctetString,
@@ -45,7 +48,10 @@ pub(crate) enum EventTarget {
     Counter(Option<EventCounterVariation>),
     FrozenCounter(Option<EventFrozenCounterVariation>),
     Analog(Option<EventAnalogInputVariation>),
-    #[expect(dead_code, reason = "frozen analog reads are not supported yet")]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "frozen analog reads are not supported yet")
+    )]
     FrozenAnalog(Option<EventFrozenAnalogInputVariation>),
     AnalogOutputStatus(Option<EventAnalogOutputStatusVariation>),
     OctetString,

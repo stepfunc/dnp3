@@ -125,19 +125,18 @@ impl MockOutstationApplication {
         self.status(index)
     }
 
+    /// Take the control delay, if there is one, from the harness's clock: the callback uses up the
+    /// time without suspending
     async fn control_delay(&self) {
-        let delay = {
-            let mut data = self.data();
-            let Some(delay) = data.control_delay else {
-                return;
-            };
-            if let Some(now) = data.test_clock.as_mut() {
-                *now = now.saturating_add(delay);
-                return;
-            }
-            delay
+        let mut data = self.data();
+        let Some(delay) = data.control_delay else {
+            return;
         };
-        tokio::time::sleep(delay).await;
+        let now = data
+            .test_clock
+            .as_mut()
+            .expect("the core harness sets the test clock");
+        *now = now.saturating_add(delay);
     }
 }
 

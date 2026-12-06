@@ -7,13 +7,13 @@
 //! Associations that share a link: a response from one outstation counts as activity on its own
 //! association, whichever association's task is waiting
 
+use crate::master::tests::harness::OTHER;
 use core::time::Duration;
 
 use crate::app::{Period, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
 use crate::master::session::core_harness::{create_association, Transmission};
-use crate::master::tests::harness::link::OTHER;
 use crate::master::tests::harness::requests::{class_0, class_0_request, empty_response};
 use crate::master::tests::harness::TestApp;
 use crate::master::TaskError;

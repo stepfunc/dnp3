@@ -7,35 +7,21 @@
 //! Time syncs, automatic and requested: the requests of each procedure, how they fail, when the
 //! automatic one retries, and what it holds up
 
-use crate::master::MasterSetup;
-use crate::phys::PhysAddr;
+use crate::master::EventClasses;
+use crate::master::ReadRequest;
+use crate::master::TaskType;
+use crate::master::TimeSyncProcedure;
+use crate::util::test_support::named_case;
 use alloc::sync::Arc;
 use core::time::Duration;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::harness::link::{LinkHarness, MASTER, OTHER, OUTSTATION};
 use super::harness::requests::*;
 use super::harness::{AssocInfoEvent, TestTime};
-use crate::app::{
-    FunctionCode, Iin, Iin1, Iin2, ObjectParseError, RetryStrategy, Sequence, Timestamp,
-};
-use crate::decode::DecodeLevel;
-use crate::link::LinkErrorMode;
+use crate::app::{FunctionCode, Iin, Iin1, Iin2, ObjectParseError, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::{TaskErrorDetail, TimeSyncErrorDetail};
-use crate::master::session::core::Master;
 use crate::master::session::core_harness::{create_association_with_time, MasterHarness};
-use crate::master::session::task::MasterTask;
-use crate::master::{
-    EventClasses, MasterApplication, MasterChannel, MasterChannelConfig, MasterConfig, NoReader,
-    ReadHandler, ReadRequest, TaskError, TaskType, TimeSyncProcedure,
-};
-use crate::phys::PhysLayer;
-use crate::transport::real::reader::ReceiveConfig;
-use crate::util::channel::DEFAULT_QUEUE_SIZE;
-use crate::util::clock::TokioClock;
-use crate::util::lifecycle::{Enabled, RunError, StopReason};
-use crate::util::test_support::{named_case, watchdog};
 
 pub(super) const NEED_TIME: Iin = Iin::new(Iin1::new(0x10), Iin2::new(0x00));
 
@@ -235,26 +221,6 @@ fn user_time_sync_completes_the_request() {
             harness.expect_silence_for(QUIET);
         });
     }
-}
-
-// catches a time sync requested through an association's handle that the handle or the driver
-// passes on with another procedure: the non-LAN one would start with RECORD_CURRENT_TIME instead
-// of DELAY_MEASURE. On the Tokio driver, which takes the request from the handle
-#[tokio::test(start_paused = true)]
-async fn user_time_sync_through_the_handle_uses_the_requested_procedure() {
-    watchdog(async {
-        let mut harness = LinkHarness::new().await;
-        let association = harness.association.clone();
-        let _sync = tokio::spawn(async move {
-            association
-                .synchronize_time(TimeSyncProcedure::NonLan)
-                .await
-        });
-        harness
-            .expect_request(0, &delay_measure(Sequence::default()))
-            .await;
-    })
-    .await;
 }
 
 /// Objects of delay measure responses that don't hold exactly one g52v2
@@ -622,75 +588,4 @@ fn auto_time_sync_that_times_out_does_not_hold_up_the_association() {
         &write_last_recorded_time(seq),
         &empty_response(seq.increment()),
     );
-}
-
-/// How long a [`SlowFailures`] application takes to handle a failure, longer than the retry of
-/// the tests that use it
-const SLOW_FAILURE: Duration = Duration::from_millis(2);
-
-/// An application without the time, which blocks for [`SLOW_FAILURE`] of real time to handle a
-/// task's failure while `slow` is set
-struct SlowFailures {
-    slow: Arc<AtomicBool>,
-}
-
-impl ReadHandler for SlowFailures {}
-
-impl MasterApplication for SlowFailures {
-    type RequestReader = NoReader;
-    type FileReader = NoReader;
-
-    fn current_time(&self, _clock_time: Option<Timestamp>) -> Option<Timestamp> {
-        None
-    }
-
-    fn on_task_fail(&mut self, _task_type: TaskType, _error: TaskError) {
-        if self.slow.load(Ordering::SeqCst) {
-            std::thread::sleep(SLOW_FAILURE);
-        }
-    }
-}
-
-// catches a session that takes handle requests only while it waits: two associations whose time
-// syncs keep failing to start, each due again by the time the other's failure is handled, never
-// let it wait. On the Tokio driver, which takes the requests, with a real clock, since the
-// callbacks block, and the session never yields its thread while they do
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn time_syncs_that_keep_failing_to_start_do_not_hold_up_handle_requests() {
-    watchdog(async {
-        let slow = Arc::new(AtomicBool::new(true));
-        let retry = Duration::from_millis(1);
-        let config = AssociationConfig::quiet()
-            .auto_time_sync(Some(TimeSyncProcedure::Lan))
-            .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
-        let clock = TokioClock::new();
-        let channel_config = MasterChannelConfig::new(MasterConfig::new(MASTER))
-            .decode_level(DecodeLevel::nothing());
-        let receive = ReceiveConfig::stream(LinkErrorMode::Discard);
-        let mut core = Master::new(&channel_config.master, receive, MasterSetup::new());
-        for address in [OUTSTATION, OTHER] {
-            let app = SlowFailures { slow: slow.clone() };
-            core.add_association(address, PhysAddr::NONE, config, app, clock.read())
-                .unwrap();
-            core.associations()
-                .get_mut(address)
-                .ok()
-                .unwrap()
-                .on_need_time_observed();
-        }
-        let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
-        let mut task: MasterTask<_> =
-            MasterTask::with_core(Enabled::Yes, clock, core, channel_config, rx);
-        let (io, _io_handle) = sfio_tokio_mock_io::mock();
-        let mut io = PhysLayer::mock(io);
-        let run = tokio::spawn(async move { task.run(&mut io, None).await });
-
-        let reply = tokio::time::timeout(Duration::from_secs(5), master.get_decode_level()).await;
-        // a session that never took the request can wait again, and see the shutdown
-        slow.store(false, Ordering::SeqCst);
-        master.shutdown();
-        assert_eq!(reply.ok(), Some(Ok(DecodeLevel::nothing())));
-        assert_eq!(run.await.unwrap(), RunError::Stop(StopReason::Shutdown));
-    })
-    .await;
 }

@@ -139,10 +139,6 @@ pub(super) fn last_block(block: u32) -> u32 {
     (1 << 31) | block
 }
 
-pub(super) fn fir_and_fin(seq: u8) -> u8 {
-    0b1100_0000 | seq
-}
-
 pub(super) fn file_status_response(
     seq: u8,
     file_handle: u32,

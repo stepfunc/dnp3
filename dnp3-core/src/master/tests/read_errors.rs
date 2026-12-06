@@ -8,6 +8,7 @@
 //! the read succeeds if it delivered data. A malformed response fails the read without delivering
 //! anything.
 
+use crate::util::test_support::named_case;
 use core::time::Duration;
 
 use crate::app::measurement::AnalogInputDeadBand;
@@ -16,20 +17,17 @@ use crate::app::{
     ControlField, FunctionCode, Iin, Iin1, Iin2, ObjectParseError, QualifierCode, Sequence,
     Variation,
 };
-use crate::link::LinkErrorMode;
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
 use crate::master::session::core_harness::{started_association, MasterHarness};
 use crate::master::test_fixtures::Slot;
 use crate::master::test_objects::{RELATIVE_TIME_EVENT, SYNCHRONIZED_CTO, TRUNCATED_ANALOG_EVENT};
-use crate::master::tests::harness::link::{fragment, master_config, LinkHarness, OUTSTATION};
 use crate::master::tests::harness::requests::{
-    analog_event, class_0, class_0_request, empty_response, response, solicited_confirm,
-    unsol_confirm, unsol_null_custom_iin,
+    analog_event, class_0, class_0_request, response, solicited_confirm, unsol_confirm,
+    unsol_null_custom_iin,
 };
-use crate::master::tests::harness::{AssocInfoEvent, ReadEvent, TestApp};
+use crate::master::tests::harness::{AssocInfoEvent, ReadEvent};
 use crate::master::{ReadType, TaskError, TaskType};
-use crate::util::test_support::{named_case, watchdog};
 
 /// A response fragment with one analog input event with this value, if any
 fn fragment_with(control: ControlField, iin2: Iin2, data: Option<i16>) -> Vec<u8> {
@@ -413,54 +411,4 @@ fn read_with_empty_relative_time_headers_without_cto_passes_them_to_the_handler(
             ReadEvent::EndFragment(ReadType::SinglePoll),
         ]
     );
-}
-
-/// A response with a zero-length octet string, as g110v0 with indexes 0 to 0
-fn zero_length_string_response(seq: Sequence) -> Vec<u8> {
-    let control = ControlField::response(seq, true, true, false);
-    response(control, Iin::default(), &[110, 0, 0x00, 0, 0])
-}
-
-/// Read class 0 through the association's handle, expecting its request as the master's fragment
-/// number `seq`, with that transport and application sequence, and answering it with the response
-/// `respond` gives for the sequence
-async fn read_class_0<F: FnOnce(Sequence) -> Vec<u8>>(
-    harness: &mut LinkHarness,
-    seq: u8,
-    respond: F,
-) -> Result<(), TaskError> {
-    let association = harness.association.clone();
-    let read = tokio::spawn(async move { association.read(class_0()).await });
-    let app_seq = Sequence::new(seq);
-    harness.expect_request(seq, &class_0_request(app_seq)).await;
-    harness.read(&fragment(OUTSTATION, &respond(app_seq))).await;
-    read.await.unwrap()
-}
-
-// catches a master that parses as a process-wide setting or another master's says, not its own,
-// or whose setting the first response it parses uses up. On the Tokio driver, which gives the
-// transport the master's parse options
-#[tokio::test(start_paused = true)]
-async fn a_master_parses_zero_length_strings_only_if_its_config_says_to() {
-    watchdog(async {
-        for (parse, expected) in [
-            (true, Ok(())),
-            (
-                false,
-                Err(
-                    TaskErrorDetail::MalformedResponse(ObjectParseError::ZeroLengthOctetData)
-                        .into(),
-                ),
-            ),
-        ] {
-            let config = master_config().parse_zero_length_strings(parse);
-            let mut harness =
-                LinkHarness::create(config, LinkErrorMode::Discard, TestApp::new()).await;
-
-            assert_eq!(read_class_0(&mut harness, 0, empty_response).await, Ok(()));
-            let result = read_class_0(&mut harness, 1, zero_length_string_response).await;
-            assert_eq!(result, expected, "{parse}");
-        }
-    })
-    .await;
 }

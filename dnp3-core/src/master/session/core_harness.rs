@@ -41,6 +41,7 @@ use crate::link::LinkErrorMode;
 use crate::master::AssociationError;
 use crate::master::MasterSetup;
 use crate::master::PollError;
+use crate::transport::real::token::commit;
 use alloc::collections::VecDeque;
 use core::pin::pin;
 use core::time::Duration;
@@ -61,8 +62,8 @@ use crate::master::tests::harness::requests::{
     disable_unsol_request, empty_response, enable_unsol_request, integrity_poll_request,
 };
 use crate::master::tests::harness::{
-    startup_events, AssocInfoEventQueue, ReadEvent, ReadEventHandler, ReadEventQueue, TestApp,
-    TestFileReader, TestTime,
+    startup_events, AssocInfoEventQueue, ReadEvent, ReadEventQueue, TestApp, TestFileReader,
+    TestTime,
 };
 use crate::master::{
     AuthKey, BlockNumber, CommandError, CommandHeaders, CommandMode, DeadBandHeader, DirReadConfig,
@@ -73,7 +74,7 @@ use crate::master::{
 use crate::phys::PhysAddr;
 use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence as TransportSequence;
-use crate::transport::real::token::{Core as _, Input, Output, Transmit};
+use crate::transport::real::token::{Input, Output, Transmit};
 use crate::transport::real::writer::fragment_frames;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::div_ceil;
@@ -217,15 +218,6 @@ impl MasterHarness {
 
     pub(crate) fn read(&mut self, request: ReadRequest) -> Slot<Result<(), TaskError>> {
         self.request(|core, address, done| core.read(address, request, done))
-    }
-
-    pub(crate) fn read_with(
-        &mut self,
-        request: ReadRequest,
-        reader: ReadEventHandler,
-    ) -> Slot<Result<(), TaskError>> {
-        let reader = Box::new(reader);
-        self.request(|core, address, done| core.read_with(address, request, reader, done))
     }
 
     pub(crate) fn operate(

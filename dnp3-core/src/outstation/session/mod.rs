@@ -19,6 +19,8 @@ pub(crate) mod core_harness;
 pub(crate) mod deferred;
 mod non_read;
 mod phase;
+#[cfg(test)]
+mod read_arm_tests;
 mod request;
 mod response;
 mod state;

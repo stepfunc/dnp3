@@ -6,17 +6,17 @@
 
 //! What a driver drives a master or outstation with
 //!
-//! A driver passes the time, a [`Now`], into every call, and loops: it calls the role's `poll`,
-//! which returns an [`Output`]. On [`Output::Transmit`] it writes the bytes of one frame and calls
-//! [`Transmit::written`]. On [`Output::Wait`] it steps the read arm, [`Wait::step`], until the
+//! A driver passes the time, a [`Now`](crate::driver::Now), into every call, and loops: it calls the role's `poll`,
+//! which returns an [`Output`](crate::driver::Output). On [`Output::Transmit`](crate::driver::Output::Transmit) it writes the bytes of one frame and calls
+//! [`Transmit::written`](crate::driver::Transmit::written). On [`Output::Wait`](crate::driver::Output::Wait) it steps the read arm, [`Wait::step`](crate::driver::Wait::step), until the
 //! deadline: it writes the link-layer replies the role owes, reads into the space the role lends,
 //! and hands the role the input that is ready, whose callbacks run in the future the role's
 //! `handle` returns. A malformed frame the role is configured to close on ends the read arm with
-//! [`ReadStep::Close`]. Each token borrows the role, so the steps can only be taken in the order
+//! [`ReadStep::Close`](crate::driver::ReadStep::Close). Each token borrows the role, so the steps can only be taken in the order
 //! the role hands them out, and dropping one loses nothing: the next poll offers the same bytes,
 //! and the read arm keeps what it read.
 //!
-//! When its connection ends, the driver ends the role's session with an [`EndReason`].
+//! When its connection ends, the driver ends the role's session with an [`EndReason`](crate::driver::EndReason).
 
 pub use crate::link::error::LinkFault;
 pub use crate::link::parser::LinkIdentity;

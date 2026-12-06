@@ -124,15 +124,15 @@ pub enum TaskType {
 /// and the progress of its tasks
 ///
 /// The [`ReadHandler`] methods receive the measurements of the association's polls, scans,
-/// unsolicited responses and reads, except those of a
-/// [`read_with`](AssociationHandle::read_with), which go to its [`Self::RequestReader`].
+/// unsolicited responses and reads, except those of a read made with a reader of its own, which go
+/// to its [`Self::RequestReader`].
 ///
 /// Every association of a master has an application of the same type. To give associations
 /// different behavior, use an enum or a type with per-association settings. Name [`NoReader`] for
 /// a reader the application doesn't use:
 ///
 /// ```
-/// use dnp3::master::{MasterApplication, NoReader, ReadHandler};
+/// use dnp3_core::master::{MasterApplication, NoReader, ReadHandler};
 ///
 /// struct Meter;
 ///
@@ -160,10 +160,10 @@ pub enum TaskType {
     reason = "the default implementations ignore their arguments"
 )]
 pub trait MasterApplication: ReadHandler {
-    /// The reader of [`AssociationHandle::read_with`]
+    /// The reader of a read made with a reader of its own
     type RequestReader: ReadHandler;
 
-    /// The reader of [`AssociationHandle::read_file`]
+    /// The reader of a file read
     type FileReader: FileReader;
 
     /// The time to synchronize the outstation to, given the system time when the master needs it

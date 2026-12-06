@@ -251,19 +251,16 @@ pub(crate) fn log_partial_datagram(length: usize) {
 
 #[cfg(test)]
 mod tests {
-    use core::net::SocketAddr;
 
     use super::*;
-    use crate::decode::PhysDecodeLevel;
     use crate::link::error::{FrameError, ParseError};
     use crate::link::header::AnyAddress;
     use crate::link::test_data::{
         TestFrame, ACK, CONFIRM_USER_DATA, MULTI_BLOCK_USER_DATA, RESET_LINK, UNCONFIRMED_USER_DATA,
     };
     use crate::link::LinkErrorMode;
-    use crate::phys::udp::UdpLayer;
-    use crate::phys::PhysLayer;
     use crate::util::test_support::WallClockBound;
+    use core::net::SocketAddr;
 
     #[test]
     fn read_buffer_rejects_advances_past_its_bounds() {
@@ -280,129 +277,8 @@ mod tests {
         assert_eq!(buffer.num_bytes_unread(), 0);
     }
 
-    async fn bound() -> (PhysLayer, SocketAddr) {
-        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let local = socket.local_addr().unwrap();
-        (PhysLayer::udp(UdpLayer::bound(socket)), local)
-    }
-
-    async fn sender() -> (tokio::net::UdpSocket, PhysAddr) {
-        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let addr = PhysAddr::from(socket.local_addr().unwrap());
-        (socket, addr)
-    }
-
-    /// Read from the UDP socket `io` until the reader finds a frame, as the transport receiver
-    /// does, returning it and where it came from
-    async fn read_frame(
-        reader: &mut Reader,
-        io: &mut PhysLayer,
-        payload: &mut FramePayload,
-    ) -> (Header, PhysAddr) {
-        loop {
-            if let Step::Frame(header) = reader.step(payload).unwrap() {
-                return (header, reader.source());
-            }
-            let space = reader.read_space(true).unwrap();
-            let (count, source) = io.read(space, PhysDecodeLevel::Nothing).await.unwrap();
-            reader.received(count, source).unwrap();
-        }
-    }
-
-    async fn read(reader: &mut Reader, io: &mut PhysLayer) -> (Header, PhysAddr) {
-        read_frame(reader, io, &mut FramePayload::new()).await
-    }
-
     fn datagram_reader() -> Reader {
         Reader::new(LinkConfig::datagram(LinkErrorMode::Discard), 2048)
-    }
-
-    /// The read of a datagram larger than the buffer returns the bytes that fit on most platforms,
-    /// so the whole frames before the cut are read and the cut one is discarded. Windows fails
-    /// the read instead, so the whole datagram is discarded. Either way the next one is read.
-    #[tokio::test]
-    async fn oversized_datagram_is_truncated_or_discarded_and_the_next_one_is_read() {
-        crate::util::test_support::watchdog(async {
-            let (mut io, local) = bound().await;
-            let (sender, addr) = sender().await;
-            let mut reader = datagram_reader();
-            let full: Vec<Frame> = (0..9).map(|fill| full_frame(fill).1).collect();
-            let oversized: Vec<u8> = [ACK.bytes.to_vec()]
-                .into_iter()
-                .chain((0..9).map(|fill| full_frame(fill).0))
-                .collect::<Vec<_>>()
-                .concat();
-            // the read buffer ends inside the last frame
-            let space = reader.read_space(true).unwrap().len();
-            assert!(oversized.len() > space);
-            assert!(oversized.len() - link::constant::MAX_LINK_FRAME_LENGTH < space);
-            sender.send_to(&oversized, local).await.unwrap();
-            sender.send_to(ACK.bytes, local).await.unwrap();
-
-            let before_next: Vec<Frame> = if cfg!(windows) {
-                Vec::new()
-            } else {
-                [frame(&ACK)]
-                    .into_iter()
-                    .chain(full.into_iter().take(8))
-                    .collect()
-            };
-            for expected in before_next {
-                assert_eq!(next_frame(&mut reader, &mut io).await, (expected, addr));
-            }
-            assert_eq!(next_frame(&mut reader, &mut io).await, (frame(&ACK), addr));
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn later_datagram_from_another_sender_has_its_address() {
-        let (mut io, local) = bound().await;
-        let (first, first_addr) = sender().await;
-        let (second, second_addr) = sender().await;
-        first.send_to(RESET_LINK.bytes, local).await.unwrap();
-        second.send_to(ACK.bytes, local).await.unwrap();
-
-        let mut reader = datagram_reader();
-        assert_eq!(
-            read(&mut reader, &mut io).await,
-            (RESET_LINK.header, first_addr)
-        );
-        assert_eq!(read(&mut reader, &mut io).await, (ACK.header, second_addr));
-    }
-
-    #[tokio::test]
-    async fn partial_frame_is_not_joined_with_the_next_datagram() {
-        let (mut io, local) = bound().await;
-        let (first, first_addr) = sender().await;
-        let (second, second_addr) = sender().await;
-        let partial = ACK.bytes.get(..4).unwrap();
-        first
-            .send_to(&[RESET_LINK.bytes, partial].concat(), local)
-            .await
-            .unwrap();
-        second.send_to(ACK.bytes, local).await.unwrap();
-
-        let mut reader = datagram_reader();
-        assert_eq!(
-            read(&mut reader, &mut io).await,
-            (RESET_LINK.header, first_addr)
-        );
-        assert_eq!(read(&mut reader, &mut io).await, (ACK.header, second_addr));
-    }
-
-    #[tokio::test]
-    async fn frames_from_one_datagram_keep_the_sender_address() {
-        let (mut io, local) = bound().await;
-        let (sender, addr) = sender().await;
-        sender
-            .send_to(&[RESET_LINK.bytes, ACK.bytes].concat(), local)
-            .await
-            .unwrap();
-
-        let mut reader = datagram_reader();
-        assert_eq!(read(&mut reader, &mut io).await, (RESET_LINK.header, addr));
-        assert_eq!(read(&mut reader, &mut io).await, (ACK.header, addr));
     }
 
     /// a frame's header and payload
@@ -644,80 +520,6 @@ mod tests {
             LinkConfig::stream(LinkErrorMode::Discard),
             link::constant::MAX_APP_BYTES_PER_FRAME,
         )
-    }
-
-    /// the next frame, with its payload, and where it came from
-    async fn next_frame(reader: &mut Reader, io: &mut PhysLayer) -> (Frame, PhysAddr) {
-        let mut payload = FramePayload::new();
-        let read = read_frame(reader, io, &mut payload);
-        let (header, addr) = tokio::time::timeout(core::time::Duration::from_secs(1), read)
-            .await
-            .expect("no frame was read");
-        ((header, payload.get().to_vec()), addr)
-    }
-
-    #[tokio::test]
-    async fn udp_stream_datagram_that_completes_a_buffered_frame_is_not_truncated() {
-        let (mut io, local) = bound().await;
-        let (sender, addr) = sender().await;
-        let (full, full_frame) = full_frame(0xAA);
-        let (start, end) = full.split_at_checked(283).unwrap();
-        sender
-            .send_to(&[ACK.bytes, start].concat(), local)
-            .await
-            .unwrap();
-        sender
-            .send_to(&[end, ACK.bytes].concat(), local)
-            .await
-            .unwrap();
-
-        let mut reader = udp_stream_reader();
-        assert_eq!(next_frame(&mut reader, &mut io).await, (frame(&ACK), addr));
-        assert_eq!(next_frame(&mut reader, &mut io).await, (full_frame, addr));
-        assert_eq!(next_frame(&mut reader, &mut io).await, (frame(&ACK), addr));
-    }
-
-    #[tokio::test]
-    async fn udp_stream_full_size_datagram_after_the_longest_incomplete_frame_is_not_truncated() {
-        let (mut io, local) = bound().await;
-        let (sender, addr) = sender().await;
-        let (truncated, _) = full_frame(0xAA);
-        let (full, full_frame) = full_frame(0xBB);
-        // all but the last byte of a frame, whose end never arrives
-        sender
-            .send_to(&truncated[..truncated.len() - 1], local)
-            .await
-            .unwrap();
-        sender.send_to(&full, local).await.unwrap();
-
-        let mut reader = udp_stream_reader();
-        assert_eq!(next_frame(&mut reader, &mut io).await, (full_frame, addr));
-    }
-
-    #[tokio::test]
-    async fn udp_stream_full_size_datagrams_that_each_end_in_an_incomplete_frame_are_not_truncated()
-    {
-        let (mut io, local) = bound().await;
-        let (sender, addr) = sender().await;
-        let (first, first_frame) = full_frame(0xAA);
-        let (second, second_frame) = full_frame(0xBB);
-        let (first_start, first_end) = first.split_at_checked(283).unwrap();
-        let (second_start, second_end) = second.split_at_checked(283).unwrap();
-        let datagrams = [
-            [ACK.bytes, first_start].concat(),
-            [first_end, second_start].concat(),
-            [second_end, ACK.bytes].concat(),
-        ];
-        assert_eq!(datagrams[1].len(), link::constant::MAX_LINK_FRAME_LENGTH);
-        for datagram in datagrams {
-            sender.send_to(&datagram, local).await.unwrap();
-        }
-
-        let mut reader = udp_stream_reader();
-        assert_eq!(next_frame(&mut reader, &mut io).await, (frame(&ACK), addr));
-        assert_eq!(next_frame(&mut reader, &mut io).await, (first_frame, addr));
-        assert_eq!(next_frame(&mut reader, &mut io).await, (second_frame, addr));
-        assert_eq!(next_frame(&mut reader, &mut io).await, (frame(&ACK), addr));
     }
 
     #[test]

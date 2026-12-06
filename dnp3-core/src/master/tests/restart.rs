@@ -6,15 +6,14 @@
 
 //! COLD_RESTART and WARM_RESTART: the time delay each returns, and the responses they reject
 
+use crate::util::test_support::named_case;
 use core::time::Duration;
 
 use crate::app::{ControlField, Iin, ObjectParseError, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
 use crate::master::session::core_harness::create_association;
-use crate::master::tests::harness::link::{fragment, LinkHarness, OUTSTATION};
 use crate::master::tests::harness::requests::response;
-use crate::util::test_support::{named_case, watchdog};
 
 #[derive(Copy, Clone, Debug)]
 enum Restart {
@@ -169,28 +168,4 @@ fn restart_returns_the_time_delay_of_the_response() {
             harness.expect_nothing_sent();
         });
     }
-}
-
-// catches a WARM_RESTART requested through the handle that is sent as a COLD_RESTART, or whose
-// delay is read as seconds. On the Tokio driver, since the handle and the driver choose the
-// request the core makes
-#[tokio::test(start_paused = true)]
-async fn warm_restart_through_the_handle_is_a_warm_restart() {
-    watchdog(async {
-        let mut harness = LinkHarness::new().await;
-        let association = harness.association.clone();
-        let restart = tokio::spawn(async move { association.warm_restart().await });
-
-        harness.expect_request(0, &[0xC0, 0x0E]).await;
-        let seq = Sequence::default();
-        // g52v2 with a count of one: 2 milliseconds
-        let delay = response(
-            ControlField::response(seq, true, true, false),
-            Iin::default(),
-            &[52, 2, 0x07, 1, 0x02, 0x00],
-        );
-        harness.read(&fragment(OUTSTATION, &delay)).await;
-        assert_eq!(restart.await.unwrap(), Ok(Duration::from_millis(2)));
-    })
-    .await;
 }

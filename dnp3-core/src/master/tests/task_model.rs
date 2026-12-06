@@ -35,6 +35,7 @@
 //! that it reads each fragment as it arrives, even one a task ignores, and that handle messages
 //! processed while a task waits neither end the task nor move its deadline.
 
+use crate::master::tests::harness::OTHER;
 use core::time::Duration;
 
 use proptest::prelude::*;
@@ -51,7 +52,7 @@ use crate::master::session::core_harness::{
 };
 use crate::master::tests::harness::requests::{analog_event, response};
 use crate::master::tests::harness::{AssocInfoEvent, Entry, Log, ReadEvent, TestApp, TestTime};
-use crate::master::tests::outcomes::{Kind, Pending, Reply, MALFORMED, OTHER, OUTSTATION, UNKNOWN};
+use crate::master::tests::outcomes::{Kind, Pending, Reply, MALFORMED, OUTSTATION, UNKNOWN};
 use crate::master::{Classes, ReadType, TaskType};
 use crate::util::test_support::Sent;
 

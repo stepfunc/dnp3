@@ -12,12 +12,9 @@
 use core::time::Duration;
 
 use crate::app::{FunctionCode, Timeout};
-use crate::decode::DecodeLevel;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::traits::OperateType;
-use crate::util::test_support::watchdog;
 
-use super::harness::link::{from_master, LinkHarness, MASTER};
 use super::harness::*;
 
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(2);
@@ -72,34 +69,4 @@ fn outstation_without_keep_alive_sends_nothing_while_idle_and_still_answers() {
     harness.check_no_events();
 
     harness.test_request_response(&read_class_0(0), &empty_response(0, 0));
-}
-
-// catches a session owner whose own database accesses notify: each idle scan for unsolicited
-// events wakes the session again at once, so paused time never advances and the watchdog fires;
-// and a driver that a transaction through the handle doesn't wake, so the event is never sent.
-// Both are the Tokio driver's, so this runs on it
-#[tokio::test(start_paused = true)]
-async fn outstation_without_keep_alive_sends_an_unsolicited_response_after_a_long_idle() {
-    watchdog(async {
-        let mut harness = LinkHarness::new(
-            without_keep_alive(get_default_unsolicited_config()),
-            DecodeLevel::nothing(),
-        );
-        harness.expect_response(MASTER, &null_unsolicited(0)).await;
-        harness.check_events(&[Event::EnterUnsolicitedConfirmWait(0)]);
-        harness.send(&from_master(&unsolicited_confirm(0))).await;
-        harness.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
-        harness.send(&from_master(ENABLE_UNSOLICITED_SEQ_0)).await;
-        harness.expect_response(MASTER, &empty_response(0, 0)).await;
-
-        tokio::time::sleep(LONG_IDLE).await;
-        harness.expect_nothing();
-
-        harness.handle.database.transaction(add_binary_event);
-        harness
-            .expect_response(MASTER, &unsolicited(1, 0x80, &g2v1_events(0..1)))
-            .await;
-        harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
-    })
-    .await;
 }

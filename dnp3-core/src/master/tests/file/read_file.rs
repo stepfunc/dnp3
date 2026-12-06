@@ -8,15 +8,17 @@
 //! what the reader is told, and how the CLOSE that cleans up decides the task. A reader holding a
 //! block, and a read requested once the master stopped, are tested over the Tokio driver
 
-use core::num::NonZeroUsize;
-use core::pin::pin;
+use crate::master::DirReadConfig;
+use crate::master::FileAction;
+use crate::master::FileCredentials;
+use crate::master::FileError;
+use crate::master::FileReadConfig;
+use crate::master::TaskError;
+use crate::master::TaskType;
+use crate::util::test_support::named_case;
 use core::time::Duration;
 
-use tokio::spawn;
-use tokio::sync::oneshot;
-
-use crate::app::{FileStatus, FunctionCode, Iin, Iin1, Iin2, ObjectParseError, Sequence, Shutdown};
-use crate::link::EndpointAddress;
+use crate::app::{FileStatus, FunctionCode, Iin, Iin1, Iin2, ObjectParseError, Sequence};
 use crate::master::error::TaskErrorDetail;
 use crate::master::file::FileErrorDetail;
 use crate::master::session::core_harness::MasterHarness;
@@ -25,19 +27,11 @@ use crate::master::test_fixtures::Slot;
 use crate::master::tests::file::auth_file::{auth_response, AUTH_REQUEST};
 use crate::master::tests::file::close_file::close_request_bytes_for;
 use crate::master::tests::file::{ReaderEvent, RecordingReader};
-use crate::master::tests::harness::link::{fragment, LinkHarness, OUTSTATION};
 use crate::master::tests::harness::requests::{
     empty_response, empty_response_custom_iin, open_file_request, read_file_block_request,
     OpenFields,
 };
-use crate::master::tests::harness::{TestApp, TestFileReader};
-use crate::master::{
-    AssociationHandle, Channel, DirReadConfig, FileAction, FileCredentials, FileError,
-    FileReadConfig, TaskError, TaskType,
-};
 use crate::util::end::EndReason;
-use crate::util::lifecycle::{RunError, StopReason};
-use crate::util::test_support::{named_case, poll_once, watchdog};
 
 const HANDLE: u32 = 0xDEADCAFE;
 
@@ -733,248 +727,3 @@ fn directory_read_cleanup_that_fails_keeps_the_original_error() {
 }
 
 // ---------- over the Tokio driver ----------
-
-/// Abort the session's Tokio task, which drops the master's task as dropping the runtime would
-async fn abort(harness: &mut LinkHarness) {
-    harness.session.abort();
-    let ended = (&mut harness.session).await;
-    assert_eq!(ended.err().map(|err| err.is_cancelled()), Some(true));
-}
-
-/// Start a read over `harness` whose reader holds the first block it receives until the returned
-/// sender sends
-async fn start_held_read(harness: &mut LinkHarness) -> (RecordingReader, oneshot::Sender<()>) {
-    let reader = RecordingReader::default();
-    let (release, held) = oneshot::channel();
-    let held = TestFileReader::Held(reader.clone(), Some(held));
-    harness
-        .association
-        .read_file("f.txt", read_config(), held, None)
-        .await
-        .unwrap();
-    (reader, release)
-}
-
-/// Open the file and deliver its first block, which the reader holds
-async fn hold_first_block(harness: &mut LinkHarness, reader: &RecordingReader) {
-    harness.expect_request(0, &open_request(0, 0)).await;
-    harness
-        .read(&fragment(
-            OUTSTATION,
-            &open_response(0, FileStatus::Success),
-        ))
-        .await;
-    harness.expect_request(1, &read_request(1, 0)).await;
-    assert_eq!(reader.pop(), [ReaderEvent::Opened(8)]);
-    harness
-        .read(&fragment(
-            OUTSTATION,
-            &super::file_transport_response(1, HANDLE, 0, b"abcd"),
-        ))
-        .await;
-}
-
-// catches a block callback that isn't awaited before the next request: the master would ask for
-// the next block while the reader still handles the last one
-#[tokio::test(start_paused = true)]
-async fn the_next_block_waits_for_the_reader_to_handle_the_last_one() {
-    watchdog(async {
-        let mut harness = LinkHarness::new().await;
-        let (reader, release) = start_held_read(&mut harness).await;
-        hold_first_block(&mut harness, &reader).await;
-
-        // held past the response timeout, the master writes nothing and doesn't fail the read
-        harness.expect_silence_for(Duration::from_secs(5)).await;
-        assert_eq!(reader.pop(), []);
-
-        release.send(()).unwrap();
-        harness.expect_request(2, &read_request(2, 1)).await;
-        assert_eq!(reader.pop(), [ReaderEvent::Block(0, b"abcd".to_vec())]);
-    })
-    .await;
-}
-
-// catches a shutdown that drops the callback in progress, or that tells the reader twice how the
-// read ended
-#[tokio::test(start_paused = true)]
-async fn a_shutdown_while_the_reader_holds_a_block_aborts_the_read_once_the_block_is_handled() {
-    watchdog(async {
-        let mut harness = LinkHarness::new().await;
-        let (reader, release) = start_held_read(&mut harness).await;
-        hold_first_block(&mut harness, &reader).await;
-
-        harness.master.shutdown();
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert!(!harness.session.is_finished());
-
-        release.send(()).unwrap();
-        let (err, task) = (&mut harness.session).await.unwrap();
-        assert_eq!(err, RunError::Stop(StopReason::Shutdown));
-        assert!(task.is_none());
-        assert_eq!(
-            reader.pop(),
-            [
-                ReaderEvent::Block(0, b"abcd".to_vec()),
-                ReaderEvent::Aborted(TaskErrorDetail::Shutdown.into())
-            ]
-        );
-    })
-    .await;
-}
-
-// catches a read dropped with the master's task that never tells the reader it ended, or tells it
-// twice
-#[tokio::test(start_paused = true)]
-async fn dropping_the_master_while_the_reader_holds_a_block_aborts_the_read_once() {
-    watchdog(async {
-        let mut harness = LinkHarness::new().await;
-        let (reader, release) = start_held_read(&mut harness).await;
-        hold_first_block(&mut harness, &reader).await;
-
-        abort(&mut harness).await;
-        assert_eq!(
-            reader.pop(),
-            [ReaderEvent::Aborted(TaskErrorDetail::Shutdown.into())]
-        );
-        drop(release);
-    })
-    .await;
-}
-
-// catches a handle or driver that drops the credentials of a file or directory read, which would
-// open the file without authenticating first. On the Tokio driver, since the tests above give the
-// core the credentials directly
-#[tokio::test(start_paused = true)]
-async fn file_and_directory_reads_through_the_handle_authenticate_first() {
-    watchdog(async {
-        for directory in [false, true] {
-            let mut harness = LinkHarness::new().await;
-            let association = harness.association.clone();
-            // a directory read waits for its reply, so it runs as a task of its own
-            let _read = spawn(async move {
-                if directory {
-                    let config = DirReadConfig::default();
-                    let _entries = association
-                        .read_directory("f.txt", config, Some(credentials()))
-                        .await;
-                } else {
-                    let reader = RecordingReader::default().into();
-                    association
-                        .read_file("f.txt", read_config(), reader, Some(credentials()))
-                        .await
-                        .unwrap();
-                }
-            });
-            harness.expect_request(0, AUTH_REQUEST).await;
-        }
-    })
-    .await;
-}
-
-// catches a handle or driver that replaces only the caller's maximum file size of a file or a
-// directory read: the OPEN, which carries the block size, would still match, but a block past the
-// limit would be read. On the Tokio driver, since the tests above give the core the limits directly
-#[tokio::test(start_paused = true)]
-async fn file_and_directory_reads_through_the_handle_keep_the_maximum_file_size() {
-    watchdog(async {
-        let config = Ending::MaxFileSize.config();
-        for directory in [false, true] {
-            let mut harness = LinkHarness::new().await;
-            let association = harness.association.clone();
-            let reader = RecordingReader::default();
-            let file_reader = reader.clone().into();
-            // a directory read waits for its reply, so it runs as a task of its own
-            let read = spawn(async move {
-                if directory {
-                    let config = DirReadConfig::new()
-                        .max_block_size(config.max_block_size)
-                        .max_file_size(config.max_file_size);
-                    let entries = association.read_directory("f.txt", config, None).await;
-                    Some(entries.map(|entries| entries.len()))
-                } else {
-                    association
-                        .read_file("f.txt", config, file_reader, None)
-                        .await
-                        .unwrap();
-                    None
-                }
-            });
-
-            harness.expect_request(0, &open_request(0, 0)).await;
-            harness
-                .read(&fragment(
-                    OUTSTATION,
-                    &open_response(0, FileStatus::Success),
-                ))
-                .await;
-            harness.expect_request(1, &read_request(1, 0)).await;
-            harness
-                .read(&fragment(OUTSTATION, &Ending::MaxFileSize.response()))
-                .await;
-            harness
-                .expect_request(2, &close_request_bytes_for(0xC2, HANDLE))
-                .await;
-
-            let exceeded = FileError::from(FileErrorDetail::MaxLengthExceeded);
-            let (told, returned) = if directory {
-                (vec![], Some(Err(exceeded)))
-            } else {
-                let told = vec![ReaderEvent::Opened(8), ReaderEvent::Aborted(exceeded)];
-                (told, None)
-            };
-            assert_eq!(reader.pop(), told, "directory {directory}");
-            assert_eq!(read.await.unwrap(), returned, "directory {directory}");
-        }
-    })
-    .await;
-}
-
-// catches a read request that a stopped master drops without telling the reader
-#[tokio::test(start_paused = true)]
-async fn file_read_requested_after_the_master_stops_aborts_the_reader_once() {
-    watchdog(async {
-        let mut harness = LinkHarness::new().await;
-        abort(&mut harness).await;
-
-        // the request is dropped unsent, with the reader
-        let reader = RecordingReader::default();
-        let result = harness
-            .association
-            .read_file(
-                "f.txt",
-                FileReadConfig::default(),
-                reader.clone().into(),
-                None,
-            )
-            .await;
-        assert_eq!(result, Err(Shutdown));
-        assert_eq!(
-            reader.pop(),
-            [ReaderEvent::Aborted(TaskErrorDetail::Shutdown.into())]
-        );
-    })
-    .await;
-}
-
-// catches a file read whose message is built only once the queue has room: a call cancelled while
-// it waits for room would drop the reader untold
-#[tokio::test]
-async fn file_read_cancelled_while_waiting_for_room_aborts_the_reader_once() {
-    watchdog(async {
-        let (channel, _receiver) = Channel::<TestApp>::create(NonZeroUsize::MIN);
-        // takes the queue's only slot
-        channel.enable().await.unwrap();
-        let association = AssociationHandle::new(EndpointAddress::raw(1024), channel);
-        let reader = RecordingReader::default();
-        {
-            let config = FileReadConfig::default();
-            let read = pin!(association.read_file("f.txt", config, reader.clone().into(), None));
-            assert!(poll_once(read).is_pending());
-        }
-        assert_eq!(
-            reader.pop(),
-            [ReaderEvent::Aborted(TaskErrorDetail::Shutdown.into())]
-        );
-    })
-    .await;
-}

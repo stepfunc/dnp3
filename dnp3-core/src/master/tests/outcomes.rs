@@ -12,61 +12,75 @@
 //! the handles' queue at shutdown, and fails a task whose write fails runs on the driver, at the
 //! end of the file.
 
-use core::pin::pin;
+use crate::app::FileStatus;
+use crate::app::FileType;
+use crate::app::Group70Var2;
+use crate::app::Group70Var6;
+use crate::app::Group70Var7;
+use crate::app::Timestamp;
+use crate::master::request::CommandSupport;
+use crate::master::tests::file::file_status_response;
+use crate::master::tests::file::file_transport_response;
+use crate::master::tests::file::last_block;
+use crate::master::tests::harness::requests::free_format_response;
+use crate::master::tests::harness::AssocInfoEvent;
+use crate::master::tests::harness::Entry;
+use crate::master::tests::harness::Log;
+use crate::master::tests::harness::ReadEvent;
+use crate::master::tests::harness::TestApp;
+use crate::master::tests::harness::TestTime;
+use crate::master::tests::harness::OTHER;
+use crate::master::AuthKey;
+use crate::master::BlockNumber;
+use crate::master::Classes;
+use crate::master::CommandBuilder;
+use crate::master::CommandError;
+use crate::master::CommandHeaders;
+use crate::master::CommandMode;
+use crate::master::DeadBandHeader;
+use crate::master::DirReadConfig;
+use crate::master::EventClasses;
+use crate::master::FileCredentials;
+use crate::master::FileError;
+use crate::master::FileHandle;
+use crate::master::FileMode;
+use crate::master::FileReadConfig;
+use crate::master::OpenFile;
+use crate::master::ReadRequest;
+use crate::master::ReadType;
+use crate::master::Request;
+use crate::master::TaskError;
+use crate::master::TaskType;
+use crate::master::TimeSyncError;
+use crate::master::TimeSyncProcedure;
+use crate::util::test_support::named_case;
+use crate::util::test_support::Sent;
 use core::time::Duration;
-use std::io::ErrorKind;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-
-use tokio::task::JoinHandle;
 
 use crate::app::attr::{var, AttrSet, BadAttribute, OwnedAttrValue, OwnedAttribute};
 use crate::app::control::{Group12Var1, OpType};
 use crate::app::{
-    ControlField, FileStatus, FileType, FunctionCode, Group70Var2, Group70Var6, Group70Var7, Iin,
-    Iin1, Iin2, ObjectParseError, PermissionSet, Permissions, Sequence, Timestamp, Variation,
+    ControlField, FunctionCode, Iin, Iin1, Iin2, ObjectParseError, PermissionSet, Permissions,
+    Sequence, Variation,
 };
-use crate::link::{EndpointAddress, LinkErrorMode};
+use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
 use crate::master::error::{
     AssociationErrorDetail, BadEncoding, CommandResponseError, PollErrorDetail, TaskErrorDetail,
 };
-use crate::master::messages::RequestMsg;
-use crate::master::promise::Promise;
 use crate::master::session::core_harness::{
     create_association, create_association_with_time, MasterHarness, Transmission,
 };
-use crate::master::session::task::MasterTask;
 use crate::master::test_fixtures::Slot;
-use crate::master::tests::file::{
-    file_status_response, file_transport_response, last_block, ReaderEvent, RecordingReader,
-};
-use crate::master::tests::harness::link::{fragment, master_config, LinkHarness};
+use crate::master::tests::file::{ReaderEvent, RecordingReader};
 use crate::master::tests::harness::requests::{
     analog_event, class_0, class_0_request, disable_unsol_request, empty_response,
-    empty_response_custom_iin, free_format_response, integrity_poll_request, response,
-    solicited_confirm, unsol_confirm, unsol_with_data, with_con,
+    empty_response_custom_iin, integrity_poll_request, response, solicited_confirm, unsol_confirm,
+    unsol_with_data, with_con,
 };
-use crate::master::tests::harness::{
-    barrier, AssocInfoEvent, AssocInfoEventQueue, Entry, Gate, Log, ReadEvent, TestApp,
-    TestFileReader, TestTime,
-};
-use crate::master::{
-    AssociationHandle, AuthKey, BlockNumber, Classes, CommandBuilder, CommandError, CommandHeaders,
-    CommandMode, CommandSupport, DeadBandHeader, DirReadConfig, EventClasses, FileCredentials,
-    FileError, FileHandle, FileMode, FileReadConfig, MasterChannel, MasterChannelConfig,
-    MasterConfig, OpenFile, ReadRequest, ReadType, Request, TaskError, TaskType, TimeSyncError,
-    TimeSyncProcedure,
-};
-use crate::phys::PhysLayer;
-use crate::transport::real::reader::ReceiveConfig;
-use crate::util::channel::DEFAULT_QUEUE_SIZE;
-use crate::util::end::{EndReason, IoFault};
-use crate::util::lifecycle::{Enabled, RunError, StopReason};
-use crate::util::test_support::{named_case, poll_once, watchdog, Sent};
+use crate::util::end::EndReason;
 
 pub(super) const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
-pub(super) const OTHER: EndpointAddress = EndpointAddress::raw(2048);
 pub(super) const UNKNOWN: EndpointAddress = EndpointAddress::raw(3000);
 
 const HANDLE: u32 = 0xDEADCAFE;
@@ -199,77 +213,6 @@ impl Pending {
 }
 
 impl Kind {
-    /// Make the request through `association` on the Tokio driver
-    fn spawn(self, mut association: AssociationHandle<TestApp>) -> JoinHandle<Reply> {
-        tokio::spawn(async move {
-            let association = &mut association;
-            match self {
-                Kind::Read => Reply::Read(association.read(class_0()).await),
-                Kind::DirectOperate => Reply::Command(
-                    association
-                        .operate(CommandMode::DirectOperate, crob())
-                        .await,
-                ),
-                Kind::SelectBeforeOperate => Reply::Command(
-                    association
-                        .operate(CommandMode::SelectBeforeOperate, crob())
-                        .await,
-                ),
-                Kind::ColdRestart => Reply::Restart(association.cold_restart().await),
-                Kind::EmptyResponse => Reply::Write(
-                    association
-                        .send_and_expect_empty_response(
-                            FunctionCode::ImmediateFreeze,
-                            immediate_freeze(),
-                        )
-                        .await,
-                ),
-                Kind::DeadBands => Reply::Write(association.write_dead_bands(dead_bands()).await),
-                Kind::TimeSync => {
-                    Reply::TimeSync(association.synchronize_time(TimeSyncProcedure::Lan).await)
-                }
-                Kind::AuthFile => Reply::AuthKey(
-                    association
-                        .get_file_auth_key(credentials())
-                        .await
-                        .map(u32::from),
-                ),
-                Kind::OpenFile => Reply::Open(
-                    association
-                        .open_file(
-                            OPEN_PATH,
-                            AuthKey::new(OPEN_AUTH_KEY),
-                            open_permissions(),
-                            OPEN_FILE_SIZE,
-                            FileMode::Append,
-                            OPEN_MAX_BLOCK_SIZE,
-                        )
-                        .await,
-                ),
-                Kind::CloseFile => {
-                    Reply::File(association.close_file(FileHandle::new(HANDLE)).await)
-                }
-                Kind::WriteFileBlock => Reply::File(
-                    association
-                        .write_file_block(FileHandle::new(HANDLE), final_block(), vec![1, 2, 3])
-                        .await,
-                ),
-                Kind::GetFileInfo => Reply::Info(
-                    association
-                        .get_file_info(INFO_PATH)
-                        .await
-                        .map(|info| (info.name, info.size)),
-                ),
-                Kind::ReadDirectory => Reply::Directory(
-                    association
-                        .read_directory(DIRECTORY_PATH, directory_config(), None)
-                        .await
-                        .map(|entries| entries.len()),
-                ),
-            }
-        })
-    }
-
     /// Make the same request as [`Self::spawn`] of the core harness's association
     pub(super) fn request(self, harness: &mut MasterHarness) -> Pending {
         match self {
@@ -779,12 +722,19 @@ fn malformed_fragments_from_other_outstations_do_not_extend_any_task_deadline() 
 // the session ends, or isn't failed at all, for each reason the driver ends a session with
 #[test]
 fn every_task_fails_with_the_reason_its_session_ends() {
-    let reset = IoFault::from(ErrorKind::ConnectionReset);
-    let reasons = [
+    let reasons = vec![
+        (EndReason::Disconnected, TaskErrorDetail::NoConnection),
         (EndReason::Disabled, TaskErrorDetail::Disabled),
         (EndReason::Shutdown, TaskErrorDetail::Shutdown),
-        (EndReason::Io(reset), TaskErrorDetail::Io(reset)),
     ];
+    // an I/O cause, which only std has
+    #[cfg(feature = "std")]
+    let reasons = {
+        let reset = crate::util::end::IoFault::from(std::io::ErrorKind::ConnectionReset);
+        let mut reasons = reasons;
+        reasons.push((EndReason::Io(reset), TaskErrorDetail::Io(reset)));
+        reasons
+    };
     for (reason, err) in reasons {
         for kind in KINDS {
             named_case(format!("{kind:?} {reason:?}"), || {
@@ -1243,570 +1193,3 @@ fn reading_group0_var0_sends_nothing() {
 }
 
 // ---------- on the Tokio driver ----------
-
-/// A master over the real link and transport whose association, with the fixed system time,
-/// reports its tasks to the returned queue
-async fn link_harness_with_fixed_time() -> (LinkHarness, AssocInfoEventQueue) {
-    let app = TestApp::new().time(TestTime::Fixed);
-    let events = app.assoc_events();
-    let harness = LinkHarness::create(master_config(), LinkErrorMode::Discard, app).await;
-    (harness, events)
-}
-
-/// Take the master's next request, which must go to `destination`, check its sequence and
-/// function code, and return it
-async fn next_link_request(
-    harness: &mut LinkHarness,
-    destination: EndpointAddress,
-    seq: u8,
-    function: FunctionCode,
-) -> Vec<u8> {
-    let request = harness.pop_request_to(destination).await;
-    assert_eq!(request[..2], [0xC0 | seq, function.as_u8()]);
-    request
-}
-
-/// Read `request` through `association`, as a task the test can wait for
-fn spawn_read(
-    association: AssociationHandle<TestApp>,
-    request: ReadRequest,
-) -> JoinHandle<Result<(), TaskError>> {
-    tokio::spawn(async move { association.read(request).await })
-}
-
-// catches a task completed once its response is handled, before the confirm the response asks for
-// is written, so a failed confirm write leaves it reported as a success. On the Tokio driver, which
-// does the write. Also catches a handle or driver that drops an argument of any kind of request,
-// or replaces it with a constant: the request must be the one the core harness sends
-#[tokio::test(start_paused = true)]
-async fn every_task_fails_with_an_io_error_when_its_confirm_write_fails() {
-    watchdog(async {
-        let err = IoFault::from(ErrorKind::BrokenPipe);
-        for kind in KINDS {
-            let (mut harness, mut events) = link_harness_with_fixed_time().await;
-            let reply = kind.spawn(harness.association.clone());
-            let request = harness.pop_request_to(OUTSTATION).await;
-            // what the core sends for the same arguments, without the handle and the driver
-            assert_eq!(request, start(kind).request, "{kind:?}");
-
-            let response = with_con(kind.first_response(&request));
-            harness.io.read(&fragment(OUTSTATION, &response));
-            harness.io.write_error(ErrorKind::BrokenPipe);
-
-            assert_eq!(
-                reply.await.unwrap(),
-                kind.failed(TaskErrorDetail::Io(err)),
-                "{kind:?}"
-            );
-            assert_eq!(
-                harness.session.await.unwrap().0,
-                RunError::Io(err),
-                "{kind:?}"
-            );
-            assert_eq!(
-                events.pop(),
-                [
-                    kind.start_event(),
-                    kind.failure_event(TaskErrorDetail::Io(err))
-                ],
-                "{kind:?}"
-            );
-        }
-    })
-    .await;
-}
-
-// catches a driver that doesn't end the session when the connection drops, or doesn't fail the
-// task in progress and the queued requests with the I/O error. On the Tokio driver, which reads
-// the connection
-#[tokio::test(start_paused = true)]
-async fn a_dropped_connection_fails_the_task_in_progress_and_the_queued_requests_with_its_error() {
-    watchdog(async {
-        let err = IoFault::from(ErrorKind::ConnectionReset);
-        let (mut harness, mut events) = LinkHarness::reporting().await;
-        let running = spawn_read(harness.association.clone(), class_0());
-        next_link_request(&mut harness, OUTSTATION, 0, FunctionCode::Read).await;
-        // queued directly, so that the receiver tells a completed promise from a dropped one
-        let (promise, queued) = Promise::one_shot();
-        harness
-            .association
-            .send_request(RequestMsg::Read(class_0(), promise))
-            .await
-            .unwrap();
-        barrier(&mut harness.master).await;
-
-        harness.io.read_error(ErrorKind::ConnectionReset);
-        let failed = Err(TaskErrorDetail::Io(err).into());
-        assert_eq!(running.await.unwrap(), failed);
-        assert_eq!(queued.await, Ok(failed));
-        assert_eq!(harness.session.await.unwrap().0, RunError::Io(err));
-        assert_eq!(
-            events.pop(),
-            [
-                Kind::Read.start_event(),
-                Kind::Read.failure_event(TaskErrorDetail::Io(err))
-            ]
-        );
-    })
-    .await;
-}
-
-// catches a driver that ends the session when a task fails, as a reader that reports a fragment
-// whose application header doesn't parse as a fault of the connection would. On the Tokio driver,
-// which reads the fragment
-#[tokio::test(start_paused = true)]
-async fn a_task_failed_by_a_malformed_fragment_leaves_the_session_running() {
-    watchdog(async {
-        let mut harness = LinkHarness::new().await;
-        let read = spawn_read(harness.association.clone(), class_0());
-        harness
-            .expect_request(0, &class_0_request(Sequence::new(0)))
-            .await;
-        harness.read(&fragment(OUTSTATION, MALFORMED[0])).await;
-        assert_eq!(read.await.unwrap(), Err(TaskErrorDetail::Transport.into()));
-
-        let read = spawn_read(harness.association.clone(), class_0());
-        harness
-            .expect_request(1, &class_0_request(Sequence::new(1)))
-            .await;
-        harness
-            .read(&fragment(OUTSTATION, &empty_response(Sequence::new(1))))
-            .await;
-        assert_eq!(read.await.unwrap(), Ok(()));
-        assert!(!harness.session.is_finished());
-    })
-    .await;
-}
-
-// catches a driver that doesn't report a refused association or poll to the handle that asked
-// for it, or doesn't remove the association a handle asks it to, and a handle that removes another
-// association than its own. On the Tokio driver, which takes these messages from the handles
-#[tokio::test(start_paused = true)]
-async fn the_driver_adds_and_removes_associations_as_the_handles_ask() {
-    watchdog(async {
-        for via_association in [false, true] {
-            let harness = LinkHarness::new().await;
-            let duplicate = harness
-                .master
-                .add_association(OUTSTATION, AssociationConfig::quiet(), TestApp::new())
-                .await;
-            assert_eq!(
-                duplicate.err(),
-                Some(AssociationErrorDetail::DuplicateAddress(OUTSTATION).into())
-            );
-
-            let stale = harness.association.clone();
-            if via_association {
-                harness.association.clone().remove().await.unwrap();
-            } else {
-                harness.master.remove_association(OUTSTATION).await.unwrap();
-            }
-            let err = TaskErrorDetail::NoSuchAssociation(OUTSTATION);
-            assert_eq!(
-                stale.read(class_0()).await,
-                Err(err.into()),
-                "{via_association}"
-            );
-            let poll = stale.add_poll(class_0(), Duration::from_secs(1)).await;
-            assert_eq!(
-                poll.err(),
-                Some(PollErrorDetail::NoSuchAssociation(OUTSTATION).into()),
-                "{via_association}"
-            );
-        }
-    })
-    .await;
-}
-
-// catches a shutdown, here when the last handle is dropped, that drops the promises of the task in
-// progress, of the requests its association queued, or of the file reader, instead of failing
-// them with `Shutdown`. On the Tokio driver, which ends the session and drains its queue
-#[tokio::test(start_paused = true)]
-async fn running_and_queued_tasks_complete_their_promises_on_shutdown() {
-    watchdog(async {
-        let (mut harness, mut events) = LinkHarness::reporting().await;
-
-        // tasks queued directly, so that no requester holds a handle to the master and the
-        // receivers tell a completed promise from a dropped one
-        let (promise, running) = Promise::one_shot();
-        harness
-            .association
-            .send_request(RequestMsg::Operate(
-                CommandMode::DirectOperate,
-                crob(),
-                promise,
-            ))
-            .await
-            .unwrap();
-        next_link_request(&mut harness, OUTSTATION, 0, FunctionCode::DirectOperate).await;
-
-        let (promise, queued_command) = Promise::one_shot();
-        harness
-            .association
-            .send_request(RequestMsg::Operate(
-                CommandMode::SelectBeforeOperate,
-                crob(),
-                promise,
-            ))
-            .await
-            .unwrap();
-        let (promise, queued_read) = Promise::one_shot();
-        harness
-            .association
-            .send_request(RequestMsg::Read(class_0(), promise))
-            .await
-            .unwrap();
-        let (promise, queued_link_status) = Promise::one_shot();
-        harness
-            .association
-            .send_request(RequestMsg::CheckLinkStatus(promise))
-            .await
-            .unwrap();
-        let reader = RecordingReader::default();
-        harness
-            .association
-            .read_file(
-                "f.txt",
-                FileReadConfig::default(),
-                reader.clone().into(),
-                None,
-            )
-            .await
-            .unwrap();
-        barrier(&mut harness.master).await;
-
-        let LinkHarness {
-            master,
-            association,
-            session,
-            ..
-        } = harness;
-        drop(association);
-        drop(master);
-        assert_eq!(
-            session.await.unwrap().0,
-            RunError::Stop(StopReason::Shutdown)
-        );
-
-        let shutdown = Err(TaskErrorDetail::Shutdown.into());
-        assert_eq!(running.await, Ok(shutdown));
-        assert_eq!(queued_command.await, Ok(shutdown));
-        assert_eq!(queued_read.await, Ok(Err(TaskErrorDetail::Shutdown.into())));
-        assert_eq!(
-            queued_link_status.await,
-            Ok(Err(TaskErrorDetail::Shutdown.into()))
-        );
-        assert_eq!(
-            reader.pop(),
-            [ReaderEvent::Aborted(TaskErrorDetail::Shutdown.into())]
-        );
-        assert_eq!(
-            events.pop(),
-            [
-                AssocInfoEvent::TaskStart(
-                    TaskType::Command,
-                    FunctionCode::DirectOperate,
-                    Sequence::new(0)
-                ),
-                AssocInfoEvent::TaskFailure(TaskType::Command, TaskErrorDetail::Shutdown.into()),
-            ]
-        );
-    })
-    .await;
-}
-
-// catches a completion that fails when its requester has gone away, as one that panics on an
-// abandoned receiver would: the session would end in a panic instead of shutting down. On the
-// Tokio driver, whose promises complete the requesters
-#[tokio::test(start_paused = true)]
-async fn the_last_handle_dropped_after_the_requester_went_away_shuts_the_session_down() {
-    watchdog(async {
-        let (mut harness, mut events) = LinkHarness::reporting().await;
-        let read = spawn_read(harness.association.clone(), class_0());
-        next_link_request(&mut harness, OUTSTATION, 0, FunctionCode::Read).await;
-        // the requester holds a handle to the master, so it goes away first
-        read.abort();
-        assert_eq!(read.await.err().map(|err| err.is_cancelled()), Some(true));
-
-        let LinkHarness {
-            master,
-            association,
-            session,
-            ..
-        } = harness;
-        drop(association);
-        drop(master);
-        assert_eq!(
-            session.await.unwrap().0,
-            RunError::Stop(StopReason::Shutdown)
-        );
-        assert_eq!(
-            events.pop(),
-            [
-                Kind::Read.start_event(),
-                Kind::Read.failure_event(TaskErrorDetail::Shutdown)
-            ]
-        );
-    })
-    .await;
-}
-
-// catches a shutdown observed around the whole task, which drops a callback in progress
-#[tokio::test(start_paused = true)]
-async fn shutdown_lets_a_pending_end_fragment_complete_before_the_session_ends() {
-    watchdog(async {
-        let mut harness = LinkHarness::new().await;
-        let (entered_tx, entered) = tokio::sync::oneshot::channel();
-        let (open, gate) = tokio::sync::oneshot::channel();
-        let (finished_tx, mut finished) = tokio::sync::oneshot::channel();
-        let gate = Gate {
-            entered: entered_tx,
-            gate,
-            finished: finished_tx,
-        };
-        let association = harness
-            .master
-            .add_association(OTHER, AssociationConfig::quiet(), TestApp::new().gate(gate))
-            .await
-            .unwrap();
-
-        let read = spawn_read(association, class_0());
-        next_link_request(&mut harness, OTHER, 0, FunctionCode::Read).await;
-        harness
-            .read(&fragment(
-                OTHER,
-                &read_fragment(Sequence::new(0), true, true, false),
-            ))
-            .await;
-        entered.await.unwrap();
-
-        harness.master.shutdown();
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert!(!harness.session.is_finished());
-
-        open.send(()).unwrap();
-        assert_eq!(
-            harness.session.await.unwrap().0,
-            RunError::Stop(StopReason::Shutdown)
-        );
-        assert_eq!(finished.try_recv(), Ok(()));
-        // the final response needed no confirm, so the read completed before shutdown was seen
-        assert_eq!(read.await.unwrap(), Ok(()));
-    })
-    .await;
-}
-
-// catches an unraced write, which stalls the task forever, and a race that reports a link error
-#[tokio::test(start_paused = true)]
-async fn shutdown_during_a_stalled_write_ends_the_session_without_a_link_error() {
-    watchdog(async {
-        let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
-        let mut task = MasterTask::new(
-            Enabled::Yes,
-            ReceiveConfig::stream(LinkErrorMode::Close),
-            MasterChannelConfig::new(MasterConfig::new(EndpointAddress::raw(1))),
-            rx,
-        );
-        // smaller than any request, so the first write stalls
-        let (stream, _peer) = tokio::io::duplex(4);
-        let mut phys = PhysLayer::duplex(stream);
-        let run = tokio::spawn(async move {
-            let err = task.run(&mut phys, None).await;
-            task.finish().await;
-            err
-        });
-
-        let association = master
-            .add_association(OUTSTATION, AssociationConfig::quiet(), TestApp::new())
-            .await
-            .unwrap();
-        let read = spawn_read(association, class_0());
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        assert!(!run.is_finished());
-
-        master.shutdown();
-        assert_eq!(run.await.unwrap(), RunError::Stop(StopReason::Shutdown));
-        assert_eq!(read.await.unwrap(), Err(TaskErrorDetail::Shutdown.into()));
-    })
-    .await;
-}
-
-// catches resetting the associations before draining the request queue: the read still in the
-// queue would be aborted after the one already handed to its association
-#[tokio::test(start_paused = true)]
-async fn shutdown_fails_queued_requests_before_those_of_the_associations() {
-    watchdog(async {
-        let mut harness = LinkHarness::new().await;
-        let running = spawn_read(harness.association.clone(), class_0());
-        next_link_request(&mut harness, OUTSTATION, 0, FunctionCode::Read).await;
-
-        let aborted = Arc::new(Mutex::new(Vec::new()));
-        let association = harness.association.clone();
-        let read_file = |tag| {
-            let reader = TestFileReader::Tagged(tag, aborted.clone());
-            let association = association.clone();
-            async move {
-                association
-                    .read_file("f.txt", FileReadConfig::default(), reader, None)
-                    .await
-                    .unwrap()
-            }
-        };
-        // waits behind the running read in its association's queue
-        read_file('a').await;
-        barrier(&mut harness.master).await;
-        // still in the request queue when the shutdown is seen: queuing it doesn't yield
-        read_file('q').await;
-        harness.master.shutdown();
-
-        assert_eq!(
-            harness.session.await.unwrap().0,
-            RunError::Stop(StopReason::Shutdown)
-        );
-        let shutdown: FileError = TaskErrorDetail::Shutdown.into();
-        assert_eq!(*aborted.lock().unwrap(), [('q', shutdown), ('a', shutdown)]);
-        assert_eq!(
-            running.await.unwrap(),
-            Err(TaskErrorDetail::Shutdown.into())
-        );
-    })
-    .await;
-}
-
-// catches a directory read drained from the request queue at shutdown whose caller doesn't get
-// `Shutdown`, as when the handle reports the dropped reply as another error
-#[tokio::test(start_paused = true)]
-async fn a_directory_read_drained_at_shutdown_fails_with_the_shutdown() {
-    watchdog(async {
-        let mut harness = LinkHarness::new().await;
-        barrier(&mut harness.master).await;
-
-        let association = harness.association.clone();
-        let mut read = pin!(association.read_directory("dir", DirReadConfig::default(), None));
-        // queued, and waiting for its reply: still in the request queue when the shutdown is seen
-        assert!(poll_once(read.as_mut()).is_pending());
-        harness.master.shutdown();
-
-        assert_eq!(
-            harness.session.await.unwrap().0,
-            RunError::Stop(StopReason::Shutdown)
-        );
-        let entries = read.await.map(|entries| entries.len());
-        assert_eq!(entries, Err(TaskErrorDetail::Shutdown.into()));
-    })
-    .await;
-}
-
-// catches a session that only observes shutdown while waiting or writing: the second read, queued
-// with the first, would start after the first one's callback requested shutdown
-#[tokio::test(start_paused = true)]
-async fn a_shutdown_requested_by_a_task_callback_starts_no_other_task() {
-    watchdog(async {
-        let mut harness = LinkHarness::new().await;
-        let app = TestApp::new().shutdown_on_failure(harness.master.clone());
-        let mut events = app.assoc_events();
-        let other = harness
-            .master
-            .add_association(OTHER, AssociationConfig::quiet(), app)
-            .await
-            .unwrap();
-        let _running = spawn_read(harness.association.clone(), class_0());
-        next_link_request(&mut harness, OUTSTATION, 0, FunctionCode::Read).await;
-        // neither can be formatted, so the first fails without waiting. Both wait in the other
-        // association's queue for the running read
-        let _reads = tokio::spawn(async move {
-            let read = || other.read(ReadRequest::new().add_all_objects(Variation::Group0(0)));
-            tokio::join!(read(), read())
-        });
-        tokio::task::yield_now().await;
-        barrier(&mut harness.master).await;
-
-        harness
-            .read(&fragment(OUTSTATION, &empty_response(Sequence::new(0))))
-            .await;
-        assert_eq!(
-            harness.session.await.unwrap().0,
-            RunError::Stop(StopReason::Shutdown)
-        );
-        let starts: Vec<_> = events
-            .pop()
-            .into_iter()
-            .filter(|event| matches!(event, AssocInfoEvent::TaskStart(..)))
-            .collect();
-        assert_eq!(
-            starts,
-            [AssocInfoEvent::TaskStart(
-                TaskType::UserRead,
-                FunctionCode::Read,
-                Sequence::new(0)
-            )]
-        );
-    })
-    .await;
-}
-
-// catches a session that ends with the link error after the failed task's callback requested
-// shutdown: the queued read would fail with the link error, and the connection would report a
-// disconnect and wait to reconnect before shutting down
-#[tokio::test(start_paused = true)]
-async fn a_shutdown_requested_as_the_link_fails_ends_the_session_with_shutdown() {
-    watchdog(async {
-        let mut harness = LinkHarness::new().await;
-        let app = TestApp::new().shutdown_on_failure(harness.master.clone());
-        let other = harness
-            .master
-            .add_association(OTHER, AssociationConfig::quiet(), app)
-            .await
-            .unwrap();
-        let _poll = other
-            .add_poll(class_0(), Duration::from_secs(1))
-            .await
-            .unwrap();
-        next_link_request(&mut harness, OTHER, 0, FunctionCode::Read).await;
-        let queued = spawn_read(harness.association.clone(), class_0());
-        barrier(&mut harness.master).await;
-
-        harness.io.read_error(ErrorKind::ConnectionReset);
-        assert_eq!(
-            harness.session.await.unwrap().0,
-            RunError::Stop(StopReason::Shutdown)
-        );
-        assert_eq!(queued.await.unwrap(), Err(TaskErrorDetail::Shutdown.into()));
-    })
-    .await;
-}
-
-// catches a session that checks for shutdown only after scheduling: the scheduler would ask for
-// the time to prepare the queued time sync after the read's callback requested shutdown
-#[tokio::test(start_paused = true)]
-async fn a_shutdown_requested_by_a_task_callback_runs_no_scheduler_callback() {
-    watchdog(async {
-        let mut harness = LinkHarness::new().await;
-        let time_requests = Arc::new(AtomicUsize::new(0));
-        let app = TestApp::new()
-            .time(TestTime::None(time_requests.clone()))
-            .shutdown_on_failure(harness.master.clone());
-        let association = harness
-            .master
-            .add_association(OTHER, AssociationConfig::quiet(), app)
-            .await
-            .unwrap();
-        let read = spawn_read(association.clone(), class_0());
-        next_link_request(&mut harness, OTHER, 0, FunctionCode::Read).await;
-        // waits behind the read, which times out
-        let sync =
-            tokio::spawn(async move { association.synchronize_time(TimeSyncProcedure::Lan).await });
-
-        assert_eq!(
-            harness.session.await.unwrap().0,
-            RunError::Stop(StopReason::Shutdown)
-        );
-        assert_eq!(
-            read.await.unwrap(),
-            Err(TaskErrorDetail::ResponseTimeout.into())
-        );
-        assert_eq!(sync.await.unwrap(), Err(TaskErrorDetail::Shutdown.into()));
-        assert_eq!(time_requests.load(Ordering::SeqCst), 0);
-    })
-    .await;
-}

@@ -186,10 +186,8 @@ pub trait ReadHandler {
 /// Name it as [`MasterApplication::RequestReader`](crate::master::MasterApplication::RequestReader)
 /// or [`MasterApplication::FileReader`](crate::master::MasterApplication::FileReader) when the
 /// application doesn't read with a reader of its own. It has no values, so no request can take
-/// one: [`AssociationHandle::read_with`](crate::master::AssociationHandle::read_with) or
-/// [`AssociationHandle::read_file`](crate::master::AssociationHandle::read_file) can't be called.
-/// [`AssociationHandle::read_directory`](crate::master::AssociationHandle::read_directory) still
-/// works, since it needs no reader.
+/// one: neither a read with a reader of its own nor a file read can be made. A directory read
+/// still works, since it needs no reader.
 #[derive(Copy, Clone, Debug)]
 pub enum NoReader {}
 

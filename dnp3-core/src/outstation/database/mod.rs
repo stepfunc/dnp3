@@ -579,11 +579,10 @@ impl From<AttrDefErrorDetail> for AttrDefError {
 
 /// The points, events and attributes of an outstation
 ///
-/// An [`OutstationBuilder`](crate::outstation::OutstationBuilder) creates it from a
-/// [`DatabaseConfig`]; add its points with
-/// [`OutstationBuilder::database`](crate::outstation::OutstationBuilder::database), then change it
-/// through the outstation's [`DatabaseHandle`] in transactions. It has no public constructor, so a
-/// transaction can't replace the outstation's database with another.
+/// A [`DatabaseOwner`] creates it from a [`DatabaseConfig`] and lends it, to add its points, and the
+/// outstation then accesses it through a [`DatabaseAccess`], such as a handle that other tasks
+/// change it through in transactions. It has no public constructor, so a transaction can't
+/// replace the outstation's database with another.
 pub struct Database {
     pub(crate) inner: details::database::Database,
     max_read_selection: u16,
@@ -672,11 +671,11 @@ impl Database {
     /// drop undelivered data on disconnect. Standard outstations should not use it.
     ///
     /// ```no_run
-    /// use dnp3::master::EventClasses;
-    /// use dnp3::outstation::database::DatabaseHandle;
+    /// use dnp3_core::master::EventClasses;
+    /// use dnp3_core::outstation::database::DatabaseAccess;
     ///
-    /// fn discard_class_2(handle: &mut DatabaseHandle) {
-    ///     handle.transaction(|db| db.discard_unselected_events(EventClasses::new(false, true, false)));
+    /// fn discard_class_2<D: DatabaseAccess>(database: &mut D) {
+    ///     database.with_database(|db| db.discard_unselected_events(EventClasses::new(false, true, false)));
     /// }
     /// ```
     pub fn discard_unselected_events(&mut self, classes: EventClasses) -> ClassCount {
@@ -808,8 +807,8 @@ pub(crate) fn select_read<D: DatabaseAccess>(db: &mut D, headers: &HeaderCollect
 /// Callbacks that change the database, such as
 /// [`OutstationApplication::operate_crob`](crate::outstation::OutstationApplication::operate_crob),
 /// receive it as `&mut impl DatabaseAccess`, so a helper written against this trait works there,
-/// inside [`DatabaseHandle::transaction`] (through [`Database`]'s implementation), and on a
-/// [`DatabaseHandle`].
+/// on a [`Database`] lent by a transaction, and on whatever else gives access to the database,
+/// such as a [`DatabaseOwner`].
 pub trait DatabaseAccess {
     /// Run `func` with exclusive access to the database
     ///

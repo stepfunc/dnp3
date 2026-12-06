@@ -640,6 +640,13 @@ mod test {
     }
 
     #[test]
+    fn a_task_failed_by_a_lost_connection_is_no_connection() {
+        let err = TaskError(TaskErrorDetail::from(EndReason::Disconnected));
+        assert_eq!(err.kind(), TaskErrorKind::NoConnection);
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
     fn a_task_failed_by_an_io_error_is_no_connection() {
         let err = TaskError(TaskErrorDetail::Io(IoFault::from(
             std::io::ErrorKind::ConnectionReset,

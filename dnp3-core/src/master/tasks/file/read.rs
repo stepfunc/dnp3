@@ -371,8 +371,9 @@ mod tests {
     use crate::app::parse::options::ParseOptions;
     use crate::app::parse::parser::ParsedFragment;
     use crate::app::{FileType, Group70Var4, Group70Var5, Group70Var7, Timestamp};
-    use crate::master::promise::Promise;
+    use crate::master::test_fixtures::test_result;
     use crate::master::{DirReadConfig, NoReader};
+    use crate::util::test_support::ready_now;
 
     const HANDLE: u32 = 7;
 
@@ -411,50 +412,53 @@ mod tests {
 
     // catches a directory read that reads with the application's file reader, which an
     // application without one can't supply, or whose own reader isn't given the blocks
-    #[tokio::test]
-    async fn a_directory_read_needs_no_file_reader_of_the_application() {
-        let entry = Group70Var7 {
-            file_type: FileType::File,
-            file_size: 3,
-            time_of_creation: Timestamp::new(1),
-            permissions: Permissions::default(),
-            request_id: 0,
-            file_name: "f.txt",
-        };
-        let mut buffer = [0; 64];
-        let mut cursor = WriteCursor::new(&mut buffer);
-        entry.write(&mut cursor).unwrap();
-        let entries = cursor.written().to_vec();
+    // every callback is ready at once, so one poll runs the test
+    #[test]
+    fn a_directory_read_needs_no_file_reader_of_the_application() {
+        ready_now(async {
+            let entry = Group70Var7 {
+                file_type: FileType::File,
+                file_size: 3,
+                time_of_creation: Timestamp::new(1),
+                permissions: Permissions::default(),
+                request_id: 0,
+                file_name: "f.txt",
+            };
+            let mut buffer = [0; 64];
+            let mut cursor = WriteCursor::new(&mut buffer);
+            entry.write(&mut cursor).unwrap();
+            let entries = cursor.written().to_vec();
 
-        let (promise, mut reply) = Promise::one_shot();
-        let reader = FileReaderType::directory(promise);
-        let mut task: FileReadTask<NoReader, _> = FileReadTask::start(
-            "dir".to_string(),
-            DirReadConfig::default().into(),
-            reader,
-            None,
-        );
+            let (sink, reply) = test_result();
+            let reader = FileReaderType::directory(sink);
+            let mut task: FileReadTask<NoReader, _> = FileReadTask::start(
+                "dir".to_string(),
+                DirReadConfig::default().into(),
+                reader,
+                None,
+            );
 
-        let opened = respond(&mut task, &status(0)).await;
-        assert!(matches!(opened, Ok(Step::Next)));
-        let block = Group70Var5 {
-            file_handle: HANDLE,
-            block_number: 0x8000_0000,
-            file_data: &entries,
-        };
-        let read = respond(&mut task, &response(&block)).await;
-        assert!(matches!(read, Ok(Step::Next)));
-        let closed = respond(&mut task, &status(0)).await;
-        assert!(matches!(closed, Ok(Step::Done(()))));
-        task.complete(Ok(()));
+            let opened = respond(&mut task, &status(0)).await;
+            assert!(matches!(opened, Ok(Step::Next)));
+            let block = Group70Var5 {
+                file_handle: HANDLE,
+                block_number: 0x8000_0000,
+                file_data: &entries,
+            };
+            let read = respond(&mut task, &response(&block)).await;
+            assert!(matches!(read, Ok(Step::Next)));
+            let closed = respond(&mut task, &status(0)).await;
+            assert!(matches!(closed, Ok(Step::Done(()))));
+            task.complete(Ok(()));
 
-        let names: Vec<String> = reply
-            .try_recv()
-            .unwrap()
-            .unwrap()
-            .into_iter()
-            .map(|info| info.name)
-            .collect();
-        assert_eq!(names, ["f.txt"]);
+            let names: Vec<String> = reply
+                .try_recv()
+                .unwrap()
+                .unwrap()
+                .into_iter()
+                .map(|info| info.name)
+                .collect();
+            assert_eq!(names, ["f.txt"]);
+        });
     }
 }

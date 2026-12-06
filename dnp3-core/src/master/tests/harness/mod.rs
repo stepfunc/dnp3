@@ -4,11 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::link::EndpointAddress;
 use core::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-
-use tokio::sync::oneshot;
 
 use crate::app::measurement::{
     AnalogInput, AnalogInputDeadBand, BinaryInput, DoubleBitBinaryInput,
@@ -17,11 +16,14 @@ use crate::app::{FunctionCode, ResponseHeader, Sequence, Timestamp};
 use crate::master::test_fixtures::SYSTEM_TIME;
 use crate::master::tests::file::RecordingReader;
 use crate::master::{
-    FileAction, FileError, FileReader, HeaderInfo, MasterApplication, MasterChannel, ReadHandler,
-    ReadType, TaskError, TaskType,
+    FileAction, FileError, FileReader, HeaderInfo, MasterApplication, ReadHandler, ReadType,
+    TaskError, TaskType,
 };
 
 pub(crate) mod requests;
+
+/// the address of a second outstation, for tests with two associations
+pub(crate) const OTHER: EndpointAddress = EndpointAddress::raw(2048);
 
 /// A ReadHandler callback, in the order the handler received it
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -206,21 +208,12 @@ pub(crate) enum TestTime {
     None(Arc<AtomicUsize>),
 }
 
-/// An `end_fragment` that signals `entered`, waits for `gate`, then signals `finished`
-pub(crate) struct Gate {
-    pub(crate) entered: oneshot::Sender<()>,
-    pub(crate) gate: oneshot::Receiver<()>,
-    pub(crate) finished: oneshot::Sender<()>,
-}
-
 /// The application of the tests' associations: it records its callbacks, and the tests that need it
-/// change how it tells the time, hold up an `end_fragment`, or shut the master down when a task fails
+/// change how it tells the time
 pub(crate) struct TestApp {
     read: ReadEventHandler,
     info: Arc<Mutex<Vec<AssocInfoEvent>>>,
     time: TestTime,
-    gate: Option<Gate>,
-    shutdown_on_failure: Option<MasterChannel<TestApp>>,
 }
 
 impl TestApp {
@@ -229,8 +222,6 @@ impl TestApp {
             read: ReadEventHandler::new(),
             info: Default::default(),
             time: TestTime::Clock,
-            gate: None,
-            shutdown_on_failure: None,
         }
     }
 
@@ -253,22 +244,6 @@ impl TestApp {
         self
     }
 
-    /// Hold up the first `end_fragment` at `gate`
-    pub(crate) fn gate(self, gate: Gate) -> Self {
-        Self {
-            gate: Some(gate),
-            ..self
-        }
-    }
-
-    /// Shut `master` down when a task fails
-    pub(crate) fn shutdown_on_failure(self, master: MasterChannel<TestApp>) -> Self {
-        Self {
-            shutdown_on_failure: Some(master),
-            ..self
-        }
-    }
-
     fn push(&mut self, event: AssocInfoEvent) {
         self.info.lock().unwrap().push(event);
         if let Some(log) = &self.read.log {
@@ -286,13 +261,12 @@ impl ReadHandler for TestApp {
         self.read.begin_fragment(read_type, header)
     }
 
-    async fn end_fragment(&mut self, read_type: ReadType, header: ResponseHeader) {
-        self.read.end_fragment(read_type, header).await;
-        if let Some(gate) = self.gate.take() {
-            gate.entered.send(()).unwrap();
-            gate.gate.await.unwrap();
-            gate.finished.send(()).unwrap();
-        }
+    fn end_fragment(
+        &mut self,
+        read_type: ReadType,
+        header: ResponseHeader,
+    ) -> impl Future<Output = ()> {
+        self.read.end_fragment(read_type, header)
     }
 
     fn handle_binary_input(
@@ -353,9 +327,6 @@ impl MasterApplication for TestApp {
 
     fn on_task_fail(&mut self, task_type: TaskType, error: TaskError) {
         self.push(AssocInfoEvent::TaskFailure(task_type, error));
-        if let Some(master) = &self.shutdown_on_failure {
-            master.shutdown();
-        }
     }
 
     fn on_unsolicited_response(&mut self, is_duplicate: bool, seq: Sequence) {
@@ -367,11 +338,6 @@ impl MasterApplication for TestApp {
 pub(crate) enum TestFileReader {
     /// records what it's told
     Recording(RecordingReader),
-    /// records what it's told, holding the first block it receives until the sender of its
-    /// receiver sends or is dropped
-    Held(RecordingReader, Option<oneshot::Receiver<()>>),
-    /// records its tag in a shared list when it's aborted
-    Tagged(char, Arc<Mutex<Vec<(char, FileError)>>>),
 }
 
 impl From<RecordingReader> for TestFileReader {
@@ -383,41 +349,25 @@ impl From<RecordingReader> for TestFileReader {
 impl FileReader for TestFileReader {
     fn opened(&mut self, size: u32) -> FileAction {
         match self {
-            Self::Recording(reader) | Self::Held(reader, _) => reader.opened(size),
-            Self::Tagged(..) => FileAction::Continue,
+            Self::Recording(reader) => reader.opened(size),
         }
     }
 
     async fn block_received(&mut self, block_num: u32, data: &[u8]) -> FileAction {
         match self {
             Self::Recording(reader) => reader.block_received(block_num, data).await,
-            Self::Held(reader, release) => {
-                if let Some(release) = release.take() {
-                    // released either way
-                    drop(release.await);
-                }
-                reader.block_received(block_num, data).await
-            }
-            Self::Tagged(..) => FileAction::Continue,
         }
     }
 
     fn aborted(&mut self, err: FileError) {
         match self {
-            Self::Recording(reader) | Self::Held(reader, _) => reader.aborted(err),
-            Self::Tagged(tag, aborts) => aborts.lock().unwrap().push((*tag, err)),
+            Self::Recording(reader) => reader.aborted(err),
         }
     }
 
     fn completed(&mut self) {
         match self {
-            Self::Recording(reader) | Self::Held(reader, _) => reader.completed(),
-            Self::Tagged(..) => {}
+            Self::Recording(reader) => reader.completed(),
         }
     }
-}
-
-/// Every message sent to `master` before this returns has been processed by the master task
-pub(crate) async fn barrier<A: MasterApplication>(master: &mut MasterChannel<A>) {
-    master.get_decode_level().await.unwrap();
 }

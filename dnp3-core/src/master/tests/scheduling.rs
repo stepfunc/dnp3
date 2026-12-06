@@ -41,26 +41,23 @@
 //! segments only those layers tell apart, and polls and an association managed through their
 //! handles, whose messages the driver gives the core with the time each arrived.
 
+use crate::master::tests::harness::OTHER;
+use crate::master::tests::outcomes::OUTSTATION;
+use crate::util::test_support::named_case;
 use core::time::Duration;
 
-use tokio::time::Instant;
-
-use crate::app::{FunctionCode, Iin, Iin1, Iin2, Period, Sequence, Timeout, Variation};
-use crate::link::{test_data, EndpointAddress};
+use crate::app::{Iin, Iin1, Iin2, Period, Sequence, Timeout, Variation};
+use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
 use crate::master::poll::PollId;
 use crate::master::session::core_harness::{create_association_as_configured, MasterHarness};
 use crate::master::test_fixtures::Slot;
-use crate::master::tests::harness::link::{
-    fragment, header_only, segment, LinkHarness, LINK_STATUS, OTHER, OUTSTATION,
-    REQUEST_LINK_STATUS,
-};
 use crate::master::tests::harness::requests::{
-    class, class_scan_request, empty_response, empty_response_custom_iin, unsol_null,
+    class, class_scan_request, empty_response_custom_iin,
 };
 use crate::master::tests::harness::{TestApp, TestTime};
 use crate::master::{Classes, ReadRequest, TaskError};
-use crate::util::test_support::{named_case, watchdog, Sent as Transmitted};
+use crate::util::test_support::Sent as Transmitted;
 
 /// Two outstations on one link
 const A: EndpointAddress = OUTSTATION;
@@ -88,11 +85,6 @@ enum Sent {
 fn read(destination: EndpointAddress, classes: Classes) -> Sent {
     let request = class_scan_request(classes, Sequence::new(0));
     Sent::Request(destination, request[1..].to_vec())
-}
-
-/// A confirm sent to `destination`
-fn confirm(destination: EndpointAddress) -> Sent {
-    Sent::Request(destination, vec![FunctionCode::Confirm.as_u8()])
 }
 
 /// An association config with a response timeout and nothing to do on startup
@@ -501,168 +493,6 @@ fn the_default_keep_alive_requests_link_status_after_60_seconds() {
     let mut harness = Harness::new(config);
 
     harness.expect_at(secs(60), Sent::LinkStatus(A));
-}
-
-/// What the master wrote next over `harness`'s connection, and when since `start`
-async fn next_frame(harness: &mut LinkHarness, start: Instant) -> (Duration, Sent) {
-    // link control bytes sent by the master (DIR = 1, PRM = 1)
-    const MASTER_USER_DATA: u8 = 0xC4;
-    const MASTER_REQUEST_LINK_STATUS: u8 = 0xC9;
-
-    let frame = harness.pop_write().await;
-    let destination = EndpointAddress::raw(u16::from_le_bytes([frame[4], frame[5]]));
-    let sent = match frame[3] {
-        MASTER_REQUEST_LINK_STATUS => Sent::LinkStatus(destination),
-        MASTER_USER_DATA => {
-            let (_, data) = test_data::user_data(&frame).expect("a frame without data");
-            Sent::Request(destination, data[1..].to_vec())
-        }
-        control => panic!("unexpected link control: {control:#04X}"),
-    };
-    (start.elapsed(), sent)
-}
-
-// catches a keep-alive period restarted by input the master can't use, or not restarted by a
-// link-layer message it receives: these are frames and segments only the real link and transport
-// layers tell apart
-#[tokio::test(start_paused = true)]
-async fn responses_and_link_layer_messages_from_the_outstation_restart_the_keep_alive_period() {
-    watchdog(async {
-        let mut harness =
-            LinkHarness::with_association(keep_alive(1, secs(10)), TestApp::new()).await;
-        let start = Instant::now();
-
-        // an unsolicited response, which the master confirms
-        tokio::time::advance(secs(7)).await;
-        harness
-            .read(&fragment(A, &unsol_null(Sequence::new(0), false)))
-            .await;
-        assert_eq!(next_frame(&mut harness, start).await, (secs(7), confirm(A)));
-        assert_eq!(
-            next_frame(&mut harness, start).await,
-            (secs(17), Sent::LinkStatus(A))
-        );
-        harness.read(&header_only(A, LINK_STATUS)).await;
-
-        // the response to a user read
-        tokio::time::advance(secs(3)).await;
-        let association = harness.association.clone();
-        let user_read = tokio::spawn(async move {
-            association
-                .read(ReadRequest::new().add_classes(class(0)))
-                .await
-        });
-        assert_eq!(
-            next_frame(&mut harness, start).await,
-            (secs(20), read(A, class(0)))
-        );
-        harness
-            .read(&fragment(A, &empty_response(Sequence::new(0))))
-            .await;
-        assert_eq!(user_read.await.unwrap(), Ok(()));
-        assert_eq!(
-            next_frame(&mut harness, start).await,
-            (secs(30), Sent::LinkStatus(A))
-        );
-        harness.read(&header_only(A, LINK_STATUS)).await;
-
-        // a link-layer request, which the link layer answers
-        tokio::time::advance(secs(4)).await;
-        harness.read(&header_only(A, REQUEST_LINK_STATUS)).await;
-        let reply = harness.pop_write().await;
-        assert_eq!(reply[3..8], [0x8B, 0x00, 0x04, 0x01, 0x00]);
-        assert_eq!(
-            next_frame(&mut harness, start).await,
-            (secs(44), Sent::LinkStatus(A))
-        );
-        harness.read(&header_only(A, LINK_STATUS)).await;
-
-        // a malformed fragment doesn't count
-        tokio::time::advance(secs(5)).await;
-        harness.read(&fragment(A, &[0xC0, 0x81, 0x00])).await;
-        assert_eq!(
-            next_frame(&mut harness, start).await,
-            (secs(54), Sent::LinkStatus(A))
-        );
-        harness.read(&header_only(A, LINK_STATUS)).await;
-
-        // nor does a first segment that doesn't complete a fragment
-        tokio::time::advance(secs(5)).await;
-        let data = empty_response(Sequence::new(0));
-        harness.read(&segment(A, true, false, 0, &data)).await;
-        assert_eq!(
-            next_frame(&mut harness, start).await,
-            (secs(64), Sent::LinkStatus(A))
-        );
-    })
-    .await;
-}
-
-// catches a driver that doesn't pass a poll's messages from its handle to the core as they are, or
-// gives the core a message with the time its wait for messages began rather than when the message
-// arrived: the tests above add, demand and remove polls on the core directly
-#[tokio::test(start_paused = true)]
-async fn polls_are_added_demanded_and_removed_through_their_handles() {
-    watchdog(async {
-        let mut harness = LinkHarness::new().await;
-        let start = Instant::now();
-
-        // added 3 s into the driver's wait for a message, so it first runs at 13 s, not 10 s
-        tokio::time::advance(secs(3)).await;
-        let request = ReadRequest::new().add_classes(class(1));
-        let poll = harness
-            .association
-            .add_poll(request, secs(10))
-            .await
-            .unwrap();
-        assert_eq!(
-            next_frame(&mut harness, start).await,
-            (secs(13), read(A, class(1)))
-        );
-        harness
-            .read(&fragment(A, &empty_response(Sequence::new(0))))
-            .await;
-
-        tokio::time::advance(secs(3)).await;
-        poll.demand().await.unwrap();
-        assert_eq!(
-            next_frame(&mut harness, start).await,
-            (secs(16), read(A, class(1)))
-        );
-        harness
-            .read(&fragment(A, &empty_response(Sequence::new(1))))
-            .await;
-
-        poll.remove().await.unwrap();
-        harness.expect_silence_for(secs(100)).await;
-    })
-    .await;
-}
-
-// catches a driver that gives the core an association added through the channel with the time its
-// wait for messages began, so the association's keep-alive comes due early, or that sends the
-// association's link status requests to another outstation:
-// `each_association_has_its_own_keep_alive` adds the association on the core directly
-#[tokio::test(start_paused = true)]
-async fn an_association_added_through_the_channel_times_its_keep_alive_from_when_it_is_added() {
-    watchdog(async {
-        let mut harness =
-            LinkHarness::with_association(keep_alive(1, secs(10)), TestApp::new()).await;
-        let start = Instant::now();
-
-        // added 4 s into the driver's wait for A's keep-alive
-        tokio::time::advance(secs(4)).await;
-        harness
-            .master
-            .add_association(B, keep_alive(1, secs(3)), TestApp::new())
-            .await
-            .unwrap();
-        assert_eq!(
-            next_frame(&mut harness, start).await,
-            (secs(7), Sent::LinkStatus(B))
-        );
-    })
-    .await;
 }
 
 // catches an unanswered keep-alive that's never repeated, or repeated before the response timeout
