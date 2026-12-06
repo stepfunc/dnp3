@@ -37,5 +37,5 @@ assert_matches = "1.2"
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 [features]
-# I/O causes from std::io, and wall time from SystemTime
-std = []
+# I/O causes from std::io, wall time from SystemTime, and tracing's per-thread dispatchers
+std = ["tracing/std"]

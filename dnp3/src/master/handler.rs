@@ -593,7 +593,8 @@ impl<A: MasterApplication> AssociationHandle<A> {
         self.channel.sender.reply(rx).await
     }
 
-    /// Start an operation to READ a file from the outstation using a [`FileReader`] to receive data
+    /// Start an operation to READ a file from the outstation using a
+    /// [`FileReader`](crate::master::FileReader) to receive data
     pub async fn read_file<T: ToString>(
         &self,
         remote_file_path: T,
@@ -612,9 +613,11 @@ impl<A: MasterApplication> AssociationHandle<A> {
     ///
     /// The returned result is the source of truth for the read. Entries that fail to parse after
     /// the transfer completes return a [`FileError`], while
-    /// [`MasterApplication::on_task_success`] may still report the [`TaskType::FileRead`] task.
+    /// [`MasterApplication::on_task_success`] may still report the
+    /// [`TaskType::FileRead`](crate::master::TaskType::FileRead) task.
     ///
-    /// It needs no [`FileReader`], so it works with [`NoReader`](crate::master::NoReader).
+    /// It needs no [`FileReader`](crate::master::FileReader), so it works with
+    /// [`NoReader`](crate::master::NoReader).
     pub async fn read_directory<T: ToString>(
         &self,
         dir_path: T,
