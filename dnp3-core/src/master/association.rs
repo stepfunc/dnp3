@@ -929,25 +929,14 @@ pub(crate) struct AssociationMap<A: MasterApplication, S: Completions> {
     now: Now,
     /// what the last task left to do at the next entry's time
     deferred: Option<Deferred<TimeSyncSink<S>>>,
-    lifecycle: Lifecycle,
+    /// whether the master is communicating: user requests are queued only then
+    online: bool,
     /// the serial of the next poll added to any association
     next_poll_serial: u64,
     /// the registration of the next association added, which wraps after 2^32: a response tells
     /// a removed association from one added at its address unless exactly that many were added
     /// while it was outstanding
     next_registration: u32,
-}
-
-/// Whether the master is communicating, and whether the last session ended
-#[derive(Copy, Clone, PartialEq, Eq)]
-enum Lifecycle {
-    /// no session, or the last one ended: user requests are refused
-    Ended,
-    /// a session that stopped communicating without ending, as its task in progress failed or the
-    /// driver abandoned it: user requests are refused, and the next session ends it first
-    Offline,
-    /// communicating: user requests are queued
-    Online,
 }
 
 /// Add a poll to `association` at `now`, whose timer starts then, or when the association starts
@@ -1083,7 +1072,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
             priority: VecDeque::new(),
             now: Now::new(MonotonicTime::from_elapsed(Duration::ZERO), None),
             deferred: None,
-            lifecycle: Lifecycle::Ended,
+            online: false,
             next_poll_serial: 0,
             next_registration: 0,
         }
@@ -1091,31 +1080,24 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
 
     /// Start communicating. The timers keep running from one session to the next
     pub(crate) fn begin_session(&mut self) {
-        self.lifecycle = Lifecycle::Online;
+        self.online = true;
     }
 
     /// End the session: fail the queued requests with `err`, and start each association over for
     /// the next session
     pub(crate) fn end_session(&mut self, err: TaskErrorDetail) {
         self.reset(err);
-        self.lifecycle = Lifecycle::Ended;
+        self.online = false;
     }
 
     /// Stop communicating without ending the session, leaving the queued requests and the
     /// associations as they are for the next session to end
     pub(crate) fn disconnect(&mut self) {
-        if self.lifecycle == Lifecycle::Online {
-            self.lifecycle = Lifecycle::Offline;
-        }
+        self.online = false;
     }
 
     pub(crate) fn is_online(&self) -> bool {
-        self.lifecycle == Lifecycle::Online
-    }
-
-    /// Whether a session began and hasn't ended, communicating or not
-    pub(crate) fn session_open(&self) -> bool {
-        self.lifecycle != Lifecycle::Ended
+        self.online
     }
 
     /// Enter the master at `now`, doing first what the last task left for this time
@@ -1289,7 +1271,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
             .map
             .get_mut(&address)
             .ok_or(TaskErrorDetail::NoSuchAssociation(address))?;
-        if self.lifecycle != Lifecycle::Online {
+        if !self.online {
             return Err(TaskErrorDetail::NoConnection);
         }
         if association.is_full() {
@@ -1419,7 +1401,7 @@ mod retry_tests {
             state.failure(config.auto_tasks_retry_strategy, now);
             assert!(matches!(
                 state.create_next_task(now, unreachable_task),
-                // the Tokio driver clamps the sleep; the schedule only saturates
+                // Tokio's timer clamps the sleep; the schedule only saturates
                 Next::NotBefore(x) if x == MonotonicTime::from_elapsed(Duration::MAX)
             ));
         }

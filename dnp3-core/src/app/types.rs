@@ -39,18 +39,18 @@ impl Timestamp {
         Self::new(Self::MAX_VALUE)
     }
 
-    /// Attempt to create a Timestamp from a SystemTime
+    /// Attempt to create a Timestamp from a SystemTime: `None` before the epoch, or past
+    /// [`Timestamp::MAX_VALUE`] milliseconds after it
     #[cfg(feature = "std")]
     pub fn try_from_system_time(system_time: std::time::SystemTime) -> Option<Timestamp> {
-        Some(Timestamp::new(
-            u64::try_from(
-                system_time
-                    .duration_since(std::time::SystemTime::UNIX_EPOCH)
-                    .ok()?
-                    .as_millis(),
-            )
-            .ok()?,
-        ))
+        let millis = system_time
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .ok()?
+            .as_millis();
+        let millis = u64::try_from(millis)
+            .ok()
+            .filter(|millis| *millis <= Self::MAX_VALUE)?;
+        Some(Timestamp::new(millis))
     }
 
     /// Retrieve the raw u64 value
@@ -152,6 +152,23 @@ impl QualifierCode {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    // catches a conversion that masks a time past the 48-bit maximum, which it would report as a
+    // time near the epoch
+    #[cfg(feature = "std")]
+    #[test]
+    fn a_system_time_past_the_maximum_has_no_timestamp() {
+        use std::time::{Duration, SystemTime};
+        let at = |millis| SystemTime::UNIX_EPOCH + Duration::from_millis(millis);
+        assert_eq!(
+            Timestamp::try_from_system_time(at(Timestamp::MAX_VALUE)),
+            Some(Timestamp::max())
+        );
+        assert_eq!(
+            Timestamp::try_from_system_time(at(Timestamp::MAX_VALUE.checked_add(1).unwrap())),
+            None
+        );
+    }
 
     #[test]
     fn timestamp_display_formats_bounds_and_masks_to_48_bits() {

@@ -4,13 +4,14 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! What a driver drives a master or outstation with
+//! Running a master or outstation on your own I/O: the tokens for its reads and writes, the time,
+//! and why a session ends
 //!
-//! A driver passes the time into every call that can act on it: a [`Now`] to `poll`, to an
+//! Your I/O code passes the time into every call that can act on it: a [`Now`] to `poll`, to an
 //! input's `handle` and to [`Transmit::written`], and a [`MonotonicTime`] to the master's other
 //! calls. Only the master's `poll` and its input's `handle` read a [`Now`]'s wall time, for a time
-//! sync. It loops: it calls the role's `poll`, which
-//! returns an [`Output`]:
+//! sync. The I/O loop calls the role's `poll`, which returns an
+//! [`Output`]:
 //!
 //! - On [`Output::Transmit`] it writes the bytes of one frame and calls [`Transmit::written`].
 //! - On [`Output::Wait`] it steps the read arm with [`Wait::step`] until the deadline: it writes
@@ -19,19 +20,21 @@
 //!   malformed frame the role is configured to close on ends the read arm with
 //!   [`ReadStep::Close`].
 //! - On [`Output::Repoll`], which only the master returns, at the boundary of a piece of its work
-//!   with nothing to send or wait for, the driver may take the requests its handles queued, then
-//!   polls again.
+//!   with nothing to send or wait for, the I/O loop may take the requests its handles queued,
+//!   then polls again.
 //!
 //! Each token borrows the role, so the steps can only be taken in the order the role hands them
 //! out. A [`Transmit`] or a [`Reply`] offers the same bytes until its `written` is called, and
 //! dropping a token changes nothing: the next poll offers the same bytes, and the read arm keeps
 //! what it read.
 //!
-//! When its connection ends, the driver ends the role's session: the master's
+//! When its connection ends, your I/O code ends the role's session: the master's
 //! `end_session(reason, now)` fails the task in progress and the queued requests with the
 //! [`EndReason`], and the outstation's `end_session()`, which has nothing to report, takes neither.
-//! A driver that is dropped calls `abandon()` instead, which reports nothing, and each new
-//! connection starts with `begin_session`, which first ends a session that didn't end.
+//! An I/O loop that is dropped calls `abandon()` instead, which reports nothing, though on a
+//! master it drops file work in progress, which runs the terminal callback of a file read's
+//! reader, or completes a directory read with an error. Each new connection starts with
+//! `begin_session`, which first ends a session that didn't end.
 //!
 //! [`Now`]: crate::driver::Now
 //! [`MonotonicTime`]: crate::driver::MonotonicTime

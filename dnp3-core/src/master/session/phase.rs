@@ -273,7 +273,7 @@ fn take_input<'a, A: MasterApplication, S: Completions>(
 }
 
 /// Run the scheduler, staging the first request of the task it starts in that task's span, which
-/// it returns with it, or return what the driver does instead
+/// it returns with it, or return what the I/O loop does instead
 fn start<A: MasterApplication, S: Completions>(
     associations: &mut AssociationMap<A, S>,
 ) -> Result<(StagedTx<A, S>, Span), PollOutcome> {

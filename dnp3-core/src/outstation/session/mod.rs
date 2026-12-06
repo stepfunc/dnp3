@@ -8,7 +8,7 @@
 //!
 //! [`Outstation`] owns all application-layer protocol state, response buffers, handler callbacks,
 //! the access to its database, the frames it sends and the frames it receives; it has no clock,
-//! so its driver passes the time.
+//! so your I/O code passes the time.
 
 mod broadcast;
 mod context;

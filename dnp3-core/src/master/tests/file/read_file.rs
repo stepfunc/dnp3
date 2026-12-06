@@ -6,7 +6,7 @@
 
 //! File and directory reads: the requests, how each response or interruption ends the transfer,
 //! what the reader is told, and how the CLOSE that cleans up decides the task. A reader holding a
-//! block, and a read requested once the master stopped, are tested over the Tokio driver
+//! block, and a read requested once the master stopped, are tested over dnp3's Tokio I/O loop
 
 use crate::master::FileAction;
 use crate::master::FileCredentials;
@@ -554,7 +554,7 @@ enum Interruption {
     RejectedByIin2,
     /// a fragment from the outstation that isn't a valid response
     Malformed(&'static [u8]),
-    /// the session ends, as the driver ends it when communication is disabled or the master
+    /// the session ends, as the I/O loop ends it when communication is disabled or the master
     /// shuts down
     SessionEnds(EndReason),
 }
@@ -721,4 +721,4 @@ fn directory_read_cleanup_that_fails_keeps_the_original_error() {
     }
 }
 
-// ---------- over the Tokio driver ----------
+// ---------- over dnp3's Tokio I/O loop ----------

@@ -31,9 +31,9 @@
 //! deadline expires. Once the task ends, a read requested through the API shows which
 //! sequence number the association continues from.
 //!
-//! What only the Tokio driver does is pinned over the real link and transport in `link_frames.rs`:
-//! that it reads each fragment as it arrives, even one a task ignores, and that handle messages
-//! processed while a task waits neither end the task nor move its deadline.
+//! What only dnp3's Tokio I/O loop does is pinned over the real link and transport in
+//! `link_frames.rs`: that it reads each fragment as it arrives, even one a task ignores, and that
+//! handle messages processed while a task waits neither end the task nor move its deadline.
 
 use crate::master::tests::harness::OTHER;
 use core::time::Duration;

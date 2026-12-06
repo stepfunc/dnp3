@@ -20,7 +20,7 @@ fn zero_length_string_response(seq: Sequence) -> Vec<u8> {
 }
 
 // catches a master that parses zero-length strings whatever its config says, and one that fails
-// the read with another error than the parse error, which the driver tests compare only by kind
+// the read with another error than the parse error, which dnp3's tests compare only by kind
 #[test]
 fn a_master_parses_zero_length_strings_only_if_its_config_says_to() {
     let rejected = TaskError::from(ObjectParseError::ZeroLengthOctetData);

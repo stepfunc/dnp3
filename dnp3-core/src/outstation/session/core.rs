@@ -28,7 +28,7 @@ use crate::util::clock::{MonotonicTime, Now};
 /// Sans-I/O DNP3 outstation: the application-layer protocol state machine, with its transport and
 /// link layers.
 ///
-/// It has no clock: the driver passes the time into each call.
+/// It has no clock: your I/O code passes the time into each call.
 ///
 /// It communicates in sessions: [`Self::begin_session`] when a connection is up, and
 /// [`Self::end_session`] or [`Self::abandon`] when it's gone. Between sessions, and before the
@@ -38,7 +38,7 @@ use crate::util::clock::{MonotonicTime, Now};
 /// Dropping the future of [`Input::handle`] while it awaits a callback leaves the core to recover
 /// at its next poll, which logs a warning, resets the session's protocol state and re-arms the
 /// database, but doesn't reset the stack: input it already received survives, and the read arm
-/// yields it next. A standalone driver that wants that input gone ends or abandons the session.
+/// yields it next. I/O code that wants that input gone ends or abandons the session.
 /// The master's core drops its task in progress instead.
 pub struct Outstation<A: OutstationApplication, D: DatabaseAccess> {
     phase: Phase,
@@ -104,10 +104,10 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
     /// database: ending or abandoning the last session re-armed it, and taking its lock here would
     /// make a session start wait behind an application's transaction.
     pub fn begin_session(&mut self, master: Option<EndpointAddress>) {
+        // building the outstation, and ending or abandoning a session, leave it reset
         if self.online {
             self.end_session();
         }
-        self.reset_session();
         self.ctx.destination.link = master.unwrap_or(self.ctx.config.master_address);
         self.online = true;
     }
@@ -127,7 +127,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
         self.online = false;
     }
 
-    /// Drop the session, as when its connection is replaced or its driver dropped. The outstation
+    /// Drop the session, as when its connection is replaced or its I/O loop dropped. The outstation
     /// has nothing to report, so this is [`Self::end_session`]: the two names match the master's,
     /// whose `abandon` differs
     pub fn abandon(&mut self) {
@@ -159,8 +159,9 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
 }
 
 impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
-    /// Drive the outstation at `now`: see the [module documentation](crate::driver) for what a
-    /// driver does with what it returns. It always transmits or waits.
+    /// Run the outstation's pending work at `now` and return what to do next: write or wait. See
+    /// the [module documentation](crate::driver) for what your I/O code does with each. It always
+    /// transmits or waits.
     pub fn poll(&mut self, now: Now) -> Output<'_, Self> {
         <Self as Core>::poll(self, now)
     }
@@ -188,7 +189,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Core for Outstation<A, D> {
         span.span.in_scope(|| phase.written(ctx, now.monotonic))
     }
 
-    /// Drive timers and outbound staging at `now`, returning either an [`Output::Transmit`] token
+    /// Run timers and staged output at `now`, returning either an [`Output::Transmit`] token
     /// with the next bytes to write or an [`Output::Wait`] token for the read arm, with the next
     /// timer deadline. The read arm runs until it has input, the deadline passes, or something
     /// else needs the core, such as a database update. It never returns [`Output::Repoll`].

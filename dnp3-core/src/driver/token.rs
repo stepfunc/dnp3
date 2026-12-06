@@ -4,11 +4,11 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! The tokens a driver drives a core with, the same for every core: what a core's `poll` returns,
-//! the next bytes of a transmission to write, the read arm, and the input it yields
+//! The tokens that pass I/O between a master or outstation and your code, the same for both: what
+//! `poll` returns, the next bytes of a transmission to write, the read arm, and the input it yields
 //!
 //! Each token borrows the core, so nothing else reaches it while a write or a read is underway.
-//! What differs between cores is behind [`Core`], which stays private: a driver reaches a core
+//! What differs between cores is behind [`Core`], which stays private: your I/O code reaches a core
 //! only through the tokens' operations, each of which takes the token that allows it. Each core
 //! handles its own [`Input`].
 
@@ -30,27 +30,26 @@ pub(crate) trait Core: Sized {
     fn parts(&mut self) -> (&mut Stack, &Span);
 
     /// Whether the core processes what is read. Bytes read while it doesn't are discarded unparsed
-    fn online(&self) -> bool {
-        true
-    }
+    fn online(&self) -> bool;
 
     /// The frame the last poll offered was written at `now`. Returns true while the transmission
     /// has frames left; after its last frame, commits it.
     fn frame_written(&mut self, now: Now) -> bool;
 
-    /// Drive the core at `now`: what to write, or the read arm to run until a deadline
+    /// Run timers and staged output at `now`: what to write, or the read arm to run until a
+    /// deadline
     fn poll(&mut self, now: Now) -> Output<'_, Self>
     where
         Self: Role;
 }
 
-/// A core a driver drives with the tokens of this module: an outstation or a master
+/// A master or an outstation, as the I/O tokens see it
 ///
-/// Each of the tokens' operations takes the token that allows it, so a driver performs them only
-/// in the order the core hands out the tokens. Only this crate's cores are roles.
+/// Each of the tokens' operations takes the token that allows it, so your I/O code performs them
+/// only in the order the core hands out the tokens. Only this crate's cores are roles.
 #[expect(
     private_bounds,
-    reason = "a role is one of the crate's cores, which a driver reaches only through the tokens"
+    reason = "a role is one of the crate's cores, which I/O code reaches only through the tokens"
 )]
 pub trait Role: Core {
     /// What [`Output::Repoll`] carries: `()` for a core whose work has boundaries with nothing to
@@ -130,7 +129,7 @@ impl<'a, C: Role> Transmit<'a, C> {
 
     /// All of the bytes were written at `now`: the token for the transmission's next bytes, or
     /// `None` once it has no more, after the last bytes of a transmission, when the core commits
-    /// it. A driver that goes back to its poll loop after each write can drop the token, which
+    /// it. An I/O loop that goes back to `poll` after each write can drop the token, which
     /// changes nothing: the next poll offers the same bytes.
     pub fn written(self, now: Now) -> Option<Self> {
         match commit(self, now)?.poll(now) {
@@ -178,7 +177,7 @@ impl<'a, C> Input<'a, C> {
     }
 }
 
-/// Borrow token for the read arm: the driver steps it until it has input for the core.
+/// Borrow token for the read arm: the I/O loop steps it until it has input for the core.
 ///
 /// Dropping it, or any token a step returns, loses nothing: a link-layer reply keeps its place,
 /// ready input stays ready, and the bytes read so far stay buffered.
@@ -190,16 +189,12 @@ impl<'a, C: Role> Wait<'a, C> {
     /// then process the frames read so far, which may need a reply or complete an input, and read
     /// once none remain. While the core doesn't process input, it only reads.
     pub fn step(self) -> ReadStep<'a, C> {
+        // an offline core holds nothing to parse: it goes offline with its stack reset, and
+        // `Read::received` discards what is read while it's offline
         let Wait(Input(core)) = self;
-        let online = core.online();
         let (stack, span) = core.parts();
         let level = stack.level();
-        let step = if online {
-            span.in_scope(|| stack.receiver().step_logged(level))
-        } else {
-            stack.receiver().prepare_read()
-        };
-        match step {
+        match span.in_scope(|| stack.receiver().step_logged(level)) {
             ReceiveStep::Reply(frame) => ReadStep::Reply {
                 reply: Reply { core, frame },
             },
@@ -275,9 +270,9 @@ impl<'a, C: Role> Read<'a, C> {
     }
 
     /// `count` bytes from `source` were read into [`Self::space`]. Reading nothing changes nothing,
-    /// and a count larger than the space is logged and ignored, which a driver can't cause, so it
-    /// doesn't end the session. While the core doesn't process input, the bytes are discarded,
-    /// changing neither what the stack received nor where it came from.
+    /// and a count larger than the space is logged and ignored, which correct I/O code can't cause,
+    /// so it doesn't end the session. While the core doesn't process input, the bytes are
+    /// discarded, changing neither what the stack received nor where it came from.
     pub fn received(self, count: usize, source: PhysAddr) -> Wait<'a, C> {
         let Read(core) = self;
         if core.online() {

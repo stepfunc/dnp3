@@ -219,42 +219,54 @@ impl OutstationConfig {
 /// How an outstation reaches its master: what it reads, and where unsolicited responses and link
 /// status requests go
 #[derive(Copy, Clone, Debug)]
-pub struct OutstationTransport {
-    receive: ReceiveConfig,
-    remote: PhysAddr,
+pub struct OutstationTransport(Transport);
+
+/// What an [`OutstationTransport`] reads and sends to, so no other combination can be built
+#[derive(Copy, Clone, Debug)]
+enum Transport {
+    Stream(LinkErrorMode),
+    /// `remote` is where a bound socket sends what the outstation starts, or `None` on a socket
+    /// connected to the master
+    Udp {
+        read_mode: LinkReadMode,
+        remote: Option<SocketAddr>,
+    },
 }
 
 impl OutstationTransport {
     /// A stream, such as TCP, TLS or a serial port, whose link layer treats a malformed frame as
     /// `error_mode` says
     pub const fn stream(error_mode: LinkErrorMode) -> Self {
-        Self {
-            receive: ReceiveConfig::stream(error_mode),
-            remote: PhysAddr::NONE,
-        }
+        Self(Transport::Stream(error_mode))
     }
 
     /// A UDP socket connected to the master, which reads only its datagrams and writes only to it,
     /// reading frames that span datagrams as `read_mode` says
     pub const fn connected_udp(read_mode: LinkReadMode) -> Self {
-        Self {
-            receive: ReceiveConfig::udp(read_mode),
-            remote: PhysAddr::NONE,
-        }
+        Self(Transport::Udp {
+            read_mode,
+            remote: None,
+        })
     }
 
     /// A bound UDP socket, which reads datagrams from any sender and answers each request where it
     /// came from, sending unsolicited responses and link status requests to `remote`, and reading
     /// frames that span datagrams as `read_mode` says
-    pub fn bound_udp(read_mode: LinkReadMode, remote: SocketAddr) -> Self {
-        Self {
-            receive: ReceiveConfig::udp(read_mode),
-            remote: PhysAddr::from(remote),
-        }
+    pub const fn bound_udp(read_mode: LinkReadMode, remote: SocketAddr) -> Self {
+        Self(Transport::Udp {
+            read_mode,
+            remote: Some(remote),
+        })
     }
 
     /// What the outstation reads, and where it sends what it starts
     pub(crate) fn into_parts(self) -> (ReceiveConfig, PhysAddr) {
-        (self.receive, self.remote)
+        match self.0 {
+            Transport::Stream(error_mode) => (ReceiveConfig::stream(error_mode), PhysAddr::NONE),
+            Transport::Udp { read_mode, remote } => (
+                ReceiveConfig::udp(read_mode),
+                remote.map_or(PhysAddr::NONE, PhysAddr::from),
+            ),
+        }
     }
 }

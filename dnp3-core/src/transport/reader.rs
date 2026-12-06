@@ -140,10 +140,15 @@ impl Stack {
         self.level
     }
 
-    /// The receive side
     /// Where the bytes the receiver holds came from, where a link-layer reply goes
     pub(crate) fn source(&self) -> PhysAddr {
         self.receiver.source()
+    }
+
+    /// Whether `destination` is one this stack can send to: a socket address if its reads return
+    /// datagrams, since each peer has its own, and none on a stream, which has one peer
+    pub(crate) fn reaches(&self, destination: PhysAddr) -> bool {
+        self.receiver.datagram_socket == destination.socket_addr().is_some()
     }
 
     pub(crate) fn receiver(&mut self) -> &mut Receiver {

@@ -61,7 +61,7 @@ impl Phase {
         }
     }
 
-    /// Drive timers and outbound staging, and have `stack` offer its link-layer reply or the next
+    /// Run timers and staged output, and have `stack` offer its link-layer reply or the next
     /// span of what is staged.
     ///
     /// A returned [`PollOutcome::Transmit`] leaves its transmission staged, until
@@ -206,7 +206,7 @@ impl StagedState {
             }
             Self::SolWait(_, to) => (to, slots.sol.ready()?),
             Self::Idle(IdleTx::Unsolicited { .. }) | Self::UnsolWait(_, UnsolTx::Retry) => {
-                (default_dest, slots.unsol.ready()?)
+                (default_dest, slots.unsol.as_ref()?.ready()?)
             }
             Self::Idle(IdleTx::Transient(to)) | Self::UnsolWait(_, UnsolTx::Transient(to)) => {
                 (to, slots.transient.as_slice())
@@ -323,7 +323,7 @@ enum Active {
 }
 
 impl Active {
-    /// Drive timers and outbound staging, leaving any already-staged transmission intact.
+    /// Run timers and staged output, leaving any already-staged transmission intact.
     fn on_poll<A: OutstationApplication, D: DatabaseAccess>(
         self,
         slots: &mut Slots,
@@ -396,8 +396,10 @@ impl Active {
             return Self::stage_idle(IdleTx::LinkStatus);
         }
 
-        if let Some((seq, kind)) = ctx.stage_unsolicited(&mut slots.unsol) {
-            return Self::stage_idle(IdleTx::Unsolicited { seq, kind });
+        if let Some(unsol) = &mut slots.unsol {
+            if let Some((seq, kind)) = ctx.stage_unsolicited(unsol) {
+                return Self::stage_idle(IdleTx::Unsolicited { seq, kind });
+            }
         }
 
         Self::idle()

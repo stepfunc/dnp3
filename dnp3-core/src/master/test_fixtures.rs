@@ -56,7 +56,7 @@ pub(crate) fn association<A: MasterApplication, S: Completions>(
     association
 }
 
-/// Completions for tests that drive the master without Tokio: each result goes to a closure the
+/// Completions for tests that run the master without Tokio: each result goes to a closure the
 /// test chose
 pub(crate) struct TestCompletions;
 

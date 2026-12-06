@@ -32,7 +32,7 @@ pub(super) struct SessionContext<A: OutstationApplication, D: DatabaseAccess> {
     pub(super) keep_alive: KeepAlive,
     pub(super) db: D,
     pub(super) application: A,
-    /// The time the driver passed to the call in progress
+    /// The time passed to the call in progress
     pub(super) now: MonotonicTime,
 }
 
@@ -62,7 +62,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         }
     }
 
-    /// Take the time of a call from the driver. A selection that a SELECT made since the last
+    /// Take the time of a call. A selection that a SELECT made since the last
     /// call starts its timeout now, after the select callbacks completed.
     pub(super) fn enter(&mut self, now: MonotonicTime) {
         self.now = now;
@@ -109,7 +109,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
 pub(super) struct SessionConfig {
     pub(super) outstation_address: EndpointAddress,
-    /// the master a session accepts requests from when the driver names none
+    /// the master a session accepts requests from when `begin_session` names none
     pub(super) master_address: EndpointAddress,
     pub(super) confirm_timeout: Timeout,
     pub(super) select_timeout: Timeout,

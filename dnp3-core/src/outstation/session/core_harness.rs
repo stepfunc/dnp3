@@ -4,19 +4,19 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! A synchronous harness over [`Outstation`], driven only through its entry points
+//! A synchronous harness over [`Outstation`], run only through its entry points
 //!
 //! The harness frames each request fragment into link frames from the master and feeds them to the
-//! core's read arm, as a driver reading them would, and records what the core transmits in order,
-//! collecting the frames of each response into its fragment. After every step it polls the core
-//! until the core waits, so a test sees every response and callback a step causes as soon as the
-//! step returns. A test examines each response before it sends the next request, and everything
+//! core's read arm, as an I/O loop reading them would, and records what the core transmits in
+//! order, collecting the frames of each response into its fragment. After every step it polls the
+//! core until the core waits, so a test sees every response and callback a step causes as soon as
+//! the step returns. A test examines each response before it sends the next request, and everything
 //! the outstation sent and every callback it made before the harness drops.
 //!
 //! Time is the mock application's test clock. It moves only when a test advances it, or when a
 //! control callback with a delay advances it the way a slow application would use up time. The
 //! harness reads it afresh for every call into the core, and polls the core only at the deadlines
-//! the core returned, as a driver sleeping until each one would.
+//! the core returned, as an I/O loop sleeping until each one would.
 //!
 //! A test can also feed raw link frames from any source to any destination, such as a request from
 //! another master or a link status request, which the harness feeds as they are, writing each
@@ -26,11 +26,11 @@
 //! A step fails when the core stops making progress: when it is polled more than
 //! [`POLLS_PER_INSTANT`] times at one instant, not counting the polls for the frames after the
 //! first of a response, which are bounded by the most frames a response of the configured sizes
-//! needs. A deadline already due when the core returns it is polled at once, as a driver would, so
-//! a core that keeps returning one uses up that budget too. A step also fails when the core waits
-//! with a response partly sent, or writes a frame the [`FrameCollector`] rejects, such as one whose
-//! FIN disagrees with the end of the transmission that `written` reports. The harness also bounds
-//! the test's wall-clock time, for a call that never returns.
+//! needs. A deadline already due when the core returns it is polled at once, as an I/O loop would,
+//! so a core that keeps returning one uses up that budget too. A step also fails when the core
+//! waits with a response partly sent, or writes a frame the [`FrameCollector`] rejects, such as one
+//! whose FIN disagrees with the end of the transmission that `written` reports. The harness also
+//! bounds the test's wall-clock time, for a call that never returns.
 //!
 //! [`POLLS_PER_INSTANT`]: crate::util::test_support::POLLS_PER_INSTANT
 
@@ -343,7 +343,7 @@ impl CoreHarness {
     }
 
     /// Change the database without notifying the core, as its own accesses don't, then run the core
-    /// until it waits, as a driver woken by the change would
+    /// until it waits, as an I/O loop woken by the change would
     pub(crate) fn transaction<R, F: FnOnce(&mut Database) -> R>(&mut self, func: F) -> R {
         let result = self.core.with_database(func);
         self.run_until_idle(&mut Progress::new("transaction"));
@@ -351,8 +351,8 @@ impl CoreHarness {
     }
 
     /// Move the test clock ahead by `duration`, polling the core at each deadline it returns on the
-    /// way, as a driver sleeping until each deadline would. The core isn't polled at the end unless
-    /// a deadline falls there, since a driver would still be asleep
+    /// way, as an I/O loop sleeping until each deadline would. The core isn't polled at the end
+    /// unless a deadline falls there, since an I/O loop would still be asleep
     pub(crate) fn advance(&mut self, duration: Duration) {
         let mut progress = Progress::new("advance");
         let target = read_clock(&self.application_data).saturating_add(duration);
@@ -378,7 +378,7 @@ impl CoreHarness {
         }
     }
 
-    /// Move the test clock to the core's next deadline and run the core there, as a driver
+    /// Move the test clock to the core's next deadline and run the core there, as an I/O loop
     /// sleeping until it would
     pub(crate) fn advance_to_next_deadline(&mut self) {
         let due = self
@@ -388,7 +388,7 @@ impl CoreHarness {
         self.advance(due.checked_duration_since(now).unwrap_or_default());
     }
 
-    /// Begin a session without ending the one open, as a driver that sees a new connection
+    /// Begin a session without ending the one open, as an I/O loop that sees a new connection
     /// before the old one's end might, then run the core until it waits
     pub(crate) fn begin_session_again(&mut self) {
         self.core.begin_session(None);

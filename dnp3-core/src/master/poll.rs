@@ -51,8 +51,8 @@ struct Poll {
     request: PollRequest,
     /// Period to wait between two polls
     period: Period,
-    /// Next instant to send the request: `None` until the master starts, past the end of time, or
-    /// once disabled
+    /// Next instant to send the request: `None` while it waits in a
+    /// [`MasterSetup`](crate::master::MasterSetup), past the end of time, or once disabled
     next: Option<MonotonicTime>,
     /// How many times the poll was demanded, so a run can tell if it was demanded meanwhile
     demands: u64,
@@ -101,8 +101,9 @@ impl PollMap {
         }
     }
 
-    /// Add a poll whose first run is one period after `now`, or, if the master hasn't started, one
-    /// period after it does
+    /// Add a poll whose first run is one period after `now`, or, if it's added to a
+    /// [`MasterSetup`](crate::master::MasterSetup), one period after the master built from it
+    /// starts
     pub(crate) fn add(
         &mut self,
         serial: u64,
@@ -120,13 +121,11 @@ impl PollMap {
         self.polls.insert(serial, poll);
     }
 
-    /// Start the timers of the polls added before the master started at `now`. A poll demanded
-    /// meanwhile stays due.
+    /// Start the timers of the polls added to a [`MasterSetup`](crate::master::MasterSetup), as
+    /// the master built from it starts at `now`
     pub(crate) fn start(&mut self, now: MonotonicTime) {
         for poll in self.polls.values_mut() {
-            if poll.next.is_none() && !poll.disabled {
-                poll.next = after(poll.period, now);
-            }
+            poll.reset_next(now);
         }
     }
 

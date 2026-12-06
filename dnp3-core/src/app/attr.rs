@@ -181,7 +181,7 @@ impl AttrSet {
 }
 
 /// Enum that represent default or private set attributes
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub enum AnyAttribute<'a> {
     /// Either an attribute from a private set or an unknown attribute in the default set
     Other(Attribute<'a>),
@@ -597,7 +597,7 @@ impl From<FloatAttr> for u8 {
 ///
 /// Each type has its own enum which represents only the valid variants for that type,
 /// e.g. see [StringAttr] or [UIntAttr].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub enum KnownAttribute<'a> {
     /// List of attribute variations
     AttributeList(VariationListAttr, VariationList<'a>),
@@ -615,9 +615,12 @@ pub enum KnownAttribute<'a> {
     DNP3Time(TimeAttr, Timestamp),
 }
 
-impl<'a> AnyAttribute<'a> {
-    /// Try to construct from a raw attribute
-    pub fn try_from(attr: &Attribute<'a>) -> Result<Self, TypeError> {
+/// The attribute as the default set defines it, or as received if its set is private or its
+/// variation isn't defined
+impl<'a> TryFrom<&Attribute<'a>> for AnyAttribute<'a> {
+    type Error = TypeError;
+
+    fn try_from(attr: &Attribute<'a>) -> Result<Self, TypeError> {
         if let AttrSet::Private(_) = attr.set {
             return Ok(AnyAttribute::Other(*attr));
         }

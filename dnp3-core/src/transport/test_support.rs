@@ -105,8 +105,8 @@ pub(super) fn link_status_request_to(link: EndpointAddress) -> Outbound<'static>
     }
 }
 
-/// the frames `formatter` has ready, one after the other, for `outbound`, as a driver writes them,
-/// failing once there are more than its bytes can occupy
+/// the frames `formatter` has ready, one after the other, for `outbound`, as an I/O loop writes
+/// them, failing once there are more than its bytes can occupy
 pub(super) fn frames(formatter: &mut FrameFormatter, outbound: Outbound<'_>) -> Vec<Vec<u8>> {
     let most = match outbound {
         Outbound::Fragment { bytes, .. } => div_ceil::<MAX_APP_BYTES_PER_FRAME>(bytes.len()).max(1),
@@ -147,8 +147,8 @@ impl From<TransportData<'_>> for Item {
     }
 }
 
-/// A receiver given bytes as a driver would: each read takes as many of the bytes not yet read as
-/// the space holds, or once they've all been read, the next datagram, truncated to the space as
+/// A receiver given bytes as an I/O loop would: each read takes as many of the bytes not yet read
+/// as the space holds, or once they've all been read, the next datagram, truncated to the space as
 /// most platforms' UDP sockets do; each reply is written at once
 pub(super) struct Harness {
     pub(super) receiver: Receiver,

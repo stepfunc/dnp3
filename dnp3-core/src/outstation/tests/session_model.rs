@@ -52,10 +52,10 @@
 //!
 //! The outstation core runs on the synchronous core harness, which runs it until it waits after
 //! each input, so the outstation has handled the input when the test looks at what it did. A new
-//! connection is the core's reset, as the driver does it when a connection drops. Time only moves
+//! connection is the core's reset, as the I/O loop does it when a connection drops. Time only moves
 //! when the test advances the harness's clock, which polls the core at each deadline the core
-//! returned on the way, in order, as a driver sleeping until each one would. After each input the
-//! test takes every response and callback, so the model accepts no more than it expects, and
+//! returned on the way, in order, as an I/O loop sleeping until each one would. After each input
+//! the test takes every response and callback, so the model accepts no more than it expects, and
 //! checks that the clock agrees with the model's.
 //!
 //! The oracle is independent of the outstation: the model decodes the events in each response

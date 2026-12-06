@@ -18,7 +18,7 @@ impl MonotonicTime {
         Self(elapsed)
     }
 
-    /// The time elapsed since the clock's epoch, so a driver can sleep against the same epoch
+    /// The time elapsed since the clock's epoch, so your I/O code can sleep against the same epoch
     pub const fn to_elapsed(self) -> Duration {
         self.0
     }
@@ -48,7 +48,7 @@ pub struct Now {
 }
 
 impl Now {
-    /// The time `monotonic` on the driver's monotonic clock, and `wall` on its wall clock, if it
+    /// The time `monotonic` on your I/O code's monotonic clock, and `wall` on its wall clock, if it
     /// has one
     pub const fn new(monotonic: MonotonicTime, wall: Option<Timestamp>) -> Self {
         Self { monotonic, wall }

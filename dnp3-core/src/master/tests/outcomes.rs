@@ -8,8 +8,8 @@
 //! application's diagnostics see it, for each way the task can end, and how responses that don't
 //! belong to the task are handled while it waits
 //!
-//! The tables run on the synchronous core harness. How the Tokio driver ends a session, drains
-//! the handles' queue at shutdown, and fails a task whose write fails runs on the driver, at the
+//! The tables run on the synchronous core harness. How dnp3's Tokio I/O loop ends a session, drains
+//! the handles' queue at shutdown, and fails a task whose write fails runs in that loop, at the
 //! end of the file.
 
 use crate::app::FileStatus;
@@ -117,7 +117,7 @@ fn credentials() -> FileCredentials {
 }
 
 // The arguments of the file requests. Each request has its own path, and none of the arguments is
-// a default, so a handle or driver that drops one, or replaces it with a constant, makes another
+// a default, so a handle or I/O loop that drops one, or replaces it with a constant, makes another
 // request than the core harness does
 const OPEN_PATH: &str = "open.txt";
 const OPEN_AUTH_KEY: u32 = 0x01020304;
@@ -719,7 +719,7 @@ fn malformed_fragments_from_other_outstations_do_not_extend_any_task_deadline() 
 }
 
 // catches a task, or a request queued behind it, that fails with another error than the reason
-// the session ends, or isn't failed at all, for each reason the driver ends a session with
+// the session ends, or isn't failed at all, for each reason the I/O loop ends a session with
 #[test]
 fn every_task_fails_with_the_reason_its_session_ends() {
     let reasons = vec![
@@ -1193,4 +1193,4 @@ fn reading_group0_var0_sends_nothing() {
     );
 }
 
-// ---------- on the Tokio driver ----------
+// ---------- on dnp3's Tokio I/O loop ----------

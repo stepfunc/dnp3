@@ -814,7 +814,7 @@ fn abandoning_a_session_re_arms_an_event_sent_but_not_confirmed() {
     assert!(unwritten(&mut core));
 }
 
-// catches a session end that keeps a selection whose timeout hasn't started yet: the driver ends
+// catches a session end that keeps a selection whose timeout hasn't started yet: the I/O loop ends
 // the session when a connection ends, which can come before the next poll starts the selection, so
 // an OPERATE on the next connection would match it (and here run an operate that never finishes)
 #[test]

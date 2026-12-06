@@ -8,8 +8,9 @@
 
 use crate::link::error::LinkFault;
 
-/// Why a communication session ended, which a driver passes to a master or outstation when its
-/// connection ends
+/// Why a master's communication session ended, which your I/O code passes to its
+/// [`fail_active`](crate::master::Master::fail_active) and
+/// [`end_session`](crate::master::Master::end_session) when the connection ends
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EndReason {
@@ -42,8 +43,8 @@ impl core::error::Error for EndReason {}
 
 /// An I/O failure of the underlying channel, including the channel closing
 ///
-/// Opaque, so that new causes are additive. Without the `std` feature, nothing can create one: a
-/// driver reports a lost connection as [`EndReason::Disconnected`].
+/// Opaque, so that new causes are additive. Without the `std` feature, nothing can create one: I/O
+/// code reports a lost connection as [`EndReason::Disconnected`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct IoFault(IoRepr);
 

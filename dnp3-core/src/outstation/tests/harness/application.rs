@@ -52,7 +52,7 @@ pub(crate) struct ApplicationData {
     /// how long each select, operate and `end_controls` takes before it answers
     pub(crate) control_delay: Option<Duration>,
     /// the clock of the synchronous core harness, which a control delay advances; without one,
-    /// as on a Tokio driver, a control delay sleeps
+    /// as in dnp3's Tokio I/O loop, a control delay sleeps
     pub(crate) test_clock: Option<MonotonicTime>,
     /// the answers to the next freezes, in order; `Ok` once they run out
     pub(crate) freeze_results: VecDeque<Result<(), RequestError>>,
@@ -419,7 +419,7 @@ impl Future for PendingOnce {
             return Poll::Ready(());
         }
         self.0 = true;
-        // a Tokio driver polls again only once woken
+        // dnp3's Tokio I/O loop polls again only once woken
         cx.waker().wake_by_ref();
         Poll::Pending
     }

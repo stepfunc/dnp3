@@ -29,6 +29,9 @@ pub enum AssociationErrorKind {
     Shutdown,
     /// The master already has an association with the address
     DuplicateAddress,
+    /// The destination doesn't fit the master's transport: a master on UDP needs the outstation's
+    /// socket address, and a master on a stream, such as TCP or a serial port, none
+    WrongDestination,
 }
 
 impl AssociationError {
@@ -37,6 +40,7 @@ impl AssociationError {
         match self.0 {
             AssociationErrorDetail::Shutdown => AssociationErrorKind::Shutdown,
             AssociationErrorDetail::DuplicateAddress(_) => AssociationErrorKind::DuplicateAddress,
+            AssociationErrorDetail::WrongDestination(_) => AssociationErrorKind::WrongDestination,
         }
     }
 }
@@ -49,6 +53,11 @@ pub(crate) enum AssociationErrorDetail {
     /// Specified address is already in use
     #[error("master already contains association with outstation address: {0}")]
     DuplicateAddress(EndpointAddress),
+    /// The destination of the association with this address doesn't fit the master's transport
+    #[error(
+        "the destination of the association with address {0} doesn't fit the master's transport"
+    )]
+    WrongDestination(EndpointAddress),
 }
 
 /// Errors that can occur when encoding a master request

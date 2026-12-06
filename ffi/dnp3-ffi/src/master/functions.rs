@@ -935,7 +935,7 @@ pub(crate) unsafe fn master_channel_write_file_block(
         .as_ref()
         .ok_or(ffi::ParamError::NullParameter)?
         .inner;
-    let mut block_num = dnp3::ffi::block_number(block_number);
+    let mut block_num = BlockNumber::from_raw(block_number);
     if last_block {
         block_num.set_last();
     }
@@ -1165,6 +1165,7 @@ impl From<AssociationError> for ffi::ParamError {
         match error.kind() {
             AssociationErrorKind::Shutdown => Self::AlreadyShutdown,
             AssociationErrorKind::DuplicateAddress => Self::AssociationDuplicateAddress,
+            AssociationErrorKind::WrongDestination => Self::InvalidSocketAddress,
             // a kind added before the bindings have a value for it
             _ => Self::NoSupport,
         }

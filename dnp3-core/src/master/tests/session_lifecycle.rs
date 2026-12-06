@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! How a session ends however the driver ends it: a session begun after one that was abandoned,
+//! How a session ends however the I/O loop ends it: a session begun after one that was abandoned,
 //! whose task in progress alone failed, or that is still communicating, ends that one first; a
 //! failed task in progress stops the master; and work that outlives its association never reaches
 //! an association added at its address since
@@ -16,7 +16,9 @@ use crate::app::control::{Group12Var1, OpType};
 use crate::app::{Period, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
-use crate::master::session::core_harness::{started_association, MasterHarness, Transmission};
+use crate::master::session::core_harness::{
+    create_association, started_association, MasterHarness, Transmission,
+};
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::*;
 use crate::master::tests::harness::{
@@ -236,4 +238,31 @@ fn a_staged_request_of_a_removed_association_is_never_written() {
     harness.expect_nothing_sent();
     let removed = TaskErrorDetail::NoSuchAssociation(OUTSTATION);
     assert_eq!(command.take(), Some(Err(removed.into())));
+}
+
+// catches a failed task in progress that the master fails at the time it last entered instead of
+// the time it's given: a periodic poll whose read the failure ends would run again one period
+// after that earlier time
+#[test]
+fn a_poll_failed_in_progress_runs_again_one_period_after_it_failed() {
+    let mut harness = create_association(AssociationConfig::quiet());
+    let period = Duration::from_secs(10);
+    harness.add_poll(class_0(), period);
+    harness.advance(period);
+    let Some(read) = harness.next_transmission() else {
+        panic!("expected the poll's read");
+    };
+    assert_eq!(read.at, period);
+
+    // no response by 10.5 s, within the response timeout, when the connection is lost
+    harness.advance(Duration::from_millis(500));
+    harness.fail_active(EndReason::Disconnected);
+    harness.end_session(EndReason::Disconnected);
+    harness.begin_session();
+    harness.expect_silence_for(Duration::from_millis(9_999));
+    harness.advance(Duration::from_millis(1));
+    let Some(again) = harness.next_transmission() else {
+        panic!("expected the poll's read again");
+    };
+    assert_eq!(again.at, Duration::from_millis(20_500));
 }

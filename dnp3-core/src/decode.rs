@@ -5,8 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 /// The layers a master or outstation logs what it sends and receives at: the application, the
-/// transport and the link layer. The physical layer, which its driver reads and writes, is the
-/// driver's to log.
+/// transport and the link layer. The physical layer, which your I/O code reads and writes, is
+/// its to log.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct DecodeLevel {
     /// Controls application layer decoding

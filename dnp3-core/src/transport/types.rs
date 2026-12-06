@@ -10,7 +10,7 @@ use crate::link::header::BroadcastConfirmMode;
 use crate::link::EndpointAddress;
 use crate::phys::PhysAddr;
 
-/// What a sans-I/O core wants its driver to transmit
+/// What a sans-I/O core wants its I/O loop to transmit
 #[derive(Copy, Clone, Debug)]
 pub(crate) enum Outbound<'a> {
     /// An application-layer fragment to segment and write to `destination`

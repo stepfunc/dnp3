@@ -23,7 +23,7 @@ pub struct FileCredentials {
 
 impl FileCredentials {
     /// Credentials from a user name and password
-    pub fn new(user_name: impl Into<String>, password: impl Into<String>) -> Self {
+    pub fn new<U: Into<String>, P: Into<String>>(user_name: U, password: P) -> Self {
         Self {
             user_name: user_name.into(),
             password: password.into(),

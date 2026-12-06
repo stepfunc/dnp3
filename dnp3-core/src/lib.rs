@@ -67,8 +67,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub mod app;
 /// Types used to control decoding in the log
 pub mod decode;
-/// What a driver drives a master or outstation with: the tokens of its I/O, the time, and why a
-/// session ended
+/// Running a master or outstation on your own I/O: the tokens for its reads and writes, the time,
+/// and why a session ends
 pub mod driver;
 /// Types specific to the link-layer
 pub mod link;

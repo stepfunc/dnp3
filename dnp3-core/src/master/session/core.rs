@@ -7,6 +7,7 @@
 use crate::driver::token::PollOutcome;
 use crate::link::parser::LinkIdentity;
 use crate::master::AssociationError;
+use crate::master::AssociationErrorDetail;
 use crate::master::EmptyResponseFunction;
 use crate::master::MasterSetup;
 use crate::master::MasterTransport;
@@ -62,7 +63,7 @@ use crate::util::end::EndReason;
 /// Sans-I/O DNP3 master: the associations, their scheduler, the task in progress and its transmit
 /// buffer, with the transport and link layers that carry what it sends and receives.
 ///
-/// It has no clock: the driver passes the time into each call. Nor does it know how requesters
+/// It has no clock: your I/O code passes the time into each call. Nor does it know how requesters
 /// wait for their results: each request carries a sink of the family `S`, which the core
 /// completes once, when the request ends.
 ///
@@ -141,9 +142,8 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// A connection identified by the link `identity` it received first starts with its header,
     /// which the first read arm processes as if it had been read then.
     pub fn begin_session(&mut self, identity: Option<LinkIdentity>, now: MonotonicTime) {
-        if self.associations.session_open() {
-            self.end_session(EndReason::Disconnected, now);
-        }
+        // a session that already ended ends again without a change
+        self.end_session(EndReason::Disconnected, now);
         self.stack
             .reset(identity.as_ref().map(LinkIdentity::header));
         self.associations.begin_session();
@@ -158,6 +158,8 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         // failing a task reads no wall time
         self.associations.enter(Now::new(now, None));
         self.phase.fail(&mut self.associations, reason.into());
+        // so the read arm between sessions gets the whole read buffer
+        self.stack.reset(None);
         self.associations.disconnect();
     }
 
@@ -168,25 +170,25 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// so the reads between sessions get the whole read buffer
     pub fn end_session(&mut self, reason: EndReason, now: MonotonicTime) {
         self.fail_active(reason, now);
-        self.stack.reset(None);
         self.associations.end_session(reason.into());
     }
 
-    /// Stop communicating when the driver is dropped, forgetting the connection as
+    /// Stop communicating when the I/O loop is dropped, forgetting the connection as
     /// [`Self::end_session`] does, but without ending the session: the task in progress is
     /// dropped and reported to no one, except that dropping file work in progress runs its file
-    /// reader's terminal callback, synchronously and exactly once. The queued requests and what
-    /// the associations know of their outstations stay until the next [`Self::begin_session`],
-    /// which ends the session first.
+    /// reader's terminal callback, or completes a directory read with an error, synchronously and
+    /// exactly once. The queued requests and what the associations know of their outstations stay
+    /// until the next [`Self::begin_session`], which ends the session first.
     pub fn abandon(&mut self) {
         self.phase.abandon();
         self.stack.reset(None);
         self.associations.disconnect();
     }
 
-    /// Add an association with the outstation at `address`, reached at `destination`, such as its
-    /// UDP address, or `PhysAddr::NONE` on a connection with one peer, at `now`, unless the master
-    /// has one with that address
+    /// Add an association with the outstation at `address`, reached at `destination`, at `now`,
+    /// unless the master has one with that address. The destination is the outstation's socket
+    /// address on UDP, and `PhysAddr::NONE` on a stream, which has one peer: another fails with
+    /// [`AssociationErrorKind::WrongDestination`](crate::master::AssociationErrorKind::WrongDestination).
     pub fn add_association(
         &mut self,
         address: EndpointAddress,
@@ -195,6 +197,9 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         app: A,
         now: MonotonicTime,
     ) -> Result<(), AssociationError> {
+        if !self.stack.reaches(destination) {
+            return Err(AssociationErrorDetail::WrongDestination(address).into());
+        }
         let address = FragmentAddr {
             link: address,
             phys: destination,
@@ -464,10 +469,11 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
 }
 
 impl<A: MasterApplication, S: Completions> Master<A, S> {
-    /// Drive the master at `now`: see the [module documentation](crate::driver) for what a driver
-    /// does with what it returns. Before the first session and between sessions, it waits with no
-    /// deadline and discards what is read. A task that ends with nothing to send or wait for
-    /// returns [`Output::Repoll`], after which the driver polls again.
+    /// Run the master's pending work at `now` and return what to do next: write, wait, or poll
+    /// again. See the [module documentation](crate::driver) for what your I/O code does with each.
+    /// Before the first session and between sessions, it waits with no deadline and discards what
+    /// is read. A task that ends with nothing to send or wait for returns [`Output::Repoll`], after
+    /// which the I/O loop polls again.
     pub fn poll(&mut self, now: Now) -> Output<'_, Self> {
         <Self as Core>::poll(self, now)
     }
@@ -496,7 +502,7 @@ impl<A: MasterApplication, S: Completions> Core for Master<A, S> {
         self.phase.written(&mut self.associations, now)
     }
 
-    /// Drive the task in progress at `now`, or start the next one, returning an
+    /// Run the task in progress at `now`, or start the next one, returning an
     /// [`Output::Transmit`] borrow token with the next bytes to write, an [`Output::Wait`] token
     /// for the read arm with the deadline to wait on, or [`Output::Repoll`] when a task ended, or
     /// a time sync failed to start, without either. The read arm runs until it has input, the
@@ -512,7 +518,7 @@ impl<A: MasterApplication, S: Completions> Core for Master<A, S> {
     /// such as a confirm of an unsolicited response that arrived after the task ended, is sent.
     ///
     /// Between sessions, it waits with no deadline, and its read arm discards what is read: a poll
-    /// that falls due waits for the next session, rather than waking the driver until then.
+    /// that falls due waits for the next session, rather than waking the I/O loop until then.
     fn poll(&mut self, now: Now) -> Output<'_, Self> {
         if !self.online() {
             return Output::new(self, PollOutcome::Wait(None));

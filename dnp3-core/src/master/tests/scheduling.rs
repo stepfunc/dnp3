@@ -36,10 +36,10 @@
 //! - Between tasks the master waits until the next one is due. It doesn't keep asking to be
 //!   polled, which the harness's poll budget would fail.
 //!
-//! The tests run on the synchronous core harness, except three over the Tokio driver and the real
-//! link and transport layers: the keep-alive period's restart, which depends on frames and
+//! The tests run on the synchronous core harness, except three over dnp3's Tokio I/O loop and the
+//! real link and transport layers: the keep-alive period's restart, which depends on frames and
 //! segments only those layers tell apart, and polls and an association managed through their
-//! handles, whose messages the driver gives the core with the time each arrived.
+//! handles, whose messages the I/O loop gives the core with the time each arrived.
 
 use crate::master::tests::harness::OTHER;
 use crate::master::tests::outcomes::OUTSTATION;

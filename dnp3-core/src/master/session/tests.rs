@@ -4,10 +4,13 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! Checks of the master core driven directly, without the Tokio driver
+//! Checks that run the master core directly, without dnp3's Tokio I/O loop
 
 use crate::driver::token::commit;
+use crate::driver::Transmit;
+use crate::link::parser::LinkIdentity;
 use crate::link::LinkReadMode;
+use crate::master::AssociationErrorKind;
 use crate::master::MasterSetup;
 use alloc::rc::Rc;
 use core::cell::Cell;
@@ -33,6 +36,7 @@ use crate::app::{
     RetryStrategy, Sequence, Timeout, Timestamp, Variation,
 };
 use crate::driver::token::{Output, ReadStep};
+use crate::link::header::{ControlField, Header};
 use crate::link::{test_data, EndpointAddress, LinkErrorMode};
 use crate::master::association::AssociationConfig;
 use crate::master::completion::Completions;
@@ -1426,7 +1430,7 @@ fn a_request_refused_when_queued_completes_at_once_without_task_callbacks() {
         log.take(),
         [Event::Failed("full", TaskErrorDetail::TooManyRequests)]
     );
-    // a dropped driver stops communicating without failing what's queued, so the queue stays full
+    // a dropped I/O loop stops communicating without failing what's queued, so the queue stays full
     core.abandon();
     assert_eq!(
         core.read(OUTSTATION, class0(), log.task_sink("offline")),
@@ -1567,9 +1571,9 @@ fn a_new_session_keeps_the_keep_alive_deadline() {
 }
 
 // catches a core that schedules, queues requests or handles input between sessions: an overdue
-// poll would start, or wake the driver at once again and again, a request would wait for a
+// poll would start, or wake the I/O loop at once again and again, a request would wait for a
 // session that may never come, an unsolicited response would be delivered, and the requester of a
-// time sync that failed to start just before a dropped driver would be told by the input
+// time sync that failed to start just before a dropped I/O loop would be told by the input
 #[test]
 fn between_sessions_the_core_waits_without_a_deadline_refuses_requests_and_ignores_input() {
     let _bound = WallClockBound::new();
@@ -1814,6 +1818,91 @@ fn transport_header(frame: &[u8]) -> u8 {
     frame[10]
 }
 
+/// Each frame of the transmission `tx` offers at `now`, taken through [`Transmit::written`] alone,
+/// as an I/O loop that follows its continuation does
+fn written_frames<A: MasterApplication, S: Completions>(
+    tx: Transmit<'_, Master<A, S>>,
+    now: Now,
+) -> Vec<Vec<u8>> {
+    let mut frames = Vec::new();
+    let mut next = Some(tx);
+    while let Some(tx) = next {
+        frames.push(tx.chunk().bytes.to_vec());
+        next = tx.written(now);
+    }
+    frames
+}
+
+// catches a `Transmit::written` that ends the transmission after its first frame, or that hands
+// out the same frame again, so an I/O loop following it would write part of a request
+#[test]
+fn written_hands_out_each_frame_of_a_request_and_nothing_after_the_last() {
+    let _bound = WallClockBound::new();
+    let mut core = multi_frame_core(null());
+    let _rx = queue_forty_crobs(&mut core);
+    let Output::Transmit { tx, .. } = core.poll(START) else {
+        panic!("expected the request");
+    };
+    let frames = written_frames(tx, START);
+    let headers: Vec<u8> = frames.iter().map(|frame| transport_header(frame)).collect();
+    // FIR with sequence 0, then 1, then FIN with sequence 2
+    assert_eq!(headers, [0x40, 0x01, 0x82]);
+    assert!(matches!(core.poll(START), Output::Wait { .. }));
+}
+
+// catches a `Transmit::written` that ends the transmission after a link-layer reply that goes
+// ahead of it, so an I/O loop following it would never write the request
+#[test]
+fn written_hands_out_a_request_after_the_reply_that_goes_ahead_of_it() {
+    let _bound = WallClockBound::new();
+    let mut core = multi_frame_core(null());
+    // the outstation asks for the link status, and the reply waits, unwritten
+    {
+        let Output::Wait { read, .. } = core.poll(START) else {
+            panic!("expected the read arm");
+        };
+        let ReadStep::Read {
+            read: mut space, ..
+        } = read.step()
+        else {
+            panic!("expected a read");
+        };
+        let request = link_status_request_from(OUTSTATION);
+        let count = space
+            .space()
+            .iter_mut()
+            .zip(&request)
+            .map(|(dest, src)| *dest = *src)
+            .count();
+        let ReadStep::Reply { .. } = space.received(count, PhysAddr::NONE).step() else {
+            panic!("expected the reply");
+        };
+    }
+    let _rx = queue_forty_crobs(&mut core);
+    let Output::Transmit { tx, .. } = core.poll(START) else {
+        panic!("expected the reply");
+    };
+    let frames = written_frames(tx, START);
+    // LINK_STATUS from the master, DIR set, then the request's three frames
+    assert_eq!(frames.len(), 4);
+    assert_eq!(frames[0][3], 0x8B);
+    let headers: Vec<u8> = frames[1..]
+        .iter()
+        .map(|frame| transport_header(frame))
+        .collect();
+    assert_eq!(headers, [0x40, 0x01, 0x82]);
+}
+
+/// REQUEST_LINK_STATUS from the outstation at `source` to the master
+fn link_status_request_from(source: EndpointAddress) -> Vec<u8> {
+    let control = ControlField::from(0x49);
+    test_data::header_only(Header::new(
+        control,
+        EndpointAddress::raw(1).wrap(),
+        source.wrap(),
+    ))
+}
+
 // catches a request formatted again from its task for each frame, which starts it over at its
 // first frame, or formats it again whole for each, and one whose formatted request isn't kept
 // while its frames go out
@@ -1936,6 +2025,172 @@ fn a_request_in_more_frames_than_the_default_buffer_holds_is_collected_whole() {
     expected.extend([0, 0, 0, 0]);
     expected.extend(block);
     assert_eq!(send(&mut core, START), Sent::Fragment(expected));
+}
+
+// catches an offline master whose read arm keeps what it reads: it would answer a link status
+// request from an outstation it isn't communicating with
+#[test]
+fn an_offline_master_reads_a_link_status_request_without_answering_it() {
+    let _bound = WallClockBound::new();
+    let mut core = core(null());
+    core.fail_active(EndReason::Disconnected, START.monotonic);
+    let Output::Wait { read, .. } = core.poll(START) else {
+        panic!("expected the read arm");
+    };
+    let ReadStep::Read {
+        read: mut space, ..
+    } = read.step()
+    else {
+        panic!("expected a read");
+    };
+    let request = link_status_request_from(OUTSTATION);
+    let count = space
+        .space()
+        .iter_mut()
+        .zip(&request)
+        .map(|(dest, src)| *dest = *src)
+        .count();
+    assert!(matches!(
+        space.received(count, PhysAddr::NONE).step(),
+        ReadStep::Read { .. }
+    ));
+}
+
+// catches a master that accepts an association it can't reach: on a stream, a socket address it
+// can't send to, and on UDP, no address, so its requests would go nowhere
+#[test]
+fn an_association_whose_destination_does_not_fit_the_transport_is_refused() {
+    let _bound = WallClockBound::new();
+    let (peer, _) = udp_peers();
+    for (transport, destination) in [(stream(), peer), (udp(), PhysAddr::NONE)] {
+        let mut core: Master<NullHandler, TestCompletions> = Master::new(
+            &master_config(),
+            transport,
+            MasterSetup::new(),
+            START.monotonic,
+        );
+        let result = core.add_association(
+            OUTSTATION,
+            destination,
+            AssociationConfig::quiet(),
+            null(),
+            START.monotonic,
+        );
+        assert_eq!(
+            result.map_err(|err| err.kind()),
+            Err(AssociationErrorKind::WrongDestination)
+        );
+        // the one that fits is added
+        let fits = if destination == peer {
+            PhysAddr::NONE
+        } else {
+            peer
+        };
+        assert_eq!(
+            core.add_association(
+                OUTSTATION,
+                fits,
+                AssociationConfig::quiet(),
+                null(),
+                START.monotonic
+            ),
+            Ok(())
+        );
+    }
+}
+
+// catches a master built from a setup whose polls' timers don't start when it's built: the poll
+// would run at once, or never
+#[test]
+fn the_polls_of_a_setup_start_their_timers_when_the_master_is_built() {
+    let _bound = WallClockBound::new();
+    let mut setup = MasterSetup::new();
+    setup
+        .add_association(
+            OUTSTATION,
+            PhysAddr::NONE,
+            AssociationConfig::quiet(),
+            null(),
+        )
+        .unwrap()
+        .add_poll(class0(), Period::saturating(Duration::from_secs(10)));
+    let built = after(Duration::from_secs(5));
+    let mut core: Master<_, TestCompletions> =
+        Master::new(&master_config(), stream(), setup, built.monotonic);
+    core.begin_session(None, built.monotonic);
+    let Output::Wait { deadline, .. } = core.poll(built) else {
+        panic!("expected the wait for the poll");
+    };
+    assert_eq!(
+        deadline,
+        Some(MonotonicTime::from_elapsed(Duration::from_secs(15)))
+    );
+}
+
+// catches a session begun with the header that identified its connection that drops the header,
+// so a link status request the outstation sent first would never be answered
+#[test]
+fn a_session_begun_with_an_identifying_header_answers_it() {
+    let _bound = WallClockBound::new();
+    let mut core: Master<NullHandler, TestCompletions> = Master::new(
+        &master_config(),
+        stream(),
+        MasterSetup::new(),
+        START.monotonic,
+    );
+    let request = link_status_request_from(OUTSTATION);
+    let header: [u8; 10] = request.as_slice().try_into().unwrap();
+    let identity = LinkIdentity::from_header(&header).unwrap();
+    core.begin_session(Some(identity), START.monotonic);
+    let Output::Wait { read, .. } = core.poll(START) else {
+        panic!("expected the read arm");
+    };
+    let ReadStep::Reply { reply, .. } = read.step() else {
+        panic!("expected the reply to the header");
+    };
+    let chunk = reply.chunk();
+    // LINK_STATUS from the master, DIR set, to the outstation that sent the header
+    assert_eq!(chunk.bytes[3], 0x8B);
+    assert_eq!(chunk.bytes[4..6], OUTSTATION.raw_value().to_le_bytes());
+}
+
+// catches a task failed in progress that leaves what was read in the receiver: offline, the read
+// arm can't parse it, so it would lend no space at all, which an I/O loop could take for the end of
+// the stream or read into forever
+#[test]
+fn a_failed_task_leaves_the_offline_read_arm_the_whole_read_buffer() {
+    let _bound = WallClockBound::new();
+    let mut core = core(null());
+    let full = {
+        let Output::Wait { read, .. } = core.poll(START) else {
+            panic!("expected the read arm");
+        };
+        let ReadStep::Read {
+            read: mut space, ..
+        } = read.step()
+        else {
+            panic!("expected a read");
+        };
+        // bytes that start a frame and never complete it fill the space
+        let len = space.space().len();
+        for byte in space.space().iter_mut() {
+            *byte = 0x05;
+        }
+        drop(space.received(len, PhysAddr::NONE));
+        len
+    };
+    core.fail_active(EndReason::Disconnected, START.monotonic);
+
+    let Output::Wait { read, .. } = core.poll(START) else {
+        panic!("expected the read arm");
+    };
+    let ReadStep::Read {
+        read: mut space, ..
+    } = read.step()
+    else {
+        panic!("expected a read");
+    };
+    assert_eq!(space.space().len(), full);
 }
 
 // catches a session end that leaves a request partly written in place, so the next session would
@@ -2072,7 +2327,7 @@ fn a_held_reply_goes_ahead_of_a_newly_scheduled_request_whose_first_frame_waits_
 }
 
 // catches a reply that holds up a request the core can't format, so the failure reaches its
-// requester, and the poll's end the driver's handle messages, only once the reply is written
+// requester, and the poll's end the I/O loop's handle messages, only once the reply is written
 #[test]
 fn a_request_that_cannot_be_formatted_fails_at_once_while_a_reply_waits() {
     let _bound = WallClockBound::new();

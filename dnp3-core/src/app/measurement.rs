@@ -374,7 +374,7 @@ pub enum AnalogInputDeadBand {
 }
 
 /// Type corresponding to g102v1
-#[derive(Copy, Clone, PartialEq, Debug)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct UnsignedInteger {
     /// Value of the type
     pub value: u8,
@@ -742,7 +742,7 @@ pub struct AnalogOutputStatus {
 
 impl AnalogOutputStatus {
     /// construct an `AnalogOutputStatus` from its fields
-    pub fn new(value: f64, flags: Flags, time: Time) -> Self {
+    pub const fn new(value: f64, flags: Flags, time: Time) -> Self {
         Self {
             value,
             flags,

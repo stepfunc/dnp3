@@ -16,17 +16,11 @@ pub mod requests;
 
 use crate::app::Shutdown;
 use crate::link::EndpointAddress;
-use crate::master::BlockNumber;
 use crate::master::Channel;
 use crate::master::{
     AssociationHandle, MasterApplication, MasterChannel, PollHandle, UdpMasterChannel,
 };
 use dnp3_core::master::PollId;
-
-/// Construct a [`Shutdown`] value for FFI promise drop handlers.
-pub fn shutdown() -> Shutdown {
-    Shutdown::default()
-}
 
 /// The queue to a master task, which both kinds of channel share
 pub struct Requests<A: MasterApplication>(pub(crate) Channel<A>);
@@ -106,11 +100,6 @@ pub fn poll<A: MasterApplication>(
 /// The serial by which the bindings identify `poll`, with the address of its association
 pub fn poll_id<A: MasterApplication>(poll: &PollHandle<A>) -> u64 {
     poll.id.serial()
-}
-
-/// A file block number from its raw value, top bit included
-pub fn block_number(raw: u32) -> BlockNumber {
-    BlockNumber::from_raw(raw)
 }
 
 /// Classification of [`crate::tcp::tls::TlsError`] for the FFI bindings.

@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! A synchronous harness over [`Master`], driven only through its entry points
+//! A synchronous harness over [`Master`], run only through its entry points
 //!
 //! The harness owns a core with one association, whose application is the tests' [`TestApp`], and
 //! makes requests by calling the core's request methods, each with a sink whose result the test
@@ -23,17 +23,17 @@
 //!
 //! Time is a test clock that starts at zero and moves only when a test advances it. The harness
 //! reads it afresh for every call into the core, and polls the core only at the deadlines the core
-//! returned, as a driver sleeping until each one would. Examining what the master sent never moves
-//! the clock, so a request sent early or late can't hide behind an implicit wait.
+//! returned, as an I/O loop sleeping until each one would. Examining what the master sent never
+//! moves the clock, so a request sent early or late can't hide behind an implicit wait.
 //!
 //! A step fails when the core stops making progress: when it is polled more than
 //! [`POLLS_PER_INSTANT`] times at one instant, not counting the polls for the frames after the
 //! first of a transmission, which are bounded by the frames its formatted fragment occupies. A
-//! deadline already due when the core returns it is polled at once, as a driver would, so a core
-//! that keeps returning one uses up that budget too. A step also fails when the core stops offering frames
-//! with a transmission partly written, or when the end of a transmission that `written` reports
-//! disagrees with the frame's FIN. The harness also bounds the test's wall-clock time, for a call
-//! that never returns.
+//! deadline already due when the core returns it is polled at once, as an I/O loop would, so a core
+//! that keeps returning one uses up that budget too. A step also fails when the core stops offering
+//! frames with a transmission partly written, or when the end of a transmission that `written`
+//! reports disagrees with the frame's FIN. The harness also bounds the test's wall-clock time, for
+//! a call that never returns.
 //!
 //! [`POLLS_PER_INSTANT`]: crate::util::test_support::POLLS_PER_INSTANT
 
@@ -257,7 +257,7 @@ impl MasterHarness {
     }
 
     /// Make a command that completes once it's written, then poll the core once and drop the
-    /// transmission it offers before writing any of it, as a driver whose write was cut short
+    /// transmission it offers before writing any of it, as an I/O loop whose write was cut short
     /// before its first byte
     pub(crate) fn operate_no_ack_unwritten(
         &mut self,
@@ -469,10 +469,10 @@ impl MasterHarness {
         added
     }
 
-    /// Remove the association with the outstation at `address`, as the driver does when a handle
+    /// Remove the association with the outstation at `address`, as the I/O loop does when a handle
     /// asks, then run the core until it waits
     pub(crate) fn remove_association(&mut self, address: EndpointAddress) {
-        // the driver has no use for the application either
+        // the I/O loop has no use for the application either
         drop(self.core.remove_association(address));
         self.run_until_idle(&mut Progress::new("remove_association"));
     }
@@ -488,20 +488,20 @@ impl MasterHarness {
 
     // ---------- steps ----------
 
-    /// End the session for `reason`, as the driver does when communication is disabled or the
+    /// End the session for `reason`, as the I/O loop does when communication is disabled or the
     /// connection is lost, then run the core until it waits
     pub(crate) fn end_session(&mut self, reason: EndReason) {
         self.core.end_session(reason, self.now().monotonic);
         self.run_until_idle(&mut Progress::new("end_session"));
     }
 
-    /// Abandon the session, as a driver that is dropped does, then run the core until it waits
+    /// Abandon the session, as an I/O loop that is dropped does, then run the core until it waits
     pub(crate) fn abandon(&mut self) {
         self.core.abandon();
         self.run_until_idle(&mut Progress::new("abandon"));
     }
 
-    /// Fail the task in progress for `reason` without ending the session, as the driver does
+    /// Fail the task in progress for `reason` without ending the session, as the I/O loop does
     /// before it checks for a shutdown, then run the core until it waits
     pub(crate) fn fail_active(&mut self, reason: EndReason) {
         self.core.fail_active(reason, self.now().monotonic);
@@ -622,8 +622,8 @@ impl MasterHarness {
     // ---------- time ----------
 
     /// Move the test clock ahead by `duration`, polling the core at each deadline it returns on the
-    /// way, as a driver sleeping until each deadline would. The core isn't polled at the end unless
-    /// a deadline falls there, since a driver would still be asleep
+    /// way, as an I/O loop sleeping until each deadline would. The core isn't polled at the end
+    /// unless a deadline falls there, since an I/O loop would still be asleep
     pub(crate) fn advance(&mut self, duration: Duration) {
         let mut progress = Progress::new("advance");
         let target = self.elapsed.saturating_add(duration);
@@ -653,7 +653,7 @@ impl MasterHarness {
         }
     }
 
-    /// Move the test clock to the core's next deadline and run the core there, as a driver
+    /// Move the test clock to the core's next deadline and run the core there, as an I/O loop
     /// sleeping until it would
     pub(crate) fn advance_to_next_deadline(&mut self) {
         let due = self.deadline.expect("the master waits without a deadline");
@@ -821,7 +821,7 @@ pub(super) fn read_input<'a, A: MasterApplication, S: Completions>(
 }
 
 /// Write each frame of the transmission whose first frame `tx` offers at `now`, polling the core
-/// at `now` for the frames after the first, as a driver writing them would, and return the
+/// at `now` for the frames after the first, as an I/O loop writing them would, and return the
 /// outstation the transmission went to and what its frames carry: a fragment collected from its
 /// segments, or a link status request. Fails once there are more frames than the fragment the core
 /// formatted can occupy

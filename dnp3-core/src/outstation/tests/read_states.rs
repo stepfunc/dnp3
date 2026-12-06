@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! READs of ranges, counts and classes, and what a hard link drop does to the events a READ sent
-//! and the master didn't confirm. The drop runs on the Tokio driver, whose teardown it checks
+//! and the master didn't confirm. The drop runs on dnp3's Tokio I/O loop, whose teardown it checks
 
 use crate::app::measurement::*;
 use crate::app::*;

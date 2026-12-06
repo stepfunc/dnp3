@@ -176,7 +176,7 @@ impl Progress {
         );
     }
 
-    /// Whether a core polled at `now` that returned `deadline` waits: a driver sleeping until a
+    /// Whether a core polled at `now` that returned `deadline` waits: an I/O loop sleeping until a
     /// deadline already due wakes at once and polls again, so the step must too, within this
     /// budget
     pub(crate) fn waits(deadline: Option<MonotonicTime>, now: MonotonicTime) -> bool {

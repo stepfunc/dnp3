@@ -22,9 +22,9 @@ use crate::transport::FragmentAddr;
 pub(super) struct Slots {
     /// Stored response to the last valid request (for repeats and solicited confirm-wait echoes).
     pub(super) sol: ResponseSlot,
-    /// Stored last unsolicited response (for retries), which has no space when unsolicited
-    /// responses are off: the unsolicited state then stays disabled, so nothing writes it.
-    pub(super) unsol: ResponseSlot,
+    /// Stored last unsolicited response (for retries), or `None` when unsolicited responses are
+    /// off, which spares its memory
+    pub(super) unsol: Option<ResponseSlot>,
     /// Ephemeral 4-byte response header for unknown function codes (does not overwrite `sol`).
     pub(super) transient: [u8; ResponseHeader::LENGTH],
 }
@@ -33,18 +33,18 @@ impl Slots {
     pub(super) fn new(config: &OutstationConfig) -> Self {
         Self {
             sol: ResponseSlot::new(config.solicited_buffer_size),
-            unsol: if config.unsolicited {
-                ResponseSlot::new(config.unsolicited_buffer_size)
-            } else {
-                ResponseSlot::unused()
-            },
+            unsol: config
+                .unsolicited
+                .then(|| ResponseSlot::new(config.unsolicited_buffer_size)),
             transient: [0; ResponseHeader::LENGTH],
         }
     }
 
     pub(super) fn clear(&mut self) {
         self.sol.clear();
-        self.unsol.clear();
+        if let Some(unsol) = &mut self.unsol {
+            unsol.clear();
+        }
     }
 }
 
@@ -119,16 +119,6 @@ impl ResponseSlot {
     pub(super) fn new(size: BufferSize<249, 2048>) -> Self {
         Self {
             bytes: vec![0; size.value()].into_boxed_slice(),
-            len: ResponseHeader::LENGTH,
-            header: None,
-        }
-    }
-
-    /// A slot with no space, for responses that are never sent. Were one written, it would fail
-    /// to build, and an empty response would publish as no bytes.
-    pub(super) fn unused() -> Self {
-        Self {
-            bytes: Box::default(),
             len: ResponseHeader::LENGTH,
             header: None,
         }
@@ -285,13 +275,12 @@ mod tests {
     #[test]
     fn the_unsolicited_slot_has_space_only_when_unsolicited_responses_are_on() {
         let config = get_library_default_config();
-        assert!(Slots::new(&config.unsolicited(false))
-            .unsol
-            .bytes
-            .is_empty());
+        assert!(Slots::new(&config.unsolicited(false)).unsol.is_none());
         assert_eq!(
-            Slots::new(&config.unsolicited(true)).unsol.bytes.len(),
-            config.unsolicited_buffer_size.value()
+            Slots::new(&config.unsolicited(true))
+                .unsol
+                .map(|slot| slot.bytes.len()),
+            Some(config.unsolicited_buffer_size.value())
         );
     }
 
