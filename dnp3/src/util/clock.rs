@@ -35,7 +35,9 @@ impl TokioClock {
     /// delays so it can always be represented.
     pub(crate) fn to_tokio_instant(self, target: MonotonicTime) -> tokio::time::Instant {
         let now = tokio::time::Instant::now();
-        let remaining = target.saturating_duration_since(self.elapsed(now));
+        let remaining = target
+            .to_elapsed()
+            .saturating_sub(self.elapsed(now).to_elapsed());
         if remaining.is_zero() {
             return self.epoch.checked_add(target.to_elapsed()).unwrap_or(now);
         }

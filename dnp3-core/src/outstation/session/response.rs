@@ -22,7 +22,8 @@ use crate::transport::FragmentAddr;
 pub(super) struct Slots {
     /// Stored response to the last valid request (for repeats and solicited confirm-wait echoes).
     pub(super) sol: ResponseSlot,
-    /// Stored last unsolicited response (for retries).
+    /// Stored last unsolicited response (for retries), which has no space when unsolicited
+    /// responses are off: the unsolicited state then stays disabled, so nothing writes it.
     pub(super) unsol: ResponseSlot,
     /// Ephemeral 4-byte response header for unknown function codes (does not overwrite `sol`).
     pub(super) transient: [u8; ResponseHeader::LENGTH],
@@ -32,7 +33,11 @@ impl Slots {
     pub(super) fn new(config: &OutstationConfig) -> Self {
         Self {
             sol: ResponseSlot::new(config.solicited_buffer_size),
-            unsol: ResponseSlot::new(config.unsolicited_buffer_size),
+            unsol: if config.unsolicited {
+                ResponseSlot::new(config.unsolicited_buffer_size)
+            } else {
+                ResponseSlot::unused()
+            },
             transient: [0; ResponseHeader::LENGTH],
         }
     }
@@ -114,6 +119,16 @@ impl ResponseSlot {
     pub(super) fn new(size: BufferSize<249, 2048>) -> Self {
         Self {
             bytes: vec![0; size.value()].into_boxed_slice(),
+            len: ResponseHeader::LENGTH,
+            header: None,
+        }
+    }
+
+    /// A slot with no space, for responses that are never sent. Were one written, it would fail
+    /// to build, and an empty response would publish as no bytes.
+    pub(super) fn unused() -> Self {
+        Self {
+            bytes: Box::default(),
             len: ResponseHeader::LENGTH,
             header: None,
         }
@@ -255,6 +270,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::outstation::tests::harness::get_library_default_config;
 
     fn header(seq: u8) -> ResponseHeader {
         ResponseHeader::new(
@@ -262,6 +278,21 @@ mod tests {
             ResponseFunction::Response,
             Iin::default(),
         )
+    }
+
+    // catches a slot sized for unsolicited responses that are off, memory a small target can't
+    // spare, and one left without space when they're on
+    #[test]
+    fn the_unsolicited_slot_has_space_only_when_unsolicited_responses_are_on() {
+        let config = get_library_default_config();
+        assert!(Slots::new(&config.unsolicited(false))
+            .unsol
+            .bytes
+            .is_empty());
+        assert_eq!(
+            Slots::new(&config.unsolicited(true)).unsol.bytes.len(),
+            config.unsolicited_buffer_size.value()
+        );
     }
 
     #[test]

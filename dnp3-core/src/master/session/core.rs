@@ -9,6 +9,7 @@ use crate::master::AssociationError;
 use crate::master::MasterSetup;
 use crate::master::PollError;
 use crate::phys::PhysAddr;
+use crate::transport::real::token::PollOutcome;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -17,7 +18,7 @@ use core::time::Duration;
 
 use tracing::Span;
 
-use super::phase::{Phase, PollOutcome};
+use super::phase::Phase;
 use crate::app::parse::options::ParseOptions;
 use crate::app::{FunctionCode, Period};
 use crate::decode::DecodeLevel;
@@ -511,17 +512,13 @@ impl<A: MasterApplication, S: Completions> Core for Master<A, S> {
     /// that falls due waits for the next session, rather than waking the driver until then.
     fn poll(&mut self, now: Now) -> Output<'_, Self> {
         if !self.online() {
-            return Output::wait(self, None);
+            return Output::new(self, PollOutcome::Wait(None));
         }
         self.associations.enter(now);
         let outcome = self
             .phase
             .poll(&mut self.tx, &mut self.stack, &mut self.associations);
-        match outcome {
-            PollOutcome::Repoll => Output::Repoll { boundary: () },
-            PollOutcome::Wait(deadline) => Output::wait(self, deadline),
-            PollOutcome::Transmit(offer) => Output::transmit(self, offer),
-        }
+        Output::new(self, outcome)
     }
 }
 

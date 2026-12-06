@@ -31,7 +31,7 @@ The code generator creates the following Rust source files:
 
 ## Running the Code Generator
 
-From the `dnp3/codegen` directory:
+From the `dnp3-core/codegen` directory:
 
 ```bash
 # Compile and run the generator

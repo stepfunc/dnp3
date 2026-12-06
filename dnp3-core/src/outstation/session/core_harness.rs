@@ -385,7 +385,7 @@ impl CoreHarness {
             .deadline
             .expect("the outstation waits without a deadline");
         let now = read_clock(&self.application_data);
-        self.advance(due.saturating_duration_since(now));
+        self.advance(due.checked_duration_since(now).unwrap_or_default());
     }
 
     /// Begin a session without ending the one open, as a driver that sees a new connection

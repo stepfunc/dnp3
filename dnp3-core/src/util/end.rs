@@ -37,6 +37,9 @@ impl core::fmt::Display for EndReason {
     }
 }
 
+// the fault a link or I/O failure carries is in the text, so it isn't also a source
+impl core::error::Error for EndReason {}
+
 impl From<LinkFault> for EndReason {
     fn from(fault: LinkFault) -> Self {
         EndReason::Link(fault)

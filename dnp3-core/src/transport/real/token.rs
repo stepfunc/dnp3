@@ -84,19 +84,29 @@ pub enum Output<'a, C: Role> {
     },
 }
 
-impl<'a, C: Role> Output<'a, C> {
-    /// Run the read arm of `core`, until `deadline` if there is one
-    pub(crate) fn wait(core: &'a mut C, deadline: Option<MonotonicTime>) -> Self {
-        Self::Wait {
-            read: Wait(Input(core)),
-            deadline,
-        }
-    }
+/// What a core decided at a poll, before [`Output::new`] binds it to the core
+pub(crate) enum PollOutcome<B> {
+    /// write the bytes the core's stack offers: its link-layer reply, or the next frame of the
+    /// transmission the core holds
+    Transmit(Offer),
+    /// run the read arm, until the deadline if there is one
+    Wait(Option<MonotonicTime>),
+    /// poll again, at a boundary the core reached
+    Repoll(B),
+}
 
-    /// Write the bytes `offer` offers from `core`'s stack
-    pub(crate) fn transmit(core: &'a mut C, offer: Offer) -> Self {
-        Self::Transmit {
-            tx: Transmit { core, offer },
+impl<'a, C: Role> Output<'a, C> {
+    /// The tokens for what `core` decided at a poll
+    pub(crate) fn new(core: &'a mut C, outcome: PollOutcome<C::Boundary>) -> Self {
+        match outcome {
+            PollOutcome::Transmit(offer) => Self::Transmit {
+                tx: Transmit { core, offer },
+            },
+            PollOutcome::Wait(deadline) => Self::Wait {
+                read: Wait(Input(core)),
+                deadline,
+            },
+            PollOutcome::Repoll(boundary) => Self::Repoll { boundary },
         }
     }
 }

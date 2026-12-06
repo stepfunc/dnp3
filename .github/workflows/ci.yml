@@ -225,6 +225,17 @@ jobs:
           features: std
           release-type: minor
           baseline-rev: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+      - name: Compare the no_std crate's public API without std with the base revision
+        if: steps.core-base.outputs.exists == 'true'
+        uses: obi1kenobi/cargo-semver-checks-action@6b69fcf40e9b5fb17adeb57e4b6ecd020649a239 # v2.9
+        with:
+          rust-toolchain: manual
+          package: dnp3-core
+          # a no_std user sees only this API, so an item moved behind std breaks them even when the
+          # comparison with std passes
+          feature-group: only-explicit-features
+          release-type: minor
+          baseline-rev: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
   # Check that the parsers can't panic for any input, and the encoders, the outstation's event
   # buffer and deferred READ storage for any value, database and output buffer up to 16 MiB
   # (dnp3-core/src/no_panic_check.rs, linked with std as dnp3 uses it), and the drivers' write

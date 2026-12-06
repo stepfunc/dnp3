@@ -6,8 +6,10 @@
 
 //! What a driver drives a master or outstation with
 //!
-//! A driver passes the time, a [`Now`], into every call, and loops: it calls the role's `poll`,
-//! which returns an [`Output`]:
+//! A driver passes the time into every call that can act on it: a [`Now`] to `poll`, to an
+//! input's `handle` and to [`Transmit::written`], which may stamp what they send with wall time,
+//! and a [`MonotonicTime`] to the master's other calls. It loops: it calls the role's `poll`, which
+//! returns an [`Output`]:
 //!
 //! - On [`Output::Transmit`] it writes the bytes of one frame and calls [`Transmit::written`].
 //! - On [`Output::Wait`] it steps the read arm with [`Wait::step`] until the deadline: it writes
@@ -23,13 +25,22 @@
 //! out, and dropping one loses nothing: the next poll offers the same bytes, and the read arm keeps
 //! what it read.
 //!
+//! A driver whose write of a [`Transmit`] or a [`Reply`] is cancelled, such as by a timeout or by a
+//! message it must handle, either finishes that write before anything else, or keeps how many of
+//! the chunk's bytes were written, and any flush still owed, until it calls `written`: the next poll
+//! or step offers the same chunk again from its first byte, so writing it all again would send the
+//! written bytes twice.
+//!
 //! When its connection ends, the driver ends the role's session: the master's
 //! `end_session(reason, now)` fails the task in progress and the queued requests with the
 //! [`EndReason`], and the outstation's `end_session()`, which has nothing to report, takes neither.
 //! A driver that is dropped calls `abandon()` instead, which reports nothing, and each new
-//! connection starts with `begin_session`.
+//! connection starts with `begin_session`, which first ends a session that didn't end.
 //!
 //! [`Now`]: crate::driver::Now
+//! [`MonotonicTime`]: crate::driver::MonotonicTime
+//! [`Transmit`]: crate::driver::Transmit
+//! [`Reply`]: crate::driver::Reply
 //! [`Output`]: crate::driver::Output
 //! [`Output::Transmit`]: crate::driver::Output::Transmit
 //! [`Output::Wait`]: crate::driver::Output::Wait

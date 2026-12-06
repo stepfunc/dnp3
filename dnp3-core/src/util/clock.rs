@@ -37,11 +37,6 @@ impl MonotonicTime {
     pub(crate) fn checked_duration_since(self, earlier: Self) -> Option<Duration> {
         self.0.checked_sub(earlier.0)
     }
-
-    /// Duration elapsed since `earlier`, or [`Duration::ZERO`] if `self <= earlier`.
-    pub fn saturating_duration_since(self, earlier: Self) -> Duration {
-        self.0.saturating_sub(earlier.0)
-    }
 }
 
 /// A clock read once for an operation: its monotonic time, and its wall time, which a master's
@@ -79,12 +74,6 @@ mod tests {
         );
         assert_eq!(t1.checked_duration_since(t1), Some(Duration::ZERO));
         assert_eq!(t0.checked_duration_since(t1), None);
-
-        assert_eq!(
-            t2.saturating_duration_since(t0),
-            Duration::from_millis(5250)
-        );
-        assert_eq!(t0.saturating_duration_since(t2), Duration::ZERO);
     }
 
     #[test]

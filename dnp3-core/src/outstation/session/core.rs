@@ -4,13 +4,14 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::transport::real::token::PollOutcome;
 use core::convert::Infallible;
 use core::future::Future;
 
 use tracing::Span;
 
 use super::context::SessionContext;
-use super::phase::{Phase, PollOutcome};
+use super::phase::Phase;
 use super::response::Slots;
 use super::state::ConfirmWaitInfo;
 use crate::decode::DecodeLevel;
@@ -207,7 +208,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Core for Outstation<A, D> {
     /// Between sessions, it waits with no deadline, and its read arm discards what is read.
     fn poll(&mut self, now: Now) -> Output<'_, Self> {
         if !self.online {
-            return Output::wait(self, None);
+            return Output::new(self, PollOutcome::Wait(None));
         }
         self.ctx.enter(now.monotonic);
         self.span.update(self.phase.confirm_wait_info());
@@ -216,10 +217,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Core for Outstation<A, D> {
                 .poll(&mut self.slots, &mut self.stack, &mut self.ctx)
         });
         self.span.update(self.phase.confirm_wait_info());
-        match outcome {
-            PollOutcome::Wait(deadline) => Output::wait(self, deadline),
-            PollOutcome::Transmit(offer) => Output::transmit(self, offer),
-        }
+        Output::new(self, outcome)
     }
 }
 

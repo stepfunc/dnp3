@@ -32,6 +32,7 @@ use crate::master::tasks::{
 };
 use crate::master::{MasterApplication, TaskType};
 use crate::transport::real::reader::{Offer, Receiver, Stack};
+use crate::transport::real::token;
 use crate::transport::real::writer::Transmission;
 use crate::transport::{
     FragmentAddr, LinkLayerMessage, LinkLayerMessageType, Outbound, TransportData,
@@ -76,7 +77,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
             State::Finished | State::Idle => {}
             State::Waiting(waiting, _) => waiting.fail(associations, err),
             State::Staged(staged, _) => staged.fail(associations, err),
-            State::Sending(sending, _) => sending.formatted.fail(associations, err),
+            State::Sending(sending, _) => sending.tx.fail(associations, err),
         }
     }
 
@@ -85,7 +86,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     #[cfg(test)]
     pub(super) fn transmission(&self) -> Option<(Option<usize>, Transmission)> {
         match &self.state {
-            State::Sending(sending, _) => Some((sending.formatted.fragment_len(), sending.frames)),
+            State::Sending(sending, _) => Some((sending.fragment_len, sending.frames)),
             State::Finished | State::Idle | State::Waiting(..) | State::Staged(..) => None,
         }
     }
@@ -108,7 +109,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         associations: &mut AssociationMap<A, S>,
     ) -> PollOutcome {
         let (staged, span) = match self.take() {
-            State::Finished => return PollOutcome::Repoll,
+            State::Finished => return PollOutcome::Repoll(()),
             State::Idle => match start(associations) {
                 Ok(started) => started,
                 Err(outcome) => return outcome,
@@ -125,15 +126,11 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
                     return PollOutcome::Wait(Some(deadline.at));
                 }
                 span.in_scope(|| waiting.fail(associations, deadline.expired()));
-                return PollOutcome::Repoll;
+                return PollOutcome::Repoll(());
             }
         };
-        let Some(formatted) = span.in_scope(|| staged.format(tx, associations)) else {
-            return PollOutcome::Repoll;
-        };
-        let sending = Sending {
-            formatted,
-            frames: Transmission::START,
+        let Some(sending) = span.in_scope(|| staged.format(tx, associations)) else {
+            return PollOutcome::Repoll(());
         };
         self.offer(sending, span, tx, stack, associations)
     }
@@ -159,11 +156,9 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
             Err(fault) => {
                 span.in_scope(|| {
                     tracing::error!("unable to format staged transmission: {fault}");
-                    sending
-                        .formatted
-                        .fail(associations, TaskErrorDetail::Link(fault));
+                    sending.tx.fail(associations, TaskErrorDetail::Link(fault));
                 });
-                PollOutcome::Repoll
+                PollOutcome::Repoll(())
             }
         }
     }
@@ -212,7 +207,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
             State::Sending(sending, span) => {
                 let next = span.in_scope(|| {
                     associations.enter(now);
-                    sending.formatted.on_sent(associations)
+                    sending.tx.on_sent(associations)
                 });
                 self.state = next.with(span);
             }
@@ -262,25 +257,18 @@ fn start<A: MasterApplication, S: Completions>(
         Ok(Scheduled::Now(task)) => task,
         Ok(Scheduled::NotBefore(time)) => return Err(PollOutcome::Wait(Some(time))),
         Ok(Scheduled::None) => return Err(PollOutcome::Wait(None)),
-        Err(StartFailed) => return Err(PollOutcome::Repoll),
+        Err(StartFailed) => return Err(PollOutcome::Repoll(())),
     };
     let id = task.details.get_id();
     let span = tracing::info_span!("task", "type" = ?id, "dest" = task.dest.link.raw_value());
     let staged = span.in_scope(|| StagedTx::first(task, associations));
     staged
         .map(|staged| (staged, span))
-        .ok_or(PollOutcome::Repoll)
+        .ok_or(PollOutcome::Repoll(()))
 }
 
-/// Outcome of [`Phase::poll`] for [`super::core::Master`] to wrap into
-/// [`crate::transport::real::token::Output`]
-pub(super) enum PollOutcome {
-    /// what the stack offers for the transmission in the phase: its link-layer reply, or the
-    /// transmission's next frame
-    Transmit(Offer),
-    Wait(Option<MonotonicTime>),
-    Repoll,
-}
+/// What [`Phase::poll`] decided, at a task boundary when the master polls again
+type PollOutcome = token::PollOutcome<()>;
 
 /// What the phase holds: no task, or a task's state with the task's span
 enum State<A: MasterApplication, S: Completions> {
@@ -573,21 +561,32 @@ impl<A: MasterApplication, S: Completions> Started<SolicitedTask<A, S>> {
     }
 }
 
-/// A transmission formatted into the transmit buffer, and how far its frames have got. It stays
-/// in the phase while its frames are written, until [`Phase::written`] commits it after the last
-/// one.
+/// A transmission formatted into the transmit buffer: its fragment, of `fragment_len` bytes, or a
+/// link status request, which carries none, and how far its frames have got. It stays in the
+/// phase while its frames are written, until [`Phase::written`] commits it after the last one.
 struct Sending<A: MasterApplication, S: Completions> {
-    formatted: FormattedTx<A, S>,
+    tx: StagedTx<A, S>,
+    fragment_len: Option<usize>,
     frames: Transmission,
 }
 
 impl<A: MasterApplication, S: Completions> Sending<A, S> {
+    /// `tx`, whose fragment, if it has one, of `fragment_len` bytes, is formatted, before any of
+    /// its frames is written
+    fn new(tx: StagedTx<A, S>, fragment_len: Option<usize>) -> Self {
+        Self {
+            tx,
+            fragment_len,
+            frames: Transmission::START,
+        }
+    }
+
     /// What `stack` offers: its link-layer reply, or the next frame, from the fragment `tx` holds
     fn next_frame(&mut self, tx: &Buffer, stack: &mut Stack) -> Result<Offer, LinkFault> {
-        let destination = self.formatted.destination();
+        let destination = self.tx.destination();
         // every fragment the master sends starts with an application header, so none is empty,
         // which the formatter would send as a segment with no data
-        let outbound = match self.formatted.fragment_len() {
+        let outbound = match self.fragment_len {
             Some(len) => Outbound::Fragment {
                 destination,
                 bytes: tx.get(len).ok_or(LogicError::Read)?,
@@ -675,62 +674,31 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
         self,
         tx: &mut Buffer,
         associations: &mut AssociationMap<A, S>,
-    ) -> Option<FormattedTx<A, S>> {
+    ) -> Option<Sending<A, S>> {
         match self {
             Self::Fragment(fragment) => match fragment.serialize(tx) {
-                Ok(len) => Some(FormattedTx::Fragment { fragment, len }),
+                Ok(len) => Some(Sending::new(Self::Fragment(fragment), Some(len))),
                 Err(err) => {
                     fragment.fail_format(associations, err);
                     None
                 }
             },
-            Self::LinkStatus { check, timeout } => Some(FormattedTx::LinkStatus { check, timeout }),
+            link_status @ Self::LinkStatus { .. } => Some(Sending::new(link_status, None)),
         }
     }
 
-    fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
-        match self {
-            Self::Fragment(fragment) => fragment.fail(associations, err),
-            Self::LinkStatus { check, .. } => check.fail(err),
-        }
-    }
-}
-
-/// A transmission formatted into the transmit buffer: a fragment of `len` bytes, or a link status
-/// request, which carries none. It stays in the phase while its frames are written, until
-/// [`Phase::written`] commits it.
-enum FormattedTx<A: MasterApplication, S: Completions> {
-    Fragment {
-        fragment: FragmentTx<A, S>,
-        len: usize,
-    },
-    LinkStatus {
-        check: LinkCheck<TaskSink<S>>,
-        timeout: Timeout,
-    },
-}
-
-impl<A: MasterApplication, S: Completions> FormattedTx<A, S> {
     /// Where the transmission goes
     fn destination(&self) -> FragmentAddr {
         match self {
-            Self::Fragment { fragment, .. } => fragment.destination(),
+            Self::Fragment(fragment) => fragment.destination(),
             Self::LinkStatus { check, .. } => check.dest,
-        }
-    }
-
-    /// The length of the fragment the transmission carries, or none for a link status request
-    fn fragment_len(&self) -> Option<usize> {
-        match self {
-            Self::Fragment { len, .. } => Some(*len),
-            Self::LinkStatus { .. } => None,
         }
     }
 
     /// Commit the transition once this transmission is written
     fn on_sent(self, associations: &mut AssociationMap<A, S>) -> Next<A, S> {
         match self {
-            Self::Fragment { fragment, .. } => fragment.on_sent(associations),
+            Self::Fragment(fragment) => fragment.on_sent(associations),
             Self::LinkStatus { check, timeout } => Next::Waiting(Waiting::AwaitLinkStatus {
                 check,
                 deadline: Deadline::after_write(timeout, associations.now()),
@@ -740,7 +708,7 @@ impl<A: MasterApplication, S: Completions> FormattedTx<A, S> {
 
     fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self {
-            Self::Fragment { fragment, .. } => fragment.fail(associations, err),
+            Self::Fragment(fragment) => fragment.fail(associations, err),
             Self::LinkStatus { check, .. } => check.fail(err),
         }
     }
