@@ -26,7 +26,8 @@
 //! Each token borrows the role, so the steps can only be taken in the order the role hands them
 //! out. A [`Transmit`] or a [`Reply`] offers the same bytes until its `written` is called, and
 //! dropping a token changes nothing: the next poll offers the same bytes, and the read arm keeps
-//! what it read.
+//! what it read. The one exception is a master's transmission whose association is removed,
+//! which the removal withdraws.
 //!
 //! When its connection ends, your I/O code ends the role's session: the master's
 //! `end_session(reason, now)` fails the task in progress and the queued requests with the

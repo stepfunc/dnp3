@@ -114,7 +114,10 @@ impl<'a, C: Role> Output<'a, C> {
 ///
 /// Holding it borrows the core, statically preventing input or another `poll` while a write is
 /// underway. Call [`Self::written`] once the write completes. Dropping it without calling
-/// [`Self::written`] changes nothing, so the next `poll` offers the same bytes again.
+/// [`Self::written`] changes nothing, so the next `poll` offers the same bytes again, with one
+/// exception: removing the master's association a transmission is for withdraws it, so the next
+/// poll offers what comes next instead. Finish writing bytes already partly written, or end the
+/// stream, before removing their association.
 #[must_use]
 pub struct Transmit<'a, C> {
     core: &'a mut C,

@@ -65,7 +65,8 @@ use crate::util::end::EndReason;
 ///
 /// It has no clock: your I/O code passes the time into each call. Nor does it know how requesters
 /// wait for their results: each request carries a sink of the family `S`, which the core
-/// completes once, when the request ends.
+/// completes once, when the request ends. A request method that returns `Err(TaskError)` has
+/// already completed the request's sink with that error, so the error needn't be reported again.
 ///
 /// It starts when it's built, then communicates in sessions: [`Self::begin_session`] when a
 /// connection is up, [`Self::end_session`] or [`Self::abandon`] when it's gone. Between sessions,
@@ -163,8 +164,11 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// left partly written is dropped, and the connection starts over: what was received and the
     /// reply to it are forgotten, and the transport sequence starts over.
     ///
-    /// A connection identified by the link `identity` it received first starts with its header,
-    /// which the first read arm processes as if it had been read then.
+    /// A stream connection identified by the link `identity` it received first starts with its
+    /// header, which the first read arm processes as if it had been read then. A UDP master
+    /// passes `None`, and delivers each datagram, the first included, with its sender through
+    /// [`Read::received`](crate::driver::Read::received), since a header carries no socket
+    /// address to reply to.
     pub fn begin_session(&mut self, identity: Option<LinkIdentity>, now: MonotonicTime) {
         // a session that already ended ends again without a change
         self.end_session(EndReason::Disconnected, now);
@@ -263,7 +267,10 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
 
     /// Remove the association with `address`, failing its queued requests, and return its
     /// application, or `None` if the master has no such association. Its task in progress, if
-    /// any, fails when it next needs the association
+    /// any, fails when it next needs the association. A transmission for it that was offered and
+    /// not yet written is withdrawn: the next poll drops it, failing its task if it has one, and
+    /// offers what comes next, so bytes of it already partly written should be finished, or the
+    /// stream ended, first
     pub fn remove_association(&mut self, address: EndpointAddress) -> Option<A> {
         self.associations.remove(address)
     }
