@@ -18,6 +18,11 @@
 //! harness reads it afresh for every call into the core, and polls the core only at the deadlines
 //! the core returned, as a driver sleeping until each one would.
 //!
+//! A test can also feed raw link frames from any source to any destination, such as a request from
+//! another master or a link status request, which the harness feeds as they are, writing each
+//! link-layer reply the core owes and recording it with where it went, and it records the link
+//! address each transmission went to.
+//!
 //! A step fails when the core stops making progress: when it is polled more than
 //! [`POLLS_PER_INSTANT`] times at one instant, not counting the polls for the frames after the
 //! first of a response, which are bounded by the most frames a response of the configured sizes
@@ -62,7 +67,9 @@ use crate::transport::real::writer::fragment_frames;
 use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::div_ceil;
-use crate::util::test_support::{feed, poll_once, FrameCollector, Progress, Sent, WallClockBound};
+use crate::util::test_support::{
+    feed, feed_raw, poll_once, FrameCollector, Progress, Sent, WallClockBound,
+};
 
 /// the decode level the core logs at: requests and responses in the most detail, frames not at all
 const DECODE_LEVEL: DecodeLevel = DecodeLevel {
@@ -83,8 +90,12 @@ pub(crate) struct CoreHarness {
     outstation: EndpointAddress,
     /// the transport sequence of the requests' frames
     seq: Sequence,
-    /// what the core transmitted that the test hasn't looked at yet, oldest first
-    sent: VecDeque<Sent>,
+    /// what the core transmitted that the test hasn't looked at yet, and the link address it went
+    /// to, oldest first
+    sent: VecDeque<(EndpointAddress, Sent)>,
+    /// the link-layer replies the core wrote to raw frames that the test hasn't looked at yet, and
+    /// where each went, oldest first
+    replies: VecDeque<(Vec<u8>, PhysAddr)>,
     /// collects the frames of each transmission, of up to the most frames a response of the
     /// largest configured size needs
     frames: FrameCollector,
@@ -101,7 +112,12 @@ pub(crate) fn new_harness(config: OutstationConfig) -> CoreHarness {
 
 /// A harness whose outstation has a database configured by `database`
 pub(crate) fn new_harness_with(config: OutstationConfig, database: DatabaseConfig) -> CoreHarness {
-    CoreHarness::new(config, database, |_| {})
+    CoreHarness::new(config, database, DECODE_LEVEL, |_| {})
+}
+
+/// A harness whose outstation logs at `level` from the start
+pub(crate) fn new_harness_logging(config: OutstationConfig, level: DecodeLevel) -> CoreHarness {
+    CoreHarness::new(config, default_database(), level, |_| {})
 }
 
 /// A harness whose outstation, configured for unsolicited responses, had its null unsolicited
@@ -122,7 +138,7 @@ pub(crate) fn new_harness_with_application<F: FnOnce(&mut ApplicationData)>(
     config: OutstationConfig,
     setup: F,
 ) -> CoreHarness {
-    CoreHarness::new(config, default_database(), setup)
+    CoreHarness::new(config, default_database(), DECODE_LEVEL, setup)
 }
 
 /// The link frames that carry `fragment` from the master at `source` to `destination`, as
@@ -169,6 +185,7 @@ impl CoreHarness {
     fn new<F: FnOnce(&mut ApplicationData)>(
         config: OutstationConfig,
         database: DatabaseConfig,
+        level: DecodeLevel,
         setup: F,
     ) -> Self {
         let bound = WallClockBound::new();
@@ -190,7 +207,7 @@ impl CoreHarness {
             application,
             start,
         );
-        core.set_decode_level(DECODE_LEVEL);
+        core.set_decode_level(level);
         let source = FragmentAddr {
             link: config.master_address,
             phys: PhysAddr::NONE,
@@ -209,6 +226,7 @@ impl CoreHarness {
             outstation: config.outstation_address,
             seq: Sequence::default(),
             sent: VecDeque::new(),
+            replies: VecDeque::new(),
             frames: FrameCollector::new(
                 LinkRole::Outstation {
                     self_address: config.self_address,
@@ -233,6 +251,45 @@ impl CoreHarness {
     pub(crate) fn test_request_response(&mut self, request: &[u8], response: &[u8]) {
         self.send_and_process(request);
         self.expect_response(response);
+    }
+
+    /// Feed the core `request` as one fragment from `source` to `destination`, in a single frame,
+    /// then run it until it waits
+    pub(crate) fn send_from(&mut self, source: u16, destination: u16, request: &[u8]) {
+        let frames = request_frames(
+            EndpointAddress::raw(source),
+            EndpointAddress::raw(destination),
+            &mut Sequence::default(),
+            request,
+        );
+        self.send_raw(&frames);
+    }
+
+    /// Feed the core `bytes`, link frames from any source to any destination, as they are, writing
+    /// each link-layer reply the core owes, then run it until it waits
+    pub(crate) fn send_raw(&mut self, bytes: &[u8]) {
+        assert_eq!(
+            self.sent.front(),
+            None,
+            "examine what the outstation sent before sending it frames"
+        );
+        let mut progress = Progress::new("raw input");
+        let now = read_clock(&self.application_data);
+        progress.poll_at(now);
+        let Output::Wait { read, .. } = self.core.poll(at(now)) else {
+            panic!("the outstation had something to send before the frames arrived");
+        };
+        let mut replies = Vec::new();
+        let input = feed_raw(read, bytes, self.source.phys, &mut replies)
+            .unwrap_or_else(|fault| panic!("the outstation closed the session: {fault}"));
+        if let Some(input) = input {
+            let mut future = pin!(input.handle(at(now)));
+            while poll_once(future.as_mut()).is_pending() {
+                progress.poll_at(read_clock(&self.application_data));
+            }
+        }
+        self.replies.extend(replies);
+        self.run_until_idle(&mut progress);
     }
 
     /// Feed the core `request` sent to the broadcast address of `mode`, then run it until it waits
@@ -345,8 +402,13 @@ impl CoreHarness {
                 }
                 Output::Transmit { tx, .. } => {
                     let frame = tx.bytes().bytes.to_vec();
+                    assert_eq!(
+                        frame.get(6..8),
+                        Some(&self.outstation.raw_value().to_le_bytes()[..]),
+                        "a frame came from another address"
+                    );
                     let ended = commit(tx, at(read_clock(&self.application_data))).is_none();
-                    if let Some((_, sent)) = self.frames.collect(&frame, ended) {
+                    if let Some(sent) = self.frames.collect(&frame, ended) {
                         self.sent.push_back(sent);
                     }
                 }
@@ -437,10 +499,19 @@ impl CoreHarness {
 
     // ---------- what the outstation sent ----------
 
-    /// The next response the outstation sent that the test hasn't looked at, if any
+    /// The next response the outstation sent that the test hasn't looked at, if any, which went
+    /// to the master
     fn pop_response(&mut self) -> Option<Vec<u8>> {
+        let (destination, bytes) = self.pop_response_to()?;
+        assert_eq!(destination, self.source.link, "a response went elsewhere");
+        Some(bytes)
+    }
+
+    /// The next response the outstation sent that the test hasn't looked at, if any, and where it
+    /// went
+    fn pop_response_to(&mut self) -> Option<(EndpointAddress, Vec<u8>)> {
         match self.sent.pop_front()? {
-            Sent::Fragment(bytes) => Some(bytes),
+            (destination, Sent::Fragment(bytes)) => Some((destination, bytes)),
             x => panic!("expected a response, but the outstation sent {x:?}"),
         }
     }
@@ -449,13 +520,43 @@ impl CoreHarness {
         assert_eq!(self.pop_response().as_deref(), Some(response));
     }
 
+    /// Expect the next response the outstation sent to be `response`, sent to `destination`
+    pub(crate) fn expect_response_to(&mut self, destination: u16, response: &[u8]) {
+        assert_eq!(
+            self.pop_response_to(),
+            Some((EndpointAddress::raw(destination), response.to_vec()))
+        );
+    }
+
+    /// Expect the next link-layer reply the outstation wrote to raw frames to be `reply`, written
+    /// to where the frames came from
+    pub(crate) fn expect_reply(&mut self, reply: &[u8]) {
+        assert_eq!(
+            self.replies.pop_front(),
+            Some((reply.to_vec(), self.source.phys))
+        );
+    }
+
+    /// The outstation wrote no link-layer reply the test hasn't looked at
+    pub(crate) fn expect_no_reply(&mut self) {
+        assert_eq!(self.replies.front(), None);
+    }
+
     /// The next response the outstation sent that the test hasn't looked at, which must be there
     pub(crate) fn next_response(&mut self) -> Vec<u8> {
         self.pop_response().expect("a response")
     }
 
     pub(crate) fn expect_link_status_request(&mut self) {
-        assert_eq!(self.sent.pop_front(), Some(Sent::LinkStatusRequest));
+        assert_eq!(
+            self.sent.pop_front(),
+            Some((self.source.link, Sent::LinkStatusRequest))
+        );
+    }
+
+    /// Whether the outstation sent something the test hasn't looked at
+    pub(crate) fn has_sent(&self) -> bool {
+        !self.sent.is_empty()
     }
 
     /// The outstation sent nothing the test hasn't looked at, neither a response nor a link status
@@ -512,6 +613,11 @@ impl Drop for CoreHarness {
             self.sent.front(),
             None,
             "the test ended without examining everything the outstation sent"
+        );
+        assert_eq!(
+            self.replies.front(),
+            None,
+            "the test ended without examining every link-layer reply"
         );
         assert_eq!(
             self.events.poll(),

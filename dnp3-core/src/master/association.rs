@@ -263,7 +263,7 @@ impl AutoTaskState {
         *self = match self {
             Self::Failed(backoff, _) => {
                 let delay = backoff.on_failure();
-                Self::Failed(backoff.clone(), now.saturating_add(delay))
+                Self::Failed(*backoff, now.saturating_add(delay))
             }
             Self::Idle | Self::Pending => {
                 let mut backoff = ExponentialBackOff::new(retry_strategy);

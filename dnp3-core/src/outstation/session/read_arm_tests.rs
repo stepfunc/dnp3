@@ -191,9 +191,6 @@ fn buffer(
     drop(space.received(count, source));
 }
 
-/// DELAY_MEASURE with sequence 1, which the core answers while it waits for an unsolicited
-/// confirm
-
 /// Feed `request` from the master at `source` to the core's read arm at `now`, and handle it
 fn run_request(
     core: &mut Outstation<NullApplication, DatabaseOwner>,

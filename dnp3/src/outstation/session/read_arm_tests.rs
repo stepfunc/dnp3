@@ -4,58 +4,47 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! Tests of the outstation's read arm: the link-layer replies it writes and the input it yields
-//! when the driver drops it, or a token it returned, at any point; how a reply goes on the wire
-//! ahead of what the core transmits; what the core forgets when a connection ends or a session
-//! starts; and what the driver does with what the arm yields.
+//! Tests of the driver's read arm over the outstation: the link-layer replies it writes and the
+//! input it yields when the driver drops it, or a token it returned, at any point; how a reply goes
+//! on the wire ahead of what the core transmits; and what the driver does with what the arm yields.
 
-use crate::link::LinkErrorMode;
-use crate::outstation::database::DatabaseAccess;
-use crate::outstation::database::PreparedDatabase;
-use std::net::SocketAddr;
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
+use dnp3_core::driver::{Input, LinkIdentity, MonotonicTime, Now, Output, ReadStep, ReceiveConfig};
+use dnp3_core::outstation::database::{DatabaseOwner, PreparedDatabase};
+use dnp3_core::outstation::Outstation;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
-use super::core_harness::{read_input, request_frames};
 use super::task::{OutstationSetup, OutstationTask};
 use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::{BufferSize, Period, Timeout};
 use crate::decode::{DecodeLevel, PhysDecodeLevel};
-use crate::link::constant::{LINK_HEADER_LENGTH, MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
-use crate::link::error::{FrameError, LinkFault, ParseError};
-use crate::link::header::{ControlField, Header};
-use crate::link::{test_data, EndpointAddress, LinkReadMode};
-use crate::outstation::config::OutstationConfig;
+use crate::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
 use crate::outstation::database::{
-    Add, BinaryInputConfig, DatabaseConfig, DatabaseOwner, EventBufferConfig, EventClass, Update,
+    Add, BinaryInputConfig, DatabaseAccess, DatabaseConfig, EventBufferConfig, EventClass, Update,
     UpdateOptions,
 };
-use crate::outstation::traits::{OutstationApplication, RestartDelay};
-use crate::outstation::OutstationHandle;
+use crate::outstation::{OutstationApplication, OutstationConfig, OutstationHandle, RestartDelay};
 use crate::phys::{PhysAddr, PhysLayer, WriteProgress};
 use crate::session::io::read_arm;
-use crate::transport::real::header as transport;
-use crate::transport::real::sequence::Sequence;
-use crate::transport::real::writer::Transmission;
 use crate::udp::OutstationUdpConfig;
-use crate::util::div_ceil;
 use crate::util::lifecycle::{Enabled, RunError};
 use crate::util::test_support::{
-    outstation_builder, outstation_config, poll_once, spawn_null_outstation, watchdog,
-    NullApplication, WallClockBound,
+    link_frame, outstation_builder, outstation_config, poll_once, spawn_null_outstation,
+    transport_header, user_data, watchdog, NullApplication,
 };
-use dnp3_core::driver::ReceiveConfig;
-use dnp3_core::driver::{Core, Output, ReadStep};
-use dnp3_core::driver::{MonotonicTime, Now};
-use dnp3_core::outstation::Outstation;
 
-const OUTSTATION: EndpointAddress = EndpointAddress::raw(10);
-const MASTER: EndpointAddress = EndpointAddress::raw(1);
+const OUTSTATION: u16 = 10;
+const MASTER: u16 = 1;
+
+/// The link address `value`, which isn't a special one
+fn address(value: u16) -> EndpointAddress {
+    EndpointAddress::try_new(value).unwrap()
+}
 
 // link control fields without the DIR bit: the function code with the PRM bit, and the FCB and
 // FCV bits where named
@@ -72,27 +61,24 @@ const FCB: u8 = 0x20;
 const REQUEST: [u8; 2] = [0xC0, 0x17];
 const RESPONSE: [u8; 10] = [0xC0, 0x81, 0x80, 0x00, 52, 2, 0x07, 0x01, 0x00, 0x00];
 
-/// The link header of a frame from the master to the outstation with link control `control`
-fn master_header(control: u8) -> Header {
-    Header::new(
-        ControlField::from(0x80 | control),
-        OUTSTATION.wrap(),
-        MASTER.wrap(),
-    )
-}
+/// the length of a link header, a frame without data
+const LINK_HEADER_LENGTH: usize = 10;
+/// the most application bytes one frame carries, and the longest frame
+const MAX_APP_BYTES_PER_FRAME: usize = 249;
+const MAX_LINK_FRAME_LENGTH: usize = 292;
+/// an ACK from link address 1 to 1024, which the outstation ignores
+const ACK_TO_ANOTHER: [u8; 10] = [0x05, 0x64, 0x05, 0x00, 0x00, 0x04, 0x01, 0x00, 0x19, 0xA6];
 
 /// A frame from the master without user data
 fn from_master(control: u8) -> Vec<u8> {
-    test_data::header_only(master_header(control))
+    link_frame(0x80 | control, OUTSTATION, MASTER, &[])
 }
 
 /// A frame from the master carrying one segment of a fragment
 fn segment(control: u8, fir: bool, fin: bool, seq: u8, data: &[u8]) -> Vec<u8> {
-    test_data::data_frame(
-        master_header(control),
-        test_data::segment(fir, fin, seq),
-        data,
-    )
+    let mut body = vec![transport_header(fir, fin, seq)];
+    body.extend_from_slice(data);
+    link_frame(0x80 | control, OUTSTATION, MASTER, &body)
 }
 
 /// Confirmed user data whose FCB is `fcb`, carrying `fragment` in one segment
@@ -107,11 +93,7 @@ fn confirmed(fcb: bool, fragment: &[u8]) -> Vec<u8> {
 
 /// A link-layer reply from the outstation to the master
 fn reply(control: u8) -> Vec<u8> {
-    test_data::header_only(Header::new(
-        ControlField::from(control),
-        MASTER.wrap(),
-        OUTSTATION.wrap(),
-    ))
+    link_frame(control, MASTER, OUTSTATION, &[])
 }
 
 /// `elapsed` after the core started, as the core sees it
@@ -120,11 +102,10 @@ fn at(elapsed: Duration) -> Now {
 }
 
 fn base_config() -> OutstationConfig {
-    let mut config = OutstationConfig::new(OUTSTATION, MASTER);
-    config.unsolicited = false;
-    config.keep_alive = None;
-    config.confirm_timeout = Timeout::from_secs(5).unwrap();
-    config
+    OutstationConfig::new(address(OUTSTATION), address(MASTER))
+        .unsolicited(false)
+        .keep_alive(None)
+        .confirm_timeout(Timeout::from_secs(5).unwrap())
 }
 
 /// How the cores read: a stream, or a UDP socket, with the test link configuration
@@ -146,7 +127,7 @@ fn new_core(
         remote,
         PreparedDatabase::new(db),
         NullApplication,
-        at(Duration::ZERO).monotonic,
+        MonotonicTime::from_elapsed(Duration::ZERO),
     )
 }
 
@@ -157,28 +138,25 @@ fn transmission(
     now: Now,
 ) -> Vec<(Vec<u8>, PhysAddr)> {
     let mut frames = Vec::new();
-    let Output::Transmit { mut tx, .. } = core.poll(now) else {
+    let Output::Transmit { tx, .. } = core.poll(now) else {
         panic!("expected a transmission");
     };
-    loop {
+    let mut next = Some(tx);
+    while let Some(tx) = next {
         let chunk = tx.bytes();
-        frames.push((chunk.bytes.to_vec(), chunk.destination));
-        let Some(core) = tx.commit(now) else {
-            return frames;
-        };
-        let Output::Transmit { tx: next, .. } = core.poll(now) else {
-            return frames;
-        };
-        tx = next;
+        frames.push((chunk.bytes().to_vec(), chunk.destination()));
+        next = tx.next(now);
     }
+    frames
 }
 
 /// The fragment the core transmits next at `now`, in a single frame
 fn response(core: &mut Outstation<NullApplication, DatabaseOwner>, now: Now) -> Vec<u8> {
     let frames = transmission(core, now);
     assert_eq!(frames.len(), 1);
-    let (header, data) = test_data::user_data(&frames[0].0).expect("a response");
-    assert!(header.fir && header.fin);
+    let (header, data) = user_data(&frames[0].0).expect("a response");
+    // FIR and FIN
+    assert_eq!(header & 0xC0, 0xC0);
     data
 }
 
@@ -403,9 +381,43 @@ fn run_request(
     source: PhysAddr,
     request: &[u8],
 ) {
-    let frames = request_frames(MASTER, OUTSTATION, &mut Sequence::default(), request);
-    let input = read_input(core, now, &frames, source).expect("the request");
+    let frame = segment(UNCONFIRMED_USER_DATA, true, true, 0, request);
+    let input = read_input(core, now, &frame, source).expect("the request");
     assert!(poll_once(pin!(input.handle(now))).is_ready());
+}
+
+/// Poll `core` at `now`, which must have nothing to send, and feed its read arm `bytes` read from
+/// `source`, until it yields input or has read them all without any
+fn read_input<'a>(
+    core: &'a mut Outstation<NullApplication, DatabaseOwner>,
+    now: Now,
+    mut bytes: &[u8],
+    source: PhysAddr,
+) -> Option<Input<'a, Outstation<NullApplication, DatabaseOwner>>> {
+    let Output::Wait { mut read, .. } = core.poll(now) else {
+        panic!("the outstation had something to send before the bytes arrived");
+    };
+    loop {
+        read = match read.step() {
+            ReadStep::Read {
+                read: mut space, ..
+            } => {
+                if bytes.is_empty() {
+                    return None;
+                }
+                let count = space
+                    .space()
+                    .iter_mut()
+                    .zip(bytes)
+                    .map(|(dest, src)| *dest = *src)
+                    .count();
+                bytes = bytes.get(count..).unwrap_or_default();
+                space.received(count, source)
+            }
+            ReadStep::Input { input, .. } => return Some(input),
+            step => panic!("unexpected {step:?}"),
+        };
+    }
 }
 
 /// A core configured for unsolicited responses, receiving as `receive` says, whose remote is
@@ -416,12 +428,8 @@ fn awaiting_unsolicited_confirm(
     receive: ReceiveConfig,
     remote: PhysAddr,
     now: Now,
-) -> (
-    Outstation<NullApplication, DatabaseOwner>,
-    (transport::Header, Vec<u8>),
-) {
-    let mut config = base_config();
-    config.unsolicited = true;
+) -> (Outstation<NullApplication, DatabaseOwner>, (u8, Vec<u8>)) {
+    let config = base_config().unsolicited(true);
     let mut core = new_core(&config, receive, remote);
     let master = remote;
     assert_eq!(response(&mut core, now), [0xF0, 0x82, 0x80, 0x00]);
@@ -439,7 +447,7 @@ fn awaiting_unsolicited_confirm(
     let frames = transmission(&mut core, now);
     assert_eq!(frames.len(), 1);
     assert_eq!(frames[0].1, remote);
-    let unsolicited = test_data::user_data(&frames[0].0).expect("a response");
+    let unsolicited = user_data(&frames[0].0).expect("a response");
     // UNSOLICITED_RESPONSE with sequence 1, waiting for its confirm
     assert_eq!(unsolicited.1[..2], [0xF1, 0x82]);
     (core, unsolicited)
@@ -489,8 +497,8 @@ async fn a_stalled_reply_goes_out_before_the_retry_it_held_up_and_its_input_afte
         let chunk = tx.bytes();
         let (written, read) = tokio::join!(
             io.write_frame(
-                chunk.bytes,
-                chunk.destination,
+                chunk.bytes(),
+                chunk.destination(),
                 &mut progress,
                 PhysDecodeLevel::Nothing
             ),
@@ -499,26 +507,24 @@ async fn a_stalled_reply_goes_out_before_the_retry_it_held_up_and_its_input_afte
         written.unwrap();
         read.unwrap();
         assert_eq!(received[..5], ack[5..]);
-        let core = tx.commit(timeout).expect("the retry after the reply");
+        let tx = tx.next(timeout).expect("the retry after the reply");
 
-        let Output::Transmit { tx, .. } = core.poll(timeout) else {
-            panic!("expected the retry");
-        };
-        let retry = tx.bytes().bytes.to_vec();
-        let (header, data) = test_data::user_data(&retry).expect("a response");
+        let retry = tx.bytes().bytes().to_vec();
+        let (header, data) = user_data(&retry).expect("a response");
         assert_eq!(data, unsolicited.1);
+        // FIR and FIN, and the next transport sequence number
         assert_eq!(
-            (header.fir, header.fin, header.seq.value()),
-            (true, true, unsolicited.0.seq.next())
+            header,
+            transport_header(true, true, unsolicited.0.wrapping_add(1) & 0x3F)
         );
         let sent = at(Duration::from_secs(6));
-        assert!(tx.commit(sent).is_none());
+        assert!(tx.next(sent).is_none());
         let Output::Wait { deadline, .. } = core.poll(sent) else {
             panic!("expected the confirm wait");
         };
         assert_eq!(
             deadline,
-            Some(sent.monotonic.saturating_add(Duration::from_secs(5)))
+            Some(MonotonicTime::from_elapsed(Duration::from_secs(11)))
         );
 
         // then the request the ACK confirmed is handled, once
@@ -531,7 +537,7 @@ async fn a_stalled_reply_goes_out_before_the_retry_it_held_up_and_its_input_afte
                 .unwrap();
             input.handle(sent).await;
         }
-        assert_eq!(response(core, sent)[..2], [0xC1, 0x81]);
+        assert_eq!(response(&mut core, sent)[..2], [0xC1, 0x81]);
         let Output::Wait { read, .. } = core.poll(sent) else {
             panic!("expected the read arm");
         };
@@ -539,82 +545,6 @@ async fn a_stalled_reply_goes_out_before_the_retry_it_held_up_and_its_input_afte
         assert!(poll_once(pin!(arm)).is_pending());
     })
     .await;
-}
-
-// catches a staged transmission formatted while a link-layer reply goes ahead of it, which takes
-// its transport sequence number, and logs it, before the reply is written, though the reply still
-// goes first
-#[test]
-fn a_transmission_waits_unformatted_behind_a_reply() {
-    let _bound = WallClockBound::new();
-    let start = at(Duration::ZERO);
-    let (mut core, _) = awaiting_unsolicited_confirm(STREAM, PhysAddr::NONE, start);
-    let (_, seq) = core.formatting();
-
-    // a link status request, whose reply isn't written before the confirm times out
-    buffer(
-        &mut core,
-        start,
-        &from_master(REQUEST_LINK_STATUS),
-        PhysAddr::NONE,
-    );
-    {
-        let Output::Wait { read, .. } = core.poll(start) else {
-            panic!("expected the read arm");
-        };
-        assert!(matches!(read.step(), ReadStep::Reply { .. }));
-    }
-    {
-        let Output::Transmit { tx, .. } = core.poll(at(Duration::from_secs(5))) else {
-            panic!("expected the reply");
-        };
-        assert_eq!(tx.bytes().bytes, reply(LINK_STATUS));
-    }
-    // the retry is staged, but not formatted
-    assert_eq!(core.formatting(), (Some(Transmission::START), seq));
-}
-
-/// The UDP address of a peer on the local network, whose host part is `host`
-fn udp_peer(host: u8) -> PhysAddr {
-    PhysAddr::from(SocketAddr::from(([192, 168, 0, host], 20000)))
-}
-
-// catches a reply that goes to where the core sends unsolicited responses, as the transmission it
-// goes ahead of does, rather than to the peer whose frame it answers; and a retry that goes to that
-// peer
-#[test]
-fn a_reply_to_one_udp_peer_goes_there_ahead_of_a_retry_to_the_configured_remote() {
-    let _bound = WallClockBound::new();
-    let remote = udp_peer(1);
-    let other = udp_peer(2);
-    let start = at(Duration::ZERO);
-    let (mut core, _) = awaiting_unsolicited_confirm(UDP, remote, start);
-
-    // another peer requests link status, and the reply isn't written before the retry is due
-    buffer(&mut core, start, &from_master(REQUEST_LINK_STATUS), other);
-    {
-        let Output::Wait { read, .. } = core.poll(start) else {
-            panic!("expected the read arm");
-        };
-        let ReadStep::Reply {
-            reply: mut reply_token,
-            ..
-        } = read.step()
-        else {
-            panic!("expected the reply");
-        };
-        assert_eq!(reply_token.chunk().destination, other);
-    }
-
-    let frames = transmission(&mut core, at(Duration::from_secs(5)));
-    let destinations: Vec<PhysAddr> = frames.iter().map(|(_, to)| *to).collect();
-    assert_eq!(destinations, [other, remote]);
-    assert_eq!(frames[0].0, reply(LINK_STATUS));
-    // the retry, with the event
-    assert_eq!(
-        test_data::user_data(&frames[1].0).unwrap().1[..2],
-        [0xF1, 0x82]
-    );
 }
 
 // catches an outstation that the UDP builder doesn't tell it reads a datagram socket, whose read
@@ -627,8 +557,7 @@ async fn udp_outstation_with_a_stream_parser_reads_full_size_datagrams_after_par
         let master = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
 
         // the smallest fragment size, which one frame carries
-        let mut config = outstation_config(OUTSTATION.raw_value(), MASTER.raw_value());
-        config.rx_buffer_size = BufferSize::min();
+        let config = outstation_config(OUTSTATION, MASTER).rx_buffer_size(BufferSize::min());
         let any_port = "127.0.0.1:0".parse().unwrap();
         let udp = OutstationUdpConfig::new(any_port, master.local_addr().unwrap())
             .read_mode(LinkReadMode::Stream);
@@ -637,7 +566,7 @@ async fn udp_outstation_with_a_stream_parser_reads_full_size_datagrams_after_par
         // the null unsolicited response, sent once the socket is bound, says where it's bound
         let mut buffer = [0; MAX_LINK_FRAME_LENGTH];
         let (count, local) = master.recv_from(&mut buffer).await.unwrap();
-        let (_, null_unsolicited) = test_data::user_data(&buffer[..count]).unwrap();
+        let (_, null_unsolicited) = user_data(&buffer[..count]).unwrap();
         assert_eq!(null_unsolicited[1], 0x82);
 
         // two requests that each fill a frame, whose objects the outstation can't parse, so it
@@ -645,7 +574,7 @@ async fn udp_outstation_with_a_stream_parser_reads_full_size_datagrams_after_par
         let request = |seq: u8, fill: u8| {
             let mut request = vec![0xC0 | seq, 0x17];
             request.resize(MAX_APP_BYTES_PER_FRAME, fill);
-            request_frames(MASTER, OUTSTATION, &mut Sequence::default(), &request)
+            segment(UNCONFIRMED_USER_DATA, true, true, 0, &request)
         };
         let first = request(1, 0xAA);
         let second = request(2, 0xBB);
@@ -653,9 +582,9 @@ async fn udp_outstation_with_a_stream_parser_reads_full_size_datagrams_after_par
         let (second_start, second_end) = second.split_at_checked(283).unwrap();
         // the outstation ignores the ACKs; the first one is what would leave the space short
         let datagrams = [
-            [test_data::ACK.bytes, first_start].concat(),
+            [&ACK_TO_ANOTHER[..], first_start].concat(),
             [first_end, second_start].concat(),
-            [second_end, test_data::ACK.bytes].concat(),
+            [second_end, &ACK_TO_ANOTHER[..]].concat(),
         ];
         assert_eq!(datagrams[1].len(), MAX_LINK_FRAME_LENGTH);
         for datagram in datagrams {
@@ -664,85 +593,11 @@ async fn udp_outstation_with_a_stream_parser_reads_full_size_datagrams_after_par
 
         for seq in [0xC1, 0xC2] {
             let (count, _) = master.recv_from(&mut buffer).await.unwrap();
-            let (_, response) = test_data::user_data(&buffer[..count]).unwrap();
+            let (_, response) = user_data(&buffer[..count]).unwrap();
             assert_eq!(response[..2], [seq, 0x81]);
         }
     })
     .await;
-}
-
-/// A core that owes the ACK to confirmed user data carrying a request, which it holds until the
-/// ACK is written, and holds part of the frame that follows
-fn owing_an_ack() -> Outstation<NullApplication, DatabaseOwner> {
-    let now = at(Duration::ZERO);
-    let mut core = new_core(&base_config(), STREAM, PhysAddr::NONE);
-    let partial = from_master(REQUEST_LINK_STATUS);
-    let frames = [
-        &from_master(RESET_LINK_STATES)[..],
-        &confirmed(true, &REQUEST),
-        &partial[..5],
-    ]
-    .concat();
-    buffer(&mut core, now, &frames, PhysAddr::NONE);
-    let Output::Wait { read, .. } = core.poll(now) else {
-        panic!("expected the read arm");
-    };
-    let ReadStep::Reply {
-        reply: reset_ack, ..
-    } = read.step()
-    else {
-        panic!("expected the ACK to the reset");
-    };
-    assert!(matches!(reset_ack.written().step(), ReadStep::Reply { .. }));
-    core
-}
-
-/// The read arm asks for new bytes, and the frame they hold is the first it answers
-fn reads_only_new_frames(core: &mut Outstation<NullApplication, DatabaseOwner>) {
-    let now = at(Duration::ZERO);
-    buffer(core, now, &from_master(REQUEST_LINK_STATUS), PhysAddr::NONE);
-    let Output::Wait { read, .. } = core.poll(now) else {
-        panic!("expected the read arm");
-    };
-    let ReadStep::Reply {
-        reply: mut reply_token,
-        ..
-    } = read.step()
-    else {
-        panic!("expected the reply to the new frame");
-    };
-    assert_eq!(reply_token.chunk().bytes, reply(LINK_STATUS));
-}
-
-// catches a session end that keeps what the connection received: the ACK, which the next
-// connection would get first, the request it held up, which the next connection would handle, or
-// the part of a frame, which the next connection's first frame would follow
-#[test]
-fn a_session_end_forgets_an_owed_ack_the_request_it_holds_and_part_of_a_frame() {
-    let _bound = WallClockBound::new();
-    let mut core = owing_an_ack();
-    core.end_session();
-    reads_only_new_frames(&mut core);
-}
-
-// catches an abandoned session that keeps what the connection received, as above, which a
-// connection that replaces it would get
-#[test]
-fn an_abandoned_session_forgets_an_owed_ack_the_request_it_holds_and_part_of_a_frame() {
-    let _bound = WallClockBound::new();
-    let mut core = owing_an_ack();
-    core.abandon();
-    reads_only_new_frames(&mut core);
-}
-
-// catches a session start that keeps what an earlier connection received, as a core that no
-// teardown reset would
-#[test]
-fn a_session_start_forgets_an_owed_ack_the_request_it_holds_and_part_of_a_frame() {
-    let _bound = WallClockBound::new();
-    let mut core = owing_an_ack();
-    core.begin_session(Some(MASTER));
-    reads_only_new_frames(&mut core);
 }
 
 // ---------- the driver ----------
@@ -762,9 +617,9 @@ fn new_task<A: OutstationApplication>(
     unsolicited: bool,
     application: A,
 ) -> (OutstationTask<A>, OutstationHandle) {
-    let mut config = OutstationConfig::new(OUTSTATION, MASTER);
-    config.unsolicited = unsolicited;
-    config.keep_alive = None;
+    let config = OutstationConfig::new(address(OUTSTATION), address(MASTER))
+        .unsolicited(unsolicited)
+        .keep_alive(None);
     let database = DatabaseOwner::new(DatabaseConfig::new(EventBufferConfig::all_types(5)));
     let (setup, handle) = OutstationSetup::new(config, database, DecodeLevel::nothing());
     let task = OutstationTask::with_transport(
@@ -821,10 +676,7 @@ async fn a_replacement_drops_a_half_written_ack_and_the_input_it_held_up() {
         peer.read_exact(&mut first).await.unwrap();
         // the null unsolicited response again, as the master never confirmed it
         assert_eq!(first[..10], null_unsolicited[..10]);
-        assert_eq!(
-            test_data::user_data(&first).unwrap().1[1..],
-            [0x82, 0x80, 0x00]
-        );
+        assert_eq!(user_data(&first).unwrap().1[1..], [0x82, 0x80, 0x00]);
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(restarts.0.load(Ordering::Relaxed), 0);
 
@@ -839,11 +691,14 @@ async fn read_frame(peer: &mut DuplexStream) -> Vec<u8> {
     let mut frame = vec![0; LINK_HEADER_LENGTH];
     peer.read_exact(&mut frame).await.unwrap();
     // the length counts 5 bytes of the header, and each block of 16 data bytes has a 2-byte CRC
-    let data = usize::from(frame[2]).checked_sub(5).unwrap();
-    let crcs = div_ceil::<16>(data).checked_mul(2).unwrap();
-    let mut rest = vec![0; data.checked_add(crcs).unwrap()];
-    peer.read_exact(&mut rest).await.unwrap();
-    frame.extend(rest);
+    let mut data = usize::from(frame[2]).checked_sub(5).unwrap();
+    while data > 0 {
+        let block = data.min(16);
+        let mut rest = vec![0; block.checked_add(2).unwrap()];
+        peer.read_exact(&mut rest).await.unwrap();
+        frame.extend(rest);
+        data = data.saturating_sub(block);
+    }
     frame
 }
 
@@ -871,7 +726,7 @@ async fn an_ack_cut_short_by_a_confirm_timeout_resumes_ahead_of_the_retry_and_th
         peer.write_all(&segment(UNCONFIRMED_USER_DATA, true, true, 1, &enable))
             .await
             .unwrap();
-        let response = test_data::user_data(&read_frame(&mut peer).await).unwrap();
+        let response = user_data(&read_frame(&mut peer).await).unwrap();
         assert_eq!(response.1, [0xC0, 0x81, 0x80, 0x00]);
         // binary input 0's event in an unsolicited response, which the peer doesn't confirm
         handle.transaction(|db| {
@@ -881,7 +736,7 @@ async fn an_ack_cut_short_by_a_confirm_timeout_resumes_ahead_of_the_retry_and_th
                 UpdateOptions::default(),
             );
         });
-        let unsolicited = test_data::user_data(&read_frame(&mut peer).await).unwrap();
+        let unsolicited = user_data(&read_frame(&mut peer).await).unwrap();
         assert_eq!(unsolicited.1[..2], [0xF1, 0x82]);
 
         // the ACK to the confirmed request fits only in part, and the peer reads nothing more
@@ -898,9 +753,9 @@ async fn an_ack_cut_short_by_a_confirm_timeout_resumes_ahead_of_the_retry_and_th
         let mut acks = [0; 20];
         peer.read_exact(&mut acks).await.unwrap();
         assert_eq!(acks, [&ack[..], &ack[..]].concat()[..]);
-        let retry = test_data::user_data(&read_frame(&mut peer).await).unwrap();
+        let retry = user_data(&read_frame(&mut peer).await).unwrap();
         assert_eq!(retry.1, unsolicited.1);
-        let response = test_data::user_data(&read_frame(&mut peer).await).unwrap();
+        let response = user_data(&read_frame(&mut peer).await).unwrap();
         assert_eq!(response.1[..2], [0xC1, 0x81]);
     })
     .await;
@@ -919,7 +774,8 @@ async fn a_malformed_frame_ends_the_session_with_its_link_fault() {
         });
 
         peer.write_all(&[0x05, 0x65]).await.unwrap();
-        let fault = LinkFault::from(ParseError::BadFrame(FrameError::UnexpectedStart2(0x65)));
+        // the fault of a header with the same bad second start byte
+        let fault = LinkIdentity::from_header(&[0x05, 0x65, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap_err();
         assert_eq!(driver.await.unwrap(), RunError::Link(fault));
     })
     .await;
@@ -1008,8 +864,7 @@ mod properties {
 
     impl Case {
         fn new(capacity: usize) -> Self {
-            let mut config = base_config();
-            config.keep_alive = Some(Period::saturating(KEEP_ALIVE));
+            let config = base_config().keep_alive(Some(Period::saturating(KEEP_ALIVE)));
             let mut core = new_core(&config, STREAM, PhysAddr::NONE);
             buffer(
                 &mut core,
@@ -1137,15 +992,16 @@ mod properties {
             progress,
             received,
         } = &mut case;
-        let Output::Transmit { mut tx, .. } = core.poll(later) else {
+        let Output::Transmit { tx, .. } = core.poll(later) else {
             return Err(TestCaseError::fail("expected a transmission"));
         };
-        loop {
+        let mut next = Some(tx);
+        while let Some(tx) = next {
             {
                 let chunk = tx.bytes();
                 let mut write = pin!(io.write_frame(
-                    chunk.bytes,
-                    chunk.destination,
+                    chunk.bytes(),
+                    chunk.destination(),
                     progress,
                     PhysDecodeLevel::Nothing
                 ));
@@ -1160,13 +1016,7 @@ mod properties {
                 }
                 prop_assert!(finished);
             }
-            let Some(core) = tx.commit(later) else {
-                break;
-            };
-            let Output::Transmit { tx: next, .. } = core.poll(later) else {
-                return Err(TestCaseError::fail("expected the rest of the transmission"));
-            };
-            tx = next;
+            next = tx.next(later);
         }
         for _ in 0..2 {
             drain(peer, 16, received);
