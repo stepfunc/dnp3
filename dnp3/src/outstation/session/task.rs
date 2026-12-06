@@ -297,12 +297,13 @@ impl Driver {
                 // a reply is finished before anything else: only a stop, a replacing connection
                 // (the caller's race), or its wait's deadline ends it, and each ends the
                 // connection, so a write cut short is never followed by another. Other messages
-                // are taken while it waits
+                // are taken while it waits. The write goes before the deadline, so a deadline that
+                // passed while reading doesn't end a connection whose reply completes at once
                 ReadStep::Reply { reply, .. } => tokio::select! {
                     biased;
                     stop = self.control.wait_for_stop() => return Err(stop.into()),
-                    _ = self.clock.sleep_until(deadline) => return Err(reply_timed_out()),
                     res = write_reply(io, level, reply) => res?,
+                    _ = self.clock.sleep_until(deadline) => return Err(reply_timed_out()),
                 },
                 // biased, so a handle message, and with it a shutdown, wins over input or a
                 // deadline. A dropped read loses nothing: what was read stays in the core

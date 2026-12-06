@@ -587,6 +587,36 @@ async fn a_reply_still_stalled_at_the_deadline_ends_the_connection() {
     .await;
 }
 
+// catches a driver that checks the wait's deadline before the reply it races: a peer that reads
+// the stalled reply just as the deadline passes would lose a connection whose reply completes at
+// once
+#[tokio::test(start_paused = true)]
+async fn a_reply_that_can_complete_when_the_deadline_passes_keeps_the_connection() {
+    watchdog(async {
+        let (_handle, mut peer, unsolicited, driver) = awaiting_confirm_over_a_small_duplex().await;
+        stall_an_ack(&mut peer).await;
+        // the peer reads what the stalled ACKs left in the duplex, then the deadline passes before
+        // the task runs again, so it sees both at once
+        let mut written = [0; 15];
+        peer.read_exact(&mut written).await.unwrap();
+        tokio::time::advance(Duration::from_secs(5)).await;
+
+        let mut rest = [0; 5];
+        peer.read_exact(&mut rest).await.unwrap();
+        let ack = reply(ACK);
+        assert_eq!(
+            [&written[..], &rest[..]].concat(),
+            [&ack[..], &ack[..]].concat()
+        );
+        let response = user_data(&read_frame(&mut peer).await).unwrap();
+        assert_eq!(response.1[..2], [0xC1, 0x81]);
+        let retry = user_data(&read_frame(&mut peer).await).unwrap();
+        assert_eq!(retry.1, unsolicited);
+        assert!(!driver.is_finished());
+    })
+    .await;
+}
+
 // catches a driver that writes a stalled reply under no race at all, so a shutdown or a disable
 // waits for a peer that may never read
 #[tokio::test(start_paused = true)]

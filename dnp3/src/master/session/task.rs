@@ -206,14 +206,15 @@ impl<A: MasterApplication> Driver<A> {
             read = match read.step() {
                 // a reply is finished before anything else: only a shutdown, or its wait's
                 // deadline, ends it, and either ends the connection, so a write cut short is never
-                // followed by another
+                // followed by another. The write goes before the deadline, so a deadline that
+                // passed while reading doesn't end a connection whose reply completes at once
                 ReadStep::Reply { reply, .. } => tokio::select! {
                     biased;
                     _ = self.control.messages.wait_for_shutdown() => {
                         return Err(RunError::Stop(StopReason::Shutdown));
                     }
-                    _ = self.clock.sleep_until(deadline) => return Err(reply_timed_out()),
                     res = write_reply(io, level, reply) => res?,
+                    _ = self.clock.sleep_until(deadline) => return Err(reply_timed_out()),
                 },
                 // biased, so a handle message, and with it a shutdown, wins over input or a
                 // deadline. A dropped read loses nothing: what was read stays in the core
@@ -593,6 +594,28 @@ mod tests {
             let timed_out = RunError::Io(std::io::ErrorKind::TimedOut.into());
             assert_eq!(driver.await.unwrap(), timed_out);
             assert!(read.await.unwrap().is_err());
+        })
+        .await;
+    }
+
+    // catches a driver that checks the wait's deadline before the reply it races: a peer that
+    // reads the stalled reply just as the response timeout passes would lose a connection whose
+    // reply completes at once
+    #[tokio::test(start_paused = true)]
+    async fn a_reply_that_can_complete_when_the_deadline_passes_keeps_the_connection() {
+        watchdog(async {
+            let (_channel, mut peer, read, driver) = stalled_ack_to_a_response().await;
+            // the peer reads what the stalled ACKs left in the duplex, then the response timeout
+            // passes before the task runs again, so it sees both at once
+            let mut written = [0; 15];
+            peer.read_exact(&mut written).await.unwrap();
+            tokio::time::advance(Duration::from_secs(5)).await;
+
+            let mut rest = [0; 5];
+            peer.read_exact(&mut rest).await.unwrap();
+            assert_eq!([&written[..], &rest[..]].concat(), [ack(), ack()].concat());
+            assert_eq!(read.await.unwrap(), Ok(()));
+            assert!(!driver.is_finished());
         })
         .await;
     }
