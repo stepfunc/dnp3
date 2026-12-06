@@ -217,6 +217,39 @@ async fn file_and_directory_reads_through_the_handle_keep_the_maximum_file_size(
     .await;
 }
 
+// catches a directory read whose configuration's default size limit is a file read's, none, so a
+// listing, which is collected whole before it's parsed, could grow until memory runs out
+#[tokio::test(start_paused = true)]
+async fn a_directory_read_with_the_default_limit_fails_a_listing_over_2048_bytes() {
+    watchdog(async {
+        let mut harness = LinkHarness::new().await;
+        let association = harness.association.clone();
+        let read = spawn(async move {
+            // the block size the OPEN of the request helpers asks for; the size limit is the default
+            let config = FileReadConfig::default().max_block_size(256);
+            let entries = association.read_directory("f.txt", config, None).await;
+            entries
+                .map(|entries| entries.len())
+                .map_err(|err| err.kind())
+        });
+
+        harness.expect_request(0, &open_request(0, 0)).await;
+        harness.read(&fragment(OUTSTATION, &open_response(0))).await;
+        // blocks of 200 bytes: the eleventh takes the listing past 2048 bytes
+        for block in 0..11_u8 {
+            let seq = block.checked_add(1).unwrap();
+            harness
+                .expect_request(seq, &read_request(seq, block.into()))
+                .await;
+            let data = file_transport_response(seq, HANDLE, block.into(), &[0; 200]);
+            harness.read(&fragment(OUTSTATION, &data)).await;
+        }
+        harness.expect_request(12, &close_request(12, HANDLE)).await;
+        assert_eq!(read.await.unwrap(), Err(FileErrorKind::MaxLengthExceeded));
+    })
+    .await;
+}
+
 // catches a read request that a stopped master drops without telling the reader
 #[tokio::test(start_paused = true)]
 async fn file_read_requested_after_the_master_stops_aborts_the_reader_once() {

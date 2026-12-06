@@ -61,28 +61,41 @@ pub struct FileInfo {
 #[derive(Copy, Clone, Debug)]
 pub struct FileReadConfig {
     pub(crate) max_block_size: u16,
-    pub(crate) max_file_size: usize,
+    /// the limit [`Self::max_file_size`] set, or `None` for each operation's own
+    pub(crate) max_file_size: Option<usize>,
 }
 
 impl FileReadConfig {
-    /// The default limit on the bytes of a directory's information that are read
-    pub const DEFAULT_MAX_DIRECTORY_SIZE: usize = 2048;
+    /// The limit a directory read sets when none is configured: a listing is collected whole
+    /// before it's parsed
+    const DIRECTORY_LIMIT: usize = 2048;
 
-    /// Creates a new configuration with maximum values for the block size and file size
+    /// Creates a new configuration with the maximum block size and each operation's own size
+    /// limit: none for a file, 2048 bytes for a directory's listing
     pub fn new() -> Self {
         Self {
             max_block_size: u16::MAX,
-            max_file_size: usize::MAX,
+            max_file_size: None,
         }
     }
 
-    /// Creates a configuration for reading a directory, with the maximum block size and
-    /// [`FileReadConfig::DEFAULT_MAX_DIRECTORY_SIZE`]
+    /// Creates a configuration for reading a directory, with the maximum block size and a limit
+    /// of 2048 bytes
     pub fn directory() -> Self {
         Self {
             max_block_size: u16::MAX,
-            max_file_size: Self::DEFAULT_MAX_DIRECTORY_SIZE,
+            max_file_size: Some(Self::DIRECTORY_LIMIT),
         }
+    }
+
+    /// The limit on the bytes a file read accepts
+    pub(crate) fn file_limit(self) -> usize {
+        self.max_file_size.unwrap_or(usize::MAX)
+    }
+
+    /// The limit on the bytes of a directory's listing a directory read accepts
+    pub(crate) fn directory_limit(self) -> usize {
+        self.max_file_size.unwrap_or(Self::DIRECTORY_LIMIT)
     }
 
     /// Maximum block size requested by the master during the file open (default: `u16::MAX`)
@@ -94,8 +107,8 @@ impl FileReadConfig {
         }
     }
 
-    /// Maximum file size accepted by the master (default: `usize::MAX`, or
-    /// [`FileReadConfig::DEFAULT_MAX_DIRECTORY_SIZE`] for [`FileReadConfig::directory`])
+    /// Maximum file size accepted by the master (default: none for a file, 2048 bytes for a
+    /// directory's listing), which applies to every operation, including `usize::MAX`
     ///
     /// This limit applies to the total number of bytes actually returned in READ operations,
     /// including a directory's information. The file size reported by the outstation in the OPEN
@@ -103,7 +116,7 @@ impl FileReadConfig {
     #[must_use]
     pub fn max_file_size(self, value: usize) -> Self {
         Self {
-            max_file_size: value,
+            max_file_size: Some(value),
             ..self
         }
     }

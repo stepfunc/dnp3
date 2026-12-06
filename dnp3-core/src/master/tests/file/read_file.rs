@@ -37,7 +37,7 @@ const HANDLE: u32 = 0xDEADCAFE;
 fn read_config() -> FileReadConfig {
     FileReadConfig {
         max_block_size: 256,
-        max_file_size: 8,
+        max_file_size: Some(8),
     }
 }
 
@@ -342,7 +342,7 @@ impl Ending {
         match self {
             Self::MaxFileSize | Self::MaxFileSizeOnLastBlock => FileReadConfig {
                 max_block_size: 256,
-                max_file_size: 3,
+                max_file_size: Some(3),
             },
             Self::BlockVariation
             | Self::BlockNumber
@@ -667,7 +667,7 @@ fn directory_read_with_unparseable_entries_fails_the_read_but_not_the_task() {
     ];
     let config = FileReadConfig {
         max_block_size: 256,
-        max_file_size: 64,
+        max_file_size: Some(64),
     };
     for data in [[0x01].as_slice(), ENTRY_THEN_JUNK] {
         named_case(format!("{data:?}"), || {

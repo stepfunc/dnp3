@@ -143,7 +143,7 @@ fn final_block() -> BlockNumber {
 fn directory_config() -> FileReadConfig {
     FileReadConfig {
         max_block_size: 300,
-        max_file_size: 100,
+        max_file_size: Some(100),
     }
 }
 

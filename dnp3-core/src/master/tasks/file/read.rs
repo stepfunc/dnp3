@@ -88,7 +88,9 @@ impl<F: FileReader, D: Complete<DirectoryResult>> Drop for FileReaderType<F, D> 
 
 pub(crate) struct Settings<F: FileReader, D: Complete<DirectoryResult>> {
     pub(crate) name: Filename,
-    pub(crate) config: FileReadConfig,
+    pub(crate) max_block_size: u16,
+    /// the most bytes the read accepts
+    pub(crate) max_size: usize,
     pub(crate) reader: FileReaderType<F, D>,
 }
 
@@ -145,15 +147,19 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
         Self { settings, state }
     }
 
+    /// A read of `file_name` with the block size `config` asks for, accepting at most `max_size`
+    /// bytes, the limit of `config` the operation resolved
     pub(crate) fn start(
         file_name: String,
         config: FileReadConfig,
+        max_size: usize,
         reader: FileReaderType<F, D>,
         credentials: Option<FileCredentials>,
     ) -> Self {
         let settings = Settings {
             name: Filename(file_name),
-            config,
+            max_block_size: config.max_block_size,
+            max_size,
             reader,
         };
         let state = match credentials {
@@ -214,10 +220,10 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
             Some(x) => x,
         };
 
-        if new_total > settings.config.max_file_size {
+        if new_total > settings.max_size {
             tracing::warn!(
                 "Received bytes ({new_total}) exceeds configured maximum {}",
-                settings.config.max_file_size
+                settings.max_size
             );
             return Err(FileErrorDetail::MaxLengthExceeded);
         }
@@ -275,7 +281,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> ResponseTask for FileReadTask<
                 Permissions::default(),
                 0,
                 FileMode::Read,
-                self.settings.config.max_block_size,
+                self.settings.max_block_size,
                 writer,
             ),
             State::Read(rs) => write_read(rs.handle, rs.block, writer),
@@ -432,7 +438,7 @@ mod tests {
             let (sink, reply) = test_result();
             let reader = FileReaderType::directory(sink);
             let mut task: FileReadTask<NoReader, _> =
-                FileReadTask::start("dir".to_string(), FileReadConfig::directory(), reader, None);
+                FileReadTask::start("dir".to_string(), FileReadConfig::new(), 2048, reader, None);
 
             let opened = respond(&mut task, &status(0)).await;
             assert!(matches!(opened, Ok(Step::Next)));

@@ -425,7 +425,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     ) -> Result<(), Refused> {
         // built before it's queued, so a refused read tells the reader why
         let reader = FileReaderType::user(reader.into());
-        let task = FileReadTask::start(path, config, reader, credentials);
+        let task = FileReadTask::start(path, config, config.file_limit(), reader, credentials);
         self.associations.enqueue(address, Task::from(task).into())
     }
 
@@ -441,7 +441,8 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     ) -> Result<(), Refused> {
         // built before it's queued, so a refused read tells `done` why
         let reader = FileReaderType::directory(done);
-        let task = FileReadTask::start(path, config, reader, credentials);
+        let limit = config.directory_limit();
+        let task = FileReadTask::start(path, config, limit, reader, credentials);
         self.associations.enqueue(address, Task::from(task).into())
     }
 
