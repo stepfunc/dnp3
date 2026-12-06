@@ -489,13 +489,12 @@ async fn read_frame(peer: &mut DuplexStream) -> Vec<u8> {
     frame
 }
 
-/// A task whose unsolicited response carrying binary input 0's event waits for its confirm, which
-/// times out 5 s after the start, over a duplex that holds 15 unread bytes, with its handle, the
-/// peer, the data of the unsolicited response and the run, which ends the session
-async fn awaiting_confirm_over_a_small_duplex() -> (
+/// A task with unsolicited responses enabled for class 1, whose binary input 0 reports class 1
+/// events, idle over a duplex that holds 15 unread bytes, with its handle, the peer and the run,
+/// which ends the session
+async fn unsolicited_over_a_small_duplex() -> (
     OutstationHandle,
     DuplexStream,
-    Vec<u8>,
     tokio::task::JoinHandle<RunError>,
 ) {
     let (mut task, handle) = new_task(true, NullApplication);
@@ -518,7 +517,11 @@ async fn awaiting_confirm_over_a_small_duplex() -> (
         .unwrap();
     let response = user_data(&read_frame(&mut peer).await).unwrap();
     assert_eq!(response.1, [0xC0, 0x81, 0x80, 0x00]);
-    // binary input 0's event in an unsolicited response, which the peer doesn't confirm
+    (handle, peer, driver)
+}
+
+/// A change of binary input 0, which reports an event
+fn change_binary_input(handle: &OutstationHandle) {
     handle.transaction(|db| {
         db.update(
             0,
@@ -526,6 +529,20 @@ async fn awaiting_confirm_over_a_small_duplex() -> (
             UpdateOptions::default(),
         );
     });
+}
+
+/// A task whose unsolicited response carrying binary input 0's event waits for its confirm, which
+/// times out 5 s after the start, over a duplex that holds 15 unread bytes, with its handle, the
+/// peer, the data of the unsolicited response and the run, which ends the session
+async fn awaiting_confirm_over_a_small_duplex() -> (
+    OutstationHandle,
+    DuplexStream,
+    Vec<u8>,
+    tokio::task::JoinHandle<RunError>,
+) {
+    let (handle, mut peer, driver) = unsolicited_over_a_small_duplex().await;
+    // binary input 0's event in an unsolicited response, which the peer doesn't confirm
+    change_binary_input(&handle);
     let unsolicited = user_data(&read_frame(&mut peer).await).unwrap();
     assert_eq!(unsolicited.1[..2], [0xF1, 0x82]);
     (handle, peer, unsolicited.1, driver)
@@ -567,6 +584,31 @@ async fn a_stalled_ack_outlasts_a_handle_message_and_its_input_goes_before_the_r
         // then the retry, once the confirm times out
         let retry = user_data(&read_frame(&mut peer).await).unwrap();
         assert_eq!(retry.1, unsolicited);
+        assert!(!driver.is_finished());
+    })
+    .await;
+}
+
+// catches a driver that polls the core again after a reply, before it takes the input the reply
+// held up: an event that arrived while the reply stalled would go out in an unsolicited response
+// ahead of the response to the request the reply acknowledged
+#[tokio::test(start_paused = true)]
+async fn a_request_acknowledged_by_a_stalled_reply_is_answered_before_an_event_that_arrived_meanwhile(
+) {
+    watchdog(async {
+        let (handle, mut peer, driver) = unsolicited_over_a_small_duplex().await;
+        stall_an_ack(&mut peer).await;
+        change_binary_input(&handle);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+
+        let ack = reply(ACK);
+        let mut acks = [0; 20];
+        peer.read_exact(&mut acks).await.unwrap();
+        assert_eq!(acks, [&ack[..], &ack[..]].concat()[..]);
+        let response = user_data(&read_frame(&mut peer).await).unwrap();
+        assert_eq!(response.1[..2], [0xC1, 0x81]);
+        let unsolicited = user_data(&read_frame(&mut peer).await).unwrap();
+        assert_eq!(unsolicited.1[1], 0x82);
         assert!(!driver.is_finished());
     })
     .await;
