@@ -12,83 +12,92 @@ use std::time::Duration;
 
 use tokio::task::JoinHandle;
 
-use crate::app::{BufferSize, Shutdown, Timeout};
+use crate::app::{BufferSize, Timeout};
 use crate::decode::DecodeLevel;
-use crate::link::header::{ControlField, Header};
-use crate::link::{test_data, EndpointAddress, LinkErrorMode};
-use crate::master::association::AssociationConfig;
+use crate::link::{EndpointAddress, LinkErrorMode};
 use crate::master::session::task::MasterTask;
 use crate::master::tests::harness::{AssocInfoEventQueue, TestApp};
-use crate::master::{AssociationHandle, MasterChannel, MasterChannelConfig, MasterConfig};
+use crate::master::{
+    AssociationConfig, AssociationHandle, MasterChannel, MasterChannelConfig, MasterConfig,
+};
 use crate::phys::PhysLayer;
 use crate::session::wait_for_enabled;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
+use crate::util::test_support::{
+    link_frame, quiet, transport_header, user_data, MASTER_USER_DATA, OUTSTATION_USER_DATA,
+};
 use dnp3_core::driver::ReceiveConfig;
 
-pub(crate) const MASTER: EndpointAddress = EndpointAddress::raw(1);
-pub(crate) const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
-pub(crate) const OTHER: EndpointAddress = EndpointAddress::raw(2048);
+pub(crate) const MASTER: u16 = 1;
+pub(crate) const OUTSTATION: u16 = 1024;
+pub(crate) const OTHER: u16 = 2048;
 
 // link control bytes sent by an outstation (DIR = 0)
 pub(crate) const LINK_STATUS: u8 = 0x0B;
 pub(crate) const REQUEST_LINK_STATUS: u8 = 0x49;
 
+/// The endpoint address `raw`, which isn't a special one
+pub(crate) fn endpoint(raw: u16) -> EndpointAddress {
+    EndpointAddress::try_new(raw).unwrap()
+}
+
 /// A data frame from an outstation to the master carrying one transport segment
-pub(crate) fn segment(
-    source: EndpointAddress,
-    fir: bool,
-    fin: bool,
-    seq: u8,
-    data: &[u8],
-) -> Vec<u8> {
-    let header = Header::unconfirmed_user_data(false, MASTER.wrap(), source.wrap());
-    test_data::data_frame(header, test_data::segment(fir, fin, seq), data)
+pub(crate) fn segment(source: u16, fir: bool, fin: bool, seq: u8, data: &[u8]) -> Vec<u8> {
+    data_frame(OUTSTATION_USER_DATA, MASTER, source, fir, fin, seq, data)
 }
 
 /// A whole fragment from the outstation in one segment
-pub(crate) fn fragment(source: EndpointAddress, data: &[u8]) -> Vec<u8> {
+pub(crate) fn fragment(source: u16, data: &[u8]) -> Vec<u8> {
     segment(source, true, true, 0, data)
 }
 
-pub(crate) fn header_only(source: EndpointAddress, control: u8) -> Vec<u8> {
-    test_data::header_only(Header::new(
-        ControlField::from(control),
-        MASTER.wrap(),
-        source.wrap(),
-    ))
+/// A frame with `control` from `source` to the master, without data
+pub(crate) fn header_only(source: u16, control: u8) -> Vec<u8> {
+    link_frame(control, MASTER, source, &[])
 }
 
 /// A whole fragment from the master to `destination` in one segment with transport sequence `seq`
-fn request(destination: EndpointAddress, seq: u8, data: &[u8]) -> Vec<u8> {
+fn request(destination: u16, seq: u8, data: &[u8]) -> Vec<u8> {
     request_segment(destination, true, true, seq, data)
 }
 
 /// A data frame from the master to `destination` carrying one transport segment
 pub(crate) fn request_segment(
-    destination: EndpointAddress,
+    destination: u16,
     fir: bool,
     fin: bool,
     seq: u8,
     data: &[u8],
 ) -> Vec<u8> {
-    let header = Header::unconfirmed_user_data(true, destination.wrap(), MASTER.wrap());
-    test_data::data_frame(header, test_data::segment(fir, fin, seq), data)
+    data_frame(MASTER_USER_DATA, destination, MASTER, fir, fin, seq, data)
+}
+
+/// A frame of unconfirmed user data with `control` carrying one transport segment
+fn data_frame(
+    control: u8,
+    destination: u16,
+    source: u16,
+    fir: bool,
+    fin: bool,
+    seq: u8,
+    data: &[u8],
+) -> Vec<u8> {
+    let mut body = vec![transport_header(fir, fin, seq)];
+    body.extend_from_slice(data);
+    link_frame(control, destination, source, &body)
 }
 
 /// The master's protocol settings, with the smallest buffers
 pub(crate) fn master_config() -> MasterConfig {
-    MasterConfig::new(MASTER)
+    MasterConfig::new(endpoint(MASTER))
         .tx_buffer_size(BufferSize::min())
         .rx_buffer_size(BufferSize::min())
 }
 
 /// An association that runs no automatic tasks, and waits a second for each response
 pub(crate) fn association_config() -> AssociationConfig {
-    AssociationConfig {
-        response_timeout: Timeout::from_secs(1).unwrap(),
-        ..AssociationConfig::quiet()
-    }
+    quiet().response_timeout(Timeout::from_secs(1).unwrap())
 }
 
 /// The master task, which keeps its associations from one connection to the next
@@ -106,7 +115,7 @@ fn spawn_session(mut task: LinkTask) -> (sfio_tokio_mock_io::Handle, Running) {
         let mut io = PhysLayer::mock(io);
         let err = match wait_for_enabled(&mut task).await {
             Ok(()) => task.run(&mut io, None).await,
-            Err(Shutdown) => RunError::Stop(StopReason::Shutdown),
+            Err(_) => RunError::Stop(StopReason::Shutdown),
         };
         if err == RunError::Stop(StopReason::Shutdown) {
             task.finish().await;
@@ -173,7 +182,7 @@ impl LinkHarness {
         );
         let (io, session) = spawn_session(task);
         let association = master
-            .add_association(OUTSTATION, association, app)
+            .add_association(endpoint(OUTSTATION), association, app)
             .await
             .unwrap();
         Self {
@@ -208,10 +217,10 @@ impl LinkHarness {
 
     /// The application data of the master's next write, which must be one fragment to
     /// `destination` in one frame
-    pub(crate) async fn pop_request_to(&mut self, destination: EndpointAddress) -> Vec<u8> {
+    pub(crate) async fn pop_request_to(&mut self, destination: u16) -> Vec<u8> {
         let frame = self.pop_write().await;
-        let (segment, data) = test_data::user_data(&frame).expect("a frame without data");
-        assert_eq!(frame, request(destination, segment.seq.value(), &data));
+        let (transport, data) = user_data(&frame).expect("a frame without data");
+        assert_eq!(frame, request(destination, transport & 0x3F, &data));
         data
     }
 

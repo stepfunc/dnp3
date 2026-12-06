@@ -25,5 +25,5 @@ pub(crate) mod messages;
 pub(crate) mod poll;
 pub(crate) mod promise;
 pub(crate) mod session;
-#[cfg(all(test, any()))] // TEMP-M-TESTS: not converted yet
-mod tests;
+#[cfg(test)]
+pub(crate) mod tests;

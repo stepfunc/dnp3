@@ -16,26 +16,23 @@ use std::pin::pin;
 use tokio::io::AsyncReadExt;
 use tokio::sync::oneshot::error::TryRecvError;
 
-use crate::app::Sequence;
-use crate::link::EndpointAddress;
-use crate::master::association::AssociationConfig;
 use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
 use crate::master::session::task::MasterTask;
-use crate::master::test_fixtures::null;
-use crate::master::tests::harness::link::{fragment, LinkHarness, OUTSTATION};
+use crate::master::tests::harness::link::{endpoint, fragment, LinkHarness, OUTSTATION};
 use crate::master::tests::harness::requests::{
     disable_unsol_request, empty_response, enable_unsol_request, integrity_poll_request,
     unsol_confirm, unsol_with_data,
 };
 use crate::master::tests::harness::{startup_events, AssocInfoEvent, ReadEvent, TestApp};
 use crate::master::{
-    Classes, MasterChannel, MasterChannelConfig, MasterConfig, ReadRequest, ReadType,
+    AssociationConfig, Classes, MasterChannel, MasterChannelConfig, MasterConfig, ReadRequest,
+    ReadType,
 };
 use crate::phys::PhysLayer;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
-use crate::util::test_support::watchdog;
+use crate::util::test_support::{null, quiet, watchdog};
 use dnp3_core::driver::ReceiveConfig;
 
 /// How the first session ends
@@ -95,32 +92,31 @@ async fn next_session_starts_the_association_over(end: End) {
     let mut read_events = app.read_events();
     let mut assoc_events = app.assoc_events();
     let mut harness = LinkHarness::with_association(AssociationConfig::default(), app).await;
-    let mut seq = Sequence::default();
     exchange(
         &mut harness,
         0,
-        &disable_unsol_request(seq),
-        &empty_response(seq.increment()),
+        &disable_unsol_request(0),
+        &empty_response(0),
     )
     .await;
     exchange(
         &mut harness,
         1,
-        &integrity_poll_request(seq),
-        &empty_response(seq.increment()),
+        &integrity_poll_request(1),
+        &empty_response(1),
     )
     .await;
     exchange(
         &mut harness,
         2,
-        &enable_unsol_request(seq),
-        &empty_response(seq.increment()),
+        &enable_unsol_request(2),
+        &empty_response(2),
     )
     .await;
     read_events.pop();
     assoc_events.pop();
 
-    let unsol_seq = Sequence::new(5);
+    let unsol_seq = 5;
     let last = unsol_with_data(unsol_seq, 42, false);
     harness.read(&fragment(OUTSTATION, &last)).await;
     harness.expect_request(3, &unsol_confirm(unsol_seq)).await;
@@ -137,29 +133,24 @@ async fn next_session_starts_the_association_over(end: End) {
     exchange(
         &mut harness,
         0,
-        &disable_unsol_request(seq),
-        &empty_response(seq.increment()),
+        &disable_unsol_request(3),
+        &empty_response(3),
     )
     .await;
-    harness
-        .expect_request(1, &integrity_poll_request(seq))
-        .await;
+    harness.expect_request(1, &integrity_poll_request(4)).await;
     // unsolicited data before the integrity poll completes is neither confirmed nor delivered: the
     // next write is the ENABLE_UNSOLICITED request
     harness
-        .read(&fragment(
-            OUTSTATION,
-            &unsol_with_data(Sequence::new(6), 43, false),
-        ))
+        .read(&fragment(OUTSTATION, &unsol_with_data(6, 43, false)))
         .await;
     harness
-        .read(&fragment(OUTSTATION, &empty_response(seq.increment())))
+        .read(&fragment(OUTSTATION, &empty_response(4)))
         .await;
     exchange(
         &mut harness,
         2,
-        &enable_unsol_request(seq),
-        &empty_response(seq.increment()),
+        &enable_unsol_request(5),
+        &empty_response(5),
     )
     .await;
 
@@ -205,7 +196,7 @@ async fn a_dropped_run_leaves_no_task_for_the_next_connection() {
         let mut task = MasterTask::new(
             Enabled::Yes,
             ReceiveConfig::stream(LinkErrorMode::Close),
-            MasterChannelConfig::new(MasterConfig::new(EndpointAddress::raw(1))),
+            MasterChannelConfig::new(MasterConfig::new(endpoint(1))),
             rx,
         );
         let (stream, mut peer) = tokio::io::duplex(1024);
@@ -216,11 +207,7 @@ async fn a_dropped_run_leaves_no_task_for_the_next_connection() {
             let mut run = pin!(task.run(&mut phys, None));
             let association = tokio::select! {
                 err = &mut run => panic!("the run ended: {err:?}"),
-                res = master.add_association(
-                    EndpointAddress::raw(1024),
-                    AssociationConfig::quiet(),
-                    null(),
-                ) => res.unwrap(),
+                res = master.add_association(endpoint(OUTSTATION), quiet(), null()) => res.unwrap(),
             };
             association
                 .send_request(RequestMsg::Read(
