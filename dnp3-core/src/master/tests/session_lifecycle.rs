@@ -22,7 +22,7 @@ use crate::master::session::core_harness::{
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::*;
 use crate::master::tests::harness::{
-    startup_events, AssocInfoEvent, AssocInfoEventQueue, ReadEventQueue, TestApp,
+    startup_events, AssocInfoEvent, AssocInfoEventQueue, ReadEventQueue, TestApp, OTHER,
 };
 use crate::master::tests::outcomes::OUTSTATION;
 use crate::master::{CommandBuilder, CommandHeaders, CommandMode, TaskError, TaskType};
@@ -274,6 +274,28 @@ fn an_unwritten_unsolicited_confirm_of_a_removed_association_is_never_written() 
     replaced(&mut harness, AssociationConfig::quiet());
 
     harness.expect_nothing_sent();
+}
+
+// catches a withdrawn unsolicited confirm that fails the task the master goes on with: removing
+// the association whose response it confirms would fail another association's read, which waits
+// for a response of its own
+#[test]
+fn removing_an_association_withdraws_its_unsolicited_confirm_and_leaves_anothers_read() {
+    let (mut harness, mut seq) = started_association(AssociationConfig::default());
+    harness
+        .add_association(OTHER, AssociationConfig::quiet(), TestApp::new())
+        .unwrap();
+    harness.assoc_events.pop();
+    let read = harness.read(class_0());
+    let read_seq = seq.increment();
+    harness.expect_write(&class_0_request(read_seq));
+    harness.process_response_from_without_running(OTHER, &unsol_null(Sequence::default(), false));
+    harness.remove_association(OTHER);
+
+    harness.expect_nothing_sent();
+    assert_eq!(read.take(), None);
+    harness.process_response(&empty_response(read_seq));
+    assert_eq!(read.take(), Some(Ok(())));
 }
 
 // catches a task's confirm that isn't checked against its association: staged when the association

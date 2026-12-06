@@ -530,7 +530,17 @@ impl MasterHarness {
     /// Hand the core `response` from the association's outstation, and handle it, without running
     /// the core afterwards: what the response leads to is staged for the next poll
     pub(crate) fn process_response_without_running(&mut self, response: &[u8]) {
-        let frames = response_frames(self.address, &mut self.seq, response);
+        self.process_response_from_without_running(self.address, response);
+    }
+
+    /// Hand the core `response` from the outstation at `source`, and handle it, without running
+    /// the core afterwards
+    pub(crate) fn process_response_from_without_running(
+        &mut self,
+        source: EndpointAddress,
+        response: &[u8],
+    ) {
+        let frames = response_frames(source, &mut self.seq, response);
         let now = self.now();
         let Output::Wait { read, .. } = self.core.poll(now) else {
             panic!("the master had something to send before the response arrived");
