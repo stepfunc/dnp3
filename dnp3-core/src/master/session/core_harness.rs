@@ -79,7 +79,9 @@ use crate::transport::real::writer::fragment_frames;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::div_ceil;
 use crate::util::end::EndReason;
-use crate::util::test_support::{feed, poll_once, FrameCollector, Progress, Sent, WallClockBound};
+use crate::util::test_support::{
+    feed, feed_raw, poll_once, FrameCollector, Progress, Sent, WallClockBound,
+};
 
 /// The address of the association's outstation
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
@@ -144,7 +146,25 @@ pub(crate) fn create_association_as_configured(
     config: AssociationConfig,
     time: TestTime,
 ) -> MasterHarness {
-    MasterHarness::new(config, TestApp::new().time(time))
+    MasterHarness::new(master(), config, TestApp::new().time(time))
+}
+
+/// A master with `master`'s settings and an association with `config`, as
+/// [`create_association`] makes it
+pub(crate) fn create_association_with_master(
+    master: MasterConfig,
+    config: AssociationConfig,
+) -> MasterHarness {
+    let config = AssociationConfig {
+        response_timeout: Timeout::from_secs(1).unwrap(),
+        ..config
+    };
+    MasterHarness::new(master, config, TestApp::new())
+}
+
+/// The master's settings: its address, and the smallest transmit buffer
+pub(crate) fn master() -> MasterConfig {
+    MasterConfig::new(MASTER).tx_buffer_size(BufferSize::min())
 }
 
 /// A transmission: what it was, the outstation it went to, and when on the test clock
@@ -185,11 +205,11 @@ pub(crate) struct MasterHarness {
 }
 
 impl MasterHarness {
-    /// A core communicating since the clock started, with an association with `config` whose
-    /// application is `app`, run until it waits, so whatever it sends at startup is there to expect
-    fn new(config: AssociationConfig, app: TestApp) -> Self {
+    /// A core with `master`'s settings communicating since the clock started, with an
+    /// association with `config` whose application is `app`, run until it waits, so whatever it
+    /// sends at startup is there to expect
+    fn new(master: MasterConfig, config: AssociationConfig, app: TestApp) -> Self {
         let bound = WallClockBound::new();
-        let master = MasterConfig::new(MASTER).tx_buffer_size(BufferSize::min());
         let read_events = app.read_events();
         let assoc_events = app.assoc_events();
         let mut core = Master::new(&master, stream(), MasterSetup::new());
@@ -474,6 +494,47 @@ impl MasterHarness {
         self.receive(&link_status_from(source));
     }
 
+    /// Feed the core's read arm `bytes` read from `source`, as many at a time as it lends space
+    /// for, writing each link-layer reply it owes, then handle the input they complete at their
+    /// end, if any, and run the core until it waits. Returns each reply with where it went.
+    /// Unlike the other steps, the bytes need not complete a fragment, nor come from the
+    /// association's outstation
+    pub(crate) fn receive_raw(
+        &mut self,
+        bytes: &[u8],
+        source: PhysAddr,
+    ) -> Vec<(Vec<u8>, PhysAddr)> {
+        assert_eq!(
+            self.sent.front(),
+            None,
+            "examine what the master sent before it receives a response"
+        );
+        let mut progress = Progress::new("receive_raw");
+        let mut replies = Vec::new();
+        {
+            let now = self.now();
+            progress.poll_at(now.monotonic);
+            let Output::Wait { read, .. } = self.core.poll(now) else {
+                panic!("the master had something to send before the bytes arrived");
+            };
+            let input = feed_raw(read, bytes, source, &mut replies)
+                .unwrap_or_else(|fault| panic!("the core closed the session: {fault}"));
+            if let Some(input) = input {
+                let mut future = pin!(input.handle(now));
+                while poll_once(future.as_mut()).is_pending() {
+                    progress.poll_at(now.monotonic);
+                }
+            }
+        }
+        self.run_until_idle(&mut progress);
+        replies
+    }
+
+    /// Log at `level` from now on
+    pub(crate) fn set_decode_level(&mut self, level: DecodeLevel) {
+        self.core.set_decode_level(level);
+    }
+
     /// Feed the core's read arm the link frames `frames`, handle the input they complete, then
     /// run the core until it waits
     fn receive(&mut self, frames: &[u8]) {
@@ -667,7 +728,7 @@ pub(super) fn stream() -> ReceiveConfig {
 
 /// The link frames that carry `fragment` from the outstation at `source` to the master, numbered
 /// from `seq`
-pub(super) fn response_frames(
+pub(crate) fn response_frames(
     source: EndpointAddress,
     seq: &mut TransportSequence,
     fragment: &[u8],
@@ -679,7 +740,7 @@ pub(super) fn response_frames(
 }
 
 /// A link status reply from the outstation at `source` to the master
-pub(super) fn link_status_from(source: EndpointAddress) -> Vec<u8> {
+pub(crate) fn link_status_from(source: EndpointAddress) -> Vec<u8> {
     // DIR clear, PRM clear, LINK_STATUS
     let control = ControlField::from(0x0B);
     test_data::header_only(Header::new(control, MASTER.wrap(), source.wrap()))
