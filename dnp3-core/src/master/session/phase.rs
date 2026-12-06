@@ -119,14 +119,16 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
             // drops a fragment it got part of
             State::Sending(sending, span) => {
                 if let Err(err) = sending.tx.check_registered(associations) {
-                    span.in_scope(|| sending.tx.fail(associations, err));
+                    let next = span.in_scope(|| sending.tx.withdraw(associations, err));
+                    self.state = next.with(span);
                     return PollOutcome::Repoll(());
                 }
                 return self.offer(sending, span, tx, stack, associations);
             }
             State::Staged(staged, span) => {
                 if let Err(err) = staged.check_registered(associations) {
-                    span.in_scope(|| staged.fail(associations, err));
+                    let next = span.in_scope(|| staged.withdraw(associations, err));
+                    self.state = next.with(span);
                     return PollOutcome::Repoll(());
                 }
                 (staged, span)
@@ -332,7 +334,7 @@ impl<A: MasterApplication, S: Completions> Next<A, S> {
         }
     }
 
-    /// Transmit `confirm` to `to` if there is one, then continue with `then`
+    /// Transmit a task's `confirm` to `to` if there is one, then continue with `then`
     fn confirm_then(
         confirm: Option<ControlField>,
         to: FragmentAddr,
@@ -343,8 +345,30 @@ impl<A: MasterApplication, S: Completions> Next<A, S> {
             Some(control) => Self::Staged(StagedTx::Fragment(FragmentTx::Confirm {
                 to,
                 control,
+                accepted: None,
                 then,
             })),
+            // input ran the application's callbacks since the master was entered
+            None => then.proceed(associations, NextRun::FromNextEntry),
+        }
+    }
+
+    /// Transmit the confirm of an unsolicited response, if it needs one, to the association that
+    /// accepted it, then continue with `then`, which is for whatever the master was doing
+    fn unsolicited_confirm_then(
+        confirm: Option<UnsolicitedConfirm>,
+        then: Then<A, S>,
+        associations: &mut AssociationMap<A, S>,
+    ) -> Self {
+        match confirm {
+            Some(UnsolicitedConfirm { control, accepted }) => {
+                Self::Staged(StagedTx::Fragment(FragmentTx::Confirm {
+                    to: accepted.dest(),
+                    control,
+                    accepted: Some(accepted),
+                    then,
+                }))
+            }
             // input ran the application's callbacks since the master was entered
             None => then.proceed(associations, NextRun::FromNextEntry),
         }
@@ -365,7 +389,7 @@ async fn on_idle_input<A: MasterApplication, S: Completions>(
         return Next::Idle;
     }
     let confirm = handle_unsolicited(associations, source, response).await;
-    Next::confirm_then(confirm, source, Then::Idle, associations)
+    Next::unsolicited_confirm_then(confirm, Then::Idle, associations)
 }
 
 /// Stage a task's next request, or fail the task if its association is gone
@@ -487,7 +511,7 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
             }
             waiting if response.header.function.is_unsolicited() => {
                 let confirm = handle_unsolicited(associations, source, response).await;
-                Next::confirm_then(confirm, source, Then::Wait(waiting), associations)
+                Next::unsolicited_confirm_then(confirm, Then::Wait(waiting), associations)
             }
             Self::AwaitFirst { task, seq, .. }
                 if is_response_to(task.meta.dest(), seq, source, response) =>
@@ -525,7 +549,7 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
         } else {
             Then::Wait(Self::AwaitLinkStatus { check, deadline })
         };
-        Next::confirm_then(confirm, source, then, associations)
+        Next::unsolicited_confirm_then(confirm, then, associations)
     }
 
     fn on_link_message(
@@ -746,8 +770,25 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
         }
     }
 
+    /// Withdraw the transmission, whose association was removed with `err`: a task's fails its
+    /// task, while an unsolicited response's confirm is dropped and what the master was doing goes
+    /// on
+    fn withdraw(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) -> Next<A, S> {
+        match self {
+            Self::Fragment(FragmentTx::Confirm {
+                accepted: Some(_),
+                then,
+                ..
+            }) => then.proceed(associations, NextRun::FromEntry),
+            tx => {
+                tx.fail(associations, err);
+                Next::Idle
+            }
+        }
+    }
+
     /// Whether the association the transmission is for is the one registered when its task
-    /// started. A confirm of an unsolicited response is for no task's association
+    /// started, or, for an unsolicited response's confirm, when it accepted the response
     fn check_registered(&self, associations: &AssociationMap<A, S>) -> Result<(), TaskErrorDetail> {
         let id = match self {
             Self::Fragment(fragment) => fragment.registration(),
@@ -773,9 +814,12 @@ enum FragmentTx<A: MasterApplication, S: Completions> {
         task: Started<CommandNoAckTask<TaskSink<S>>>,
         seq: Sequence,
     },
+    /// a confirm of a task's response, or of an unsolicited response `accepted` by the association
+    /// registered then, which isn't the task's
     Confirm {
         to: FragmentAddr,
         control: ControlField,
+        accepted: Option<RegisteredDest>,
         then: Then<A, S>,
     },
 }
@@ -840,11 +884,16 @@ impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
         }
     }
 
-    /// The association of the task the fragment is for, if any
+    /// The association the fragment is for: its task's, or the one that accepted the unsolicited
+    /// response it confirms
     fn registration(&self) -> Option<RegisteredDest> {
         match self {
             Self::Request { task, .. } => Some(task.meta.id()),
             Self::NoResponse { task, .. } => Some(task.meta.id()),
+            Self::Confirm {
+                accepted: Some(accepted),
+                ..
+            } => Some(*accepted),
             Self::Confirm { then, .. } => then.registration(),
         }
     }
@@ -906,7 +955,7 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
         }
     }
 
-    /// The association of the task a confirm is for: none for an unsolicited response's
+    /// The association of the task a confirm is for, if any
     fn registration(&self) -> Option<RegisteredDest> {
         match self {
             Self::Idle | Self::Wait(_) => None,
@@ -1091,12 +1140,18 @@ impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
     }
 }
 
+/// The confirm an unsolicited response needs, and the association that accepted it
+struct UnsolicitedConfirm {
+    control: ControlField,
+    accepted: RegisteredDest,
+}
+
 /// Process an unsolicited response, returning the confirm to send if it needs one
 async fn handle_unsolicited<A: MasterApplication, S: Completions>(
     associations: &mut AssociationMap<A, S>,
     source: FragmentAddr,
     response: Response<'_>,
-) -> Option<ControlField> {
+) -> Option<UnsolicitedConfirm> {
     let Ok(association) = associations.get_mut(source.link) else {
         tracing::warn!(
             "received unsolicited response from unknown address: {}",
@@ -1109,8 +1164,10 @@ async fn handle_unsolicited<A: MasterApplication, S: Completions>(
     let valid = association.handle_unsolicited_response(&response).await;
 
     // confirm if required and the response wasn't ignored
-    (valid && response.header.control.con)
-        .then(|| ControlField::unsolicited(response.header.control.seq))
+    (valid && response.header.control.con).then(|| UnsolicitedConfirm {
+        control: ControlField::unsolicited(response.header.control.seq),
+        accepted: association.registered(),
+    })
 }
 
 fn warn_unexpected(response: Response<'_>) {
@@ -1165,18 +1222,22 @@ fn fails_task(source: FragmentAddr, destination: FragmentAddr) -> bool {
 
 /// Credit link activity to the source of a fragment or link-layer message. A fragment that isn't a
 /// valid response isn't credited, and neither is input from the outstation of `awaited`, the
-/// association a task waits on, once that association was removed
+/// association a task waits on, once that association was removed, unless it's an unsolicited
+/// response, which the association at that address takes, not the task
 fn credit_link_activity<A: MasterApplication, S: Completions>(
     associations: &mut AssociationMap<A, S>,
     input: &TransportResponse<'_>,
     awaited: Option<RegisteredDest>,
 ) {
-    let source = match input {
-        TransportResponse::Response(source, _) => source.link,
-        TransportResponse::LinkLayerMessage(msg) => msg.source,
+    let (source, for_task) = match input {
+        TransportResponse::Response(source, response) => {
+            (source.link, !response.header.function.is_unsolicited())
+        }
+        TransportResponse::LinkLayerMessage(msg) => (msg.source, true),
         TransportResponse::Error(..) => return,
     };
-    if let Some(awaited) = awaited.filter(|awaited| awaited.link() == source) {
+    let awaited = awaited.filter(|awaited| for_task && awaited.link() == source);
+    if let Some(awaited) = awaited {
         if associations.check_registered(awaited).is_err() {
             return;
         }
