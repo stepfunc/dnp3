@@ -695,4 +695,141 @@ mod test {
             TimeSyncErrorKind::Task(TaskErrorKind::ResponseTimeout)
         );
     }
+
+    // catches a task error detail classified as the wrong kind, which the FFI reports to users
+    #[test]
+    fn every_task_error_detail_has_its_kind() {
+        let link = LinkFault::from(ParseError::BadFrame(FrameError::BadHeaderCrc));
+        let rows = [
+            (
+                TaskErrorDetail::TooManyRequests,
+                TaskErrorKind::TooManyRequests,
+            ),
+            (TaskErrorDetail::Link(link), TaskErrorKind::NoConnection),
+            (TaskErrorDetail::Transport, TaskErrorKind::NoConnection),
+            (TaskErrorDetail::NoConnection, TaskErrorKind::NoConnection),
+            (TaskErrorDetail::Disabled, TaskErrorKind::NoConnection),
+            (
+                TaskErrorDetail::RejectedByIin2(Iin::default()),
+                TaskErrorKind::IinError,
+            ),
+            (
+                TaskErrorDetail::UnexpectedResponseHeaders,
+                TaskErrorKind::BadResponse,
+            ),
+            (
+                TaskErrorDetail::NonFinWithoutCon,
+                TaskErrorKind::BadResponse,
+            ),
+            (
+                TaskErrorDetail::NeverReceivedFir,
+                TaskErrorKind::BadResponse,
+            ),
+            (TaskErrorDetail::UnexpectedFir, TaskErrorKind::BadResponse),
+            (
+                TaskErrorDetail::MultiFragmentResponse,
+                TaskErrorKind::BadResponse,
+            ),
+            (
+                TaskErrorDetail::ResponseTimeout,
+                TaskErrorKind::ResponseTimeout,
+            ),
+            (TaskErrorDetail::WriteError, TaskErrorKind::WriteError),
+            (
+                TaskErrorDetail::BadEncoding(BadEncoding::UndefinedVariation(
+                    Variation::Group1Var0,
+                )),
+                TaskErrorKind::BadEncoding,
+            ),
+            (
+                TaskErrorDetail::NoSuchAssociation(EndpointAddress::raw(1)),
+                TaskErrorKind::AssociationRemoved,
+            ),
+            (TaskErrorDetail::Shutdown, TaskErrorKind::Shutdown),
+            (
+                TaskErrorDetail::SystemTimeNotAvailable,
+                TaskErrorKind::SystemTimeNotAvailable,
+            ),
+        ];
+        for (detail, kind) in rows {
+            assert_eq!(TaskError(detail).kind(), kind, "{detail:?}");
+        }
+    }
+
+    // catches an error of a request or a time sync, a poll or an association change classified as
+    // the wrong kind
+    #[test]
+    fn every_other_master_error_detail_has_its_kind() {
+        let address = EndpointAddress::raw(1);
+        let command = [
+            (
+                CommandError::from(CommandResponseError::BadStatus(CommandStatus::NotSupported)),
+                CommandErrorKind::BadStatus,
+            ),
+            (
+                CommandResponseError::HeaderCountMismatch.into(),
+                CommandErrorKind::HeaderMismatch,
+            ),
+            (
+                CommandResponseError::HeaderTypeMismatch.into(),
+                CommandErrorKind::HeaderMismatch,
+            ),
+            (
+                CommandResponseError::ObjectCountMismatch.into(),
+                CommandErrorKind::HeaderMismatch,
+            ),
+            (
+                CommandResponseError::ObjectValueMismatch.into(),
+                CommandErrorKind::HeaderMismatch,
+            ),
+        ];
+        for (err, kind) in command {
+            assert_eq!(err.kind(), kind, "{err:?}");
+        }
+        let time_sync = [
+            (
+                TimeSyncErrorDetail::ClockRollback,
+                TimeSyncErrorKind::ClockRollback,
+            ),
+            (
+                TimeSyncErrorDetail::BadOutstationTimeDelay(1),
+                TimeSyncErrorKind::BadOutstationTimeDelay,
+            ),
+            (TimeSyncErrorDetail::Overflow, TimeSyncErrorKind::Overflow),
+            (
+                TimeSyncErrorDetail::StillNeedsTime,
+                TimeSyncErrorKind::StillNeedsTime,
+            ),
+        ];
+        for (detail, kind) in time_sync {
+            assert_eq!(TimeSyncError(detail).kind(), kind, "{detail:?}");
+        }
+        let poll = [
+            (PollErrorDetail::Shutdown, PollErrorKind::Shutdown),
+            (
+                PollErrorDetail::NoSuchAssociation(address),
+                PollErrorKind::NoSuchAssociation,
+            ),
+            (
+                PollErrorDetail::NoSuchPoll(PollId::from_raw_parts(address, 1)),
+                PollErrorKind::NoSuchPoll,
+            ),
+        ];
+        for (detail, kind) in poll {
+            assert_eq!(PollError(detail).kind(), kind, "{detail:?}");
+        }
+        let association = [
+            (
+                AssociationErrorDetail::Shutdown,
+                AssociationErrorKind::Shutdown,
+            ),
+            (
+                AssociationErrorDetail::DuplicateAddress(address),
+                AssociationErrorKind::DuplicateAddress,
+            ),
+        ];
+        for (detail, kind) in association {
+            assert_eq!(AssociationError(detail).kind(), kind, "{detail:?}");
+        }
+    }
 }

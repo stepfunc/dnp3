@@ -1100,6 +1100,38 @@ mod test {
     use super::*;
     use crate::app::Timestamp;
 
+    // catches an attribute definition error classified as the wrong kind, which the FFI reports
+    #[test]
+    fn every_attribute_definition_error_has_its_kind() {
+        use crate::app::attr::{AttrDataType, BadAttribute, TypeError};
+        let type_error = TypeError::new(AttrDataType::VisibleString, AttrDataType::UnsignedInt);
+        let rows = [
+            (
+                AttrDefErrorDetail::AlreadyDefined,
+                AttrDefErrorKind::AlreadyDefined,
+            ),
+            (
+                AttrDefErrorDetail::BadType(type_error),
+                AttrDefErrorKind::BadType,
+            ),
+            (
+                AttrDefErrorDetail::ReservedVariation(0),
+                AttrDefErrorKind::ReservedVariation,
+            ),
+            (
+                AttrDefErrorDetail::NotWritable(AttrSet::Default, 1),
+                AttrDefErrorKind::NotWritable,
+            ),
+            (
+                AttrDefErrorDetail::BadValue(BadAttribute::BadLength(256)),
+                AttrDefErrorKind::BadValue,
+            ),
+        ];
+        for (detail, kind) in rows {
+            assert_eq!(AttrDefError(detail).kind(), kind, "{detail:?}");
+        }
+    }
+
     const fn binary(val: bool) -> BinaryInput {
         BinaryInput::new(val, Flags::ONLINE, Time::Synchronized(Timestamp::zero()))
     }
