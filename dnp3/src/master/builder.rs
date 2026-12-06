@@ -241,7 +241,9 @@ impl<'a, A: MasterApplication> AssociationBuilder<'a, A> {
             entry,
         }
     }
+}
 
+impl<A: MasterApplication> AssociationBuilder<'_, A> {
     /// Add a periodic poll, whose timer starts when the master runs. A `period` under 1 ms is
     /// treated as 1 ms.
     ///
