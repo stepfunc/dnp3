@@ -496,7 +496,7 @@ impl Scheduled {
 pub(crate) struct Association<A: MasterApplication, S: Completions> {
     address: FragmentAddr,
     /// the registration that tells it apart from an association added at its address later
-    registration: u64,
+    registration: u32,
     seq: Sequence,
     last_unsol_frag: Option<LastUnsolFragment>,
     request_queue: VecDeque<QueuedTask<A, S>>,
@@ -901,7 +901,7 @@ impl<T> Next<T> {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AssociationId {
     pub(crate) link: EndpointAddress,
-    registration: u64,
+    registration: u32,
 }
 
 pub(crate) struct AssociationMap<A: MasterApplication, S: Completions> {
@@ -914,8 +914,10 @@ pub(crate) struct AssociationMap<A: MasterApplication, S: Completions> {
     lifecycle: Lifecycle,
     /// the serial of the next poll added to any association
     next_poll_serial: u64,
-    /// the registration of the next association added
-    next_registration: u64,
+    /// the registration of the next association added, which wraps after 2^32: a response tells
+    /// a removed association from one added at its address unless exactly that many were added
+    /// while it was outstanding
+    next_registration: u32,
 }
 
 /// Whether the master is communicating, and whether the last session ended
