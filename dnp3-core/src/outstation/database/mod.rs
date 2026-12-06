@@ -11,8 +11,8 @@ pub use variations::*;
 
 use crate::app::measurement::*;
 use crate::app::parse::parser::HeaderCollection;
+use crate::app::EventClasses;
 use crate::app::Iin2;
-use crate::master::EventClasses;
 use crate::outstation::database::read::ReadHeaders;
 use crate::outstation::read_log::Tracing;
 
@@ -666,7 +666,7 @@ impl Database {
     /// drop undelivered data on disconnect. Standard outstations should not use it.
     ///
     /// ```no_run
-    /// use dnp3_core::master::EventClasses;
+    /// use dnp3_core::app::EventClasses;
     /// use dnp3_core::outstation::database::DatabaseAccess;
     ///
     /// fn discard_class_2<D: DatabaseAccess>(database: &mut D) {

@@ -41,7 +41,7 @@ use proptest::prelude::*;
 use scursor::WriteCursor;
 
 use crate::app::measurement::*;
-use crate::master::EventClasses;
+use crate::app::EventClasses;
 use crate::outstation::database::config::*;
 use crate::outstation::database::details::{Visits, WriteProgress};
 use crate::outstation::database::variations::*;

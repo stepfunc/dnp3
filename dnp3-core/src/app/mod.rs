@@ -6,7 +6,9 @@
 
 pub use app_enums::*;
 pub use buffer_size::*;
+pub use event_classes::EventClasses;
 pub use file::*;
+pub use freeze_interval::FreezeInterval;
 pub use header::*;
 pub(crate) use parse_error::*;
 pub use period::*;
@@ -33,7 +35,9 @@ mod buffer_size;
 mod control_enums;
 #[cfg(test)]
 mod enum_tests;
+mod event_classes;
 mod extensions;
+mod freeze_interval;
 
 pub(crate) mod file;
 mod header;

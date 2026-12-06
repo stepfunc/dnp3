@@ -10,10 +10,11 @@
 
 use core::time::Duration;
 
+use crate::app::EventClasses;
 use crate::app::{FunctionCode, Iin, Iin1, Iin2, RetryStrategy, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
-use crate::master::request::{Classes, EventClasses};
+use crate::master::request::Classes;
 use crate::master::session::core_harness::{
     create_association, started_association, MasterHarness,
 };

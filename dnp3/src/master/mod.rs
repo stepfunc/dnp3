@@ -4,14 +4,15 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+pub use dnp3_core::app::EventClasses;
 #[doc(inline)]
 pub use dnp3_core::master::{
     AssociationConfig, AssociationError, AssociationErrorKind, AuthKey, BlockNumber, Classes,
     CommandBuilder, CommandError, CommandErrorKind, CommandHeaders, CommandMode, CommandSupport,
-    DeadBandHeader, EventClasses, FailedBlockIncrement, FileAction, FileCredentials, FileError,
-    FileErrorKind, FileHandle, FileInfo, FileReadConfig, FileReader, HeaderInfo, MasterApplication,
-    MasterConfig, NoReader, OpenFile, OpenMode, PollError, PollErrorKind, ReadHandler, ReadRequest,
-    ReadType, Request, TaskError, TaskErrorKind, TaskType, TimeSyncError, TimeSyncErrorKind,
+    DeadBandHeader, FailedBlockIncrement, FileAction, FileCredentials, FileError, FileErrorKind,
+    FileHandle, FileInfo, FileReadConfig, FileReader, HeaderInfo, MasterApplication, MasterConfig,
+    NoReader, OpenFile, OpenMode, PollError, PollErrorKind, ReadHandler, ReadRequest, ReadType,
+    Request, TaskError, TaskErrorKind, TaskType, TimeSyncError, TimeSyncErrorKind,
     TimeSyncProcedure,
 };
 

@@ -9,10 +9,10 @@
 
 use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::decode::DecodeLevel;
-use crate::master::EventClasses;
 use crate::outstation::database::{Add, BinaryInputConfig, EventClass, Update, UpdateOptions};
 use crate::outstation::ClassCount;
 use crate::util::test_support::watchdog;
+use dnp3_core::app::EventClasses;
 
 use super::harness::*;
 

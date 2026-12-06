@@ -9,12 +9,13 @@
 //! broadcast ENABLE and DISABLE_UNSOLICITED are checked by the session property in
 //! `session_model.rs`.
 
+use crate::app::FreezeInterval;
 use crate::app::{FunctionCode, Timestamp};
 use crate::link::header::BroadcastConfirmMode;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::{BroadcastAction, OperateType};
-use crate::outstation::{FreezeInterval, FreezeType, PointIndices};
+use crate::outstation::{FreezeType, PointIndices};
 use crate::util::test_support::named_case;
 
 struct Case {

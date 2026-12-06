@@ -12,6 +12,7 @@
 //! the handles' queue at shutdown, and fails a task whose write fails runs in that loop, at the
 //! end of the file.
 
+use crate::app::EventClasses;
 use crate::app::FileStatus;
 use crate::app::FileType;
 use crate::app::Group70Var2;
@@ -39,7 +40,6 @@ use crate::master::CommandHeaders;
 use crate::master::CommandMode;
 use crate::master::DeadBandHeader;
 use crate::master::EmptyResponseFunction;
-use crate::master::EventClasses;
 use crate::master::FileCredentials;
 use crate::master::FileError;
 use crate::master::FileHandle;

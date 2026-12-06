@@ -7,9 +7,10 @@
 //! The freeze functions: the indices, type and interval of each freeze callback, which functions
 //! are answered, and the IIN of a freeze that the request or the application rejects
 
+use crate::app::FreezeInterval;
 use crate::app::{FunctionCode, Timestamp};
 use crate::outstation::tests::harness::*;
-use crate::outstation::{FreezeInterval, FreezeType, PointIndices, RequestError};
+use crate::outstation::{FreezeType, PointIndices, RequestError};
 use crate::util::test_support::named_case;
 
 /// g20v0 (counters), all objects

@@ -14,9 +14,10 @@ use scursor::WriteCursor;
 
 use crate::app::format::free_format::FreeFormat;
 use crate::app::format::write::HeaderWriter;
+use crate::app::EventClasses;
 use crate::app::{ControlField, FunctionCode, Iin, Iin1, Iin2, Sequence};
 use crate::master::test_fixtures::SYSTEM_TIME;
-use crate::master::{Classes, EventClasses, ReadRequest};
+use crate::master::{Classes, ReadRequest};
 
 /// A request from the master with sequence `seq`, in one fragment, with `function` and `objects`
 fn request(seq: Sequence, function: FunctionCode, objects: &[u8]) -> Vec<u8> {

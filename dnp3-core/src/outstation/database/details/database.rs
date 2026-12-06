@@ -4,8 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::app::EventClasses;
 use crate::app::Iin2;
-use crate::master::EventClasses;
 use crate::outstation::database::details::event::buffer::{EventBuffer, InsertError};
 use crate::outstation::database::details::family::{Family, UpdatableFlags};
 use crate::outstation::database::details::range::static_db::{PointConfig, StaticDatabase};

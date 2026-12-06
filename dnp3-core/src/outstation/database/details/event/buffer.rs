@@ -9,7 +9,7 @@ use core::fmt::Debug;
 use core::ops::BitOr;
 
 use crate::app::measurement::{self};
-use crate::master::EventClasses;
+use crate::app::EventClasses;
 use crate::outstation::database::config::*;
 use crate::outstation::database::variations::*;
 use crate::outstation::database::{EventBufferConfig, EventClass};
@@ -153,7 +153,7 @@ mod records {
     use super::super::list::VecList;
     use super::super::writer::EventWriter;
     use super::{class_count_mut, decrement, increment, Event, EventType};
-    use crate::master::EventClasses;
+    use crate::app::EventClasses;
     use crate::outstation::database::details::{Visits, WriteProgress};
     use crate::outstation::database::EventClass;
     use crate::outstation::{BufferState, ClassCount, TypeCount};

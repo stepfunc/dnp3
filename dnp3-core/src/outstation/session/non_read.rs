@@ -12,6 +12,7 @@ use crate::app::gen::count::CountVariation;
 use crate::app::parse::parser::{HeaderCollection, ObjectHeader};
 use crate::app::parse::traits::FixedSizeVariation;
 use crate::app::variations::{Group52Var1, Group52Var2};
+use crate::app::FreezeInterval;
 use crate::app::{FunctionCode, Iin, Iin2, ResponseHeader, Sequence};
 use crate::outstation::control::select::Selection;
 use crate::outstation::database::assign::Assignments;
@@ -19,7 +20,7 @@ use crate::outstation::database::DatabaseAccess;
 use crate::outstation::database::EventClass;
 use crate::outstation::target::{FreezeTarget, Selector};
 use crate::outstation::traits::OutstationApplication;
-use crate::outstation::traits::{FreezeInterval, FreezeType, RestartDelay};
+use crate::outstation::traits::{FreezeType, RestartDelay};
 use crate::util::skipped::Skipped;
 
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {

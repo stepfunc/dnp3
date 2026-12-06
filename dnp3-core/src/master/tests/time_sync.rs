@@ -7,7 +7,7 @@
 //! Time syncs, automatic and requested: the requests of each procedure, how they fail, when the
 //! automatic one retries, and what it holds up
 
-use crate::master::EventClasses;
+use crate::app::EventClasses;
 use crate::master::ReadRequest;
 use crate::master::TaskType;
 use crate::master::TimeSyncProcedure;

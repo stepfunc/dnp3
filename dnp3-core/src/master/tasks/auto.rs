@@ -6,11 +6,11 @@
 
 use crate::app::format::write::HeaderWriter;
 use crate::app::parse::parser::Response;
+use crate::app::EventClasses;
 use crate::app::FunctionCode;
 use crate::master::association::Association;
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
-use crate::master::request::EventClasses;
 use crate::master::tasks::{NonReadTask, SolicitedTask, Task};
 use crate::master::{MasterApplication, TaskType};
 use crate::util::clock::Now;

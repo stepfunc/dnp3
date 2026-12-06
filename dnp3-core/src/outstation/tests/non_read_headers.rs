@@ -15,10 +15,11 @@
 use crate::app::attr::{var, AttrProp, AttrSet, StringAttr};
 use crate::app::parse::header_identity_tests::accepted_headers;
 use crate::app::parse::options::ParseOptions;
+use crate::app::FreezeInterval;
 use crate::app::{FunctionCode, Iin2, QualifierCode, Timestamp, Variation};
 use crate::outstation::database::{Add, AnalogInputConfig};
 use crate::outstation::tests::harness::*;
-use crate::outstation::{FreezeInterval, FreezeType, PointIndices};
+use crate::outstation::{FreezeType, PointIndices};
 
 use QualifierCode as Q;
 use Variation as V;

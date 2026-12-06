@@ -56,6 +56,7 @@ use crate::app::variations::{Group50Var1, Group50Var3};
 use crate::app::{
     ControlField as AppControlField, FunctionCode, PermissionSet, Permissions, Timestamp, Variation,
 };
+use crate::app::{EventClasses, FreezeInterval};
 use crate::link::format::{format_data_frame, format_header_only, Payload};
 use crate::link::header::{AnyAddress, ControlField, Header as LinkHeader};
 use crate::link::{EndpointAddress, LinkRole};
@@ -72,10 +73,8 @@ use crate::master::tasks::restart::RestartType;
 use crate::master::tasks::OneShotRequest;
 use crate::master::{
     AuthKey, BlockNumber, Classes, CommandBuilder, CommandHeaders, CommandSupport, DeadBandHeader,
-    EmptyResponseFunction, EventClasses, FileCredentials, FileHandle, FileMode, OpenMode,
-    ReadRequest, Request,
+    EmptyResponseFunction, FileCredentials, FileHandle, FileMode, OpenMode, ReadRequest, Request,
 };
-use crate::outstation::FreezeInterval;
 use crate::transport::writer::{Formatted, FrameFormatter, Transmission};
 use crate::transport::{FragmentAddr, Outbound};
 

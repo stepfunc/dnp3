@@ -8,9 +8,9 @@
 
 use super::deferred::DeferredRead;
 use crate::app::parse::parser::HeaderCollection;
+use crate::app::EventClasses;
 use crate::app::{Iin1, ObjectParseError, Period, RequestHeader, ResponseHeader, Sequence};
 use crate::link::header::BroadcastConfirmMode;
-use crate::master::EventClasses;
 use crate::outstation::control::select::Selection;
 use crate::transport::{FragmentAddr, FragmentInfo};
 use crate::util::clock::MonotonicTime;

@@ -66,9 +66,9 @@ use crate::app::attr::{AttrItem, AttrProp, AttrSet, BadAttribute, OwnedAttribute
 use crate::app::measurement::*;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{HeaderCollection, ParsedFragment};
+use crate::app::EventClasses;
 use crate::app::{Iin2, QualifierCode, Sequence, Variation};
 use crate::link::EndpointAddress;
-use crate::master::EventClasses;
 use crate::outstation::database::details::attrs::{write_attr_list, write_attribute};
 use crate::outstation::database::details::budget::{OverBudget, Pool, WorkBudget};
 use crate::outstation::database::details::event::buffer::Event;

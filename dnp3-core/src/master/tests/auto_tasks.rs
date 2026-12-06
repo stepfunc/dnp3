@@ -9,11 +9,11 @@
 
 use core::time::Duration;
 
+use crate::app::EventClasses;
 use crate::app::Sequence;
 use crate::app::{ControlField, FunctionCode, Iin, Iin1, Iin2};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
-use crate::master::request::EventClasses;
 use crate::master::session::core_harness::{
     create_association, create_association_with_time, started_association, MasterHarness,
 };

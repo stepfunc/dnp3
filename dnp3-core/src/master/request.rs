@@ -4,10 +4,11 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::app::EventClasses;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::ops::{BitAnd, Deref};
+use core::ops::Deref;
 
 use crate::app::attr::{AttrSet, OwnedAttribute};
 use crate::app::control::CommandStatus;
@@ -19,9 +20,9 @@ use crate::app::parse::prefix::Prefix;
 use crate::app::parse::traits::Index;
 use crate::app::variations::*;
 use crate::app::CommandObject;
+use crate::app::FreezeInterval;
 use crate::app::Variation::Group0;
 use crate::master::error::{BadEncoding, CommandResponseError, TaskErrorDetail};
-use crate::outstation::FreezeInterval;
 
 /// Controls how a command request is issued
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -47,17 +48,6 @@ pub enum TimeSyncProcedure {
     /// and may result in inaccurate time synchronization. Use only when the outstation
     /// does not support standard time synchronization procedures.
     DirectWriteAbsTime,
-}
-
-/// struct recording which event classes are enabled
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct EventClasses {
-    /// enable Class 1
-    pub class1: bool,
-    /// enable Class 2
-    pub class2: bool,
-    /// enable Class 3
-    pub class3: bool,
 }
 
 /// struct recording which event classes and class 0 are enabled
@@ -155,52 +145,8 @@ pub(crate) enum DeadBands<I> {
 }
 
 impl EventClasses {
-    /// construct an `EventClasses` from its fields
-    pub fn new(class1: bool, class2: bool, class3: bool) -> Self {
-        Self {
-            class1,
-            class2,
-            class3,
-        }
-    }
-
-    /// test if any of the event classes are enabled
-    pub fn any(self) -> bool {
-        self.class1 || self.class2 || self.class3
-    }
-
-    /// construct an `EventClasses` with all three classes enabled
-    pub const fn all() -> Self {
-        Self {
-            class1: true,
-            class2: true,
-            class3: true,
-        }
-    }
-
-    /// construct an `EventClasses` with all three classes disabled
-    pub const fn none() -> Self {
-        Self {
-            class1: false,
-            class2: false,
-            class3: false,
-        }
-    }
-
     pub(crate) fn write(self, writer: &mut HeaderWriter) -> Result<(), scursor::WriteError> {
         Classes::new(false, self).write(writer)
-    }
-}
-
-impl BitAnd for EventClasses {
-    type Output = Self;
-
-    fn bitand(self, rhs: Self) -> Self::Output {
-        Self::new(
-            self.class1 && rhs.class1,
-            self.class2 && rhs.class2,
-            self.class3 && rhs.class3,
-        )
     }
 }
 
@@ -1291,6 +1237,7 @@ mod tests {
         use crate::app::gen::count::CountVariation;
         use crate::app::parse::header_identity_tests::{read_accepts, ReadKind};
         use crate::app::parse::parser::{ReadQualifier, Width};
+        use crate::app::EventClasses;
         use crate::app::Timestamp;
         use crate::app::{ObjectParseError, QualifierCode};
 

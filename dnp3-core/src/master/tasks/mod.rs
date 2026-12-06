@@ -8,6 +8,7 @@ use core::future::Future;
 
 use crate::app::format::write::HeaderWriter;
 use crate::app::parse::parser::Response;
+use crate::app::EventClasses;
 use crate::app::FunctionCode;
 use crate::app::ResponseHeader;
 use crate::master::association::Association;
@@ -19,7 +20,7 @@ use crate::master::error::{
 use crate::master::extract::{extract_measurements, Delivered, ProcessableResponse};
 use crate::master::file::{FileError, FileErrorDetail};
 use crate::master::poll::{ActivePoll, PollRun};
-use crate::master::request::{Classes, EventClasses};
+use crate::master::request::Classes;
 use crate::master::tasks::auto::AutoTask;
 use crate::master::tasks::command::CommandTask;
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
