@@ -4,8 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::master::AssociationSetup;
-use crate::master::MasterSetup;
+use crate::master::ReadRequest;
+use dnp3_core::master::AssociationSetup;
+use dnp3_core::master::Master;
+use dnp3_core::master::MasterSetup;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -17,8 +19,6 @@ use super::handler::{AssociationHandle, Channel, MasterChannel, MasterChannelCon
 use super::messages::Message;
 use super::poll::PollHandle;
 use super::promise::PromiseFamily;
-use super::request::ReadRequest;
-use super::session::core::Master;
 use super::session::task::MasterTask as InnerMasterTask;
 use super::{AssociationConfig, AssociationError, MasterApplication};
 use crate::app::Period;
@@ -26,13 +26,13 @@ use crate::link::{EndpointAddress, LinkErrorMode};
 use crate::phys::PhysAddr;
 use crate::tcp::client::ClientTask;
 use crate::tcp::TcpClient;
-use crate::transport::real::reader::ReceiveConfig;
 use crate::udp::factory::UdpFactory;
 use crate::udp::task::UdpTask;
 use crate::udp::UdpEndpoint;
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
 use crate::util::lifecycle::Enabled;
+use dnp3_core::driver::ReceiveConfig;
 
 /// Builds a master on a stream-based channel (TCP, TLS or serial)
 ///
@@ -485,7 +485,7 @@ mod tests {
 
         assert_eq!(
             add_stream_association(&mut builder, address).unwrap_err(),
-            crate::master::error::AssociationErrorDetail::DuplicateAddress(address).into()
+            crate::master::AssociationErrorDetail::DuplicateAddress(address).into()
         );
     }
 

@@ -4,19 +4,20 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::app::Listener;
+use dnp3_core::app::ExponentialBackOff;
 use std::fmt::Display;
 use std::future::Future;
 use std::time::Duration;
 
 use tokio_serial::SerialStream;
 
-use crate::app::{ExponentialBackOff, Listener};
 use crate::phys::PhysLayer;
 use crate::serial::{PortState, SerialPort, SerialSettings};
 use crate::session::connection::{run_connection, Connection, OpenError};
 use crate::session::{RoleSession, SessionSettings};
-use crate::util::end::EndReason;
 use crate::util::shutdown::ShutdownListener;
+use dnp3_core::driver::EndReason;
 
 pub(crate) struct SerialTask<S: RoleSession> {
     session: S,

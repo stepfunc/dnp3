@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use super::{wait_for_enabled, wait_for_retry, RoleSession, SessionSettings};
 use crate::phys::PhysLayer;
-use crate::util::end::EndReason;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
+use dnp3_core::driver::EndReason;
 
 /// The connection-specific parts of a channel that opens a physical layer, runs a session on it,
 /// and retries when either fails

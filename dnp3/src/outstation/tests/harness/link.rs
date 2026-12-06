@@ -25,8 +25,8 @@ use crate::outstation::tests::harness::{
 };
 use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer};
-use crate::transport::real::reader::ReceiveConfig;
-use crate::util::end::IoFault;
+use dnp3_core::driver::ReceiveConfig;
+use dnp3_core::driver::IoFault;
 use crate::util::lifecycle::{Enabled, RunError};
 
 /// the addresses in `get_default_config`

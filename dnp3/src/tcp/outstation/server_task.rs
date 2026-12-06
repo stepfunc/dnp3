@@ -92,11 +92,11 @@ impl<A: OutstationApplication> SessionAdapter<A> {
         loop {
             tokio::select! {
                 session = self.inbox.next() => {
-                    return session.ok_or(Shutdown);
+                    return session.ok_or(Shutdown::default());
                 }
                 ret = self.task.process_next_message() => {
                     if let Err(StopReason::Shutdown) = ret {
-                        return Err(Shutdown);
+                        return Err(Shutdown::default());
                     }
                 }
             }
@@ -110,7 +110,7 @@ impl<A: OutstationApplication> SessionAdapter<A> {
             .task
             .run_until(io, None, self.inbox.next())
             .await?
-            .ok_or(Shutdown)?)
+            .ok_or(Shutdown::default())?)
     }
 
     pub(crate) async fn run_new_session(
@@ -139,7 +139,7 @@ impl<A: OutstationApplication> SessionAdapter<A> {
                 tracing::warn!("session error: {}", err);
                 Ok(None)
             }
-            Err(RunError::Stop(StopReason::Shutdown)) => Err(Shutdown),
+            Err(RunError::Stop(StopReason::Shutdown)) => Err(Shutdown::default()),
             Err(RunError::Stop(StopReason::Disable)) => Ok(None),
         }
     }
@@ -151,7 +151,7 @@ impl<A: OutstationApplication> SessionAdapter<A> {
     )]
     pub(crate) fn run(mut self) -> impl Future<Output = ()> {
         async move {
-            let Err(Shutdown) = self.run_sessions().await;
+            let Err(Shutdown { .. }) = self.run_sessions().await;
             self.task.finish().await;
         }
     }
@@ -164,7 +164,7 @@ impl<A: OutstationApplication> SessionAdapter<A> {
             // a replacement connection can win over a shutdown request; don't start another
             // `Connected` callback for it
             if self.task.is_shutdown() {
-                return Err(Shutdown);
+                return Err(Shutdown::default());
             }
             match session.take() {
                 None => {

@@ -4,31 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! Sans-I/O outstation protocol core and thin Tokio driver.
-//!
-//! [`Outstation`](self::core::Outstation) owns all application-layer protocol state, response buffers,
-//! handler callbacks, the owner of its database, the frames it sends and the frames it receives;
-//! it has no clock, so its caller passes the time.
-//! [`OutstationTask`](crate::outstation::session::task::OutstationTask) is a thin Tokio driver
-//! that wires it to a [`PhysLayer`](crate::phys::PhysLayer), its clock, and the change
-//! notifications of a [`DatabaseHandle`](crate::outstation::database::DatabaseHandle).
+//! The Tokio driver of the outstation: [`task::OutstationTask`] wires the sans-I/O outstation to a
+//! [`PhysLayer`](crate::phys::PhysLayer), its clock, and the change notifications of a
+//! [`DatabaseHandle`](crate::outstation::database::DatabaseHandle).
 
-mod broadcast;
-mod context;
-mod control;
-mod core;
-#[cfg(test)]
-pub(crate) mod core_harness;
-pub(crate) mod deferred;
-mod non_read;
-mod phase;
 #[cfg(test)]
 mod read_arm_tests;
-mod request;
-mod response;
-mod state;
 pub(crate) mod task;
-#[cfg(test)]
-mod tests;
-mod unsolicited;
-mod write;

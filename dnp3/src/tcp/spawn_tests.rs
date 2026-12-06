@@ -453,9 +453,9 @@ mod tls {
 mod lifecycle {
     use super::*;
     use crate::app::{Listener, MaybeAsync};
-    use crate::master::error::TaskErrorDetail;
     use crate::master::messages::RequestMsg;
     use crate::master::promise::Promise;
+    use crate::master::TaskErrorDetail;
     use crate::master::{AssociationHandle, Classes, FileReadConfig, ReadRequest, TaskError};
     use crate::util::test_support::watchdog;
     use std::io::Read;

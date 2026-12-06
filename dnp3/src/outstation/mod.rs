@@ -4,9 +4,14 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+#[doc(inline)]
+pub use dnp3_core::outstation::{
+    ApplicationIin, BroadcastAction, BufferState, ClassCount, FreezeIndices, FreezeInterval,
+    FreezeType, OperateType, OutstationApplication, OutstationConfig, PointIndices, PointType,
+    RequestError, RestartDelay, TypeCount,
+};
+
 pub use builder::*;
-pub use config::*;
-pub use traits::*;
 
 use crate::app::Shutdown;
 use crate::decode::DecodeLevel;
@@ -18,18 +23,16 @@ use crate::util::channel::{RequestReceiver, RequestSender};
 pub mod database;
 
 pub(crate) mod builder;
-mod config;
-/// functionality for processing control requests
-pub(crate) mod control;
-/// the diagnostics of a READ
-pub(crate) mod read_log;
 pub(crate) mod session;
-/// the headers each function supports
-pub(crate) mod target;
-mod traits;
 
-#[cfg(test)]
-mod tests;
+/// Connection state of an outstation on a TCP or TLS server
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum ConnectionState {
+    /// Connected to the master
+    Connected,
+    /// Disconnected from the master
+    Disconnected,
+}
 
 /// Handle used to control a running outstation task
 #[derive(Clone)]

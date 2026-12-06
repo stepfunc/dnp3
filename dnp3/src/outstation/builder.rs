@@ -4,22 +4,25 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::outstation::database::Database;
+use crate::outstation::database::DatabaseConfig;
+use dnp3_core::outstation::database::DatabaseAccess;
+use dnp3_core::outstation::database::DatabaseOwner;
 use std::future::Future;
 
 use tracing::Instrument;
 
 use crate::decode::DecodeLevel;
-use crate::outstation::database::{Database, DatabaseAccess, DatabaseConfig, DatabaseOwner};
 use crate::outstation::session::task::{OutstationSetup, OutstationTask as Session};
 use crate::outstation::{OutstationApplication, OutstationConfig, OutstationHandle};
 use crate::phys::PhysAddr;
 use crate::tcp::client::ClientTask;
 use crate::tcp::server_task::ServerRoute;
 use crate::tcp::TcpClient;
-use crate::transport::real::reader::ReceiveConfig;
 use crate::udp::task::UdpTask;
 use crate::udp::OutstationUdpConfig;
 use crate::util::lifecycle::Enabled;
+use dnp3_core::driver::ReceiveConfig;
 
 /// Builds an outstation from its configuration and database
 ///

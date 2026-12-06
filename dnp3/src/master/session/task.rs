@@ -5,27 +5,29 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::decode::PhysDecodeLevel;
-use crate::link::parser::LinkIdentity;
-use crate::master::MasterSetup;
+use dnp3_core::driver::LinkIdentity;
+use dnp3_core::driver::Output;
+use dnp3_core::driver::Transmit;
+use dnp3_core::master::MasterSetup;
 use std::mem::DropGuard;
 
-use super::core::Master;
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
-use crate::master::completion::Complete;
 use crate::master::messages::{MasterMsg, Message, RequestMsg};
 use crate::master::poll::PollMsg;
 use crate::master::promise::PromiseFamily;
 use crate::master::{MasterApplication, MasterChannelConfig};
 use crate::phys::{PhysLayer, WriteProgress};
 use crate::session::io::{read_arm, write_frames};
-use crate::transport::real::reader::ReceiveConfig;
-use crate::transport::real::token::{Core as _, Output, Transmit};
 use crate::util::channel::RequestReceiver;
-use crate::util::clock::{Now, TokioClock};
-use crate::util::end::EndReason;
+use crate::util::clock::TokioClock;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::shutdown::ShutdownListener;
+use dnp3_core::driver::EndReason;
+use dnp3_core::driver::Now;
+use dnp3_core::driver::ReceiveConfig;
+use dnp3_core::master::Complete;
+use dnp3_core::master::Master;
 
 /// The core the driver runs, whose requesters wait on promises
 type Core<A> = Master<A, PromiseFamily>;
@@ -186,7 +188,7 @@ impl<A: MasterApplication> Driver<A> {
     ) -> Result<(), RunError> {
         let (read, deadline) = match core.poll(self.now()) {
             Output::Transmit { tx, .. } => return self.transmit(io, progress, tx).await,
-            Output::Wait { read, deadline } => (read, deadline),
+            Output::Wait { read, deadline, .. } => (read, deadline),
             // tasks that keep ending without a write or a wait never reach the wait's handle
             // messages, so take the ones already queued here
             Output::Repoll { .. } => return Ok(self.control.process_queued(core, self.clock)?),
@@ -418,10 +420,10 @@ mod tests {
     use crate::transport::real::sequence::Sequence as TransportSequence;
     use crate::transport::real::writer::fragment_frames;
     use crate::util::channel::request_queue;
-    use crate::util::clock::MonotonicTime;
     use crate::util::test_support::{
         poll_once, watchdog, WallClockBound, MASTER_REPLY, MASTER_REQUEST, OUTSTATION_REQUEST,
     };
+    use dnp3_core::driver::MonotonicTime;
 
     const MASTER: EndpointAddress = EndpointAddress::raw(1);
     const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);

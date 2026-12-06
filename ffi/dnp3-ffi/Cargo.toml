@@ -16,7 +16,7 @@ crate-type = ["rlib"]
 
 [dependencies]
 lazy_static = "1.0"
-tracing = { workspace = true }
+tracing = { workspace = true, features = ["std"] }
 tracing-core = "0.1"
 tracing-subscriber = { workspace = true , features = ["chrono", "json"] }
 dnp3 = { path = "../../dnp3", default-features = false, features = ["ffi"] }

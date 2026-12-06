@@ -4,9 +4,9 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::app::Shutdown;
 use std::num::NonZeroUsize;
 
-use crate::app::Shutdown;
 use crate::util::shutdown::{shutdown_signal, ShutdownListener, ShutdownSignal};
 
 /// How many requests a queue holds unless configured otherwise
@@ -65,9 +65,12 @@ impl<T> RequestSender<T> {
         // without this, a call made right after `shutdown` returns would be accepted while the
         // task hasn't yet closed its queue
         if self.signal.is_shutdown() {
-            return Err(Shutdown);
+            return Err(Shutdown::default());
         }
-        self.inner.send(value).await.map_err(|_| Shutdown)
+        self.inner
+            .send(value)
+            .await
+            .map_err(|_| Shutdown::default())
     }
 
     /// Send the value `build` makes if the queue has room now, calling `build` only then
@@ -126,8 +129,8 @@ impl<T> RequestSender<T> {
         tokio::select! {
             // a reply sent before the queue closed wins
             biased;
-            x = reply => x.unwrap_or_else(|_| Err(Shutdown.into())),
-            _ = self.inner.closed() => Err(Shutdown.into()),
+            x = reply => x.unwrap_or_else(|_| Err(Shutdown::default().into())),
+            _ = self.inner.closed() => Err(Shutdown::default().into()),
         }
     }
 }
@@ -137,8 +140,8 @@ impl<T> RequestReceiver<T> {
     pub(crate) async fn receive(&mut self) -> Result<T, Shutdown> {
         tokio::select! {
             biased;
-            _ = self.listener.wait() => Err(Shutdown),
-            x = self.inner.recv() => x.ok_or(Shutdown),
+            _ = self.listener.wait() => Err(Shutdown::default()),
+            x = self.inner.recv() => x.ok_or(Shutdown::default()),
         }
     }
 

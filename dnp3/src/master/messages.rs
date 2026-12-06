@@ -4,6 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::master::CommandHeaders;
+use crate::master::CommandMode;
+use crate::master::ReadRequest;
+use crate::master::TimeSyncProcedure;
 use crate::phys::PhysAddr;
 use std::mem::DropGuard;
 use std::time::Duration;
@@ -11,18 +15,16 @@ use std::time::Duration;
 use crate::app::{FunctionCode, Shutdown};
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
-use crate::master::error::{AssociationError, CommandError, TaskError, TimeSyncError};
 use crate::master::poll::PollMsg;
 use crate::master::promise::Promise;
-use crate::master::request::{CommandHeaders, CommandMode, ReadRequest, TimeSyncProcedure};
-use crate::master::tasks::file::directory::DirectoryResult;
-use crate::master::tasks::file::open::OpenFileRequest;
 use crate::master::{
     AssociationConfig, AuthKey, BlockNumber, DeadBandHeader, DirReadConfig, FileCredentials,
     FileError, FileHandle, FileInfo, FileReadConfig, FileReader, MasterApplication, OpenFile,
     Request,
 };
+use crate::master::{AssociationError, CommandError, TaskError, TimeSyncError};
 use crate::util::lifecycle::Enabled;
+use dnp3_core::master::OpenFileRequest;
 
 /// Messages sent from the handles to the master task via an mpsc.
 pub(crate) enum Message<A: MasterApplication> {
@@ -98,7 +100,7 @@ pub(crate) enum RequestMsg<A: MasterApplication> {
         String,
         DirReadConfig,
         Option<FileCredentials>,
-        Promise<DirectoryResult>,
+        Promise<Result<Vec<FileInfo>, FileError>>,
     ),
 }
 
@@ -116,7 +118,7 @@ impl<A: MasterApplication> RequestMsg<A> {
         credentials: Option<FileCredentials>,
         reader: A::FileReader,
     ) -> Self {
-        let abort: fn(Box<A::FileReader>) = |mut reader| reader.aborted(Shutdown.into());
+        let abort: fn(Box<A::FileReader>) = |mut reader| reader.aborted(Shutdown::default().into());
         let reader = DropGuard::new(Box::new(reader), abort);
         Self::ReadFile(path, config, credentials, reader)
     }

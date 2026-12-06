@@ -15,7 +15,7 @@ use tokio::time::Instant;
 use crate::app::{FunctionCode, Sequence};
 use crate::link::error::{FrameError, LinkFault, ParseError};
 use crate::link::LinkErrorMode;
-use crate::master::error::TaskErrorDetail;
+use crate::master::TaskErrorDetail;
 use crate::master::tests::harness::link::{
     association_config, fragment, header_only, master_config, segment, LinkHarness, LINK_STATUS,
     OTHER, OUTSTATION, REQUEST_LINK_STATUS,

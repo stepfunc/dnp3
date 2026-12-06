@@ -11,11 +11,11 @@
 //! only replace it with the newer one anyway. The outstation takes the newest with
 //! [`next`](SessionInbox::next). Each side can tell when the other is gone.
 
+use crate::app::Shutdown;
 use std::sync::{Arc, Weak};
 
 use tokio::sync::watch;
 
-use crate::app::Shutdown;
 use crate::tcp::server_task::NewSession;
 
 /// The server's side: offers connections
@@ -46,7 +46,7 @@ impl SessionOffer {
     /// the outstation is gone.
     pub(crate) fn offer(&self, session: NewSession) -> Result<(), Shutdown> {
         if self.slot.is_closed() {
-            return Err(Shutdown);
+            return Err(Shutdown::default());
         }
         // the connection replaced, if any, is dropped here
         drop(self.slot.send_replace(Some(session)));

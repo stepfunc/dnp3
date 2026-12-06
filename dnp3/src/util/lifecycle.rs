@@ -7,8 +7,8 @@
 //! Shared enablement and termination types for sessions and connection runners.
 
 use crate::app::Shutdown;
-use crate::link::error::LinkFault;
-use crate::util::end::{EndReason, IoFault};
+use dnp3_core::driver::LinkFault;
+use dnp3_core::driver::{EndReason, IoFault};
 
 /// Just used to avoid bool in methods
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

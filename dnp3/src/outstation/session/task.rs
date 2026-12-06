@@ -4,7 +4,16 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::outstation::database::PreparedDatabase;
+use crate::outstation::database::SilentDatabase;
+use crate::outstation::DatabaseHandle;
+use crate::outstation::OutstationApplication;
+use crate::outstation::OutstationConfig;
+use dnp3_core::driver::Input;
+use dnp3_core::driver::Output;
+use dnp3_core::driver::Transmit;
+use dnp3_core::driver::Wait;
+use dnp3_core::outstation::database::DatabaseOwner;
+use dnp3_core::outstation::database::PreparedDatabase;
 use std::future::Future;
 use std::mem::DropGuard;
 use std::ops::ControlFlow;
@@ -13,21 +22,18 @@ use std::sync::Arc;
 
 use tokio::sync::Notify;
 
-use super::core::Outstation;
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
-use crate::outstation::config::*;
-use crate::outstation::database::{DatabaseHandle, DatabaseOwner, SilentDatabase};
-use crate::outstation::traits::OutstationApplication;
 use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer, WriteProgress};
 use crate::session::io::{read_arm, write_frames};
-use crate::transport::real::reader::ReceiveConfig;
-use crate::transport::real::token::{Core as _, Input, Output, Transmit, Wait};
 use crate::util::channel::RequestReceiver;
-use crate::util::clock::{MonotonicTime, Now, TokioClock};
+use crate::util::clock::TokioClock;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::shutdown::ShutdownListener;
+use dnp3_core::driver::ReceiveConfig;
+use dnp3_core::driver::{MonotonicTime, Now};
+use dnp3_core::outstation::Outstation;
 
 /// The core the driver runs, over the database its handles share
 type Core<A> = Outstation<A, SilentDatabase>;
@@ -237,7 +243,9 @@ impl Driver {
                     self.transmit(io, progress, tx).await?;
                     Ok(None)
                 }
-                Output::Wait { read, deadline } => self.wait(io, progress, read, deadline).await,
+                Output::Wait { read, deadline, .. } => {
+                    self.wait(io, progress, read, deadline).await
+                }
             }
         };
 

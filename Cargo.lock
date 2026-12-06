@@ -464,6 +464,7 @@ name = "dnp3"
 version = "2.0.0-M1"
 dependencies = [
  "assert_matches",
+ "dnp3-core",
  "no-panic",
  "proptest",
  "scursor",
@@ -495,6 +496,19 @@ dependencies = [
  "clap",
  "dnp3",
  "tracing",
+]
+
+[[package]]
+name = "dnp3-core"
+version = "1.0.0-M1"
+dependencies = [
+ "assert_matches",
+ "no-panic",
+ "proptest",
+ "scursor",
+ "thiserror",
+ "tracing",
+ "xxhash-rust",
 ]
 
 [[package]]

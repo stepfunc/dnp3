@@ -9,9 +9,9 @@
 
 use crate::decode::PhysDecodeLevel;
 use crate::phys::{PhysLayer, WriteProgress};
-use crate::transport::real::token::{Input, ReadStep, Role, Transmit, Wait};
-use crate::util::clock::Now;
 use crate::util::lifecycle::RunError;
+use dnp3_core::driver::Now;
+use dnp3_core::driver::{Input, ReadStep, Role, Transmit, Wait};
 
 /// Write the link-layer replies and read the bytes the read arm `read` asks for, until it yields
 /// input for the core

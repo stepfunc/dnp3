@@ -908,14 +908,11 @@ pub(crate) unsafe fn master_channel_open_file(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
     let file_name = file_name.to_str()?.to_string();
-    let request = requests::OpenFileRequest {
-        file_name,
-        auth_key: AuthKey::new(auth_key),
-        permissions: permissions.into(),
-        file_size,
-        file_mode: file_mode.into(),
-        max_block_size,
-    };
+    let request = requests::OpenFileRequest::new(file_name, file_mode.into())
+        .auth_key(AuthKey::new(auth_key))
+        .permissions(permissions.into())
+        .file_size(file_size)
+        .max_block_size(max_block_size);
     requests::open_file(&channel.handle, address, request, || completion(callback))?;
     Ok(())
 }

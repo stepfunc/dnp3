@@ -16,8 +16,6 @@ use tracing::Instrument;
 
 use crate::app::{Shutdown, Timeout};
 use crate::decode::PhysDecodeLevel;
-use crate::link;
-use crate::link::parser::LinkIdentity;
 use crate::link::LinkErrorMode;
 use crate::master::session::task::MasterTask;
 use crate::master::{MasterApplication, MasterChannel, MasterChannelConfig};
@@ -26,9 +24,10 @@ use crate::session::wait_for_enabled;
 use crate::tcp::accept::{Acceptor, Listen};
 use crate::tcp::no_delay::configure_no_delay;
 use crate::tcp::{ServerHandle, TcpServer};
-use crate::transport::real::reader::ReceiveConfig;
 use crate::util::lifecycle::{Enabled, RunError};
 use crate::util::shutdown::ShutdownListener;
+use dnp3_core::driver::LinkIdentity;
+use dnp3_core::driver::ReceiveConfig;
 
 /// Configuration that controls how the server performs remote link identification
 #[derive(Copy, Clone, Debug)]
@@ -158,9 +157,9 @@ impl MasterServerTask {
         let task = self.into_accept_task(handler);
         async move {
             tracing::info!("accepting connections");
-            let Shutdown = task.run().await;
+            let shutdown = task.run().await;
             tracing::info!("shutdown");
-            Shutdown
+            shutdown
         }
         .instrument(span)
     }
@@ -412,7 +411,7 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
             loop {
                 match self.next_event().await {
                     Ok(event) => self.process_event(event).await,
-                    Err(Shutdown) => return Shutdown,
+                    Err(shutdown) => return shutdown,
                 }
             }
         }
@@ -454,7 +453,7 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
         tokio::select! {
             biased;
             _ = self.shutdown_listener.wait() => {
-                Err(Shutdown)
+                Err(Shutdown::default())
             }
             // reaping first frees slots, and can't starve accepts since the tasks are bounded
             Some(res) = self.link_id_tasks.join_next(), if !self.link_id_tasks.is_empty() => {
@@ -594,7 +593,10 @@ impl<A: MasterApplication> SessionTask<A> {
     }
 }
 
-type HeaderBytes = [u8; link::constant::LINK_HEADER_LENGTH];
+/// The length of the link header that identifies a connection
+const LINK_HEADER_LENGTH: usize = 10;
+
+type HeaderBytes = [u8; LINK_HEADER_LENGTH];
 
 /// Spawn a task to identify the remote link layer, outside the generic `AcceptTask`, which would
 /// otherwise compile it again for each handler
@@ -642,7 +644,7 @@ async fn read_link_identity(
         layer: &mut PhysLayer,
         decode_level: PhysDecodeLevel,
     ) -> std::io::Result<HeaderBytes> {
-        let mut header = [0; link::constant::LINK_HEADER_LENGTH];
+        let mut header = [0; LINK_HEADER_LENGTH];
         let mut count = 0;
         loop {
             let remaining = header
@@ -650,7 +652,7 @@ async fn read_link_identity(
                 .ok_or_else(|| std::io::Error::other("link header overrun"))?;
             let (num, _) = layer.read(remaining, decode_level).await?;
             count = count.saturating_add(num);
-            if count == link::constant::LINK_HEADER_LENGTH {
+            if count == LINK_HEADER_LENGTH {
                 return Ok(header);
             }
         }
@@ -664,13 +666,12 @@ async fn read_link_identity(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::link::constant::LINK_HEADER_LENGTH;
     use crate::link::header::{AnyAddress, ControlField, Header};
     use crate::link::EndpointAddress;
     use crate::link::{test_data, LinkRole};
-    use crate::master::error::AssociationErrorDetail;
     use crate::master::test_fixtures::{null, NullHandler};
     use crate::master::AssociationConfig;
+    use crate::master::AssociationErrorDetail;
     use crate::tcp::accept::test_util::{
         assert_closed, expect_attempt_gaps, Fault, FaultyListener, LOOPBACK, RESET, UNKNOWN,
     };
@@ -680,6 +681,7 @@ mod tests {
     use crate::util::test_support::{
         watchdog, MASTER_REPLY, NULL_UNSOLICITED_HEADER, OUTSTATION_REQUEST,
     };
+    use crate::LINK_HEADER_LENGTH;
 
     const MASTER: EndpointAddress = EndpointAddress::raw(1);
     const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
@@ -977,7 +979,7 @@ mod tests {
             assert_eq!(read_zero_length_string(true).await, Ok(()));
             assert_eq!(
                 read_zero_length_string(false).await,
-                Err(crate::master::error::TaskErrorDetail::MalformedResponse(
+                Err(crate::master::TaskErrorDetail::MalformedResponse(
                     crate::app::ObjectParseError::ZeroLengthOctetData
                 )
                 .into())

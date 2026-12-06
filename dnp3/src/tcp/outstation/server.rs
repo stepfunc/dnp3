@@ -228,7 +228,7 @@ impl Router {
 
         tracing::info!("shutdown");
 
-        Shutdown
+        Shutdown::default()
     }
 
     /// The next connection, with the server's no-delay setting applied
@@ -240,7 +240,7 @@ impl Router {
         // biased, so a shutdown wins over a connection that is ready
         let (stream, addr) = tokio::select! {
             biased;
-            _ = shutdown.wait() => return Err(Shutdown),
+            _ = shutdown.wait() => return Err(Shutdown::default()),
             accepted = acceptor.accept() => accepted,
         };
         configure_no_delay(self.no_delay, &stream);
@@ -275,7 +275,7 @@ impl Router {
         let result = tokio::select! {
             biased;
             _ = shutdown.wait() => return,
-            _ = route.unavailable() => Err(Shutdown),
+            _ = route.unavailable() => Err(Shutdown::default()),
             result = Self::hand_off(&self.connection_handler, route, stream, id, addr) => result,
         };
         if result.is_err() {

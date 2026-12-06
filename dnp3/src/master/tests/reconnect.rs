@@ -33,7 +33,7 @@ use crate::master::{
     Classes, MasterChannel, MasterChannelConfig, MasterConfig, ReadRequest, ReadType,
 };
 use crate::phys::PhysLayer;
-use crate::transport::real::reader::ReceiveConfig;
+use dnp3_core::driver::ReceiveConfig;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 use crate::util::test_support::watchdog;

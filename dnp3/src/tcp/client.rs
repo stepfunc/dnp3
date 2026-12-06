@@ -14,8 +14,8 @@ use crate::tcp::{
     ClientConnectionHandler, ClientState, ConnectionInfo, EndpointInner, PostConnectionHandler,
     TcpClient,
 };
-use crate::util::end::EndReason;
 use crate::util::shutdown::ShutdownListener;
+use dnp3_core::driver::EndReason;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -320,9 +320,9 @@ mod tests {
     use crate::master::test_fixtures::NullHandler;
     use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
     use crate::tcp::Endpoint;
-    use crate::transport::real::reader::ReceiveConfig;
     use crate::util::lifecycle::Enabled;
     use crate::util::test_support::{watchdog, Timeline};
+    use dnp3_core::driver::ReceiveConfig;
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
     /// Connect as `task` does when it opens, without the session around it

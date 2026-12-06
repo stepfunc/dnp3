@@ -20,17 +20,17 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::error::TrySendError;
 
-use crate::app::{FunctionCode, Permissions};
+use crate::app::FunctionCode;
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
-use crate::master::error::{CommandError, TaskError, TimeSyncError};
 use crate::master::messages::{MasterMsg, Message, RequestMsg};
 use crate::master::promise::Promise;
 use crate::master::{
     AuthKey, BlockNumber, CommandHeaders, CommandMode, DeadBandHeader, DirReadConfig,
-    FileCredentials, FileError, FileHandle, FileInfo, FileMode, FileReadConfig, MasterApplication,
-    OpenFile, ReadRequest, Request, TimeSyncProcedure,
+    FileCredentials, FileError, FileHandle, FileInfo, FileReadConfig, MasterApplication, OpenFile,
+    ReadRequest, Request, TimeSyncProcedure,
 };
+use crate::master::{CommandError, TaskError, TimeSyncError};
 
 use super::Requests;
 
@@ -253,22 +253,8 @@ pub fn get_file_auth_key<
     })
 }
 
-/// The parameters of [`AssociationHandle::open_file`](crate::master::AssociationHandle::open_file)
-#[derive(Debug)]
-pub struct OpenFileRequest {
-    /// Name of the file
-    pub file_name: String,
-    /// Key from [`get_file_auth_key`], or [`AuthKey::none`]
-    pub auth_key: AuthKey,
-    /// Permissions of a file the request creates
-    pub permissions: Permissions,
-    /// Size of a file the request creates
-    pub file_size: u32,
-    /// How to open the file
-    pub file_mode: FileMode,
-    /// Largest block size to use
-    pub max_block_size: u16,
-}
+/// The request [`open_file`] makes
+pub use dnp3_core::master::OpenFileRequest;
 
 /// See [`AssociationHandle::open_file`](crate::master::AssociationHandle::open_file)
 pub fn open_file<
@@ -282,14 +268,6 @@ pub fn open_file<
     make: M,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        let request = crate::master::tasks::file::open::OpenFileRequest::new(
-            request.file_name,
-            request.file_mode,
-        )
-        .auth_key(request.auth_key)
-        .permissions(request.permissions)
-        .file_size(request.file_size)
-        .max_block_size(request.max_block_size);
         RequestMsg::OpenFile(request, promise(make))
     })
 }

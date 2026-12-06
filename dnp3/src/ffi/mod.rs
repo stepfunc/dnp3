@@ -16,12 +16,12 @@ pub mod requests;
 
 use crate::app::Shutdown;
 use crate::link::EndpointAddress;
-use crate::master::file::BlockNumber;
-use crate::master::poll::PollId;
+use crate::master::BlockNumber;
 use crate::master::Channel;
 use crate::master::{
     AssociationHandle, MasterApplication, MasterChannel, PollHandle, UdpMasterChannel,
 };
+use dnp3_core::master::PollId;
 
 /// Construct a [`Shutdown`] value for FFI promise drop handlers.
 pub fn shutdown() -> Shutdown {

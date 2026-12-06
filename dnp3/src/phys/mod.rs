@@ -6,10 +6,10 @@
 
 //! Physical I/O and datagram handling.
 
-mod addr;
+use std::fmt::Write;
 pub(crate) mod udp;
 
-pub(crate) use addr::PhysAddr;
+pub(crate) use dnp3_core::driver::PhysAddr;
 
 use crate::decode::PhysDecodeLevel;
 use std::io::ErrorKind;
@@ -128,7 +128,7 @@ impl WriteProgress {
 
     /// Record that `count` more bytes were written
     #[cfg_attr(all(test, dnp3_no_panic), no_panic::no_panic)]
-    fn wrote(&mut self, count: usize) {
+    pub(crate) fn wrote(&mut self, count: usize) {
         // a write takes at most the rest of the frame, so `count` fits
         self.0 = self
             .0
@@ -336,10 +336,32 @@ impl std::fmt::Display for PhysDisplay<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(f, "{} bytes", self.data.len())?;
         if self.level.data_enabled() {
-            crate::util::decode::format_bytes(f, self.data)?;
+            format_bytes(f, self.data)?;
         }
         Ok(())
     }
+}
+
+/// Write `bytes` in hexadecimal, each line of them on a new line
+fn format_bytes(f: &mut std::fmt::Formatter, bytes: &[u8]) -> std::fmt::Result {
+    const BYTES_PER_LINE: usize = 18;
+    let (whole, rest) = bytes.as_chunks::<BYTES_PER_LINE>();
+    let lines = whole
+        .iter()
+        .map(<[u8; BYTES_PER_LINE]>::as_slice)
+        .chain((!rest.is_empty()).then_some(rest));
+    for line in lines {
+        writeln!(f)?;
+        let mut first = true;
+        for byte in line {
+            if !first {
+                f.write_char(' ')?;
+            }
+            first = false;
+            write!(f, "{byte:02X?}")?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

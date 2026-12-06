@@ -21,7 +21,6 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
-use super::core::Outstation;
 use super::core_harness::{read_input, request_frames};
 use super::task::{OutstationSetup, OutstationTask};
 use crate::app::measurement::{BinaryInput, Flags, Time};
@@ -41,18 +40,19 @@ use crate::outstation::OutstationHandle;
 use crate::phys::{PhysAddr, PhysLayer, WriteProgress};
 use crate::session::io::read_arm;
 use crate::transport::real::header as transport;
-use crate::transport::real::reader::ReceiveConfig;
 use crate::transport::real::sequence::Sequence;
-use crate::transport::real::token::{Core, Output, ReadStep};
 use crate::transport::real::writer::Transmission;
 use crate::udp::OutstationUdpConfig;
-use crate::util::clock::{MonotonicTime, Now};
 use crate::util::div_ceil;
 use crate::util::lifecycle::{Enabled, RunError};
 use crate::util::test_support::{
     outstation_builder, outstation_config, poll_once, spawn_null_outstation, watchdog,
     NullApplication, WallClockBound,
 };
+use dnp3_core::driver::ReceiveConfig;
+use dnp3_core::driver::{Core, Output, ReadStep};
+use dnp3_core::driver::{MonotonicTime, Now};
+use dnp3_core::outstation::Outstation;
 
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(10);
 const MASTER: EndpointAddress = EndpointAddress::raw(1);

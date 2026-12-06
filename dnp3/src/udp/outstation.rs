@@ -8,9 +8,9 @@ use std::net::SocketAddr;
 
 use crate::app::RetryStrategy;
 use crate::link::{LinkErrorMode, LinkReadMode};
-use crate::transport::real::reader::ReceiveConfig;
 use crate::udp::factory::UdpFactory;
 use crate::udp::UdpSocketMode;
+use dnp3_core::driver::ReceiveConfig;
 
 /// The UDP socket of an outstation
 ///

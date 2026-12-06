@@ -7,7 +7,7 @@
 use tokio_serial::SerialStream;
 
 use crate::link::LinkErrorMode;
-use crate::transport::real::reader::ReceiveConfig;
+use dnp3_core::driver::ReceiveConfig;
 
 /// Number of data bits per character
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]

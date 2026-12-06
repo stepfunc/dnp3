@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use super::addr::PhysAddr;
+use dnp3_core::driver::PhysAddr;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
 
@@ -335,9 +335,9 @@ mod tests {
     use crate::master::session::task::MasterTask;
     use crate::master::MasterChannelConfig;
     use crate::phys::{PhysLayer, WriteProgress};
-    use crate::transport::real::reader::ReceiveConfig;
     use crate::util::lifecycle::Enabled;
     use crate::util::test_support::{MASTER_REPLY, OUTSTATION_REQUEST};
+    use dnp3_core::driver::ReceiveConfig;
     use std::time::Duration;
 
     const LOCAL: &str = "127.0.0.1:0";

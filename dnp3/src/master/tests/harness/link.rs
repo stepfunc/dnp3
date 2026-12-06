@@ -22,7 +22,7 @@ use crate::master::tests::harness::{AssocInfoEventQueue, TestApp};
 use crate::master::{AssociationHandle, MasterChannel, MasterChannelConfig, MasterConfig};
 use crate::phys::PhysLayer;
 use crate::session::wait_for_enabled;
-use crate::transport::real::reader::ReceiveConfig;
+use dnp3_core::driver::ReceiveConfig;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
 

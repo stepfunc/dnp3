@@ -21,7 +21,8 @@ categories.workspace = true
 workspace = true
 
 [dependencies]
-tracing = { workspace = true }
+dnp3-core = { path = "../dnp3-core", version = "=1.0.0-M1", features = ["std"] }
+tracing = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["net", "sync", "io-util", "io-std", "time", "rt", "rt-multi-thread", "macros"] }
 xxhash-rust = { version = "0.8", features = ["xxh64"] }
 scursor = "0.2.0"

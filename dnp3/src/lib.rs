@@ -87,7 +87,6 @@ pub mod ffi;
 
 pub(crate) mod phys;
 pub(crate) mod session;
-pub(crate) mod transport;
 pub(crate) mod util;
 
 #[cfg(all(test, dnp3_no_panic))]

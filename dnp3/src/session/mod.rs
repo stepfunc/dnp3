@@ -6,12 +6,13 @@
 
 //! Concrete role composition shared by connection runners.
 
+use crate::app::Shutdown;
+
 pub(crate) mod connection;
 pub(crate) mod io;
 
 use std::future::Future;
 
-use crate::app::Shutdown;
 use crate::link::EndpointAddress;
 use crate::master::session::task::MasterTask;
 use crate::master::MasterApplication;
@@ -124,7 +125,7 @@ pub(crate) async fn wait_for_enabled<S: RoleSession>(session: &mut S) -> Result<
         }
 
         if let Err(StopReason::Shutdown) = session.process_next_message().await {
-            return Err(Shutdown);
+            return Err(Shutdown::default());
         }
     }
 }
@@ -158,8 +159,8 @@ mod tests {
 
     use crate::master::test_fixtures::NullHandler;
     use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
-    use crate::transport::real::reader::ReceiveConfig;
     use crate::util::channel::DEFAULT_QUEUE_SIZE;
+    use dnp3_core::driver::ReceiveConfig;
 
     #[tokio::test]
     async fn retry_wait_accepts_a_delay_too_long_to_represent() {
