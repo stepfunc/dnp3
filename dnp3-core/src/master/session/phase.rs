@@ -232,10 +232,10 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         false
     }
 
-    /// The association whose response the task the phase holds waits for, if any
-    fn awaited(&self) -> Option<RegisteredDest> {
+    /// What would answer the task the phase holds, if it waits for an answer
+    fn awaited(&self) -> Option<Awaited> {
         match &self.state {
-            State::Waiting(waiting, _) => Some(waiting.registration()),
+            State::Waiting(waiting, _) => Some(waiting.awaited()),
             State::Finished | State::Idle | State::Staged(..) | State::Sending(..) => None,
         }
     }
@@ -259,15 +259,15 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
 }
 
 /// Take the fragment or link-layer message `receiver` has ready, if any, parsing a fragment with
-/// `options` and logging it at `level`, and credit its source with link activity, unless it comes
-/// from the outstation of `awaited`, a task's association, which was removed: then it answers
-/// that task, not the association added at its address since
+/// `options` and logging it at `level`, and credit its source with link activity, unless it's what
+/// `awaited` says would answer a task whose association was removed: then it answers that task,
+/// not the association added at its address since
 fn take_input<'a, A: MasterApplication, S: Completions>(
     associations: &mut AssociationMap<A, S>,
     receiver: &'a mut Receiver,
     options: ParseOptions,
     level: AppDecodeLevel,
-    awaited: Option<RegisteredDest>,
+    awaited: Option<Awaited>,
 ) -> Option<TransportResponse<'a>> {
     let input = to_response(receiver.pop()?, options, level);
     credit_link_activity(associations, &input, awaited);
@@ -470,12 +470,12 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
         }
     }
 
-    /// The association whose response the task waits for
-    fn registration(&self) -> RegisteredDest {
+    /// What would answer the task
+    fn awaited(&self) -> Awaited {
         match self {
-            Self::AwaitFirst { task, .. } => task.meta.id(),
-            Self::Assembly { read, .. } => read.read.meta.id(),
-            Self::AwaitLinkStatus { check, .. } => check.id,
+            Self::AwaitFirst { task, seq, .. } => Awaited::Response(task.meta.id(), *seq),
+            Self::Assembly { read, .. } => Awaited::Response(read.read.meta.id(), read.seq),
+            Self::AwaitLinkStatus { check, .. } => Awaited::LinkStatus(check.id),
         }
     }
 
@@ -1227,31 +1227,50 @@ fn fails_task(source: FragmentAddr, destination: FragmentAddr) -> bool {
     false
 }
 
+/// What would answer a task that waits for an answer from the association registered so: a link
+/// status response, or a solicited response with this sequence
+#[derive(Copy, Clone)]
+enum Awaited {
+    LinkStatus(RegisteredDest),
+    Response(RegisteredDest, Sequence),
+}
+
+impl Awaited {
+    /// The association of the task `input` answers, if it answers it
+    fn answered_by(self, input: &TransportResponse<'_>) -> Option<RegisteredDest> {
+        let (id, answers) = match (self, input) {
+            (Self::LinkStatus(id), TransportResponse::LinkLayerMessage(msg)) => (
+                id,
+                msg.source == id.link() && msg.message == LinkLayerMessageType::LinkStatusResponse,
+            ),
+            (Self::Response(id, seq), TransportResponse::Response(source, response)) => (
+                id,
+                source.link == id.link()
+                    && !response.header.function.is_unsolicited()
+                    && response.header.control.seq == seq,
+            ),
+            _ => return None,
+        };
+        answers.then_some(id)
+    }
+}
+
 /// Credit link activity to the source of a fragment or link-layer message. A fragment that isn't a
-/// valid response isn't credited, and neither is input from the outstation of `awaited`, the
-/// association a task waits on, once that association was removed, unless it couldn't answer the
-/// task: an unsolicited response, or a link status request, which the association at that address
-/// takes
+/// valid response isn't credited, and neither is input that answers the task a removed association
+/// waits on, which is the task's, not the association added at its address since: anything else
+/// from that address, which couldn't answer the task, is that association's
 fn credit_link_activity<A: MasterApplication, S: Completions>(
     associations: &mut AssociationMap<A, S>,
     input: &TransportResponse<'_>,
-    awaited: Option<RegisteredDest>,
+    awaited: Option<Awaited>,
 ) {
-    let (source, for_task) = match input {
-        TransportResponse::Response(source, response) => {
-            (source.link, !response.header.function.is_unsolicited())
-        }
-        // only a link status answer can answer a task: a request for the link status is the
-        // outstation's own
-        TransportResponse::LinkLayerMessage(msg) => (
-            msg.source,
-            msg.message == LinkLayerMessageType::LinkStatusResponse,
-        ),
+    let source = match input {
+        TransportResponse::Response(source, _) => source.link,
+        TransportResponse::LinkLayerMessage(msg) => msg.source,
         TransportResponse::Error(..) => return,
     };
-    let awaited = awaited.filter(|awaited| for_task && awaited.link() == source);
-    if let Some(awaited) = awaited {
-        if associations.check_registered(awaited).is_err() {
+    if let Some(id) = awaited.and_then(|awaited| awaited.answered_by(input)) {
+        if associations.check_registered(id).is_err() {
             return;
         }
     }
