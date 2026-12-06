@@ -594,12 +594,16 @@ async fn a_reply_still_stalled_at_the_deadline_ends_the_connection() {
 async fn a_reply_that_can_complete_when_the_deadline_passes_keeps_the_connection() {
     watchdog(async {
         let (_handle, mut peer, unsolicited, driver) = awaiting_confirm_over_a_small_duplex().await;
+        // the confirm times out 5 s after the unsolicited response was sent, which was now. This
+        // timer, set before the task's, wakes this task first when the deadline passes
+        let mut deadline = pin!(tokio::time::sleep(Duration::from_secs(5)));
+        assert!(poll_once(deadline.as_mut()).is_pending());
         stall_an_ack(&mut peer).await;
-        // the peer reads what the stalled ACKs left in the duplex, then the deadline passes before
+        // the peer reads what the stalled ACKs left in the duplex as the deadline passes, before
         // the task runs again, so it sees both at once
+        deadline.await;
         let mut written = [0; 15];
         peer.read_exact(&mut written).await.unwrap();
-        tokio::time::advance(Duration::from_secs(5)).await;
 
         let mut rest = [0; 5];
         peer.read_exact(&mut rest).await.unwrap();

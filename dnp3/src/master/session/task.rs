@@ -604,12 +604,16 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_reply_that_can_complete_when_the_deadline_passes_keeps_the_connection() {
         watchdog(async {
+            // the READ goes out at once and times out 5 s later. This timer, set before the task's,
+            // wakes this task first when the deadline passes
+            let mut deadline = pin!(tokio::time::sleep(Duration::from_secs(5)));
+            assert!(poll_once(deadline.as_mut()).is_pending());
             let (_channel, mut peer, read, driver) = stalled_ack_to_a_response().await;
-            // the peer reads what the stalled ACKs left in the duplex, then the response timeout
-            // passes before the task runs again, so it sees both at once
+            // the peer reads what the stalled ACKs left in the duplex as the deadline passes,
+            // before the task runs again, so it sees both at once
+            deadline.await;
             let mut written = [0; 15];
             peer.read_exact(&mut written).await.unwrap();
-            tokio::time::advance(Duration::from_secs(5)).await;
 
             let mut rest = [0; 5];
             peer.read_exact(&mut rest).await.unwrap();
