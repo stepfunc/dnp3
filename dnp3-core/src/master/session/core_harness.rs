@@ -48,14 +48,9 @@ use alloc::collections::VecDeque;
 use core::pin::pin;
 use core::time::Duration;
 
-#[cfg(feature = "std")]
-use tracing::Span;
-
 use super::core::Master;
 use crate::app::{BufferSize, Period, Permissions, Sequence, Timeout, Timestamp};
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
-#[cfg(feature = "std")]
-use crate::driver::token::Core as _;
 use crate::driver::token::{Input, Output, Transmit};
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::{ControlField, Header};
@@ -515,13 +510,6 @@ impl MasterHarness {
     /// Run the core until it waits, as an I/O loop does after a handle message
     pub(crate) fn run(&mut self) {
         self.run_until_idle(&mut Progress::new("run"));
-    }
-
-    /// The span the core logs its input in: the task in progress's, if any. Only a test with a
-    /// per-thread subscriber, which needs std, can tell it from none
-    #[cfg(feature = "std")]
-    pub(crate) fn task_span(&mut self) -> Span {
-        self.core.parts().1.clone()
     }
 
     /// The requests and polls of the association with the outstation at `address`, which the test
