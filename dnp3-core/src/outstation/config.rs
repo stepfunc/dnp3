@@ -41,7 +41,7 @@ impl OutstationConfig {
     }
 
     /// Default unsolicited retry delay between series
-    pub const DEFAULT_UNSOLICITED_RETRY_DELAY: Period =
+    const DEFAULT_UNSOLICITED_RETRY_DELAY: Period =
         Period::saturating(core::time::Duration::from_secs(5));
 
     /// How requests are parsed
@@ -176,7 +176,7 @@ impl OutstationConfig {
     }
 
     /// Time to wait after a failed unsolicited response series before starting another series
-    /// (default: [`OutstationConfig::DEFAULT_UNSOLICITED_RETRY_DELAY`])
+    /// (default: 5 seconds)
     #[must_use]
     pub fn unsolicited_retry_delay(self, value: Period) -> Self {
         Self {
