@@ -12,8 +12,8 @@ pub use dnp3_core::app::{
     TimeoutRangeError, Timestamp, Variation,
 };
 pub use listener::*;
-pub use maybe_async::MaybeAsync;
-pub use retry::ConnectStrategy;
+pub use maybe_async::*;
+pub use retry::*;
 
 mod listener;
 mod maybe_async;

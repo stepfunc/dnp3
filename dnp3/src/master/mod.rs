@@ -18,7 +18,7 @@ pub use dnp3_core::master::{
 
 pub use builder::*;
 pub use handler::*;
-pub use poll::PollHandle;
+pub use poll::*;
 
 mod builder;
 mod handler;
