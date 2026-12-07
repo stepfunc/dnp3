@@ -5,6 +5,11 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 /// the bytes of the file named by `DNP3_NO_PANIC_INPUT`, which the compiler can't know
+///
+/// The binary is only linked, never run: the file only makes the input opaque, so the link proves
+/// the checked functions free of panics for every input, not for a constant the optimizer folded.
+/// A read from the system is opaque by construction, where `black_box` is only best effort and an
+/// RNG would add a dependency
 pub(super) fn input() -> Vec<u8> {
     match std::env::var_os("DNP3_NO_PANIC_INPUT") {
         Some(path) => std::fs::read(path).unwrap_or_default(),
