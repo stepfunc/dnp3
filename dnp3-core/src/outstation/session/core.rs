@@ -16,7 +16,7 @@ use crate::decode::DecodeLevel;
 use crate::driver::token::{Core, Input, Output, Role};
 use crate::link::{EndpointAddress, LinkRole};
 use crate::outstation::config::{OutstationConfig, OutstationTransport};
-use crate::outstation::database::{Database, DatabaseAccess, PreparedDatabase};
+use crate::outstation::database::{Database, DatabaseAccess};
 use crate::outstation::traits::OutstationApplication;
 use crate::transport::reader::Stack;
 #[cfg(test)]
@@ -56,16 +56,15 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
     /// An outstation over `database`, reaching its master over `transport`, whose timers start at
     /// `now`, logging nothing until [`Management::set_decode_level`]
     ///
-    /// Constructing it never takes the database's access: the limit on the headers a READ selects,
-    /// which a deferred READ also holds, was read when the database was prepared.
+    /// It reads the database once, through `database`, for the limit on the headers a READ
+    /// selects, so build it outside any transaction that holds a shared database's access.
     pub fn new(
         config: &OutstationConfig,
         transport: OutstationTransport,
-        database: PreparedDatabase<D>,
+        database: D,
         application: A,
         now: MonotonicTime,
     ) -> Self {
-        let (db, max_read_selection) = database.into_parts();
         let (receive, remote) = transport.into_parts();
         let role = LinkRole::Outstation {
             self_address: config.self_address,
@@ -79,7 +78,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
                 config.outstation_address,
                 config.rx_buffer_size.value(),
             ),
-            ctx: SessionContext::new(config, remote, db, max_read_selection, application, now),
+            ctx: SessionContext::new(config, remote, database, application, now),
             span: ConfirmSpan::none(),
         }
     }

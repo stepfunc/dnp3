@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dnp3_core::driver::{LinkIdentity, MonotonicTime, Now, Output, ReceiveStep};
-use dnp3_core::outstation::database::{Database, PreparedDatabase};
+use dnp3_core::outstation::database::Database;
 use dnp3_core::outstation::{Outstation, OutstationTransport, Session};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
@@ -380,7 +380,7 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
 
     // the session's access and the callbacks' share the handle's lock
     let db = DatabaseHandle::new(owner);
-    let database = PreparedDatabase::new(db.clone());
+    let database = db.clone();
     let called = Arc::new(Mutex::new(BTreeSet::new()));
     let callbacks = ReentrantCallbacks::new(db.clone(), called.clone());
     let mut core = Outstation::new(

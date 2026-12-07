@@ -41,11 +41,13 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     pub(super) fn new(
         config: &OutstationConfig,
         remote: PhysAddr,
-        db: D,
-        max_read_selection: u16,
+        mut db: D,
         application: A,
         now: MonotonicTime,
     ) -> Self {
+        // only the limit is read in the access, which may be a critical section: the deferred
+        // READ's queue is allocated after it
+        let max_read_selection = db.with_database(|db| db.max_read_selection());
         let state = SessionState::new(max_read_selection, config.unsolicited);
         let destination = FragmentAddr {
             link: config.master_address,

@@ -7,7 +7,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use dnp3_core::outstation::database::{Database, PreparedDatabase};
+use dnp3_core::outstation::database::Database;
 use dnp3_core::outstation::{Outstation, OutstationTransport};
 use tokio::sync::Notify;
 
@@ -39,9 +39,8 @@ pub(crate) struct OutstationTask<A: OutstationApplication> {
 /// configuration and database, the queue its handle sends to, and its decode level
 pub(crate) struct OutstationSetup {
     config: OutstationConfig,
-    /// The database the handles share, prepared while the setup owned it, so starting the session
-    /// doesn't lock it
-    database: PreparedDatabase<SilentDatabase>,
+    /// The session's access to the database the handles share
+    database: SilentDatabase,
     /// Notified of the changes made through the outstation's database handles
     database_changes: Arc<Notify>,
     messages: RequestReceiver<OutstationMessage>,
@@ -56,9 +55,7 @@ impl OutstationSetup {
         decode_level: DecodeLevel,
     ) -> (Self, OutstationHandle) {
         let handle = DatabaseHandle::new(database);
-        let (silent, database_changes) = handle.parts();
-        // before the handle is published, so the lock this takes is uncontended
-        let database = PreparedDatabase::new(silent);
+        let (database, database_changes) = handle.parts();
         let (handle, messages) = OutstationHandle::create(handle);
         let setup = Self {
             config,

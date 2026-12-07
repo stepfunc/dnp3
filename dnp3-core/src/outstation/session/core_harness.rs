@@ -40,7 +40,6 @@
 
 use crate::driver::token::commit;
 use crate::link::LinkErrorMode;
-use crate::outstation::database::PreparedDatabase;
 use crate::outstation::OutstationTransport;
 use alloc::collections::VecDeque;
 use core::ops::Range;
@@ -144,7 +143,7 @@ impl TestOutstation {
             setup(&mut data);
         }
 
-        let database = PreparedDatabase::new(Database::new(database));
+        let database = Database::new(database);
         let mut core = Outstation::new(
             &config,
             OutstationTransport::stream(LinkErrorMode::Close),

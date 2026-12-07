@@ -21,7 +21,6 @@ use crate::outstation::database::DatabaseConfig;
 use crate::outstation::database::EventBinaryInputVariation;
 use crate::outstation::database::EventBufferConfig;
 use crate::outstation::database::EventClass;
-use crate::outstation::database::PreparedDatabase;
 use crate::outstation::database::Update;
 use crate::outstation::database::UpdateOptions;
 use crate::outstation::OutstationTransport;
@@ -234,7 +233,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
     let mut core = Outstation::new(
         &config,
         OutstationTransport::stream(LinkErrorMode::Close),
-        PreparedDatabase::new(db),
+        db,
         info.clone(),
         clock.monotonic(),
     );
@@ -345,7 +344,7 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
     let mut core = Outstation::new(
         &base_config(),
         OutstationTransport::stream(LinkErrorMode::Close),
-        PreparedDatabase::new(three_frames_of_events()),
+        three_frames_of_events(),
         info.clone(),
         clock.monotonic(),
     );
@@ -413,7 +412,7 @@ fn every_frame_of_a_solicited_response_goes_to_the_master_that_asked() {
     let mut core = Outstation::new(
         &config,
         OutstationTransport::stream(LinkErrorMode::Close),
-        PreparedDatabase::new(three_frames_of_events()),
+        three_frames_of_events(),
         NullApplication,
         clock.monotonic(),
     );
@@ -450,7 +449,7 @@ fn a_session_after_a_dropped_one_drops_its_half_written_transmission_and_has_the
     let mut core = Outstation::new(
         &config,
         OutstationTransport::bound_udp(LinkReadMode::Stream, socket),
-        PreparedDatabase::new(three_frames_of_events()),
+        three_frames_of_events(),
         NullApplication,
         clock.monotonic(),
     );
@@ -518,7 +517,7 @@ fn multi_fragment_continuation_updates_confirm_wait() {
     let mut core = Outstation::new(
         &config,
         OutstationTransport::stream(LinkErrorMode::Close),
-        PreparedDatabase::new(db),
+        db,
         NullApplication,
         clock.monotonic(),
     );
@@ -581,7 +580,7 @@ fn static_final_continuation_fragment_does_not_hold_confirm_wait() {
     let mut core = Outstation::new(
         &config,
         OutstationTransport::stream(LinkErrorMode::Close),
-        PreparedDatabase::new(owner),
+        owner,
         NullApplication,
         clock.monotonic(),
     );
@@ -641,7 +640,7 @@ fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {
     let mut core = Outstation::new(
         &config,
         OutstationTransport::stream(LinkErrorMode::Close),
-        PreparedDatabase::new(db),
+        db,
         PendingAttrApp,
         clock.monotonic(),
     );
@@ -754,7 +753,7 @@ fn input_dropped_during_an_operate_clears_the_repeat_history() {
     let mut core = Outstation::new(
         &base_config(),
         OutstationTransport::stream(LinkErrorMode::Close),
-        PreparedDatabase::new(new_db()),
+        new_db(),
         app.clone(),
         clock.monotonic(),
     );
@@ -791,7 +790,7 @@ fn dropping_a_session_re_arms_an_event_sent_but_not_confirmed() {
     let mut core = Outstation::new(
         &base_config(),
         OutstationTransport::stream(LinkErrorMode::Close),
-        PreparedDatabase::new(db),
+        db,
         NullApplication,
         clock.monotonic(),
     );
@@ -829,7 +828,7 @@ fn a_session_end_right_after_a_select_ends_its_selection() {
     let mut core = Outstation::new(
         &base_config(),
         OutstationTransport::stream(LinkErrorMode::Close),
-        PreparedDatabase::new(new_db()),
+        new_db(),
         StuckOperate::default(),
         clock.monotonic(),
     );
@@ -884,7 +883,7 @@ fn core_runs_a_borrowed_application_that_is_not_send() {
         let mut core = Outstation::new(
             &base_config(),
             OutstationTransport::stream(LinkErrorMode::Close),
-            PreparedDatabase::new(new_db()),
+            new_db(),
             app,
             clock.monotonic(),
         );
@@ -905,7 +904,7 @@ fn input_future_fits_its_budget() {
     let mut core = Outstation::new(
         &base_config(),
         OutstationTransport::stream(LinkErrorMode::Close),
-        PreparedDatabase::new(new_db()),
+        new_db(),
         NullApplication,
         clock.monotonic(),
     );

@@ -11,7 +11,6 @@ use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::driver::PhysAddr;
 use crate::link::LinkErrorMode;
 use crate::outstation::database::DatabaseAccess;
-use crate::outstation::database::PreparedDatabase;
 use crate::outstation::database::Update;
 use crate::outstation::database::UpdateOptions;
 use crate::outstation::session::core_harness::read_input;
@@ -127,7 +126,7 @@ fn new_core(
     Outstation::new(
         config,
         transport,
-        PreparedDatabase::new(db),
+        db,
         NullApplication,
         at(Duration::ZERO).monotonic,
     )

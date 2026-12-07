@@ -29,10 +29,9 @@ use super::{
 
 /// The points, events and attributes of an outstation
 ///
-/// A [`Database`] creates it from a [`DatabaseConfig`] and lends it, to add its points, and the
-/// outstation then accesses it through a [`DatabaseAccess`], such as a handle that other tasks
-/// change it through in transactions. It has no public constructor, so a transaction can't
-/// replace the outstation's database with another.
+/// [`Self::new`] creates one from a [`DatabaseConfig`]. You add its points, then build an
+/// outstation over it, or over a [`DatabaseAccess`] that shares it, such as a handle other tasks
+/// change it through in transactions.
 pub struct Database {
     pub(crate) inner: details::database::Database,
     max_read_selection: u16,
@@ -45,8 +44,8 @@ impl core::fmt::Debug for Database {
 }
 
 impl Database {
-    /// An empty database, configured by `config`: fill it, then hand it to an outstation in a
-    /// [`PreparedDatabase`], or share it through another [`DatabaseAccess`]
+    /// An empty database, configured by `config`: fill it, then build an outstation over it, or
+    /// share it through another [`DatabaseAccess`]
     pub fn new(config: DatabaseConfig) -> Self {
         Self::create(
             config.max_read_selection,
@@ -165,42 +164,6 @@ fn warn_output_status_events_outside_class_zero(
     }
 }
 
-/// A database ready for an outstation: its access, and the limit on the headers a READ selects,
-/// read through that access when it was prepared, so building the outstation never waits on it
-pub struct PreparedDatabase<D> {
-    database: D,
-    max_read_selection: u16,
-}
-
-impl<D> core::fmt::Debug for PreparedDatabase<D> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("PreparedDatabase")
-            .field("max_read_selection", &self.max_read_selection)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<D: DatabaseAccess> PreparedDatabase<D> {
-    /// The database `database` reaches, such as a [`Database`] itself, or a shared access that
-    /// other tasks also reach. It reads the limit on the headers a READ selects through that
-    /// access, once, so building the outstation never takes it: the access must reach the same
-    /// database for the outstation's life, as [`DatabaseAccess`] says
-    pub fn new(mut database: D) -> Self {
-        let max_read_selection = database.with_database(|db| db.max_read_selection());
-        Self {
-            database,
-            max_read_selection,
-        }
-    }
-}
-
-impl<D> PreparedDatabase<D> {
-    /// The access to the database, and its limit on the headers a READ selects
-    pub(crate) fn into_parts(self) -> (D, u16) {
-        (self.database, self.max_read_selection)
-    }
-}
-
 /// Select a READ's headers in `db`, returning the IIN2 bits of the headers it can't select and of
 /// those READ doesn't support
 ///
@@ -220,7 +183,7 @@ pub(crate) fn select_read<D: DatabaseAccess>(db: &mut D, headers: &HeaderCollect
 /// on a [`Database`] lent by a transaction, and on whatever else gives access to the database.
 ///
 /// An access an outstation is built with must reach one database for the outstation's life: the
-/// outstation keeps what it read from it when it was prepared, such as the limit on the headers a
+/// outstation keeps what it read from it when it was built, such as the limit on the headers a
 /// READ selects.
 pub trait DatabaseAccess {
     /// Run `func` with exclusive access to the database

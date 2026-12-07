@@ -6,7 +6,6 @@
 
 use crate::outstation::database::Database;
 use crate::outstation::database::DatabaseConfig;
-use dnp3_core::outstation::database::DatabaseAccess;
 use dnp3_core::outstation::OutstationTransport;
 use std::future::Future;
 
@@ -85,7 +84,7 @@ impl OutstationBuilder {
     /// Change the outstation's database, such as to add its points, before it exists
     #[must_use]
     pub fn database(mut self, setup: impl FnOnce(&mut Database)) -> Self {
-        self.database.with_database(setup);
+        setup(&mut self.database);
         self
     }
 
