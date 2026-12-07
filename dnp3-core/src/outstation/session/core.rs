@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use core::future::Future;
-use core::mem::DropGuard;
 
 use tracing::Span;
 
@@ -101,9 +100,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
     pub fn begin_session(&mut self, master: Option<EndpointAddress>) -> Session<'_, A, D> {
         // building the outstation, and ending a session, leave it reset
         self.ctx.destination.link = master.unwrap_or(self.ctx.config.master_address);
-        Session {
-            guard: DropGuard::new(self, Self::end_session),
-        }
+        Session { outstation: self }
     }
 
     /// End the session of a dropped [`Session`]: forget its protocol state, the transmission it
@@ -116,19 +113,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
         self.stack.reset(None);
         self.ctx.reset();
         self.span = ConfirmSpan::none();
-    }
-
-    /// The confirm the core waits for, if any
-    #[cfg(test)]
-    fn confirm_wait_info(&self) -> Option<ConfirmWaitInfo> {
-        self.phase.confirm_wait_info()
-    }
-
-    /// Where the staged transmission has got, if one is staged, and the transport sequence number
-    /// the next frame it formats takes
-    #[cfg(test)]
-    fn formatting(&self) -> (Option<Transmission>, u8) {
-        (self.phase.transmission(), self.stack.next_seq())
     }
 }
 
@@ -165,23 +149,26 @@ impl<A: OutstationApplication, D: DatabaseAccess> DatabaseAccess for Management<
 /// takes no reason.
 #[must_use = "dropping a session ends it"]
 pub struct Session<'a, A: OutstationApplication, D: DatabaseAccess> {
-    guard: Guard<'a, A, D>,
+    outstation: &'a mut Outstation<A, D>,
 }
 
-/// The outstation a [`Session`] holds, which ends the session when it's dropped
-type Guard<'a, A, D> = DropGuard<&'a mut Outstation<A, D>, fn(&mut Outstation<A, D>)>;
+impl<A: OutstationApplication, D: DatabaseAccess> Drop for Session<'_, A, D> {
+    fn drop(&mut self) {
+        self.outstation.end_session();
+    }
+}
 
 impl<A: OutstationApplication, D: DatabaseAccess> Session<'_, A, D> {
     /// Run the outstation's pending work at `now` and return what to do next: write or wait. See
     /// the [module documentation](crate::driver) for what your I/O code does with each. It always
     /// transmits or waits.
     pub fn poll(&mut self, now: Now) -> Output<'_, Outstation<A, D>> {
-        <Outstation<A, D> as Core>::poll(&mut self.guard, now)
+        <Outstation<A, D> as Core>::poll(self.outstation, now)
     }
 
     /// Manage the outstation's database and decode level during the session
     pub fn manage(&mut self) -> Management<'_, A, D> {
-        self.guard.manage()
+        self.outstation.manage()
     }
 }
 
@@ -190,13 +177,16 @@ impl<A: OutstationApplication, D: DatabaseAccess> Session<'_, A, D> {
 impl<A: OutstationApplication, D: DatabaseAccess> Session<'_, A, D> {
     /// The confirm the core waits for, if any
     pub(super) fn confirm_wait_info(&self) -> Option<ConfirmWaitInfo> {
-        self.guard.confirm_wait_info()
+        self.outstation.phase.confirm_wait_info()
     }
 
     /// Where the staged transmission has got, if one is staged, and the transport sequence number
     /// the next frame it formats takes
     pub(super) fn formatting(&self) -> (Option<Transmission>, u8) {
-        self.guard.formatting()
+        (
+            self.outstation.phase.transmission(),
+            self.outstation.stack.next_seq(),
+        )
     }
 }
 

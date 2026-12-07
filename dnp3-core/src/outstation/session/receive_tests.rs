@@ -8,7 +8,6 @@
 //! ahead of what the core transmits, and what the core forgets when a session ends.
 
 use crate::app::measurement::{BinaryInput, Flags, Time};
-use crate::driver::token::commit;
 use crate::driver::PhysAddr;
 use crate::link::LinkErrorMode;
 use crate::outstation::database::DatabaseAccess;
@@ -137,18 +136,17 @@ fn new_core(
 /// The transport header and data of every frame of the transmission the session offers at `now`,
 /// written at `now`, with the destination of each
 fn transmission(session: &mut TestSession<'_>, now: Now) -> Vec<(Vec<u8>, PhysAddr)> {
+    let Output::Transmit { tx, .. } = session.poll(now) else {
+        panic!("expected a transmission");
+    };
     let mut frames = Vec::new();
-    loop {
-        let Output::Transmit { tx, .. } = session.poll(now) else {
-            assert!(!frames.is_empty(), "expected a transmission");
-            return frames;
-        };
+    let mut next = Some(tx);
+    while let Some(tx) = next {
         let chunk = tx.chunk();
         frames.push((chunk.bytes.to_vec(), chunk.destination));
-        if commit(tx, now).is_none() {
-            return frames;
-        }
+        next = tx.written(now);
     }
+    frames
 }
 
 /// The fragment the session transmits next at `now`, in a single frame

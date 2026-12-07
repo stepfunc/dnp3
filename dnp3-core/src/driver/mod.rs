@@ -10,8 +10,8 @@
 //! Your I/O code passes the time into every call that can act on it: a [`Now`] to `poll`, to an
 //! input's `handle` and to [`Transmit::written`], and a [`MonotonicTime`] to the master's other
 //! calls. Only the master's `poll` and its input's `handle` read a [`Now`]'s wall time, for a time
-//! sync. The I/O loop calls the role's `poll`, which returns an
-//! [`Output`]:
+//! sync. During a session, the I/O loop calls the `poll` of the session the role's
+//! `begin_session` returned, which returns an [`Output`]:
 //!
 //! - On [`Output::Transmit`] it writes the bytes of one frame and calls [`Transmit::written`].
 //! - On [`Output::Wait`] it steps the [`Receive`] token with [`Receive::step`] until the deadline:
