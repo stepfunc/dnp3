@@ -5,8 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use dnp3_core::decode::DecodeLevel as CoreDecodeLevel;
-#[doc(inline)]
-pub use dnp3_core::decode::{AppDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
+use dnp3_core::decode::{AppDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
 
 /// Controls the decoding of transmitted and received data at the application, transport, and link layer
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
