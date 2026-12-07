@@ -209,9 +209,10 @@ impl Driver {
     }
 
     /// Read into the space `read` lends, continuing with the receive token after the bytes read,
-    /// unless a handle message, and with it a shutdown, the deadline or a database change comes
-    /// first and ends the wait. Biased in that order, ahead of the read. A dropped read loses
-    /// nothing: what was read stays in the core
+    /// unless a handle message, and with it a shutdown, or the deadline comes first and ends the
+    /// wait. Biased: a message, then the deadline, then the read, then a database change, which
+    /// ends the wait only when nothing else is ready. A dropped read loses nothing: what was read
+    /// stays in the core
     async fn read<'a, A: OutstationApplication>(
         &mut self,
         io: &mut PhysLayer,

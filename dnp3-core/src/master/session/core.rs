@@ -366,8 +366,14 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
 
     /// End the session for `reason`: fail the task in progress, then each association's queued
     /// requests in the order they were queued, and start each association over for the next
-    /// session. Returns the master, whose associations and polls stay. A periodic poll whose read
-    /// the end interrupts runs again one period after the last time the session was given
+    /// session. Returns the master, whose associations and polls stay.
+    ///
+    /// The end takes no time: the work it settles is scheduled from the time of the session's last
+    /// poll, written frame or handled input. A periodic poll whose read the end interrupts runs
+    /// again one period after that time, unless it was demanded meanwhile, which leaves it due.
+    /// So does one whose read completed in input handled just before the end, though its
+    /// callbacks took time the master never saw: a period after the response arrived, rather than
+    /// after the callbacks
     pub fn end(self, reason: EndReason) -> &'a mut Master<A, S> {
         let master = DropGuard::dismiss(self.guard);
         master.end_session(reason);

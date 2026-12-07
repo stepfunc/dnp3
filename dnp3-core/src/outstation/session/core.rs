@@ -114,7 +114,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
     /// End the session, whose connection ended: forget its protocol state, what was received and
     /// the reply to it, and the transport sequence, and re-arm the database, so events sent but
     /// not confirmed are sent again in the next session. The outstation has nothing to report, so
-    /// unlike the master's, it needs neither why the connection ended nor when.
+    /// unlike the master's, it needs no reason.
     pub fn end_session(&mut self) {
         self.reset_session();
         self.ctx.reset_database();
