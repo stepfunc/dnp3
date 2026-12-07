@@ -46,7 +46,7 @@ impl<A: MasterApplication> MasterTask<A> {
         config: MasterChannelConfig,
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
-        core.set_decode_level(config.decode_level.core());
+        core.manage().set_decode_level(config.decode_level.core());
         let driver = Driver::new(clock, messages, enabled, config.decode_level.physical);
         Self { core, driver }
     }

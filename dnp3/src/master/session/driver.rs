@@ -13,7 +13,7 @@ use std::ops::ControlFlow;
 use dnp3_core::driver::{
     EndReason, Input, MonotonicTime, Now, Output, Read, Receive, ReceiveStep, Reply, Transmit,
 };
-use dnp3_core::master::{Complete, EmptyResponseFunction, Master};
+use dnp3_core::master::{Complete, EmptyResponseFunction, Management, Master};
 use tokio::task::coop::consume_budget;
 
 use crate::decode::{DecodeLevel, PhysDecodeLevel};
@@ -284,12 +284,12 @@ impl<A: MasterApplication> Driver<A> {
         now: MonotonicTime,
     ) -> Result<(), StopReason> {
         match message {
-            Message::Master(msg) => self.process_master_message(msg, target, now)?,
+            Message::Master(msg) => self.process_master_message(msg, target.manage(), now)?,
             Message::Request(address, request) => match target {
                 Target::Online(session) => process_request(session, address, request),
                 Target::Offline(master) => request.refuse(address, master.refusal(address)),
             },
-            Message::Poll(msg) => process_poll_message(msg, target, now),
+            Message::Poll(msg) => process_poll_message(msg, target.manage(), now),
         }
         Ok(())
     }
@@ -297,7 +297,7 @@ impl<A: MasterApplication> Driver<A> {
     fn process_master_message(
         &mut self,
         msg: MasterMsg<A>,
-        target: Target<'_, '_, A>,
+        mut manage: Management<'_, A, PromiseFamily>,
         now: MonotonicTime,
     ) -> Result<(), StopReason> {
         match msg {
@@ -312,34 +312,18 @@ impl<A: MasterApplication> Driver<A> {
                 }
             }
             MasterMsg::AddAssociation(address, destination, config, app, promise) => {
-                promise.complete(match target {
-                    Target::Offline(master) => {
-                        master.add_association(address, destination, config, *app, now)
-                    }
-                    Target::Online(session) => {
-                        session.add_association(address, destination, config, *app, now)
-                    }
-                });
+                promise.complete(manage.add_association(address, destination, config, *app, now));
             }
             MasterMsg::RemoveAssociation(address) => {
                 // the driver has no use for the application
-                match target {
-                    Target::Offline(master) => drop(master.remove_association(address)),
-                    Target::Online(session) => drop(session.remove_association(address)),
-                }
+                drop(manage.remove_association(address));
             }
             MasterMsg::SetDecodeLevel(level) => {
                 self.physical = level.physical;
-                match target {
-                    Target::Offline(master) => master.set_decode_level(level.core()),
-                    Target::Online(session) => session.set_decode_level(level.core()),
-                }
+                manage.set_decode_level(level.core());
             }
             MasterMsg::GetDecodeLevel(promise) => {
-                let core = match target {
-                    Target::Offline(master) => master.decode_level(),
-                    Target::Online(session) => session.decode_level(),
-                };
+                let core = manage.decode_level();
                 promise.complete(Ok(DecodeLevel::from_parts(core, self.physical)));
             }
         }
@@ -405,30 +389,21 @@ fn process_request<A: MasterApplication>(
 /// that its message was queued, so a poll that no longer exists is only logged
 fn process_poll_message<A: MasterApplication>(
     msg: PollMsg,
-    target: Target<'_, '_, A>,
+    mut manage: Management<'_, A, PromiseFamily>,
     now: MonotonicTime,
 ) {
     match msg {
-        PollMsg::Add(address, request, period, promise) => promise.complete(match target {
-            Target::Offline(master) => master.add_poll(address, request, period, now),
-            Target::Online(session) => session.add_poll(address, request, period, now),
-        }),
+        PollMsg::Add(address, request, period, promise) => {
+            promise.complete(manage.add_poll(address, request, period, now));
+        }
         PollMsg::Demand(id) => {
-            let demanded = match target {
-                Target::Offline(master) => master.demand_poll(id, now),
-                Target::Online(session) => session.demand_poll(id, now),
-            };
             // the demand was only queued, so a stale handle would otherwise do nothing unseen
-            if let Err(err) = demanded {
+            if let Err(err) = manage.demand_poll(id, now) {
                 tracing::warn!("{err}");
             }
         }
         PollMsg::Remove(id) => {
-            let removed = match target {
-                Target::Offline(master) => master.remove_poll(id),
-                Target::Online(session) => session.remove_poll(id),
-            };
-            if let Err(err) = removed {
+            if let Err(err) = manage.remove_poll(id) {
                 tracing::debug!("{err}");
             }
         }
@@ -449,6 +424,16 @@ enum Wake<'a, A: MasterApplication> {
 enum Target<'a, 'b, A: MasterApplication> {
     Offline(&'b mut Core<A>),
     Online(&'b mut Session<'a, A>),
+}
+
+impl<'b, A: MasterApplication> Target<'_, 'b, A> {
+    /// The management of the master the message reaches
+    fn manage(self) -> Management<'b, A, PromiseFamily> {
+        match self {
+            Self::Offline(master) => master.manage(),
+            Self::Online(session) => session.manage(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -548,7 +533,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            session.decode_level(),
+            session.manage().decode_level(),
             CoreDecodeLevel {
                 application: AppDecodeLevel::ObjectHeaders,
                 transport: TransportDecodeLevel::Header,

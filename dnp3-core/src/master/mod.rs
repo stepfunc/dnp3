@@ -12,7 +12,7 @@ pub use handler::*;
 pub use poll::PollId;
 pub use read_handler::*;
 pub use request::*;
-pub use session::core::{Ending, Master, Session};
+pub use session::core::{Ending, Management, Master, Session};
 pub use tasks::empty_response::EmptyResponseFunction;
 pub use tasks::file::open::OpenFileRequest;
 

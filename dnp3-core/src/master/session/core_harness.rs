@@ -191,8 +191,9 @@ impl TestMaster {
         let assoc_events = app.assoc_events();
         let start = at(Duration::ZERO).monotonic;
         let mut core = stream_master(&master, start);
-        core.set_decode_level(DECODE_LEVEL);
-        core.add_association(OUTSTATION, None, config, app, start)
+        core.manage().set_decode_level(DECODE_LEVEL);
+        core.manage()
+            .add_association(OUTSTATION, None, config, app, start)
             .unwrap();
         Self {
             core,
@@ -322,8 +323,10 @@ impl<'a> MasterHarness<'a> {
     ) {
         let now = self.now().monotonic;
         let session = self.session();
-        drop(session.remove_association(address));
-        let added = session.add_association(address, None, config, app, now);
+        drop(session.manage().remove_association(address));
+        let added = session
+            .manage()
+            .add_association(address, None, config, app, now);
         assert_eq!(added, Ok(()));
         self.run_until_idle(&mut Progress::new("replace_association"));
     }
@@ -489,9 +492,10 @@ impl<'a> MasterHarness<'a> {
         period: Duration,
     ) -> Result<PollId, PollError> {
         let now = self.now().monotonic;
-        let added = self
-            .session()
-            .add_poll(address, request, Period::saturating(period), now);
+        let added =
+            self.session()
+                .manage()
+                .add_poll(address, request, Period::saturating(period), now);
         self.run_until_idle(&mut Progress::new("add_poll"));
         added
     }
@@ -499,13 +503,13 @@ impl<'a> MasterHarness<'a> {
     /// Demand the poll with `id`, then run the core until it waits
     pub(crate) fn demand_poll(&mut self, id: PollId) {
         let now = self.now().monotonic;
-        self.session().demand_poll(id, now).unwrap();
+        self.session().manage().demand_poll(id, now).unwrap();
         self.run_until_idle(&mut Progress::new("demand_poll"));
     }
 
     /// Remove the poll with `id`, then run the core until it waits
     pub(crate) fn remove_poll(&mut self, id: PollId) {
-        self.session().remove_poll(id).unwrap();
+        self.session().manage().remove_poll(id).unwrap();
         self.run_until_idle(&mut Progress::new("remove_poll"));
     }
 
@@ -522,6 +526,7 @@ impl<'a> MasterHarness<'a> {
         let now = self.now().monotonic;
         let added = self
             .session()
+            .manage()
             .add_association(address, None, config, app, now);
         self.run_until_idle(&mut Progress::new("add_association"));
         added
@@ -531,14 +536,14 @@ impl<'a> MasterHarness<'a> {
     /// asks, then run the core until it waits
     pub(crate) fn remove_association(&mut self, address: EndpointAddress) {
         // the I/O loop has no use for the application either
-        drop(self.session().remove_association(address));
+        drop(self.session().manage().remove_association(address));
         self.run_until_idle(&mut Progress::new("remove_association"));
     }
 
     /// Remove the association with the outstation at `address` without running the core
     /// afterwards
     pub(crate) fn remove_association_without_running(&mut self, address: EndpointAddress) {
-        drop(self.session().remove_association(address));
+        drop(self.session().manage().remove_association(address));
     }
 
     /// Run the core until it waits, as an I/O loop does after a handle message
@@ -682,7 +687,7 @@ impl<'a> MasterHarness<'a> {
 
     /// Log at `level` from now on
     pub(crate) fn set_decode_level(&mut self, level: DecodeLevel) {
-        self.session().set_decode_level(level);
+        self.session().manage().set_decode_level(level);
     }
 
     /// Feed the core's receive side the link frames `frames`, which must complete input and owe no

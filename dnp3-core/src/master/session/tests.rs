@@ -140,7 +140,8 @@ fn core_configured<A: MasterApplication, S: Completions>(
     config: AssociationConfig,
 ) -> Master<A, S> {
     let mut core = stream_master(master, START.monotonic);
-    core.add_association(OUTSTATION, None, config, app, START.monotonic)
+    core.manage()
+        .add_association(OUTSTATION, None, config, app, START.monotonic)
         .unwrap();
     core
 }
@@ -597,7 +598,7 @@ fn removing_an_association_tells_the_requester_of_a_time_sync_that_failed_to_sta
     let rx = queue_time_sync(&mut session, TimeSyncProcedure::Lan);
 
     assert_eq!(poll(&mut session, START), Polled::Repoll);
-    session.remove_association(OUTSTATION);
+    session.manage().remove_association(OUTSTATION);
     assert_eq!(poll(&mut session, START), Polled::Wait(None));
     assert_eq!(
         rx.try_recv(),
@@ -794,7 +795,8 @@ fn core_with_polls<A: MasterApplication, P: IntoIterator<Item = (ReadRequest, Pe
 ) -> Master<A, TestCompletions> {
     let mut core = core(app);
     for (request, period) in polls {
-        core.add_poll(OUTSTATION, request, period, START.monotonic)
+        core.manage()
+            .add_poll(OUTSTATION, request, period, START.monotonic)
             .unwrap();
     }
     core
@@ -952,6 +954,7 @@ fn a_periodic_poll_that_cannot_be_formatted_never_runs_again() {
     let mut master = core(TaskEvents { events: &events });
     let mut session = master.begin_session(None, START.monotonic);
     let unformattable = session
+        .manage()
         .add_poll(
             OUTSTATION,
             too_large_to_format(),
@@ -961,6 +964,7 @@ fn a_periodic_poll_that_cannot_be_formatted_never_runs_again() {
         .unwrap();
     let (request, other_period) = class0_poll(period);
     session
+        .manage()
         .add_poll(OUTSTATION, request, other_period, START.monotonic)
         .unwrap();
 
@@ -973,6 +977,7 @@ fn a_periodic_poll_that_cannot_be_formatted_never_runs_again() {
         ]
     );
     session
+        .manage()
         .demand_poll(unformattable, failed.monotonic)
         .unwrap();
     assert_eq!(
@@ -1014,6 +1019,7 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
     for address in [1, 2] {
         let address = EndpointAddress::raw(address);
         session
+            .manage()
             .add_association(address, None, time_sync, app(), START.monotonic)
             .unwrap();
         session
@@ -1025,6 +1031,7 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
     }
     let polled = EndpointAddress::raw(3);
     session
+        .manage()
         .add_association(
             polled,
             None,
@@ -1035,6 +1042,7 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
         .unwrap();
     let (request, period) = class0_poll(retry);
     session
+        .manage()
         .add_poll(polled, request, period, START.monotonic)
         .unwrap();
 
@@ -1547,10 +1555,12 @@ fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next
     let mut session = master.begin_session(None, START.monotonic);
     let (request, period) = class0_poll(Duration::from_secs(10));
     session
+        .manage()
         .add_poll(OUTSTATION, request, period, START.monotonic)
         .unwrap();
     let (request, period) = class0_poll(Duration::from_secs(100));
     let demanded = session
+        .manage()
         .add_poll(OUTSTATION, request, period, START.monotonic)
         .unwrap();
     for name in ["active", "first", "second"] {
@@ -1560,7 +1570,10 @@ fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next
     }
     send(&mut session, START);
     assert_eq!(log.take(), [Event::Start(TaskType::UserRead)]);
-    session.demand_poll(demanded, START.monotonic).unwrap();
+    session
+        .manage()
+        .demand_poll(demanded, START.monotonic)
+        .unwrap();
 
     let master = session.end(EndReason::Disabled, after(Duration::from_secs(1)).monotonic);
     assert_eq!(
@@ -1733,6 +1746,7 @@ fn a_dropped_session_ends_at_the_latest_time_the_master_was_given() {
         send(&mut session, after(period));
         let (request, other_period) = class0_poll(Duration::from_secs(100));
         session
+            .manage()
             .add_poll(OUTSTATION, request, other_period, added.monotonic)
             .unwrap();
     }
@@ -1753,6 +1767,7 @@ fn between_sessions_a_request_is_refused_for_no_connection_unless_its_associatio
     let mut master = core(null());
     let other = EndpointAddress::raw(2048);
     master
+        .manage()
         .add_association(
             other,
             None,
@@ -1761,7 +1776,7 @@ fn between_sessions_a_request_is_refused_for_no_connection_unless_its_associatio
             START.monotonic,
         )
         .unwrap();
-    master.remove_association(other);
+    master.manage().remove_association(other);
     let unknown = EndpointAddress::raw(4096);
 
     assert_eq!(
@@ -1785,6 +1800,7 @@ fn add_class0_poll<A: MasterApplication, S: Completions>(
 ) -> PollId {
     let (request, period) = class0_poll(Duration::from_secs(10));
     session
+        .manage()
         .add_poll(address, request, period, START.monotonic)
         .unwrap()
 }
@@ -1797,8 +1813,9 @@ fn a_poll_of_a_removed_association_is_not_found_once_its_address_is_added_again(
     let mut master = core(null());
     let mut session = master.begin_session(None, START.monotonic);
     let stale = add_class0_poll(&mut session, OUTSTATION);
-    session.remove_association(OUTSTATION);
+    session.manage().remove_association(OUTSTATION);
     session
+        .manage()
         .add_association(
             OUTSTATION,
             None,
@@ -1810,11 +1827,11 @@ fn a_poll_of_a_removed_association_is_not_found_once_its_address_is_added_again(
     let current = add_class0_poll(&mut session, OUTSTATION);
 
     assert_eq!(
-        session.demand_poll(stale, START.monotonic),
+        session.manage().demand_poll(stale, START.monotonic),
         Err(PollErrorDetail::NoSuchPoll(stale).into())
     );
     assert_eq!(
-        session.remove_poll(stale),
+        session.manage().remove_poll(stale),
         Err(PollErrorDetail::NoSuchPoll(stale).into())
     );
     // the current poll was neither demanded nor removed
@@ -1822,7 +1839,7 @@ fn a_poll_of_a_removed_association_is_not_found_once_its_address_is_added_again(
         poll(&mut session, START),
         Polled::Wait(Some(after(Duration::from_secs(10)).monotonic))
     );
-    assert_eq!(session.remove_poll(current), Ok(()));
+    assert_eq!(session.manage().remove_poll(current), Ok(()));
 }
 
 // catches a poll found by its serial alone, or by serials numbered per association: the id of one
@@ -1834,6 +1851,7 @@ fn a_poll_id_paired_with_another_association_is_not_found() {
     let mut session = master.begin_session(None, START.monotonic);
     let other = EndpointAddress::raw(2048);
     session
+        .manage()
         .add_association(
             other,
             None,
@@ -1847,7 +1865,7 @@ fn a_poll_id_paired_with_another_association_is_not_found() {
     let wrong = PollId::from_raw_parts(other, id.serial());
 
     assert_eq!(
-        session.demand_poll(wrong, START.monotonic),
+        session.manage().demand_poll(wrong, START.monotonic),
         Err(PollErrorDetail::NoSuchPoll(wrong).into())
     );
     assert_eq!(
@@ -1865,11 +1883,13 @@ fn a_poll_demanded_between_sessions_runs_when_the_next_begins() {
     let mut master: Master<_, TestCompletions> = core(null());
     let (request, period) = class0_poll(Duration::from_secs(100));
     let id = master
+        .manage()
         .add_poll(OUTSTATION, request, period, START.monotonic)
         .unwrap();
-    master.demand_poll(id, START.monotonic).unwrap();
+    master.manage().demand_poll(id, START.monotonic).unwrap();
     let (request, period) = class0_poll(Duration::from_secs(10));
     master
+        .manage()
         .add_poll(OUTSTATION, request, period, START.monotonic)
         .unwrap();
 
@@ -1911,6 +1931,7 @@ fn a_staged_poll_run_offered_again_after_its_poll_is_removed_sends_the_same_requ
     let mut master = core(null());
     let mut session = master.begin_session(None, START.monotonic);
     let id = session
+        .manage()
         .add_poll(
             OUTSTATION,
             two_headers(),
@@ -1921,7 +1942,7 @@ fn a_staged_poll_run_offered_again_after_its_poll_is_removed_sends_the_same_requ
     let due = after(Duration::from_secs(10));
     let first = staged(&mut session, due);
 
-    session.remove_poll(id).unwrap();
+    session.manage().remove_poll(id).unwrap();
     assert_eq!(staged(&mut session, due), first);
 }
 
@@ -2202,7 +2223,7 @@ fn an_association_whose_destination_does_not_fit_the_transport_is_refused() {
         stream_master(&master_config(), START.monotonic);
     let udp: Master<NullHandler, TestCompletions> = udp_master(&master_config(), START.monotonic);
     for (mut core, wrong, fits) in [(stream, peer, None), (udp, None, peer)] {
-        let result = core.add_association(
+        let result = core.manage().add_association(
             OUTSTATION,
             wrong,
             AssociationConfig::quiet(),
@@ -2213,7 +2234,7 @@ fn an_association_whose_destination_does_not_fit_the_transport_is_refused() {
             result.map_err(|err| err.kind()),
             Err(AssociationErrorKind::WrongDestination)
         );
-        let result = core.add_association(
+        let result = core.manage().add_association(
             OUTSTATION,
             fits,
             AssociationConfig::quiet(),
@@ -2237,7 +2258,7 @@ fn a_udp_master_reading_frames_across_datagrams_still_needs_a_socket_address() {
         LinkReadMode::Stream,
         START.monotonic,
     );
-    let result = core.add_association(
+    let result = core.manage().add_association(
         OUTSTATION,
         None,
         AssociationConfig::quiet(),
@@ -2248,7 +2269,7 @@ fn a_udp_master_reading_frames_across_datagrams_still_needs_a_socket_address() {
         result.map_err(|err| err.kind()),
         Err(AssociationErrorKind::WrongDestination)
     );
-    let result = core.add_association(
+    let result = core.manage().add_association(
         OUTSTATION,
         peer,
         AssociationConfig::quiet(),
@@ -2348,6 +2369,7 @@ fn removing_another_association_mid_request_keeps_its_frame_progress() {
     let mut session = master.begin_session(None, START.monotonic);
     let other = EndpointAddress::raw(2048);
     session
+        .manage()
         .add_association(
             other,
             None,
@@ -2359,7 +2381,7 @@ fn removing_another_association_mid_request_keeps_its_frame_progress() {
     let _rx = queue_forty_crobs(&mut session);
     assert!(write_frame(&mut session, START).1);
 
-    assert!(session.remove_association(other).is_some());
+    assert!(session.manage().remove_association(other).is_some());
     let (second, more) = write_frame(&mut session, START);
     // the second segment, sequence 1, neither FIR nor FIN
     assert_eq!((transport_header(&second), more), (0x01, true));
@@ -2485,6 +2507,7 @@ fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outst
     let mut master: Master<_, TestCompletions> = udp_master(&master_config(), START.monotonic);
     let mut session = master.begin_session(None, START.monotonic);
     session
+        .manage()
         .add_association(
             OUTSTATION,
             outstation.socket_addr(),
@@ -2525,6 +2548,7 @@ fn a_udp_unsolicited_confirm_goes_to_the_sender_of_the_response() {
     let mut master: Master<_, TestCompletions> = udp_master(&master_config(), START.monotonic);
     let mut session = master.begin_session(None, START.monotonic);
     session
+        .manage()
         .add_association(
             OUTSTATION,
             configured.socket_addr(),

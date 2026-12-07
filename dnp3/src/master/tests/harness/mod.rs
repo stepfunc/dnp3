@@ -388,7 +388,8 @@ pub(crate) fn ended_by(reason: EndReason) -> TaskError {
     let mut core =
         Master::<NullHandler, PromiseFamily>::stream(&config, setup, LinkErrorMode::Close, now);
     let outstation = endpoint(OUTSTATION);
-    core.add_association(outstation, None, quiet(), null(), now)
+    core.manage()
+        .add_association(outstation, None, quiet(), null(), now)
         .unwrap();
     let mut session = core.begin_session(None, now);
     let (promise, mut reply) = Promise::one_shot();

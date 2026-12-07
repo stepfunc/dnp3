@@ -101,7 +101,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// A master on a stream, such as TCP, TLS or a serial port, whose link layer treats a
     /// malformed frame as `error_mode` says and whose frames may span reads, with `config`'s
     /// address, buffers and parsing, and the associations of `setup` with their polls, whose
-    /// timers start at `now`, logging nothing until [`Self::set_decode_level`]
+    /// timers start at `now`, logging nothing until [`Management::set_decode_level`]
     pub fn stream(
         config: &MasterConfig,
         setup: StreamMasterSetup<A, S>,
@@ -116,7 +116,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// discards malformed frames, since any sender can send one, and treats frames that span
     /// datagrams as `read_mode` says, with `config`'s address, buffers and parsing, and the
     /// associations of `setup` with their polls, whose timers start at `now`, logging nothing
-    /// until [`Self::set_decode_level`]
+    /// until [`Management::set_decode_level`]
     pub fn udp(
         config: &MasterConfig,
         setup: UdpMasterSetup<A, S>,
@@ -147,14 +147,9 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         }
     }
 
-    /// Log what is sent and received at `level` from now on
-    pub fn set_decode_level(&mut self, level: DecodeLevel) {
-        self.stack.set_level(level);
-    }
-
-    /// The level [`Self::set_decode_level`] last set
-    pub fn decode_level(&self) -> DecodeLevel {
-        self.stack.level()
+    /// Manage the master's associations, polls and decode level
+    pub fn manage(&mut self) -> Management<'_, A, S> {
+        Management { master: self }
     }
 
     /// Start communicating once a connection is up at `now`, returning the session that runs the
@@ -230,10 +225,28 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         self.latest = self.latest.max(now);
     }
 
+    /// The length of the fragment the transmission being sent carries, or none for a link status
+    /// request, and how far its frames have got, if one is being sent, and the transport sequence
+    /// number the next frame it formats takes
+    #[cfg(test)]
+    pub(crate) fn formatting(&self) -> (Option<(Option<usize>, Transmission)>, u8) {
+        (self.phase.transmission(), self.stack.next_seq())
+    }
+}
+
+/// The master's associations, its polls and its decode level, which outlive its sessions
+///
+/// [`Master::manage`] returns one between sessions and [`Session::manage`] during one, so code
+/// that adds an association or demands a poll can take it and run in either.
+pub struct Management<'a, A: MasterApplication, S: Completions> {
+    master: &'a mut Master<A, S>,
+}
+
+impl<A: MasterApplication, S: Completions> Management<'_, A, S> {
     /// Add an association with the outstation at `address`, reached at `destination`, at `now`,
     /// unless the master has one with that address. The destination is the outstation's socket
-    /// address on a master built by [`Self::udp`], and `None` on one built by [`Self::stream`],
-    /// which has one peer: another fails with
+    /// address on a master built by [`Master::udp`], and `None` on one built by
+    /// [`Master::stream`], which has one peer: another fails with
     /// [`AssociationErrorKind::WrongDestination`](crate::master::AssociationErrorKind::WrongDestination).
     pub fn add_association(
         &mut self,
@@ -243,46 +256,19 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         app: A,
         now: MonotonicTime,
     ) -> Result<(), AssociationError> {
-        self.saw(now);
+        self.master.saw(now);
         let destination = destination.map_or(PhysAddr::NONE, PhysAddr::from);
-        if !self.stack.reaches(destination) {
+        if !self.master.stack.reaches(destination) {
             return Err(AssociationErrorDetail::WrongDestination(address).into());
         }
         let address = FragmentAddr {
             link: address,
             phys: destination,
         };
-        self.associations.register(address, config, app, now)?;
-        Ok(())
-    }
-
-    /// Add a poll to the association with `address` at `now`. A poll whose READ can't be formatted
-    /// is disabled the first time it runs.
-    pub fn add_poll(
-        &mut self,
-        address: EndpointAddress,
-        request: ReadRequest,
-        period: Period,
-        now: MonotonicTime,
-    ) -> Result<PollId, PollError> {
-        self.saw(now);
-        let request = PollRequest::from(request);
-        let id = self
+        self.master
             .associations
-            .add_poll(address, request, period, now)
-            .map_err(PollErrorDetail::from)?;
-        Ok(id)
-    }
-
-    /// Run the poll with `id` at `now`
-    pub fn demand_poll(&mut self, id: PollId, now: MonotonicTime) -> Result<(), PollError> {
-        self.saw(now);
-        Ok(self.associations.demand_poll(id, now)?)
-    }
-
-    /// Remove the poll with `id`
-    pub fn remove_poll(&mut self, id: PollId) -> Result<(), PollError> {
-        Ok(self.associations.remove_poll(id)?)
+            .register(address, config, app, now)?;
+        Ok(())
     }
 
     /// Remove the association with `address`, failing its queued requests, and return its
@@ -295,26 +281,60 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// nothing the answer carries. Confirms of unsolicited responses, and link-layer replies,
     /// still go out meanwhile
     pub fn remove_association(&mut self, address: EndpointAddress) -> Option<A> {
-        let app = self.associations.remove(address)?;
-        self.phase.remove(address, &mut self.associations);
+        let app = self.master.associations.remove(address)?;
+        self.master
+            .phase
+            .remove(address, &mut self.master.associations);
         Some(app)
     }
 
-    /// The length of the fragment the transmission being sent carries, or none for a link status
-    /// request, and how far its frames have got, if one is being sent, and the transport sequence
-    /// number the next frame it formats takes
-    #[cfg(test)]
-    pub(crate) fn formatting(&self) -> (Option<(Option<usize>, Transmission)>, u8) {
-        (self.phase.transmission(), self.stack.next_seq())
+    /// Add a poll to the association with `address` at `now`. A poll whose READ can't be formatted
+    /// is disabled the first time it runs.
+    pub fn add_poll(
+        &mut self,
+        address: EndpointAddress,
+        request: ReadRequest,
+        period: Period,
+        now: MonotonicTime,
+    ) -> Result<PollId, PollError> {
+        self.master.saw(now);
+        let request = PollRequest::from(request);
+        let id = self
+            .master
+            .associations
+            .add_poll(address, request, period, now)
+            .map_err(PollErrorDetail::from)?;
+        Ok(id)
+    }
+
+    /// Run the poll with `id` at `now`
+    pub fn demand_poll(&mut self, id: PollId, now: MonotonicTime) -> Result<(), PollError> {
+        self.master.saw(now);
+        Ok(self.master.associations.demand_poll(id, now)?)
+    }
+
+    /// Remove the poll with `id`
+    pub fn remove_poll(&mut self, id: PollId) -> Result<(), PollError> {
+        Ok(self.master.associations.remove_poll(id)?)
+    }
+
+    /// Log what is sent and received at `level` from now on
+    pub fn set_decode_level(&mut self, level: DecodeLevel) {
+        self.master.stack.set_level(level);
+    }
+
+    /// The level [`Self::set_decode_level`] last set
+    pub fn decode_level(&self) -> DecodeLevel {
+        self.master.stack.level()
     }
 }
 
 /// A master's communication session, from [`Master::begin_session`] until it ends
 ///
 /// It runs the master: [`Self::poll`] returns the tokens for its reads and writes, the user
-/// requests go through it, and so can the master's own methods. It ends in one of three ways, each
-/// of which fails the task in progress and then the queued requests, first in first out within
-/// each association, the associations in the order of their addresses:
+/// requests go through it, and [`Self::manage`] manages the master meanwhile. It ends in one of
+/// three ways, each of which fails the task in progress and then the queued requests, first in
+/// first out within each association, the associations in the order of their addresses:
 ///
 /// - [`Self::end`] with the reason the connection is gone, such as
 ///   [`EndReason::Disconnected`] for a peer that went away, handing the master back for the next
@@ -404,53 +424,9 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         Ending { guard }
     }
 
-    /// [`Master::add_association`]
-    pub fn add_association(
-        &mut self,
-        address: EndpointAddress,
-        destination: Option<SocketAddr>,
-        config: AssociationConfig,
-        app: A,
-        now: MonotonicTime,
-    ) -> Result<(), AssociationError> {
-        self.master()
-            .add_association(address, destination, config, app, now)
-    }
-
-    /// [`Master::remove_association`]
-    pub fn remove_association(&mut self, address: EndpointAddress) -> Option<A> {
-        self.master().remove_association(address)
-    }
-
-    /// [`Master::add_poll`]
-    pub fn add_poll(
-        &mut self,
-        address: EndpointAddress,
-        request: ReadRequest,
-        period: Period,
-        now: MonotonicTime,
-    ) -> Result<PollId, PollError> {
-        self.master().add_poll(address, request, period, now)
-    }
-
-    /// [`Master::demand_poll`]
-    pub fn demand_poll(&mut self, id: PollId, now: MonotonicTime) -> Result<(), PollError> {
-        self.master().demand_poll(id, now)
-    }
-
-    /// [`Master::remove_poll`]
-    pub fn remove_poll(&mut self, id: PollId) -> Result<(), PollError> {
-        self.master().remove_poll(id)
-    }
-
-    /// [`Master::set_decode_level`]
-    pub fn set_decode_level(&mut self, level: DecodeLevel) {
-        self.master().set_decode_level(level);
-    }
-
-    /// [`Master::decode_level`]
-    pub fn decode_level(&self) -> DecodeLevel {
-        self.guard.decode_level()
+    /// Manage the master's associations, polls and decode level during the session
+    pub fn manage(&mut self) -> Management<'_, A, S> {
+        self.master().manage()
     }
 
     /// Read `request` from the outstation at `address`, delivering its measurements to the
@@ -717,6 +693,12 @@ impl<A: MasterApplication, S: Completions> core::fmt::Debug for Session<'_, A, S
 impl<A: MasterApplication, S: Completions> core::fmt::Debug for Ending<'_, A, S> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Ending").finish_non_exhaustive()
+    }
+}
+
+impl<A: MasterApplication, S: Completions> core::fmt::Debug for Management<'_, A, S> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Management").finish_non_exhaustive()
     }
 }
 
