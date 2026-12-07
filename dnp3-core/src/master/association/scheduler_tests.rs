@@ -32,7 +32,7 @@
 //! association ahead of it in line with ready work of the same kind (user or automatic). A time
 //! sync that fails to start takes its association's turn.
 //!
-//! The model is written from these rules, not from `association.rs`, and shares no code with the
+//! The model is written from these rules, not from `associations.rs`, and shares no code with the
 //! scheduler; examples at the end of this file check the model's own rules. The harness completes
 //! each task as the session does, through the tasks' own completion calls, so that plumbing is
 //! part of what is tested rather than of the oracle.
@@ -57,19 +57,36 @@ use alloc::collections::VecDeque;
 use proptest::prelude::*;
 use scursor::WriteCursor;
 
-use super::*;
+use super::associations::*;
+
+use super::AssociationConfig;
 use crate::app::format::write::start_response;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
+use crate::app::parse::parser::Response;
+use crate::app::EventClasses;
+use crate::app::Iin;
+use crate::app::RetryStrategy;
+use crate::app::Timestamp;
 use crate::app::{ControlField, Iin1, Iin2, Period, ResponseFunction};
+use crate::app::{Sequence, Timeout};
+use crate::link::EndpointAddress;
 use crate::master::completion::Complete;
+use crate::master::error::PollErrorDetail;
 use crate::master::error::{TaskError, TaskErrorDetail};
+use crate::master::extract::Delivered;
+use crate::master::poll::PollId;
 use crate::master::request::ReadRequest;
+use crate::master::request::{Classes, TimeSyncProcedure};
 use crate::master::session::read::ReadOutcome;
+use crate::master::tasks::auto::AutoTask;
 use crate::master::tasks::read::SingleReadTask;
+use crate::master::tasks::{AssociationTask, ReadTask, Task};
 use crate::master::tasks::{NonReadDone, NonReadStep, NonReadTask, SolicitedTask};
 use crate::master::test_fixtures::{fragment_addr, Slot, TestCompletions, TestSink};
+use crate::master::MasterApplication;
 use crate::master::{NoReader, ReadHandler};
+use crate::util::clock::{MonotonicTime, Now};
 use crate::util::test_support::WallClockBound;
 use core::num::NonZeroUsize;
 use core::time::Duration;

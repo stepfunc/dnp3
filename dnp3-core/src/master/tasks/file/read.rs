@@ -6,13 +6,18 @@
 
 use super::*;
 use crate::app::file::*;
+use crate::app::format::write::HeaderWriter;
+use crate::app::parse::free_format::FreeFormatVariation;
+use crate::app::parse::parser::ObjectHeader;
 use crate::app::parse::parser::Response;
 use crate::app::FunctionCode;
 use crate::master::completion::{Complete, Completions};
+use crate::master::error::TaskErrorDetail;
 use crate::master::file::{BlockNumber, FileErrorDetail};
 use crate::master::tasks::file::directory::{DirectoryReader, DirectoryResult};
 use crate::master::tasks::{NonReadTask, ResponseTask, SolicitedTask, Step, Task};
 use crate::master::TaskType;
+use crate::master::{AuthKey, FileCredentials, FileHandle};
 use crate::master::{FileAction, FileMode, FileReadConfig, FileReader, MasterApplication};
 use alloc::boxed::Box;
 use alloc::string::String;

@@ -14,9 +14,6 @@ use crate::master::error::TaskErrorDetail;
 use crate::master::{HeaderInfo, ReadHandler, ReadType};
 use crate::util::skipped::Skipped;
 
-#[rustfmt::skip]
-mod generated;
-
 /// Pass the measurements of a processable response to a handler, between its fragment callbacks
 pub(crate) async fn extract_measurements<H: ReadHandler>(
     read_type: ReadType,
