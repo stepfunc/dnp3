@@ -70,9 +70,7 @@ impl<A: MasterApplication> MasterTask<A> {
         io: &mut PhysLayer,
         identity: Option<LinkIdentity>,
     ) -> RunError {
-        let session = self
-            .core
-            .begin_session(identity, self.driver.now_monotonic());
+        let session = self.core.begin_session(identity, self.driver.clock().now());
         self.driver.run(io, session).await
     }
 

@@ -74,9 +74,9 @@ impl<A: MasterApplication> Driver<A> {
         self.messages.listener()
     }
 
-    /// The time to pass the core's lifecycle and management calls
-    pub(super) fn now_monotonic(&self) -> MonotonicTime {
-        self.clock.now()
+    /// The clock the driver passes the core's times from
+    pub(super) fn clock(&self) -> TokioClock {
+        self.clock
     }
 
     /// Receive and process the next handle message while there is no session, at the time it's
@@ -138,11 +138,6 @@ impl<A: MasterApplication> Driver<A> {
         Ok(())
     }
 
-    /// The time to pass the core
-    fn now(&self) -> Now {
-        self.clock.read()
-    }
-
     /// Poll `session` and do what it asks: write what it offers, take the handle messages already
     /// queued at a task boundary, or wait, and then act on what ended the wait
     async fn step(
@@ -150,7 +145,7 @@ impl<A: MasterApplication> Driver<A> {
         io: &mut PhysLayer,
         session: &mut Session<'_, A>,
     ) -> Result<(), RunError> {
-        let wake = match session.poll(self.now()) {
+        let wake = match session.poll(self.clock.read()) {
             Output::Transmit { tx, .. } => return self.transmit(io, tx).await,
             // tasks that keep ending without a write or a wait never reach the wait's handle
             // messages, so take the ones already queued here
@@ -168,7 +163,7 @@ impl<A: MasterApplication> Driver<A> {
             // the time is read as the receive side hands the input over, before it's parsed and
             // logged, so the time a response arrived, which a time sync measures a round trip
             // with, doesn't include the time taken to parse it
-            Wake::Input(input) => input.handle(self.now()).await,
+            Wake::Input(input) => input.handle(self.clock.read()).await,
         }
         Ok(())
     }
