@@ -70,9 +70,10 @@ impl<A: MasterApplication> MasterTask<A> {
         io: &mut PhysLayer,
         identity: Option<LinkIdentity>,
     ) -> RunError {
-        let Self { core, driver } = self;
-        let session = core.begin_session(identity, driver.now_monotonic());
-        driver.run(io, session).await
+        let session = self
+            .core
+            .begin_session(identity, self.driver.now_monotonic());
+        self.driver.run(io, session).await
     }
 
     /// Process received master messages while there is no session

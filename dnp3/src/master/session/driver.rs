@@ -84,10 +84,11 @@ impl<A: MasterApplication> Driver<A> {
     }
 
     /// Run `session` until an error or a shutdown stops it, then end it: fail the task in progress
-    /// with what stopped it, then the queued requests, and return it, unless the task's callbacks
-    /// requested shutdown. Then fail the handles' queued requests before the associations', which
-    /// fail with `Shutdown`, an order that holds when this future runs to completion, and return
-    /// the shutdown, so the connection doesn't retry
+    /// with what stopped it, then the queued requests, and return it, unless a shutdown is pending
+    /// once the task has failed (requested by a handle, or by the task's callbacks). Then fail the
+    /// handles' queued requests before the associations', which fail with `Shutdown`, an order
+    /// that holds when this future runs to completion, and return the shutdown, so the connection
+    /// doesn't retry
     pub(super) async fn run(
         &mut self,
         io: &mut PhysLayer,
