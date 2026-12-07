@@ -18,7 +18,7 @@
 //! time, so a check made from one side only (`>` for `!=`) fails quickly. Strings are printable
 //! ASCII of up to 63 bytes or up to 15 arbitrary characters, so empty and non-ASCII strings are
 //! common; other fields are any value, so the g70v7 file type is rarely `Directory` or `File`
-//! (their wire values are pinned in `mod.rs`). g70v5 has no field to corrupt. The properties
+//! (their wire values are pinned in `tests.rs`). g70v5 has no field to corrupt. The properties
 //! don't produce bytes left over inside the declared length or a truncated object, and the user
 //! name never overflows the g70v2 password offset; `parser.rs` and the example below cover those.
 

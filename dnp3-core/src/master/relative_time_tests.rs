@@ -12,8 +12,8 @@
 //! Generated: any order of CTOs (synchronized or not, counts 0 to 2, both widths), g2v3 and g4v3
 //! (0 to 3 objects, both widths), g50v1 (counts 0 to 2, both widths), and g1v2 and g30v1 ranges
 //! with a one-byte start and stop, with times at the 48-bit boundary. Not generated: bytes that
-//! fail to parse (see the malformed tests in `extract.rs`), two-byte ranges, time delays (g52)
-//! and other count-and-prefix variations.
+//! fail to parse (see the malformed tests in `extract/response.rs`), two-byte ranges, time delays
+//! (g52) and other count-and-prefix variations.
 //!
 //! The fixed cases pin the responses the read and unsolicited tests share, and a synchronized
 //! CTO plus an offset that reaches the maximum time exactly, which the property reaches in most
