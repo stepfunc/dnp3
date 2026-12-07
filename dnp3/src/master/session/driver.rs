@@ -239,31 +239,27 @@ impl<A: MasterApplication> Driver<A> {
         }
     }
 
-    /// Write the transmission whose first bytes `tx` offers
+    /// Write the transmission whose first bytes `tx` offers. A write can block on a peer that
+    /// stops reading. Unlike the outstation's, it can't process other handle messages: the
+    /// transmission borrows the core, and with it the associations they update. Biased, so a
+    /// shutdown already requested writes nothing. One race covers all the bytes of a transmission,
+    /// a link-layer reply that goes ahead of it included: they only continue what was formatted,
+    /// and never reach the scheduler. The core formatted and logged the first frame before this
+    /// race, so a shutdown requested from the task's start callback leaves TX logs of a frame
+    /// never written. A written frame starts the core's timers, which read no wall time
     async fn transmit(
         &mut self,
         io: &mut PhysLayer,
         tx: Transmit<'_, Core<A>>,
     ) -> Result<(), RunError> {
-        // a write can block on a peer that stops reading. Unlike the outstation's, it can't process
-        // other handle messages: the transmission borrows the core, and with it the associations
-        // they update. Biased, so a shutdown already requested writes nothing. One race covers all
-        // the bytes of a transmission, a link-layer reply that goes ahead of it included: they
-        // only continue what was formatted, and never reach the scheduler. The core formatted and
-        // logged the first frame before this race, so a shutdown requested from the task's start
-        // callback leaves TX logs of a frame never written. A written frame starts the core's
-        // timers, which read no wall time
-        let level = self.physical;
         let clock = self.clock;
-        let write_result = tokio::select! {
+        tokio::select! {
             biased;
-            _ = self.messages.wait_for_shutdown() => {
-                return Err(RunError::Stop(StopReason::Shutdown));
+            _ = self.messages.wait_for_shutdown() => Err(StopReason::Shutdown.into()),
+            res = write_frames(io, self.physical, move || Now::new(clock.now(), None), tx) => {
+                Ok(res?)
             }
-            res = write_frames(io, level, move || Now::new(clock.now(), None), tx) => res,
-        };
-        write_result?;
-        Ok(())
+        }
     }
 
     /// Process the handle messages queued now without waiting, during `session`, each at the time

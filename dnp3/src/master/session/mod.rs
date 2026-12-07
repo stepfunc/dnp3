@@ -10,3 +10,5 @@
 
 mod driver;
 pub(crate) mod task;
+#[cfg(test)]
+mod tests;
