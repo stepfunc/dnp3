@@ -4,8 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::driver::token::PollOutcome;
 use core::future::Future;
+use core::mem::DropGuard;
 
 use tracing::Span;
 
@@ -29,15 +29,15 @@ use crate::util::clock::{MonotonicTime, Now};
 ///
 /// It has no clock: your I/O code passes the time into each call.
 ///
-/// It communicates in sessions: [`Self::begin_session`] when a connection is up, and
-/// [`Self::end_session`] or [`Self::abandon`] when it's gone. Between sessions, and before the
-/// first, it sends nothing, discards what is read and waits with no deadline. Beginning a session
-/// while one is open ends that one first.
+/// It communicates in sessions: [`Self::begin_session`], when a connection is up, returns the
+/// [`Session`] that runs the outstation until it's dropped, when the connection is gone. Between
+/// sessions, and before the first, nothing is sent or read, while [`Self::manage`] still reaches
+/// the database and the decode level.
 ///
 /// Dropping the future of [`Input::handle`] while it awaits a callback leaves the core to recover
 /// at its next poll, which logs a warning, resets the session's protocol state and re-arms the
 /// database, but doesn't reset the stack: input it already received survives, and the receive
-/// side yields it next. I/O code that wants that input gone ends or abandons the session.
+/// side yields it next. I/O code that wants that input gone drops the session.
 /// The master's core drops its task in progress instead.
 pub struct Outstation<A: OutstationApplication, D: DatabaseAccess> {
     phase: Phase,
@@ -45,8 +45,6 @@ pub struct Outstation<A: OutstationApplication, D: DatabaseAccess> {
     stack: Stack,
     ctx: SessionContext<A, D>,
     span: ConfirmSpan,
-    /// whether a session is open
-    online: bool,
 }
 
 impl<A: OutstationApplication, D: DatabaseAccess> core::fmt::Debug for Outstation<A, D> {
@@ -57,7 +55,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> core::fmt::Debug for Outstatio
 
 impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
     /// An outstation over `database`, reaching its master over `transport`, whose timers start at
-    /// `now`, logging nothing until [`Self::set_decode_level`]
+    /// `now`, logging nothing until [`Management::set_decode_level`]
     ///
     /// Constructing it never takes the database's access: the limit on the headers a READ selects,
     /// which a deferred READ also holds, was read when the database was prepared.
@@ -84,80 +82,133 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
             ),
             ctx: SessionContext::new(config, remote, db, max_read_selection, application, now),
             span: ConfirmSpan::none(),
-            online: false,
         }
     }
 
-    /// Log what is sent and received at `level` from now on
-    pub fn set_decode_level(&mut self, level: DecodeLevel) {
-        self.stack.set_level(level);
+    /// Manage the outstation's database and decode level
+    pub fn manage(&mut self) -> Management<'_, A, D> {
+        Management { outstation: self }
     }
 
-    /// Start a communication session with `master`, or the configured master if `None`: the link
-    /// address it accepts requests from (unless it responds to any master) and sends unsolicited
-    /// responses and link status requests to.
+    /// Start a communication session with `master`, or the configured master if `None`, once a
+    /// connection is up, returning the session that runs the outstation until it's dropped. The
+    /// master is the link address the session accepts requests from (unless the outstation
+    /// responds to any master) and sends unsolicited responses and link status requests to.
     ///
-    /// It drops any transmission staged in an earlier session, even one whose bytes weren't all
-    /// written, and anything received in one, so none continues to another master. A session
-    /// still open is ended first, as [`Self::end_session`] ends it. Otherwise it doesn't touch the
-    /// database: ending or abandoning the last session re-armed it, and taking its lock here would
-    /// make a session start wait behind an application's transaction.
-    pub fn begin_session(&mut self, master: Option<EndpointAddress>) {
-        // building the outstation, and ending or abandoning a session, leave it reset
-        if self.online {
-            self.end_session();
-        }
+    /// The session starts with nothing staged or received and the transport sequence starting
+    /// over. It doesn't touch the database: the end of the last session re-armed it, and taking
+    /// its lock here would make a session start wait behind an application's transaction.
+    pub fn begin_session(&mut self, master: Option<EndpointAddress>) -> Session<'_, A, D> {
+        // building the outstation, and ending a session, leave it reset
         self.ctx.destination.link = master.unwrap_or(self.ctx.config.master_address);
-        self.online = true;
+        Session {
+            guard: DropGuard::new(self, Self::end_session),
+        }
     }
 
-    /// End the session, whose connection ended: forget its protocol state, what was received and
-    /// the reply to it, and the transport sequence, and re-arm the database, so events sent but
-    /// not confirmed are sent again in the next session. The outstation has nothing to report, so
-    /// unlike the master's, it needs no reason.
-    pub fn end_session(&mut self) {
-        self.reset_session();
-        self.ctx.reset_database();
-        self.online = false;
-    }
-
-    /// Drop the session, as when its connection is replaced or its I/O loop dropped. The outstation
-    /// has nothing to report, so this is [`Self::end_session`]: the two names match the master's,
-    /// whose `abandon` differs
-    pub fn abandon(&mut self) {
-        self.end_session();
-    }
-
-    /// Reset what a session uses: the phase, the staged responses, the transport sequence, what
-    /// was received and the reply to it, and the session state
-    fn reset_session(&mut self) {
+    /// End the session of a dropped [`Session`]: forget its protocol state, the transmission it
+    /// staged, even one whose bytes weren't all written, what was received and the reply to it,
+    /// and the transport sequence, and re-arm the database, so events sent but not confirmed are
+    /// sent again in the next session
+    fn end_session(&mut self) {
         self.phase.reset();
         self.slots.clear();
         self.stack.reset(None);
-        self.ctx.state.reset();
+        self.ctx.reset();
         self.span = ConfirmSpan::none();
     }
 
     /// The confirm the core waits for, if any
     #[cfg(test)]
-    pub(super) fn confirm_wait_info(&self) -> Option<ConfirmWaitInfo> {
+    fn confirm_wait_info(&self) -> Option<ConfirmWaitInfo> {
         self.phase.confirm_wait_info()
     }
 
     /// Where the staged transmission has got, if one is staged, and the transport sequence number
     /// the next frame it formats takes
     #[cfg(test)]
-    pub(super) fn formatting(&self) -> (Option<Transmission>, u8) {
+    fn formatting(&self) -> (Option<Transmission>, u8) {
         (self.phase.transmission(), self.stack.next_seq())
     }
 }
 
-impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
+/// The outstation's database and decode level, which outlive its sessions
+///
+/// [`Outstation::manage`] returns one between sessions and [`Session::manage`] during one.
+pub struct Management<'a, A: OutstationApplication, D: DatabaseAccess> {
+    outstation: &'a mut Outstation<A, D>,
+}
+
+impl<A: OutstationApplication, D: DatabaseAccess> Management<'_, A, D> {
+    /// Log what is sent and received at `level` from now on
+    pub fn set_decode_level(&mut self, level: DecodeLevel) {
+        self.outstation.stack.set_level(level);
+    }
+}
+
+/// The outstation's database, changed without telling anyone: during a session, the outstation
+/// sees a change at its next poll
+impl<A: OutstationApplication, D: DatabaseAccess> DatabaseAccess for Management<'_, A, D> {
+    fn with_database<R>(&mut self, func: impl FnOnce(&mut Database) -> R) -> R {
+        self.outstation.ctx.db.with_database(func)
+    }
+}
+
+/// An outstation's communication session, from [`Outstation::begin_session`] until it's dropped
+///
+/// It runs the outstation: [`Self::poll`] returns the tokens for its reads and writes, and
+/// [`Self::manage`] reaches the database and decode level meanwhile. Dropping it ends the session:
+/// the outstation forgets the session's protocol state, the transmission it staged, even one whose
+/// bytes weren't all written, what was received and the reply to it, and the transport sequence,
+/// and re-arms the database, so events sent but not confirmed are sent again in the next session.
+/// The outstation has nothing to report when a session ends, so unlike the master's, its session
+/// takes no reason.
+#[must_use = "dropping a session ends it"]
+pub struct Session<'a, A: OutstationApplication, D: DatabaseAccess> {
+    guard: Guard<'a, A, D>,
+}
+
+/// The outstation a [`Session`] holds, which ends the session when it's dropped
+type Guard<'a, A, D> = DropGuard<&'a mut Outstation<A, D>, fn(&mut Outstation<A, D>)>;
+
+impl<A: OutstationApplication, D: DatabaseAccess> Session<'_, A, D> {
     /// Run the outstation's pending work at `now` and return what to do next: write or wait. See
     /// the [module documentation](crate::driver) for what your I/O code does with each. It always
     /// transmits or waits.
-    pub fn poll(&mut self, now: Now) -> Output<'_, Self> {
-        <Self as Core>::poll(self, now)
+    pub fn poll(&mut self, now: Now) -> Output<'_, Outstation<A, D>> {
+        <Outstation<A, D> as Core>::poll(&mut self.guard, now)
+    }
+
+    /// Manage the outstation's database and decode level during the session
+    pub fn manage(&mut self) -> Management<'_, A, D> {
+        self.guard.manage()
+    }
+}
+
+/// What tests look at inside the outstation a session runs
+#[cfg(test)]
+impl<A: OutstationApplication, D: DatabaseAccess> Session<'_, A, D> {
+    /// The confirm the core waits for, if any
+    pub(super) fn confirm_wait_info(&self) -> Option<ConfirmWaitInfo> {
+        self.guard.confirm_wait_info()
+    }
+
+    /// Where the staged transmission has got, if one is staged, and the transport sequence number
+    /// the next frame it formats takes
+    pub(super) fn formatting(&self) -> (Option<Transmission>, u8) {
+        self.guard.formatting()
+    }
+}
+
+impl<A: OutstationApplication, D: DatabaseAccess> core::fmt::Debug for Session<'_, A, D> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Session").finish_non_exhaustive()
+    }
+}
+
+impl<A: OutstationApplication, D: DatabaseAccess> core::fmt::Debug for Management<'_, A, D> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Management").finish_non_exhaustive()
     }
 }
 
@@ -168,10 +219,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> Core for Outstation<A, D> {
 
     fn parts(&mut self) -> (&mut Stack, &Span) {
         (&mut self.stack, &self.span.span)
-    }
-
-    fn online(&self) -> bool {
-        self.online
     }
 
     /// After the last bytes of a transmission, commit it, which arms the timers that start when a
@@ -199,12 +246,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Core for Outstation<A, D> {
     /// processed. The core keeps that span, and brings it in step with the awaited confirm at each
     /// poll: a wait that a write begins or that input ends changes it at the next poll, so a
     /// confirm wait has one span, from the first poll during the wait to the first poll after it.
-    ///
-    /// Between sessions, it waits with no deadline, and its receive side discards what is read.
     fn poll(&mut self, now: Now) -> Output<'_, Self> {
-        if !self.online {
-            return Output::new(self, PollOutcome::Wait(None));
-        }
         self.ctx.enter(now.monotonic);
         self.span.update(self.phase.confirm_wait_info());
         let outcome = self.span.span.in_scope(|| {
@@ -213,14 +255,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> Core for Outstation<A, D> {
         });
         self.span.update(self.phase.confirm_wait_info());
         Output::new(self, outcome)
-    }
-}
-
-/// The outstation's database, changed without telling anyone: the outstation sees a change at its
-/// next `poll`
-impl<A: OutstationApplication, D: DatabaseAccess> DatabaseAccess for Outstation<A, D> {
-    fn with_database<R>(&mut self, func: impl FnOnce(&mut Database) -> R) -> R {
-        self.ctx.db.with_database(func)
     }
 }
 
@@ -266,8 +300,9 @@ impl ConfirmSpan {
 
 impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, Outstation<A, D>> {
     /// Process the input that arrived at `now`, staging any response to be returned by the next
-    /// [`Outstation::poll`], in the span of the confirm the core awaits, if any. Input comes
-    /// only out of the receive side, which `poll` offers only once nothing is staged.
+    /// [`Session::poll`], in the span of the confirm the core awaits, if any. Input comes
+    /// only out of the receive side, which `poll` offers only during a session, once nothing is
+    /// staged.
     ///
     /// The input is taken when the future is first polled, so dropping the future before then
     /// leaves it ready. Dropping it mid-await leaves the phase in flight, so the next `poll`

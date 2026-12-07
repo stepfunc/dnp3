@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::future::Future;
-use std::mem::DropGuard;
 use std::sync::Arc;
 
 use dnp3_core::outstation::database::{Database, PreparedDatabase};
@@ -26,6 +25,9 @@ use crate::util::shutdown::ShutdownListener;
 
 /// The core the driver runs, over the database its handles share
 pub(super) type Core<A> = Outstation<A, SilentDatabase>;
+
+/// A session of the core the driver runs
+pub(super) type Session<'a, A> = dnp3_core::outstation::Session<'a, A, SilentDatabase>;
 
 /// Thin Tokio driver wiring [`Outstation`] to a [`PhysLayer`] and [`DatabaseHandle`].
 pub(crate) struct OutstationTask<A: OutstationApplication> {
@@ -85,8 +87,7 @@ impl<A: OutstationApplication> OutstationTask<A> {
             decode_level,
         } = setup;
         let clock = TokioClock::new();
-        let mut core = Outstation::new(&config, transport, database, application, clock.now());
-        core.set_decode_level(decode_level.core());
+        let core = Outstation::new(&config, transport, database, application, clock.now());
         Self {
             core,
             driver: Driver::new(
@@ -121,8 +122,8 @@ impl<A: OutstationApplication> OutstationTask<A> {
     /// Run the outstation task asynchronously until a `RunError` occurs, with `master` as in
     /// [`Self::run_until`].
     ///
-    /// Cancel-safe: dropping this future abandons the session, which tears down exactly as
-    /// returning from it does.
+    /// Cancel-safe: dropping this future drops the session, which ends it exactly as returning
+    /// from it does.
     pub(crate) async fn run(
         &mut self,
         io: &mut PhysLayer,
@@ -145,20 +146,15 @@ impl<A: OutstationApplication> OutstationTask<A> {
         master: Option<EndpointAddress>,
         cancel: C,
     ) -> Result<R, RunError> {
-        self.core.begin_session(master);
-        // the session ends however the run does: an error, the cancellation, or the run dropped
-        let mut task = DropGuard::new(self, Self::abandon);
-        let OutstationTask { core, driver } = &mut *task;
-        driver.run(io, core, cancel).await
+        let OutstationTask { core, driver } = self;
+        // the session ends however the run does, when it drops: an error, the cancellation, or the
+        // run dropped
+        let session = core.begin_session(master);
+        driver.run(io, session, cancel).await
     }
 
     /// Process received outstation messages while idle without a session.
     pub(crate) async fn process_next_message(&mut self) -> Result<(), StopReason> {
         self.driver.next_message().await
-    }
-
-    fn abandon(&mut self) {
-        // Re-arm, don't clear: unconfirmed events return to Unselected for re-delivery.
-        self.core.abandon();
     }
 }

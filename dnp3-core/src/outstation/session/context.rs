@@ -25,8 +25,9 @@ pub(super) struct SessionContext<A: OutstationApplication, D: DatabaseAccess> {
     pub(super) config: SessionConfig,
     pub(super) parse_options: ParseOptions,
     /// Where unsolicited responses and link status requests go, read for each of their frames.
-    /// Its link address changes only when a communication session begins, which drops any staged
-    /// transmission, so a transmission's frames all go to the same place
+    /// Its link address changes only when a communication session begins, and the end of the
+    /// session before dropped any staged transmission, so a transmission's frames all go to the
+    /// same place
     pub(super) destination: FragmentAddr,
     pub(super) state: SessionState,
     pub(super) keep_alive: KeepAlive,

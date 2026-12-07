@@ -7,8 +7,8 @@
 //! A synchronous harness over [`Outstation`], run only through its entry points
 //!
 //! The test owns a [`TestOutstation`], a core with the tests' mock application, and a
-//! [`CoreHarness`] borrows it for a session, as an I/O loop does. Dropping the harness ends the
-//! session, after which the next harness begins another.
+//! [`CoreHarness`] holds the [`Session`] it begins, as an I/O loop does. Dropping the harness drops
+//! the session, which ends it, after which the next harness begins another.
 //!
 //! The harness frames each request fragment into link frames from the master and feeds them to the
 //! core's receive side, as an I/O loop reading them would, and records what the core transmits in
@@ -49,7 +49,7 @@ use core::time::Duration;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::core::Outstation;
+use super::core::{Outstation, Session};
 use crate::app::control::CommandStatus;
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
 use crate::driver::token::{Input, Output};
@@ -152,7 +152,7 @@ impl TestOutstation {
             application,
             start,
         );
-        core.set_decode_level(level);
+        core.manage().set_decode_level(level);
         let largest = config
             .solicited_buffer_size
             .value()
@@ -181,9 +181,8 @@ impl TestOutstation {
     /// time, run until it waits, so whatever the outstation sends at startup is there to expect.
     /// Dropping the harness ends the session, as a lost connection does
     pub(crate) fn begin(&mut self) -> CoreHarness<'_> {
-        self.core.begin_session(None);
         let mut harness = CoreHarness {
-            core: &mut self.core,
+            session: self.core.begin_session(None),
             application_data: &self.application_data,
             control_statuses: &self.control_statuses,
             requests_from_idle: &self.requests_from_idle,
@@ -216,8 +215,8 @@ impl TestOutstation {
 
 /// A session of a [`TestOutstation`] and its test clock
 pub(crate) struct CoreHarness<'a> {
-    /// the core, whose session the harness ends when it drops
-    core: &'a mut Outstation<MockOutstationApplication, Database>,
+    /// the session, which ends when the harness drops
+    session: Session<'a, MockOutstationApplication, Database>,
     pub(crate) application_data: &'a Mutex<ApplicationData>,
     control_statuses: &'a ControlStatuses,
     requests_from_idle: &'a AtomicBool,
@@ -259,15 +258,15 @@ pub(crate) fn request_frames(
     fragment_frames(LinkRole::Master, source, destination, seq, fragment)
 }
 
-/// Poll `core` at `now`, which must have nothing to send, and feed its receive side `bytes` read
+/// Poll `session` at `now`, which must have nothing to send, and feed its receive side `bytes` read
 /// from `source`, until it yields input or has read them all without any
 pub(super) fn read_input<'a, A: OutstationApplication, D: DatabaseAccess>(
-    core: &'a mut Outstation<A, D>,
+    session: &'a mut Session<'_, A, D>,
     now: Now,
     bytes: &[u8],
     source: PhysAddr,
 ) -> Option<Input<'a, Outstation<A, D>>> {
-    let Output::Wait { receive, .. } = core.poll(now) else {
+    let Output::Wait { receive, .. } = session.poll(now) else {
         panic!("the outstation had something to send before the bytes arrived");
     };
     feed(receive, bytes, source)
@@ -341,7 +340,7 @@ impl CoreHarness<'_> {
         loop {
             let now = read_clock(self.application_data);
             progress.poll_at(now);
-            let Output::Wait { receive, .. } = self.core.poll(at(now)) else {
+            let Output::Wait { receive, .. } = self.session.poll(at(now)) else {
                 panic!("the outstation had something to send before the frames arrived");
             };
             let (input, rest) = feed_raw(receive, bytes, self.source.phys, &mut replies)
@@ -383,7 +382,7 @@ impl CoreHarness<'_> {
     /// Change the database without notifying the core, as its own accesses don't, then run the core
     /// until it waits, as an I/O loop woken by the change would
     pub(crate) fn transaction<R, F: FnOnce(&mut Database) -> R>(&mut self, func: F) -> R {
-        let result = self.core.with_database(func);
+        let result = self.session.manage().with_database(func);
         self.run_until_idle(&mut Progress::new("transaction"));
         result
     }
@@ -435,7 +434,7 @@ impl CoreHarness<'_> {
             if self.frames.is_empty() {
                 progress.poll_at(now);
             }
-            match self.core.poll(at(now)) {
+            match self.session.poll(at(now)) {
                 Output::Wait { deadline, .. } => {
                     assert!(
                         self.frames.is_empty(),
@@ -681,11 +680,11 @@ impl CoreHarness<'_> {
     }
 }
 
-/// Dropping the harness ends its session, as a lost connection does. A test examines everything
-/// the outstation sent and every callback it made, unless it already failed
+/// Dropping the harness ends its session, as a lost connection does, when the session drops after
+/// these checks: ending it makes no callback and sends nothing. A test examines everything the
+/// outstation sent and every callback it made, unless it already failed
 impl Drop for CoreHarness<'_> {
     fn drop(&mut self) {
-        self.core.end_session();
         if std::thread::panicking() {
             return;
         }

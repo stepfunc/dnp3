@@ -30,12 +30,6 @@ pub(crate) trait Core: Sized {
     /// The core's stack, and the span the receive side logs in
     fn parts(&mut self) -> (&mut Stack, &Span);
 
-    /// Whether the core processes what is read. Bytes read while it doesn't are discarded unparsed.
-    /// A core that lends its tokens only while it communicates always does
-    fn online(&self) -> bool {
-        true
-    }
-
     /// The frame the last poll offered was written at `now`. Returns true while the transmission
     /// has frames left; after its last frame, commits it.
     fn frame_written(&mut self, now: Now) -> bool;
@@ -194,10 +188,8 @@ pub struct Receive<'a, C>(Input<'a, C>);
 impl<'a, C: Role> Receive<'a, C> {
     /// What the receive side does next: write a link-layer reply, then hand over input that is
     /// ready, then process the frames read so far, which may need a reply or complete an input, and
-    /// read once none remain. While the core doesn't process input, it only reads.
+    /// read once none remain.
     pub fn step(self) -> ReceiveStep<'a, C> {
-        // an offline core holds nothing to parse: it goes offline with its stack reset, and
-        // `Read::received` discards what is read while it's offline
         let Receive(Input(core)) = self;
         let (stack, span) = core.parts();
         let level = stack.level();
@@ -278,15 +270,12 @@ impl<'a, C: Role> Read<'a, C> {
 
     /// `count` bytes from `source` were read into [`Self::space`]. Reading nothing changes nothing,
     /// and a count larger than the space is logged and ignored, which correct I/O code can't cause,
-    /// so it doesn't end the session. While the core doesn't process input, the bytes are
-    /// discarded, changing neither what the stack received nor where it came from.
+    /// so it doesn't end the session.
     pub fn received(self, count: usize, source: PhysAddr) -> Receive<'a, C> {
         let Read(core) = self;
-        if core.online() {
-            let (stack, span) = core.parts();
-            if let Err(err) = stack.receiver().received(count, source) {
-                span.in_scope(|| tracing::error!("ignoring a read of {count} bytes: {err}"));
-            }
+        let (stack, span) = core.parts();
+        if let Err(err) = stack.receiver().received(count, source) {
+            span.in_scope(|| tracing::error!("ignoring a read of {count} bytes: {err}"));
         }
         Receive(Input(core))
     }

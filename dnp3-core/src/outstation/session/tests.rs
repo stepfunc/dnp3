@@ -43,7 +43,7 @@ use crate::app::{BufferSize, FunctionCode, RequestHeader, Sequence, Timeout};
 use crate::driver::token::{Input, Output, Transmit};
 use crate::link::{test_data, EndpointAddress};
 use crate::outstation::config::OutstationConfig;
-use crate::outstation::session::core::Outstation;
+use crate::outstation::session::core::{Management, Outstation, Session};
 use crate::outstation::session::core_harness::{read_input, request_frames};
 use crate::outstation::session::state::ConfirmWaitInfo;
 use crate::outstation::traits::{OperateType, OutstationApplication, RestartDelay};
@@ -155,9 +155,9 @@ impl OutstationApplication for RecordingInfo {
     }
 }
 
-/// Feed `request` to the core's receive side, which must yield it, at the time on `clock`
+/// Feed `request` to the session's receive side, which must yield it, at the time on `clock`
 fn read_request<'a, A: OutstationApplication, D: DatabaseAccess>(
-    core: &'a mut Outstation<A, D>,
+    session: &'a mut Session<'_, A, D>,
     clock: &TestClock,
     request: Request<'_>,
 ) -> Input<'a, Outstation<A, D>> {
@@ -167,29 +167,29 @@ fn read_request<'a, A: OutstationApplication, D: DatabaseAccess>(
         &mut TransportSequence::default(),
         request.data,
     );
-    read_input(core, clock.now(), &frames, request.source.phys).expect("the request")
+    read_input(session, clock.now(), &frames, request.source.phys).expect("the request")
 }
 
-/// Feed `request` to the core's receive side, and handle it in a single poll without a Tokio
+/// Feed `request` to the session's receive side, and handle it in a single poll without a Tokio
 /// runtime
 fn run_sync_input<A: OutstationApplication, D: DatabaseAccess>(
-    core: &mut Outstation<A, D>,
+    session: &mut Session<'_, A, D>,
     clock: &TestClock,
     request: Request<'_>,
 ) {
-    let input = read_request(core, clock, request);
+    let input = read_request(session, clock, request);
     let fut = pin!(input.handle(clock.now()));
     assert!(matches!(poll_once(fut), Poll::Ready(())));
 }
 
-/// Write every frame of the fragment the core sends next, returning the fragment
+/// Write every frame of the fragment the session sends next, returning the fragment
 fn send_expect_fragment<A: OutstationApplication, D: DatabaseAccess>(
-    core: &mut Outstation<A, D>,
+    session: &mut Session<'_, A, D>,
     clock: &TestClock,
 ) -> Vec<u8> {
     let mut fragment = Vec::new();
     loop {
-        let Output::Transmit { tx, .. } = core.poll(clock.now()) else {
+        let Output::Transmit { tx, .. } = session.poll(clock.now()) else {
             panic!("expected staged fragment");
         };
         let (header, data) = response_segment(&tx);
@@ -238,20 +238,20 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
         info.clone(),
         clock.monotonic(),
     );
-    core.begin_session(None);
+    let mut session = core.begin_session(None);
 
     assert!(matches!(
-        core.poll(clock.now()),
+        session.poll(clock.now()),
         Output::Wait { deadline: None, .. }
     ));
 
     // READ class 1 (g60v2, qualifier 0x06), seq 0 -> stages a response requiring confirm.
     let read_class_1 = [0xC0, 0x01, 60, 2, 0x06];
-    run_sync_input(&mut core, &clock, input_fragment(&read_class_1));
+    run_sync_input(&mut session, &clock, input_fragment(&read_class_1));
 
     // Drop `Transmit` without calling `sent` (a write that never completed, without `reset`).
     let first = {
-        let Output::Transmit { tx, .. } = core.poll(clock.now()) else {
+        let Output::Transmit { tx, .. } = session.poll(clock.now()) else {
             panic!("expected staged response");
         };
         outbound_fragment(&tx)
@@ -259,13 +259,14 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
     assert_eq!(&first[..4], &[0xE0, 0x81, 0x80, 0x00]);
 
     // Confirm wait was not entered, and the Class 1 event is still written into the response.
-    assert_eq!(core.confirm_wait_info(), None);
+    assert_eq!(session.confirm_wait_info(), None);
     assert_eq!(
         info.take(),
         vec![InfoEvent::RequestFromIdle(FunctionCode::Read, 0)]
     );
     assert!(
-        !core
+        !session
+            .manage()
             .with_database(|db| db.get_events_info())
             .unwritten_classes
             .class1
@@ -274,7 +275,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
     // The next `poll` offers the same response. Its write completes at `t2`, so `sent` arms the
     // deadline from `t2`.
     clock.advance(Duration::from_secs(1));
-    let Output::Transmit { tx, .. } = core.poll(clock.now()) else {
+    let Output::Transmit { tx, .. } = session.poll(clock.now()) else {
         panic!("expected the staged response again");
     };
     assert_eq!(outbound_fragment(&tx), first);
@@ -282,14 +283,14 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
     commit(tx, clock.now());
 
     assert_eq!(
-        core.confirm_wait_info(),
+        session.confirm_wait_info(),
         Some(ConfirmWaitInfo::Solicited(Sequence::new(0)))
     );
     assert_eq!(info.take(), vec![InfoEvent::EnterSolWait(0)]);
 
     let expected_deadline = t2.saturating_add(Duration::from_secs(5));
     assert!(
-        matches!(core.poll(clock.now()), Output::Wait { deadline: Some(d), .. } if d == expected_deadline)
+        matches!(session.poll(clock.now()), Output::Wait { deadline: Some(d), .. } if d == expected_deadline)
     );
 }
 
@@ -348,20 +349,20 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
         info.clone(),
         clock.monotonic(),
     );
-    core.begin_session(None);
+    let mut session = core.begin_session(None);
 
     // READ class 1 from a UDP master
     let master = FragmentAddr {
         link: MASTER,
         phys: udp_peer(2),
     };
-    run_sync_input(&mut core, &clock, fragment_from(master, &READ_CLASS_1));
+    run_sync_input(&mut session, &clock, fragment_from(master, &READ_CLASS_1));
     assert_eq!(
         info.take(),
         vec![InfoEvent::RequestFromIdle(FunctionCode::Read, 0)]
     );
 
-    let Output::Transmit { tx, .. } = core.poll(clock.now()) else {
+    let Output::Transmit { tx, .. } = session.poll(clock.now()) else {
         panic!("expected the first frame");
     };
     let first = offered(&tx);
@@ -369,19 +370,19 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
 
     // the write of the middle frame doesn't complete
     let middle = {
-        let Output::Transmit { tx, .. } = core.poll(clock.now()) else {
+        let Output::Transmit { tx, .. } = session.poll(clock.now()) else {
             panic!("expected the middle frame");
         };
         offered(&tx)
     };
     clock.advance(Duration::from_secs(1));
-    let Output::Transmit { tx, .. } = core.poll(clock.now()) else {
+    let Output::Transmit { tx, .. } = session.poll(clock.now()) else {
         panic!("expected the middle frame again");
     };
     assert_eq!(offered(&tx), middle);
     assert!(commit(tx, clock.now()).is_some());
 
-    let Output::Transmit { tx, .. } = core.poll(clock.now()) else {
+    let Output::Transmit { tx, .. } = session.poll(clock.now()) else {
         panic!("expected the last frame");
     };
     let last = offered(&tx);
@@ -393,7 +394,7 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
     // FIR with sequence 0, sequence 1, FIN with sequence 2
     assert_eq!([first.0[10], middle.0[10], last.0[10]], [0x40, 0x01, 0x82]);
     assert_eq!([first.1, middle.1, last.1], [master.phys; 3]);
-    let Output::Wait { deadline, .. } = core.poll(clock.now()) else {
+    let Output::Wait { deadline, .. } = session.poll(clock.now()) else {
         panic!("expected the confirm wait");
     };
     assert_eq!(
@@ -416,17 +417,17 @@ fn every_frame_of_a_solicited_response_goes_to_the_master_that_asked() {
         NullApplication,
         clock.monotonic(),
     );
-    core.begin_session(None);
+    let mut session = core.begin_session(None);
     let asked = FragmentAddr {
         link: EndpointAddress::raw(5),
         phys: udp_peer(2),
     };
-    run_sync_input(&mut core, &clock, fragment_from(asked, &READ_CLASS_1));
+    run_sync_input(&mut session, &clock, fragment_from(asked, &READ_CLASS_1));
 
     let to_asked = (asked.link.raw_value().to_le_bytes().to_vec(), asked.phys);
     // three offers, so a response that restarts fails here instead of running on
     for continues in [true, true, false] {
-        let Output::Transmit { tx, .. } = core.poll(clock.now()) else {
+        let Output::Transmit { tx, .. } = session.poll(clock.now()) else {
             panic!("expected the next frame");
         };
         let (frame, phys) = offered(&tx);
@@ -435,11 +436,11 @@ fn every_frame_of_a_solicited_response_goes_to_the_master_that_asked() {
     }
 }
 
-// catches a `begin_session` that doesn't reset first, so a transmission half written in one session
-// continues in the next with its old transport sequence; one that keeps the earlier master; and a
-// destination that loses the remote the core was built with
+// catches a dropped session that doesn't end, or an end that doesn't reset, so a transmission half
+// written in one session continues in the next with its old transport sequence; a `begin_session`
+// that keeps the earlier master; and a destination that loses the remote the core was built with
 #[test]
-fn begin_session_drops_a_half_written_transmission_and_starts_with_the_new_master() {
+fn a_session_after_a_dropped_one_drops_its_half_written_transmission_and_has_the_new_master() {
     let _bound = WallClockBound::new();
     let clock = TestClock::new();
     let mut config = base_config();
@@ -453,31 +454,32 @@ fn begin_session_drops_a_half_written_transmission_and_starts_with_the_new_maste
         NullApplication,
         clock.monotonic(),
     );
-    core.begin_session(None);
+    let mut session = core.begin_session(None);
 
     // a READ from a UDP master waits behind the null unsolicited response, whose confirm times out,
     // so the null unsolicited response is due again; then the first frame of the response is
     // written
     assert_eq!(
-        send_expect_fragment(&mut core, &clock),
+        send_expect_fragment(&mut session, &clock),
         [0xF0, 0x82, 0x82, 0x00]
     );
     let master = FragmentAddr {
         link: MASTER,
         phys: udp_peer(2),
     };
-    run_sync_input(&mut core, &clock, fragment_from(master, &READ_CLASS_1));
+    run_sync_input(&mut session, &clock, fragment_from(master, &READ_CLASS_1));
     clock.advance(Duration::from_secs(5));
-    let Output::Transmit { tx, .. } = core.poll(clock.now()) else {
+    let Output::Transmit { tx, .. } = session.poll(clock.now()) else {
         panic!("expected the first frame");
     };
     assert!(commit(tx, clock.now()).is_some());
 
     let new_master = EndpointAddress::raw(2);
-    core.begin_session(Some(new_master));
+    drop(session);
+    let mut session = core.begin_session(Some(new_master));
 
     // the null unsolicited response to the new master, with the first transport sequence
-    let Output::Transmit { tx, .. } = core.poll(clock.now()) else {
+    let Output::Transmit { tx, .. } = session.poll(clock.now()) else {
         panic!("expected the null unsolicited response");
     };
     let (frame, destination) = offered(&tx);
@@ -520,43 +522,43 @@ fn multi_fragment_continuation_updates_confirm_wait() {
         NullApplication,
         clock.monotonic(),
     );
-    core.begin_session(None);
+    let mut session = core.begin_session(None);
 
     // READ class 1 (seq 0) spans two fragments because 35 g2v2 events exceed 249 bytes.
     let read_class_1 = [0xC0, 0x01, 60, 2, 0x06];
-    run_sync_input(&mut core, &clock, input_fragment(&read_class_1));
-    let frag0 = send_expect_fragment(&mut core, &clock);
+    run_sync_input(&mut session, &clock, input_fragment(&read_class_1));
+    let frag0 = send_expect_fragment(&mut session, &clock);
     assert_eq!(&frag0[..4], &[0xA0, 0x81, 0x82, 0x00]); // FIR=1, FIN=0, CON=1, seq=0, CLASS_1
     assert_eq!(
-        core.confirm_wait_info(),
+        session.confirm_wait_info(),
         Some(ConfirmWaitInfo::Solicited(Sequence::new(0)))
     );
 
     // Confirm fragment 0 -> stages continuation fragment 1 (seq 1, FIN=1, CON=1) with updated ecsn.
-    run_sync_input(&mut core, &clock, input_fragment(&[0xC0, 0x00]));
+    run_sync_input(&mut session, &clock, input_fragment(&[0xC0, 0x00]));
     assert_eq!(
-        core.confirm_wait_info(),
+        session.confirm_wait_info(),
         Some(ConfirmWaitInfo::Solicited(Sequence::new(1)))
     );
 
     // No input can arrive while the continuation is staged: the receive side that yields input is
     // offered only once nothing is.
-    let frag1 = send_expect_fragment(&mut core, &clock);
+    let frag1 = send_expect_fragment(&mut session, &clock);
     assert_eq!(&frag1[..4], &[0x61, 0x81, 0x80, 0x00]); // FIR=0, FIN=1, CON=1, seq=1
 
     // A duplicate Confirm(0) must be ignored (ecsn is already 1), not double-confirming fragment 0.
-    run_sync_input(&mut core, &clock, input_fragment(&[0xC0, 0x00]));
+    run_sync_input(&mut session, &clock, input_fragment(&[0xC0, 0x00]));
     assert_eq!(
-        core.confirm_wait_info(),
+        session.confirm_wait_info(),
         Some(ConfirmWaitInfo::Solicited(Sequence::new(1)))
     );
 
     // A repeat READ re-stages fragment 1 and keeps ecsn = 1 aligned with the published header.
-    run_sync_input(&mut core, &clock, input_fragment(&read_class_1));
-    let resent = send_expect_fragment(&mut core, &clock);
+    run_sync_input(&mut session, &clock, input_fragment(&read_class_1));
+    let resent = send_expect_fragment(&mut session, &clock);
     assert_eq!(resent, frag1);
     assert_eq!(
-        core.confirm_wait_info(),
+        session.confirm_wait_info(),
         Some(ConfirmWaitInfo::Solicited(Sequence::new(1)))
     );
 }
@@ -583,26 +585,26 @@ fn static_final_continuation_fragment_does_not_hold_confirm_wait() {
         NullApplication,
         clock.monotonic(),
     );
-    core.begin_session(None);
+    let mut session = core.begin_session(None);
 
     // READ class 0 (60 g30v1 points = 300 bytes) spans two static-only fragments.
     run_sync_input(
-        &mut core,
+        &mut session,
         &clock,
         input_fragment(&[0xC0, 0x01, 60, 1, 0x06]),
     );
-    let frag0 = send_expect_fragment(&mut core, &clock);
+    let frag0 = send_expect_fragment(&mut session, &clock);
     assert_eq!(&frag0[..4], &[0xA0, 0x81, 0x80, 0x00]); // FIR=1, FIN=0, CON=1, seq=0
 
     // Confirm fragment 0 -> stages final static fragment (FIR=0, FIN=1, CON=0, seq=1) with no wait.
-    run_sync_input(&mut core, &clock, input_fragment(&[0xC0, 0x00]));
-    assert_eq!(core.confirm_wait_info(), None);
+    run_sync_input(&mut session, &clock, input_fragment(&[0xC0, 0x00]));
+    assert_eq!(session.confirm_wait_info(), None);
 
-    let frag1 = send_expect_fragment(&mut core, &clock);
+    let frag1 = send_expect_fragment(&mut session, &clock);
     assert_eq!(&frag1[..4], &[0x41, 0x81, 0x80, 0x00]); // FIR=0, FIN=1, CON=0, seq=1
-    assert_eq!(core.confirm_wait_info(), None);
+    assert_eq!(session.confirm_wait_info(), None);
     assert!(matches!(
-        core.poll(clock.now()),
+        session.poll(clock.now()),
         Output::Wait { deadline: None, .. }
     ));
 }
@@ -643,32 +645,33 @@ fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {
         PendingAttrApp,
         clock.monotonic(),
     );
-    core.begin_session(None);
+    let mut session = core.begin_session(None);
 
     // Complete NULL unsolicited, enable Class 1 unsolicited, and enter UnsolConfirmWait(1)
     // with the Class 1 event in the Written state (`!unwritten_classes.class1`).
-    let null_unsol = send_expect_fragment(&mut core, &clock);
+    let null_unsol = send_expect_fragment(&mut session, &clock);
     assert_eq!(null_unsol, [0xF0, 0x82, 0x82, 0x00]);
-    run_sync_input(&mut core, &clock, input_fragment(&[0xD0, 0x00]));
+    run_sync_input(&mut session, &clock, input_fragment(&[0xD0, 0x00]));
 
     // ENABLE_UNSOLICITED class 1 (g60v2, qualifier 0x06), seq 0.
     run_sync_input(
-        &mut core,
+        &mut session,
         &clock,
         input_fragment(&[0xC0, 0x14, 60, 2, 0x06]),
     );
-    let enable_resp = send_expect_fragment(&mut core, &clock);
+    let enable_resp = send_expect_fragment(&mut session, &clock);
     assert_eq!(enable_resp, [0xC0, 0x81, 0x82, 0x00]);
 
     // Unsolicited event response (seq 1) moves the Class 1 event out of unwritten.
-    let event_unsol = send_expect_fragment(&mut core, &clock);
+    let event_unsol = send_expect_fragment(&mut session, &clock);
     assert_eq!(&event_unsol[..4], &[0xF1, 0x82, 0x80, 0x00]);
     assert_eq!(
-        core.confirm_wait_info(),
+        session.confirm_wait_info(),
         Some(ConfirmWaitInfo::Unsolicited(Sequence::new(1)))
     );
     assert!(
-        !core
+        !session
+            .manage()
             .with_database(|db| db.get_events_info())
             .unwritten_classes
             .class1
@@ -678,7 +681,7 @@ fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {
     // then drop the future mid-await.
     let write_attr = [0xC1, 0x02, 0, 246, 0x00, 0x00, 0x00, 0x01, 2, b'h', b'i'];
     {
-        let input = read_request(&mut core, &clock, input_fragment(&write_attr));
+        let input = read_request(&mut session, &clock, input_fragment(&write_attr));
         let fut = pin!(input.handle(clock.now()));
         assert!(matches!(poll_once(fut), Poll::Pending));
     }
@@ -686,17 +689,18 @@ fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {
     // Before recovery runs: DB still holds the unconfirmed event as Written (not yet reset),
     // and `phase` is `InFlight` (`confirm_wait_info()` is `None`).
     assert!(
-        !core
+        !session
+            .manage()
             .with_database(|db| db.get_events_info())
             .unwritten_classes
             .class1
     );
-    assert_eq!(core.confirm_wait_info(), None);
+    assert_eq!(session.confirm_wait_info(), None);
 
     // `poll` recovers, resets DB (restoring the Class 1 event), and stages a fresh
     // unsolicited response carrying the restored event (seq 2).
     let expected_event_payload = [2, 1, 0x28, 1, 0, 0, 0, 0x81];
-    let recovered_unsol = send_expect_fragment(&mut core, &clock);
+    let recovered_unsol = send_expect_fragment(&mut session, &clock);
     assert_eq!(&recovered_unsol[..4], &[0xF2, 0x82, 0x80, 0x00]);
     assert_eq!(&recovered_unsol[4..], &expected_event_payload);
 }
@@ -754,32 +758,32 @@ fn input_dropped_during_an_operate_clears_the_repeat_history() {
         app.clone(),
         clock.monotonic(),
     );
-    core.begin_session(None);
+    let mut session = core.begin_session(None);
 
     let select = control_request(0, FunctionCode::Select);
-    run_sync_input(&mut core, &clock, input_fragment(&select));
+    run_sync_input(&mut session, &clock, input_fragment(&select));
     assert_eq!(
-        send_expect_fragment(&mut core, &clock)[..4],
+        send_expect_fragment(&mut session, &clock)[..4],
         [0xC0, 0x81, 0x80, 0x00]
     );
     assert_eq!(app.selects.get(), 1);
 
     {
         let operate = control_request(1, FunctionCode::Operate);
-        let input = read_request(&mut core, &clock, input_fragment(&operate));
+        let input = read_request(&mut session, &clock, input_fragment(&operate));
         let fut = pin!(input.handle(clock.now()));
         assert!(poll_once(fut).is_pending());
     }
 
-    run_sync_input(&mut core, &clock, input_fragment(&select));
+    run_sync_input(&mut session, &clock, input_fragment(&select));
     assert_eq!(app.selects.get(), 2);
 }
 
-// catches an abandoned session that leaves the database as it was: an event sent but not
-// confirmed would stay written, so the session that replaces it wouldn't advertise it or send it
-// again before a READ
+// catches a dropped session that leaves the database as it was, as one that doesn't end, or an end
+// that doesn't re-arm the database, would: an event sent but not confirmed would stay written, so
+// the session that replaces it wouldn't advertise it or send it again before a READ
 #[test]
-fn abandoning_a_session_re_arms_an_event_sent_but_not_confirmed() {
+fn dropping_a_session_re_arms_an_event_sent_but_not_confirmed() {
     let _bound = WallClockBound::new();
     let clock = TestClock::new();
     let mut db = new_db();
@@ -791,31 +795,32 @@ fn abandoning_a_session_re_arms_an_event_sent_but_not_confirmed() {
         NullApplication,
         clock.monotonic(),
     );
-    core.begin_session(None);
-    let unwritten = |core: &mut Outstation<NullApplication, Database>| {
-        core.with_database(|db| db.get_events_info())
+    let mut session = core.begin_session(None);
+    let unwritten = |manage: &mut Management<'_, NullApplication, Database>| {
+        manage
+            .with_database(|db| db.get_events_info())
             .unwritten_classes
             .class1
     };
     // READ class 1 (g60v2, qualifier 0x06), whose response carries the event and awaits a confirm
     run_sync_input(
-        &mut core,
+        &mut session,
         &clock,
         input_fragment(&[0xC0, 0x01, 60, 2, 0x06]),
     );
-    send_expect_fragment(&mut core, &clock);
+    send_expect_fragment(&mut session, &clock);
     assert_eq!(
-        core.confirm_wait_info(),
+        session.confirm_wait_info(),
         Some(ConfirmWaitInfo::Solicited(Sequence::new(0)))
     );
-    assert!(!unwritten(&mut core));
+    assert!(!unwritten(&mut session.manage()));
 
-    core.abandon();
+    drop(session);
 
-    assert!(unwritten(&mut core));
+    assert!(unwritten(&mut core.manage()));
 }
 
-// catches a session end that keeps a selection whose timeout hasn't started yet: the I/O loop ends
+// catches a session end that keeps a selection whose timeout hasn't started yet: the I/O loop drops
 // the session when a connection ends, which can come before the next poll starts the selection, so
 // an OPERATE on the next connection would match it (and here run an operate that never finishes)
 #[test]
@@ -828,58 +833,25 @@ fn a_session_end_right_after_a_select_ends_its_selection() {
         StuckOperate::default(),
         clock.monotonic(),
     );
-    core.begin_session(None);
+    let mut session = core.begin_session(None);
 
     run_sync_input(
-        &mut core,
+        &mut session,
         &clock,
         input_fragment(&control_request(0, FunctionCode::Select)),
     );
-    core.end_session();
-    core.begin_session(None);
+    drop(session);
+    let mut session = core.begin_session(None);
 
     run_sync_input(
-        &mut core,
+        &mut session,
         &clock,
         input_fragment(&control_request(1, FunctionCode::Operate)),
     );
     // the CROB echoed with status NO_SELECT (2)
     assert_eq!(
-        send_expect_fragment(&mut core, &clock),
+        send_expect_fragment(&mut session, &clock),
         [0xC1, 0x81, 0x80, 0x00, 12, 1, 0x17, 1, 0, 0x03, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2]
-    );
-}
-
-// catches an outstation that sends between sessions: the null unsolicited response it owes at
-// the start of a session, offered before the first session or after one ended
-#[test]
-fn an_outstation_without_a_session_sends_nothing_and_waits_without_a_deadline() {
-    let _bound = WallClockBound::new();
-    let clock = TestClock::new();
-    let mut config = base_config();
-    config.unsolicited = true;
-    let mut core = Outstation::new(
-        &config,
-        OutstationTransport::stream(LinkErrorMode::Close),
-        PreparedDatabase::new(new_db()),
-        NullApplication,
-        clock.monotonic(),
-    );
-    let waits_without_a_deadline = |core: &mut Outstation<NullApplication, Database>,
-                                    clock: &TestClock| {
-        matches!(core.poll(clock.now()), Output::Wait { deadline: None, .. })
-    };
-    assert!(waits_without_a_deadline(&mut core, &clock), "after new");
-
-    core.begin_session(None);
-    assert!(
-        matches!(core.poll(clock.now()), Output::Transmit { .. }),
-        "the null unsolicited response of a session"
-    );
-    core.end_session();
-    assert!(
-        waits_without_a_deadline(&mut core, &clock),
-        "after end_session"
     );
 }
 
@@ -916,8 +888,8 @@ fn core_runs_a_borrowed_application_that_is_not_send() {
             app,
             clock.monotonic(),
         );
-        core.begin_session(None);
-        run_sync_input(&mut core, &clock, input_fragment(&[0xC0, 0x0D]));
+        let mut session = core.begin_session(None);
+        run_sync_input(&mut session, &clock, input_fragment(&[0xC0, 0x0D]));
     }
     assert_eq!(restarts.get(), 1);
     assert_eq!(log, ["cold restart"]);
@@ -937,8 +909,8 @@ fn input_future_fits_its_budget() {
         NullApplication,
         clock.monotonic(),
     );
-    core.begin_session(None);
-    let input = read_request(&mut core, &clock, input_fragment(&[0xC0, 0x01]));
+    let mut session = core.begin_session(None);
+    let input = read_request(&mut session, &clock, input_fragment(&[0xC0, 0x01]));
     let fut = input.handle(clock.now());
     let size = core::mem::size_of_val(&fut);
     assert!(size <= HANDLE_INPUT_FUTURE_BUDGET, "{size} bytes");

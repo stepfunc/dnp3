@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use dnp3_core::driver::{LinkIdentity, MonotonicTime, Now, Output, ReceiveStep};
 use dnp3_core::outstation::database::{Database, PreparedDatabase};
-use dnp3_core::outstation::{Outstation, OutstationTransport};
+use dnp3_core::outstation::{Outstation, OutstationTransport, Session};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
 use super::task::{OutstationSetup, OutstationTask};
@@ -76,10 +76,10 @@ impl TestClock {
     }
 }
 
-/// Feed `data` from the master to `destination` in a single frame to the core's receive side,
+/// Feed `data` from the master to `destination` in a single frame to the session's receive side,
 /// which must yield it, and handle it in a single poll
 fn run_sync_input<A: OutstationApplication, D: DatabaseAccess>(
-    core: &mut Outstation<A, D>,
+    session: &mut Session<'_, A, D>,
     clock: &TestClock,
     destination: u16,
     data: &[u8],
@@ -92,7 +92,7 @@ fn run_sync_input<A: OutstationApplication, D: DatabaseAccess>(
         data,
     );
     let mut bytes = &frame[..];
-    let Output::Wait { mut receive, .. } = core.poll(clock.now()) else {
+    let Output::Wait { mut receive, .. } = session.poll(clock.now()) else {
         panic!("the outstation had something to send before the request arrived");
     };
     let input = loop {
@@ -117,22 +117,22 @@ fn run_sync_input<A: OutstationApplication, D: DatabaseAccess>(
 
 /// Feed `data` from the master to the outstation
 fn input_fragment<A: OutstationApplication, D: DatabaseAccess>(
-    core: &mut Outstation<A, D>,
+    session: &mut Session<'_, A, D>,
     clock: &TestClock,
     data: &[u8],
 ) {
-    run_sync_input(core, clock, OUTSTATION, data);
+    run_sync_input(session, clock, OUTSTATION, data);
 }
 
-/// Write every frame of the fragment the core sends next, which must go to the master, returning
-/// the fragment
+/// Write every frame of the fragment the session sends next, which must go to the master,
+/// returning the fragment
 fn send_expect_fragment<A: OutstationApplication, D: DatabaseAccess>(
-    core: &mut Outstation<A, D>,
+    session: &mut Session<'_, A, D>,
     clock: &TestClock,
 ) -> Vec<u8> {
     let mut fragment = Vec::new();
     loop {
-        let Output::Transmit { tx, .. } = core.poll(clock.now()) else {
+        let Output::Transmit { tx, .. } = session.poll(clock.now()) else {
             panic!("expected staged fragment");
         };
         let frame = tx.chunk().bytes();
@@ -341,12 +341,12 @@ impl OutstationApplication for ReentrantCallbacks {
 }
 
 fn exchange_ok<A: OutstationApplication, D: DatabaseAccess>(
-    core: &mut Outstation<A, D>,
+    session: &mut Session<'_, A, D>,
     clock: &TestClock,
     req: &[u8],
 ) {
-    input_fragment(core, clock, req);
-    let resp = send_expect_fragment(core, clock);
+    input_fragment(session, clock, req);
+    let resp = send_expect_fragment(session, clock);
     assert!(
         resp.len() >= 4 && resp[3] == 0x00,
         "unexpected response or non-zero IIN2: {resp:02X?}"
@@ -390,34 +390,34 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
         callbacks,
         clock.monotonic(),
     );
-    core.begin_session(None);
+    let mut session = core.begin_session(None);
 
     // 1. NULL unsolicited -> timeout -> second NULL -> confirm.
-    assert_eq!(send_expect_fragment(&mut core, &clock)[1], 0x82);
+    assert_eq!(send_expect_fragment(&mut session, &clock)[1], 0x82);
     clock.advance(Duration::from_secs(2));
-    assert_eq!(send_expect_fragment(&mut core, &clock)[1], 0x82);
-    input_fragment(&mut core, &clock, &[0xD1, 0x00]);
+    assert_eq!(send_expect_fragment(&mut session, &clock)[1], 0x82);
+    input_fragment(&mut session, &clock, &[0xD1, 0x00]);
 
     // 2. DELAY_MEASURE, WRITE g50v1, COLD_RESTART, WARM_RESTART, IMMEDIATE_FREEZE.
-    exchange_ok(&mut core, &clock, &[0xC0, 0x17]);
+    exchange_ok(&mut session, &clock, &[0xC0, 0x17]);
     exchange_ok(
-        &mut core,
+        &mut session,
         &clock,
         &[0xC1, 0x02, 50, 1, 0x07, 0x01, 0, 0, 0, 0, 0, 0],
     );
-    exchange_ok(&mut core, &clock, &[0xC2, 0x0D]);
-    exchange_ok(&mut core, &clock, &[0xC3, 0x0E]);
-    exchange_ok(&mut core, &clock, &[0xC4, 0x07, 20, 0, 0x06]);
+    exchange_ok(&mut session, &clock, &[0xC2, 0x0D]);
+    exchange_ok(&mut session, &clock, &[0xC3, 0x0E]);
+    exchange_ok(&mut session, &clock, &[0xC4, 0x07, 20, 0, 0x06]);
 
     // 3. WRITE analog deadband g34v1, ASSIGN_CLASS, WRITE device attr, WRITE IIN1.7=0.
     exchange_ok(
-        &mut core,
+        &mut session,
         &clock,
         &[0xC5, 0x02, 34, 1, 0x00, 0x00, 0x00, 5, 0],
     );
-    exchange_ok(&mut core, &clock, &[0xC6, 0x16, 60, 2, 0x06, 1, 0, 0x06]);
+    exchange_ok(&mut session, &clock, &[0xC6, 0x16, 60, 2, 0x06, 1, 0, 0x06]);
     exchange_ok(
-        &mut core,
+        &mut session,
         &clock,
         &[
             0xC7,
@@ -433,20 +433,20 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
             b'k',
         ],
     );
-    exchange_ok(&mut core, &clock, &[0xC8, 0x02, 80, 1, 0x00, 7, 7, 0]);
+    exchange_ok(&mut session, &clock, &[0xC8, 0x02, 80, 1, 0x00, 7, 7, 0]);
 
     // 4. SELECT + OPERATE g12v1.
     let crob = [12, 1, 0x17, 1, 0, 0x03, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let mut select_req = vec![0xC9, 0x03];
     select_req.extend_from_slice(&crob);
-    exchange_ok(&mut core, &clock, &select_req);
+    exchange_ok(&mut session, &clock, &select_req);
 
     let mut operate_req = vec![0xCA, 0x04];
     operate_req.extend_from_slice(&crob);
-    exchange_ok(&mut core, &clock, &operate_req);
+    exchange_ok(&mut session, &clock, &operate_req);
 
     // 5. Broadcast RECORD_CURRENT_TIME.
-    run_sync_input(&mut core, &clock, BROADCAST, &[0xCB, 0x18]);
+    run_sync_input(&mut session, &clock, BROADCAST, &[0xCB, 0x18]);
 
     // 6. Class 1 event -> READ -> wrong seq, unexpected unsol confirm, expected confirm.
     db.transaction(|db| {
@@ -456,10 +456,10 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
             UpdateOptions::default(),
         );
     });
-    exchange_ok(&mut core, &clock, &[0xCC, 0x01, 60, 2, 0x06]);
-    input_fragment(&mut core, &clock, &[0xCD, 0x00]);
-    input_fragment(&mut core, &clock, &[0xDC, 0x00]);
-    input_fragment(&mut core, &clock, &[0xCC, 0x00]);
+    exchange_ok(&mut session, &clock, &[0xCC, 0x01, 60, 2, 0x06]);
+    input_fragment(&mut session, &clock, &[0xCD, 0x00]);
+    input_fragment(&mut session, &clock, &[0xDC, 0x00]);
+    input_fragment(&mut session, &clock, &[0xCC, 0x00]);
 
     // 7. Second event -> READ -> interrupt with new request -> READ -> confirm timeout.
     db.transaction(|db| {
@@ -469,11 +469,11 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
             UpdateOptions::default(),
         );
     });
-    exchange_ok(&mut core, &clock, &[0xCD, 0x01, 60, 2, 0x06]);
-    exchange_ok(&mut core, &clock, &[0xCE, 0x18]);
-    exchange_ok(&mut core, &clock, &[0xCF, 0x01, 60, 2, 0x06]);
+    exchange_ok(&mut session, &clock, &[0xCD, 0x01, 60, 2, 0x06]);
+    exchange_ok(&mut session, &clock, &[0xCE, 0x18]);
+    exchange_ok(&mut session, &clock, &[0xCF, 0x01, 60, 2, 0x06]);
     clock.advance(Duration::from_secs(2));
-    assert!(matches!(core.poll(clock.now()), Output::Wait { .. }));
+    assert!(matches!(session.poll(clock.now()), Output::Wait { .. }));
 
     let expected: BTreeSet<&'static str> = [
         "processing_delay_ms",

@@ -18,7 +18,7 @@ use dnp3_core::driver::{
 use tokio::sync::Notify;
 use tokio::task::coop::consume_budget;
 
-use super::task::Core;
+use super::task::{Core, Session};
 use crate::decode::DecodeLevel;
 use crate::outstation::messages::OutstationMessage;
 use crate::outstation::OutstationApplication;
@@ -96,8 +96,9 @@ impl Driver {
         self.messages.close_and_drain().await;
     }
 
-    /// Run a session of `core` until an error, or until `replaced` resolves while no input is
-    /// being handled, and return what it resolved to
+    /// Run `session` until an error, or until `replaced` resolves while no input is being
+    /// handled, and return what it resolved to. The session ends when this returns, or is
+    /// dropped, after `replaced` drops
     ///
     /// Writes and waits stay cancellable by `replaced` and by stop messages, while input the
     /// receive side yields is handled outside the race and always finishes before the session
@@ -106,7 +107,7 @@ impl Driver {
     pub(super) async fn run<A: OutstationApplication, R, C: Future<Output = R>>(
         &mut self,
         io: &mut PhysLayer,
-        core: &mut Core<A>,
+        mut session: Session<'_, A>,
         replaced: C,
     ) -> Result<R, RunError> {
         let mut replaced = pin!(replaced);
@@ -115,7 +116,7 @@ impl Driver {
             let input = tokio::select! {
                 biased;
                 val = replaced.as_mut() => return Ok(val),
-                res = self.step(io, core) => res?,
+                res = self.step(io, &mut session) => res?,
             };
             if let Some(input) = input {
                 input.handle(now(self.clock)).await;
@@ -126,22 +127,22 @@ impl Driver {
         }
     }
 
-    /// Poll `core` and do what it asks: write what it offers, or wait and act on what ended the
+    /// Poll `session` and do what it asks: write what it offers, or wait and act on what ended the
     /// wait, returning the input the receive side yielded, if any, for the caller to handle
     async fn step<'a, A: OutstationApplication>(
         &mut self,
         io: &mut PhysLayer,
-        core: &'a mut Core<A>,
+        session: &'a mut Session<'_, A>,
     ) -> Result<Option<Input<'a, Core<A>>>, RunError> {
         // a level changed while a transmission was written applies from the next one
-        core.set_decode_level(self.decode_level.core());
+        session.manage().set_decode_level(self.decode_level.core());
         // polling the core can run its timers' callbacks, such as a confirm timeout, so a
         // shutdown requested since the last step stops the session first. It's checked inside the
         // replacement race, so a replacing connection still wins
         if self.messages.is_shutdown() {
             return Err(RunError::Stop(StopReason::Shutdown));
         }
-        let wake = match core.poll(now(self.clock)) {
+        let wake = match session.poll(now(self.clock)) {
             Output::Transmit { tx, .. } => {
                 self.transmit(io, tx).await?;
                 return Ok(None);

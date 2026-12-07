@@ -29,13 +29,14 @@
 //! keeps what it read. The one exception is a master's transmission whose association is removed,
 //! which the removal drops.
 //!
-//! When its connection ends, your I/O code ends the role's session. A master's session is the
-//! [`Session`] its `begin_session` returns, whose `end(reason)` fails the task in progress and the
-//! queued requests with the [`EndReason`] and hands the master back; dropping it, as when the I/O
-//! loop is cancelled, ends it as [`EndReason::Shutdown`]. Neither takes a time. The outstation's
-//! `end_session()`, which has nothing to report, takes no reason, and an outstation I/O loop that
-//! is dropped calls its `abandon()`. Each new connection starts with `begin_session`, which on an outstation first
-//! ends a session that didn't end.
+//! Each new connection starts a session with the role's `begin_session`, and when the connection
+//! ends, your I/O code ends the session. A master's session is the [`Session`] its
+//! `begin_session` returns, whose `end(reason)` fails the task in progress and the queued requests
+//! with the [`EndReason`] and hands the master back; dropping it, as when the I/O loop is
+//! cancelled, ends it as [`EndReason::Shutdown`]. An outstation's session is the
+//! [`outstation::Session`] its `begin_session` returns, which ends when it's dropped: the
+//! outstation has nothing to report, so it takes no reason. Neither role's end takes a time. Only
+//! a session polls, so each role lends its tokens only during one.
 //!
 //! [`Now`]: crate::driver::Now
 //! [`MonotonicTime`]: crate::driver::MonotonicTime
@@ -52,6 +53,7 @@
 //! [`EndReason`]: crate::driver::EndReason
 //! [`EndReason::Shutdown`]: crate::driver::EndReason::Shutdown
 //! [`Session`]: crate::master::Session
+//! [`outstation::Session`]: crate::outstation::Session
 
 pub use phys::*;
 pub use token::*;
