@@ -50,7 +50,7 @@ use alloc::collections::VecDeque;
 use core::pin::pin;
 use core::time::Duration;
 
-use super::core::{Ending, Master, Session};
+use super::core::{Master, Session};
 use crate::app::{BufferSize, Period, Permissions, Sequence, Timeout, Timestamp};
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
 use crate::driver::token::{Input, Output, Transmit};
@@ -567,16 +567,6 @@ impl<'a> MasterHarness<'a> {
     pub(crate) fn end_session(&mut self, reason: EndReason) {
         let now = self.time();
         self.take_session().end(reason, now);
-    }
-
-    /// Fail the task in progress for `reason`, as the I/O loop does before it checks for a
-    /// shutdown, returning the session's ending for the test to end
-    pub(crate) fn fail_active(
-        &mut self,
-        reason: EndReason,
-    ) -> Ending<'a, TestApp, TestCompletions> {
-        let now = self.time();
-        self.take_session().fail_active(reason, now)
     }
 
     /// The session, which leaves nothing for the harness to poll

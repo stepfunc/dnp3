@@ -1701,37 +1701,6 @@ fn dropping_a_session_fails_its_work_as_shut_down() {
     }
 }
 
-// catches an ending session that, dropped, leaves the queued requests for the next session, which
-// would fail them for `NoConnection`, or drops them unreported
-#[test]
-fn dropping_an_ending_session_fails_the_queue_as_shut_down() {
-    let _bound = WallClockBound::new();
-    let log = Log::default();
-    let mut master = logged_core(&log, AssociationConfig::quiet());
-    let mut session = master.begin_session(None, START.monotonic);
-    for name in ["active", "queued"] {
-        session
-            .read(OUTSTATION, class0(), log.task_sink(name))
-            .unwrap();
-    }
-    send(&mut session, START);
-    log.take();
-
-    let ending = session.fail_active(EndReason::Disconnected, START.monotonic);
-    assert_eq!(
-        log.take(),
-        [
-            Event::Failed("active", TaskErrorDetail::NoConnection),
-            Event::Fail(TaskType::UserRead, TaskErrorDetail::NoConnection),
-        ]
-    );
-    drop(ending);
-    assert_eq!(
-        log.take(),
-        [Event::Failed("queued", TaskErrorDetail::Shutdown)]
-    );
-}
-
 // catches a dropped session that ends at a time other than the latest one a call passed the
 // master: at the time it was last polled, the periodic poll whose read the drop ends would run again
 // one period after that, instead of after the poll added later

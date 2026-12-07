@@ -27,44 +27,6 @@ use crate::master::{CommandBuilder, CommandHeaders, CommandMode, TaskError};
 use crate::util::end::EndReason;
 use crate::util::test_support::{named_case, Sent};
 
-/// A session of `master` that finished the default startup, with a class 0 read in progress and
-/// another queued behind it, and the sequence of the next request it sends
-fn reading_with_one_queued(
-    master: &mut TestMaster,
-) -> (
-    MasterHarness<'_>,
-    Sequence,
-    [Slot<Result<(), TaskError>>; 2],
-) {
-    let (mut harness, mut seq) = master.started();
-    let active = harness.read(class_0());
-    harness.expect_write(&class_0_request(seq.increment()));
-    let queued = harness.read(class_0());
-    harness.expect_nothing_sent();
-    harness.assoc_events.pop();
-    (harness, seq, [active, queued])
-}
-
-// catches a session whose task in progress fails with the queued requests, or whose end fails the
-// queue with the reason the task failed with rather than its own: an I/O loop whose failed task's
-// callbacks ask it to shut down couldn't fail the queue as shut down
-#[test]
-fn failing_the_task_in_progress_leaves_the_queue_to_the_end_of_the_session() {
-    let mut master = create_association(AssociationConfig::default());
-    let (mut harness, _, [active, queued]) = reading_with_one_queued(&mut master);
-    let ending = harness.fail_active(EndReason::Disconnected);
-    assert_eq!(
-        active.take(),
-        Some(Err(TaskErrorDetail::NoConnection.into()))
-    );
-    harness.assoc_events.pop();
-    harness.expect_nothing_sent();
-    assert_eq!(queued.take(), None);
-
-    ending.end(EndReason::Shutdown, harness.time());
-    assert_eq!(queued.take(), Some(Err(TaskErrorDetail::Shutdown.into())));
-}
-
 // catches a removal that leaves the removed association's read waiting: the response to it would
 // complete it successfully, and reach the application added at that address since, which never
 // asked for it
@@ -534,10 +496,7 @@ fn a_poll_failed_in_progress_runs_again_one_period_after_it_failed() {
 
     // no response by 10.5 s, within the response timeout, when the connection is lost
     harness.advance(Duration::from_millis(500));
-    let lost = harness.time();
-    harness
-        .fail_active(EndReason::Disconnected)
-        .end(EndReason::Disconnected, lost);
+    harness.end_session(EndReason::Disconnected);
     drop(harness);
     let mut harness = master.begin();
     harness.expect_silence_for(Duration::from_millis(9_999));

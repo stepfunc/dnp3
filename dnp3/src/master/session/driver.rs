@@ -10,7 +10,7 @@ use std::mem::DropGuard;
 use std::ops::ControlFlow;
 
 use dnp3_core::driver::{
-    EndReason, Input, MonotonicTime, Now, Output, Read, Receive, ReceiveStep, Reply, Transmit,
+    Input, MonotonicTime, Now, Output, Read, Receive, ReceiveStep, Reply, Transmit,
 };
 use dnp3_core::master::{Complete, EmptyResponseFunction, Management, Master};
 use tokio::task::coop::consume_budget;
@@ -86,26 +86,20 @@ impl<A: MasterApplication> Driver<A> {
     }
 
     /// Run `session` until an error or a shutdown stops it, then end it: fail the task in progress
-    /// with what stopped it, then the queued requests, and return it, unless a shutdown is pending
-    /// once the task has failed (requested by a handle, or by the task's callbacks). Then fail the
-    /// handles' queued requests before the associations', which fail with `Shutdown`, an order
-    /// that holds when this future runs to completion, and return the shutdown, so the connection
-    /// doesn't retry
+    /// with what stopped it, then the queued requests. Returns what stopped it, or a shutdown if
+    /// one is pending once the session has ended, as when the failed task's callbacks requested
+    /// it, so the connection doesn't retry. [`Self::close_and_drain`] fails the handles' requests
     pub(super) async fn run(
         &mut self,
         io: &mut PhysLayer,
         mut session: Session<'_, A>,
     ) -> RunError {
         let Err(err) = self.run_until_stopped(io, &mut session).await;
-        let now = self.clock.now();
-        let ending = session.fail_active(err.into(), now);
-        if !self.is_shutdown() {
-            ending.end(err.into(), now);
-            return err;
+        session.end(err.into(), self.clock.now());
+        if self.is_shutdown() {
+            return RunError::Stop(StopReason::Shutdown);
         }
-        self.messages.drain().await;
-        ending.end(EndReason::Shutdown, self.clock.now());
-        RunError::Stop(StopReason::Shutdown)
+        err
     }
 
     /// Run `session` until an error or a shutdown, which it returns

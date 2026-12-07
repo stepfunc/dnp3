@@ -189,35 +189,26 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         }
     }
 
-    /// End the session of a dropped [`Session`] or [`Ending`] as shut down, at the latest time
-    /// the master was given
+    /// End the session of a dropped [`Session`] as shut down, at the latest time the master was
+    /// given
     fn drop_session(&mut self) {
         self.end_session(EndReason::Shutdown, self.latest);
     }
 
-    /// Fail the task in progress, if any, at `now`, as the session ends for `reason`
-    fn fail_active(&mut self, reason: EndReason, now: MonotonicTime) {
-        self.saw(now);
-        let span = self.phase.span().clone();
-        let _span = span.enter();
-        // failing a task reads no wall time
-        self.associations.enter(Now::new(now, None));
-        self.phase.fail(&mut self.associations, reason.into());
-    }
-
-    /// End the session at `now` for `reason`: fail the task in progress, then what
-    /// [`Self::finish_session`] does
+    /// End the session at `now` for `reason`: fail the task in progress, then each association's
+    /// queued requests in the order they were queued, and start each association over for the
+    /// next session. The associations and their polls stay
     fn end_session(&mut self, reason: EndReason, now: MonotonicTime) {
-        self.fail_active(reason, now);
-        self.finish_session(reason, now);
-    }
-
-    /// Finish ending the session at `now` for `reason` once its task in progress failed: fail each
-    /// association's queued requests in the order they were queued, and start each association
-    /// over for the next session. The associations and their polls stay
-    fn finish_session(&mut self, reason: EndReason, now: MonotonicTime) {
         self.saw(now);
-        self.associations.end_session(reason.into());
+        let reason = reason.into();
+        {
+            let span = self.phase.span().clone();
+            let _span = span.enter();
+            // failing a task reads no wall time
+            self.associations.enter(Now::new(now, None));
+            self.phase.fail(&mut self.associations, reason);
+        }
+        self.associations.end_session(reason);
     }
 
     /// Note a time a call passed, which a dropped session ends at if it's the latest
@@ -333,15 +324,12 @@ impl<A: MasterApplication, S: Completions> Management<'_, A, S> {
 ///
 /// It runs the master: [`Self::poll`] returns the tokens for its reads and writes, the user
 /// requests go through it, and [`Self::manage`] manages the master meanwhile. It ends in one of
-/// three ways, each of which fails the task in progress and then the queued requests, first in
+/// two ways, each of which fails the task in progress and then the queued requests, first in
 /// first out within each association, the associations in the order of their addresses:
 ///
 /// - [`Self::end`] with the reason the connection is gone, such as
 ///   [`EndReason::Disconnected`] for a peer that went away, handing the master back for the next
 ///   session.
-/// - [`Self::fail_active`], which fails the task in progress first and returns an [`Ending`] that
-///   ends the session with a reason of its own, which can depend on what the failed task's
-///   callbacks did.
 /// - Dropping it, the fallback for an I/O loop that is cancelled, such as one whose future is
 ///   dropped: the session ends as [`EndReason::Shutdown`] at the latest time any call passed the
 ///   master. The master can begin another session afterwards. A task whose input was being
@@ -384,18 +372,8 @@ pub struct Session<'a, A: MasterApplication, S: Completions> {
     guard: Guard<'a, A, S>,
 }
 
-/// The master a [`Session`] or an [`Ending`] holds, which ends the session as shut down if it's
-/// dropped
+/// The master a [`Session`] holds, which ends the session as shut down if it's dropped
 type Guard<'a, A, S> = DropGuard<&'a mut Master<A, S>, fn(&mut Master<A, S>)>;
-
-/// A session whose task in progress failed, from [`Session::fail_active`], which can only end
-///
-/// [`Self::end`] fails the queued requests with its reason and hands the master back. Dropping it
-/// ends the session as [`EndReason::Shutdown`], as dropping a [`Session`] does.
-#[must_use = "dropping an ending session ends it as shut down"]
-pub struct Ending<'a, A: MasterApplication, S: Completions> {
-    guard: Guard<'a, A, S>,
-}
 
 impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
     /// Run the master's pending work at `now` and return what to do next: write, wait, or poll
@@ -413,15 +391,6 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         let master = DropGuard::dismiss(self.guard);
         master.end_session(reason, now);
         master
-    }
-
-    /// Fail the task in progress, if any, at `now`, as the session ends for `reason`, returning
-    /// the session's ending, whose [`Ending::end`] fails the queued requests with a reason that
-    /// can differ, as when the failed task's callbacks decide it
-    pub fn fail_active(self, reason: EndReason, now: MonotonicTime) -> Ending<'a, A, S> {
-        let mut guard = self.guard;
-        guard.fail_active(reason, now);
-        Ending { guard }
     }
 
     /// Manage the master's associations, polls and decode level during the session
@@ -673,26 +642,9 @@ impl<A: MasterApplication, S: Completions> Session<'_, A, S> {
     }
 }
 
-impl<'a, A: MasterApplication, S: Completions> Ending<'a, A, S> {
-    /// End the session at `now` for `reason`: fail each association's queued requests in the
-    /// order they were queued, and start each association over for the next session. Returns the
-    /// master, whose associations and polls stay
-    pub fn end(self, reason: EndReason, now: MonotonicTime) -> &'a mut Master<A, S> {
-        let master = DropGuard::dismiss(self.guard);
-        master.finish_session(reason, now);
-        master
-    }
-}
-
 impl<A: MasterApplication, S: Completions> core::fmt::Debug for Session<'_, A, S> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Session").finish_non_exhaustive()
-    }
-}
-
-impl<A: MasterApplication, S: Completions> core::fmt::Debug for Ending<'_, A, S> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Ending").finish_non_exhaustive()
     }
 }
 

@@ -182,16 +182,10 @@ impl<T> RequestReceiver<T> {
         self.listener.clone()
     }
 
-    /// Close the queue and drop everything in it, as [`Self::drain`] does. Consumes the receiver:
-    /// nothing can be received afterwards.
-    pub(crate) async fn close_and_drain(mut self) {
-        self.drain().await;
-    }
-
     /// Close the queue and drop everything in it, including values published by senders that
-    /// already held a slot when it closed. A queue already drained stays empty, so draining it
-    /// again returns at once
-    pub(crate) async fn drain(&mut self) {
+    /// already held a slot when it closed. Consumes the receiver: nothing can be received
+    /// afterwards.
+    pub(crate) async fn close_and_drain(mut self) {
         self.inner.close();
         // `recv` rather than `try_recv`: while a slot is outstanding this must yield so its holder
         // can publish, and `try_recv` can block the thread

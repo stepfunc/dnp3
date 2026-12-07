@@ -56,10 +56,10 @@ impl<A: MasterApplication> MasterTask<A> {
     }
 
     /// Run a session of the master until an error or shutdown occurs, then end it: the task in
-    /// progress fails with what stopped it, and the queued requests do too, unless the task's
-    /// callbacks requested shutdown. Then the handles' queued requests fail first, and the
-    /// associations' with `Shutdown`, an order that holds when this future runs to completion. A
-    /// connection identified by the link `identity` it received first starts with its header.
+    /// progress fails with what stopped it, and the queued requests do too. If a shutdown is
+    /// pending then, requested by a handle or by the failed task's callbacks, the run returns the
+    /// shutdown, and [`Self::finish`] fails the handles' queued requests. A connection identified
+    /// by the link `identity` it received first starts with its header.
     ///
     /// Dropping this future ends the session as shut down, as dropping the core's session does,
     /// except for a task whose input is being handled, its future awaiting an application

@@ -736,10 +736,10 @@ async fn shutdown_during_a_stalled_write_ends_the_session_without_a_link_error()
     .await;
 }
 
-// catches resetting the associations before draining the request queue: the read still in the
-// queue would be aborted after the one already handed to its association
+// catches a shutdown that leaves a request unfailed, or fails it with another error: the one still
+// in the request queue, or the one already handed to its association
 #[tokio::test(start_paused = true)]
-async fn shutdown_fails_queued_requests_before_those_of_the_associations() {
+async fn shutdown_fails_the_queued_requests_of_the_handles_and_the_associations() {
     watchdog(async {
         let mut harness = LinkHarness::new().await;
         let running = spawn_read(harness.association.clone(), class_0());
@@ -769,7 +769,9 @@ async fn shutdown_fails_queued_requests_before_those_of_the_associations() {
             RunError::Stop(StopReason::Shutdown)
         );
         let aborts: FileError = shutdown().into();
-        assert_eq!(*aborted.lock().unwrap(), [('q', aborts), ('a', aborts)]);
+        let mut aborted = aborted.lock().unwrap().clone();
+        aborted.sort_by_key(|(tag, _)| *tag);
+        assert_eq!(aborted, [('a', aborts), ('q', aborts)]);
         assert_eq!(running.await.unwrap(), Err(shutdown()));
     })
     .await;
@@ -847,11 +849,12 @@ async fn a_shutdown_requested_by_a_task_callback_starts_no_other_task() {
     .await;
 }
 
-// catches a session that ends with the link error after the failed task's callback requested
-// shutdown: the queued read would fail with the link error, and the connection would report a
-// disconnect and wait to reconnect before shutting down
+// catches a run that ignores a shutdown the failed task's callback requested as the connection
+// failed, so the connection would report a disconnect and wait to reconnect before shutting down;
+// and a session that fails the queued read as shut down, not for the connection's failure, which
+// ended the session before the shutdown was requested
 #[tokio::test(start_paused = true)]
-async fn a_shutdown_requested_as_the_link_fails_ends_the_session_with_shutdown() {
+async fn a_shutdown_requested_as_the_connection_fails_stops_after_the_session_ends() {
     watchdog(async {
         let mut harness = LinkHarness::new().await;
         let app = TestApp::new().shutdown_on_failure(harness.master.clone());
@@ -873,7 +876,10 @@ async fn a_shutdown_requested_as_the_link_fails_ends_the_session_with_shutdown()
             harness.session.await.unwrap().0,
             RunError::Stop(StopReason::Shutdown)
         );
-        assert_eq!(queued.await.unwrap(), Err(shutdown()));
+        assert_eq!(
+            queued.await.unwrap().map_err(|err| err.kind()),
+            Err(TaskErrorKind::NoConnection)
+        );
     })
     .await;
 }
