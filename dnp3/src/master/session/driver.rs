@@ -9,7 +9,9 @@
 use std::convert::Infallible;
 use std::mem::DropGuard;
 
-use dnp3_core::driver::{EndReason, MonotonicTime, Now, Output, ReadStep, Transmit, Wait};
+use dnp3_core::driver::{
+    EndReason, Input, MonotonicTime, Now, Output, ReadStep, Reply, Transmit, Wait,
+};
 use dnp3_core::master::{Complete, EmptyResponseFunction, Master};
 use tokio::task::coop::consume_budget;
 
@@ -140,76 +142,84 @@ impl<A: MasterApplication> Driver<A> {
         self.clock.read()
     }
 
-    /// Poll `session`, then write what it offers, take the handle messages already queued at a
-    /// task boundary, or wait on its read arm and process the handle message that ended the wait,
-    /// if one did
+    /// Poll `session` and do what it asks: write what it offers, take the handle messages already
+    /// queued at a task boundary, or wait, and then act on what ended the wait
     async fn step(
         &mut self,
         io: &mut PhysLayer,
         session: &mut Session<'_, A>,
     ) -> Result<(), RunError> {
-        let (read, deadline) = match session.poll(self.now()) {
+        let wake = match session.poll(self.now()) {
             Output::Transmit { tx, .. } => return self.transmit(io, tx).await,
             // tasks that keep ending without a write or a wait never reach the wait's handle
             // messages, so take the ones already queued here
             Output::Repoll { .. } => return Ok(self.process_queued(session).await?),
-            Output::Wait { read, deadline, .. } => (read, deadline),
+            Output::Wait { read, deadline, .. } => self.wait(io, read, deadline).await?,
         };
-        if let Some(message) = self.wait(io, read, deadline).await? {
-            self.process(message, Target::Online(session), self.clock.now())?;
+        match wake {
+            Wake::Message(message) => {
+                self.process(message, Target::Online(session), self.clock.now())?;
+            }
+            // the next poll runs what was due
+            Wake::Deadline => {}
+            // the time is read as the read arm hands the input over, before it's parsed and
+            // logged, so the time a response arrived, which a time sync measures a round trip
+            // with, doesn't include the time taken to parse it
+            Wake::Input(input) => input.handle(self.now()).await,
         }
         Ok(())
     }
 
-    /// Run the read arm `read` until a handle message, the deadline or input for the core, and
-    /// return the handle message if one ended the wait. A message already queued, a requested
-    /// shutdown and a deadline already passed go before anything the read arm holds, such as the
-    /// identifying header a connection starts with. The deadline check matters only if the clock
-    /// moved since the poll
-    async fn wait(
+    /// Wait until a handle message, the deadline or input from the read arm `arm` ends the wait,
+    /// and return which. A message already queued, a requested shutdown and a deadline already
+    /// passed go before anything the read arm holds, such as the identifying header a connection
+    /// starts with. The deadline check matters only if the clock moved since the poll
+    async fn wait<'a>(
         &mut self,
         io: &mut PhysLayer,
-        mut read: Wait<'_, Core<A>>,
+        mut arm: Wait<'a, Core<A>>,
         deadline: Option<MonotonicTime>,
-    ) -> Result<Option<Message<A>>, RunError> {
+    ) -> Result<Wake<'a, A>, RunError> {
         if let Some(message) = self.messages.try_receive()? {
-            return Ok(Some(message));
+            return Ok(Wake::Message(message));
         }
         if self.clock.has_passed(deadline) {
-            return Ok(None);
+            return Ok(Wake::Deadline);
         }
-        let level = self.physical;
         loop {
-            read = match read.step() {
-                // a reply is finished before anything else: only a shutdown, or its wait's
-                // deadline, ends it, and either ends the connection, so a write cut short is never
-                // followed by another. The write goes before the deadline, so a deadline that
-                // passed while reading doesn't end a connection whose reply completes at once
-                ReadStep::Reply { reply, .. } => tokio::select! {
-                    biased;
-                    _ = self.messages.wait_for_shutdown() => {
-                        return Err(RunError::Stop(StopReason::Shutdown));
-                    }
-                    res = write_reply(io, level, reply) => res?,
-                    _ = self.clock.sleep_until(deadline) => return Err(reply_timed_out()),
-                },
-                // biased, so a handle message, and with it a shutdown, wins over input or a
-                // deadline. A dropped read loses nothing: what was read stays in the core
+            arm = match arm.step() {
+                ReadStep::Reply { reply, .. } => self.reply(io, reply, deadline).await?,
+                // biased, so a handle message, and with it a shutdown, wins over a deadline, and
+                // either over a read. A dropped read loses nothing: what was read stays in the
+                // core
                 ReadStep::Read { read, .. } => tokio::select! {
                     biased;
-                    res = self.messages.receive() => return Ok(Some(res?)),
-                    _ = self.clock.sleep_until(deadline) => return Ok(None),
-                    res = read_into(io, level, read) => res?,
+                    res = self.messages.receive() => return Ok(Wake::Message(res?)),
+                    _ = self.clock.sleep_until(deadline) => return Ok(Wake::Deadline),
+                    res = read_into(io, self.physical, read) => res?,
                 },
-                // the time is read as the read arm hands the input over, before it's parsed and
-                // logged, so the time a response arrived, which a time sync measures a round trip
-                // with, doesn't include the time taken to parse it
-                ReadStep::Input { input, .. } => {
-                    input.handle(self.now()).await;
-                    return Ok(None);
-                }
+                ReadStep::Input { input, .. } => return Ok(Wake::Input(input)),
                 ReadStep::Close { fault, .. } => return Err(fault.into()),
             };
+        }
+    }
+
+    /// Write the link-layer reply `reply` holds, returning the read arm it continues. A reply is
+    /// finished before anything else: only a shutdown, or its wait's deadline, ends the write,
+    /// and either ends the connection, so a write cut short is never followed by another. The
+    /// write goes before the deadline, so a deadline that passed while reading doesn't end a
+    /// connection whose reply completes at once
+    async fn reply<'a>(
+        &mut self,
+        io: &mut PhysLayer,
+        reply: Reply<'a, Core<A>>,
+        deadline: Option<MonotonicTime>,
+    ) -> Result<Wait<'a, Core<A>>, RunError> {
+        tokio::select! {
+            biased;
+            _ = self.messages.wait_for_shutdown() => Err(StopReason::Shutdown.into()),
+            res = write_reply(io, self.physical, reply) => Ok(res?),
+            _ = self.clock.sleep_until(deadline) => Err(reply_timed_out()),
         }
     }
 
@@ -416,6 +426,16 @@ fn process_poll_message<A: MasterApplication>(
             }
         }
     }
+}
+
+/// What ended a wait
+enum Wake<'a, A: MasterApplication> {
+    /// a handle's message, to process once the read arm no longer borrows the session
+    Message(Message<A>),
+    /// the deadline the session gave passed
+    Deadline,
+    /// the read arm has input for the session
+    Input(Input<'a, Core<A>>),
 }
 
 /// What a handle message reaches: the master between sessions, or the session that runs it
