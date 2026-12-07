@@ -208,7 +208,7 @@ impl TestMaster {
     /// from the last harness's time, run until it waits, so whatever the master sends at startup
     /// is there to expect
     pub(crate) fn begin(&mut self) -> MasterHarness<'_> {
-        let session = self.core.begin_session(None, at(self.elapsed).monotonic);
+        let session = self.core.begin_session(None);
         let mut harness = MasterHarness {
             session: Some(session),
             read_events: self.read_events.clone(),
@@ -565,8 +565,7 @@ impl<'a> MasterHarness<'a> {
     /// End the session for `reason`, as the I/O loop does when communication is disabled or the
     /// connection is lost. What the session's end fails stays for the test to examine
     pub(crate) fn end_session(&mut self, reason: EndReason) {
-        let now = self.time();
-        self.take_session().end(reason, now);
+        self.take_session().end(reason);
     }
 
     /// The session, which leaves nothing for the harness to poll
@@ -736,11 +735,6 @@ impl<'a> MasterHarness<'a> {
 
     fn now(&self) -> Now {
         at(self.elapsed())
-    }
-
-    /// The time on the test clock, for the master's calls that take no wall time
-    pub(crate) fn time(&self) -> MonotonicTime {
-        self.now().monotonic
     }
 
     /// Poll the session, recording each transmission and reporting each of its frames written at

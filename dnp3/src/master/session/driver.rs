@@ -73,11 +73,6 @@ impl<A: MasterApplication> Driver<A> {
         self.messages.listener()
     }
 
-    /// The clock the driver passes the core's times from
-    pub(super) fn clock(&self) -> TokioClock {
-        self.clock
-    }
-
     /// Receive and process the next handle message while there is no session, at the time it's
     /// received
     pub(super) async fn next_message(&mut self, master: &mut Core<A>) -> Result<(), StopReason> {
@@ -95,7 +90,7 @@ impl<A: MasterApplication> Driver<A> {
         mut session: Session<'_, A>,
     ) -> RunError {
         let Err(err) = self.run_until_stopped(io, &mut session).await;
-        session.end(err.into(), self.clock.now());
+        session.end(err.into());
         if self.is_shutdown() {
             return RunError::Stop(StopReason::Shutdown);
         }
@@ -498,7 +493,7 @@ mod tests {
             .unwrap();
         sender.try_send_with(|| request("second")).unwrap();
 
-        let mut session = core.begin_session(None, START);
+        let mut session = core.begin_session(None);
         driver.process_queued(&mut session).await.unwrap();
 
         assert_eq!(answers.try_iter().collect::<Vec<_>>(), ["first", "second"]);
@@ -512,7 +507,7 @@ mod tests {
         let (_sender, messages) = request_queue(NonZeroUsize::MIN);
         let mut driver = driver(messages);
         let mut core = core();
-        let mut session = core.begin_session(None, START);
+        let mut session = core.begin_session(None);
         let level = DecodeLevel::new(
             AppDecodeLevel::ObjectHeaders,
             TransportDecodeLevel::Header,

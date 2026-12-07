@@ -81,8 +81,6 @@ use crate::util::end::EndReason;
 /// without reporting it: its requester sees what a dropped sink reports, and the next poll runs
 /// the scheduler. The outstation's core recovers with a warning and a reset instead.
 pub struct Master<A: MasterApplication, S: Completions> {
-    /// the latest time any call passed, at which a dropped session ends
-    latest: MonotonicTime,
     phase: Phase<A, S>,
     tx: Buffer,
     stack: Stack,
@@ -133,7 +131,6 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         associations: AssociationMap<A, S>,
     ) -> Self {
         Self {
-            latest: associations.now().monotonic,
             phase: Phase::new(),
             tx: config.tx_buffer_size.create_buffer(),
             stack: Stack::new(
@@ -152,8 +149,8 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         Management { master: self }
     }
 
-    /// Start communicating once a connection is up at `now`, returning the session that runs the
-    /// master until it ends. Poll deadlines and demands carry over from the session before, and
+    /// Start communicating once a connection is up, returning the session that runs the master
+    /// until it ends. Poll deadlines and demands carry over from the session before, and
     /// the connection starts over: what was received and the reply to it are forgotten, and the
     /// transport sequence starts over.
     ///
@@ -162,12 +159,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// passes `None`, and delivers each datagram, the first included, with its sender through
     /// [`Read::received`](crate::driver::Read::received), since a header carries no socket
     /// address to reply to.
-    pub fn begin_session(
-        &mut self,
-        identity: Option<LinkIdentity>,
-        now: MonotonicTime,
-    ) -> Session<'_, A, S> {
-        self.saw(now);
+    pub fn begin_session(&mut self, identity: Option<LinkIdentity>) -> Session<'_, A, S> {
         self.stack
             .reset(identity.as_ref().map(LinkIdentity::header));
         Session {
@@ -189,31 +181,22 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         }
     }
 
-    /// End the session of a dropped [`Session`] as shut down, at the latest time the master was
-    /// given
+    /// End the session of a dropped [`Session`] as shut down
     fn drop_session(&mut self) {
-        self.end_session(EndReason::Shutdown, self.latest);
+        self.end_session(EndReason::Shutdown);
     }
 
-    /// End the session at `now` for `reason`: fail the task in progress, then each association's
-    /// queued requests in the order they were queued, and start each association over for the
-    /// next session. The associations and their polls stay
-    fn end_session(&mut self, reason: EndReason, now: MonotonicTime) {
-        self.saw(now);
+    /// End the session for `reason`: fail the task in progress, then each association's queued
+    /// requests in the order they were queued, and start each association over for the next
+    /// session. The associations and their polls stay
+    fn end_session(&mut self, reason: EndReason) {
         let reason = reason.into();
         {
             let span = self.phase.span().clone();
             let _span = span.enter();
-            // failing a task reads no wall time
-            self.associations.enter(Now::new(now, None));
             self.phase.fail(&mut self.associations, reason);
         }
         self.associations.end_session(reason);
-    }
-
-    /// Note a time a call passed, which a dropped session ends at if it's the latest
-    fn saw(&mut self, now: MonotonicTime) {
-        self.latest = self.latest.max(now);
     }
 
     /// The length of the fragment the transmission being sent carries, or none for a link status
@@ -247,7 +230,6 @@ impl<A: MasterApplication, S: Completions> Management<'_, A, S> {
         app: A,
         now: MonotonicTime,
     ) -> Result<(), AssociationError> {
-        self.master.saw(now);
         let destination = destination.map_or(PhysAddr::NONE, PhysAddr::from);
         if !self.master.stack.reaches(destination) {
             return Err(AssociationErrorDetail::WrongDestination(address).into());
@@ -288,7 +270,6 @@ impl<A: MasterApplication, S: Completions> Management<'_, A, S> {
         period: Period,
         now: MonotonicTime,
     ) -> Result<PollId, PollError> {
-        self.master.saw(now);
         let request = PollRequest::from(request);
         let id = self
             .master
@@ -300,7 +281,6 @@ impl<A: MasterApplication, S: Completions> Management<'_, A, S> {
 
     /// Run the poll with `id` at `now`
     pub fn demand_poll(&mut self, id: PollId, now: MonotonicTime) -> Result<(), PollError> {
-        self.master.saw(now);
         Ok(self.master.associations.demand_poll(id, now)?)
     }
 
@@ -331,8 +311,8 @@ impl<A: MasterApplication, S: Completions> Management<'_, A, S> {
 ///   [`EndReason::Disconnected`] for a peer that went away, handing the master back for the next
 ///   session.
 /// - Dropping it, the fallback for an I/O loop that is cancelled, such as one whose future is
-///   dropped: the session ends as [`EndReason::Shutdown`] at the latest time any call passed the
-///   master. The master can begin another session afterwards. A task whose input was being
+///   dropped: the session ends as [`EndReason::Shutdown`]. The master can begin another session
+///   afterwards. A task whose input was being
 ///   handled when the loop was cancelled, its future awaiting an application callback, left the
 ///   master with that future: its requester learns how it ended only from its sink being dropped,
 ///   and the application isn't told it failed.
@@ -341,7 +321,7 @@ impl<A: MasterApplication, S: Completions> Management<'_, A, S> {
 /// other:
 ///
 /// ```
-/// use dnp3_core::driver::{EndReason, LinkIdentity, MonotonicTime};
+/// use dnp3_core::driver::{EndReason, LinkIdentity};
 /// use dnp3_core::master::{Completions, Master, MasterApplication, Session};
 ///
 /// enum Link<'a, A: MasterApplication, S: Completions> {
@@ -350,18 +330,18 @@ impl<A: MasterApplication, S: Completions> Management<'_, A, S> {
 /// }
 ///
 /// impl<'a, A: MasterApplication, S: Completions> Link<'a, A, S> {
-///     /// A connection identified by `identity` came up at `now`
-///     fn connected(self, identity: Option<LinkIdentity>, now: MonotonicTime) -> Self {
+///     /// A connection identified by `identity` came up
+///     fn connected(self, identity: Option<LinkIdentity>) -> Self {
 ///         match self {
-///             Self::Offline(master) => Self::Online(master.begin_session(identity, now)),
+///             Self::Offline(master) => Self::Online(master.begin_session(identity)),
 ///             online => online,
 ///         }
 ///     }
 ///
-///     /// The peer went away at `now`
-///     fn disconnected(self, now: MonotonicTime) -> Self {
+///     /// The peer went away
+///     fn disconnected(self) -> Self {
 ///         match self {
-///             Self::Online(session) => Self::Offline(session.end(EndReason::Disconnected, now)),
+///             Self::Online(session) => Self::Offline(session.end(EndReason::Disconnected)),
 ///             offline => offline,
 ///         }
 ///     }
@@ -384,12 +364,13 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
         <Master<A, S> as Core>::poll(self.master(), now)
     }
 
-    /// End the session at `now` for `reason`: fail the task in progress, then each association's
-    /// queued requests in the order they were queued, and start each association over for the
-    /// next session. Returns the master, whose associations and polls stay
-    pub fn end(self, reason: EndReason, now: MonotonicTime) -> &'a mut Master<A, S> {
+    /// End the session for `reason`: fail the task in progress, then each association's queued
+    /// requests in the order they were queued, and start each association over for the next
+    /// session. Returns the master, whose associations and polls stay. A periodic poll whose read
+    /// the end interrupts runs again one period after the last time the session was given
+    pub fn end(self, reason: EndReason) -> &'a mut Master<A, S> {
         let master = DropGuard::dismiss(self.guard);
-        master.end_session(reason, now);
+        master.end_session(reason);
         master
     }
 
@@ -668,7 +649,6 @@ impl<A: MasterApplication, S: Completions> Core for Master<A, S> {
     /// completes a command that expects none, or goes on from a confirm. While it has frames left,
     /// the next poll can offer only its next frame, since its request is already formatted
     fn frame_written(&mut self, now: Now) -> bool {
-        self.saw(now.monotonic);
         self.phase.written(&mut self.associations, now)
     }
 
@@ -687,7 +667,6 @@ impl<A: MasterApplication, S: Completions> Core for Master<A, S> {
     /// A task boundary is reported by a later poll once any transmission the core already owes,
     /// such as a confirm of an unsolicited response that arrived after the task ended, is sent.
     fn poll(&mut self, now: Now) -> Output<'_, Self> {
-        self.saw(now.monotonic);
         self.associations.enter(now);
         let outcome = self
             .phase
@@ -716,14 +695,12 @@ impl<'a, A: MasterApplication, S: Completions> Input<'a, Master<A, S>> {
     /// `async fn`, which would keep `now` in its future for as long as it runs.
     pub fn handle(self, now: Now) -> impl Future<Output = ()> + 'a {
         let Master {
-            latest,
             phase,
             stack,
             parse_options,
             associations,
             ..
         } = self.into_core();
-        *latest = (*latest).max(now.monotonic);
         associations.enter(now);
         let level = stack.level().application;
         phase.input(associations, stack.receiver(), *parse_options, level)

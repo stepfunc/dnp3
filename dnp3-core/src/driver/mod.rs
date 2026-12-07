@@ -30,11 +30,11 @@
 //! which the removal drops.
 //!
 //! When its connection ends, your I/O code ends the role's session. A master's session is the
-//! [`Session`] its `begin_session` returns, whose `end(reason, now)` fails the task in progress and
-//! the queued requests with the [`EndReason`] and hands the master back; dropping it, as when the
-//! I/O loop is cancelled, ends it as [`EndReason::Shutdown`]. The outstation's `end_session()`,
-//! which has nothing to report, takes neither, and an outstation I/O loop that is dropped calls
-//! its `abandon()`. Each new connection starts with `begin_session`, which on an outstation first
+//! [`Session`] its `begin_session` returns, whose `end(reason)` fails the task in progress and the
+//! queued requests with the [`EndReason`] and hands the master back; dropping it, as when the I/O
+//! loop is cancelled, ends it as [`EndReason::Shutdown`]. Neither takes a time. The outstation's
+//! `end_session()`, which has nothing to report, takes no reason, and an outstation I/O loop that
+//! is dropped calls its `abandon()`. Each new connection starts with `begin_session`, which on an outstation first
 //! ends a session that didn't end.
 //!
 //! [`Now`]: crate::driver::Now

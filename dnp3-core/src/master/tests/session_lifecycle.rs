@@ -479,11 +479,12 @@ fn removing_an_association_fails_its_read_behind_its_own_unsolicited_confirm() {
     }
 }
 
-// catches a failed task in progress that the master fails at the time it last entered instead of
-// the time it's given: a periodic poll whose read the failure ends would run again one period
-// after that earlier time
+// catches an end that leaves the poll whose read it interrupted due, which would read again the
+// moment every session begins, or that leaves rescheduling it to the next session, which would wait
+// out the outage and then a period: the poll runs one period after the master last saw the time,
+// here when the read was written
 #[test]
-fn a_poll_failed_in_progress_runs_again_one_period_after_it_failed() {
+fn a_poll_interrupted_by_the_end_of_a_session_runs_one_period_after_the_master_last_saw_the_time() {
     let mut master = create_association(AssociationConfig::quiet());
     let mut harness = master.begin();
     let period = Duration::from_secs(10);
@@ -499,12 +500,12 @@ fn a_poll_failed_in_progress_runs_again_one_period_after_it_failed() {
     harness.end_session(EndReason::Disconnected);
     drop(harness);
     let mut harness = master.begin();
-    harness.expect_silence_for(Duration::from_millis(9_999));
+    harness.expect_silence_for(Duration::from_millis(9_499));
     harness.advance(Duration::from_millis(1));
     let Some(again) = harness.next_transmission() else {
         panic!("expected the poll's read again");
     };
-    assert_eq!(again.at, Duration::from_millis(20_500));
+    assert_eq!(again.at, Duration::from_secs(20));
 }
 
 /// A master with an association that runs no automatic tasks

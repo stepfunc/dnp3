@@ -971,6 +971,8 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     /// End the session: fail the queued requests with `err`, and start each association over for
     /// the next session. The timers keep running from one session to the next
     pub(crate) fn end_session(&mut self, err: TaskErrorDetail) {
+        // what the last task left for the next entry is done at the time the master has
+        self.enter(self.now);
         for association in &mut self.map.values_mut() {
             association.reset(err);
         }
