@@ -33,7 +33,8 @@ fn supported_response() -> Vec<u8> {
 
 #[test]
 fn read_selects_its_supported_headers_and_reports_the_unsupported_ones() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.transaction(|db| add_binaries(db, 2, 2));
     harness.test_request_response(READ_SUPPORTED_AND_UNSUPPORTED, &supported_response());
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
@@ -43,7 +44,9 @@ fn read_selects_its_supported_headers_and_reports_the_unsupported_ones() {
 /// the others, by the time it's answered
 #[test]
 fn deferred_read_selects_its_supported_headers_and_reports_the_unsupported_ones() {
-    let mut harness = new_unsolicited_harness(get_default_unsolicited_config(), default_database());
+    let mut outstation =
+        TestOutstation::with_database(get_default_unsolicited_config(), default_database());
+    let mut harness = outstation.begin_unsolicited();
     harness.transaction(|db| add_binaries(db, 2, 2));
     harness.expect_response(&unsolicited(1, iin1::RESTART, &g2v1_events(0..2)));
     harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
@@ -59,7 +62,8 @@ fn deferred_read_selects_its_supported_headers_and_reports_the_unsupported_ones(
 
 #[test]
 fn read_of_a_variation_the_qualifier_cannot_carry_sets_parameter_error() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.transaction(|db| add_binaries(db, 2, 2));
 
     let requests: [(&str, &[u8]); 6] = [

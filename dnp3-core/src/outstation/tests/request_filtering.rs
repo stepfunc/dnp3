@@ -89,7 +89,7 @@ fn decode_levels() -> [DecodeLevel; 2] {
     ]
 }
 
-impl CoreHarness {
+impl CoreHarness<'_> {
     /// The outstation sent nothing, wrote no link-layer reply and made no callback that the test
     /// hasn't looked at
     fn expect_nothing(&mut self) {
@@ -121,7 +121,8 @@ impl CoreHarness {
 #[test]
 fn request_to_another_outstation_is_dropped() {
     for level in decode_levels() {
-        let mut harness = new_harness_logging(get_default_config(), level);
+        let mut outstation = TestOutstation::logging(get_default_config(), level);
+        let mut harness = outstation.begin();
         harness.send_dropped(MASTER, OTHER_OUTSTATION, &read_class_0(1));
         harness.probe();
     }
@@ -130,11 +131,14 @@ fn request_to_another_outstation_is_dropped() {
 #[test]
 fn request_to_the_self_address_is_dropped_unless_enabled() {
     for level in decode_levels() {
-        let mut harness = new_harness_logging(get_default_config(), level);
+        let mut outstation = TestOutstation::logging(get_default_config(), level);
+        let mut harness = outstation.begin();
         harness.send_dropped(MASTER, SELF_ADDRESS, &read_class_0(1));
         harness.probe();
 
-        let mut harness = new_harness_logging(get_default_config().self_address(true), level);
+        let mut outstation =
+            TestOutstation::logging(get_default_config().self_address(true), level);
+        let mut harness = outstation.begin();
         harness.send_from(MASTER, SELF_ADDRESS, &read_class_0(1));
         harness.expect_response_to(MASTER, &empty_response(1, 0));
         harness.probe();
@@ -152,7 +156,8 @@ fn valid_requests_from_another_master_are_dropped() {
         &unsolicited_confirm(1),
     ];
     for level in decode_levels() {
-        let mut harness = new_harness_logging(get_default_config(), level);
+        let mut outstation = TestOutstation::logging(get_default_config(), level);
+        let mut harness = outstation.begin();
         for app in requests {
             harness.send_dropped(OTHER_MASTER, OUTSTATION, app);
         }
@@ -170,7 +175,8 @@ fn valid_requests_from_another_master_are_dropped() {
 fn requests_from_another_master_are_answered_when_any_master_is_allowed() {
     let config = get_default_config().respond_to_any_master(true);
     for level in decode_levels() {
-        let mut harness = new_harness_logging(config, level);
+        let mut outstation = TestOutstation::logging(config, level);
+        let mut harness = outstation.begin();
         harness.send_from(OTHER_MASTER, OUTSTATION, &read_class_0(1));
         harness.expect_response_to(OTHER_MASTER, &empty_response(1, 0));
         harness.send_from(OTHER_MASTER, OUTSTATION, &[0xC2, 0x01, 60]);
@@ -183,7 +189,8 @@ fn requests_from_another_master_are_answered_when_any_master_is_allowed() {
 #[test]
 fn unknown_function_is_answered_only_from_the_configured_master() {
     for level in decode_levels() {
-        let mut harness = new_harness_logging(get_default_config(), level);
+        let mut outstation = TestOutstation::logging(get_default_config(), level);
+        let mut harness = outstation.begin();
         for app in UNKNOWN_FUNCTIONS_SEQ_1 {
             harness.send_from_master(app);
             harness.expect_response_to(MASTER, &empty_response(1, iin2::NO_FUNC_CODE_SUPPORT));
@@ -198,7 +205,8 @@ fn unknown_function_is_answered_only_from_the_configured_master() {
 fn unknown_function_from_another_master_is_answered_when_any_master_is_allowed() {
     let config = get_default_config().respond_to_any_master(true);
     for level in decode_levels() {
-        let mut harness = new_harness_logging(config, level);
+        let mut outstation = TestOutstation::logging(config, level);
+        let mut harness = outstation.begin();
         for app in UNKNOWN_FUNCTIONS_SEQ_1 {
             harness.send_from(OTHER_MASTER, OUTSTATION, app);
             harness
@@ -212,7 +220,8 @@ fn unknown_function_from_another_master_is_answered_when_any_master_is_allowed()
 #[test]
 fn malformed_request_from_the_master_is_answered() {
     for level in decode_levels() {
-        let mut harness = new_harness_logging(get_default_config(), level);
+        let mut outstation = TestOutstation::logging(get_default_config(), level);
+        let mut harness = outstation.begin();
         harness.send_from_master(MALFORMED_READ_SEQ_1);
         harness.expect_response_to(MASTER, &empty_response(1, iin2::PARAMETER_ERROR));
         harness.expect_nothing();
@@ -223,7 +232,8 @@ fn malformed_request_from_the_master_is_answered() {
 #[test]
 fn fragments_that_are_not_requests_are_dropped_from_any_master() {
     for level in decode_levels() {
-        let mut harness = new_harness_logging(get_default_config(), level);
+        let mut outstation = TestOutstation::logging(get_default_config(), level);
+        let mut harness = outstation.begin();
         for source in [MASTER, OTHER_MASTER] {
             for app in NOT_REQUESTS {
                 harness.send_dropped(source, OUTSTATION, app);
@@ -240,7 +250,8 @@ fn broadcast_gets_no_response_and_sets_the_broadcast_iin() {
             BroadcastConfirmMode::NotRequired,
             BroadcastConfirmMode::Optional,
         ] {
-            let mut harness = new_harness_logging(get_default_config(), level);
+            let mut outstation = TestOutstation::logging(get_default_config(), level);
+            let mut harness = outstation.begin();
             harness.send_from(MASTER, mode.address(), &read_class_0(1));
             harness.check_events(&[Event::BroadcastReceived(
                 FunctionCode::Read,
@@ -255,7 +266,8 @@ fn broadcast_gets_no_response_and_sets_the_broadcast_iin() {
         }
 
         // a mandatory broadcast asks for a confirm of the next response
-        let mut harness = new_harness_logging(get_default_config(), level);
+        let mut outstation = TestOutstation::logging(get_default_config(), level);
+        let mut harness = outstation.begin();
         harness.send_from(
             MASTER,
             BroadcastConfirmMode::Mandatory.address(),
@@ -304,7 +316,8 @@ fn confirmed_events() -> [Event; 4] {
 #[test]
 fn solicited_confirm_wait_drops_requests_from_another_master() {
     for level in decode_levels() {
-        let mut harness = new_harness_logging(get_default_config(), level);
+        let mut outstation = TestOutstation::logging(get_default_config(), level);
+        let mut harness = outstation.begin();
         enter_sol_confirm_wait(&mut harness);
 
         harness.send_dropped(OTHER_MASTER, OUTSTATION, &confirm(0));
@@ -326,7 +339,8 @@ fn solicited_confirm_wait_drops_requests_from_another_master() {
 #[test]
 fn unknown_function_from_another_master_does_not_end_the_solicited_confirm_wait() {
     for level in decode_levels() {
-        let mut harness = new_harness_logging(get_default_config(), level);
+        let mut outstation = TestOutstation::logging(get_default_config(), level);
+        let mut harness = outstation.begin();
         enter_sol_confirm_wait(&mut harness);
 
         for app in UNKNOWN_FUNCTIONS_SEQ_1 {
@@ -345,7 +359,8 @@ fn unknown_function_from_another_master_does_not_end_the_solicited_confirm_wait(
 #[test]
 fn unknown_function_from_the_master_ends_the_solicited_confirm_wait() {
     for level in decode_levels() {
-        let mut harness = new_harness_logging(get_default_config(), level);
+        let mut outstation = TestOutstation::logging(get_default_config(), level);
+        let mut harness = outstation.begin();
         enter_sol_confirm_wait(&mut harness);
 
         harness.send_from_master(UNKNOWN_FUNCTION_SEQ_1);
@@ -361,7 +376,8 @@ fn unknown_function_from_the_master_ends_the_solicited_confirm_wait() {
 #[test]
 fn request_from_the_master_ends_the_solicited_confirm_wait_and_is_answered() {
     for level in decode_levels() {
-        let mut harness = new_harness_logging(get_default_config(), level);
+        let mut outstation = TestOutstation::logging(get_default_config(), level);
+        let mut harness = outstation.begin();
         enter_sol_confirm_wait(&mut harness);
 
         harness.send_from_master(&read_class_0(1));
@@ -379,7 +395,8 @@ fn request_from_the_master_ends_the_solicited_confirm_wait_and_is_answered() {
 #[test]
 fn unsolicited_confirm_wait_drops_requests_from_another_master() {
     for level in decode_levels() {
-        let mut harness = new_harness_logging(get_default_unsolicited_config(), level);
+        let mut outstation = TestOutstation::logging(get_default_unsolicited_config(), level);
+        let mut harness = outstation.begin();
         harness.expect_response_to(MASTER, &null_unsolicited(0));
         harness.check_events(&[Event::EnterUnsolicitedConfirmWait(0)]);
 
@@ -404,9 +421,9 @@ fn unsolicited_confirm_wait_drops_requests_from_another_master() {
 const KEEP_ALIVE_PERIOD: Duration = Duration::from_secs(10);
 const ACTIVITY_AT: Duration = Duration::from_secs(4);
 
-impl CoreHarness {
+impl CoreHarness<'_> {
     /// Run the core deadline by deadline until it sends something, and return when that was,
-    /// since the harness started
+    /// since the outstation was built
     fn until_sent(&mut self) -> Duration {
         while !self.has_sent() {
             self.advance_to_next_deadline();
@@ -424,7 +441,8 @@ fn link_status_request_after(
     request: &[u8],
     response: Option<(u16, &[u8])>,
 ) -> Duration {
-    let mut harness = new_harness_logging(with_keep_alive(config, KEEP_ALIVE_PERIOD), level);
+    let mut outstation = TestOutstation::logging(with_keep_alive(config, KEEP_ALIVE_PERIOD), level);
+    let mut harness = outstation.begin();
     harness.advance(ACTIVITY_AT);
     harness.send_from(source, OUTSTATION, request);
     if let Some((destination, app)) = response {
@@ -508,7 +526,8 @@ fn unknown_function_from_another_master_keeps_the_selection(harness: &mut CoreHa
 #[test]
 fn unknown_function_from_another_master_between_select_and_operate_keeps_the_selection() {
     for level in decode_levels() {
-        let mut harness = new_harness_logging(get_default_config(), level);
+        let mut outstation = TestOutstation::logging(get_default_config(), level);
+        let mut harness = outstation.begin();
         unknown_function_from_another_master_keeps_the_selection(&mut harness);
     }
 }
@@ -516,7 +535,8 @@ fn unknown_function_from_another_master_between_select_and_operate_keeps_the_sel
 #[test]
 fn unknown_function_from_another_master_keeps_the_selection_in_the_unsolicited_confirm_wait() {
     for level in decode_levels() {
-        let mut harness = new_harness_logging(get_default_unsolicited_config(), level);
+        let mut outstation = TestOutstation::logging(get_default_unsolicited_config(), level);
+        let mut harness = outstation.begin();
         harness.expect_response_to(MASTER, &null_unsolicited(0));
         harness.check_events(&[Event::EnterUnsolicitedConfirmWait(0)]);
         harness.expect_nothing();
@@ -538,7 +558,7 @@ fn header_only(control: u8, destination: u16, source: u16) -> Vec<u8> {
     ))
 }
 
-impl CoreHarness {
+impl CoreHarness<'_> {
     /// send the master's REQUEST_LINK_STATUS and expect the outstation's LINK_STATUS reply
     fn exchange_link_status(&mut self) {
         self.send_raw(&header_only(0xC9, OUTSTATION, MASTER));
@@ -550,7 +570,8 @@ impl CoreHarness {
 // frames read with it unprocessed until the next feed
 #[test]
 fn every_frame_of_one_raw_feed_is_processed() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     let link_status_request = header_only(0xC9, OUTSTATION, MASTER);
     let link_status = header_only(0x0B, MASTER, OUTSTATION);
     harness.send_raw(&[link_status_request.as_slice(), &link_status_request].concat());
@@ -571,10 +592,11 @@ fn every_frame_of_one_raw_feed_is_processed() {
 
 #[test]
 fn link_status_request_from_the_master_postpones_the_link_status_request() {
-    let mut harness = new_harness_logging(
+    let mut outstation = TestOutstation::logging(
         with_keep_alive(get_default_config(), KEEP_ALIVE_PERIOD),
         DecodeLevel::default(),
     );
+    let mut harness = outstation.begin();
     harness.advance(ACTIVITY_AT);
     harness.exchange_link_status();
     harness.expect_nothing();
@@ -585,10 +607,11 @@ fn link_status_request_from_the_master_postpones_the_link_status_request() {
 #[test]
 fn link_status_request_from_the_master_in_the_solicited_confirm_wait_postpones_the_link_status_request(
 ) {
-    let mut harness = new_harness_logging(
+    let mut outstation = TestOutstation::logging(
         with_keep_alive(get_default_config(), KEEP_ALIVE_PERIOD),
         DecodeLevel::default(),
     );
+    let mut harness = outstation.begin();
     enter_sol_confirm_wait(&mut harness);
     harness.advance(ACTIVITY_AT);
     harness.exchange_link_status();
@@ -605,10 +628,11 @@ fn link_status_request_from_the_master_in_the_solicited_confirm_wait_postpones_t
 #[test]
 fn link_status_request_from_the_master_in_the_unsolicited_confirm_wait_postpones_the_link_status_request(
 ) {
-    let mut harness = new_harness_logging(
+    let mut outstation = TestOutstation::logging(
         with_keep_alive(get_default_unsolicited_config(), KEEP_ALIVE_PERIOD),
         DecodeLevel::default(),
     );
+    let mut harness = outstation.begin();
     harness.expect_response_to(MASTER, &null_unsolicited(0));
     harness.advance(ACTIVITY_AT);
     harness.exchange_link_status();

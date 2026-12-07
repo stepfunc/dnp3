@@ -59,7 +59,8 @@ fn unsolicited_responses_report_only_the_enabled_classes() {
 
     for (case, enable) in cases {
         named_case(case, || {
-            let mut harness = new_harness(get_default_unsolicited_config());
+            let mut outstation = TestOutstation::new(get_default_unsolicited_config());
+            let mut harness = outstation.begin();
             harness.confirm_null_unsolicited();
             enable(&mut harness);
 
@@ -111,7 +112,8 @@ fn events_of_one_update_are_sent_in_a_series_and_cleared_by_the_confirm_of_each_
     let mut config = get_default_unsolicited_config();
     config.unsolicited_buffer_size = BufferSize::min();
     let events = EventBufferConfig::all_types(5).max_analog(EVENTS + 1);
-    let mut harness = new_unsolicited_harness(config, DatabaseConfig::new(events));
+    let mut outstation = TestOutstation::with_database(config, DatabaseConfig::new(events));
+    let mut harness = outstation.begin_unsolicited();
 
     harness.transaction(|db| {
         for i in 0..EVENTS {
@@ -173,7 +175,8 @@ fn events_of_one_update_are_sent_in_a_series_and_cleared_by_the_confirm_of_each_
 fn overflow_in_the_unsolicited_confirm_wait_is_reported_until_a_confirm_leaves_room() {
     let config = get_default_unsolicited_config();
     let database = DatabaseConfig::new(EventBufferConfig::all_types(1));
-    let mut harness = new_unsolicited_harness(config, database);
+    let mut outstation = TestOutstation::with_database(config, database);
+    let mut harness = outstation.begin_unsolicited();
 
     fn generate_overflow(database: &mut Database) {
         database.update(
@@ -231,7 +234,9 @@ fn overflow_in_the_unsolicited_confirm_wait_is_reported_until_a_confirm_leaves_r
 
 #[test]
 fn malformed_request_during_unsolicited_confirm_wait_leaves_the_unsolicited_response() {
-    let mut harness = new_unsolicited_harness(get_default_unsolicited_config(), default_database());
+    let mut outstation =
+        TestOutstation::with_database(get_default_unsolicited_config(), default_database());
+    let mut harness = outstation.begin_unsolicited();
     let unsolicited = harness.send_unsolicited_event();
 
     // read, seq == 1, g1v2 with a 1-byte start/stop qualifier but no start or stop
@@ -255,7 +260,8 @@ fn malformed_request_during_unsolicited_confirm_wait_leaves_the_unsolicited_resp
 fn read_after_an_unsolicited_build_that_wrote_nothing_reports_only_what_it_selects() {
     let mut config = get_default_unsolicited_config();
     config.unsolicited_buffer_size = BufferSize::min();
-    let mut harness = new_harness(config);
+    let mut outstation = TestOutstation::new(config);
+    let mut harness = outstation.begin();
     harness.confirm_null_unsolicited();
 
     harness.transaction(|db| {
@@ -287,7 +293,9 @@ fn read_after_an_unsolicited_build_that_wrote_nothing_reports_only_what_it_selec
 /// the unsolicited response's retries, at the time the response set
 #[test]
 fn broadcast_disable_unsolicited_with_bad_object_headers_leaves_the_retries() {
-    let mut harness = new_unsolicited_harness(get_default_unsolicited_config(), default_database());
+    let mut outstation =
+        TestOutstation::with_database(get_default_unsolicited_config(), default_database());
+    let mut harness = outstation.begin_unsolicited();
     // the response with the event is sent at time zero
     let unsolicited = harness.send_unsolicited_event();
 

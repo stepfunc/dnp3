@@ -27,7 +27,8 @@ const fn read_all(group: u8, variation: u8) -> [u8; 5] {
 fn check_reads(cases: &[(&str, Events, [u8; 5], &[u8])]) {
     for &(case, events, request, objects) in cases {
         named_case(case, || {
-            let mut harness = new_harness(get_default_config());
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
             harness.transaction(events);
 
             harness.test_request_response(

@@ -206,7 +206,8 @@ fn operate_events(headers: &[Header], op_type: OperateType) -> Vec<Event> {
 
 /// SELECT then OPERATE, DIRECT_OPERATE and DIRECT_OPERATE_NO_ACK, each echoed and operated
 fn run_every_function(headers: &[Header]) {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     let success = echo(headers, |_| Success);
 
     harness.test_request_response(
@@ -257,7 +258,8 @@ fn every_control_object_at_both_widths_in_one_request_is_echoed_and_operated_in_
 #[test]
 fn operate_without_a_select_echoes_no_select_for_every_object_and_width() {
     let headers = every_object_at_both_widths();
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
 
     harness.test_request_response(
         &request(0, FunctionCode::Operate, &headers),
@@ -272,7 +274,8 @@ fn status_in_the_request_reaches_the_handler_and_the_echo_carries_the_handler_st
             named_case(format!("{object:?}, {width:?}"), || {
                 let headers = [Header::pair(object, width).with_status(|_| CommandStatus::Local)];
                 let second = width.indices()[1];
-                let mut harness = new_harness(get_default_config());
+                let mut outstation = TestOutstation::new(get_default_config());
+                let mut harness = outstation.begin();
                 harness.set_control_status(second, CommandStatus::Unknown(200));
 
                 // the handler's status, not the request's LOCAL
@@ -343,7 +346,8 @@ fn handler_statuses_are_echoed_and_not_supported_first_sets_parameter_error() {
         };
         for function in [FunctionCode::DirectOperate, FunctionCode::Select] {
             named_case(format!("{case}, {function:?}"), || {
-                let mut harness = new_harness(get_default_config());
+                let mut outstation = TestOutstation::new(get_default_config());
+                let mut harness = outstation.begin();
                 for &(index, status) in statuses {
                     harness.set_control_status(index, status);
                 }
@@ -369,7 +373,8 @@ fn handler_statuses_are_echoed_and_not_supported_first_sets_parameter_error() {
 #[test]
 fn handler_errors_during_operate_are_echoed() {
     let headers = two_headers();
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
 
     harness.test_request_response(
         &request(0, FunctionCode::Select, &headers),
@@ -394,10 +399,10 @@ fn handler_errors_during_operate_are_echoed() {
     harness.check_events(&operate_events(&headers, OperateType::SelectBeforeOperate));
 }
 
-fn limited_harness(max: u16) -> CoreHarness {
+fn limited_outstation(max: u16) -> TestOutstation {
     let mut config = get_default_config();
     config.max_controls_per_request = Some(max);
-    new_harness(config)
+    TestOutstation::new(config)
 }
 
 /// the first `admitted` controls of `headers`, in order
@@ -447,7 +452,8 @@ fn control_limit_admits_the_first_controls_and_echoes_the_rest_with_too_many_ops
             };
             let handled = first(&headers, admitted);
             let events = |events: Vec<Event>| if admitted == 0 { vec![] } else { events };
-            let mut harness = limited_harness(max);
+            let mut outstation = limited_outstation(max);
+            let mut harness = outstation.begin();
 
             harness.test_request_response(
                 &request(0, FunctionCode::DirectOperate, &headers),

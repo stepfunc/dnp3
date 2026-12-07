@@ -22,7 +22,8 @@ type Points = fn(&mut Database);
 fn check_reads(cases: &[(&str, Points, &[u8], Vec<u8>)]) {
     for (case, points, objects, response) in cases {
         named_case(case, || {
-            let mut harness = new_harness(get_default_config());
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
             harness.transaction(points);
 
             harness.test_request_response(&read(&[objects]), response);
@@ -246,7 +247,8 @@ fn event_reads_that_select_no_more_events_have_no_error() {
 
 #[test]
 fn events_of_a_removed_point_are_reported_until_confirmed() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.transaction(create_event_and_remove_point);
 
     harness.test_request_response(
@@ -273,7 +275,8 @@ fn parameter_error_is_only_in_the_first_fragment_of_a_partial_range_read() {
     const POINTS: u16 = 300;
     let mut config = get_default_config();
     config.solicited_buffer_size = BufferSize::min();
-    let mut harness = new_harness(config);
+    let mut outstation = TestOutstation::new(config);
+    let mut harness = outstation.begin();
 
     harness.transaction(|db| {
         for index in 0..POINTS {

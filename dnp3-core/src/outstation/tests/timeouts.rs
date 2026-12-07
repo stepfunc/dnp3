@@ -32,7 +32,8 @@ fn with_distinct_timeouts(mut config: OutstationConfig) -> OutstationConfig {
 
 #[test]
 fn operate_is_accepted_at_the_select_timeout_and_rejected_one_millisecond_later() {
-    let mut harness = new_harness(with_distinct_timeouts(get_default_config()));
+    let mut outstation = TestOutstation::new(with_distinct_timeouts(get_default_config()));
+    let mut harness = outstation.begin();
 
     harness.test_request_response(
         &g41v2_control(FunctionCode::Select, 0, 7),
@@ -63,7 +64,8 @@ const LONG_IDLE: Duration = Duration::from_secs(4 * 60 * 60);
 
 #[test]
 fn outstation_without_keep_alive_sends_nothing_while_idle_and_still_answers() {
-    let mut harness = new_harness(without_keep_alive(get_default_config()));
+    let mut outstation = TestOutstation::new(without_keep_alive(get_default_config()));
+    let mut harness = outstation.begin();
 
     harness.advance(LONG_IDLE);
     harness.expect_nothing_sent();

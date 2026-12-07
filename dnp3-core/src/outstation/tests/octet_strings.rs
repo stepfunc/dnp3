@@ -80,7 +80,8 @@ fn static_strings_share_a_header_only_with_strings_of_the_same_length() {
 
     for (case, points, objects) in cases {
         named_case(case, || {
-            let mut harness = new_harness(get_default_config());
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
             harness.transaction(points);
 
             harness
@@ -110,7 +111,8 @@ fn events_share_a_header_only_with_events_of_the_same_length() {
 
     for (case, values, objects) in cases {
         named_case(case, || {
-            let mut harness = new_harness(get_default_config());
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
             harness.transaction(|db| add_strings(db, Some(EventClass::Class2), &values));
 
             harness.test_request_response(

@@ -62,7 +62,8 @@ fn change(index: u16, value: bool) -> impl FnMut(&mut Database) {
 
 #[test]
 fn an_accepted_request_is_reported_in_order() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.transaction(binary_inputs(4));
     let request = assign_class(
         0,
@@ -88,7 +89,8 @@ fn an_accepted_request_is_reported_in_order() {
 
 #[test]
 fn buffered_events_keep_their_class_and_later_ones_take_the_new_one() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.transaction(binary_inputs(1));
     harness.transaction(change(0, true));
 
@@ -108,7 +110,8 @@ fn buffered_events_keep_their_class_and_later_ones_take_the_new_one() {
 
 #[test]
 fn points_assigned_to_no_class_generate_no_events() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.transaction(binary_inputs(1));
     let request = assign_class(0, &[header::CLASS_0, ALL_BINARY]);
     harness.test_request_response(&request, &empty_response(0, 0));
@@ -120,7 +123,8 @@ fn points_assigned_to_no_class_generate_no_events() {
 
 #[test]
 fn a_rejected_request_changes_nothing_and_is_not_reported() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.transaction(binary_inputs(4));
     // the first header is valid, but the range of the second isn't fully installed
     let request = assign_class(
@@ -139,7 +143,8 @@ fn a_rejected_request_changes_nothing_and_is_not_reported() {
 
 #[test]
 fn request_errors_are_reported_with_iin2() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.transaction(binary_inputs(1));
     let cases: [(&str, &[&[u8]], u8); 4] = [
         ("no object headers", &[], iin2::PARAMETER_ERROR),
@@ -168,7 +173,8 @@ fn request_errors_are_reported_with_iin2() {
 
 #[test]
 fn a_request_that_fails_to_parse_after_valid_headers_changes_nothing() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.transaction(binary_inputs(1));
     // group 200 doesn't exist
     let request = assign_class(0, &[header::CLASS_2, ALL_BINARY, &[200, 0, 6]]);
@@ -183,7 +189,8 @@ fn a_request_that_fails_to_parse_after_valid_headers_changes_nothing() {
 
 #[test]
 fn an_application_without_support_answers_no_function_code_support() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.transaction(binary_inputs(1));
     harness
         .application_data
@@ -203,7 +210,8 @@ fn an_application_without_support_answers_no_function_code_support() {
 
 #[test]
 fn a_repeated_request_is_answered_again_without_being_applied_again() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.transaction(binary_inputs(1));
     let request = assign_class(0, &[header::CLASS_2, ALL_BINARY]);
     harness.test_request_response(&request, &empty_response(0, 0));
@@ -226,7 +234,8 @@ fn a_repeated_request_is_answered_again_without_being_applied_again() {
 #[test]
 fn assignments_are_charged_against_the_work_budget() {
     // 1000 points allow 8000 visits, and each all objects header costs 1001: 7 fit, 8 don't
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.transaction(binary_inputs(1000));
 
     let seven = assign_class(0, &[header::CLASS_2, &ALL_BINARY.repeat(7)]);
@@ -239,7 +248,8 @@ fn assignments_are_charged_against_the_work_budget() {
 
 #[test]
 fn an_assignment_during_an_unsolicited_confirm_wait_leaves_that_response_alone() {
-    let mut harness = new_harness(get_default_unsolicited_config());
+    let mut outstation = TestOutstation::new(get_default_unsolicited_config());
+    let mut harness = outstation.begin();
     harness.confirm_null_unsolicited();
     // unsolicited responses for class 1 only
     harness.test_request_response(

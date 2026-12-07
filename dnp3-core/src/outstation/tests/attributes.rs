@@ -12,7 +12,8 @@ use crate::util::test_support::named_case;
 
 #[test]
 fn attribute_values_of_255_bytes_are_defined_and_read_back() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
 
     let serial = "S".repeat(255);
 
@@ -88,7 +89,8 @@ fn encode_uint_attr_list(set: u8, count: u8) -> Vec<u8> {
 
 #[test]
 fn reads_list_of_attribute_variations() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
 
     harness.transaction(|db| {
         db.define_attr(
@@ -133,7 +135,8 @@ fn reads_extended_and_maximum_lists_of_attribute_variations() {
     // non-reserved variation in a set
     for count in [200, 253] {
         named_case(format!("{count} variations"), || {
-            let mut harness = new_harness(get_default_config());
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
             harness.transaction(|db| define_uint_attrs(db, 1, count));
 
             harness.test_request_response(
@@ -148,7 +151,8 @@ fn reads_extended_and_maximum_lists_of_attribute_variations() {
 fn attribute_list_that_does_not_fit_is_moved_whole_to_the_next_fragment() {
     let mut config = get_default_config();
     config.solicited_buffer_size = BufferSize::min();
-    let mut harness = new_harness(config);
+    let mut outstation = TestOutstation::new(config);
+    let mut harness = outstation.begin();
 
     // each list fits in a fragment by itself, but not both together
     harness.transaction(|db| {
@@ -172,7 +176,8 @@ fn attribute_list_that_does_not_fit_is_moved_whole_to_the_next_fragment() {
 
 #[test]
 fn writes_attribute_with_one_and_two_byte_ranges() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
 
     harness.transaction(|db| {
         db.define_attr(
@@ -322,7 +327,8 @@ fn write_that_fails_a_check_is_rejected_without_a_callback_and_keeps_the_values(
 
     for (case, write, iin2) in cases {
         named_case(case, || {
-            let mut harness = new_harness(get_default_config());
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
             define_default_set(&mut harness);
 
             harness.test_request_response(&write, &empty_response(0, iin2));
@@ -332,10 +338,14 @@ fn write_that_fails_a_check_is_rejected_without_a_callback_and_keeps_the_values(
     }
 }
 
-/// WRITE "new" to the location with the application answering as configured, expecting one
-/// validation callback
-fn write_location_with_application_answer(accept: bool, defer: bool) -> CoreHarness {
-    let mut harness = new_harness(get_default_config());
+/// Begin a session of `outstation` and WRITE "new" to the location with the application answering
+/// as configured, expecting one validation callback
+fn write_location_with_application_answer(
+    outstation: &mut TestOutstation,
+    accept: bool,
+    defer: bool,
+) -> CoreHarness<'_> {
+    let mut harness = outstation.begin();
     define_default_set(&mut harness);
     {
         let mut data = harness.application_data.lock().unwrap();
@@ -357,19 +367,22 @@ fn write_location_with_application_answer(accept: bool, defer: bool) -> CoreHarn
 
 #[test]
 fn write_of_attribute_the_application_rejects_sets_parameter_error_and_keeps_the_value() {
-    let mut harness = write_location_with_application_answer(false, false);
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = write_location_with_application_answer(&mut outstation, false, false);
     expect_default_set_unchanged(&mut harness, 1);
 }
 
 #[test]
 fn write_of_attribute_the_application_rejects_later_sets_parameter_error_and_keeps_the_value() {
-    let mut harness = write_location_with_application_answer(false, true);
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = write_location_with_application_answer(&mut outstation, false, true);
     expect_default_set_unchanged(&mut harness, 1);
 }
 
 #[test]
 fn write_of_attribute_the_application_accepts_later_stores_the_value() {
-    let mut harness = write_location_with_application_answer(true, true);
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = write_location_with_application_answer(&mut outstation, true, true);
     harness.test_request_response(
         &read_attr(1, 0, var::USER_ASSIGNED_LOCATION),
         &attr_response(1, 0, var::USER_ASSIGNED_LOCATION, VSTR, b"new"),
@@ -391,7 +404,8 @@ fn typed_attrs() -> [(u8, OwnedAttrValue); 7] {
 
 #[test]
 fn writes_of_every_attribute_type_are_stored_and_read_back_in_the_smallest_encoding() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.transaction(|db| {
         for (variation, value) in typed_attrs() {
             db.define_attr(

@@ -46,9 +46,10 @@ fn events_database() -> DatabaseConfig {
     DatabaseConfig::new(EventBufferConfig::all_types(100))
 }
 
-/// one more event than fits in the first of a series of minimum fragments
-fn two_fragment_harness() -> (CoreHarness, Vec<u8>, Vec<u8>) {
-    let mut harness = new_harness_with(min_fragment_config(), events_database());
+/// a session of `outstation`, configured for minimum fragments, with one more event than fits in
+/// the first of a series
+fn two_fragment_harness(outstation: &mut TestOutstation) -> (CoreHarness<'_>, Vec<u8>, Vec<u8>) {
+    let mut harness = outstation.begin();
     let count = EVENTS_IN_MIN_FRAGMENT + 1;
     harness.transaction(|db| add_binaries(db, count, count));
 
@@ -79,7 +80,8 @@ fn expect_unsolicited_retry(harness: &mut CoreHarness, seq: u8, expected: &[u8])
 fn partial_unsolicited_response_is_resent_byte_for_byte() {
     let mut config = get_default_unsolicited_config();
     config.unsolicited_buffer_size = BufferSize::min();
-    let mut harness = new_unsolicited_harness(config, events_database());
+    let mut outstation = TestOutstation::with_database(config, events_database());
+    let mut harness = outstation.begin_unsolicited();
 
     let count = EVENTS_IN_MIN_FRAGMENT + 1;
     harness.transaction(|db| add_binaries(db, count, count));
@@ -103,7 +105,8 @@ fn partial_unsolicited_response_is_resent_byte_for_byte() {
 /// objects, and its repeat is the same error
 #[test]
 fn control_response_that_does_not_fit_is_resent_without_objects() {
-    let mut harness = new_harness_with(min_fragment_config(), events_database());
+    let mut outstation = TestOutstation::with_database(min_fragment_config(), events_database());
+    let mut harness = outstation.begin();
     set_processing_delay(&harness, 0x1234);
 
     harness.test_request_response(
@@ -123,7 +126,8 @@ fn control_response_that_does_not_fit_is_resent_without_objects() {
 /// controls returned
 #[test]
 fn control_response_is_the_executed_echo_not_the_fit_probe() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.set_control_status(7, CommandStatus::NotSupported);
 
     let direct_operate = g41v2_control(FunctionCode::DirectOperate, 0, 7);
@@ -141,7 +145,8 @@ fn control_response_is_the_executed_echo_not_the_fit_probe() {
 fn fit_probe_in_the_unsolicited_confirm_wait_leaves_the_unsolicited_response() {
     let mut config = get_default_unsolicited_config();
     config.solicited_buffer_size = BufferSize::min();
-    let mut harness = new_unsolicited_harness(config, default_database());
+    let mut outstation = TestOutstation::with_database(config, default_database());
+    let mut harness = outstation.begin_unsolicited();
     let unsolicited = harness.send_unsolicited_event();
 
     let select = select_that_does_not_fit(1);
@@ -162,7 +167,9 @@ fn fit_probe_in_the_unsolicited_confirm_wait_leaves_the_unsolicited_response() {
 /// wait: its response and repeats are the executed echo, and the unsolicited retry is unchanged
 #[test]
 fn failed_control_in_the_unsolicited_confirm_wait_repeats_the_executed_echo() {
-    let mut harness = new_unsolicited_harness(get_default_unsolicited_config(), default_database());
+    let mut outstation =
+        TestOutstation::with_database(get_default_unsolicited_config(), default_database());
+    let mut harness = outstation.begin_unsolicited();
     let unsolicited = harness.send_unsolicited_event();
     harness.set_control_status(7, CommandStatus::HardwareError);
 
@@ -188,7 +195,8 @@ fn failed_control_in_the_unsolicited_confirm_wait_repeats_the_executed_echo() {
 /// a request that ends a series with an empty response leaves none of the fragment's objects
 #[test]
 fn empty_response_after_a_fragment_has_no_objects() {
-    let (mut harness, first, _) = two_fragment_harness();
+    let mut outstation = TestOutstation::with_database(min_fragment_config(), events_database());
+    let (mut harness, first, _) = two_fragment_harness(&mut outstation);
 
     harness.test_request_response(&read_class_1(0), &first);
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
@@ -214,7 +222,8 @@ fn empty_response_after_a_fragment_has_no_objects() {
 /// a request without a response leaves nothing to repeat, and the next request builds its own
 #[test]
 fn no_ack_request_clears_the_response_and_the_next_request_rebuilds_it() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     set_processing_delay(&harness, 0x1234);
 
     harness.test_request_response(
@@ -243,7 +252,9 @@ fn no_ack_request_clears_the_response_and_the_next_request_rebuilds_it() {
 /// solicited request is answered again
 #[test]
 fn reconnect_rebuilds_both_responses() {
-    let mut harness = new_unsolicited_harness(get_default_unsolicited_config(), default_database());
+    let mut outstation =
+        TestOutstation::with_database(get_default_unsolicited_config(), default_database());
+    let mut harness = outstation.begin_unsolicited();
     set_processing_delay(&harness, 0x1234);
     harness.test_request_response(
         &delay_measure(1),
@@ -251,7 +262,9 @@ fn reconnect_rebuilds_both_responses() {
     );
     harness.send_unsolicited_event();
 
-    harness.reconnect();
+    // the connection is lost, and the next begins another session
+    drop(harness);
+    let mut harness = outstation.begin();
     set_processing_delay(&harness, 0x5678);
 
     harness.expect_response(&unsolicited(2, iin1::RESTART, &g2v1_events(0..1)));
@@ -269,7 +282,9 @@ fn reconnect_rebuilds_both_responses() {
 /// from their own slot, and the unsolicited retry from its own
 #[test]
 fn solicited_responses_in_the_unsolicited_confirm_wait_leave_the_unsolicited_response() {
-    let mut harness = new_unsolicited_harness(get_default_unsolicited_config(), default_database());
+    let mut outstation =
+        TestOutstation::with_database(get_default_unsolicited_config(), default_database());
+    let mut harness = outstation.begin_unsolicited();
     set_processing_delay(&harness, 0x1234);
     let unsolicited = harness.send_unsolicited_event();
 
@@ -296,7 +311,9 @@ fn solicited_responses_in_the_unsolicited_confirm_wait_leave_the_unsolicited_res
 /// an unsolicited response built after a solicited one leaves the solicited response to repeat
 #[test]
 fn unsolicited_response_in_idle_leaves_the_solicited_response() {
-    let mut harness = new_unsolicited_harness(get_default_unsolicited_config(), default_database());
+    let mut outstation =
+        TestOutstation::with_database(get_default_unsolicited_config(), default_database());
+    let mut harness = outstation.begin_unsolicited();
     set_processing_delay(&harness, 0x1234);
 
     let delay = with_objects(empty_response(1, 0), &g52v2(0x1234));

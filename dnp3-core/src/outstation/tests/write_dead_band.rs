@@ -11,9 +11,14 @@ use crate::outstation::database::{Add, AnalogDeadband, AnalogInputConfig, EventC
 use crate::outstation::tests::harness::*;
 use crate::util::test_support::named_case;
 
-/// a harness with an analog input at each of `indices`, whose deadband is `deadband`
-fn harness_with_analog_inputs(indices: &[u16], deadband: f64) -> CoreHarness {
-    let mut harness = new_harness(get_default_config());
+/// a session of `outstation` with an analog input at each of `indices`, whose deadband is
+/// `deadband`
+fn harness_with_analog_inputs<'a>(
+    outstation: &'a mut TestOutstation,
+    indices: &[u16],
+    deadband: f64,
+) -> CoreHarness<'a> {
+    let mut harness = outstation.begin();
     let config = AnalogInputConfig {
         deadband: AnalogDeadband::new(deadband).unwrap(),
         ..Default::default()
@@ -136,7 +141,8 @@ fn write_g34_with_every_subset_level_4_qualifier() {
     for objects in variations {
         for (qualifier, request) in objects.requests() {
             named_case(format!("g34v{} {qualifier}", objects.variation), || {
-                let mut harness = harness_with_analog_inputs(&[3, 4], 0.0);
+                let mut outstation = TestOutstation::new(get_default_config());
+                let mut harness = harness_with_analog_inputs(&mut outstation, &[3, 4], 0.0);
 
                 harness.test_request_response(&request, &empty_response(0, 0));
                 harness.check_events(&dead_bands_written(&[
@@ -203,7 +209,8 @@ fn write_g34_var3_keeps_the_deadband_the_value_allows() {
 
     for (case, value, told, iin2, reads) in cases {
         named_case(case, || {
-            let mut harness = harness_with_analog_inputs(&[3], 2.5);
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = harness_with_analog_inputs(&mut outstation, &[3], 2.5);
 
             harness.test_request_response(&write_g34_var3(value), &empty_response(0, iin2));
             let written: Vec<_> = told.map(|deadband| (3, deadband)).into_iter().collect();
@@ -262,7 +269,8 @@ fn ranged_write_of_g34_applies_the_valid_deadbands_around_rejected_ones() {
     for write in &cases {
         for (width, range) in ranges {
             named_case(format!("{}, {width}", write.case), || {
-                let mut harness = harness_with_analog_inputs(write.installed, 9.0);
+                let mut outstation = TestOutstation::new(get_default_config());
+                let mut harness = harness_with_analog_inputs(&mut outstation, write.installed, 9.0);
 
                 let mut request = vec![0xC0, 0x02, 0x22, 0x03];
                 request.extend_from_slice(range);

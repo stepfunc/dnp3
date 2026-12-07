@@ -31,7 +31,8 @@ fn authenticate_file(offset: u8) -> Vec<u8> {
 fn expect_answers_with(iin2: u8, cases: &[(&str, &[u8])]) {
     for (case, request) in cases {
         named_case(case, || {
-            let mut harness = new_harness(get_default_config());
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
             harness.test_request_response(&with_objects([0xC0], request), &empty_response(0, iin2));
         });
     }
@@ -127,7 +128,8 @@ fn requests_whose_objects_do_not_parse_or_take_another_qualifier_set_parameter_e
 
 #[test]
 fn non_read_with_a_count_of_objects_that_carry_no_data_is_malformed() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
 
     let mut seq: u8 = 0;
     for function in [0x02, 0x05] {
@@ -152,7 +154,8 @@ fn non_read_with_a_count_of_objects_that_carry_no_data_is_malformed() {
 
 #[test]
 fn object_headers_in_a_request_that_takes_none_set_parameter_error() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     let no_function_and_parameter = iin2::NO_FUNC_CODE_SUPPORT | iin2::PARAMETER_ERROR;
 
     // COLD_RESTART and SAVE_CONFIG take no objects
@@ -173,7 +176,8 @@ fn object_headers_in_a_request_that_takes_none_set_parameter_error() {
 
 #[test]
 fn write_accepts_two_byte_qualifiers() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
 
     // clear the restart IIN with a 2-byte start/stop
     harness.test_request_response(
@@ -197,7 +201,8 @@ fn write_accepts_two_byte_qualifiers() {
 
 #[test]
 fn write_keeps_the_error_of_an_earlier_header() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
 
     // an unsupported g1v2 header followed by clearing the restart IIN, which still clears it
     harness.test_request_response(
@@ -247,7 +252,8 @@ fn the_application_s_request_errors_set_object_unknown_or_parameter_error() {
 
     for (case, error, request, iin2) in cases {
         named_case(case, || {
-            let mut harness = new_harness(get_default_config());
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
             harness.application_data.lock().unwrap().request_error = Some(error);
 
             harness.test_request_response(request, &empty_response(0, iin2));
@@ -262,8 +268,10 @@ fn an_outstation_parses_zero_length_strings_only_if_its_config_says_to() {
     // WRITE g110v0 (an octet string of zero length) with a start/stop of 0 to 0
     let write = [0xC0, 0x02, 110, 0, 0x00, 0, 0];
     // both exist before either is asked, so neither can see a setting the other overwrote
-    let mut parsing = new_harness(get_default_config().parse_zero_length_strings(true));
-    let mut rejecting = new_harness(get_default_config());
+    let mut parser = TestOutstation::new(get_default_config().parse_zero_length_strings(true));
+    let mut rejecter = TestOutstation::new(get_default_config());
+    let mut parsing = parser.begin();
+    let mut rejecting = rejecter.begin();
     parsing.test_request_response(&write, &empty_response(0, iin2::OBJECT_UNKNOWN));
     rejecting.test_request_response(&write, &empty_response(0, iin2::PARAMETER_ERROR));
 }
@@ -313,7 +321,8 @@ fn application_iin_flags() -> [(&'static str, ApplicationIin, u8, u8); 4] {
 
 #[test]
 fn application_iin_flags_are_reported_in_solicited_responses() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
 
     let mut seq: u8 = 0;
     for (_, flags, flag_iin1, flag_iin2) in application_iin_flags() {
@@ -348,10 +357,11 @@ fn application_iin_flags_are_reported_in_solicited_responses() {
 fn application_iin_flags_are_reported_in_unsolicited_responses() {
     for (case, flags, flag_iin1, flag_iin2) in application_iin_flags() {
         named_case(case, || {
-            let mut harness =
-                new_harness_with_application(get_default_unsolicited_config(), |data| {
+            let mut outstation =
+                TestOutstation::with_application(get_default_unsolicited_config(), |data| {
                     data.application_iin = flags;
                 });
+            let mut harness = outstation.begin();
 
             // the null unsolicited response at startup
             harness.expect_response(&[0xF0, 0x82, iin1::RESTART | flag_iin1, flag_iin2]);
@@ -360,14 +370,15 @@ fn application_iin_flags_are_reported_in_unsolicited_responses() {
     }
 }
 
-// catches a session begun while one is open that drops the open one's unconfirmed events from the
-// IIN: they stay written, so the class bit stays clear until a READ selects them again
+// catches a session end that drops the session's unconfirmed events from the IIN: they stay
+// written, so the class bit stays clear until a READ selects them again
 #[test]
-fn a_session_begun_while_one_is_open_still_advertises_its_unconfirmed_events() {
+fn the_next_session_still_advertises_the_last_ones_unconfirmed_events() {
     use crate::app::measurement::{BinaryInput, Flags, Time};
     use crate::outstation::database::{Add, BinaryInputConfig, EventClass, Update, UpdateOptions};
 
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.transaction(|db| {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
         db.update(
@@ -382,7 +393,9 @@ fn a_session_begun_while_one_is_open_still_advertises_its_unconfirmed_events() {
     assert_eq!(response.first().map(|x| x & 0x20), Some(0x20), "CON");
     harness.drain_events();
 
-    harness.begin_session_again();
+    // the connection is lost, and the next begins another session
+    drop(harness);
+    let mut harness = outstation.begin();
     // DELAY_MEASURE: IIN1 has RESTART and CLASS_1_EVENTS
     harness.send_and_process(&[0xC1, 0x17]);
     let response = harness.next_response();

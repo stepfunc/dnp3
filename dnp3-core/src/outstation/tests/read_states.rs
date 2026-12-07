@@ -17,7 +17,8 @@ const EMPTY_READ: &[u8] = &[0xC0, 0x01];
 
 #[test]
 fn read_without_objects_gets_an_empty_response() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.test_request_response(EMPTY_READ, &empty_response(0, 0));
 }
 
@@ -87,7 +88,8 @@ fn reads_a_range_in_the_requested_or_the_default_variation() {
 
     for (case, points, objects, response) in cases {
         named_case(case, || {
-            let mut harness = new_harness(get_default_config());
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
             harness.transaction(points);
 
             harness.test_request_response(
@@ -119,7 +121,8 @@ fn read_of_a_count_of_events_reports_that_many_at_both_widths() {
     ];
     for (case, request) in cases {
         named_case(case, || {
-            let mut harness = new_harness(get_default_config());
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
             harness.transaction(create_binary_and_two_events);
 
             // only the first event, with class 1 events still pending

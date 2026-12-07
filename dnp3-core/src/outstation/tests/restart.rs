@@ -25,7 +25,8 @@ const DELAY_COARSE: &[u8] = &[0x34, 0x01, 0x07, 0x01, 0xFE, 0xCA];
 /// the response to the WRITE already has IIN1.7 clear
 #[test]
 fn write_of_the_restart_iin_to_zero_clears_it() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.test_request_response(&write_restart_iin(0, 0), &solicited(0, false, 0, 0));
     harness.check_events(&[Event::ClearRestartIIN]);
 }
@@ -50,7 +51,8 @@ fn restarts_are_answered_with_the_delay_the_application_returns() {
     for (restart, request, callback) in restarts {
         for (delay, objects, iin2) in delays {
             named_case(format!("{restart} restart, delay {delay:?}"), || {
-                let mut harness = new_harness(get_default_config());
+                let mut outstation = TestOutstation::new(get_default_config());
+                let mut harness = outstation.begin();
                 harness.application_data.lock().unwrap().restart_delay = delay;
                 harness.test_request_response(
                     request,
@@ -64,7 +66,8 @@ fn restarts_are_answered_with_the_delay_the_application_returns() {
 
 #[test]
 fn write_of_the_restart_iin_to_one_sets_parameter_error_and_keeps_it_set() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
 
     harness.test_request_response(
         &write_restart_iin(0, 1),

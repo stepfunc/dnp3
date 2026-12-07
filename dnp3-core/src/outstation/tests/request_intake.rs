@@ -67,9 +67,12 @@ fn direct_operate(seq: u8, con: bool, iin1: u8) -> (Vec<u8>, Vec<u8>) {
 /// where a request is answered without waiting for a confirm, so a repeat of the last request gets
 /// the stored response
 fn in_idle_and_the_unsolicited_confirm_wait<F: Fn(&mut CoreHarness)>(test: F) {
-    named_case("idle", || test(&mut new_harness(get_default_config())));
+    named_case("idle", || {
+        test(&mut TestOutstation::new(get_default_config()).begin())
+    });
     named_case("unsolicited confirm wait", || {
-        let mut harness = new_harness(get_default_unsolicited_config());
+        let mut outstation = TestOutstation::new(get_default_unsolicited_config());
+        let mut harness = outstation.begin();
         enter_unsolicited_confirm_wait(&mut harness);
         test(&mut harness);
     });
@@ -135,7 +138,8 @@ fn repeated_non_read_in_idle_or_the_unsolicited_confirm_wait_gets_the_stored_oct
 /// follows non-read requests
 #[test]
 fn malformed_request_in_the_solicited_confirm_wait_ends_it_and_replaces_the_repeat_history() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0);
     harness.check_events(&[BROADCAST_PROCESSED]);
 
@@ -178,7 +182,8 @@ fn malformed_request_in_the_solicited_confirm_wait_ends_it_and_replaces_the_repe
 /// confirm, and the request isn't the last request
 #[test]
 fn unknown_function_in_the_solicited_confirm_wait_ends_it_and_keeps_the_repeat_history() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0);
     harness.check_events(&[BROADCAST_PROCESSED]);
 
@@ -213,7 +218,8 @@ fn unknown_function_in_the_solicited_confirm_wait_ends_it_and_keeps_the_repeat_h
 
 #[test]
 fn repeated_non_read_in_the_solicited_confirm_wait_ends_it_and_waits_again() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0);
     harness.check_events(&[BROADCAST_PROCESSED]);
 
@@ -236,7 +242,8 @@ fn repeated_non_read_in_the_solicited_confirm_wait_ends_it_and_waits_again() {
 /// the repeat gets the status of the original, without a selection, and isn't operated
 #[test]
 fn repeated_operate_without_a_selection_in_idle_gets_the_same_status() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     let operate = g41v2_control(FunctionCode::Operate, 0, 7);
     let response = control_response(false, 0, iin1::RESTART, status::NO_SELECT);
 
@@ -246,7 +253,8 @@ fn repeated_operate_without_a_selection_in_idle_gets_the_same_status() {
 
 #[test]
 fn fragment_that_is_not_a_request_in_the_solicited_confirm_wait_continues_the_wait() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     enter_solicited_confirm_wait(&mut harness);
 
     // FIR = 0
@@ -262,7 +270,8 @@ fn fragment_that_is_not_a_request_in_the_solicited_confirm_wait_continues_the_wa
 
 #[test]
 fn unknown_function_reply_in_idle_reports_a_mandatory_broadcast_without_waiting_for_its_confirm() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0);
     harness.check_events(&[BROADCAST_PROCESSED]);
 
@@ -292,7 +301,8 @@ fn unknown_function_reply_in_idle_reports_a_mandatory_broadcast_without_waiting_
 
 #[test]
 fn malformed_request_in_idle_reports_a_mandatory_broadcast_and_waits_for_its_confirm() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0);
     harness.check_events(&[BROADCAST_PROCESSED]);
 
@@ -313,7 +323,8 @@ fn malformed_request_in_idle_reports_a_mandatory_broadcast_and_waits_for_its_con
 /// the confirm of the response that reported the broadcast clears it
 #[test]
 fn malformed_request_in_the_unsolicited_confirm_wait_reports_a_mandatory_broadcast() {
-    let mut harness = new_harness(get_default_unsolicited_config());
+    let mut outstation = TestOutstation::new(get_default_unsolicited_config());
+    let mut harness = outstation.begin();
     enter_unsolicited_confirm_wait(&mut harness);
     broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0);
     harness.check_events(&[BROADCAST_PROCESSED]);
@@ -348,7 +359,8 @@ fn repeated_non_read_in_idle_after_a_broadcast_leaves_the_broadcast_iin_for_the_
 
     for (mode, con) in cases {
         named_case(format!("{mode:?}"), || {
-            let mut harness = new_harness(get_default_config());
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
 
             let (direct_operate, direct_operate_response) = direct_operate(0, false, iin1::RESTART);
             harness.test_request_response(&direct_operate, &direct_operate_response);
@@ -375,7 +387,8 @@ fn repeated_non_read_in_idle_after_a_broadcast_leaves_the_broadcast_iin_for_the_
 /// arrival ends the broadcast's IIN1.0 and its confirm requirement
 #[test]
 fn repeated_non_read_in_idle_whose_response_asked_for_a_confirm_waits_for_it_again() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 1);
     harness.check_events(&[BROADCAST_PROCESSED]);
 
@@ -398,7 +411,8 @@ fn repeated_non_read_in_idle_whose_response_asked_for_a_confirm_waits_for_it_aga
 
 #[test]
 fn confirms_in_idle_are_ignored_and_keep_the_repeat_history() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
 
     let (direct_operate, direct_operate_response) = direct_operate(0, false, iin1::RESTART);
     harness.test_request_response(&direct_operate, &direct_operate_response);
@@ -419,7 +433,8 @@ fn confirms_in_idle_are_ignored_and_keep_the_repeat_history() {
 #[test]
 fn solicited_confirm_of_an_unknown_function_reply_in_the_unsolicited_confirm_wait_does_not_clear_a_reported_broadcast(
 ) {
-    let mut harness = new_harness(get_default_unsolicited_config());
+    let mut outstation = TestOutstation::new(get_default_unsolicited_config());
+    let mut harness = outstation.begin();
     enter_unsolicited_confirm_wait(&mut harness);
     broadcast(&mut harness, BroadcastConfirmMode::Mandatory, 0);
     harness.check_events(&[BROADCAST_PROCESSED]);
@@ -466,7 +481,8 @@ fn select_in_the_solicited_confirm_wait(harness: &mut CoreHarness) {
 
 #[test]
 fn operate_in_the_solicited_confirm_wait_uses_the_selection() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     select_in_the_solicited_confirm_wait(&mut harness);
 
     harness.test_request_response(
@@ -481,7 +497,8 @@ fn operate_in_the_solicited_confirm_wait_uses_the_selection() {
 
 #[test]
 fn select_retry_in_the_solicited_confirm_wait_keeps_the_selection() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     select_in_the_solicited_confirm_wait(&mut harness);
 
     harness.test_request_response(
@@ -506,7 +523,8 @@ fn select_retry_in_the_solicited_confirm_wait_keeps_the_selection() {
 /// doesn't end the confirm wait either
 #[test]
 fn discarded_select_in_the_solicited_confirm_wait_continues_the_wait_and_keeps_the_selection() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     select_in_the_solicited_confirm_wait(&mut harness);
 
     harness.send_and_process(&g41v2_control(FunctionCode::Select, 0, 8));
@@ -524,7 +542,8 @@ fn discarded_select_in_the_solicited_confirm_wait_continues_the_wait_and_keeps_t
 
 #[test]
 fn discarded_select_and_confirms_in_the_unsolicited_confirm_wait_keep_the_selection() {
-    let mut harness = new_harness(get_default_unsolicited_config());
+    let mut outstation = TestOutstation::new(get_default_unsolicited_config());
+    let mut harness = outstation.begin();
     enter_unsolicited_confirm_wait(&mut harness);
 
     harness.test_request_response(
@@ -571,7 +590,9 @@ fn operate(harness: &mut CoreHarness, seq: u8, status: u8) {
 /// the selection (#501)
 #[test]
 fn unsolicited_confirm_between_select_and_operate_keeps_the_selection() {
-    let mut harness = new_unsolicited_harness(get_default_unsolicited_config(), default_database());
+    let mut outstation =
+        TestOutstation::with_database(get_default_unsolicited_config(), default_database());
+    let mut harness = outstation.begin_unsolicited();
 
     select(&mut harness, 1);
     harness.send_unsolicited_event();
@@ -583,7 +604,9 @@ fn unsolicited_confirm_between_select_and_operate_keeps_the_selection() {
 
 #[test]
 fn select_retry_in_the_unsolicited_confirm_wait_keeps_the_selection() {
-    let mut harness = new_unsolicited_harness(get_default_unsolicited_config(), default_database());
+    let mut outstation =
+        TestOutstation::with_database(get_default_unsolicited_config(), default_database());
+    let mut harness = outstation.begin_unsolicited();
     harness.send_unsolicited_event();
 
     select(&mut harness, 1);
@@ -603,7 +626,9 @@ fn select_retry_in_the_unsolicited_confirm_wait_keeps_the_selection() {
 #[test]
 fn select_retry_after_a_deferred_read_in_the_unsolicited_confirm_wait_does_not_restore_the_selection(
 ) {
-    let mut harness = new_unsolicited_harness(get_default_unsolicited_config(), default_database());
+    let mut outstation =
+        TestOutstation::with_database(get_default_unsolicited_config(), default_database());
+    let mut harness = outstation.begin_unsolicited();
 
     select(&mut harness, 1);
     harness.send_unsolicited_event();
@@ -626,7 +651,8 @@ fn select_retry_after_a_deferred_read_in_the_unsolicited_confirm_wait_does_not_r
 /// Table 6-1 row 25: only the last READ is answered
 #[test]
 fn read_in_the_unsolicited_confirm_wait_replaces_the_deferred_read() {
-    let mut harness = new_harness(get_default_unsolicited_config());
+    let mut outstation = TestOutstation::new(get_default_unsolicited_config());
+    let mut harness = outstation.begin();
     enter_unsolicited_confirm_wait(&mut harness);
 
     for seq in [1, 2] {
@@ -670,7 +696,8 @@ fn requests_in_the_unsolicited_confirm_wait_discard_the_deferred_read() {
 
     for (case, request, expected) in cases {
         named_case(case, || {
-            let mut harness = new_harness(get_default_unsolicited_config());
+            let mut outstation = TestOutstation::new(get_default_unsolicited_config());
+            let mut harness = outstation.begin();
             enter_unsolicited_confirm_wait(&mut harness);
 
             harness.test_request_response(
@@ -697,7 +724,9 @@ fn requests_in_the_unsolicited_confirm_wait_discard_the_deferred_read() {
 /// deferred READ dropped once no class is enabled
 #[test]
 fn read_after_disable_unsolicited_in_the_unsolicited_confirm_wait_is_answered_at_its_timeout() {
-    let mut harness = new_unsolicited_harness(get_default_unsolicited_config(), default_database());
+    let mut outstation =
+        TestOutstation::with_database(get_default_unsolicited_config(), default_database());
+    let mut harness = outstation.begin_unsolicited();
     harness.send_unsolicited_event();
 
     harness.test_request_response(&disable_unsolicited(0, [true; 3]), &empty_response(0, 0));
@@ -719,7 +748,8 @@ fn read_after_disable_unsolicited_in_the_unsolicited_confirm_wait_is_answered_at
 
 #[test]
 fn disable_unsolicited_in_the_unsolicited_confirm_wait_is_the_last_request() {
-    let mut harness = new_harness(get_default_unsolicited_config());
+    let mut outstation = TestOutstation::new(get_default_unsolicited_config());
+    let mut harness = outstation.begin();
     enter_unsolicited_confirm_wait(&mut harness);
 
     harness.send_and_process(&read_class_0(1));
@@ -785,7 +815,8 @@ fn requests_and_confirms_in_idle_are_reported_to_the_information_callback() {
 
     for (case, request, response, events) in cases {
         named_case(case, || {
-            let mut harness = new_harness(get_default_config());
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
             harness.record_requests_from_idle();
             harness.send_and_process(request);
             if !response.is_empty() {
@@ -798,7 +829,8 @@ fn requests_and_confirms_in_idle_are_reported_to_the_information_callback() {
 
 #[test]
 fn discarded_select_in_idle_is_not_reported_to_the_information_callback() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.record_requests_from_idle();
 
     harness.test_request_response(
@@ -815,7 +847,8 @@ fn discarded_select_in_idle_is_not_reported_to_the_information_callback() {
 /// the request that ends the solicited confirm wait is reported once the session is back in idle
 #[test]
 fn request_retained_from_the_solicited_confirm_wait_is_reported_to_the_information_callback() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.record_requests_from_idle();
 
     harness.transaction(add_binary_event);
@@ -839,7 +872,8 @@ fn request_retained_from_the_solicited_confirm_wait_is_reported_to_the_informati
 /// neither the requests in the unsolicited confirm wait nor the deferred READ are reported
 #[test]
 fn requests_in_the_unsolicited_confirm_wait_are_not_reported_to_the_information_callback() {
-    let mut harness = new_harness(get_default_unsolicited_config());
+    let mut outstation = TestOutstation::new(get_default_unsolicited_config());
+    let mut harness = outstation.begin();
     harness.record_requests_from_idle();
     enter_unsolicited_confirm_wait(&mut harness);
 
@@ -877,7 +911,9 @@ fn requests_in_idle_postpone_the_link_status_request() {
     ];
     for (case, request, response) in cases {
         named_case(case, || {
-            let mut harness = new_harness(with_keep_alive(get_default_config(), KEEP_ALIVE_PERIOD));
+            let mut outstation =
+                TestOutstation::new(with_keep_alive(get_default_config(), KEEP_ALIVE_PERIOD));
+            let mut harness = outstation.begin();
             harness.advance(ACTIVITY_AT);
             harness.send_and_process(request);
             if !response.is_empty() {
@@ -909,7 +945,9 @@ fn fragments_in_the_solicited_confirm_wait_postpone_the_link_status_request() {
     ];
     for (case, fragment, event) in cases {
         named_case(case, || {
-            let mut harness = new_harness(with_keep_alive(get_default_config(), KEEP_ALIVE_PERIOD));
+            let mut outstation =
+                TestOutstation::new(with_keep_alive(get_default_config(), KEEP_ALIVE_PERIOD));
+            let mut harness = outstation.begin();
             enter_solicited_confirm_wait(&mut harness);
             harness.advance(ACTIVITY_AT);
             harness.send_and_process(fragment);
@@ -944,10 +982,11 @@ fn requests_in_the_unsolicited_confirm_wait_postpone_the_link_status_request() {
     ];
     for (case, fragment) in cases {
         named_case(case, || {
-            let mut harness = new_harness(with_keep_alive(
+            let mut outstation = TestOutstation::new(with_keep_alive(
                 get_default_unsolicited_config(),
                 KEEP_ALIVE_PERIOD,
             ));
+            let mut harness = outstation.begin();
             enter_unsolicited_confirm_wait(&mut harness);
 
             harness.advance(ACTIVITY_AT);
@@ -991,11 +1030,12 @@ fn class_2_unsolicited(iin1: u8) -> Vec<u8> {
     unsolicited(1, iin1, &g2v1_events(1..2))
 }
 
-/// Unsolicited responses enabled for class 2 only, and a READ of a class 1 event whose response
+/// A session of `outstation`, configured for unsolicited responses without keep-alives, with
+/// unsolicited responses enabled for class 2 only, and a READ of a class 1 event whose response
 /// waits for its confirm (sequence 1). A class 2 event then makes an unsolicited response due.
 /// Requests from idle are recorded from here on
-fn solicited_confirm_wait_with_unsolicited_due() -> CoreHarness {
-    let mut harness = new_harness(without_keep_alive(get_default_unsolicited_config()));
+fn solicited_confirm_wait_with_unsolicited_due(outstation: &mut TestOutstation) -> CoreHarness<'_> {
+    let mut harness = outstation.begin();
     harness.confirm_null_unsolicited();
     harness.test_request_response(ENABLE_UNSOLICITED_CLASS_2_SEQ_0, &empty_response(0, 0));
     harness.transaction(add_binary_event);
@@ -1078,7 +1118,9 @@ fn new_request_in_the_solicited_confirm_wait_is_answered_before_a_due_unsolicite
     } in cases
     {
         named_case(name, || {
-            let mut harness = solicited_confirm_wait_with_unsolicited_due();
+            let mut outstation =
+                TestOutstation::new(without_keep_alive(get_default_unsolicited_config()));
+            let mut harness = solicited_confirm_wait_with_unsolicited_due(&mut outstation);
 
             harness.test_request_response(
                 &request,
@@ -1106,7 +1148,8 @@ fn new_request_in_the_solicited_confirm_wait_is_answered_before_a_due_unsolicite
 #[test]
 fn disable_unsolicited_in_the_solicited_confirm_wait_is_processed_before_a_due_unsolicited_response(
 ) {
-    let mut harness = solicited_confirm_wait_with_unsolicited_due();
+    let mut outstation = TestOutstation::new(without_keep_alive(get_default_unsolicited_config()));
+    let mut harness = solicited_confirm_wait_with_unsolicited_due(&mut outstation);
 
     harness.test_request_response(
         &disable_unsolicited(2, [false, true, false]),
@@ -1130,7 +1173,8 @@ fn disable_unsolicited_in_the_solicited_confirm_wait_is_processed_before_a_due_u
 /// unsolicited response follows once the last wait ends
 #[test]
 fn reads_in_the_solicited_confirm_wait_are_answered_before_a_due_unsolicited_response() {
-    let mut harness = solicited_confirm_wait_with_unsolicited_due();
+    let mut outstation = TestOutstation::new(without_keep_alive(get_default_unsolicited_config()));
+    let mut harness = solicited_confirm_wait_with_unsolicited_due(&mut outstation);
 
     for seq in [2, 3] {
         harness.test_request_response(
@@ -1159,7 +1203,8 @@ fn reads_in_the_solicited_confirm_wait_are_answered_before_a_due_unsolicited_res
 #[test]
 fn broadcast_disable_unsolicited_in_the_solicited_confirm_wait_is_processed_before_a_due_unsolicited_response(
 ) {
-    let mut harness = solicited_confirm_wait_with_unsolicited_due();
+    let mut outstation = TestOutstation::new(without_keep_alive(get_default_unsolicited_config()));
+    let mut harness = solicited_confirm_wait_with_unsolicited_due(&mut outstation);
 
     harness.send_broadcast(
         BroadcastConfirmMode::NotRequired,
@@ -1190,7 +1235,8 @@ fn broadcast_disable_unsolicited_in_the_solicited_confirm_wait_is_processed_befo
 #[test]
 fn request_in_the_solicited_confirm_wait_of_a_deferred_read_is_answered_before_a_due_unsolicited_response(
 ) {
-    let mut harness = new_harness(without_keep_alive(get_default_unsolicited_config()));
+    let mut outstation = TestOutstation::new(without_keep_alive(get_default_unsolicited_config()));
+    let mut harness = outstation.begin();
     harness.confirm_null_unsolicited();
     harness.test_request_response(ENABLE_UNSOLICITED_CLASS_2_SEQ_0, &empty_response(0, 0));
     harness.transaction(|db| {

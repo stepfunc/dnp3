@@ -29,11 +29,11 @@ const ALL_STATIC_OCTET_STRINGS: &[u8] = &[110, 0, 0x06];
 /// binary flags: ONLINE and state true
 const BINARY_TRUE: u8 = 0x81;
 
-/// a harness whose solicited fragments are `size` bytes, buffering 100 events of each type
-fn harness_with_buffer(size: usize) -> CoreHarness {
+/// an outstation whose solicited fragments are `size` bytes, buffering 100 events of each type
+fn outstation_with_buffer(size: usize) -> TestOutstation {
     let mut config = get_default_config();
     config.solicited_buffer_size = BufferSize::new(size).unwrap();
-    new_harness_with(
+    TestOutstation::with_database(
         config,
         DatabaseConfig::new(EventBufferConfig::all_types(100)),
     )
@@ -98,7 +98,8 @@ fn expect_first_and_confirm(
 
 #[test]
 fn unreadable_octet_string_ends_read_without_confirm() {
-    let mut harness = harness_with_buffer(<BufferSize>::MIN);
+    let mut outstation = outstation_with_buffer(<BufferSize>::MIN);
+    let mut harness = outstation.begin();
     harness.transaction(add_oversize_octet_string);
 
     harness.test_request_response(
@@ -109,7 +110,8 @@ fn unreadable_octet_string_ends_read_without_confirm() {
 
 #[test]
 fn unreadable_octet_string_ends_later_fragment_without_confirm() {
-    let mut harness = harness_with_buffer(<BufferSize>::MIN);
+    let mut outstation = outstation_with_buffer(<BufferSize>::MIN);
+    let mut harness = outstation.begin();
     harness.transaction(|db| {
         db.add(0, None, BinaryInputConfig::default());
         add_oversize_octet_string(db);
@@ -167,7 +169,8 @@ fn events_that_exactly_fill_a_fragment_leave_what_follows_for_the_next() {
 
     for (case, following, serial_number, objects) in what_follows_events() {
         named_case(case, || {
-            let mut harness = harness_with_buffer(<BufferSize>::MIN);
+            let mut outstation = outstation_with_buffer(<BufferSize>::MIN);
+            let mut harness = outstation.begin();
             harness.transaction(|db| {
                 add_binaries(db, count, count);
                 if serial_number {
@@ -215,7 +218,8 @@ fn event_one_byte_past_a_fragment_moves_to_the_next_ahead_of_what_follows() {
 
     for (case, following, serial_number, objects) in what_follows_events() {
         named_case(case, || {
-            let mut harness = harness_with_buffer(COUNTER_ONE_BYTE_SHORT);
+            let mut outstation = outstation_with_buffer(COUNTER_ONE_BYTE_SHORT);
+            let mut harness = outstation.begin();
             harness.transaction(|db| {
                 add_binary_events_then_a_counter_event(db);
                 if serial_number {
@@ -260,7 +264,8 @@ const VALUES_AFTER_ONE_EVENT: u16 = 230;
 #[test]
 fn an_event_and_static_data_that_exactly_fill_a_fragment_are_sent_in_one() {
     let count = VALUES_AFTER_ONE_EVENT;
-    let mut harness = harness_with_buffer(<BufferSize>::MIN);
+    let mut outstation = outstation_with_buffer(<BufferSize>::MIN);
+    let mut harness = outstation.begin();
     harness.transaction(|db| add_binaries(db, count, 1));
 
     let expected = response(
@@ -280,7 +285,8 @@ fn an_event_and_static_data_that_exactly_fill_a_fragment_are_sent_in_one() {
 #[test]
 fn static_value_one_byte_past_an_event_fragment_is_sent_in_the_next() {
     let count = VALUES_AFTER_ONE_EVENT + 1;
-    let mut harness = harness_with_buffer(<BufferSize>::MIN);
+    let mut outstation = outstation_with_buffer(<BufferSize>::MIN);
+    let mut harness = outstation.begin();
     harness.transaction(|db| add_binaries(db, count, 1));
 
     harness.send_and_process(&read(&[header::CLASS_1, &g1v2(0, count - 1)]));
@@ -313,7 +319,8 @@ const VALUES_BEFORE_ONE_ATTRIBUTE: u16 = 230;
 #[test]
 fn static_data_and_an_attribute_that_exactly_fill_a_fragment_are_sent_in_one() {
     let count = VALUES_BEFORE_ONE_ATTRIBUTE;
-    let mut harness = harness_with_buffer(<BufferSize>::MIN);
+    let mut outstation = outstation_with_buffer(<BufferSize>::MIN);
+    let mut harness = outstation.begin();
     harness.transaction(|db| {
         add_binaries(db, count, 0);
         define_serial_number(db, "S");
@@ -337,7 +344,8 @@ fn static_data_and_an_attribute_that_exactly_fill_a_fragment_are_sent_in_one() {
 #[test]
 fn attribute_one_byte_past_a_static_fragment_is_sent_in_the_next() {
     let count = VALUES_BEFORE_ONE_ATTRIBUTE;
-    let mut harness = harness_with_buffer(<BufferSize>::MIN);
+    let mut outstation = outstation_with_buffer(<BufferSize>::MIN);
+    let mut harness = outstation.begin();
     harness.transaction(|db| {
         add_binaries(db, count, 0);
         define_serial_number(db, "SN");
@@ -375,7 +383,8 @@ const PRODUCT_LEN_TO_FILL: usize = <BufferSize>::MIN - 4 - 7 - 7 - SERIAL_LEN;
 fn attributes_that_exactly_fill_a_fragment_are_sent_in_one() {
     let serial = "S".repeat(SERIAL_LEN);
     let product = "P".repeat(PRODUCT_LEN_TO_FILL);
-    let mut harness = harness_with_buffer(<BufferSize>::MIN);
+    let mut outstation = outstation_with_buffer(<BufferSize>::MIN);
+    let mut harness = outstation.begin();
     harness.transaction(|db| {
         define_serial_number(db, &serial);
         define_product_name(db, &product);
@@ -397,7 +406,8 @@ fn attributes_that_exactly_fill_a_fragment_are_sent_in_one() {
 fn attribute_one_byte_past_a_fragment_is_sent_in_the_next() {
     let serial = "S".repeat(SERIAL_LEN);
     let product = "P".repeat(PRODUCT_LEN_TO_FILL + 1);
-    let mut harness = harness_with_buffer(<BufferSize>::MIN);
+    let mut outstation = outstation_with_buffer(<BufferSize>::MIN);
+    let mut harness = outstation.begin();
     harness.transaction(|db| {
         define_serial_number(db, &serial);
         define_product_name(db, &product);
@@ -426,7 +436,8 @@ const COUNTERS_IN_MIN_FRAGMENT: u16 = 47;
 #[test]
 fn class_0_and_attributes_span_fragments_without_a_confirm_for_the_last() {
     let count = 2 * COUNTERS_IN_MIN_FRAGMENT + 6;
-    let mut harness = harness_with_buffer(<BufferSize>::MIN);
+    let mut outstation = outstation_with_buffer(<BufferSize>::MIN);
+    let mut harness = outstation.begin();
     harness.transaction(|db| {
         for index in 0..count {
             db.add(index, Some(EventClass::Class1), CounterConfig::default());
@@ -504,7 +515,8 @@ const UNSYNCHRONIZED_START: u64 = 1000;
 #[test]
 fn unsynchronized_g2v2_events_continue_after_a_new_cto_in_the_next_fragment() {
     let count = RELATIVE_EVENTS_IN_MIN_FRAGMENT;
-    let mut harness = harness_with_buffer(<BufferSize>::MIN);
+    let mut outstation = outstation_with_buffer(<BufferSize>::MIN);
+    let mut harness = outstation.begin();
     harness.transaction(|db| {
         for index in 0..count + 2 {
             db.add(
@@ -576,7 +588,8 @@ fn unsynchronized_g4v2_event_whose_cto_does_not_fit_starts_the_next_fragment() {
             Time::synchronized(SYNCHRONIZED_START + 100),
         ])
         .collect();
-    let mut harness = harness_with_buffer(CTO_EVENT_ONE_BYTE_SHORT);
+    let mut outstation = outstation_with_buffer(CTO_EVENT_ONE_BYTE_SHORT);
+    let mut harness = outstation.begin();
     harness.transaction(|db| {
         for (index, time) in (0..).zip(times.iter().copied()) {
             db.add(
@@ -636,11 +649,12 @@ fn unsynchronized_g4v2_event_whose_cto_does_not_fit_starts_the_next_fragment() {
 
 // ---------- unsolicited responses ----------
 
-/// an outstation with unsolicited responses enabled for every class and fragments of `size`
-fn enabled_unsolicited_harness(size: usize) -> CoreHarness {
+/// an outstation configured for unsolicited responses in fragments of `size`, which
+/// [`TestOutstation::begin_unsolicited`] enables for every class
+fn unsolicited_outstation(size: usize) -> TestOutstation {
     let mut config = get_default_unsolicited_config();
     config.unsolicited_buffer_size = BufferSize::new(size).unwrap();
-    new_unsolicited_harness(
+    TestOutstation::with_database(
         config,
         DatabaseConfig::new(EventBufferConfig::all_types(100)),
     )
@@ -649,7 +663,8 @@ fn enabled_unsolicited_harness(size: usize) -> CoreHarness {
 #[test]
 fn unsolicited_events_that_exactly_fill_a_fragment_are_sent_in_one() {
     let count = EVENTS_IN_MIN_FRAGMENT;
-    let mut harness = enabled_unsolicited_harness(exact_fragment_for_events(count));
+    let mut outstation = unsolicited_outstation(exact_fragment_for_events(count));
+    let mut harness = outstation.begin_unsolicited();
     harness.transaction(|db| add_binaries(db, count, count));
 
     let expected = unsolicited(1, iin1::RESTART, &g2v1_events(0..count));
@@ -662,7 +677,8 @@ fn unsolicited_events_that_exactly_fill_a_fragment_are_sent_in_one() {
 #[test]
 fn unsolicited_event_one_byte_past_a_fragment_is_sent_in_the_next_series() {
     let count = EVENTS_IN_MIN_FRAGMENT + 1;
-    let mut harness = enabled_unsolicited_harness(exact_fragment_for_events(count) - 1);
+    let mut outstation = unsolicited_outstation(exact_fragment_for_events(count) - 1);
+    let mut harness = outstation.begin_unsolicited();
     harness.transaction(|db| add_binaries(db, count, count));
 
     harness.expect_response(&unsolicited(

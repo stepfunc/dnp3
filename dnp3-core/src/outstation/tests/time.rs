@@ -48,7 +48,8 @@ fn record_and_wait(harness: &mut CoreHarness, seq: u8, delay: Duration) {
 #[test]
 fn non_lan_procedure_reports_the_processing_delay_and_writes_the_absolute_time() {
     const TIME: u64 = 1_614_271_096_000;
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.application_data.lock().unwrap().processing_delay = 0xCAFE;
 
     harness.test_request_response(
@@ -84,7 +85,8 @@ fn lan_procedure_adds_the_time_elapsed_since_record_current_time() {
 
     for (case, write, elapsed, processing_delay, written) in cases {
         named_case(case, || {
-            let mut harness = new_harness(get_default_config());
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
             harness.application_data.lock().unwrap().processing_delay = processing_delay;
 
             record_and_wait(&mut harness, 0, elapsed);
@@ -97,7 +99,8 @@ fn lan_procedure_adds_the_time_elapsed_since_record_current_time() {
 
 #[test]
 fn last_recorded_time_is_used_once() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
 
     record_and_wait(&mut harness, 0, Duration::from_millis(10));
     harness.test_request_response(
@@ -115,7 +118,8 @@ fn last_recorded_time_is_used_once() {
 
 #[test]
 fn write_of_last_recorded_time_without_record_current_time_sets_parameter_error() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
 
     harness.test_request_response(
         &write_last_recorded_time(0, 1, RECORDED_TIME),
@@ -127,7 +131,8 @@ fn write_of_last_recorded_time_without_record_current_time_sets_parameter_error(
 fn writes_of_time_with_a_count_other_than_one_set_parameter_error() {
     for count in [0, 2] {
         named_case(format!("count {count}"), || {
-            let mut harness = new_harness(get_default_config());
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
 
             harness.test_request_response(
                 &write_absolute_time(0, count, RECORDED_TIME),
@@ -146,7 +151,8 @@ fn writes_of_time_with_a_count_other_than_one_set_parameter_error() {
 
 #[test]
 fn lan_procedure_accepts_the_largest_time_and_rejects_one_past_it() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
 
     // 1234 ms after the largest 48-bit time less 1234 ms is the largest time
     record_and_wait(&mut harness, 0, Duration::from_millis(1234));
@@ -173,7 +179,8 @@ fn lan_procedure_reports_the_error_of_the_application() {
 
     for (err, iin2) in cases {
         named_case(format!("{err:?}"), || {
-            let mut harness = new_harness(get_default_config());
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
             harness.application_data.lock().unwrap().request_error = Some(err);
 
             record_and_wait(&mut harness, 0, Duration::from_millis(10));

@@ -142,7 +142,8 @@ fn freeze_functions_freeze_the_requested_counters() {
 
     for (case, request, answered, callback) in cases {
         named_case(case, || {
-            let mut harness = new_harness(get_default_config());
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
 
             harness.send_and_process(&request);
             if answered {
@@ -166,7 +167,8 @@ fn freeze_at_time_without_one_time_and_interval_sets_parameter_error() {
 
     for (case, headers) in cases {
         named_case(case, || {
-            let mut harness = new_harness(get_default_config());
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
 
             harness.test_request_response(
                 &request(FunctionCode::FreezeAtTime, headers),
@@ -180,7 +182,8 @@ fn freeze_at_time_without_one_time_and_interval_sets_parameter_error() {
 /// header are still frozen
 #[test]
 fn freeze_of_an_object_that_cannot_be_frozen_sets_object_unknown() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
 
     harness.test_request_response(
         &request(
@@ -200,7 +203,8 @@ fn freeze_of_an_object_that_cannot_be_frozen_sets_object_unknown() {
 /// of any of them
 #[test]
 fn freeze_of_two_headers_reports_the_error_of_the_first() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.application_data.lock().unwrap().freeze_results =
         [Err(RequestError::NotSupported), Ok(())].into();
 

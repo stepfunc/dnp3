@@ -158,7 +158,8 @@ const CASES: &[Case] = &[
 fn broadcast_requests_have_their_effect_without_a_response() {
     for case in CASES {
         named_case(case.name, || {
-            let mut harness = new_harness((case.config)());
+            let mut outstation = TestOutstation::new((case.config)());
+            let mut harness = outstation.begin();
 
             harness.send_broadcast(case.mode, case.request);
             harness.check_events(case.events);

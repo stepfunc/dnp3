@@ -100,10 +100,11 @@ fn read_header_limit_is_the_configured_value_but_not_below_the_default() {
 
     for (case, limit, count, reported, iin2) in cases {
         named_case(case, || {
-            let mut harness = new_harness_with(
+            let mut outstation = TestOutstation::with_database(
                 get_default_config(),
                 database_with_max_read_selection(limit),
             );
+            let mut harness = outstation.begin();
             harness.transaction(add_binary_0);
 
             harness.test_request_response(
@@ -119,7 +120,8 @@ fn class_0_read_uses_a_static_selection_per_installed_type() {
     // two installed types, so 32 class 0 headers use all 64 static selections
     for (count, iin2) in [(32, 0), (33, iin2::PARAMETER_ERROR)] {
         named_case(count, || {
-            let mut harness = new_harness(get_default_config());
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
             harness.transaction(|db| {
                 add_binary_0(db);
                 db.add(0, Some(EventClass::Class1), CounterConfig::default());
@@ -135,7 +137,8 @@ fn class_0_read_uses_a_static_selection_per_installed_type() {
 #[test]
 fn read_of_event_classes_past_the_header_limit_has_no_error() {
     let max = default_max();
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
 
     harness.test_request_response(
         &read_request(header::CLASS_1, max + 1),
@@ -154,10 +157,11 @@ fn add_binary_inputs_from(db: &mut Database, start: u16, count: u16) {
 /// event unconfirmed in an unsolicited response; then add `points`, send `request`, which the
 /// unsolicited confirm wait defers, and expect `response` once the wait times out
 fn check_deferred_read(limit: Option<u16>, points: Points, request: &[u8], response: &[u8]) {
-    let mut harness = new_unsolicited_harness(
+    let mut outstation = TestOutstation::with_database(
         get_default_unsolicited_config(),
         database_with_max_read_selection(limit),
     );
+    let mut harness = outstation.begin_unsolicited();
     harness.send_unsolicited_event();
     harness.transaction(points);
 
@@ -299,10 +303,11 @@ fn attribute_selection_limit_is_32_and_does_not_follow_the_header_limit() {
 
     for (case, limit, count, reported, iin2) in cases {
         named_case(case, || {
-            let mut harness = new_harness_with(
+            let mut outstation = TestOutstation::with_database(
                 get_default_config(),
                 database_with_max_read_selection(limit),
             );
+            let mut harness = outstation.begin();
             harness.transaction(|db| {
                 db.define_attr(
                     AttrProp::default(),

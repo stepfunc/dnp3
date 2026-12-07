@@ -10,10 +10,7 @@ pub(crate) use event::*;
 pub(crate) use flows::*;
 
 /// the synchronous harness over the outstation core
-pub(crate) use crate::outstation::session::core_harness::{
-    new_harness, new_harness_logging, new_harness_with, new_harness_with_application,
-    new_unsolicited_harness, CoreHarness,
-};
+pub(crate) use crate::outstation::session::core_harness::{CoreHarness, TestOutstation};
 
 mod application;
 mod bytes;

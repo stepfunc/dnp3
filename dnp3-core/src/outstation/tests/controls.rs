@@ -19,7 +19,8 @@ use crate::outstation::traits::{BroadcastAction, OperateType};
 /// The selection is timed from when the application answers the SELECT, not from when it arrived
 #[test]
 fn select_timeout_starts_when_a_slow_select_completes() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     let select_timeout = Duration::from(get_default_config().select_timeout);
     harness.application_data.lock().unwrap().control_delay = Some(select_timeout * 2);
 
@@ -91,7 +92,8 @@ fn g41v2_operate_events(count: u8, operate_type: OperateType) -> Vec<Event> {
 
 #[test]
 fn direct_operate_whose_response_fits_exactly_operates() {
-    let mut harness = new_harness(config_with_small_response_buffer());
+    let mut outstation = TestOutstation::new(config_with_small_response_buffer());
+    let mut harness = outstation.begin();
 
     harness.test_request_response(
         &counted_g41v2_request(0, FunctionCode::DirectOperate, MAX_CONTROLS_IN_RESPONSE),
@@ -106,7 +108,8 @@ fn direct_operate_whose_response_fits_exactly_operates() {
 
 #[test]
 fn select_and_operate_whose_responses_fit_exactly_operate() {
-    let mut harness = new_harness(config_with_small_response_buffer());
+    let mut outstation = TestOutstation::new(config_with_small_response_buffer());
+    let mut harness = outstation.begin();
 
     harness.test_request_response(
         &counted_g41v2_request(0, FunctionCode::Select, MAX_CONTROLS_IN_RESPONSE),
@@ -126,7 +129,8 @@ fn select_and_operate_whose_responses_fit_exactly_operate() {
 
 #[test]
 fn control_request_with_a_non_control_object_gets_object_unknown() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
 
     // g41v2 at index 7, then g2v1 at index 0 with flags ONLINE
     let mut request = g41v2_control(FunctionCode::DirectOperate, 0, 7);
@@ -138,7 +142,8 @@ fn control_request_with_a_non_control_object_gets_object_unknown() {
 
 #[test]
 fn direct_operate_whose_headers_fit_alone_but_not_together_is_rejected_without_operating() {
-    let mut harness = new_harness(config_with_small_response_buffer());
+    let mut outstation = TestOutstation::new(config_with_small_response_buffer());
+    let mut harness = outstation.begin();
 
     // g41v2 with a 1-byte count and index, then g41v2 with a 2-byte count and index, 30
     // controls each: either header's echo fits on its own, but not both
@@ -167,7 +172,8 @@ fn control_whose_response_does_not_fit_is_rejected_without_a_callback() {
 
     for (case, select_first, function) in cases {
         named_case(case, || {
-            let mut harness = new_harness(config_with_small_response_buffer());
+            let mut outstation = TestOutstation::new(config_with_small_response_buffer());
+            let mut harness = outstation.begin();
 
             let mut seq = 0;
             if select_first {
@@ -189,7 +195,8 @@ fn control_whose_response_does_not_fit_is_rejected_without_a_callback() {
 
 #[test]
 fn direct_operate_no_ack_operates_without_a_response_even_if_it_would_not_fit() {
-    let mut harness = new_harness(config_with_small_response_buffer());
+    let mut outstation = TestOutstation::new(config_with_small_response_buffer());
+    let mut harness = outstation.begin();
 
     harness.send_and_process(&counted_g41v2_request(
         0,
@@ -286,7 +293,8 @@ fn control_limits_hold_past_65535_controls_in_a_request() {
                 config.solicited_buffer_size = BufferSize::new(400_000).unwrap();
             }
             config.max_controls_per_request = case.limit;
-            let mut harness = new_harness(config);
+            let mut outstation = TestOutstation::new(config);
+            let mut harness = outstation.begin();
 
             harness.send_and_process(&request_with_65546_controls(0, case.function));
             if responds {
@@ -310,7 +318,8 @@ fn control_limits_hold_past_65535_controls_in_a_request() {
 
 #[test]
 fn broadcast_direct_operate_no_ack_ends_the_selection() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.test_request_response(
         &g41v2_control(FunctionCode::Select, 0, 7),
         &g41v2_response(0, status::SUCCESS),
@@ -368,7 +377,8 @@ fn g12v1_response(seq: u8) -> Vec<u8> {
 fn select_whose_request_hashes_to_zero_can_be_retried_and_operated() {
     assert_eq!(xxhash_rust::xxh64::xxh64(SELECT_SEQ0_G12V1_HASH_ZERO, 0), 0);
 
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.test_request_response(SELECT_SEQ0_G12V1_HASH_ZERO, &g12v1_response(0));
     harness.check_events(&[
         Event::BeginControls,
@@ -427,7 +437,8 @@ fn analog_control_response(seq: u8, iin2: u8, values: (f32, f64), statuses: [u8;
 fn direct_operate_answers_non_finite_analog_values_with_not_supported() {
     for values in NON_FINITE {
         named_case(format!("{values:?}"), || {
-            let mut harness = new_harness(get_default_config());
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
 
             // IIN2.2 because the first failure is NOT_SUPPORTED
             harness.test_request_response(
@@ -453,7 +464,8 @@ fn direct_operate_answers_non_finite_analog_values_with_not_supported() {
 fn select_answers_non_finite_analog_values_with_not_supported() {
     for values in NON_FINITE {
         named_case(format!("{values:?}"), || {
-            let mut harness = new_harness(get_default_config());
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
 
             harness.test_request_response(
                 &analog_control_request(0, FunctionCode::Select, values),
@@ -485,7 +497,8 @@ fn select_answers_non_finite_analog_values_with_not_supported() {
 fn direct_operate_no_ack_does_not_pass_non_finite_analog_values_to_the_handler() {
     for values in NON_FINITE {
         named_case(format!("{values:?}"), || {
-            let mut harness = new_harness(get_default_config());
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
 
             harness.send_and_process(&analog_control_request(
                 0,
@@ -501,7 +514,8 @@ fn direct_operate_no_ack_does_not_pass_non_finite_analog_values_to_the_handler()
 #[test]
 fn direct_operate_passes_the_largest_finite_analog_values_to_the_handler() {
     let values = (f32::MAX, f64::MAX);
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
 
     harness.test_request_response(
         &analog_control_request(0, FunctionCode::DirectOperate, values),
@@ -547,7 +561,8 @@ fn control_limit_applies_before_the_analog_value_check() {
                 named_case(format!("limit {limit} {values:?} {function:?}"), || {
                     let mut config = get_default_config();
                     config.max_controls_per_request = Some(limit);
-                    let mut harness = new_harness(config);
+                    let mut outstation = TestOutstation::new(config);
+                    let mut harness = outstation.begin();
 
                     harness.test_request_response(
                         &analog_control_request(0, function, values),

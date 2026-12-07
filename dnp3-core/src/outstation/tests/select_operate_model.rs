@@ -836,8 +836,8 @@ fn config(select_timeout_ms: u64) -> OutstationConfig {
 }
 
 /// the outstation under test and the model it is checked against
-struct Run {
-    harness: CoreHarness,
+struct Run<'a> {
+    harness: CoreHarness<'a>,
     model: Model,
     /// the last request sent
     last: Option<Request>,
@@ -845,10 +845,11 @@ struct Run {
     operations: usize,
 }
 
-impl Run {
-    fn new(select_timeout_ms: u64) -> Self {
+impl<'a> Run<'a> {
+    /// A run of the session of `outstation`, configured by [`config`] with `select_timeout_ms`
+    fn new(outstation: &'a mut TestOutstation, select_timeout_ms: u64) -> Self {
         Self {
-            harness: new_harness(config(select_timeout_ms)),
+            harness: outstation.begin(),
             model: Model::new(select_timeout_ms),
             last: None,
             operations: 0,
@@ -938,7 +939,8 @@ impl Run {
 
 /// Run `ops`; the harness checks that nothing follows the last request when it drops
 fn check_model(select_timeout_ms: u64, ops: Vec<Op>) {
-    let mut run = Run::new(select_timeout_ms);
+    let mut outstation = TestOutstation::new(config(select_timeout_ms));
+    let mut run = Run::new(&mut outstation, select_timeout_ms);
     for op in ops {
         run.apply(op);
     }
@@ -985,7 +987,8 @@ const OPERATE: Op = Op::Request(RequestOp::Operate(SetChoice::Fixed(0), SeqChoic
 /// Runs `ops` against the model, and checks that the handler operates `operations` controls
 /// select-before-operate, the count each op list expects whatever the model predicts
 fn check_operations(ops: &[Op], operations: usize) {
-    let mut run = Run::new(SELECT_TIMEOUT_MS);
+    let mut outstation = TestOutstation::new(config(SELECT_TIMEOUT_MS));
+    let mut run = Run::new(&mut outstation, SELECT_TIMEOUT_MS);
     for op in ops {
         run.apply(*op);
     }

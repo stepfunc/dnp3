@@ -98,13 +98,13 @@ fn normalize(event: Event) -> Event {
 }
 
 /// Sends requests with increasing sequence numbers so none is taken for a repeat
-struct Requester {
-    harness: CoreHarness,
+struct Requester<'a> {
+    harness: CoreHarness<'a>,
     seq: u8,
 }
 
-impl Requester {
-    fn new(harness: CoreHarness) -> Self {
+impl<'a> Requester<'a> {
+    fn new(harness: CoreHarness<'a>) -> Self {
         Self { harness, seq: 0 }
     }
 
@@ -231,7 +231,8 @@ fn write(variation: Variation, qualifier: QualifierCode) -> Expected {
 
 #[test]
 fn write_answers_each_variation_and_qualifier() {
-    let mut harness = new_harness(get_default_config());
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
     harness.transaction(|db| {
         db.define_attr(
             AttrProp::writable(),
@@ -274,7 +275,8 @@ fn enable_or_disable_unsolicited(variation: Variation, qualifier: QualifierCode)
 
 #[test]
 fn enable_and_disable_unsolicited_answer_each_variation_and_qualifier() {
-    let mut harness = new_harness(get_default_unsolicited_config());
+    let mut outstation = TestOutstation::new(get_default_unsolicited_config());
+    let mut harness = outstation.begin();
     harness.confirm_null_unsolicited();
     let mut requester = Requester::new(harness);
 
@@ -299,7 +301,8 @@ fn enable_and_disable_unsolicited_answer_each_variation_and_qualifier() {
 
 #[test]
 fn enable_and_disable_unsolicited_without_unsolicited_support_answer_no_func_code_support() {
-    let mut requester = Requester::new(new_harness(get_default_config()));
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut requester = Requester::new(outstation.begin());
 
     for function in [ENABLE_UNSOLICITED, DISABLE_UNSOLICITED] {
         check(&mut requester, None, function, &[], |_, _| {
@@ -328,7 +331,8 @@ const FREEZE_TIMES: [(Variation, QualifierCode); 2] =
 
 #[test]
 fn freeze_functions_answer_each_variation_and_qualifier() {
-    let mut requester = Requester::new(new_harness(get_default_config()));
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut requester = Requester::new(outstation.begin());
 
     for (function, freeze_type) in [
         (IMMEDIATE_FREEZE, FreezeType::ImmediateFreeze),
@@ -370,7 +374,8 @@ fn freeze_at_time(variation: Variation, qualifier: QualifierCode) -> Expected {
 
 #[test]
 fn freeze_at_time_answers_each_variation_and_qualifier() {
-    let mut requester = Requester::new(new_harness(get_default_config()));
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut requester = Requester::new(outstation.begin());
 
     for function in [FREEZE_AT_TIME, FREEZE_AT_TIME_NO_ACK] {
         let handled = check(
@@ -402,7 +407,8 @@ const CONTROLS: [Variation; 5] = [
 /// accepts the controls only with a count and prefix qualifier
 #[test]
 fn control_functions_answer_each_variation_and_qualifier() {
-    let mut requester = Requester::new(new_harness(get_default_config()));
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut requester = Requester::new(outstation.begin());
 
     for function in [SELECT, OPERATE, DIRECT_OPERATE, DIRECT_OPERATE_NO_ACK] {
         let mut handled = Vec::new();

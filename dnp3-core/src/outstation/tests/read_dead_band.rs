@@ -62,7 +62,8 @@ fn reads_each_variation_with_each_qualifier() {
     for (variation_case, read_variation, response_variation, values) in variations {
         for (qualifier_case, qualifier) in QUALIFIERS {
             named_case(format!("{variation_case}, {qualifier_case}"), || {
-                let mut harness = new_harness(get_default_config());
+                let mut outstation = TestOutstation::new(get_default_config());
+                let mut harness = outstation.begin();
                 harness.transaction(|db| {
                     add_analog(db, 7, 42.0);
                     add_analog(db, 8, 300.0);
@@ -95,7 +96,8 @@ fn integer_variations_saturate() {
 
     for (case, deadband, variation, value) in cases {
         named_case(case, || {
-            let mut harness = new_harness(get_default_config());
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
             harness.transaction(|db| add_analog(db, 7, deadband));
 
             harness.test_request_response(
@@ -135,7 +137,8 @@ fn reads_of_points_that_are_not_installed_set_an_error() {
 
     for (case, installed, qualifier, response) in cases {
         named_case(case, || {
-            let mut harness = new_harness(get_default_config());
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
             if installed {
                 harness.transaction(|db| add_analog(db, 7, 42.0));
             }

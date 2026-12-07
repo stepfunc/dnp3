@@ -1764,7 +1764,8 @@ fn step(harness: &mut CoreHarness, model: &mut Model, input: Input) {
         Input::Confirm { uns: false, seq } => harness.send_and_process(&confirm(*seq)),
         Input::Confirm { uns: true, seq } => harness.send_and_process(&unsolicited_confirm(*seq)),
         Input::Advance(ms) => harness.advance(Duration::from_millis(*ms)),
-        Input::Reconnect => harness.reconnect(),
+        // the caller began the next session
+        Input::Reconnect => {}
     }
 
     // every response and callback since the last input: the model accepts no more than it expects
@@ -1783,13 +1784,19 @@ fn step(harness: &mut CoreHarness, model: &mut Model, input: Input) {
 }
 
 fn check_model(setup: Setup, ops: Vec<Op>) {
-    let mut harness = new_harness_with(config(setup), database(setup));
+    let mut outstation = TestOutstation::with_database(config(setup), database(setup));
+    let mut harness = outstation.begin();
     harness.transaction(add_points);
     let mut model = Model::new(setup);
 
     step(&mut harness, &mut model, Input::Start);
     for op in &ops {
         if let Some(input) = model.resolve(op) {
+            if matches!(input, Input::Reconnect) {
+                // the connection is lost, and the next begins another session
+                drop(harness);
+                harness = outstation.begin();
+            }
             step(&mut harness, &mut model, input);
         }
     }

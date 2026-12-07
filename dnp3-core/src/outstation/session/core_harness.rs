@@ -6,6 +6,10 @@
 
 //! A synchronous harness over [`Outstation`], run only through its entry points
 //!
+//! The test owns a [`TestOutstation`], a core with the tests' mock application, and a
+//! [`CoreHarness`] borrows it for a session, as an I/O loop does. Dropping the harness ends the
+//! session, after which the next harness begins another.
+//!
 //! The harness frames each request fragment into link frames from the master and feeds them to the
 //! core's receive side, as an I/O loop reading them would, and records what the core transmits in
 //! order, collecting the frames of each response into its fragment. After every step it polls the
@@ -78,12 +82,145 @@ const DECODE_LEVEL: DecodeLevel = DecodeLevel {
     link: LinkDecodeLevel::Nothing,
 };
 
-/// An outstation core with the mock application, its database and its test clock
-pub(crate) struct CoreHarness {
+/// An outstation core with the mock application, its database and its test clock, which the test
+/// owns and a [`CoreHarness`] borrows for each session
+pub(crate) struct TestOutstation {
     core: Outstation<MockOutstationApplication, Database>,
-    pub(crate) application_data: Arc<Mutex<ApplicationData>>,
+    application_data: Arc<Mutex<ApplicationData>>,
     control_statuses: ControlStatuses,
     requests_from_idle: Arc<AtomicBool>,
+    /// where the requests come from
+    source: FragmentAddr,
+    /// the outstation's link address, where the requests go unless they're broadcast
+    outstation: EndpointAddress,
+    /// the outstation's link role, which sets the DIR bit of its frames
+    role: LinkRole,
+    /// the most frames a response of the largest configured size needs
+    response_frames: usize,
+    events: EventReceiver,
+    /// declared last, so it also bounds dropping the core
+    _bound: WallClockBound,
+}
+
+impl TestOutstation {
+    /// An outstation with the default database
+    pub(crate) fn new(config: OutstationConfig) -> Self {
+        Self::with_database(config, default_database())
+    }
+
+    /// An outstation with a database configured by `database`
+    pub(crate) fn with_database(config: OutstationConfig, database: DatabaseConfig) -> Self {
+        Self::build(config, database, DECODE_LEVEL, |_| {})
+    }
+
+    /// An outstation that logs at `level` from the start
+    pub(crate) fn logging(config: OutstationConfig, level: DecodeLevel) -> Self {
+        Self::build(config, default_database(), level, |_| {})
+    }
+
+    /// An outstation whose mock application `setup` configures before the first session begins,
+    /// so that what the outstation sends at startup already reflects it
+    pub(crate) fn with_application<F: FnOnce(&mut ApplicationData)>(
+        config: OutstationConfig,
+        setup: F,
+    ) -> Self {
+        Self::build(config, default_database(), DECODE_LEVEL, setup)
+    }
+
+    /// A core over a new database, built when the test clock starts, with no session yet
+    fn build<F: FnOnce(&mut ApplicationData)>(
+        config: OutstationConfig,
+        database: DatabaseConfig,
+        level: DecodeLevel,
+        setup: F,
+    ) -> Self {
+        let bound = WallClockBound::new();
+        let (sender, events) = event_handlers();
+        let (settings, application) = MockOutstationApplication::create(sender);
+        let start = MonotonicTime::from_elapsed(Duration::ZERO);
+        {
+            let mut data = settings.data.lock().unwrap();
+            data.test_clock = Some(start);
+            setup(&mut data);
+        }
+
+        let database = PreparedDatabase::new(Database::new(database));
+        let mut core = Outstation::new(
+            &config,
+            OutstationTransport::stream(LinkErrorMode::Close),
+            database,
+            application,
+            start,
+        );
+        core.set_decode_level(level);
+        let largest = config
+            .solicited_buffer_size
+            .value()
+            .max(config.unsolicited_buffer_size.value());
+
+        Self {
+            core,
+            application_data: settings.data,
+            control_statuses: settings.statuses,
+            requests_from_idle: settings.requests_from_idle,
+            source: FragmentAddr {
+                link: config.master_address,
+                phys: PhysAddr::NONE,
+            },
+            outstation: config.outstation_address,
+            role: LinkRole::Outstation {
+                self_address: config.self_address,
+            },
+            response_frames: div_ceil::<MAX_APP_BYTES_PER_FRAME>(largest),
+            events,
+            _bound: bound,
+        }
+    }
+
+    /// The harness of a session begun now on the test clock, which goes on from the last session's
+    /// time, run until it waits, so whatever the outstation sends at startup is there to expect.
+    /// Dropping the harness ends the session, as a lost connection does
+    pub(crate) fn begin(&mut self) -> CoreHarness<'_> {
+        self.core.begin_session(None);
+        let mut harness = CoreHarness {
+            core: &mut self.core,
+            application_data: &self.application_data,
+            control_statuses: &self.control_statuses,
+            requests_from_idle: &self.requests_from_idle,
+            source: self.source,
+            outstation: self.outstation,
+            seq: Sequence::default(),
+            sent: VecDeque::new(),
+            pending_frames: Vec::new(),
+            tx_seq: Sequence::default(),
+            role: self.role,
+            replies: VecDeque::new(),
+            frames: FrameCollector::new(self.role, self.response_frames),
+            deadline: None,
+            events: &mut self.events,
+        };
+        harness.run_until_idle(&mut Progress::new("begin"));
+        harness
+    }
+
+    /// The harness of a session begun as [`Self::begin`] begins it, of an outstation configured
+    /// for unsolicited responses, after confirming its null unsolicited response and enabling
+    /// unsolicited responses for classes 1, 2 and 3
+    pub(crate) fn begin_unsolicited(&mut self) -> CoreHarness<'_> {
+        let mut harness = self.begin();
+        harness.confirm_null_unsolicited();
+        harness.enable_unsolicited();
+        harness
+    }
+}
+
+/// A session of a [`TestOutstation`] and its test clock
+pub(crate) struct CoreHarness<'a> {
+    /// the core, whose session the harness ends when it drops
+    core: &'a mut Outstation<MockOutstationApplication, Database>,
+    pub(crate) application_data: &'a Mutex<ApplicationData>,
+    control_statuses: &'a ControlStatuses,
+    requests_from_idle: &'a AtomicBool,
     /// where the requests come from
     source: FragmentAddr,
     /// the outstation's link address, where the requests go unless they're broadcast
@@ -108,44 +245,7 @@ pub(crate) struct CoreHarness {
     frames: FrameCollector,
     /// the deadline the core returned when it last waited
     deadline: Option<MonotonicTime>,
-    events: EventReceiver,
-    /// declared last, so it also bounds dropping the core
-    _bound: WallClockBound,
-}
-
-pub(crate) fn new_harness(config: OutstationConfig) -> CoreHarness {
-    new_harness_with(config, default_database())
-}
-
-/// A harness whose outstation has a database configured by `database`
-pub(crate) fn new_harness_with(config: OutstationConfig, database: DatabaseConfig) -> CoreHarness {
-    CoreHarness::new(config, database, DECODE_LEVEL, |_| {})
-}
-
-/// A harness whose outstation logs at `level` from the start
-pub(crate) fn new_harness_logging(config: OutstationConfig, level: DecodeLevel) -> CoreHarness {
-    CoreHarness::new(config, default_database(), level, |_| {})
-}
-
-/// A harness whose outstation, configured for unsolicited responses, had its null unsolicited
-/// response confirmed and unsolicited responses enabled for classes 1, 2 and 3
-pub(crate) fn new_unsolicited_harness(
-    config: OutstationConfig,
-    database: DatabaseConfig,
-) -> CoreHarness {
-    let mut harness = new_harness_with(config, database);
-    harness.confirm_null_unsolicited();
-    harness.enable_unsolicited();
-    harness
-}
-
-/// A harness whose mock application `setup` configures before the outstation starts, so that what
-/// the outstation sends at startup already reflects it
-pub(crate) fn new_harness_with_application<F: FnOnce(&mut ApplicationData)>(
-    config: OutstationConfig,
-    setup: F,
-) -> CoreHarness {
-    CoreHarness::new(config, default_database(), DECODE_LEVEL, setup)
+    events: &'a mut EventReceiver,
 }
 
 /// The link frames that carry `fragment` from the master at `source` to `destination`, as
@@ -186,69 +286,7 @@ fn at(time: MonotonicTime) -> Now {
     Now::new(time, None)
 }
 
-impl CoreHarness {
-    /// A core over a new database, run until it waits, so whatever it sends at startup is there
-    /// to expect
-    fn new<F: FnOnce(&mut ApplicationData)>(
-        config: OutstationConfig,
-        database: DatabaseConfig,
-        level: DecodeLevel,
-        setup: F,
-    ) -> Self {
-        let bound = WallClockBound::new();
-        let (sender, events) = event_handlers();
-        let (settings, application) = MockOutstationApplication::create(sender);
-        let start = MonotonicTime::from_elapsed(Duration::ZERO);
-        {
-            let mut data = settings.data.lock().unwrap();
-            data.test_clock = Some(start);
-            setup(&mut data);
-        }
-
-        let database = PreparedDatabase::new(Database::new(database));
-        let mut core = Outstation::new(
-            &config,
-            OutstationTransport::stream(LinkErrorMode::Close),
-            database,
-            application,
-            start,
-        );
-        core.begin_session(None);
-        core.set_decode_level(level);
-        let source = FragmentAddr {
-            link: config.master_address,
-            phys: PhysAddr::NONE,
-        };
-        let role = LinkRole::Outstation {
-            self_address: config.self_address,
-        };
-        let largest = config
-            .solicited_buffer_size
-            .value()
-            .max(config.unsolicited_buffer_size.value());
-
-        let mut harness = Self {
-            core,
-            application_data: settings.data,
-            control_statuses: settings.statuses,
-            requests_from_idle: settings.requests_from_idle,
-            source,
-            outstation: config.outstation_address,
-            seq: Sequence::default(),
-            sent: VecDeque::new(),
-            pending_frames: Vec::new(),
-            tx_seq: Sequence::default(),
-            role,
-            replies: VecDeque::new(),
-            frames: FrameCollector::new(role, div_ceil::<MAX_APP_BYTES_PER_FRAME>(largest)),
-            deadline: None,
-            events,
-            _bound: bound,
-        };
-        harness.run_until_idle(&mut Progress::new("startup"));
-        harness
-    }
-
+impl CoreHarness<'_> {
     // ---------- steps ----------
 
     /// Feed the core `request` as one fragment from the master, then run it until it waits
@@ -301,7 +339,7 @@ impl CoreHarness {
         let mut progress = Progress::new(step);
         let mut replies = Vec::new();
         loop {
-            let now = read_clock(&self.application_data);
+            let now = read_clock(self.application_data);
             progress.poll_at(now);
             let Output::Wait { receive, .. } = self.core.poll(at(now)) else {
                 panic!("the outstation had something to send before the frames arrived");
@@ -315,7 +353,7 @@ impl CoreHarness {
             {
                 let mut future = pin!(input.handle(at(now)));
                 while poll_once(future.as_mut()).is_pending() {
-                    progress.poll_at(read_clock(&self.application_data));
+                    progress.poll_at(read_clock(self.application_data));
                 }
             }
             self.run_until_idle(&mut progress);
@@ -355,7 +393,7 @@ impl CoreHarness {
     /// unless a deadline falls there, since an I/O loop would still be asleep
     pub(crate) fn advance(&mut self, duration: Duration) {
         let mut progress = Progress::new("advance");
-        let target = read_clock(&self.application_data).saturating_add(duration);
+        let target = read_clock(self.application_data).saturating_add(duration);
         while !self.step(target, &mut progress) {}
     }
 
@@ -384,34 +422,15 @@ impl CoreHarness {
         let due = self
             .deadline
             .expect("the outstation waits without a deadline");
-        let now = read_clock(&self.application_data);
+        let now = read_clock(self.application_data);
         self.advance(due.checked_duration_since(now).unwrap_or_default());
-    }
-
-    /// Begin a session without ending the one open, as an I/O loop that sees a new connection
-    /// before the old one's end might, then run the core until it waits
-    pub(crate) fn begin_session_again(&mut self) {
-        self.core.begin_session(None);
-        // a new session numbers its frames from the start
-        self.tx_seq = Sequence::default();
-        self.run_until_idle(&mut Progress::new("begin again"));
-    }
-
-    /// End the session as a lost connection does and begin the next, then run the core until it
-    /// waits, so whatever it sends at the start of the new connection is there to expect
-    pub(crate) fn reconnect(&mut self) {
-        self.core.end_session();
-        self.core.begin_session(None);
-        // a new session numbers its frames from the start
-        self.tx_seq = Sequence::default();
-        self.run_until_idle(&mut Progress::new("reconnect"));
     }
 
     /// Poll the core, recording each transmission and reporting each of its frames written at the
     /// time on the clock then, until the core waits for a deadline not yet due, or none
     fn run_until_idle(&mut self, progress: &mut Progress) {
         loop {
-            let now = read_clock(&self.application_data);
+            let now = read_clock(self.application_data);
             // the next frame of a response is progress, bounded by the response's size instead
             if self.frames.is_empty() {
                 progress.poll_at(now);
@@ -434,7 +453,7 @@ impl CoreHarness {
                         Some(&self.outstation.raw_value().to_le_bytes()[..]),
                         "a frame came from another address"
                     );
-                    let ended = commit(tx, at(read_clock(&self.application_data))).is_none();
+                    let ended = commit(tx, at(read_clock(self.application_data))).is_none();
                     self.pending_frames.extend_from_slice(&frame);
                     if let Some((destination, sent)) = self.frames.collect(&frame, ended) {
                         let frames = core::mem::take(&mut self.pending_frames);
@@ -468,9 +487,9 @@ impl CoreHarness {
         *clock = time.max(*clock);
     }
 
-    /// How far the test clock has moved since the harness started
+    /// How far the test clock has moved since the outstation was built
     pub(crate) fn elapsed(&self) -> Duration {
-        read_clock(&self.application_data).to_elapsed()
+        read_clock(self.application_data).to_elapsed()
     }
 
     // ---------- exchanges that tests in several files share ----------
@@ -662,10 +681,11 @@ impl CoreHarness {
     }
 }
 
-/// A test examines everything the outstation sent and every callback it made, unless it already
-/// failed
-impl Drop for CoreHarness {
+/// Dropping the harness ends its session, as a lost connection does. A test examines everything
+/// the outstation sent and every callback it made, unless it already failed
+impl Drop for CoreHarness<'_> {
     fn drop(&mut self) {
+        self.core.end_session();
         if std::thread::panicking() {
             return;
         }
