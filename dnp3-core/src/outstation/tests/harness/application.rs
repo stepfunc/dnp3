@@ -13,8 +13,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::app::attr::Attribute;
-use crate::app::control::CommandStatus;
-use crate::app::variations::{Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4};
+use crate::app::control::{
+    CommandStatus, Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4,
+};
 use crate::app::{FunctionCode, RequestHeader, Sequence, Timestamp};
 use crate::outstation::database::{DatabaseAccess, EventClass};
 use crate::outstation::tests::harness::{Control, Event, EventSender};

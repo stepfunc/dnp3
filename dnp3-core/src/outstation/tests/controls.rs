@@ -7,8 +7,9 @@
 use crate::util::test_support::named_case;
 use core::time::Duration;
 
-use crate::app::control::{CommandStatus, ControlCode};
-use crate::app::variations::{Group12Var1, Group41Var2, Group41Var3, Group41Var4};
+use crate::app::control::{
+    CommandStatus, ControlCode, Group12Var1, Group41Var2, Group41Var3, Group41Var4,
+};
 use crate::app::{BufferSize, FunctionCode};
 use crate::link::header::BroadcastConfirmMode;
 use crate::outstation::config::OutstationConfig;

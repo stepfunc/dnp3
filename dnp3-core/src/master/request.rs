@@ -11,7 +11,9 @@ use alloc::vec::Vec;
 use core::ops::Deref;
 
 use crate::app::attr::{AttrSet, OwnedAttribute};
-use crate::app::control::CommandStatus;
+use crate::app::control::{
+    CommandObject, CommandStatus, Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4,
+};
 use crate::app::format::write::HeaderWriter;
 use crate::app::gen::prefixed::PrefixedVariation;
 use crate::app::parse::count::CountSequence;
@@ -19,7 +21,6 @@ use crate::app::parse::parser::{HeaderCollection, ObjectHeader};
 use crate::app::parse::prefix::Prefix;
 use crate::app::parse::traits::Index;
 use crate::app::variations::*;
-use crate::app::CommandObject;
 use crate::app::FreezeInterval;
 use crate::app::Variation::Group0;
 use crate::master::error::{BadEncoding, CommandResponseError, TaskErrorDetail};

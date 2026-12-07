@@ -19,20 +19,11 @@ pub use timeout::*;
 pub use types::*;
 pub use variations::Variation;
 
-/// Types used for making binary and analog output control requests
-pub mod control {
-    pub use super::control_enums::*;
-    pub use super::control_types::*;
-    pub use super::variations::{Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4};
-}
-
+mod app_enums;
 /// Types association with Device Attributes (Group 0)
 pub mod attr;
-mod control_types;
-pub(crate) use control_types::CommandObject;
-mod app_enums;
 mod buffer_size;
-mod control_enums;
+pub mod control;
 #[cfg(test)]
 mod enum_tests;
 mod event_classes;

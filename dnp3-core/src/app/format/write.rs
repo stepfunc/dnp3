@@ -190,6 +190,7 @@ impl Variation {
 
 #[cfg(test)]
 mod test {
+    use crate::app::control::Group41Var2;
     use crate::app::file::Group70Var5;
     use crate::app::sequence::Sequence;
     use scursor::WriteCursor;
@@ -198,9 +199,8 @@ mod test {
 
     #[test]
     fn prefixed_items_fail_when_the_count_overflows_the_index_type() {
-        let items: Vec<(crate::app::variations::Group41Var2, u8)> = (0..=u8::MAX)
-            .map(|i| (crate::app::variations::Group41Var2::new(513), i))
-            .collect();
+        let items: Vec<(Group41Var2, u8)> =
+            (0..=u8::MAX).map(|i| (Group41Var2::new(513), i)).collect();
         let mut buffer = [0u8; 2048];
 
         let mut cursor = WriteCursor::new(&mut buffer);

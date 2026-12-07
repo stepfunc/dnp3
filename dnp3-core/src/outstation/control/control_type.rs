@@ -4,8 +4,9 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::control::{Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4};
-use crate::app::CommandObject;
+use crate::app::control::{
+    CommandObject, Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4,
+};
 
 /// A control object the outstation passes to the application
 pub(crate) trait ControlType: CommandObject {

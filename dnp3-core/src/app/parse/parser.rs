@@ -740,7 +740,7 @@ where
 #[cfg(test)]
 mod test {
     use crate::app::attr::{AttrParseError, AttrSet, AttrValue, Attribute};
-    use crate::app::control::CommandStatus;
+    use crate::app::control::{CommandStatus, Group41Var1};
     use crate::app::header::{ControlField, Iin, Iin1, Iin2};
     use crate::app::measurement::DoubleBit;
     use crate::app::parse::header_identity_tests::DATALESS_COUNT_VARIATIONS;

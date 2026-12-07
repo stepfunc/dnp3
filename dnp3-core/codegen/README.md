@@ -7,8 +7,9 @@ This Scala 3 application generates Rust code for the DNP3 protocol implementatio
 The code generator creates the following Rust source files:
 
 - `../src/app/app_enums.rs` - Application layer enumerations (FunctionCode, QualifierCode)
-- `../src/app/control_enums.rs` - Control-related enumerations (CommandStatus, OpType, TripCloseCode)
-- `../src/app/variations.rs` - Variation definitions and fixed-size parsing implementations
+- `../src/app/control/enums.rs` - Control-related enumerations (CommandStatus, OpType, TripCloseCode)
+- `../src/app/control/variations.rs` - The control variations (Group12Var1, Group41Var1-4) and their fixed-size parsing implementations
+- `../src/app/variations.rs` - The `Variation` enum, the other variation definitions and their fixed-size parsing implementations
 - `../src/app/gen/ranged.rs` - Range-based variations
 - `../src/app/gen/all.rs` - All objects variations
 - `../src/app/gen/count.rs` - Count-based variations

@@ -4,9 +4,11 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::control_enums::{CommandStatus, OpType, TripCloseCode};
+use crate::app::control::{
+    CommandStatus, Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4, OpType,
+    TripCloseCode,
+};
 use crate::app::parse::traits::FixedSizeVariation;
-use crate::app::variations::{Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4};
 
 /// Control code field used within g12v1
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

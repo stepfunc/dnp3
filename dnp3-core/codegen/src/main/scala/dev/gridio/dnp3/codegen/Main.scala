@@ -18,15 +18,26 @@ object Main {
 
   private val appPath: Path = FileSystems.getDefault.getPath("../src/app/")
   private val implPath: Path = appPath.resolve("gen");
+  private val controlPath: Path = appPath.resolve("control");
   private val databasePath: Path = FileSystems.getDefault.getPath("../src/outstation/database/")
   private val ffiPath: Path = FileSystems.getDefault.getPath("../../ffi/")
 
   private object CommonUseStatements extends Module {
     override def lines(implicit indentation: Indentation): Iterator[String] = {
       "use crate::app::parse::traits::{FixedSize, FixedSizeVariation};".eol ++
-      "use crate::app::control::{CommandStatus, ControlCode};".eol ++
+      "use crate::app::control::CommandStatus;".eol ++
       "use crate::app::Timestamp;".eol ++
       "use crate::app::measurement::*;".eol ++
+      space ++
+      "use scursor::*;".eol
+    }
+  }
+
+  private object ControlUseStatements extends Module {
+    override def lines(implicit indentation: Indentation): Iterator[String] = {
+      "use crate::app::parse::traits::{FixedSize, FixedSizeVariation};".eol ++
+      "use crate::app::control::{CommandStatus, ControlCode};".eol ++
+      "use crate::app::Variation;".eol ++
       space ++
       "use scursor::*;".eol
     }
@@ -35,8 +46,9 @@ object Main {
   def modules : List[(Module, Path)] = List(
     // these have some publicly exported stuff
     (EnumModule.application,  appPath.resolve("app_enums.rs")),
-    (EnumModule.control,  appPath.resolve("control_enums.rs")),
-    (CommonUseStatements ++ VariationEnumModule ++ FixedSizeVariationModule,  appPath.resolve("variations.rs")),
+    (EnumModule.control,  controlPath.resolve("enums.rs")),
+    (CommonUseStatements ++ VariationEnumModule ++ FixedSizeVariationModule.nonControl,  appPath.resolve("variations.rs")),
+    (ControlUseStatements ++ FixedSizeVariationModule.control,  controlPath.resolve("variations.rs")),
     // these don't contain any publicly exported stuff
     (RangedVariationModule,  implPath.resolve("ranged.rs")),
     (AllObjectsVariationModule,  implPath.resolve("all.rs")),

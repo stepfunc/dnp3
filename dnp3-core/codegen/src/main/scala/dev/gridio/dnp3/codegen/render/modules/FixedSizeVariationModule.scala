@@ -7,20 +7,29 @@
 package dev.gridio.dnp3.codegen.render.modules
 
 import dev.gridio.dnp3.codegen.model._
-import dev.gridio.dnp3.codegen.model.groups.{Group12Var1, Group1Var2, Group41Var1, Group41Var2, Group41Var3, Group41Var4}
 import dev.gridio.dnp3.codegen.render.*
 import dev.gridio.dnp3.codegen.render.given_Conversion_String_RenderString
 
-object FixedSizeVariationModule extends Module {
+// The control variations are public and live in the control module (app/control/variations.rs);
+// the others are crate-private and stay in app/variations.rs
+object FixedSizeVariationModule {
+  def nonControl : Module = new FixedSizeVariationModule(all.filterNot(isControl), "(crate)")
+  def control : Module = new FixedSizeVariationModule(controlVariations, "")
+
+  def controlVariations : List[FixedSize] = all.filter(isControl)
+
+  private def isControl(gv : FixedSize) : Boolean = gv.parent.groupType == GroupType.Command
+
+  private def all : List[FixedSize] = ObjectGroup.all.flatMap {
+    g => g.variations.collect {
+      case x : FixedSize => x
+    }
+  }
+}
+
+class FixedSizeVariationModule(variations : List[FixedSize], visibility : String) extends Module {
 
   def lines(implicit indent : Indentation) : Iterator[String] = {
-
-    def variations : List [FixedSize] = ObjectGroup.all.flatMap {
-      g => g.variations.collect {
-        case x : FixedSize => x
-      }
-    }
-
     spaced(variations.map(v => structDefinition(v)).iterator) ++
     space ++
     spaced(variations.map(v => implFixedSizedVariation(v)).iterator) ++
@@ -61,22 +70,10 @@ object FixedSizeVariationModule extends Module {
     }
   }
 
-  private def visibility(gv : FixedSize): String = {
-    val public = gv match {
-      case Group12Var1 => true
-      case Group41Var1 => true
-      case Group41Var2 => true
-      case Group41Var3 => true
-      case Group41Var4 => true
-      case _ => false
-    }
-    if(public) "" else "(crate)"
-  }
-
   private def structDefinition(gv : FixedSize)(implicit indent: Indentation): Iterator[String] = {
     def field(f: FixedSizeField) : Iterator[String] = {
       Iterator(s"/// ${f.name} field of the variation") ++
-      Iterator(s"pub${visibility(gv)} ${f.name}: ${getFieldType(f.typ)},")
+      Iterator(s"pub${visibility} ${f.name}: ${getFieldType(f.typ)},")
     }
 
     val derives = if(gv.hasFloatingPoint) {
@@ -86,7 +83,7 @@ object FixedSizeVariationModule extends Module {
     }
 
     commented(gv.fullDesc).eol ++ derives.eol ++
-    bracket(s"pub${visibility(gv)} struct ${gv.name}") {
+    bracket(s"pub${visibility} struct ${gv.name}") {
       gv.fields.flatMap(f => field(f)).iterator
     }
   }

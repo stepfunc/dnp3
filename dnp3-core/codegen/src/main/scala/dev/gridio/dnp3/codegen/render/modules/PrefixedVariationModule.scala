@@ -15,6 +15,7 @@ object PrefixedVariationModule extends Module {
 
   override def lines(implicit indent: Indentation) : Iterator[String] = {
       "use crate::app::variations::*;".eol ++
+      s"use crate::app::control::{${FixedSizeVariationModule.controlVariations.map(_.name).mkString(", ")}};".eol ++
       "use crate::app::parse::count::CountSequence;".eol ++
       "use crate::app::parse::parser::*;".eol ++
       "use crate::app::parse::traits::Index;".eol ++

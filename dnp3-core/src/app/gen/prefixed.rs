@@ -17,6 +17,7 @@
 //
 
 use crate::app::variations::*;
+use crate::app::control::{Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4};
 use crate::app::parse::count::CountSequence;
 use crate::app::parse::parser::*;
 use crate::app::parse::traits::Index;

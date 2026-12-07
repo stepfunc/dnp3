@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! Wire values of the generated enums in `app_enums.rs` and `control_enums.rs`, and the table
+//! Wire values of the generated enums in `app_enums.rs` and `control/enums.rs`, and the table
 //! check that the enums with a catch-all variant share
 
 use crate::app::control::CommandStatus;
