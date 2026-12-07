@@ -8,9 +8,10 @@
 
 use std::convert::Infallible;
 use std::mem::DropGuard;
+use std::ops::ControlFlow;
 
 use dnp3_core::driver::{
-    EndReason, Input, MonotonicTime, Now, Output, ReadStep, Reply, Transmit, Wait,
+    EndReason, Input, MonotonicTime, Now, Output, Read, ReadStep, Reply, Transmit, Wait,
 };
 use dnp3_core::master::{Complete, EmptyResponseFunction, Master};
 use tokio::task::coop::consume_budget;
@@ -189,18 +190,31 @@ impl<A: MasterApplication> Driver<A> {
         loop {
             arm = match arm.step() {
                 ReadStep::Reply { reply, .. } => self.reply(io, reply, deadline).await?,
-                // biased, so a handle message, and with it a shutdown, wins over a deadline, and
-                // either over a read. A dropped read loses nothing: what was read stays in the
-                // core
-                ReadStep::Read { read, .. } => tokio::select! {
-                    biased;
-                    res = self.messages.receive() => return Ok(Wake::Message(res?)),
-                    _ = self.clock.sleep_until(deadline) => return Ok(Wake::Deadline),
-                    res = read_into(io, self.physical, read) => res?,
+                ReadStep::Read { read, .. } => match self.read(io, read, deadline).await? {
+                    ControlFlow::Continue(arm) => arm,
+                    ControlFlow::Break(wake) => return Ok(wake),
                 },
                 ReadStep::Input { input, .. } => return Ok(Wake::Input(input)),
                 ReadStep::Close { fault, .. } => return Err(fault.into()),
             };
+        }
+    }
+
+    /// Read into the read arm `read`, continuing with the read arm after the bytes read, unless a
+    /// handle message, and with it a shutdown, or the deadline comes first and ends the wait.
+    /// Biased, so a message wins over the deadline, and either over a read. A dropped read loses
+    /// nothing: what was read stays in the core
+    async fn read<'a>(
+        &mut self,
+        io: &mut PhysLayer,
+        read: Read<'a, Core<A>>,
+        deadline: Option<MonotonicTime>,
+    ) -> Result<ControlFlow<Wake<'a, A>, Wait<'a, Core<A>>>, RunError> {
+        tokio::select! {
+            biased;
+            res = self.messages.receive() => Ok(ControlFlow::Break(Wake::Message(res?))),
+            _ = self.clock.sleep_until(deadline) => Ok(ControlFlow::Break(Wake::Deadline)),
+            res = read_into(io, self.physical, read) => Ok(ControlFlow::Continue(res?)),
         }
     }
 
