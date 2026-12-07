@@ -9,12 +9,14 @@
 
 use std::future::Future;
 use std::ops::ControlFlow;
+use std::pin::pin;
 use std::sync::Arc;
 
 use dnp3_core::driver::{
     Input, MonotonicTime, Now, Output, Read, Receive, ReceiveStep, Reply, Transmit,
 };
 use tokio::sync::Notify;
+use tokio::task::coop::consume_budget;
 
 use super::task::Core;
 use crate::decode::DecodeLevel;
@@ -94,56 +96,67 @@ impl Driver {
         self.messages.close_and_drain().await;
     }
 
-    /// Poll the core, write the transmission it offers or run its receive side, and hand it any
-    /// input the receive side yields, unless `cancel` resolves first
-    pub(super) async fn step<A: OutstationApplication, R, F: Future<Output = R>>(
+    /// Run a session of `core` until an error, or until `replaced` resolves while no input is
+    /// being handled, and return what it resolved to
+    ///
+    /// Writes and waits stay cancellable by `replaced` and by stop messages, while input the
+    /// receive side yields is handled outside the race and always finishes before the session
+    /// switches connections or shuts down. Each step checks for a shutdown before it polls the
+    /// core, and a wait checks again before its receive side hands over input it already holds
+    pub(super) async fn run<A: OutstationApplication, R, C: Future<Output = R>>(
         &mut self,
         io: &mut PhysLayer,
         core: &mut Core<A>,
-        cancel: F,
-    ) -> Result<ControlFlow<R>, RunError> {
+        replaced: C,
+    ) -> Result<R, RunError> {
+        let mut replaced = pin!(replaced);
+        loop {
+            // biased, so a connection that replaces this one wins before the core is polled
+            let input = tokio::select! {
+                biased;
+                val = replaced.as_mut() => return Ok(val),
+                res = self.step(io, core) => res?,
+            };
+            if let Some(input) = input {
+                input.handle(now(self.clock)).await;
+            }
+            // a step can complete without waiting, as when it takes a queued handle message, so
+            // a queue that stays ready would keep other tasks on the worker from running
+            consume_budget().await;
+        }
+    }
+
+    /// Poll `core` and do what it asks: write what it offers, or wait and act on what ended the
+    /// wait, returning the input the receive side yielded, if any, for the caller to handle
+    async fn step<'a, A: OutstationApplication>(
+        &mut self,
+        io: &mut PhysLayer,
+        core: &'a mut Core<A>,
+    ) -> Result<Option<Input<'a, Core<A>>>, RunError> {
         // a level changed while a transmission was written applies from the next one
         core.set_decode_level(self.decode_level.core());
-        let clock = self.clock;
-        let io_step = async {
-            // polling the core can run its timers' callbacks, such as a confirm timeout, so a
-            // shutdown requested since the last step stops the session first. It's checked inside
-            // the race, so a replacing connection still wins
-            if self.messages.is_shutdown() {
-                return Err(RunError::Stop(StopReason::Shutdown));
-            }
-            let wake = match core.poll(now(clock)) {
-                Output::Transmit { tx, .. } => {
-                    self.transmit(io, tx).await?;
-                    return Ok(None);
-                }
-                Output::Wait {
-                    receive, deadline, ..
-                } => self.wait(io, receive, deadline).await?,
-            };
-            match wake {
-                Wake::Message(message) => self.process(message)?,
-                // the next poll runs what was due, or sends the events
-                Wake::Deadline | Wake::DatabaseChange => {}
-                Wake::Input(input) => return Ok(Some(input)),
-            }
-            Ok(None)
-        };
-
-        // biased, so a connection that replaces this one wins before the core is polled
-        let input = tokio::select! {
-            biased;
-            val = cancel => return Ok(ControlFlow::Break(val)),
-            res = io_step => res?,
-        };
-
-        if let Some(input) = input {
-            // input the receive side yields is handled at once, outside the race, and runs to
-            // completion before switching TCP connections or shutting down
-            input.handle(now(clock)).await;
+        // polling the core can run its timers' callbacks, such as a confirm timeout, so a
+        // shutdown requested since the last step stops the session first. It's checked inside the
+        // replacement race, so a replacing connection still wins
+        if self.messages.is_shutdown() {
+            return Err(RunError::Stop(StopReason::Shutdown));
         }
-
-        Ok(ControlFlow::Continue(()))
+        let wake = match core.poll(now(self.clock)) {
+            Output::Transmit { tx, .. } => {
+                self.transmit(io, tx).await?;
+                return Ok(None);
+            }
+            Output::Wait {
+                receive, deadline, ..
+            } => self.wait(io, receive, deadline).await?,
+        };
+        match wake {
+            Wake::Message(message) => self.process(message)?,
+            // the next poll runs what was due, or sends the events
+            Wake::Deadline | Wake::DatabaseChange => {}
+            Wake::Input(input) => return Ok(Some(input)),
+        }
+        Ok(None)
     }
 
     /// Write the transmission whose first bytes `tx` offers. A write can block on a peer that

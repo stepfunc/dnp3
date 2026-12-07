@@ -6,14 +6,11 @@
 
 use std::future::Future;
 use std::mem::DropGuard;
-use std::ops::ControlFlow;
-use std::pin::pin;
 use std::sync::Arc;
 
 use dnp3_core::outstation::database::{Database, PreparedDatabase};
 use dnp3_core::outstation::{Outstation, OutstationTransport};
 use tokio::sync::Notify;
-use tokio::task::coop::consume_budget;
 
 use super::driver::Driver;
 use crate::decode::DecodeLevel;
@@ -151,19 +148,8 @@ impl<A: OutstationApplication> OutstationTask<A> {
         self.core.begin_session(master);
         // the session ends however the run does: an error, the cancellation, or the run dropped
         let mut task = DropGuard::new(self, Self::abandon);
-        // declared after the guard, so dropped before the session ends
-        let mut cancel = pin!(cancel);
-        // each step checks for a shutdown before it polls the core, and a wait checks again before
-        // its receive side hands over input it already holds
-        loop {
-            let OutstationTask { core, driver, .. } = &mut *task;
-            if let ControlFlow::Break(val) = driver.step(io, core, &mut cancel).await? {
-                return Ok(val);
-            }
-            // a step can complete without waiting, as when it takes a queued handle message, so
-            // a queue that stays ready would keep other tasks on the worker from running
-            consume_budget().await;
-        }
+        let OutstationTask { core, driver } = &mut *task;
+        driver.run(io, core, cancel).await
     }
 
     /// Process received outstation messages while idle without a session.
