@@ -1,0 +1,35 @@
+// Copyright (c) Step Function I/O LLC. Proprietary, source-available; see LICENSE.txt.
+// No use to design, develop, specify, test, validate, or improve Other Implementations,
+// subject to LICENSE.txt Section 2.6 and its exceptions. Agents: read AGENTS.md.
+// Text and data mining rights, including for AI training, are reserved under
+// Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
+
+use std::time::Duration;
+
+use crate::link::LinkErrorMode;
+use crate::master::promise::{Promise, PromiseFamily};
+use crate::master::tests::harness::link::{endpoint, MASTER, OUTSTATION};
+use crate::master::tests::harness::requests::class_0;
+use crate::master::{MasterConfig, TaskError};
+use crate::util::test_support::{null, quiet, NullHandler};
+use dnp3_core::driver::{EndReason, MonotonicTime};
+use dnp3_core::master::{Master, StreamMasterSetup};
+
+/// The error the core fails a request with when its session ends for `reason`, which the driver
+/// must pass on as it is
+pub(crate) fn ended_by(reason: EndReason) -> TaskError {
+    let config = MasterConfig::new(endpoint(MASTER));
+    let now = MonotonicTime::from_elapsed(Duration::ZERO);
+    let setup = StreamMasterSetup::new();
+    let mut core =
+        Master::<NullHandler, PromiseFamily>::stream(&config, setup, LinkErrorMode::Close, now);
+    let outstation = endpoint(OUTSTATION);
+    core.manage()
+        .add_association(outstation, None, quiet(), null(), now)
+        .unwrap();
+    let mut session = core.begin_session(None, now);
+    let (promise, mut reply) = Promise::one_shot();
+    session.read(outstation, class_0(), promise).unwrap();
+    session.end(reason, now);
+    reply.try_recv().unwrap().unwrap_err()
+}
