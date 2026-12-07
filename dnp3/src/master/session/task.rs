@@ -71,9 +71,8 @@ impl<A: MasterApplication> MasterTask<A> {
         identity: Option<LinkIdentity>,
     ) -> RunError {
         let Self { core, driver } = self;
-        let mut session = core.begin_session(identity, driver.now_monotonic());
-        let Err(err) = driver.communicate(io, &mut session).await;
-        driver.end(session, err).await
+        let session = core.begin_session(identity, driver.now_monotonic());
+        driver.run(io, session).await
     }
 
     /// Process received master messages while there is no session

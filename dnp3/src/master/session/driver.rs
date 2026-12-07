@@ -83,8 +83,30 @@ impl<A: MasterApplication> Driver<A> {
         self.process(message, Target::Offline(master), self.clock.now())
     }
 
+    /// Run `session` until an error or a shutdown stops it, then end it: fail the task in progress
+    /// with what stopped it, then the queued requests, and return it, unless the task's callbacks
+    /// requested shutdown. Then fail the handles' queued requests before the associations', which
+    /// fail with `Shutdown`, an order that holds when this future runs to completion, and return
+    /// the shutdown, so the connection doesn't retry
+    pub(super) async fn run(
+        &mut self,
+        io: &mut PhysLayer,
+        mut session: Session<'_, A>,
+    ) -> RunError {
+        let Err(err) = self.run_until_stopped(io, &mut session).await;
+        let now = self.clock.now();
+        let ending = session.fail_active(err.into(), now);
+        if !self.is_shutdown() {
+            ending.end(err.into(), now);
+            return err;
+        }
+        self.messages.drain().await;
+        ending.end(EndReason::Shutdown, self.clock.now());
+        RunError::Stop(StopReason::Shutdown)
+    }
+
     /// Run `session` until an error or a shutdown, which it returns
-    pub(super) async fn communicate(
+    async fn run_until_stopped(
         &mut self,
         io: &mut PhysLayer,
         session: &mut Session<'_, A>,
@@ -98,23 +120,6 @@ impl<A: MasterApplication> Driver<A> {
             // a queue that stays ready would keep other tasks on the worker from running
             consume_budget().await;
         }
-    }
-
-    /// End `session`, which stopped with `err`: fail the task in progress with it, then the queued
-    /// requests, and return `err`, unless the task's callbacks requested shutdown. Then fail the
-    /// handles' queued requests before the associations', which fail with `Shutdown`, an order
-    /// that holds when this future runs to completion, and return the shutdown, so the connection
-    /// doesn't retry
-    pub(super) async fn end(&mut self, session: Session<'_, A>, err: RunError) -> RunError {
-        let now = self.clock.now();
-        let ending = session.fail_active(err.into(), now);
-        if !self.is_shutdown() {
-            ending.end(err.into(), now);
-            return err;
-        }
-        self.messages.drain().await;
-        ending.end(EndReason::Shutdown, self.clock.now());
-        RunError::Stop(StopReason::Shutdown)
     }
 
     /// Close the handles' queue and drop the messages in it, failing their requests
