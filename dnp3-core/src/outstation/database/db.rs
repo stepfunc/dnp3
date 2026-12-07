@@ -221,8 +221,7 @@ pub(crate) fn select_read<D: DatabaseAccess>(db: &mut D, headers: &HeaderCollect
 ///
 /// An access an outstation is built with must reach one database for the outstation's life: the
 /// outstation keeps what it read from it when it was prepared, such as the limit on the headers a
-/// READ selects. Swapping the database for another behind it isn't detected, though nothing
-/// panics: the outstation goes on with the limits it read.
+/// READ selects.
 pub trait DatabaseAccess {
     /// Run `func` with exclusive access to the database
     ///

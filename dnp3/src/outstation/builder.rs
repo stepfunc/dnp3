@@ -13,7 +13,7 @@ use std::future::Future;
 use tracing::Instrument;
 
 use crate::decode::DecodeLevel;
-use crate::outstation::session::task::{OutstationSetup, OutstationTask as Session};
+use crate::outstation::session::task::{OutstationSetup, OutstationTask as InnerOutstationTask};
 use crate::outstation::{OutstationApplication, OutstationConfig, OutstationHandle};
 use crate::tcp::client::ClientTask;
 use crate::tcp::server_task::ServerRoute;
@@ -168,7 +168,7 @@ impl PhysLayerKind {
                         tracing::info_span!("dnp3-outstation-tcp-client", "endpoint" = ?name)
                     };
 
-                    let session = Session::with_transport(
+                    let session = InnerOutstationTask::with_transport(
                         Enabled::No,
                         OutstationTransport::stream(client.link_error_mode),
                         setup,
@@ -182,7 +182,7 @@ impl PhysLayerKind {
                 #[cfg(feature = "serial")]
                 Self::Serial(port, held) => {
                     let span = tracing::info_span!("dnp3-outstation-serial", "port" = ?port.path);
-                    let session = Session::with_transport(
+                    let session = InnerOutstationTask::with_transport(
                         Enabled::Yes,
                         OutstationTransport::stream(crate::serial::LINK_ERROR_MODE),
                         setup,
@@ -196,7 +196,7 @@ impl PhysLayerKind {
                 Self::Udp(config) => {
                     let span =
                         tracing::info_span!("dnp3-outstation-udp", "endpoint" = ?config.local);
-                    let session = Session::with_transport(
+                    let session = InnerOutstationTask::with_transport(
                         Enabled::Yes,
                         config.transport(),
                         setup,
@@ -210,7 +210,7 @@ impl PhysLayerKind {
                 Self::Server(route) => {
                     // a block keeps the borrowed session out of the future
                     let (adapter, span) = {
-                        let session = Session::with_transport(
+                        let session = InnerOutstationTask::with_transport(
                             Enabled::Yes,
                             OutstationTransport::stream(route.link_error_mode),
                             setup,
