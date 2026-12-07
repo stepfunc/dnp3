@@ -11,7 +11,7 @@ use core::time::Duration;
 use crate::app::EventClasses;
 use crate::app::{ControlField, Iin, Iin1, Iin2, Sequence};
 use crate::master::association::AssociationConfig;
-use crate::master::session::core_harness::{create_association, started_association};
+use crate::master::session::core_harness::create_association;
 use crate::master::tests::harness::requests::*;
 use crate::master::tests::harness::ReadEvent;
 use crate::master::ReadType;
@@ -41,7 +41,8 @@ fn fragment_with_data(read_type: ReadType) -> Vec<ReadEvent> {
 #[test]
 fn startup_integrity_poll_reports_startup_integrity() {
     let mut seq = Sequence::default();
-    let mut harness = create_association(AssociationConfig::default());
+    let mut master = create_association(AssociationConfig::default());
+    let mut harness = master.begin();
 
     harness.expect_write_and_respond(
         &disable_unsol_request(seq),
@@ -67,7 +68,8 @@ fn event_scan_reports_periodic_poll() {
         event_scan_on_events_available: EventClasses::all(),
         ..Default::default()
     };
-    let (mut harness, mut seq) = started_association(config);
+    let mut master = create_association(config);
+    let (mut harness, mut seq) = master.started();
 
     harness.respond_and_expect(
         &unsol_null_custom_iin(seq, CLASS_1_EVENTS),
@@ -95,7 +97,8 @@ fn event_scan_reports_periodic_poll() {
 // catches a periodic poll's response reported as another kind of read
 #[test]
 fn periodic_poll_reports_periodic_poll() {
-    let (mut harness, mut seq) = started_association(AssociationConfig::default());
+    let mut master = create_association(AssociationConfig::default());
+    let (mut harness, mut seq) = master.started();
     harness.add_poll(class_0(), SECOND);
 
     harness.advance(SECOND);
@@ -111,7 +114,8 @@ fn periodic_poll_reports_periodic_poll() {
 // catches a user read's response reported as another kind of read
 #[test]
 fn single_read_reports_single_poll() {
-    let (mut harness, mut seq) = started_association(AssociationConfig::default());
+    let mut master = create_association(AssociationConfig::default());
+    let (mut harness, mut seq) = master.started();
 
     let read = harness.read(class_0());
     harness.expect_write_and_respond(&class_0_request(seq), &response_with_data(seq.increment()));

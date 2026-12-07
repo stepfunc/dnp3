@@ -15,7 +15,7 @@ use crate::app::{ControlField, FunctionCode, Iin, Iin1, Iin2};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
 use crate::master::session::core_harness::{
-    create_association, create_association_with_time, started_association, MasterHarness,
+    create_association, create_association_with_time, MasterHarness, TestMaster,
 };
 use crate::master::tests::harness::requests::{
     class, class_scan_request, clear_restart_iin, empty_response, empty_response_custom_iin,
@@ -43,10 +43,10 @@ const fn secs(secs: u64) -> Duration {
     Duration::from_secs(secs)
 }
 
-/// An association with `config` that has run the default startup sequence, then received and
-/// confirmed an unsolicited null response reporting `iin`
-fn started_and_reporting(config: AssociationConfig, iin: Iin) -> (MasterHarness, Sequence) {
-    let (mut harness, seq) = started_association(config);
+/// A session of `master`'s association that has run the default startup sequence, then received
+/// and confirmed an unsolicited null response reporting `iin`
+fn started_and_reporting(master: &mut TestMaster, iin: Iin) -> (MasterHarness<'_>, Sequence) {
+    let (mut harness, seq) = master.started();
     harness.respond_and_expect(&unsol_null_custom_iin(seq, iin), &unsol_confirm(seq));
     (harness, seq)
 }
@@ -66,7 +66,8 @@ fn buffer_overflow_starts_an_integrity_scan_only_if_configured() {
                 auto_integrity_scan_on_buffer_overflow: enabled,
                 ..Default::default()
             };
-            let (mut harness, mut seq) = started_and_reporting(config, BUFFER_OVERFLOW);
+            let mut master = create_association(config);
+            let (mut harness, mut seq) = started_and_reporting(&mut master, BUFFER_OVERFLOW);
             if enabled {
                 harness.expect_write_and_respond(
                     &integrity_poll_request(seq),
@@ -97,7 +98,8 @@ fn events_available_start_a_scan_only_of_the_configured_classes() {
                 event_scan_on_events_available: classes,
                 ..Default::default()
             };
-            let (mut harness, seq) = started_and_reporting(config, CLASS_1_EVENTS);
+            let mut master = create_association(config);
+            let (mut harness, seq) = started_and_reporting(&mut master, CLASS_1_EVENTS);
             if scans {
                 harness.expect_write_and_respond(
                     &class_scan_request(class(1), seq),
@@ -147,7 +149,8 @@ fn iin1_bits_in_a_rejected_response_start_their_automatic_task_at_once() {
     for (name, config, iin, next) in cases {
         named_case(name, || {
             let mut seq = Sequence::default();
-            let mut harness = create_association(config);
+            let mut master = create_association(config);
+            let mut harness = master.begin();
             cold_restart_rejected_with(&mut harness, &mut seq, iin);
             harness.expect_write(&next(seq));
         });
@@ -159,7 +162,8 @@ fn iin1_bits_in_a_rejected_response_start_their_automatic_task_at_once() {
 #[test]
 fn rejected_clear_restart_retries_after_the_backoff() {
     let mut seq = Sequence::default();
-    let mut harness = create_association(AssociationConfig::quiet());
+    let mut master = create_association(AssociationConfig::quiet());
+    let mut harness = master.begin();
     cold_restart_rejected_with(&mut harness, &mut seq, RESTART_AND_NO_FUNC_CODE_SUPPORT);
 
     // the outstation rejects the clear restart and still reports the restart
@@ -182,7 +186,8 @@ fn rejected_enable_unsolicited_with_restart_iin_is_repeated_after_the_restart_is
         ..AssociationConfig::quiet()
     };
     let mut seq = Sequence::default();
-    let mut harness = create_association(config);
+    let mut master = create_association(config);
+    let mut harness = master.begin();
 
     // the outstation rejects ENABLE_UNSOLICITED and reports a restart
     harness.expect_write_and_respond(
@@ -273,7 +278,8 @@ fn auto_tasks_retry_after_the_backoff_on_timeout() {
     for case in retry_cases() {
         named_case(case.name, || {
             let mut seq = Sequence::default();
-            let mut harness = create_association_with_time(case.config, TestTime::Fixed);
+            let mut master = create_association_with_time(case.config, TestTime::Fixed);
+            let mut harness = master.begin();
 
             if let Some(iin) = case.trigger {
                 harness.respond_and_expect(
@@ -304,7 +310,8 @@ fn auto_tasks_retry_after_the_backoff_on_timeout() {
 fn clear_restart_backoff_grows_on_timeouts_and_resets_after_success() {
     let mut seq = Sequence::default();
     let mut unsol_seq = Sequence::default();
-    let mut harness = create_association(AssociationConfig::quiet());
+    let mut master = create_association(AssociationConfig::quiet());
+    let mut harness = master.begin();
 
     harness.respond_and_expect(&unsol_null(unsol_seq, true), &unsol_confirm(unsol_seq));
     unsol_seq.increment();
@@ -338,7 +345,8 @@ fn clear_restart_backoff_grows_on_timeouts_and_resets_after_success() {
 #[test]
 fn clear_restart_rejected_without_restart_iin_is_not_repeated() {
     let mut seq = Sequence::default();
-    let mut harness = create_association(AssociationConfig::quiet());
+    let mut master = create_association(AssociationConfig::quiet());
+    let mut harness = master.begin();
     harness.respond_and_expect(
         &unsol_null(Sequence::default(), true),
         &unsol_confirm(Sequence::default()),
@@ -373,14 +381,19 @@ fn event_response(seq: Sequence, iin: Iin) -> Vec<u8> {
     event_fragment(seq, true, true, iin)
 }
 
-/// An association that scans every event class, after the outstation reports class 1 events, with
-/// the class 1 scan that follows at once, with sequence `seq`, already expected
-fn class_1_scan_started(seq: Sequence) -> MasterHarness {
+/// A master with an association that scans every event class
+fn scanning_events() -> TestMaster {
     let config = AssociationConfig {
         event_scan_on_events_available: EventClasses::all(),
         ..AssociationConfig::quiet()
     };
-    let mut harness = create_association(config);
+    create_association(config)
+}
+
+/// A session of `master`, from [`scanning_events`], after the outstation reports class 1 events,
+/// with the class 1 scan that follows at once, with sequence `seq`, already expected
+fn class_1_scan_started(master: &mut TestMaster, seq: Sequence) -> MasterHarness<'_> {
+    let mut harness = master.begin();
     harness.respond_and_expect(
         &unsol_null_custom_iin(Sequence::default(), CLASS_1_EVENTS),
         &unsol_confirm(Sequence::default()),
@@ -394,7 +407,8 @@ fn class_1_scan_started(seq: Sequence) -> MasterHarness {
 #[test]
 fn event_scan_whose_response_still_reports_events_runs_again_at_once() {
     let mut seq = Sequence::default();
-    let mut harness = class_1_scan_started(seq);
+    let mut master = scanning_events();
+    let mut harness = class_1_scan_started(&mut master, seq);
 
     // the response returns events, and reports that more class 1 events are available
     harness.process_response(&event_response(seq.increment(), CLASS_1_EVENTS));
@@ -443,7 +457,8 @@ fn event_scan_is_not_repeated_after_a_response_without_events_or_with_a_request_
     for (name, answer) in cases {
         named_case(name, || {
             let mut seq = Sequence::default();
-            let mut harness = class_1_scan_started(seq);
+            let mut master = scanning_events();
+            let mut harness = class_1_scan_started(&mut master, seq);
             answer(&mut harness, &mut seq);
             harness.expect_silence_for(secs(60));
         });
@@ -454,7 +469,8 @@ fn event_scan_is_not_repeated_after_a_response_without_events_or_with_a_request_
 #[test]
 fn event_scan_with_iin2_bits_other_than_request_errors_runs_again_at_once() {
     let mut seq = Sequence::default();
-    let mut harness = class_1_scan_started(seq);
+    let mut master = scanning_events();
+    let mut harness = class_1_scan_started(&mut master, seq);
 
     // the outstation returns events and reports more, along with a corrupt configuration
     let config_corrupt = Iin::new(CLASS_1_EVENTS.iin1, Iin2::CONFIG_CORRUPT);
@@ -486,7 +502,8 @@ fn restart_iin_in_integrity_or_enable_unsolicited_response_starts_the_sequence_o
         ..AssociationConfig::quiet()
     };
     let mut seq = Sequence::default();
-    let mut harness = create_association(config);
+    let mut master = create_association(config);
+    let mut harness = master.begin();
     let none = Iin::default();
 
     // the outstation reports a restart in its response to the startup integrity scan
@@ -512,7 +529,8 @@ fn restart_iin_in_integrity_or_enable_unsolicited_response_starts_the_sequence_o
 #[test]
 fn clear_restart_answered_with_restart_iin_reports_failure_and_retries_after_the_backoff() {
     let mut seq = Sequence::default();
-    let mut harness = create_association(AssociationConfig::quiet());
+    let mut master = create_association(AssociationConfig::quiet());
+    let mut harness = master.begin();
     harness.respond_and_expect(
         &unsol_null(Sequence::default(), true),
         &unsol_confirm(Sequence::default()),

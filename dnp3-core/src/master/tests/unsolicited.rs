@@ -10,7 +10,7 @@
 
 use crate::app::{ControlField, Iin, Sequence};
 use crate::master::association::AssociationConfig;
-use crate::master::session::core_harness::{started_association, MasterHarness};
+use crate::master::session::core_harness::{create_association, MasterHarness, TestMaster};
 use crate::master::test_objects::{RELATIVE_TIME_EVENT, SYNCHRONIZED_CTO, TRUNCATED_ANALOG_EVENT};
 use crate::master::tests::harness::requests::{
     analog_event, response, unsol_confirm, unsol_with_data,
@@ -34,9 +34,9 @@ fn fragment(events: &[ReadEvent]) -> Vec<ReadEvent> {
     fragment
 }
 
-/// A master whose association finished its startup, with the callbacks startup made examined
-fn started() -> MasterHarness {
-    started_association(AssociationConfig::default()).0
+/// A master with an association with the default startup
+fn started_master() -> TestMaster {
+    create_association(AssociationConfig::default())
 }
 
 /// Process an unsolicited response that the master must discard, then a valid one. The confirm of
@@ -92,7 +92,8 @@ fn invalid_unsolicited_responses_are_discarded_without_confirm() {
 
     for case in cases {
         named_case(case.name, || {
-            let mut harness = started();
+            let mut master = started_master();
+            let (mut harness, _) = master.started();
             for _ in 1..case.sends {
                 harness.process_response(&case.response);
             }
@@ -152,7 +153,8 @@ fn valid_unsolicited_responses_are_processed_and_confirmed() {
 
     for case in cases {
         named_case(case.name, || {
-            let mut harness = started();
+            let mut master = started_master();
+            let (mut harness, _) = master.started();
             let seq = Sequence::new(3);
 
             harness.respond_and_expect(&unsol_with_objects(seq, case.objects), &unsol_confirm(seq));
@@ -170,7 +172,8 @@ fn valid_unsolicited_responses_are_processed_and_confirmed() {
 // duplicate when only its sequence or only its data matches the last one accepted
 #[test]
 fn duplicate_unsolicited_response_is_confirmed_without_processing() {
-    let mut harness = started();
+    let mut master = started_master();
+    let (mut harness, _) = master.started();
     let seq = Sequence::new(3);
 
     harness.respond_and_expect(&unsol_with_data(seq, 42, false), &unsol_confirm(seq));
@@ -210,7 +213,8 @@ fn duplicate_unsolicited_response_is_confirmed_without_processing() {
 // is processed again instead of confirmed as a duplicate
 #[test]
 fn invalid_unsolicited_response_does_not_replace_the_last_accepted_one() {
-    let mut harness = started();
+    let mut master = started_master();
+    let (mut harness, _) = master.started();
     let accepted = Sequence::new(3);
 
     harness.respond_and_expect(
@@ -243,7 +247,8 @@ fn invalid_unsolicited_response_does_not_replace_the_last_accepted_one() {
 // catches a CTO kept from one unsolicited response for the relative times of the next
 #[test]
 fn cto_in_a_previous_unsolicited_response_does_not_apply() {
-    let mut harness = started();
+    let mut master = started_master();
+    let (mut harness, _) = master.started();
     let seq = Sequence::new(3);
 
     harness.respond_and_expect(
@@ -265,7 +270,8 @@ fn cto_in_a_previous_unsolicited_response_does_not_apply() {
 // catches an unsolicited response without CON that is confirmed, or isn't processed
 #[test]
 fn unsolicited_response_without_con_is_processed_without_confirm() {
-    let mut harness = started();
+    let mut master = started_master();
+    let (mut harness, _) = master.started();
     let seq = Sequence::new(3);
     let mut response = unsol_with_data(seq, 42, false);
     let control = ControlField::from(response[0]);

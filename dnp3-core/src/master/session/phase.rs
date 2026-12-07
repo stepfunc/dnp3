@@ -66,11 +66,6 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         }
     }
 
-    /// Drop the task the phase holds without reporting it
-    pub(super) fn abandon(&mut self) {
-        *self = Self::new();
-    }
-
     /// Fail the task with `err`, wherever the phase holds it, ending its span with it
     pub(super) fn fail(&mut self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self.take() {

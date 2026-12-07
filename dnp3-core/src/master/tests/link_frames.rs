@@ -21,7 +21,7 @@ use crate::link::{test_data, EndpointAddress};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
 use crate::master::session::core_harness::{
-    create_association, link_status_from, response_frames, MasterHarness,
+    create_association, link_status_from, response_frames, MasterHarness, TestMaster,
 };
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::{
@@ -64,10 +64,10 @@ fn at_each_level<F: Fn(DecodeLevel)>(test: F) {
     }
 }
 
-/// A master with one association to [`OUTSTATION`] that runs no automatic tasks, decoding at
-/// `level`
-fn harness(level: DecodeLevel) -> MasterHarness {
-    let mut harness = create_association(AssociationConfig::quiet());
+/// A session of `master`, which has one association to [`OUTSTATION`] that runs no automatic
+/// tasks, decoding at `level`
+fn harness(master: &mut TestMaster, level: DecodeLevel) -> MasterHarness<'_> {
+    let mut harness = master.begin();
     harness.set_decode_level(level);
     harness
 }
@@ -221,7 +221,8 @@ fn expect_link_status_reply(harness: &mut MasterHarness) {
 fn link_status_request_ignores_other_link_layer_messages_and_times_out() {
     at_each_level(|level| {
         for frame in WRONG_FRAMES {
-            let mut harness = harness(level);
+            let mut master = create_association(AssociationConfig::quiet());
+            let mut harness = harness(&mut master, level);
             let task = Kind::LinkStatus.start(&mut harness);
             frame.deliver(&mut harness);
             assert_eq!(task.take(), None, "{frame:?}");
@@ -240,7 +241,8 @@ fn link_status_request_ignores_other_link_layer_messages_and_times_out() {
 #[test]
 fn link_status_request_succeeds_on_the_reply_after_other_link_layer_messages() {
     at_each_level(|level| {
-        let mut harness = harness(level);
+        let mut master = create_association(AssociationConfig::quiet());
+        let mut harness = harness(&mut master, level);
         let task = Kind::LinkStatus.start(&mut harness);
         for frame in WRONG_FRAMES {
             frame.deliver(&mut harness);
@@ -256,7 +258,8 @@ fn link_status_request_succeeds_on_the_reply_after_other_link_layer_messages() {
 #[test]
 fn link_status_request_fails_on_a_fragment() {
     at_each_level(|level| {
-        let mut harness = harness(level);
+        let mut master = create_association(AssociationConfig::quiet());
+        let mut harness = harness(&mut master, level);
         let unexpected = Some(Err(TaskErrorDetail::UnexpectedResponseHeaders.into()));
         let empty = empty_response(Sequence::new(0));
         // a solicited response, one too short to be a response, and one with the UNS bit
@@ -283,7 +286,8 @@ fn link_status_request_fails_on_a_fragment() {
 fn application_tasks_ignore_link_layer_messages() {
     at_each_level(|level| {
         for kind in [Kind::Read, Kind::NonRead] {
-            let mut harness = harness(level);
+            let mut master = create_association(AssociationConfig::quiet());
+            let mut harness = harness(&mut master, level);
             let task = kind.start(&mut harness);
 
             receive(&mut harness, &link_status_from(OUTSTATION));
@@ -303,7 +307,8 @@ fn tasks_ignore_malformed_fragments_from_other_outstations() {
     at_each_level(|level| {
         for kind in KINDS {
             for malformed in MALFORMED {
-                let mut harness = harness(level);
+                let mut master = create_association(AssociationConfig::quiet());
+                let mut harness = harness(&mut master, level);
                 let task = kind.start(&mut harness);
                 assert_eq!(harness.assoc_events.pop(), kind.start_events(), "{kind:?}");
 
@@ -329,7 +334,8 @@ fn tasks_ignore_malformed_fragments_from_other_outstations() {
 #[test]
 fn link_status_request_processes_responses_from_another_outstation_and_keeps_waiting() {
     at_each_level(|level| {
-        let mut harness = harness(level);
+        let mut master = create_association(AssociationConfig::quiet());
+        let mut harness = harness(&mut master, level);
         let app = TestApp::new();
         let mut read_events = app.read_events();
         let mut info_events = app.assoc_events();

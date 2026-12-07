@@ -8,6 +8,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::future::Future;
+use core::mem::DropGuard;
 use core::net::SocketAddr;
 use core::time::Duration;
 
@@ -17,7 +18,6 @@ use super::phase::Phase;
 use crate::app::parse::options::ParseOptions;
 use crate::app::Period;
 use crate::decode::DecodeLevel;
-use crate::driver::token::PollOutcome;
 use crate::driver::token::{Core, Input, Output, Role};
 use crate::link::parser::LinkIdentity;
 use crate::link::{EndpointAddress, LinkRole};
@@ -25,6 +25,7 @@ use crate::link::{LinkErrorMode, LinkReadMode};
 use crate::master::association::{AssociationConfig, AssociationMap};
 use crate::master::association::{StreamMasterSetup, UdpMasterSetup};
 use crate::master::completion::Completions;
+use crate::master::error::TaskErrorDetail;
 use crate::master::error::{AssociationError, AssociationErrorDetail, PollError};
 use crate::master::error::{CommandError, PollErrorDetail, TimeSyncError};
 use crate::master::poll::PollId;
@@ -45,7 +46,7 @@ use crate::master::tasks::file::write_block::WriteBlockRequest;
 use crate::master::tasks::read::SingleReadTask;
 use crate::master::tasks::restart::RestartType;
 use crate::master::tasks::time::PendingTimeSync;
-use crate::master::tasks::{OneShot, Task};
+use crate::master::tasks::{OneShot, QueuedTask, Task};
 use crate::master::{
     AuthKey, BlockNumber, DeadBandHeader, FileCredentials, FileError, FileHandle, FileInfo,
     FileReadConfig, MasterApplication, MasterConfig, OpenFile, Request, TaskError,
@@ -68,16 +69,20 @@ use crate::util::end::EndReason;
 /// completes once, when the request ends. A request method that returns `Err(TaskError)` has
 /// already completed the request's sink with that error, so the error needn't be reported again.
 ///
-/// It starts when it's built, then communicates in sessions: [`Self::begin_session`] when a
-/// connection is up, [`Self::end_session`] or [`Self::abandon`] when it's gone. Between sessions,
-/// and before the first, it refuses user requests, discards what is read and schedules nothing,
-/// while associations and polls can still be added and removed and their timers keep running.
-/// Beginning a session ends the last one first if it didn't end.
+/// It starts when it's built, then communicates in sessions: [`Self::begin_session`], when a
+/// connection is up, returns the [`Session`] that runs the master until the connection is gone. The
+/// session polls the master and takes the user requests, and its end fails the task in progress
+/// and the queued requests. Between sessions, and before the first, nothing is sent, read or
+/// scheduled, while associations and polls can still be added and removed and their timers keep
+/// running. A request that arrives meanwhile has no session to take it: [`Self::refusal`] says
+/// what to complete it with.
 ///
 /// Dropping the future of [`Input::handle`] while it awaits a callback drops the task in progress
 /// without reporting it: its requester sees what a dropped sink reports, and the next poll runs
 /// the scheduler. The outstation's core recovers with a warning and a reset instead.
 pub struct Master<A: MasterApplication, S: Completions> {
+    /// the latest time any call passed, at which a dropped session ends
+    latest: MonotonicTime,
     phase: Phase<A, S>,
     tx: Buffer,
     stack: Stack,
@@ -128,6 +133,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         associations: AssociationMap<A, S>,
     ) -> Self {
         Self {
+            latest: associations.now().monotonic,
             phase: Phase::new(),
             tx: config.tx_buffer_size.create_buffer(),
             stack: Stack::new(
@@ -156,61 +162,74 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         &mut self.associations
     }
 
-    /// Start communicating once a connection is up at `now`. A session that began and didn't end,
-    /// as when it was abandoned, its task in progress failed alone, or it's still communicating,
-    /// is ended first, as [`Self::end_session`] ends one for [`EndReason::Disconnected`]: its
-    /// task in progress and queued requests fail with `NoConnection`, and each association starts
-    /// over. Poll deadlines and demands carry over from the session before, while a transmission
-    /// left partly written is dropped, and the connection starts over: what was received and the
-    /// reply to it are forgotten, and the transport sequence starts over.
+    /// Start communicating once a connection is up at `now`, returning the session that runs the
+    /// master until it ends. A session left open, as only a [`Session`] or an [`Ending`] that was
+    /// forgotten rather than dropped leaves one, is ended first for [`EndReason::Disconnected`]:
+    /// its task in progress and queued requests fail with `NoConnection`, and each association
+    /// starts over. Poll deadlines and demands carry over from the session before, and the
+    /// connection starts over: what was received and the reply to it are forgotten, and the
+    /// transport sequence starts over.
     ///
     /// A stream connection identified by the link `identity` it received first starts with its
     /// header, which the first read arm processes as if it had been read then. A UDP master
     /// passes `None`, and delivers each datagram, the first included, with its sender through
     /// [`Read::received`](crate::driver::Read::received), since a header carries no socket
     /// address to reply to.
-    pub fn begin_session(&mut self, identity: Option<LinkIdentity>, now: MonotonicTime) {
+    pub fn begin_session(
+        &mut self,
+        identity: Option<LinkIdentity>,
+        now: MonotonicTime,
+    ) -> Session<'_, A, S> {
         // a session that already ended ends again without a change
         self.end_session(EndReason::Disconnected, now);
         self.stack
             .reset(identity.as_ref().map(LinkIdentity::header));
-        self.associations.begin_session();
+        Session {
+            guard: DropGuard::new(self, Self::drop_session),
+        }
     }
 
-    /// Fail the task in progress, if any, at `now`, as the session ends for `reason`, and stop
-    /// communicating: a poll after it starts nothing, and user requests are refused, while the
-    /// queued ones wait for [`Self::end_session`] or the next session to fail them
-    pub fn fail_active(&mut self, reason: EndReason, now: MonotonicTime) {
+    /// The error to complete a request to the association with `address` with while no session is
+    /// open: [`TaskErrorKind::AssociationRemoved`] if the master has no such association, as a
+    /// session refuses it, and otherwise [`TaskErrorKind::NoConnection`]
+    ///
+    /// [`TaskErrorKind::AssociationRemoved`]: crate::master::TaskErrorKind::AssociationRemoved
+    /// [`TaskErrorKind::NoConnection`]: crate::master::TaskErrorKind::NoConnection
+    pub fn refusal(&self, address: EndpointAddress) -> TaskError {
+        if self.associations.contains(address) {
+            TaskErrorDetail::NoConnection.into()
+        } else {
+            TaskErrorDetail::NoSuchAssociation(address).into()
+        }
+    }
+
+    /// End the session of a dropped [`Session`] or [`Ending`] as shut down, at the latest time
+    /// the master was given
+    fn drop_session(&mut self) {
+        self.end_session(EndReason::Shutdown, self.latest);
+    }
+
+    /// Fail the task in progress, if any, at `now`, as the session ends for `reason`
+    fn fail_active(&mut self, reason: EndReason, now: MonotonicTime) {
+        self.saw(now);
         let span = self.phase.span().clone();
         let _span = span.enter();
         // failing a task reads no wall time
         self.associations.enter(Now::new(now, None));
         self.phase.fail(&mut self.associations, reason.into());
-        // so the read arm between sessions gets the whole read buffer
-        self.stack.reset(None);
-        self.associations.disconnect();
     }
 
-    /// Stop communicating at `now`, as the session ends for `reason`: fail the task in progress,
-    /// if [`Self::fail_active`] didn't, then each association's queued requests in the order they
-    /// were queued, and start each association over for the next session. The associations and
-    /// their polls stay, while the connection is forgotten as [`Self::begin_session`] forgets it,
-    /// so the reads between sessions get the whole read buffer
-    pub fn end_session(&mut self, reason: EndReason, now: MonotonicTime) {
+    /// End the session at `now` for `reason`: fail the task in progress, if [`Self::fail_active`]
+    /// didn't, then each association's queued requests in the order they were queued, and start
+    /// each association over for the next session. The associations and their polls stay
+    fn end_session(&mut self, reason: EndReason, now: MonotonicTime) {
         self.fail_active(reason, now);
         self.associations.end_session(reason.into());
     }
 
-    /// Stop communicating when the I/O loop is dropped, forgetting the connection as
-    /// [`Self::end_session`] does, but without ending the session: the task in progress is
-    /// dropped and reported to no one, except that dropping file work in progress runs its file
-    /// reader's terminal callback, or completes a directory read with an error, synchronously and
-    /// exactly once. The queued requests and what the associations know of their outstations stay
-    /// until the next [`Self::begin_session`], which ends the session first.
-    pub fn abandon(&mut self) {
-        self.phase.abandon();
-        self.stack.reset(None);
-        self.associations.disconnect();
+    /// Note a time a call passed, which a dropped session ends at if it's the latest
+    fn saw(&mut self, now: MonotonicTime) {
+        self.latest = self.latest.max(now);
     }
 
     /// Add an association with the outstation at `address`, reached at `destination`, at `now`,
@@ -226,6 +245,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         app: A,
         now: MonotonicTime,
     ) -> Result<(), AssociationError> {
+        self.saw(now);
         let destination = destination.map_or(PhysAddr::NONE, PhysAddr::from);
         if !self.stack.reaches(destination) {
             return Err(AssociationErrorDetail::WrongDestination(address).into());
@@ -247,6 +267,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         period: Period,
         now: MonotonicTime,
     ) -> Result<PollId, PollError> {
+        self.saw(now);
         let request = PollRequest::from(request);
         let id = self
             .associations
@@ -257,6 +278,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
 
     /// Run the poll with `id` at `now`
     pub fn demand_poll(&mut self, id: PollId, now: MonotonicTime) -> Result<(), PollError> {
+        self.saw(now);
         Ok(self.associations.demand_poll(id, now)?)
     }
 
@@ -280,6 +302,162 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         Some(app)
     }
 
+    /// The length of the fragment the transmission being sent carries, or none for a link status
+    /// request, and how far its frames have got, if one is being sent, and the transport sequence
+    /// number the next frame it formats takes
+    #[cfg(test)]
+    pub(crate) fn formatting(&self) -> (Option<(Option<usize>, Transmission)>, u8) {
+        (self.phase.transmission(), self.stack.next_seq())
+    }
+
+    /// The buffer a transmission's fragment is formatted into, which its frames are formatted from
+    #[cfg(test)]
+    pub(crate) fn tx_buffer(&mut self) -> &mut Buffer {
+        &mut self.tx
+    }
+}
+
+/// A master's communication session, from [`Master::begin_session`] until it ends
+///
+/// It runs the master: [`Self::poll`] returns the tokens for its reads and writes, the user
+/// requests go through it, and so can the master's own methods. It ends in one of three ways, each
+/// of which fails the task in progress and then the queued requests, in the order they were
+/// queued:
+///
+/// - [`Self::end`] with the reason the connection is gone, such as
+///   [`EndReason::Disconnected`] for a peer that went away, handing the master back for the next
+///   session.
+/// - [`Self::fail_active`], which fails the task in progress first and returns an [`Ending`] that
+///   ends the session with a reason of its own, which can depend on what the failed task's
+///   callbacks did.
+/// - Dropping it, the fallback for an I/O loop that is cancelled, such as one whose future is
+///   dropped: the session ends as [`EndReason::Shutdown`] at the latest time any call passed the
+///   master. The master can begin another session afterwards.
+///
+/// A loop that runs the master on its own, between sessions and during them, holds one or the
+/// other:
+///
+/// ```
+/// use dnp3_core::driver::{EndReason, LinkIdentity, MonotonicTime};
+/// use dnp3_core::master::{Completions, Master, MasterApplication, Session};
+///
+/// enum Link<'a, A: MasterApplication, S: Completions> {
+///     Offline(&'a mut Master<A, S>),
+///     Online(Session<'a, A, S>),
+/// }
+///
+/// impl<'a, A: MasterApplication, S: Completions> Link<'a, A, S> {
+///     /// A connection identified by `identity` came up at `now`
+///     fn connected(self, identity: Option<LinkIdentity>, now: MonotonicTime) -> Self {
+///         match self {
+///             Self::Offline(master) => Self::Online(master.begin_session(identity, now)),
+///             online => online,
+///         }
+///     }
+///
+///     /// The peer went away at `now`
+///     fn disconnected(self, now: MonotonicTime) -> Self {
+///         match self {
+///             Self::Online(session) => Self::Offline(session.end(EndReason::Disconnected, now)),
+///             offline => offline,
+///         }
+///     }
+/// }
+/// ```
+#[must_use = "dropping a session ends it"]
+pub struct Session<'a, A: MasterApplication, S: Completions> {
+    guard: Guard<'a, A, S>,
+}
+
+/// The master a [`Session`] or an [`Ending`] holds, which ends the session as shut down if it's
+/// dropped
+type Guard<'a, A, S> = DropGuard<&'a mut Master<A, S>, fn(&mut Master<A, S>)>;
+
+/// A session whose task in progress failed, from [`Session::fail_active`], which can only end
+///
+/// [`Self::end`] fails the queued requests with its reason and hands the master back. Dropping it
+/// ends the session as [`EndReason::Shutdown`], as dropping a [`Session`] does.
+#[must_use = "dropping an ending session ends it as shut down"]
+pub struct Ending<'a, A: MasterApplication, S: Completions> {
+    guard: Guard<'a, A, S>,
+}
+
+impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
+    /// Run the master's pending work at `now` and return what to do next: write, wait, or poll
+    /// again. See the [module documentation](crate::driver) for what your I/O code does with each.
+    /// A task that ends with nothing to send or wait for returns [`Output::Repoll`], after which
+    /// the I/O loop polls again.
+    pub fn poll(&mut self, now: Now) -> Output<'_, Master<A, S>> {
+        <Master<A, S> as Core>::poll(self.master(), now)
+    }
+
+    /// End the session at `now` for `reason`: fail the task in progress, then each association's
+    /// queued requests in the order they were queued, and start each association over for the
+    /// next session. Returns the master, whose associations and polls stay
+    pub fn end(self, reason: EndReason, now: MonotonicTime) -> &'a mut Master<A, S> {
+        let master = DropGuard::dismiss(self.guard);
+        master.end_session(reason, now);
+        master
+    }
+
+    /// Fail the task in progress, if any, at `now`, as the session ends for `reason`, returning
+    /// the session's ending, whose [`Ending::end`] fails the queued requests with a reason that
+    /// can differ, as when the failed task's callbacks decide it
+    pub fn fail_active(self, reason: EndReason, now: MonotonicTime) -> Ending<'a, A, S> {
+        let mut guard = self.guard;
+        guard.fail_active(reason, now);
+        Ending { guard }
+    }
+
+    /// [`Master::add_association`]
+    pub fn add_association(
+        &mut self,
+        address: EndpointAddress,
+        destination: Option<SocketAddr>,
+        config: AssociationConfig,
+        app: A,
+        now: MonotonicTime,
+    ) -> Result<(), AssociationError> {
+        self.master()
+            .add_association(address, destination, config, app, now)
+    }
+
+    /// [`Master::remove_association`]
+    pub fn remove_association(&mut self, address: EndpointAddress) -> Option<A> {
+        self.master().remove_association(address)
+    }
+
+    /// [`Master::add_poll`]
+    pub fn add_poll(
+        &mut self,
+        address: EndpointAddress,
+        request: ReadRequest,
+        period: Period,
+        now: MonotonicTime,
+    ) -> Result<PollId, PollError> {
+        self.master().add_poll(address, request, period, now)
+    }
+
+    /// [`Master::demand_poll`]
+    pub fn demand_poll(&mut self, id: PollId, now: MonotonicTime) -> Result<(), PollError> {
+        self.master().demand_poll(id, now)
+    }
+
+    /// [`Master::remove_poll`]
+    pub fn remove_poll(&mut self, id: PollId) -> Result<(), PollError> {
+        self.master().remove_poll(id)
+    }
+
+    /// [`Master::set_decode_level`]
+    pub fn set_decode_level(&mut self, level: DecodeLevel) {
+        self.master().set_decode_level(level);
+    }
+
+    /// [`Master::decode_level`]
+    pub fn decode_level(&self) -> DecodeLevel {
+        self.guard.decode_level()
+    }
+
     /// Read `request` from the outstation at `address`, delivering its measurements to the
     /// association's application
     pub fn read(
@@ -289,7 +467,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         done: S::Sink<Result<(), TaskError>>,
     ) -> Result<(), TaskError> {
         let task = SingleReadTask::new(request, done);
-        self.associations.enqueue(address, Task::from(task).into())
+        self.enqueue(address, Task::from(task).into())
     }
 
     /// Read `request`, delivering its measurements to `reader` instead of the application. The
@@ -303,7 +481,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         done: S::Sink<Result<(), TaskError>>,
     ) -> Result<(), TaskError> {
         let task = SingleReadTask::new_with_custom_handler(request, reader.into(), done);
-        self.associations.enqueue(address, Task::from(task).into())
+        self.enqueue(address, Task::from(task).into())
     }
 
     /// Send `request` with `function`, expecting an empty response
@@ -315,7 +493,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         done: S::Sink<Result<(), TaskError>>,
     ) -> Result<(), TaskError> {
         let task = OneShot::new(EmptyResponseRequest::new(function, request), done);
-        self.associations.enqueue(address, Task::from(task).into())
+        self.enqueue(address, Task::from(task).into())
     }
 
     /// Operate the controls of `headers` at the outstation at `address`, as `mode` says
@@ -327,7 +505,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         done: S::Sink<Result<(), CommandError>>,
     ) -> Result<(), TaskError> {
         let task = CommandTask::from_mode(mode, headers, done);
-        self.associations.enqueue(address, Task::from(task).into())
+        self.enqueue(address, Task::from(task).into())
     }
 
     /// Operate with `DIRECT_OPERATE_NO_ACK`, which completes once it's written
@@ -338,7 +516,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         done: S::Sink<Result<(), TaskError>>,
     ) -> Result<(), TaskError> {
         let task = CommandNoAckTask::new(headers, done);
-        self.associations.enqueue(address, Task::from(task).into())
+        self.enqueue(address, Task::from(task).into())
     }
 
     /// Cold restart the outstation at `address`, completing with the delay it says it needs
@@ -348,7 +526,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         done: S::Sink<Result<Duration, TaskError>>,
     ) -> Result<(), TaskError> {
         let task = OneShot::new(RestartType::ColdRestart, done);
-        self.associations.enqueue(address, Task::from(task).into())
+        self.enqueue(address, Task::from(task).into())
     }
 
     /// Warm restart the outstation at `address`, completing with the delay it says it needs
@@ -358,7 +536,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         done: S::Sink<Result<Duration, TaskError>>,
     ) -> Result<(), TaskError> {
         let task = OneShot::new(RestartType::WarmRestart, done);
-        self.associations.enqueue(address, Task::from(task).into())
+        self.enqueue(address, Task::from(task).into())
     }
 
     /// Synchronize the time of the outstation at `address` with `procedure`
@@ -369,7 +547,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         done: S::Sink<Result<(), TimeSyncError>>,
     ) -> Result<(), TaskError> {
         let task = PendingTimeSync::user(procedure, done);
-        self.associations.enqueue(address, task.into())
+        self.enqueue(address, task.into())
     }
 
     /// Write the analog input dead-bands of `headers` to the outstation at `address`
@@ -380,7 +558,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         done: S::Sink<Result<(), TaskError>>,
     ) -> Result<(), TaskError> {
         let task = OneShot::new(DeadBandsRequest::new(headers), done);
-        self.associations.enqueue(address, Task::from(task).into())
+        self.enqueue(address, Task::from(task).into())
     }
 
     /// Send a link status request, which completes when the link answers
@@ -389,8 +567,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         address: EndpointAddress,
         done: S::Sink<Result<(), TaskError>>,
     ) -> Result<(), TaskError> {
-        self.associations
-            .enqueue(address, Task::LinkStatus(Some(done)).into())
+        self.enqueue(address, Task::LinkStatus(Some(done)).into())
     }
 
     /// Get the key that authenticates `credentials` at the outstation at `address`, for opening
@@ -402,7 +579,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         done: S::Sink<Result<AuthKey, FileError>>,
     ) -> Result<(), TaskError> {
         let task = OneShot::new(AuthFileRequest { credentials }, done);
-        self.associations.enqueue(address, Task::from(task).into())
+        self.enqueue(address, Task::from(task).into())
     }
 
     /// Open a file at the outstation at `address`
@@ -413,7 +590,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         done: S::Sink<Result<OpenFile, FileError>>,
     ) -> Result<(), TaskError> {
         let task = OneShot::new(request, done);
-        self.associations.enqueue(address, Task::from(task).into())
+        self.enqueue(address, Task::from(task).into())
     }
 
     /// Write `block_data` as block `block_number` of the open file `handle` at the outstation at
@@ -431,8 +608,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
             block_number,
             block_data,
         };
-        self.associations
-            .enqueue(address, Task::from(OneShot::new(request, done)).into())
+        self.enqueue(address, Task::from(OneShot::new(request, done)).into())
     }
 
     /// Close the open file `handle` at the outstation at `address`
@@ -443,7 +619,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         done: S::Sink<Result<(), FileError>>,
     ) -> Result<(), TaskError> {
         let task = OneShot::new(CloseFileRequest { handle }, done);
-        self.associations.enqueue(address, Task::from(task).into())
+        self.enqueue(address, Task::from(task).into())
     }
 
     /// Get the information of the file at `file_path` at the outstation at `address`
@@ -454,7 +630,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         done: S::Sink<Result<FileInfo, FileError>>,
     ) -> Result<(), TaskError> {
         let task = OneShot::new(GetFileInfoRequest::new(file_path), done);
-        self.associations.enqueue(address, Task::from(task).into())
+        self.enqueue(address, Task::from(task).into())
     }
 
     /// Read the file at `path` into `reader`, which is told exactly once how the read ended. The
@@ -471,7 +647,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         // built before it's queued, so a refused read tells the reader why
         let reader = FileReaderType::user(reader.into());
         let task = FileReadTask::start(path, config, config.file_limit(), reader, credentials);
-        self.associations.enqueue(address, Task::from(task).into())
+        self.enqueue(address, Task::from(task).into())
     }
 
     /// Read the listing of the directory at `path`, which needs none of the application's file
@@ -488,32 +664,64 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         let reader = FileReaderType::directory(done);
         let limit = config.directory_limit();
         let task = FileReadTask::start(path, config, limit, reader, credentials);
-        self.associations.enqueue(address, Task::from(task).into())
+        self.enqueue(address, Task::from(task).into())
     }
 
-    /// The length of the fragment the transmission being sent carries, or none for a link status
-    /// request, and how far its frames have got, if one is being sent, and the transport sequence
-    /// number the next frame it formats takes
-    #[cfg(test)]
-    pub(crate) fn formatting(&self) -> (Option<(Option<usize>, Transmission)>, u8) {
-        (self.phase.transmission(), self.stack.next_seq())
+    /// Queue a user request on the association with `address`, or complete it with why it's
+    /// refused
+    fn enqueue(
+        &mut self,
+        address: EndpointAddress,
+        task: QueuedTask<A, S>,
+    ) -> Result<(), TaskError> {
+        self.master().associations.enqueue(address, task)
     }
 
-    /// The buffer a transmission's fragment is formatted into, which its frames are formatted from
-    #[cfg(test)]
-    pub(crate) fn tx_buffer(&mut self) -> &mut Buffer {
-        &mut self.tx
+    /// The master the session runs
+    fn master(&mut self) -> &mut Master<A, S> {
+        &mut self.guard
     }
 }
 
-impl<A: MasterApplication, S: Completions> Master<A, S> {
-    /// Run the master's pending work at `now` and return what to do next: write, wait, or poll
-    /// again. See the [module documentation](crate::driver) for what your I/O code does with each.
-    /// Before the first session and between sessions, it waits with no deadline and discards what
-    /// is read. A task that ends with nothing to send or wait for returns [`Output::Repoll`], after
-    /// which the I/O loop polls again.
-    pub fn poll(&mut self, now: Now) -> Output<'_, Self> {
-        <Self as Core>::poll(self, now)
+/// What tests look at inside the master a session runs
+#[cfg(test)]
+impl<A: MasterApplication, S: Completions> Session<'_, A, S> {
+    /// [`Master::formatting`]
+    pub(crate) fn formatting(&self) -> (Option<(Option<usize>, Transmission)>, u8) {
+        self.guard.formatting()
+    }
+
+    /// [`Master::tx_buffer`]
+    pub(crate) fn tx_buffer(&mut self) -> &mut Buffer {
+        self.master().tx_buffer()
+    }
+
+    /// [`Master::associations`]
+    pub(crate) fn associations(&mut self) -> &mut AssociationMap<A, S> {
+        self.master().associations()
+    }
+}
+
+impl<'a, A: MasterApplication, S: Completions> Ending<'a, A, S> {
+    /// End the session at `now` for `reason`: fail each association's queued requests in the
+    /// order they were queued, and start each association over for the next session. Returns the
+    /// master, whose associations and polls stay
+    pub fn end(self, reason: EndReason, now: MonotonicTime) -> &'a mut Master<A, S> {
+        let master = DropGuard::dismiss(self.guard);
+        master.end_session(reason, now);
+        master
+    }
+}
+
+impl<A: MasterApplication, S: Completions> core::fmt::Debug for Session<'_, A, S> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Session").finish_non_exhaustive()
+    }
+}
+
+impl<A: MasterApplication, S: Completions> core::fmt::Debug for Ending<'_, A, S> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Ending").finish_non_exhaustive()
     }
 }
 
@@ -527,16 +735,16 @@ impl<A: MasterApplication, S: Completions> Core for Master<A, S> {
         (&mut self.stack, self.phase.span())
     }
 
-    /// Whether the master is communicating: from [`Master::begin_session`] until the session
-    /// ends
+    /// A master lends the tokens only through a [`Session`], so it always processes what is read
     fn online(&self) -> bool {
-        self.associations.is_online()
+        true
     }
 
     /// After the last frame of a transmission, commit it, which starts the wait for a response,
     /// completes a command that expects none, or goes on from a confirm. While it has frames left,
     /// the next poll can offer only its next frame, since its request is already formatted
     fn frame_written(&mut self, now: Now) -> bool {
+        self.saw(now.monotonic);
         self.phase.written(&mut self.associations, now)
     }
 
@@ -554,13 +762,8 @@ impl<A: MasterApplication, S: Completions> Core for Master<A, S> {
     /// offers its next frame, or the same frame again if it wasn't written, before anything else.
     /// A task boundary is reported by a later poll once any transmission the core already owes,
     /// such as a confirm of an unsolicited response that arrived after the task ended, is sent.
-    ///
-    /// Between sessions, it waits with no deadline, and its read arm discards what is read: a poll
-    /// that falls due waits for the next session, rather than waking the I/O loop until then.
     fn poll(&mut self, now: Now) -> Output<'_, Self> {
-        if !self.online() {
-            return Output::new(self, PollOutcome::Wait(None));
-        }
+        self.saw(now.monotonic);
         self.associations.enter(now);
         let outcome = self
             .phase
@@ -576,7 +779,7 @@ impl<A: MasterApplication, S: Completions> Role for Master<A, S> {
 
 impl<'a, A: MasterApplication, S: Completions> Input<'a, Master<A, S>> {
     /// Process the fragment or link-layer message that arrived at `now`, staging any confirm or
-    /// request to be returned by the next [`Master::poll`]. Input comes only out of the read
+    /// request to be returned by the next [`Session::poll`]. Input comes only out of the read
     /// arm, which yields it only during a session, while no transmission is staged.
     ///
     /// What the input logs goes in the span of the task in progress, if any. The input is taken
@@ -589,12 +792,14 @@ impl<'a, A: MasterApplication, S: Completions> Input<'a, Master<A, S>> {
     /// `async fn`, which would keep `now` in its future for as long as it runs.
     pub fn handle(self, now: Now) -> impl Future<Output = ()> + 'a {
         let Master {
+            latest,
             phase,
             stack,
             parse_options,
             associations,
             ..
         } = self.into_core();
+        *latest = (*latest).max(now.monotonic);
         associations.enter(now);
         let level = stack.level().application;
         phase.input(associations, stack.receiver(), *parse_options, level)

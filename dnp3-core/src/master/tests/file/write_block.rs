@@ -39,7 +39,8 @@ fn write_with_response(
 // catches a request that misplaces the handle, the block number or its last bit, or the data
 #[test]
 fn write_block_sends_the_block_and_succeeds() {
-    let mut harness = super::quiet_association();
+    let mut master = super::quiet_association();
+    let mut harness = master.begin();
     let write = write_with_response(&mut harness, &block_status_response(FileStatus::Success));
 
     assert_eq!(write.take(), Some(Ok(())));

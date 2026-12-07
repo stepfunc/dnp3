@@ -18,7 +18,7 @@ use crate::app::format::write::start_response;
 use crate::app::{BufferSize, ControlField, FunctionCode, Iin, ResponseFunction, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::{BadEncoding, TaskErrorDetail};
-use crate::master::session::core_harness::{create_association, MasterHarness};
+use crate::master::session::core_harness::{create_association, MasterHarness, TestMaster};
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::{
     class_0, class_0_request, empty_response, latch_on_3_request,
@@ -55,7 +55,7 @@ fn echo(seq: u8, headers: CommandHeaders) -> Vec<u8> {
     cursor.written().to_vec()
 }
 
-fn quiet_association() -> MasterHarness {
+fn quiet_association() -> TestMaster {
     create_association(AssociationConfig::quiet())
 }
 
@@ -77,7 +77,8 @@ fn operate_no_ack(harness: &mut MasterHarness, seq: u8) {
 // response or a timeout: the test clock never moves
 #[test]
 fn operate_no_ack_sends_function_code_6_and_completes_once_written() {
-    let mut harness = quiet_association();
+    let mut master = quiet_association();
+    let mut harness = master.begin();
     assert_eq!(&latch_on_3_request(NO_ACK, 0)[..2], &[0xC0, 0x06]);
 
     operate_no_ack(&mut harness, 0);
@@ -95,7 +96,8 @@ fn operate_no_ack_sends_function_code_6_and_completes_once_written() {
 // for a response: the next request would need the clock to move
 #[test]
 fn operate_no_ack_does_not_delay_the_next_task() {
-    let mut harness = quiet_association();
+    let mut master = quiet_association();
+    let mut harness = master.begin();
 
     operate_no_ack(&mut harness, 0);
     let read = harness.read(class_0());
@@ -118,7 +120,8 @@ fn operate_no_ack_does_not_delay_the_next_task() {
 // response with the DIRECT_OPERATE_NO_ACK's sequence
 #[test]
 fn queued_tasks_run_back_to_back_after_operate_no_ack_and_ignore_its_sequence() {
-    let mut harness = quiet_association();
+    let mut master = quiet_association();
+    let mut harness = master.begin();
     let blocker = start_blocker(&mut harness);
     let no_ack = harness.operate_no_ack(crob());
     let read = harness.read(class_0());
@@ -144,7 +147,8 @@ fn requests_beyond_the_queue_limit_fail_with_too_many_requests() {
         max_queued_user_requests: NonZeroUsize::MIN,
         ..AssociationConfig::quiet()
     };
-    let mut harness = create_association(config);
+    let mut master = create_association(config);
+    let mut harness = master.begin();
     let blocker = start_blocker(&mut harness);
 
     let queued = harness.operate_no_ack(crob());
@@ -165,7 +169,8 @@ fn requests_beyond_the_queue_limit_fail_with_too_many_requests() {
 // task's response or changing the sequence of the next request
 #[test]
 fn response_to_operate_no_ack_while_idle_is_ignored() {
-    let mut harness = quiet_association();
+    let mut master = quiet_association();
+    let mut harness = master.begin();
     operate_no_ack(&mut harness, 0);
     harness.assoc_events.pop();
 
@@ -180,7 +185,8 @@ fn response_to_operate_no_ack_while_idle_is_ignored() {
 // but a write error, or that writes part of itself
 #[test]
 fn operate_no_ack_fails_if_the_request_does_not_fit() {
-    let mut harness = quiet_association();
+    let mut master = quiet_association();
+    let mut harness = master.begin();
 
     // more CROBs than fit in the minimum transmit buffer
     let mut builder = CommandBuilder::new();
@@ -201,23 +207,17 @@ fn operate_no_ack_fails_if_the_request_does_not_fit() {
 }
 
 // catches a session end that leaves a queued DIRECT_OPERATE_NO_ACK unanswered, fails it with
-// another reason or leaves it queued for the next session, and a request made between sessions
-// that is queued instead of refused
+// another reason or leaves it queued for the next session
 #[test]
-fn queued_operate_no_ack_fails_when_the_session_ends_and_one_made_after_is_refused() {
-    let mut harness = quiet_association();
+fn queued_operate_no_ack_fails_when_the_session_ends() {
+    let mut master = quiet_association();
+    let mut harness = master.begin();
     let blocker = start_blocker(&mut harness);
     let no_ack = harness.operate_no_ack(crob());
 
     harness.end_session(EndReason::Disabled);
     assert_eq!(no_ack.take(), Some(Err(TaskErrorDetail::Disabled.into())));
     assert_eq!(blocker.take(), Some(Err(TaskErrorDetail::Disabled.into())));
-
-    let refused = harness.operate_no_ack(crob());
-    assert_eq!(
-        refused.take(),
-        Some(Err(TaskErrorDetail::NoConnection.into()))
-    );
     harness.expect_nothing_sent();
 }
 
@@ -287,7 +287,8 @@ fn requests_containing(bad: ControlCode) -> [CommandHeaders; 7] {
 // mode, that is sent instead of rejected
 #[test]
 fn non_canonical_control_codes_are_rejected_before_anything_is_sent() {
-    let mut harness = quiet_association();
+    let mut master = quiet_association();
+    let mut harness = master.begin();
 
     for code in non_canonical_codes() {
         let expected: TaskErrorDetail = BadEncoding::ControlCode(code).into();

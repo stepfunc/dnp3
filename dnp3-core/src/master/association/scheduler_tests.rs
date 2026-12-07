@@ -789,10 +789,8 @@ impl MasterApplication for Clock {
 impl System {
     fn new() -> Self {
         let time = MonotonicTime::from_elapsed(Duration::ZERO);
-        let mut map = AssociationMap::new();
-        map.begin_session();
         Self {
-            map,
+            map: AssociationMap::new(),
             time,
             addresses: Vec::new(),
             polls: Vec::new(),
@@ -1167,7 +1165,7 @@ fn run(case: Case) -> Result<(), TestCaseError> {
                 ));
                 #[cfg(not(feature = "std"))]
                 let lost = TaskErrorDetail::from(crate::util::end::EndReason::Disconnected);
-                system.map.reset(lost);
+                system.map.end_session(lost);
             }
             Op::AddAssociation(config) => {
                 if let Some(address) = case.addresses.get(model.associations.len()) {

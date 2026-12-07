@@ -29,13 +29,13 @@
 //! what it read. The one exception is a master's transmission whose association is removed,
 //! which the removal drops.
 //!
-//! When its connection ends, your I/O code ends the role's session: the master's
-//! `end_session(reason, now)` fails the task in progress and the queued requests with the
-//! [`EndReason`], and the outstation's `end_session()`, which has nothing to report, takes neither.
-//! An I/O loop that is dropped calls `abandon()` instead, which reports nothing, though on a
-//! master it drops file work in progress, which runs the terminal callback of a file read's
-//! reader, or completes a directory read with an error. Each new connection starts with
-//! `begin_session`, which first ends a session that didn't end.
+//! When its connection ends, your I/O code ends the role's session. A master's session is the
+//! [`Session`] its `begin_session` returns, whose `end(reason, now)` fails the task in progress and
+//! the queued requests with the [`EndReason`] and hands the master back; dropping it, as when the
+//! I/O loop is cancelled, ends it as [`EndReason::Shutdown`]. The outstation's `end_session()`,
+//! which has nothing to report, takes neither, and an outstation I/O loop that is dropped calls
+//! its `abandon()`. Each new connection starts with `begin_session`, which first ends a session
+//! that didn't end.
 //!
 //! [`Now`]: crate::driver::Now
 //! [`MonotonicTime`]: crate::driver::MonotonicTime
@@ -49,6 +49,8 @@
 //! [`Wait::step`]: crate::driver::Wait::step
 //! [`ReadStep::Close`]: crate::driver::ReadStep::Close
 //! [`EndReason`]: crate::driver::EndReason
+//! [`EndReason::Shutdown`]: crate::driver::EndReason::Shutdown
+//! [`Session`]: crate::master::Session
 
 pub use token::{Input, Output, Read, ReadStep, Reply, Role, Transmit, Wait};
 

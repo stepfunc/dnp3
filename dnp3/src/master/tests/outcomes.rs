@@ -488,6 +488,55 @@ async fn the_driver_adds_and_removes_associations_as_the_handles_ask() {
     .await;
 }
 
+// catches a driver that refuses every request between sessions as if its association were there,
+// or that drops a file read's reader rather than telling it why the read can't start, which would
+// report the master shutting down. On the Tokio driver, which takes the handles' requests between
+// sessions
+#[tokio::test(start_paused = true)]
+async fn requests_between_sessions_are_refused_as_the_master_says() {
+    watchdog(async {
+        let mut harness = LinkHarness::new().await;
+        let removed = harness
+            .master
+            .add_association(endpoint(OTHER), quiet(), TestApp::new())
+            .await
+            .unwrap();
+        harness
+            .master
+            .remove_association(endpoint(OTHER))
+            .await
+            .unwrap();
+        harness.master.disable().await.unwrap();
+        assert_eq!(harness.respawn().await, RunError::Stop(StopReason::Disable));
+
+        let kind = |result: Result<(), TaskError>| result.map_err(|err| err.kind());
+        assert_eq!(
+            kind(harness.association.read(class_0()).await),
+            Err(TaskErrorKind::NoConnection)
+        );
+        assert_eq!(
+            kind(removed.read(class_0()).await),
+            Err(TaskErrorKind::AssociationRemoved)
+        );
+        let reader = RecordingReader::default();
+        harness
+            .association
+            .read_file(
+                "f.txt",
+                FileReadConfig::default(),
+                reader.clone().into(),
+                None,
+            )
+            .await
+            .unwrap();
+        barrier(&mut harness.master).await;
+        // the reader of a known association's read is told there's no connection
+        let refused = FileError::from(ended_by(EndReason::Disconnected));
+        assert_eq!(reader.pop(), [ReaderEvent::Aborted(refused)]);
+    })
+    .await;
+}
+
 // catches a shutdown, here when the last handle is dropped, that drops the promises of the task in
 // progress, of the requests its association queued, or of the file reader, instead of failing
 // them with `Shutdown`. On the Tokio driver, which ends the session and drains its queue

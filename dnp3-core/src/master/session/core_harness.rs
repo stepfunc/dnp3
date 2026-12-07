@@ -6,12 +6,13 @@
 
 //! A synchronous harness over [`Master`], run only through its entry points
 //!
-//! The harness owns a core with one association, whose application is the tests' [`TestApp`], and
-//! makes requests by calling the core's request methods, each with a sink whose result the test
+//! The test owns a [`TestMaster`], a core with one association, whose application is the tests'
+//! [`TestApp`], and a [`MasterHarness`] borrows it for a session, as an I/O loop does. The harness
+//! makes requests by calling the session's request methods, each with a sink whose result the test
 //! reads from a [`Slot`]. Tests may add more associations and make requests of them through
-//! [`MasterHarness::association`]. After every step the harness polls the core until the core
-//! waits, recording what the core transmits, in order, with its destination and the time it was
-//! sent. So a test sees every request, confirm and completion a step causes as soon as the step
+//! [`MasterHarness::association`], and end the session and begin another. After every step the
+//! harness polls the session until the core waits, recording what the core transmits, in order,
+//! with its destination and the time it was sent. So a test sees every request, confirm and completion a step causes as soon as the step
 //! returns, and examines everything the master sent before the harness drops.
 //!
 //! The core transmits link frames, which the harness collects into the addressed application
@@ -37,7 +38,7 @@
 //!
 //! [`POLLS_PER_INSTANT`]: crate::util::test_support::POLLS_PER_INSTANT
 
-use crate::driver::token::commit;
+use crate::driver::token::{commit, Core};
 use crate::link::LinkErrorMode;
 use crate::master::AssociationError;
 use crate::master::EmptyResponseFunction;
@@ -45,10 +46,11 @@ use crate::master::OpenMode;
 use crate::master::PollError;
 use crate::master::StreamMasterSetup;
 use alloc::collections::VecDeque;
+use core::mem::ManuallyDrop;
 use core::pin::pin;
 use core::time::Duration;
 
-use super::core::Master;
+use super::core::{Ending, Master, Session};
 use crate::app::{BufferSize, Period, Permissions, Sequence, Timeout, Timestamp};
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
 use crate::driver::token::{Input, Output, Transmit};
@@ -100,31 +102,15 @@ const DECODE_LEVEL: DecodeLevel = DecodeLevel {
 /// reports
 const WALL_EPOCH: Timestamp = Timestamp::new(1_600_000_000_000);
 
-type Core = Master<TestApp, TestCompletions>;
+type TestCore = Master<TestApp, TestCompletions>;
+
+/// A session of [`TestCore`]
+type TestSession<'a> = Session<'a, TestApp, TestCompletions>;
 
 /// A master with one association, whose application has the clock's system time, waiting a second
 /// for each response whatever `config` says
-pub(crate) fn create_association(config: AssociationConfig) -> MasterHarness {
+pub(crate) fn create_association(config: AssociationConfig) -> TestMaster {
     create_association_with_time(config, TestTime::Clock)
-}
-
-/// A master with an association with `config`, as [`create_association`] makes it, that finished
-/// the default startup, which [`MasterHarness::startup_procedure`] answers; checks the callbacks
-/// startup made, in order, and examines them, so the test sees only what follows. Returns the
-/// sequence of the association's next request
-pub(crate) fn started_association(config: AssociationConfig) -> (MasterHarness, Sequence) {
-    let mut harness = create_association(config);
-    let mut seq = Sequence::default();
-    harness.startup_procedure(&mut seq);
-    assert_eq!(
-        harness.read_events.pop(),
-        [
-            ReadEvent::BeginFragment(ReadType::StartupIntegrity),
-            ReadEvent::EndFragment(ReadType::StartupIntegrity),
-        ]
-    );
-    assert_eq!(harness.assoc_events.pop(), startup_events(0));
-    (harness, seq)
 }
 
 /// Like [`create_association`], with the association's application telling the time as `time`
@@ -132,7 +118,7 @@ pub(crate) fn started_association(config: AssociationConfig) -> (MasterHarness, 
 pub(crate) fn create_association_with_time(
     config: AssociationConfig,
     time: TestTime,
-) -> MasterHarness {
+) -> TestMaster {
     let config = AssociationConfig {
         response_timeout: Timeout::from_secs(1).unwrap(),
         ..config
@@ -145,8 +131,8 @@ pub(crate) fn create_association_with_time(
 pub(crate) fn create_association_as_configured(
     config: AssociationConfig,
     time: TestTime,
-) -> MasterHarness {
-    MasterHarness::new(master(), config, TestApp::new().time(time))
+) -> TestMaster {
+    TestMaster::new(master(), config, TestApp::new().time(time))
 }
 
 /// A master with `master`'s settings and an association with `config`, as
@@ -154,12 +140,12 @@ pub(crate) fn create_association_as_configured(
 pub(crate) fn create_association_with_master(
     master: MasterConfig,
     config: AssociationConfig,
-) -> MasterHarness {
+) -> TestMaster {
     let config = AssociationConfig {
         response_timeout: Timeout::from_secs(1).unwrap(),
         ..config
     };
-    MasterHarness::new(master, config, TestApp::new())
+    TestMaster::new(master, config, TestApp::new())
 }
 
 /// The master's settings: its address, and the smallest transmit buffer
@@ -183,9 +169,92 @@ fn at(elapsed: Duration) -> Now {
     )
 }
 
-/// A master core with one association and its test clock
-pub(crate) struct MasterHarness {
-    core: Core,
+/// A master core with one association, which the test owns and a [`MasterHarness`] borrows
+pub(crate) struct TestMaster {
+    core: TestCore,
+    /// the association's read callbacks
+    read_events: ReadEventQueue,
+    /// the association's diagnostic callbacks
+    assoc_events: AssocInfoEventQueue,
+    /// the time on the test clock, which goes on from one session to the next
+    elapsed: Duration,
+    /// bounds dropping the core as well as the test
+    _bound: WallClockBound,
+}
+
+impl TestMaster {
+    /// A core with `master`'s settings, built when the clock started, with an association with
+    /// `config` whose application is `app`
+    fn new(master: MasterConfig, config: AssociationConfig, app: TestApp) -> Self {
+        let bound = WallClockBound::new();
+        let read_events = app.read_events();
+        let assoc_events = app.assoc_events();
+        let start = at(Duration::ZERO).monotonic;
+        let mut core = stream_master(&master, start);
+        core.set_decode_level(DECODE_LEVEL);
+        core.add_association(OUTSTATION, None, config, app, start)
+            .unwrap();
+        Self {
+            core,
+            read_events,
+            assoc_events,
+            elapsed: Duration::ZERO,
+            _bound: bound,
+        }
+    }
+
+    /// The harness of a session begun now on the test clock, which starts at zero and goes on
+    /// from the last harness's time, run until it waits, so whatever the master sends at startup
+    /// is there to expect
+    pub(crate) fn begin(&mut self) -> MasterHarness<'_> {
+        let mut harness = MasterHarness {
+            link: Some(Link::Offline(&mut self.core)),
+            read_events: self.read_events.clone(),
+            assoc_events: self.assoc_events.clone(),
+            address: OUTSTATION,
+            seq: TransportSequence::default(),
+            elapsed: &mut self.elapsed,
+            deadline: None,
+            sent: VecDeque::new(),
+        };
+        harness.begin_session();
+        harness
+    }
+
+    /// The harness of a session begun as [`Self::begin`] begins it, whose association finished
+    /// the default startup, which [`MasterHarness::startup_procedure`] answers; checks the
+    /// callbacks startup made, in order, and examines them, so the test sees only what follows.
+    /// Returns the sequence of the association's next request
+    pub(crate) fn started(&mut self) -> (MasterHarness<'_>, Sequence) {
+        let mut harness = self.begin();
+        let mut seq = Sequence::default();
+        harness.startup_procedure(&mut seq);
+        assert_eq!(
+            harness.read_events.pop(),
+            [
+                ReadEvent::BeginFragment(ReadType::StartupIntegrity),
+                ReadEvent::EndFragment(ReadType::StartupIntegrity),
+            ]
+        );
+        assert_eq!(harness.assoc_events.pop(), startup_events(0));
+        (harness, seq)
+    }
+}
+
+/// What a harness holds of the master it borrows
+enum Link<'a> {
+    /// the session that runs it
+    Online(TestSession<'a>),
+    /// the session, whose task in progress failed, until it ends
+    Ending(Ending<'a, TestApp, TestCompletions>),
+    /// the master between sessions
+    Offline(&'a mut TestCore),
+}
+
+/// A session of a [`TestMaster`] and its test clock
+pub(crate) struct MasterHarness<'a> {
+    /// what the harness holds of the master, which a step that changes it takes out
+    link: Option<Link<'a>>,
     /// the association's read callbacks
     pub(crate) read_events: ReadEventQueue,
     /// the association's diagnostic callbacks
@@ -195,45 +264,14 @@ pub(crate) struct MasterHarness {
     /// the transport sequence of the frames that carry the responses
     seq: TransportSequence,
     /// the time on the test clock
-    elapsed: Duration,
+    elapsed: &'a mut Duration,
     /// the deadline the core returned when it last waited
     deadline: Option<MonotonicTime>,
     /// what the core transmitted that the test hasn't looked at yet, oldest first
     sent: VecDeque<Transmission>,
-    /// bounds dropping the core as well as the test
-    _bound: WallClockBound,
 }
 
-impl MasterHarness {
-    /// A core with `master`'s settings communicating since the clock started, with an
-    /// association with `config` whose application is `app`, run until it waits, so whatever it
-    /// sends at startup is there to expect
-    fn new(master: MasterConfig, config: AssociationConfig, app: TestApp) -> Self {
-        let bound = WallClockBound::new();
-        let read_events = app.read_events();
-        let assoc_events = app.assoc_events();
-        let start = at(Duration::ZERO);
-        let mut core = stream_master(&master, start.monotonic);
-        core.set_decode_level(DECODE_LEVEL);
-        core.begin_session(None, start.monotonic);
-        core.add_association(OUTSTATION, None, config, app, start.monotonic)
-            .unwrap();
-
-        let mut harness = Self {
-            core,
-            read_events,
-            assoc_events,
-            address: OUTSTATION,
-            seq: TransportSequence::default(),
-            elapsed: Duration::ZERO,
-            deadline: None,
-            sent: VecDeque::new(),
-            _bound: bound,
-        };
-        harness.run_until_idle(&mut Progress::new("startup"));
-        harness
-    }
-
+impl<'a> MasterHarness<'a> {
     // ---------- requests of the association ----------
 
     pub(crate) fn read(&mut self, request: ReadRequest) -> Slot<Result<(), TaskError>> {
@@ -263,8 +301,10 @@ impl MasterHarness {
         headers: CommandHeaders,
     ) -> Slot<Result<(), TaskError>> {
         let (done, slot) = TestSink::kept();
-        let _admission = self.core.operate_no_ack(self.address, headers, done);
-        let Output::Transmit { .. } = self.core.poll(self.now()) else {
+        let (address, now) = (self.address, self.now());
+        let session = self.session();
+        let _admission = session.operate_no_ack(address, headers, done);
+        let Output::Transmit { .. } = session.poll(now) else {
             panic!("expected the command");
         };
         slot
@@ -273,7 +313,8 @@ impl MasterHarness {
     /// Poll the core once and drop the transmission it offers before writing any of it, as an I/O
     /// loop whose write was cut short before its first byte, returning the frame it offered
     pub(crate) fn offer_unwritten(&mut self) -> Vec<u8> {
-        let Output::Transmit { tx, .. } = self.core.poll(self.now()) else {
+        let now = self.now();
+        let Output::Transmit { tx, .. } = self.session().poll(now) else {
             panic!("expected a transmission");
         };
         tx.chunk().bytes.to_vec()
@@ -288,9 +329,10 @@ impl MasterHarness {
         config: AssociationConfig,
         app: TestApp,
     ) {
-        drop(self.core.remove_association(address));
         let now = self.now().monotonic;
-        let added = self.core.add_association(address, None, config, app, now);
+        let session = self.session();
+        drop(session.remove_association(address));
+        let added = session.add_association(address, None, config, app, now);
         assert_eq!(added, Ok(()));
         self.run_until_idle(&mut Progress::new("replace_association"));
     }
@@ -396,8 +438,9 @@ impl MasterHarness {
         reader: TestFileReader,
         credentials: Option<FileCredentials>,
     ) -> Result<(), TaskError> {
-        let admission = self.core.read_file(
-            self.address,
+        let address = self.address;
+        let admission = self.session().read_file(
+            address,
             path.to_string(),
             config,
             credentials,
@@ -411,7 +454,7 @@ impl MasterHarness {
     fn request<T, F>(&mut self, submit: F) -> Slot<T>
     where
         T: 'static,
-        F: FnOnce(&mut Core, EndpointAddress, TestSink<T>) -> Result<(), TaskError>,
+        F: FnOnce(&mut TestSession<'a>, EndpointAddress, TestSink<T>) -> Result<(), TaskError>,
     {
         self.request_to(self.address, submit)
     }
@@ -421,11 +464,11 @@ impl MasterHarness {
     fn request_to<T, F>(&mut self, address: EndpointAddress, submit: F) -> Slot<T>
     where
         T: 'static,
-        F: FnOnce(&mut Core, EndpointAddress, TestSink<T>) -> Result<(), TaskError>,
+        F: FnOnce(&mut TestSession<'a>, EndpointAddress, TestSink<T>) -> Result<(), TaskError>,
     {
         let (done, slot) = TestSink::kept();
         // a refused request is completed at once, which its slot shows
-        let _admission = submit(&mut self.core, address, done);
+        let _admission = submit(self.session(), address, done);
         self.run_until_idle(&mut Progress::new("request"));
         slot
     }
@@ -454,25 +497,24 @@ impl MasterHarness {
         request: ReadRequest,
         period: Duration,
     ) -> Result<PollId, PollError> {
-        let added = self.core.add_poll(
-            address,
-            request,
-            Period::saturating(period),
-            self.now().monotonic,
-        );
+        let now = self.now().monotonic;
+        let added = self
+            .session()
+            .add_poll(address, request, Period::saturating(period), now);
         self.run_until_idle(&mut Progress::new("add_poll"));
         added
     }
 
     /// Demand the poll with `id`, then run the core until it waits
     pub(crate) fn demand_poll(&mut self, id: PollId) {
-        self.core.demand_poll(id, self.now().monotonic).unwrap();
+        let now = self.now().monotonic;
+        self.session().demand_poll(id, now).unwrap();
         self.run_until_idle(&mut Progress::new("demand_poll"));
     }
 
     /// Remove the poll with `id`, then run the core until it waits
     pub(crate) fn remove_poll(&mut self, id: PollId) {
-        self.core.remove_poll(id).unwrap();
+        self.session().remove_poll(id).unwrap();
         self.run_until_idle(&mut Progress::new("remove_poll"));
     }
 
@@ -486,9 +528,10 @@ impl MasterHarness {
         config: AssociationConfig,
         app: TestApp,
     ) -> Result<(), AssociationError> {
+        let now = self.now().monotonic;
         let added = self
-            .core
-            .add_association(address, None, config, app, self.now().monotonic);
+            .session()
+            .add_association(address, None, config, app, now);
         self.run_until_idle(&mut Progress::new("add_association"));
         added
     }
@@ -497,14 +540,14 @@ impl MasterHarness {
     /// asks, then run the core until it waits
     pub(crate) fn remove_association(&mut self, address: EndpointAddress) {
         // the I/O loop has no use for the application either
-        drop(self.core.remove_association(address));
+        drop(self.session().remove_association(address));
         self.run_until_idle(&mut Progress::new("remove_association"));
     }
 
     /// Remove the association with the outstation at `address` without running the core
     /// afterwards
     pub(crate) fn remove_association_without_running(&mut self, address: EndpointAddress) {
-        drop(self.core.remove_association(address));
+        drop(self.session().remove_association(address));
     }
 
     /// Run the core until it waits, as an I/O loop does after a handle message
@@ -514,7 +557,7 @@ impl MasterHarness {
 
     /// The requests and polls of the association with the outstation at `address`, which the test
     /// added
-    pub(crate) fn association(&mut self, address: EndpointAddress) -> OtherAssociation<'_> {
+    pub(crate) fn association(&mut self, address: EndpointAddress) -> OtherAssociation<'_, 'a> {
         OtherAssociation {
             harness: self,
             address,
@@ -524,29 +567,48 @@ impl MasterHarness {
     // ---------- steps ----------
 
     /// End the session for `reason`, as the I/O loop does when communication is disabled or the
-    /// connection is lost, then run the core until it waits
+    /// connection is lost, after failing its task in progress if [`Self::fail_active`] did
     pub(crate) fn end_session(&mut self, reason: EndReason) {
-        self.core.end_session(reason, self.now().monotonic);
-        self.run_until_idle(&mut Progress::new("end_session"));
+        let now = self.now().monotonic;
+        let master = match self.link.take() {
+            Some(Link::Online(session)) => session.end(reason, now),
+            Some(Link::Ending(ending)) => ending.end(reason, now),
+            Some(Link::Offline(_)) | None => panic!("no session to end"),
+        };
+        self.link = Some(Link::Offline(master));
+        self.deadline = None;
     }
 
-    /// Abandon the session, as an I/O loop that is dropped does, then run the core until it waits
-    pub(crate) fn abandon(&mut self) {
-        self.core.abandon();
-        self.run_until_idle(&mut Progress::new("abandon"));
-    }
-
-    /// Fail the task in progress for `reason` without ending the session, as the I/O loop does
-    /// before it checks for a shutdown, then run the core until it waits
+    /// Fail the task in progress for `reason`, as the I/O loop does before it checks for a
+    /// shutdown, leaving the session to end
     pub(crate) fn fail_active(&mut self, reason: EndReason) {
-        self.core.fail_active(reason, self.now().monotonic);
-        self.run_until_idle(&mut Progress::new("fail_active"));
+        let now = self.now().monotonic;
+        let Some(Link::Online(session)) = self.link.take() else {
+            panic!("no session to fail the task of");
+        };
+        self.link = Some(Link::Ending(session.fail_active(reason, now)));
+        self.deadline = None;
     }
 
-    /// Begin a session on a new connection, whatever happened to the last, then run the core
-    /// until it waits, so whatever it sends at the start is there to expect
+    /// Forget the session without ending it, as only a caller that leaks it can, then drop the
+    /// harness, leaving the session for the master's next to end
+    pub(crate) fn forget_session(mut self) {
+        let Some(Link::Online(session)) = self.link.take() else {
+            panic!("no session to forget");
+        };
+        // left undropped, as a leaked session is
+        let _forgotten = ManuallyDrop::new(session);
+    }
+
+    /// Begin a session on a new connection after the last ended, then run the core until it
+    /// waits, so whatever it sends at the start is there to expect
     pub(crate) fn begin_session(&mut self) {
-        self.core.begin_session(None, self.now().monotonic);
+        let Some(Link::Offline(master)) = self.link.take() else {
+            panic!("a session is open");
+        };
+        self.link = Some(Link::Online(
+            master.begin_session(None, self.now().monotonic),
+        ));
         self.seq = TransportSequence::default();
         self.run_until_idle(&mut Progress::new("begin_session"));
     }
@@ -578,7 +640,7 @@ impl MasterHarness {
     ) {
         let frames = response_frames(source, &mut self.seq, response);
         let now = self.now();
-        let Output::Wait { read, .. } = self.core.poll(now) else {
+        let Output::Wait { read, .. } = self.session().poll(now) else {
             panic!("the master had something to send before the response arrived");
         };
         let mut replies = Vec::new();
@@ -629,7 +691,7 @@ impl MasterHarness {
         loop {
             let now = self.now();
             progress.poll_at(now.monotonic);
-            let Output::Wait { read, .. } = self.core.poll(now) else {
+            let Output::Wait { read, .. } = self.session().poll(now) else {
                 panic!("the master had something to send before the bytes arrived");
             };
             let (input, rest) = feed_raw(read, bytes, source, &mut replies)
@@ -653,7 +715,7 @@ impl MasterHarness {
 
     /// Log at `level` from now on
     pub(crate) fn set_decode_level(&mut self, level: DecodeLevel) {
-        self.core.set_decode_level(level);
+        self.session().set_decode_level(level);
     }
 
     /// Feed the core's read arm the link frames `frames`, which must complete input and owe no
@@ -671,7 +733,7 @@ impl MasterHarness {
     /// unless a deadline falls there, since an I/O loop would still be asleep
     pub(crate) fn advance(&mut self, duration: Duration) {
         let mut progress = Progress::new("advance");
-        let target = self.elapsed.saturating_add(duration);
+        let target = self.elapsed().saturating_add(duration);
         while !self.step(target, &mut progress) {}
     }
 
@@ -687,12 +749,12 @@ impl MasterHarness {
         let target_time = MonotonicTime::from_elapsed(target);
         match self.deadline.filter(|due| *due <= target_time) {
             Some(due) => {
-                self.elapsed = self.elapsed.max(due.to_elapsed());
+                *self.elapsed = self.elapsed().max(due.to_elapsed());
                 self.run_until_idle(progress);
                 false
             }
             None => {
-                self.elapsed = self.elapsed.max(target);
+                *self.elapsed = self.elapsed().max(target);
                 true
             }
         }
@@ -702,25 +764,30 @@ impl MasterHarness {
     /// sleeping until it would
     pub(crate) fn advance_to_next_deadline(&mut self) {
         let due = self.deadline.expect("the master waits without a deadline");
-        self.advance(due.to_elapsed().saturating_sub(self.elapsed));
+        self.advance(due.to_elapsed().saturating_sub(self.elapsed()));
     }
 
     /// How far the test clock has moved since the harness started
     pub(crate) fn elapsed(&self) -> Duration {
-        self.elapsed
+        *self.elapsed
     }
 
     fn now(&self) -> Now {
-        at(self.elapsed)
+        at(self.elapsed())
     }
 
-    /// Poll the core, recording each transmission and reporting each of its frames written at the
-    /// time on the clock then, until the core waits for a deadline not yet due, or none
+    /// Poll the session, recording each transmission and reporting each of its frames written at
+    /// the time on the clock then, until the core waits for a deadline not yet due, or none.
+    /// Without a session, there is nothing to poll or wait for
     fn run_until_idle(&mut self, progress: &mut Progress) {
         loop {
             let now = self.now();
+            let Some(Link::Online(session)) = &mut self.link else {
+                self.deadline = None;
+                return;
+            };
             progress.poll_at(now.monotonic);
-            match self.core.poll(now) {
+            match session.poll(now) {
                 Output::Wait { deadline, .. } => {
                     if Progress::waits(deadline, now.monotonic) {
                         self.deadline = deadline;
@@ -732,7 +799,7 @@ impl MasterHarness {
                     let (to, sent) = write_transmission(tx, now);
                     self.sent.push_back(Transmission {
                         to,
-                        at: self.elapsed,
+                        at: self.elapsed(),
                         sent,
                     });
                 }
@@ -800,7 +867,7 @@ impl MasterHarness {
     fn expect_sent(&mut self, to: EndpointAddress, sent: Sent) {
         let expected = Transmission {
             to,
-            at: self.elapsed,
+            at: self.elapsed(),
             sent,
         };
         assert_eq!(self.sent.pop_front(), Some(expected));
@@ -824,6 +891,14 @@ impl MasterHarness {
     /// How many read and association callbacks the test hasn't popped yet
     fn callbacks_received(&self) -> (usize, usize) {
         (self.read_events.len(), self.assoc_events.len())
+    }
+
+    /// The session, which must be open
+    fn session(&mut self) -> &mut TestSession<'a> {
+        let Some(Link::Online(session)) = &mut self.link else {
+            panic!("no session is open");
+        };
+        session
     }
 }
 
@@ -863,14 +938,14 @@ pub(crate) fn link_status_request_from(source: EndpointAddress) -> Vec<u8> {
     test_data::header_only(Header::new(control, MASTER.wrap(), source.wrap()))
 }
 
-/// Poll `core` at `now`, which must have nothing to send, and feed its read arm `bytes`, read from
-/// a stream, until it yields input or has read them all without any
+/// Poll `session` at `now`, which must have nothing to send, and feed its read arm `bytes`, read
+/// from a stream, until it yields input or has read them all without any
 pub(super) fn read_input<'a, A: MasterApplication, S: Completions>(
-    core: &'a mut Master<A, S>,
+    session: &'a mut Session<'_, A, S>,
     now: Now,
     bytes: &[u8],
 ) -> Option<Input<'a, Master<A, S>>> {
-    let Output::Wait { read, .. } = core.poll(now) else {
+    let Output::Wait { read, .. } = session.poll(now) else {
         panic!("the master had something to send before the bytes arrived");
     };
     feed(read, bytes, PhysAddr::NONE)
@@ -898,7 +973,8 @@ pub(super) fn write_transmission<A: MasterApplication, S: Completions>(
         if let Some(transmission) = frames.collect(&frame, core.is_none()) {
             return transmission;
         }
-        let Some(Output::Transmit { tx: next, .. }) = core.map(|core| core.poll(now)) else {
+        // what `Transmit::written` does, checking that the core keeps offering frames
+        let Some(Output::Transmit { tx: next, .. }) = core.map(|core| Core::poll(core, now)) else {
             panic!("the master stopped offering frames with a transmission partly written");
         };
         tx = next;
@@ -906,7 +982,7 @@ pub(super) fn write_transmission<A: MasterApplication, S: Completions>(
 }
 
 /// A test examines everything the master sent, unless it already failed
-impl Drop for MasterHarness {
+impl Drop for MasterHarness<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
             return;
@@ -920,12 +996,12 @@ impl Drop for MasterHarness {
 }
 
 /// The requests and polls of one of the master's other associations
-pub(crate) struct OtherAssociation<'a> {
-    harness: &'a mut MasterHarness,
+pub(crate) struct OtherAssociation<'h, 'a> {
+    harness: &'h mut MasterHarness<'a>,
     address: EndpointAddress,
 }
 
-impl OtherAssociation<'_> {
+impl OtherAssociation<'_, '_> {
     pub(crate) fn read(self, request: ReadRequest) -> Slot<Result<(), TaskError>> {
         self.harness
             .request_to(self.address, |core, address, done| {

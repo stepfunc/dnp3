@@ -18,7 +18,8 @@ use crate::master::{AuthKey, FileHandle, OpenFile, TaskType};
 // of the response
 #[test]
 fn open_sends_every_field_and_returns_the_open_file() {
-    let mut harness = super::quiet_association();
+    let mut master = super::quiet_association();
+    let mut harness = master.begin();
     let open = harness.open_file(
         "f.txt",
         AuthKey::new(0x01020304),

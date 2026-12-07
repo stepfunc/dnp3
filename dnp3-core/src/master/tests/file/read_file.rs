@@ -161,7 +161,8 @@ fn unparseable() -> Outcome {
 // their sequence numbers, or tells the reader anything after the CLOSE
 #[test]
 fn full_transfer_with_credentials() {
-    let mut harness = super::quiet_association();
+    let mut master = super::quiet_association();
+    let mut harness = master.begin();
     let reader = start_read(&mut harness, read_config(), Some(credentials()));
 
     harness.expect_write_and_respond(AUTH_REQUEST, &auth_response(0, 7));
@@ -290,7 +291,8 @@ impl OpenFailure {
 fn open_failures_abort_the_reader_and_fail_the_task_without_a_close() {
     for failure in OPEN_FAILURES {
         named_case(format!("{failure:?}"), || {
-            let mut harness = super::quiet_association();
+            let mut master = super::quiet_association();
+            let mut harness = master.begin();
             let reader = start_read(&mut harness, read_config(), failure.credentials());
             failure.answer(&mut harness);
             expect_outcome(&mut harness, failure.first(), failure.outcome());
@@ -485,7 +487,8 @@ fn early_end_closes_the_file_without_another_callback() {
     for ending in ENDINGS {
         for (name, close, closed) in close_responses(2) {
             named_case(format!("{ending:?} {name}"), || {
-                let mut harness = super::quiet_association();
+                let mut master = super::quiet_association();
+                let mut harness = master.begin();
                 let reader = end_file_read(&mut harness, ending);
                 harness.process_response(&close);
                 expect_outcome(&mut harness, FunctionCode::OpenFile, ending.outcome(closed));
@@ -501,7 +504,8 @@ fn early_end_closes_the_file_without_another_callback() {
 fn reader_abort_on_open_closes_the_file_without_another_callback() {
     for (name, close, closed) in close_responses(1) {
         named_case(name, || {
-            let mut harness = super::quiet_association();
+            let mut master = super::quiet_association();
+            let mut harness = master.begin();
             let reader = start_read(&mut harness, read_config(), None);
             reader.set_action(FileAction::Abort);
             harness.expect_write_and_respond(
@@ -528,7 +532,8 @@ fn reader_abort_on_open_closes_the_file_without_another_callback() {
 fn close_after_the_last_block_decides_the_task_and_never_reaches_the_reader() {
     for (name, close, closed) in close_responses(2) {
         named_case(name, || {
-            let mut harness = super::quiet_association();
+            let mut master = super::quiet_association();
+            let mut harness = master.begin();
             let reader = start_read(&mut harness, read_config(), None);
             read_to_close(&mut harness, &reader);
             harness.process_response(&close);
@@ -581,7 +586,8 @@ fn interrupted_file_read_fails_the_task_and_tells_the_reader_once_without_a_clos
     for waiting in waits {
         for interruption in INTERRUPTIONS {
             named_case(format!("{waiting:?} {interruption:?}"), || {
-                let mut harness = super::quiet_association();
+                let mut master = super::quiet_association();
+                let mut harness = master.begin();
                 let (reader, seq) = match waiting {
                     Waiting::Read => {
                         let reader = start_read(&mut harness, read_config(), None);
@@ -640,7 +646,8 @@ fn end_directory_read(harness: &mut MasterHarness, ending: Ending) {
 fn directory_read_fails_with_the_error_that_ended_the_transfer() {
     for failure in OPEN_FAILURES {
         named_case(format!("{failure:?}"), || {
-            let mut harness = super::quiet_association();
+            let mut master = super::quiet_association();
+            let mut harness = master.begin();
             let reply = start_directory_read(&mut harness, read_config(), failure.credentials());
             failure.answer(&mut harness);
             assert_eq!(entries(&reply), Some(Err(failure.error())));
@@ -649,7 +656,8 @@ fn directory_read_fails_with_the_error_that_ended_the_transfer() {
     }
     for ending in ENDINGS.into_iter().filter(|ending| !ending.reader_aborts()) {
         named_case(format!("{ending:?}"), || {
-            let mut harness = super::quiet_association();
+            let mut master = super::quiet_association();
+            let mut harness = master.begin();
             end_directory_read(&mut harness, ending);
             harness.process_response(&close_success(2));
             expect_outcome(&mut harness, FunctionCode::OpenFile, ending.outcome(Ok(2)));
@@ -671,7 +679,8 @@ fn directory_read_with_unparseable_entries_fails_the_read_but_not_the_task() {
     };
     for data in [[0x01].as_slice(), ENTRY_THEN_JUNK] {
         named_case(format!("{data:?}"), || {
-            let mut harness = super::quiet_association();
+            let mut master = super::quiet_association();
+            let mut harness = master.begin();
             let reply = start_directory_read(&mut harness, config, None);
             open(&mut harness);
             harness.process_response(&super::file_transport_response(
@@ -700,7 +709,8 @@ fn directory_read_cleanup_that_fails_keeps_the_original_error() {
     for ending in CLEANUP_ENDINGS {
         for timeout in [false, true] {
             named_case(format!("{ending:?} timeout {timeout}"), || {
-                let mut harness = super::quiet_association();
+                let mut master = super::quiet_association();
+                let mut harness = master.begin();
                 end_directory_read(&mut harness, ending);
                 let err = if timeout {
                     harness.advance(Duration::from_secs(2));

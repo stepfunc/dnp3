@@ -17,7 +17,7 @@ use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
 use crate::master::request::CommandSupport;
 use crate::master::session::core_harness::{
-    create_association, started_association, MasterHarness, Transmission,
+    create_association, MasterHarness, TestMaster, Transmission,
 };
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::*;
@@ -29,10 +29,16 @@ use crate::master::{CommandBuilder, CommandHeaders, CommandMode, TaskError, Task
 use crate::util::end::EndReason;
 use crate::util::test_support::{named_case, Sent};
 
-/// A master that finished the default startup, with a class 0 read in progress and another
-/// queued behind it, and the sequence of the next request it sends
-fn reading_with_one_queued() -> (MasterHarness, Sequence, [Slot<Result<(), TaskError>>; 2]) {
-    let (mut harness, mut seq) = started_association(AssociationConfig::default());
+/// A session of `master` that finished the default startup, with a class 0 read in progress and
+/// another queued behind it, and the sequence of the next request it sends
+fn reading_with_one_queued(
+    master: &mut TestMaster,
+) -> (
+    MasterHarness<'_>,
+    Sequence,
+    [Slot<Result<(), TaskError>>; 2],
+) {
+    let (mut harness, mut seq) = master.started();
     let active = harness.read(class_0());
     harness.expect_write(&class_0_request(seq.increment()));
     let queued = harness.read(class_0());
@@ -41,40 +47,19 @@ fn reading_with_one_queued() -> (MasterHarness, Sequence, [Slot<Result<(), TaskE
     (harness, seq, [active, queued])
 }
 
-/// The startup the master runs again from `seq`, once each association starts over
-fn expect_startup_again(harness: &mut MasterHarness, seq: &mut Sequence) {
-    let first = seq.value();
-    harness.startup_procedure(seq);
-    harness.read_events.pop();
-    assert_eq!(harness.assoc_events.pop(), startup_events(first));
-}
-
-// catches a session begun after an abandoned one that inherits it: the queued read would go out
-// on the new connection, and the startup (DISABLE_UNSOLICITED, the integrity poll,
-// ENABLE_UNSOLICITED) wouldn't run again for the outstation reached through it
+// catches a begin that drops a session it finds open, which only a forgotten one leaves, without
+// ending it: the read in progress would never be completed, the queued read would go out on the new
+// connection, and the startup (DISABLE_UNSOLICITED, the integrity poll, ENABLE_UNSOLICITED)
+// wouldn't run again for the outstation reached through it
 #[test]
-fn a_session_begun_after_an_abandoned_one_fails_its_queue_and_starts_over() {
-    let (mut harness, mut seq, [active, queued]) = reading_with_one_queued();
-    harness.abandon();
-    // the read in progress is reported to no one
+fn a_session_begun_after_a_forgotten_one_ends_that_one_first() {
+    let mut master = create_association(AssociationConfig::default());
+    let (harness, mut seq, [active, queued]) = reading_with_one_queued(&mut master);
+    harness.forget_session();
     assert_eq!(active.take(), None);
     assert_eq!(queued.take(), None);
 
-    harness.begin_session();
-    assert_eq!(
-        queued.take(),
-        Some(Err(TaskErrorDetail::NoConnection.into()))
-    );
-    expect_startup_again(&mut harness, &mut seq);
-    assert_eq!(active.take(), None);
-}
-
-// catches a second begin that drops the session it finds without ending it: the read in progress
-// would never be completed, and the queued read would go out on the new connection
-#[test]
-fn a_session_begun_while_one_communicates_ends_that_one_first() {
-    let (mut harness, mut seq, [active, queued]) = reading_with_one_queued();
-    harness.begin_session();
+    let mut harness = master.begin();
     let failed = Some(Err(TaskErrorDetail::NoConnection.into()));
     assert_eq!(active.take(), failed);
     assert_eq!(queued.take(), failed);
@@ -89,11 +74,34 @@ fn a_session_begun_while_one_communicates_ends_that_one_first() {
     );
 }
 
-// catches a failed task in progress that leaves the master communicating: the next poll would
-// start the queued read on the connection that just failed
+// catches a dropped session that fails its task in progress without telling the application, or
+// tells it of another reason than the shutdown its requesters get
 #[test]
-fn a_failed_task_in_progress_stops_the_master_until_the_session_ends() {
-    let (mut harness, _, [active, queued]) = reading_with_one_queued();
+fn a_dropped_session_tells_the_application_its_task_failed_as_shut_down() {
+    let mut master = create_association(AssociationConfig::default());
+    let (harness, _, [active, queued]) = reading_with_one_queued(&mut master);
+    let mut assoc_events = harness.assoc_events.clone();
+    drop(harness);
+
+    let shutdown = Some(Err(TaskErrorDetail::Shutdown.into()));
+    assert_eq!(active.take(), shutdown);
+    assert_eq!(queued.take(), shutdown);
+    assert_eq!(
+        assoc_events.pop(),
+        [AssocInfoEvent::TaskFailure(
+            TaskType::UserRead,
+            TaskErrorDetail::Shutdown.into()
+        )]
+    );
+}
+
+// catches a session whose task in progress fails with the queued requests, or whose end fails the
+// queue with the reason the task failed with rather than its own: an I/O loop whose failed task's
+// callbacks ask it to shut down couldn't fail the queue as shut down
+#[test]
+fn failing_the_task_in_progress_leaves_the_queue_to_the_end_of_the_session() {
+    let mut master = create_association(AssociationConfig::default());
+    let (mut harness, _, [active, queued]) = reading_with_one_queued(&mut master);
     harness.fail_active(EndReason::Disconnected);
     assert_eq!(
         active.take(),
@@ -112,7 +120,8 @@ fn a_failed_task_in_progress_stops_the_master_until_the_session_ends() {
 // asked for it
 #[test]
 fn a_response_for_a_removed_association_never_reaches_one_added_at_its_address() {
-    let (mut harness, mut seq) = started_association(AssociationConfig::default());
+    let mut master = create_association(AssociationConfig::default());
+    let (mut harness, mut seq) = master.started();
     let read = harness.read(class_0());
     let read_seq = seq.increment();
     harness.expect_write(&class_0_request(read_seq));
@@ -161,7 +170,8 @@ fn replaced(
 // report success to its requester
 #[test]
 fn an_unwritten_command_of_a_removed_association_is_never_written() {
-    let (mut harness, _) = started_association(AssociationConfig::default());
+    let mut master = create_association(AssociationConfig::default());
+    let (mut harness, _) = master.started();
     harness.assoc_events.pop();
     let command = harness.operate_no_ack_unwritten(crob());
     let (_, mut assoc_events) = replaced(&mut harness, AssociationConfig::quiet());
@@ -178,7 +188,8 @@ fn an_unwritten_command_of_a_removed_association_is_never_written() {
 // to its request would complete the check successfully
 #[test]
 fn a_link_status_answer_for_a_removed_association_fails_its_check() {
-    let (mut harness, _) = started_association(AssociationConfig::default());
+    let mut master = create_association(AssociationConfig::default());
+    let (mut harness, _) = master.started();
     let check = harness.check_link_status();
     harness.expect_link_status_request();
     replaced(&mut harness, AssociationConfig::quiet());
@@ -196,7 +207,8 @@ fn a_link_status_answer_for_a_removed_association_fails_its_check() {
 // association added there since
 #[test]
 fn a_late_response_for_a_removed_association_puts_off_its_replacements_keep_alive() {
-    let (mut harness, mut seq) = started_association(AssociationConfig::default());
+    let mut master = create_association(AssociationConfig::default());
+    let (mut harness, mut seq) = master.started();
     let read = harness.read(class_0());
     let read_seq = seq.increment();
     harness.expect_write(&class_0_request(read_seq));
@@ -221,7 +233,8 @@ fn a_late_response_for_a_removed_association_puts_off_its_replacements_keep_aliv
 // was removed: the OPERATE of a removed association's SELECT would reach its outstation
 #[test]
 fn a_staged_request_of_a_removed_association_is_never_written() {
-    let (mut harness, _) = started_association(AssociationConfig::default());
+    let mut master = create_association(AssociationConfig::default());
+    let (mut harness, _) = master.started();
     let command = harness.operate(CommandMode::SelectBeforeOperate, crob());
     let Some(Transmission {
         sent: Sent::Fragment(select),
@@ -246,7 +259,8 @@ fn a_staged_request_of_a_removed_association_is_never_written() {
 // response as though it were unexpected, rather than as removed
 #[test]
 fn a_replacement_confirms_its_unsolicited_response_while_a_removed_link_check_waits() {
-    let (mut harness, _) = started_association(AssociationConfig::default());
+    let mut master = create_association(AssociationConfig::default());
+    let (mut harness, _) = master.started();
     let check = harness.check_link_status();
     harness.expect_link_status_request();
     replaced(&mut harness, AssociationConfig::quiet());
@@ -267,7 +281,8 @@ fn a_replacement_confirms_its_unsolicited_response_while_a_removed_link_check_wa
 // received the response it confirms
 #[test]
 fn an_unwritten_unsolicited_confirm_of_a_removed_association_is_never_written() {
-    let (mut harness, _) = started_association(AssociationConfig::default());
+    let mut master = create_association(AssociationConfig::default());
+    let (mut harness, _) = master.started();
     harness.assoc_events.pop();
     harness.process_response_without_running(&unsol_null(Sequence::default(), false));
     replaced(&mut harness, AssociationConfig::quiet());
@@ -280,7 +295,8 @@ fn an_unwritten_unsolicited_confirm_of_a_removed_association_is_never_written() 
 // response of its own
 #[test]
 fn removing_an_association_withdraws_its_unsolicited_confirm_and_leaves_anothers_read() {
-    let (mut harness, mut seq) = started_association(AssociationConfig::default());
+    let mut master = create_association(AssociationConfig::default());
+    let (mut harness, mut seq) = master.started();
     harness
         .add_association(OTHER, AssociationConfig::quiet(), TestApp::new())
         .unwrap();
@@ -301,7 +317,8 @@ fn removing_an_association_withdraws_its_unsolicited_confirm_and_leaves_anothers
 // its response would still go out
 #[test]
 fn an_unwritten_confirm_of_a_removed_associations_response_is_never_written() {
-    let (mut harness, mut seq) = started_association(AssociationConfig::default());
+    let mut master = create_association(AssociationConfig::default());
+    let (mut harness, mut seq) = master.started();
     let read = harness.read(class_0());
     let read_seq = seq.increment();
     harness.expect_write(&class_0_request(read_seq));
@@ -321,14 +338,16 @@ fn an_unwritten_confirm_of_a_removed_associations_response_is_never_written() {
 #[test]
 fn removing_an_association_fails_its_task_in_progress_at_once() {
     named_case("waiting read", || {
-        let (mut harness, mut seq) = started_association(AssociationConfig::default());
+        let mut master = create_association(AssociationConfig::default());
+        let (mut harness, mut seq) = master.started();
         let read = harness.read(class_0());
         harness.expect_write(&class_0_request(seq.increment()));
         harness.remove_association_without_running(OUTSTATION);
         assert_eq!(read.take(), Some(Err(removed())));
     });
     named_case("staged request", || {
-        let (mut harness, _) = started_association(AssociationConfig::default());
+        let mut master = create_association(AssociationConfig::default());
+        let (mut harness, _) = master.started();
         let command = harness.operate(CommandMode::SelectBeforeOperate, crob());
         let Some(Transmission {
             sent: Sent::Fragment(select),
@@ -345,7 +364,8 @@ fn removing_an_association_fails_its_task_in_progress_at_once() {
         assert_eq!(command.take(), Some(Err(removed.into())));
     });
     named_case("link status check", || {
-        let (mut harness, _) = started_association(AssociationConfig::default());
+        let mut master = create_association(AssociationConfig::default());
+        let (mut harness, _) = master.started();
         let check = harness.check_link_status();
         harness.expect_link_status_request();
         harness.remove_association_without_running(OUTSTATION);
@@ -363,7 +383,8 @@ fn removed() -> TaskError {
 // still waits for its answer, and that answer would be taken as the restart's
 #[test]
 fn a_replacements_request_waits_for_the_answer_to_the_removed_associations_request() {
-    let mut harness = create_association(AssociationConfig::quiet());
+    let mut master = create_association(AssociationConfig::quiet());
+    let mut harness = master.begin();
     let read = harness.read(class_0());
     let read_seq = Sequence::default();
     harness.expect_write(&class_0_request(read_seq));
@@ -389,7 +410,8 @@ fn a_replacements_request_waits_for_the_answer_to_the_removed_associations_reque
 // association's queued read would go out at once, while the removed outstation may still answer
 #[test]
 fn another_associations_request_waits_out_the_removed_associations_deadline() {
-    let mut harness = with_other();
+    let mut master = quiet();
+    let mut harness = with_other(&mut master);
     let _read = harness.read(class_0());
     harness.expect_write(&class_0_request(Sequence::default()));
     let other = harness.association(OTHER).read(class_0());
@@ -408,7 +430,8 @@ fn another_associations_request_waits_out_the_removed_associations_deadline() {
 // removed read's deadline, while the removed outstation may still answer
 #[test]
 fn a_removed_tasks_response_window_lasts_to_its_deadline_whatever_else_arrives() {
-    let mut harness = with_other();
+    let mut master = quiet();
+    let mut harness = with_other(&mut master);
     let _read = harness.read(class_0());
     harness.expect_write(&class_0_request(Sequence::default()));
     let queued = harness.association(OTHER).read(class_0());
@@ -440,7 +463,8 @@ fn a_removed_tasks_response_window_lasts_to_its_deadline_whatever_else_arrives()
 #[test]
 fn a_removed_tasks_response_window_ends_on_its_answer() {
     named_case("link status answer", || {
-        let mut harness = with_other();
+        let mut master = quiet();
+        let mut harness = with_other(&mut master);
         let _check = harness.check_link_status();
         harness.expect_link_status_request();
         let _other = harness.association(OTHER).read(class_0());
@@ -449,7 +473,8 @@ fn a_removed_tasks_response_window_ends_on_its_answer() {
         harness.expect_write_to(OTHER, &class_0_request(Sequence::default()));
     });
     named_case("malformed fragment", || {
-        let mut harness = with_other();
+        let mut master = quiet();
+        let mut harness = with_other(&mut master);
         let _read = harness.read(class_0());
         harness.expect_write(&class_0_request(Sequence::default()));
         let _other = harness.association(OTHER).read(class_0());
@@ -460,19 +485,22 @@ fn a_removed_tasks_response_window_ends_on_its_answer() {
     });
 }
 
-/// A master with a quiet association, and a second at [`OTHER`]
-fn with_other() -> MasterHarness {
-    let mut harness = create_association(AssociationConfig::quiet());
+/// A session of `master`, from [`quiet`], with a second association at [`OTHER`]
+fn with_other(master: &mut TestMaster) -> MasterHarness<'_> {
+    let mut harness = master.begin();
     harness
         .add_association(OTHER, AssociationConfig::quiet(), TestApp::new())
         .unwrap();
     harness
 }
 
-/// A master whose read of its association waits, with a read of [`OTHER`] queued behind it, and
-/// an unsolicited response from [`OTHER`] handled, whose confirm is staged. Returns the reads
-fn anothers_confirm_staged_behind_a_read() -> (MasterHarness, [Slot<Result<(), TaskError>>; 2]) {
-    let mut harness = with_other();
+/// A session of `master`, from [`quiet`], whose read of its association waits, with a read of
+/// [`OTHER`] queued behind it, and an unsolicited response from [`OTHER`] handled, whose confirm
+/// is staged. Returns the reads
+fn anothers_confirm_staged_behind_a_read(
+    master: &mut TestMaster,
+) -> (MasterHarness<'_>, [Slot<Result<(), TaskError>>; 2]) {
+    let mut harness = with_other(master);
     let read = harness.read(class_0());
     harness.expect_write(&class_0_request(Sequence::default()));
     let queued = harness.association(OTHER).read(class_0());
@@ -489,11 +517,14 @@ fn anothers_confirm_staged_behind_a_read() -> (MasterHarness, [Slot<Result<(), T
 #[test]
 fn removing_the_task_behind_anothers_unsolicited_confirm_keeps_the_confirm() {
     for offered in [false, true] {
-        let (mut harness, [read, queued]) = anothers_confirm_staged_behind_a_read();
+        let mut master = quiet();
+        let (mut harness, [read, queued]) = anothers_confirm_staged_behind_a_read(&mut master);
         let before = if offered {
             harness.offer_unwritten()
         } else {
-            anothers_confirm_staged_behind_a_read().0.offer_unwritten()
+            let mut master = quiet();
+            let (mut other, _) = anothers_confirm_staged_behind_a_read(&mut master);
+            other.offer_unwritten()
         };
         harness.remove_association_without_running(OUTSTATION);
 
@@ -515,7 +546,8 @@ fn removing_the_task_behind_anothers_unsolicited_confirm_keeps_the_confirm() {
 #[test]
 fn removing_an_association_fails_its_read_behind_its_own_unsolicited_confirm() {
     for offered in [false, true] {
-        let mut harness = create_association(AssociationConfig::quiet());
+        let mut master = create_association(AssociationConfig::quiet());
+        let mut harness = master.begin();
         let read = harness.read(class_0());
         let read_seq = Sequence::default();
         harness.expect_write(&class_0_request(read_seq));
@@ -540,7 +572,8 @@ fn removing_an_association_fails_its_read_behind_its_own_unsolicited_confirm() {
 // after that earlier time
 #[test]
 fn a_poll_failed_in_progress_runs_again_one_period_after_it_failed() {
-    let mut harness = create_association(AssociationConfig::quiet());
+    let mut master = create_association(AssociationConfig::quiet());
+    let mut harness = master.begin();
     let period = Duration::from_secs(10);
     harness.add_poll(class_0(), period);
     harness.advance(period);
@@ -560,4 +593,9 @@ fn a_poll_failed_in_progress_runs_again_one_period_after_it_failed() {
         panic!("expected the poll's read again");
     };
     assert_eq!(again.at, Duration::from_millis(20_500));
+}
+
+/// A master with an association that runs no automatic tasks
+fn quiet() -> TestMaster {
+    create_association(AssociationConfig::quiet())
 }

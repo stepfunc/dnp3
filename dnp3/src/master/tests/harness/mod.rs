@@ -390,9 +390,9 @@ pub(crate) fn ended_by(reason: EndReason) -> TaskError {
     let outstation = endpoint(OUTSTATION);
     core.add_association(outstation, None, quiet(), null(), now)
         .unwrap();
-    core.begin_session(None, now);
+    let mut session = core.begin_session(None, now);
     let (promise, mut reply) = Promise::one_shot();
-    core.read(outstation, class_0(), promise).unwrap();
-    core.end_session(reason, now);
+    session.read(outstation, class_0(), promise).unwrap();
+    session.end(reason, now);
     reply.try_recv().unwrap().unwrap_err()
 }

@@ -48,7 +48,8 @@ fn close_with_response(
 // reports a size or block size, which mean nothing for a close
 #[test]
 fn close_sends_the_handle_and_succeeds_whatever_size_the_response_reports() {
-    let mut harness = super::quiet_association();
+    let mut master = super::quiet_association();
+    let mut harness = master.begin();
     let response = super::file_status_response(0, SMALL_HANDLE, 1234, 512, FileStatus::Success);
     let close = close_with_response(&mut harness, SMALL_HANDLE, &response);
 

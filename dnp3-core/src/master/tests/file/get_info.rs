@@ -41,7 +41,8 @@ fn get_info_with_response(
 // the response
 #[test]
 fn get_info_sends_the_file_name_and_returns_the_information() {
-    let mut harness = super::quiet_association();
+    let mut master = super::quiet_association();
+    let mut harness = master.begin();
     let response = free_format_response(
         Sequence::new(0),
         &Group70Var7 {

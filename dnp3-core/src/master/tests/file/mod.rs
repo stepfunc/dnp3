@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crate::app::{FileStatus, FunctionCode, Group70Var4, Group70Var5, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
-use crate::master::session::core_harness::{create_association, MasterHarness};
+use crate::master::session::core_harness::{create_association, MasterHarness, TestMaster};
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::free_format_response;
 use crate::master::tests::harness::AssocInfoEvent;
@@ -83,7 +83,7 @@ impl FileReader for RecordingReader {
 }
 
 /// A master with an association that runs no automatic tasks
-pub(super) fn quiet_association() -> MasterHarness {
+pub(super) fn quiet_association() -> TestMaster {
     create_association(AssociationConfig::quiet())
 }
 
@@ -122,7 +122,8 @@ pub(super) fn expect_failures<T, F>(
 {
     for (name, response, error) in cases {
         named_case(name, || {
-            let mut harness = quiet_association();
+            let mut master = quiet_association();
+            let mut harness = master.begin();
             let result = request(&mut harness, &response);
 
             assert_eq!(result.take().map(|x| x.map(|_| ())), Some(Err(error)));

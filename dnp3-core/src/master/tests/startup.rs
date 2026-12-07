@@ -15,9 +15,7 @@ use crate::app::{FunctionCode, Iin, Iin1, Iin2, RetryStrategy, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
 use crate::master::request::Classes;
-use crate::master::session::core_harness::{
-    create_association, started_association, MasterHarness,
-};
+use crate::master::session::core_harness::{create_association, MasterHarness};
 use crate::master::tests::harness::requests::*;
 use crate::master::tests::harness::{AssocInfoEvent, ReadEvent};
 use crate::master::{ReadRequest, TaskType};
@@ -46,7 +44,8 @@ const ENABLE_UNSOLICITED: (TaskType, FunctionCode) =
 #[test]
 fn master_startup_procedure() {
     let mut seq = Sequence::default();
-    let mut harness = create_association(AssociationConfig::default());
+    let mut master = create_association(AssociationConfig::default());
+    let mut harness = master.begin();
     let (disable, integrity, enable) = (DISABLE_UNSOLICITED, STARTUP_INTEGRITY, ENABLE_UNSOLICITED);
 
     assert_eq!(
@@ -99,7 +98,8 @@ fn respond_with_con(harness: &mut MasterHarness, seq: &mut Sequence) {
 #[test]
 fn automatic_tasks_confirm_responses_with_con_before_the_next_request() {
     let mut seq = Sequence::default();
-    let mut harness = create_association(AssociationConfig::default());
+    let mut master = create_association(AssociationConfig::default());
+    let mut harness = master.begin();
 
     harness.expect_write(&disable_unsol_request(seq));
     respond_with_con(&mut harness, &mut seq);
@@ -125,7 +125,8 @@ fn automatic_tasks_confirm_responses_with_con_before_the_next_request() {
 #[test]
 fn startup_continues_when_auto_tasks_return_iin2_errors() {
     let mut seq = Sequence::default();
-    let mut harness = create_association(AssociationConfig::default());
+    let mut master = create_association(AssociationConfig::default());
+    let mut harness = master.begin();
     let (disable, integrity, enable) = (DISABLE_UNSOLICITED, STARTUP_INTEGRITY, ENABLE_UNSOLICITED);
     assert_eq!(
         harness.assoc_events.pop(),
@@ -168,7 +169,8 @@ fn master_startup_procedure_skips_integrity_poll_if_none() {
         ..Default::default()
     };
     let mut seq = Sequence::default();
-    let mut harness = create_association(config);
+    let mut master = create_association(config);
+    let mut harness = master.begin();
 
     harness.expect_write_and_respond(
         &disable_unsol_request(seq),
@@ -190,7 +192,8 @@ fn master_startup_procedure_skips_disable_unsol_if_none() {
         ..Default::default()
     };
     let mut seq = Sequence::default();
-    let mut harness = create_association(config);
+    let mut master = create_association(config);
+    let mut harness = master.begin();
 
     harness.expect_write_and_respond(
         &integrity_poll_request(seq),
@@ -210,7 +213,8 @@ fn master_startup_procedure_names_only_the_configured_classes() {
         ..Default::default()
     };
     let mut seq = Sequence::default();
-    let mut harness = create_association(config);
+    let mut master = create_association(config);
+    let mut harness = master.begin();
 
     harness.expect_write_and_respond(
         &unsolicited_request(FunctionCode::DisableUnsolicited, disable, seq),
@@ -231,7 +235,8 @@ fn master_startup_procedure_names_only_the_configured_classes() {
 #[test]
 fn clear_restart_iin_is_higher_priority() {
     let mut seq = Sequence::default();
-    let mut harness = create_association(AssociationConfig::default());
+    let mut master = create_association(AssociationConfig::default());
+    let mut harness = master.begin();
 
     harness.expect_write(&disable_unsol_request(seq));
     // before DISABLE_UNSOLICITED is answered
@@ -250,7 +255,8 @@ fn clear_restart_iin_is_higher_priority() {
 // integrity poll and ENABLE_UNSOLICITED again
 #[test]
 fn outstation_restart_procedure() {
-    let (mut harness, mut seq) = started_association(AssociationConfig::default());
+    let mut master = create_association(AssociationConfig::default());
+    let (mut harness, mut seq) = master.started();
 
     harness.respond_and_expect(&unsol_null(seq, true), &unsol_confirm(seq));
     harness.expect_write_and_respond(&clear_restart_iin(seq), &empty_response(seq.increment()));
@@ -265,7 +271,8 @@ fn outstation_restart_procedure() {
 // too, and the read still succeeds
 #[test]
 fn detect_restart_in_read_response() {
-    let (mut harness, mut seq) = started_association(AssociationConfig::default());
+    let mut master = create_association(AssociationConfig::default());
+    let (mut harness, mut seq) = master.started();
 
     let read = harness.read(ReadRequest::new().add_classes(Classes::all()));
     harness.expect_write_and_respond(
@@ -286,7 +293,8 @@ fn detect_restart_in_read_response() {
 // completes: the outstation would never repeat it, and the poll reports the current values
 #[test]
 fn ignore_unsolicited_response_with_data_before_first_integrity_poll() {
-    let (mut harness, mut seq) = started_association(AssociationConfig::default());
+    let mut master = create_association(AssociationConfig::default());
+    let (mut harness, mut seq) = master.started();
     let mut unsol_seq = Sequence::default();
 
     harness.respond_and_expect(
@@ -326,7 +334,8 @@ fn master_startup_retry_procedure() {
         ..Default::default()
     };
     let mut seq = Sequence::default();
-    let mut harness = create_association(config);
+    let mut master = create_association(config);
+    let mut harness = master.begin();
 
     harness.expect_write(&disable_unsol_request(seq.increment()));
 

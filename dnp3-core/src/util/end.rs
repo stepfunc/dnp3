@@ -8,9 +8,10 @@
 
 use crate::link::error::LinkFault;
 
-/// Why a master's communication session ended, which your I/O code passes to its
-/// [`fail_active`](crate::master::Master::fail_active) and
-/// [`end_session`](crate::master::Master::end_session) when the connection ends
+/// Why a master's communication session ended, which your I/O code passes to
+/// [`Session::end`](crate::master::Session::end), or to
+/// [`Session::fail_active`](crate::master::Session::fail_active) and
+/// [`Ending::end`](crate::master::Ending::end), when the connection ends
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EndReason {
@@ -18,7 +19,9 @@ pub enum EndReason {
     Disconnected,
     /// Communication was disabled
     Disabled,
-    /// Communication was permanently shut down
+    /// Communication was shut down, or the I/O loop was cancelled: what a dropped
+    /// [`Session`](crate::master::Session) or [`Ending`](crate::master::Ending) reports, after
+    /// which the master can still begin another session
     Shutdown,
     /// The link layer failed
     Link(LinkFault),

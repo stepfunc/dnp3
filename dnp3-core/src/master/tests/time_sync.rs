@@ -23,7 +23,9 @@ use super::harness::{AssocInfoEvent, TestTime};
 use crate::app::{FunctionCode, Iin, Iin1, Iin2, ObjectParseError, Sequence};
 use crate::master::association::AssociationConfig;
 use crate::master::error::{TaskErrorDetail, TimeSyncErrorDetail};
-use crate::master::session::core_harness::{create_association_with_time, MasterHarness};
+use crate::master::session::core_harness::{
+    create_association_with_time, MasterHarness, TestMaster,
+};
 
 pub(super) const NEED_TIME: Iin = Iin::new(Iin1::new(0x10), Iin2::new(0x00));
 
@@ -40,7 +42,7 @@ fn config(auto_time_sync: Option<TimeSyncProcedure>) -> AssociationConfig {
 }
 
 /// A master whose association runs no other tasks, with the fixed system time
-fn harness(auto_time_sync: Option<TimeSyncProcedure>) -> MasterHarness {
+fn harness(auto_time_sync: Option<TimeSyncProcedure>) -> TestMaster {
     create_association_with_time(config(auto_time_sync), TestTime::Fixed)
 }
 
@@ -48,7 +50,7 @@ fn harness(auto_time_sync: Option<TimeSyncProcedure>) -> MasterHarness {
 /// often it's asked for it
 fn harness_without_time(
     auto_time_sync: Option<TimeSyncProcedure>,
-) -> (MasterHarness, Arc<AtomicUsize>) {
+) -> (TestMaster, Arc<AtomicUsize>) {
     let count = Arc::new(AtomicUsize::new(0));
     let time = TestTime::None(count.clone());
     (
@@ -125,7 +127,8 @@ const TWO_STEP: [TimeSyncProcedure; 2] = [TimeSyncProcedure::Lan, TimeSyncProced
 fn auto_time_sync_completes_and_is_not_repeated() {
     for procedure in TWO_STEP {
         named_case(format!("{procedure:?}"), || {
-            let mut harness = harness(Some(procedure));
+            let mut master = harness(Some(procedure));
+            let mut harness = master.begin();
             let mut seq = Sequence::default();
 
             report_need_time(&mut harness, Sequence::default());
@@ -148,7 +151,8 @@ fn auto_time_sync_completes_and_is_not_repeated() {
 // retries before or after its 1 s backoff
 #[test]
 fn auto_time_sync_retries_after_the_backoff_when_the_outstation_still_needs_time() {
-    let mut harness = harness(Some(TimeSyncProcedure::Lan));
+    let mut master = harness(Some(TimeSyncProcedure::Lan));
+    let mut harness = master.begin();
     let mut seq = Sequence::default();
 
     report_need_time(&mut harness, Sequence::default());
@@ -173,7 +177,8 @@ fn auto_time_sync_retries_after_the_backoff_when_the_outstation_still_needs_time
 // a failed task, stops retrying, or retries with a backoff that doesn't double from 1 s
 #[test]
 fn auto_time_sync_without_system_time_reports_failure_and_retries_with_a_growing_backoff() {
-    let (mut harness, count) = harness_without_time(Some(TimeSyncProcedure::Lan));
+    let (mut master, count) = harness_without_time(Some(TimeSyncProcedure::Lan));
+    let mut harness = master.begin();
     let attempt = [
         AssocInfoEvent::TaskStart(
             TaskType::TimeSync,
@@ -213,7 +218,8 @@ fn auto_time_sync_without_system_time_reports_failure_and_retries_with_a_growing
 fn user_time_sync_completes_the_request() {
     for procedure in TWO_STEP {
         named_case(format!("{procedure:?}"), || {
-            let mut harness = harness(None);
+            let mut master = harness(None);
+            let mut harness = master.begin();
             let mut seq = Sequence::default();
 
             let sync = harness.synchronize_time(procedure);
@@ -243,7 +249,8 @@ const BAD_DELAYS: [&[u8]; 5] = [
 // delay, or writes the time after one
 #[test]
 fn non_lan_time_sync_fails_without_a_write_if_the_delay_is_not_one_g52v2() {
-    let mut harness = harness(None);
+    let mut master = harness(None);
+    let mut harness = master.begin();
     let mut seq = Sequence::default();
 
     for objects in BAD_DELAYS {
@@ -270,7 +277,8 @@ fn non_lan_time_sync_fails_without_a_write_if_the_delay_is_not_one_g52v2() {
 // automatic time sync retries though the outstation never asked for the time
 #[test]
 fn user_time_sync_timeout_is_reported_to_the_caller_and_not_retried() {
-    let mut harness = harness(Some(TimeSyncProcedure::Lan));
+    let mut master = harness(Some(TimeSyncProcedure::Lan));
+    let mut harness = master.begin();
 
     let sync = harness.synchronize_time(TimeSyncProcedure::Lan);
     harness.expect_write(&record_current_time(Sequence::default()));
@@ -288,7 +296,8 @@ fn user_time_sync_timeout_is_reported_to_the_caller_and_not_retried() {
 // its requester, or schedules a retry
 #[test]
 fn user_time_sync_without_system_time_fails_without_scheduling_a_retry() {
-    let (mut harness, count) = harness_without_time(Some(TimeSyncProcedure::Lan));
+    let (mut master, count) = harness_without_time(Some(TimeSyncProcedure::Lan));
+    let mut harness = master.begin();
 
     let sync = harness.synchronize_time(TimeSyncProcedure::Lan);
     assert_eq!(
@@ -304,7 +313,8 @@ fn user_time_sync_without_system_time_fails_without_scheduling_a_retry() {
 // and a NEED_TIME in its response that doesn't start the automatic time sync at once
 #[test]
 fn user_time_sync_that_still_needs_time_fails_and_starts_the_auto_time_sync() {
-    let mut harness = harness(Some(TimeSyncProcedure::Lan));
+    let mut master = harness(Some(TimeSyncProcedure::Lan));
+    let mut harness = master.begin();
     let mut seq = Sequence::default();
 
     let sync = harness.synchronize_time(TimeSyncProcedure::Lan);
@@ -362,7 +372,8 @@ fn user_non_lan_time_sync_fails_with_the_cause_when_the_delay_measure_response_d
     ];
     for (objects, cause) in cases {
         named_case(format!("{objects:?}"), || {
-            let mut harness = harness(None);
+            let mut master = harness(None);
+            let mut harness = master.begin();
             let seq = Sequence::default();
 
             let sync = harness.synchronize_time(TimeSyncProcedure::NonLan);
@@ -408,7 +419,8 @@ fn user_time_sync_fails_when_the_write_response_has_objects() {
     for procedure in procedures {
         for (objects, err) in cases {
             named_case(format!("{procedure:?} {objects:?}"), || {
-                let mut harness = harness(None);
+                let mut master = harness(None);
+                let mut harness = master.begin();
                 let mut seq = Sequence::default();
 
                 let sync = harness.synchronize_time(procedure);
@@ -436,7 +448,7 @@ const KEEP_ALIVE: Duration = Duration::from_secs(60);
 const DEVICE_RESTART_AND_NEED_TIME: Iin = Iin::new(Iin1::new(0x90), Iin2::new(0x00));
 
 /// The default startup procedure with the automatic LAN time sync
-fn startup_harness() -> MasterHarness {
+fn startup_harness() -> TestMaster {
     let config = AssociationConfig {
         auto_time_sync: Some(TimeSyncProcedure::Lan),
         ..AssociationConfig::default()
@@ -465,7 +477,8 @@ fn sync_time_then_finish_startup(harness: &mut MasterHarness, seq: &mut Sequence
 // catches a startup that runs the integrity scan before the time sync the outstation asked for
 #[test]
 fn auto_time_sync_runs_before_the_integrity_scan_at_startup() {
-    let mut harness = startup_harness();
+    let mut master = startup_harness();
+    let mut harness = master.begin();
     let mut seq = Sequence::default();
 
     // the outstation needs the time
@@ -479,7 +492,8 @@ fn auto_time_sync_runs_before_the_integrity_scan_at_startup() {
 // catches a restart that runs the integrity scan before the time sync the outstation asked for
 #[test]
 fn auto_time_sync_runs_before_the_integrity_scan_after_a_restart() {
-    let mut harness = startup_harness();
+    let mut master = startup_harness();
+    let mut harness = master.begin();
     let mut seq = Sequence::default();
     harness.startup_procedure(&mut seq);
 
@@ -496,7 +510,7 @@ const CLASS_1_EVENTS: Iin = Iin::new(Iin1::new(0x02), Iin2::new(0x00));
 
 /// The default startup procedure with the automatic LAN time sync and event scans, and an
 /// application that tells the time as `time` says
-fn busy_harness(time: TestTime) -> MasterHarness {
+fn busy_harness(time: TestTime) -> TestMaster {
     let config = AssociationConfig {
         auto_time_sync: Some(TimeSyncProcedure::Lan),
         event_scan_on_events_available: EventClasses::all(),
@@ -533,7 +547,8 @@ fn finish_startup(harness: &mut MasterHarness, seq: &mut Sequence) {
 #[test]
 fn auto_time_sync_without_system_time_does_not_hold_up_the_association() {
     let count = Arc::new(AtomicUsize::new(0));
-    let mut harness = busy_harness(TestTime::None(count.clone()));
+    let mut master = busy_harness(TestTime::None(count.clone()));
+    let mut harness = master.begin();
     let mut seq = Sequence::default();
     add_class_3_poll(&mut harness, Duration::from_secs(5));
 
@@ -558,7 +573,8 @@ fn auto_time_sync_without_system_time_does_not_hold_up_the_association() {
 // succeeds
 #[test]
 fn auto_time_sync_that_times_out_does_not_hold_up_the_association() {
-    let mut harness = busy_harness(TestTime::Fixed);
+    let mut master = busy_harness(TestTime::Fixed);
+    let mut harness = master.begin();
     let mut seq = Sequence::default();
     add_class_3_poll(&mut harness, Duration::from_secs(4));
 
@@ -597,7 +613,8 @@ fn auto_time_sync_that_times_out_does_not_hold_up_the_association() {
 // removed one's backoff
 #[test]
 fn a_time_sync_failure_left_for_the_next_entry_goes_with_its_association() {
-    let mut harness = harness(Some(TimeSyncProcedure::Lan));
+    let mut master = harness(Some(TimeSyncProcedure::Lan));
+    let mut harness = master.begin();
     let mut seq = Sequence::default();
     report_need_time(&mut harness, Sequence::default());
     harness.expect_write_and_respond(&record_current_time(seq), &empty_response(seq.increment()));

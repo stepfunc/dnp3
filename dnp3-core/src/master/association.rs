@@ -902,8 +902,6 @@ pub(crate) struct AssociationMap<A: MasterApplication, S: Completions> {
     now: Now,
     /// what the last task left to do at the next entry's time
     deferred: Option<Deferred<TimeSyncSink<S>>>,
-    /// whether the master is communicating: user requests are queued only then
-    online: bool,
     /// the serial of the next poll added to any association
     next_poll_serial: u64,
 }
@@ -1129,31 +1127,21 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
             priority: VecDeque::new(),
             now: Now::new(MonotonicTime::from_elapsed(Duration::ZERO), None),
             deferred: None,
-            online: false,
             next_poll_serial: 0,
         }
     }
 
-    /// Start communicating. The timers keep running from one session to the next
-    pub(crate) fn begin_session(&mut self) {
-        self.online = true;
-    }
-
     /// End the session: fail the queued requests with `err`, and start each association over for
-    /// the next session
+    /// the next session. The timers keep running from one session to the next
     pub(crate) fn end_session(&mut self, err: TaskErrorDetail) {
-        self.reset(err);
-        self.online = false;
+        for association in &mut self.map.values_mut() {
+            association.reset(err);
+        }
     }
 
-    /// Stop communicating without ending the session, leaving the queued requests and the
-    /// associations as they are for the next session to end
-    pub(crate) fn disconnect(&mut self) {
-        self.online = false;
-    }
-
-    pub(crate) fn is_online(&self) -> bool {
-        self.online
+    /// Whether the master has an association with `address`
+    pub(crate) fn contains(&self, address: EndpointAddress) -> bool {
+        self.map.contains_key(&address)
     }
 
     /// Enter the master at `now`, doing first what the last task left for this time
@@ -1191,12 +1179,6 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     /// Retry an automatic time sync that failed on a response, after a delay from the next entry
     pub(crate) fn fail_time_sync_later(&mut self, id: EndpointAddress, err: TimeSyncErrorDetail) {
         self.deferred = Some(Deferred::TimeSyncFailure(id, err));
-    }
-
-    fn reset(&mut self, err: TaskErrorDetail) {
-        for association in &mut self.map.values_mut() {
-            association.reset(err);
-        }
     }
 
     /// Add an association whose timers start `now`
@@ -1295,8 +1277,8 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     }
 
     /// Queue a user request on the association with `address`, or refuse it if the master has no
-    /// such association, isn't communicating, or the association's queue is full, checked in that
-    /// order. A refused request is completed with the matching error before this returns
+    /// such association or the association's queue is full, checked in that order. A refused
+    /// request is completed with the matching error before this returns
     pub(crate) fn enqueue(
         &mut self,
         address: EndpointAddress,
@@ -1314,8 +1296,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         }
     }
 
-    /// The association with `address`, if it can queue another user request: the master must be
-    /// communicating, and the association's queue have room
+    /// The association with `address`, if its queue has room for another user request
     fn admit(
         &mut self,
         address: EndpointAddress,
@@ -1324,9 +1305,6 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
             .map
             .get_mut(&address)
             .ok_or(TaskErrorDetail::NoSuchAssociation(address))?;
-        if !self.online {
-            return Err(TaskErrorDetail::NoConnection);
-        }
         if association.is_full() {
             return Err(TaskErrorDetail::TooManyRequests);
         }

@@ -69,7 +69,7 @@ use crate::master::error::{
     AssociationErrorDetail, BadEncoding, CommandResponseError, PollErrorDetail, TaskErrorDetail,
 };
 use crate::master::session::core_harness::{
-    create_association, create_association_with_time, MasterHarness, Transmission,
+    create_association, create_association_with_time, MasterHarness, TestMaster, Transmission,
 };
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::file::{ReaderEvent, RecordingReader};
@@ -484,15 +484,21 @@ fn next_request(harness: &mut MasterHarness, seq: u8, function: FunctionCode) ->
 }
 
 /// A task that has sent its first request
-struct Started {
+struct Started<'a> {
     kind: Kind,
-    harness: MasterHarness,
+    harness: MasterHarness<'a>,
     reply: Pending,
     request: Vec<u8>,
 }
 
-fn start(kind: Kind) -> Started {
-    let mut harness = create_association_with_time(AssociationConfig::quiet(), TestTime::Fixed);
+/// A master whose association runs no automatic tasks and has the fixed system time, for [`start`]
+fn owner() -> TestMaster {
+    create_association_with_time(AssociationConfig::quiet(), TestTime::Fixed)
+}
+
+/// A task of `kind` started in a session of `owner`, from [`owner`]
+fn start(owner: &mut TestMaster, kind: Kind) -> Started<'_> {
+    let mut harness = owner.begin();
     let reply = kind.request(&mut harness);
     let request = next_request(&mut harness, 0, kind.function());
     assert_eq!(harness.assoc_events.pop(), [kind.start_event()]);
@@ -504,7 +510,7 @@ fn start(kind: Kind) -> Started {
     }
 }
 
-impl Started {
+impl Started<'_> {
     /// Check that the task ended with this error
     fn expect_failure(&mut self, err: TaskErrorDetail) {
         assert_eq!(self.reply.take(), Some(self.kind.failed(err)));
@@ -536,9 +542,9 @@ impl Started {
 }
 
 /// Run `test` on a started task of every kind
-fn for_every_kind<F: Fn(Started)>(test: F) {
+fn for_every_kind<F: Fn(Started<'_>)>(test: F) {
     for kind in KINDS {
-        named_case(format!("{kind:?}"), || test(start(kind)));
+        named_case(format!("{kind:?}"), || test(start(&mut owner(), kind)));
     }
 }
 
@@ -550,7 +556,7 @@ fn every_task_succeeds_confirming_each_response_with_con_before_its_next_request
     for con in [false, true] {
         for kind in KINDS {
             named_case(format!("{kind:?} con: {con}"), || {
-                start(kind).expect_success_with(con);
+                start(&mut owner(), kind).expect_success_with(con);
             });
         }
     }
@@ -574,7 +580,8 @@ fn every_task_fails_when_its_response_is_rejected_by_iin2() {
     for con in [false, true] {
         for kind in KINDS {
             named_case(format!("{kind:?} con: {con}"), || {
-                let mut started = start(kind);
+                let mut owner = owner();
+                let mut started = start(&mut owner, kind);
                 let response = empty_response_custom_iin(Sequence::new(0), REJECTED);
                 answer(&mut started.harness, con, response);
                 started.expect_failure(TaskErrorDetail::RejectedByIin2(REJECTED));
@@ -607,7 +614,8 @@ fn every_task_fails_on_a_response_with_unexpected_objects() {
     for con in [false, true] {
         for kind in KINDS.into_iter().filter(|kind| !kind.is_read()) {
             named_case(format!("{kind:?} con: {con}"), || {
-                let mut started = start(kind);
+                let mut owner = owner();
+                let mut started = start(&mut owner, kind);
                 let expects_objects =
                     !matches!(kind, Kind::EmptyResponse | Kind::DeadBands | Kind::TimeSync);
                 let response = if expects_objects {
@@ -654,7 +662,8 @@ fn every_single_header_task_fails_on_a_response_with_two_headers() {
     for con in [false, true] {
         for kind in KINDS.into_iter().filter(|kind| kind.expects_one_header()) {
             named_case(format!("{kind:?} con: {con}"), || {
-                let mut started = start(kind);
+                let mut owner = owner();
+                let mut started = start(&mut owner, kind);
                 let mut response = kind.first_response(&started.request);
                 let header = response[4..].to_vec();
                 response.extend_from_slice(&header);
@@ -683,7 +692,8 @@ fn every_task_fails_on_a_malformed_fragment_from_its_outstation() {
     for fragment in MALFORMED {
         for kind in KINDS {
             named_case(format!("{kind:?} {fragment:?}"), || {
-                let mut started = start(kind);
+                let mut owner = owner();
+                let mut started = start(&mut owner, kind);
                 started.harness.process_response(fragment);
                 started.expect_failure(TaskErrorDetail::Transport);
             });
@@ -738,7 +748,8 @@ fn every_task_fails_with_the_reason_its_session_ends() {
     for (reason, err) in reasons {
         for kind in KINDS {
             named_case(format!("{kind:?} {reason:?}"), || {
-                let mut started = start(kind);
+                let mut owner = owner();
+                let mut started = start(&mut owner, kind);
                 let queued = started.harness.read(class_0());
 
                 started.harness.end_session(reason);
@@ -767,7 +778,8 @@ fn automatic_tasks_fail_with_the_reason_their_session_ends() {
                     startup_integrity_classes: Classes::all(),
                     ..AssociationConfig::quiet()
                 };
-                let mut harness = create_association(config);
+                let mut master = create_association(config);
+                let mut harness = master.begin();
                 harness.expect_write(&disable_unsol_request(Sequence::new(0)));
                 let disable_unsol = AssocInfoEvent::TaskStart(
                     TaskType::DisableUnsolicited,
@@ -815,7 +827,8 @@ fn automatic_tasks_fail_with_the_reason_their_session_ends() {
 // progress ends
 #[test]
 fn queued_tasks_fail_with_no_such_association_when_the_association_is_removed() {
-    let mut harness = create_association_with_time(AssociationConfig::quiet(), TestTime::Fixed);
+    let mut master = create_association_with_time(AssociationConfig::quiet(), TestTime::Fixed);
+    let mut harness = master.begin();
     let _running = harness.operate(CommandMode::DirectOperate, crob());
     next_request(&mut harness, 0, FunctionCode::DirectOperate);
 
@@ -856,7 +869,8 @@ fn every_task_fails_with_no_such_association_when_removed_while_it_waits() {
     for con in [false, true] {
         for kind in KINDS {
             named_case(format!("{kind:?} con: {con}"), || {
-                let mut started = start(kind);
+                let mut owner = owner();
+                let mut started = start(&mut owner, kind);
                 started.harness.remove_association(OUTSTATION);
                 let response = kind.first_response(&started.request);
                 let response = if con { with_con(response) } else { response };
@@ -876,7 +890,8 @@ fn every_task_fails_with_no_such_association_when_removed_while_it_waits() {
 // error, and a removal that leaves the master unable to serve the associations it still has
 #[test]
 fn requests_to_a_removed_association_fail_with_no_such_association() {
-    let mut harness = create_association_with_time(AssociationConfig::quiet(), TestTime::Fixed);
+    let mut master = create_association_with_time(AssociationConfig::quiet(), TestTime::Fixed);
+    let mut harness = master.begin();
     harness.remove_association(OUTSTATION);
 
     let err = TaskErrorDetail::NoSuchAssociation(OUTSTATION);
@@ -907,7 +922,8 @@ fn requests_to_a_removed_association_fail_with_no_such_association() {
 // responses or replace it
 #[test]
 fn adding_an_association_fails_for_a_used_address() {
-    let mut started = start(Kind::Read);
+    let mut owner = owner();
+    let mut started = start(&mut owner, Kind::Read);
     let log = Log::default();
     let duplicate = started.harness.add_association(
         OUTSTATION,
@@ -1025,7 +1041,8 @@ fn read_fragment(seq: Sequence, fir: bool, fin: bool, con: bool) -> Vec<u8> {
 // reaches another association
 #[test]
 fn read_callbacks_and_sequence_numbers_follow_the_fragments_in_order() {
-    let mut harness = create_association(AssociationConfig::quiet());
+    let mut master = create_association(AssociationConfig::quiet());
+    let mut harness = master.begin();
     let log = Log::default();
     harness
         .add_association(
@@ -1082,7 +1099,8 @@ fn read_callbacks_and_sequence_numbers_follow_the_fragments_in_order() {
 // catches a read that takes a first fragment without FIR
 #[test]
 fn read_fails_if_the_first_fragment_is_not_fir() {
-    let mut started = start(Kind::Read);
+    let mut owner = owner();
+    let mut started = start(&mut owner, Kind::Read);
     started
         .harness
         .process_response(&read_fragment(Sequence::new(0), false, true, false));
@@ -1092,7 +1110,8 @@ fn read_fails_if_the_first_fragment_is_not_fir() {
 // catches a read that takes a later fragment with FIR
 #[test]
 fn read_fails_if_a_later_fragment_is_fir() {
-    let mut started = start(Kind::Read);
+    let mut owner = owner();
+    let mut started = start(&mut owner, Kind::Read);
     let harness = &mut started.harness;
     harness.respond_and_expect(
         &read_fragment(Sequence::new(0), true, false, true),
@@ -1106,7 +1125,8 @@ fn read_fails_if_a_later_fragment_is_fir() {
 // catches a read's response timeout counted from its request rather than its last fragment
 #[test]
 fn read_times_out_one_response_timeout_after_the_last_fragment() {
-    let mut started = start(Kind::Read);
+    let mut owner = owner();
+    let mut started = start(&mut owner, Kind::Read);
     started.harness.advance(Duration::from_millis(500));
     started.harness.respond_and_expect(
         &read_fragment(Sequence::new(0), true, false, true),
@@ -1123,7 +1143,8 @@ fn read_times_out_one_response_timeout_after_the_last_fragment() {
 // remains of the SELECT's
 #[test]
 fn select_before_operate_times_out_waiting_for_the_operate_response() {
-    let mut started = start(Kind::SelectBeforeOperate);
+    let mut owner = owner();
+    let mut started = start(&mut owner, Kind::SelectBeforeOperate);
     started.harness.advance(Duration::from_millis(500));
     let echo = echo(&started.request);
     started.harness.process_response(&echo);
@@ -1138,7 +1159,8 @@ fn select_before_operate_times_out_waiting_for_the_operate_response() {
 // catches an attribute write whose variation can't carry a value that is sent instead of rejected
 #[test]
 fn writing_an_attribute_whose_variation_cannot_carry_a_value_sends_nothing() {
-    let mut harness = create_association(AssociationConfig::quiet());
+    let mut master = create_association(AssociationConfig::quiet());
+    let mut harness = master.begin();
 
     for variation in [
         0,
@@ -1164,7 +1186,8 @@ fn writing_an_attribute_whose_variation_cannot_carry_a_value_sends_nothing() {
 // read, as a write expecting an empty response, or as a poll
 #[test]
 fn reading_group0_var0_sends_nothing() {
-    let mut harness = create_association(AssociationConfig::quiet());
+    let mut master = create_association(AssociationConfig::quiet());
+    let mut harness = master.begin();
     let g0v0 = Variation::Group0(0);
     let err: TaskError = BadEncoding::UndefinedVariation(g0v0).into();
 

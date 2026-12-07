@@ -50,7 +50,9 @@ use crate::app::{Iin, Iin1, Iin2, Period, Sequence, Timeout, Variation};
 use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
 use crate::master::poll::PollId;
-use crate::master::session::core_harness::{create_association_as_configured, MasterHarness};
+use crate::master::session::core_harness::{
+    create_association_as_configured, MasterHarness, TestMaster,
+};
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::{
     class, class_scan_request, empty_response_custom_iin,
@@ -104,17 +106,23 @@ fn keep_alive(response_timeout: u64, keep_alive: Duration) -> AssociationConfig 
 }
 
 /// A master whose associations' requests the test answers
-struct Harness {
-    master: MasterHarness,
+struct Harness<'a> {
+    master: MasterHarness<'a>,
     /// The destination and sequence of the last request the master sent
     last: Option<(EndpointAddress, Sequence)>,
 }
 
-impl Harness {
-    /// A master with an association with [`A`] with `config`, added when the clock starts
-    fn new(config: AssociationConfig) -> Self {
+/// A master with an association with [`A`] with `config`, added when the clock starts, for a
+/// [`Harness`]
+fn owner(config: AssociationConfig) -> TestMaster {
+    create_association_as_configured(config, TestTime::Clock)
+}
+
+impl<'a> Harness<'a> {
+    /// A session of `owner`, from [`owner`]
+    fn new(owner: &'a mut TestMaster) -> Self {
         Self {
-            master: create_association_as_configured(config, TestTime::Clock),
+            master: owner.begin(),
             last: None,
         }
     }
@@ -180,7 +188,8 @@ fn expect_answered(harness: &mut Harness, expected: &[(Duration, Sent)]) {
 // catches an association whose queued requests all run before another's, or out of order
 #[test]
 fn queued_user_requests_alternate_between_associations() {
-    let mut harness = Harness::new(quiet(1));
+    let mut owner = owner(quiet(1));
+    let mut harness = Harness::new(&mut owner);
     harness
         .master
         .add_association(B, quiet(1), TestApp::new())
@@ -217,7 +226,8 @@ fn user_requests_of_every_association_go_before_auto_tasks_and_polls() {
         startup_integrity_classes: class(0),
         ..quiet(60)
     };
-    let mut harness = Harness::new(integrity);
+    let mut owner = owner(integrity);
+    let mut harness = Harness::new(&mut owner);
     harness.expect_at(secs(0), read(A, class(0)));
 
     // while A's startup integrity scan waits for its response: B is added, which has its own
@@ -256,7 +266,8 @@ fn user_requests_of_every_association_go_before_auto_tasks_and_polls() {
 // catches an association whose due polls all run before another's
 #[test]
 fn due_polls_alternate_between_associations_every_round() {
-    let mut harness = Harness::new(quiet(1));
+    let mut owner = owner(quiet(1));
+    let mut harness = Harness::new(&mut owner);
     harness
         .master
         .add_association(B, quiet(1), TestApp::new())
@@ -284,7 +295,8 @@ fn due_polls_alternate_between_associations_every_round() {
 // catches a poll whose next run is timed from when the last one started, or that runs at once
 #[test]
 fn a_poll_runs_one_period_after_it_is_added_and_one_period_after_each_run_completes() {
-    let mut harness = Harness::new(quiet(5));
+    let mut owner = owner(quiet(5));
+    let mut harness = Harness::new(&mut owner);
     harness.add_poll(A, class(1), secs(10));
 
     expect_answered(&mut harness, &[(secs(10), read(A, class(1)))]);
@@ -301,7 +313,8 @@ fn a_poll_runs_one_period_after_it_is_added_and_one_period_after_each_run_comple
 // catches a failed poll retried before its period, whether it timed out or was rejected
 #[test]
 fn a_failed_poll_runs_again_one_period_after_it_fails() {
-    let mut harness = Harness::new(quiet(1));
+    let mut owner = owner(quiet(1));
+    let mut harness = Harness::new(&mut owner);
     harness.add_poll(A, class(1), secs(10));
 
     // no response: the poll fails when the response times out
@@ -318,7 +331,8 @@ fn a_failed_poll_runs_again_one_period_after_it_fails() {
 // once, so the master never gets to the user's read
 #[test]
 fn a_poll_with_no_period_that_cannot_be_sent_does_not_hold_up_other_requests() {
-    let mut harness = Harness::new(quiet(1));
+    let mut owner = owner(quiet(1));
+    let mut harness = Harness::new(&mut owner);
     // more object headers than fit in the transmit buffer: its run fails before anything is
     // written
     let too_large = (0..100).fold(ReadRequest::new(), |request, _| {
@@ -337,7 +351,8 @@ fn a_poll_with_no_period_that_cannot_be_sent_does_not_hold_up_other_requests() {
 // catches a demand that waits for the period, or leaves the period running from before the demand
 #[test]
 fn demanding_a_poll_runs_it_at_once_and_restarts_its_period() {
-    let mut harness = Harness::new(quiet(1));
+    let mut owner = owner(quiet(1));
+    let mut harness = Harness::new(&mut owner);
     let poll = harness.add_poll(A, class(1), secs(10));
 
     harness.master.advance(secs(3));
@@ -359,7 +374,8 @@ fn demanding_a_poll_while_it_runs_runs_it_again_when_that_run_ends() {
     ];
     for (name, answered, ended) in cases {
         named_case(name, || {
-            let mut harness = Harness::new(quiet(5));
+            let mut owner = owner(quiet(5));
+            let mut harness = Harness::new(&mut owner);
             let poll = harness.add_poll(A, class(1), secs(10));
 
             harness.expect_at(secs(10), read(A, class(1)));
@@ -383,7 +399,8 @@ fn demanding_a_poll_while_it_runs_runs_it_again_when_that_run_ends() {
 // catches a removed poll that still runs
 #[test]
 fn a_removed_poll_never_runs_again() {
-    let mut harness = Harness::new(quiet(1));
+    let mut owner = owner(quiet(1));
+    let mut harness = Harness::new(&mut owner);
     let poll = harness.add_poll(A, class(1), secs(10));
 
     expect_answered(&mut harness, &[(secs(10), read(A, class(1)))]);
@@ -396,7 +413,8 @@ fn a_removed_poll_never_runs_again() {
 // together out of the order they were added
 #[test]
 fn the_poll_that_comes_due_first_runs_first_and_polls_due_together_run_in_the_order_added() {
-    let mut harness = Harness::new(quiet(1));
+    let mut owner = owner(quiet(1));
+    let mut harness = Harness::new(&mut owner);
     harness.add_poll(A, class(1), secs(10));
     harness.add_poll(A, class(2), secs(4));
 
@@ -419,7 +437,8 @@ fn the_poll_that_comes_due_first_runs_first_and_polls_due_together_run_in_the_or
 // rather than the order they were added
 #[test]
 fn polls_already_due_when_the_master_becomes_free_run_in_the_order_added() {
-    let mut harness = Harness::new(quiet(10));
+    let mut owner = owner(quiet(10));
+    let mut harness = Harness::new(&mut owner);
     harness.add_poll(A, class(1), secs(10));
     harness.add_poll(A, class(2), secs(4));
 
@@ -448,7 +467,8 @@ fn polls_already_due_when_the_master_becomes_free_run_in_the_order_added() {
 // keep coming
 #[test]
 fn a_due_poll_goes_before_a_due_keep_alive() {
-    let mut harness = Harness::new(keep_alive(1, secs(10)));
+    let mut owner = owner(keep_alive(1, secs(10)));
+    let mut harness = Harness::new(&mut owner);
     harness.add_poll(A, class(1), secs(10));
 
     // both are due, and the poll goes first. It isn't answered, so the keep-alive follows as soon
@@ -471,7 +491,8 @@ fn a_due_poll_goes_before_a_due_keep_alive() {
 // rather than the reply
 #[test]
 fn keep_alive_requests_link_status_after_the_link_is_silent_for_the_timeout() {
-    let mut harness = Harness::new(keep_alive(1, secs(10)));
+    let mut owner = owner(keep_alive(1, secs(10)));
+    let mut harness = Harness::new(&mut owner);
 
     expect_answered(&mut harness, &[(secs(10), Sent::LinkStatus(A))]);
 
@@ -490,7 +511,8 @@ fn the_default_keep_alive_requests_link_status_after_60_seconds() {
         keep_alive: AssociationConfig::default().keep_alive,
         ..quiet(1)
     };
-    let mut harness = Harness::new(config);
+    let mut owner = owner(config);
+    let mut harness = Harness::new(&mut owner);
 
     harness.expect_at(secs(60), Sent::LinkStatus(A));
 }
@@ -498,7 +520,8 @@ fn the_default_keep_alive_requests_link_status_after_60_seconds() {
 // catches an unanswered keep-alive that's never repeated, or repeated before the response timeout
 #[test]
 fn an_unanswered_keep_alive_is_repeated_after_each_response_timeout() {
-    let mut harness = Harness::new(keep_alive(1, secs(10)));
+    let mut owner = owner(keep_alive(1, secs(10)));
+    let mut harness = Harness::new(&mut owner);
 
     harness.expect_at(secs(10), Sent::LinkStatus(A));
     harness.expect_at(secs(11), Sent::LinkStatus(A));
@@ -509,7 +532,8 @@ fn an_unanswered_keep_alive_is_repeated_after_each_response_timeout() {
 // catches associations that share one keep-alive timer
 #[test]
 fn each_association_has_its_own_keep_alive() {
-    let mut harness = Harness::new(keep_alive(1, secs(10)));
+    let mut owner = owner(keep_alive(1, secs(10)));
+    let mut harness = Harness::new(&mut owner);
     harness.master.advance(secs(4));
     harness
         .master

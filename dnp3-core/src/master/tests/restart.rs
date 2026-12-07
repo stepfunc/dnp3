@@ -147,7 +147,8 @@ const CASES: [Case; 16] = [
 fn restart_returns_the_time_delay_of_the_response() {
     for case in CASES {
         named_case(format!("{:?} {:?}", case.restart, case.objects), || {
-            let mut harness = create_association(AssociationConfig::quiet());
+            let mut master = create_association(AssociationConfig::quiet());
+            let mut harness = master.begin();
             let restart = match case.restart {
                 Restart::Cold => harness.cold_restart(),
                 Restart::Warm => harness.warm_restart(),

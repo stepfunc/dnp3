@@ -27,7 +27,8 @@ fn a_master_parses_zero_length_strings_only_if_its_config_says_to() {
     for (parse, expected) in [(true, Ok(())), (false, Err(rejected))] {
         named_case(format!("parse: {parse}"), || {
             let config = master().parse_zero_length_strings(parse);
-            let mut harness = create_association_with_master(config, AssociationConfig::quiet());
+            let mut master = create_association_with_master(config, AssociationConfig::quiet());
+            let mut harness = master.begin();
             let read = harness.read(class_0());
             harness.expect_write(&class_0_request(Sequence::new(0)));
             harness.process_response(&zero_length_string_response(Sequence::new(0)));

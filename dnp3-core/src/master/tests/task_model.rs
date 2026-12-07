@@ -48,7 +48,7 @@ use crate::link::EndpointAddress;
 use crate::master::association::AssociationConfig;
 use crate::master::error::{CommandResponseError, TaskErrorDetail};
 use crate::master::session::core_harness::{
-    create_association_with_time, MasterHarness, Transmission,
+    create_association_with_time, MasterHarness, TestMaster, Transmission,
 };
 use crate::master::tests::harness::requests::{analog_event, response};
 use crate::master::tests::harness::{AssocInfoEvent, Entry, Log, ReadEvent, TestApp, TestTime};
@@ -934,8 +934,8 @@ impl Run {
 }
 
 /// The master running the task, and what the test has seen of it
-struct Master {
-    harness: MasterHarness,
+struct Master<'a> {
+    harness: MasterHarness<'a>,
     /// callbacks of the other outstation's association
     other: Log,
     /// the last request the master wrote, which a control response echoes
@@ -945,23 +945,29 @@ struct Master {
     reply: ReplyObs,
 }
 
-impl Master {
-    /// A master with an association with the outstation, which starts `task` when the clock starts,
-    /// and one with the other outstation
-    fn start(task: Task) -> Self {
-        let config = match task {
-            Task::User(_) => AssociationConfig::quiet(),
-            Task::StartupIntegrity => AssociationConfig {
-                startup_integrity_classes: Classes::class0(),
-                // a failed scan isn't retried while the case runs
-                auto_tasks_retry_strategy: RetryStrategy::new(
-                    Duration::from_secs(3600),
-                    Duration::from_secs(3600),
-                ),
-                ..AssociationConfig::quiet()
-            },
-        };
-        let mut harness = create_association_with_time(config, TestTime::Fixed);
+/// A master with an association with the outstation that runs `task`, which starts when the clock
+/// starts, for [`Master::start`]
+fn owner(task: Task) -> TestMaster {
+    let config = match task {
+        Task::User(_) => AssociationConfig::quiet(),
+        Task::StartupIntegrity => AssociationConfig {
+            startup_integrity_classes: Classes::class0(),
+            // a failed scan isn't retried while the case runs
+            auto_tasks_retry_strategy: RetryStrategy::new(
+                Duration::from_secs(3600),
+                Duration::from_secs(3600),
+            ),
+            ..AssociationConfig::quiet()
+        },
+    };
+    create_association_with_time(config, TestTime::Fixed)
+}
+
+impl<'a> Master<'a> {
+    /// A session of `owner`, from [`owner`], whose association starts `task` when the clock starts,
+    /// with another association with the other outstation
+    fn start(owner: &'a mut TestMaster, task: Task) -> Self {
+        let mut harness = owner.begin();
         let other = Log::default();
         harness
             .add_association(
@@ -1028,7 +1034,8 @@ impl Master {
 
 /// Run the task against the steps, stopping once the model says it ended, and silence after them
 fn execute(task: Task, steps: &[Step]) -> Run {
-    let mut master = Master::start(task);
+    let mut owner = owner(task);
+    let mut master = Master::start(&mut owner, task);
     let mut model = Model::new(task);
     let mut expected = vec![];
     let mut observed = vec![];

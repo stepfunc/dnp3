@@ -37,6 +37,7 @@ pub(crate) enum ReadEvent {
     EndFragment(ReadType),
 }
 
+#[derive(Clone)]
 pub(crate) struct ReadEventQueue(Arc<Mutex<Vec<ReadEvent>>>);
 
 impl ReadEventQueue {
@@ -162,6 +163,7 @@ pub(crate) fn startup_events(seq: u8) -> Vec<AssocInfoEvent> {
     .collect()
 }
 
+#[derive(Clone)]
 pub(crate) struct AssocInfoEventQueue(Arc<Mutex<Vec<AssocInfoEvent>>>);
 
 impl AssocInfoEventQueue {

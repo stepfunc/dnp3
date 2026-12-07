@@ -42,7 +42,8 @@ fn response_from_another_outstation_during_any_task_refreshes_its_own_keep_alive
                 keep_alive: Some(Period::saturating(Duration::from_secs(10))),
                 ..AssociationConfig::quiet()
             };
-            let mut harness = create_association(config);
+            let mut master = create_association(config);
+            let mut harness = master.begin();
             // a second outstation on the same link, which waits 5 s for a response
             harness
                 .add_association(OTHER, AssociationConfig::quiet(), TestApp::new())

@@ -19,7 +19,7 @@ use crate::app::{
 };
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
-use crate::master::session::core_harness::{started_association, MasterHarness};
+use crate::master::session::core_harness::{create_association, MasterHarness, TestMaster};
 use crate::master::test_fixtures::Slot;
 use crate::master::test_objects::{RELATIVE_TIME_EVENT, SYNCHRONIZED_CTO, TRUNCATED_ANALOG_EVENT};
 use crate::master::tests::harness::requests::{
@@ -59,10 +59,12 @@ fn rejected_by_object_unknown() -> TaskError {
     TaskErrorDetail::RejectedByIin2(iin).into()
 }
 
-/// A class 0 read from a started master, sent and waiting for its response; returns the read and
-/// the sequence of its response
-fn start_read() -> (MasterHarness, Slot<Result<(), TaskError>>, Sequence) {
-    let (mut harness, seq) = started_association(AssociationConfig::default());
+/// A class 0 read from a session of `master` that started, sent and waiting for its response;
+/// returns the read and the sequence of its response
+fn start_read(
+    master: &mut TestMaster,
+) -> (MasterHarness<'_>, Slot<Result<(), TaskError>>, Sequence) {
+    let (mut harness, seq) = master.started();
     let read = harness.read(class_0());
     harness.expect_write(&class_0_request(seq));
     (harness, read, seq)
@@ -71,7 +73,8 @@ fn start_read() -> (MasterHarness, Slot<Result<(), TaskError>>, Sequence) {
 // catches a read with IIN2 that fails though its response delivered data, or doesn't confirm it
 #[test]
 fn read_with_iin2_and_data_delivers_the_data_and_succeeds() {
-    let (mut harness, read, seq) = start_read();
+    let mut master = create_association(AssociationConfig::default());
+    let (mut harness, read, seq) = start_read(&mut master);
 
     harness.respond_and_expect(
         &read_response(seq, true, true, Iin2::OBJECT_UNKNOWN, Some(42)),
@@ -93,7 +96,8 @@ fn read_with_iin2_and_no_data_fails() {
     ];
     for (name, objects, analog_headers) in cases {
         named_case(name, || {
-            let (mut harness, read, seq) = start_read();
+            let mut master = create_association(AssociationConfig::default());
+            let (mut harness, read, seq) = start_read(&mut master);
 
             let mut response = read_response(seq, true, false, Iin2::OBJECT_UNKNOWN, None);
             response.extend_from_slice(objects);
@@ -154,7 +158,8 @@ fn multi_fragment_read_with_iin2_in_the_first_fragment_reads_every_fragment() {
     ];
     for case in cases {
         named_case(case.name, || {
-            let (mut harness, read, first) = start_read();
+            let mut master = create_association(AssociationConfig::default());
+            let (mut harness, read, first) = start_read(&mut master);
 
             harness.respond_and_expect(
                 &read_response(first, false, true, case.iin2, case.first),
@@ -174,7 +179,8 @@ fn multi_fragment_read_with_iin2_in_the_first_fragment_reads_every_fragment() {
 // catches a periodic poll whose response has IIN2 and no data that is reported as a success
 #[test]
 fn periodic_poll_with_iin2_and_no_data_fails() {
-    let (mut harness, seq) = started_association(AssociationConfig::default());
+    let mut master = create_association(AssociationConfig::default());
+    let (mut harness, seq) = master.started();
     harness.add_poll(class_0(), Duration::from_secs(1));
 
     harness.advance(Duration::from_secs(1));
@@ -199,7 +205,8 @@ const COUNTED_EVENTS: &[u8] = &[
 /// Read a response that requests confirmation if `con` says so and carries `objects`, which the
 /// master must reject with `expected` without confirming the response or delivering anything
 fn expect_read_rejected(con: bool, objects: &[&[u8]], expected: TaskError) {
-    let (mut harness, read, seq) = start_read();
+    let mut master = create_association(AssociationConfig::default());
+    let (mut harness, read, seq) = start_read(&mut master);
 
     let mut response = read_response(seq, true, con, Iin2::default(), None);
     for x in objects {
@@ -281,7 +288,8 @@ fn read_with_a_count_of_objects_that_carry_no_data_is_malformed() {
 // catches a malformed unsolicited response whose objects are delivered, or that is confirmed
 #[test]
 fn unsolicited_response_with_counted_event_objects_delivers_nothing() {
-    let (mut harness, _) = started_association(AssociationConfig::default());
+    let mut master = create_association(AssociationConfig::default());
+    let (mut harness, _) = master.started();
 
     let mut response = unsol_null_custom_iin(Sequence::new(0), Iin::default());
     response.extend_from_slice(COUNTED_EVENTS);
@@ -309,7 +317,8 @@ fn unsolicited_response_with_counted_event_objects_delivers_nothing() {
 // catches relative times rejected when a CTO before them in the response gives their base
 #[test]
 fn read_with_relative_time_after_cto_succeeds() {
-    let (mut harness, read, seq) = start_read();
+    let mut master = create_association(AssociationConfig::default());
+    let (mut harness, read, seq) = start_read(&mut master);
 
     let mut response = read_response(seq, true, true, Iin2::default(), None);
     response.extend_from_slice(SYNCHRONIZED_CTO);
@@ -331,7 +340,8 @@ fn read_with_relative_time_after_cto_succeeds() {
 // relative times of the second fragment a base
 #[test]
 fn multi_fragment_read_with_cto_only_in_the_first_fragment_fails() {
-    let (mut harness, read, first) = start_read();
+    let mut master = create_association(AssociationConfig::default());
+    let (mut harness, read, first) = start_read(&mut master);
 
     let mut response = read_response(first, false, true, Iin2::default(), Some(1));
     response.extend_from_slice(SYNCHRONIZED_CTO);
@@ -366,7 +376,8 @@ fn read_with_g34v0_start_stop_headers_ignores_them_and_processes_the_rest() {
 
     for header in ignored {
         named_case(format!("{header:02X?}"), || {
-            let (mut harness, read, seq) = start_read();
+            let mut master = create_association(AssociationConfig::default());
+            let (mut harness, read, seq) = start_read(&mut master);
 
             let mut response = read_response(seq, true, true, Iin2::default(), None);
             response.extend_from_slice(header);
@@ -391,7 +402,8 @@ fn read_with_g34v0_start_stop_headers_ignores_them_and_processes_the_rest() {
 // width of count and prefix
 #[test]
 fn read_with_empty_relative_time_headers_without_cto_passes_them_to_the_handler() {
-    let (mut harness, read, seq) = start_read();
+    let mut master = create_association(AssociationConfig::default());
+    let (mut harness, read, seq) = start_read(&mut master);
 
     let mut response = read_response(seq, true, true, Iin2::default(), None);
     // g2v3 and g4v3 with a count of 0, with a one-byte then a two-byte count and prefix
