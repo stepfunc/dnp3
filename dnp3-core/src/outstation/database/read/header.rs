@@ -12,9 +12,7 @@ use crate::outstation::database::EventClass;
 use crate::outstation::read_log::ReadLog;
 use crate::outstation::target::{Selector, Target};
 
-mod target;
-#[cfg(test)]
-mod target_tests;
+use super::target;
 
 /// The static points of one type that a READ selects, in the variation it asks for, if any
 #[derive(Copy, Clone)]
@@ -83,7 +81,7 @@ pub(crate) enum ReadHeader {
 /// What a READ of a variation selects, whatever its qualifier
 #[derive(Copy, Clone)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
-enum ReadTarget {
+pub(super) enum ReadTarget {
     Class0,
     Static(StaticTarget),
     Event(EventTarget),

@@ -23,6 +23,7 @@ use scursor::{ReadCursor, WriteCursor};
 use crate::outstation::database::DatabaseConfig;
 
 use crate::app::attr::*;
+use crate::app::measurement::*;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, Iin2, ObjectParseError, QualifierCode, Variation};
