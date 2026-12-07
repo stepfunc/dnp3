@@ -21,6 +21,7 @@ use crate::outstation::session::core_harness::request_frames;
 use crate::outstation::OutstationTransport;
 use crate::transport::header as transport;
 use crate::transport::sequence::Sequence;
+use crate::util::test_support::feed_raw;
 use crate::util::test_support::poll_once;
 use crate::util::test_support::NullApplication;
 use crate::util::test_support::WallClockBound;
@@ -268,6 +269,68 @@ fn a_transmission_waits_unformatted_behind_a_reply() {
     }
     // the retry is staged, but not formatted
     assert_eq!(core.formatting(), (Some(Transmission::START), seq));
+}
+
+/// DELAY_MEASURE with sequence 1, which the core answers while it waits for an unsolicited
+/// confirm
+const DELAY_MEASURE: [u8; 2] = [0xC1, 0x17];
+
+// catches a receive side that hands over the input before the replies it held up, or loses it; a
+// reply that takes a transport sequence number, or a retry that doesn't take the next one; and a
+// retry staged before the confirm times out, ahead of the response to a request already received
+#[test]
+fn a_reply_is_followed_by_its_input_and_the_retry_comes_at_the_next_poll() {
+    let _bound = WallClockBound::new();
+    let start = at(Duration::ZERO);
+    let (mut core, unsolicited) = awaiting_unsolicited_confirm(STREAM, PhysAddr::NONE, start);
+
+    // DELAY_MEASURE in confirmed user data, which the core ACKs, then hands over
+    let frames = [
+        from_master(RESET_LINK_STATES),
+        confirmed(true, &DELAY_MEASURE),
+    ]
+    .concat();
+    buffer(&mut core, start, &frames, PhysAddr::NONE);
+    let now = at(Duration::from_secs(1));
+    let mut replies = Vec::new();
+    {
+        let Output::Wait { receive, .. } = core.poll(now) else {
+            panic!("expected the receive side");
+        };
+        let (input, _) = feed_raw(receive, &[], PhysAddr::NONE, &mut replies).unwrap();
+        let input = input.expect("the request");
+        assert!(poll_once(pin!(input.handle(now))).is_ready());
+    }
+    let ack = (reply(0x00), PhysAddr::NONE);
+    assert_eq!(replies, [ack.clone(), ack]);
+
+    // the response, before the confirm times out
+    let after_unsolicited = Sequence::new(unsolicited.0.seq.next());
+    let frames = transmission(&mut core, now);
+    assert_eq!(frames.len(), 1);
+    let (response_header, response) = test_data::user_data(&frames[0].0).expect("a response");
+    assert_eq!(response[..2], [0xC1, 0x81]);
+    assert_eq!(
+        response_header.to_u8(),
+        transport::Header::new(true, true, after_unsolicited).to_u8()
+    );
+    let Output::Wait { deadline, .. } = core.poll(now) else {
+        panic!("expected the confirm wait");
+    };
+    assert_eq!(
+        deadline,
+        Some(MonotonicTime::from_elapsed(Duration::from_secs(5)))
+    );
+
+    // then the retry, at the poll after the confirm times out, with the next sequence number
+    let frames = transmission(&mut core, at(Duration::from_secs(5)));
+    assert_eq!(frames.len(), 1);
+    let (header, data) = test_data::user_data(&frames[0].0).expect("a response");
+    assert_eq!(data, unsolicited.1);
+    assert_eq!(
+        header.to_u8(),
+        transport::Header::new(true, true, Sequence::new(after_unsolicited.next())).to_u8()
+    );
 }
 
 /// The UDP address of a peer on the local network, whose host part is `host`

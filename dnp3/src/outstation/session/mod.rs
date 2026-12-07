@@ -9,8 +9,6 @@
 //! [`DatabaseHandle`](crate::outstation::database::DatabaseHandle).
 
 mod driver;
-#[cfg(test)]
-mod receive_tests;
 pub(crate) mod task;
 #[cfg(test)]
 mod tests;
