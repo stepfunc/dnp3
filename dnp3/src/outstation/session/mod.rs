@@ -9,7 +9,7 @@
 //! [`DatabaseHandle`](crate::outstation::database::DatabaseHandle).
 
 #[cfg(test)]
-mod read_arm_tests;
+mod receive_tests;
 pub(crate) mod task;
 #[cfg(test)]
 mod tests;

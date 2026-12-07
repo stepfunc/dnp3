@@ -310,7 +310,7 @@ mod tests {
 
     // catches a session that processes the header that identified its connection ahead of a
     // handle message that is ready or a startup request, which would answer the header first, or
-    // that loses it to a read arm that loses the race with the message, which would never
+    // that loses it to a receive side that loses the race with the message, which would never
     // answer it
     #[tokio::test(start_paused = true)]
     async fn a_ready_message_and_a_startup_request_go_before_the_identifying_header() {

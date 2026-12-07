@@ -5,9 +5,9 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! Which frames and fragments the outstation drops or answers, by their link source and
-//! destination, fed as raw frames to its read arm: requests from another master or to another
-//! address, broadcasts, fragments that aren't requests, in idle and in each confirm wait, and the
-//! link activity that postpones the keep-alive
+//! destination, fed as raw frames to its receive side: requests from another master or to
+//! another address, broadcasts, fragments that aren't requests, in idle and in each confirm wait,
+//! and the link activity that postpones the keep-alive
 
 use core::time::Duration;
 

@@ -209,7 +209,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
                 self.state = on_idle_input(associations, input).await.with(Span::none());
                 return;
             }
-            // unreachable unless waiting: input comes only out of the read arm, which `poll`
+            // unreachable unless waiting: input comes only out of the receive side, which `poll`
             // offers only while idle or waiting
             let Some((waiting, span)) = self.take_waiting() else {
                 return;
@@ -299,7 +299,7 @@ type PollOutcome = token::PollOutcome<()>;
 /// What the phase holds: no task, or a task's state with the task's span
 enum State<A: MasterApplication, S: Completions> {
     /// A task ended outside `poll`: the next poll reports it, before the scheduler runs again,
-    /// and before it offers the read arm, so no input arrives meanwhile
+    /// and before it offers the receive side, so no input arrives meanwhile
     Finished,
     /// No task: the next poll runs the scheduler
     Idle,

@@ -6,9 +6,9 @@
 
 //! Test support shared across the crate: the configuration every property runs with
 //! ([`proptest_config`]), the wall-clock bound of a synchronous test ([`WallClockBound`]), the poll
-//! budget of a synchronous core harness ([`Progress`]), how it feeds a core's read arm ([`feed`])
-//! and collects what the core sends ([`FrameCollector`], [`Sent`]), table rows that name themselves
-//! when they fail ([`named_case`]), polling a future once, link frames and outstation
+//! budget of a synchronous core harness ([`Progress`]), how it feeds a core's receive side
+//! ([`feed`]) and collects what the core sends ([`FrameCollector`], [`Sent`]), table rows that name
+//! themselves when they fail ([`named_case`]), polling a future once, link frames and outstation
 //! configurations
 
 use crate::driver::token::Role;
@@ -22,7 +22,7 @@ use std::io::Write;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::driver::token::{Input, ReadStep, Wait};
+use crate::driver::token::{Input, Receive, ReceiveStep};
 use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::error::LinkFault;
 use crate::link::{test_data, EndpointAddress, LinkRole};
@@ -184,58 +184,56 @@ impl Progress {
     }
 }
 
-/// Feed the read arm `wait` the bytes `bytes`, read from `source` as many at a time as it lends
-/// space for, until it yields input or has read them all without any. Fails if the core replies
-/// to them, closes the session or yields input before reading them all
+/// Feed the receive token `receive` the bytes `bytes`, read from `source` as many at a time as it
+/// lends space for, until it yields input or has read them all without any. Fails if the core
+/// replies to them, closes the session or yields input before reading them all
 pub(crate) fn feed<'a, C: Role>(
-    wait: Wait<'a, C>,
+    receive: Receive<'a, C>,
     bytes: &[u8],
     source: PhysAddr,
 ) -> Option<Input<'a, C>> {
     let mut replies = Vec::new();
-    let (input, rest) = feed_raw(wait, bytes, source, &mut replies)
+    let (input, rest) = feed_raw(receive, bytes, source, &mut replies)
         .unwrap_or_else(|fault| panic!("the core closed the session: {fault}"));
     assert_eq!(replies, [], "unexpected link-layer reply");
     assert_eq!(rest, [], "the core yielded input before reading every byte");
     input
 }
 
-/// Feed the read arm `wait` the raw bytes `bytes`, read from `source` as many at a time as it lends
-/// space for, writing each link-layer reply it owes, which `replies` records with where it goes,
-/// until it yields input or asks for fresh bytes once it has read them all. Returns the input, if
-/// any, and the bytes it hasn't read yet: a caller that handles the input feeds the rest, even
-/// none, to the next read arm, which may still hold frames it read. A malformed frame the core
-/// closes the session on returns its fault.
+/// Feed the receive token `receive` the raw bytes `bytes`, read from `source` as many at a time as
+/// it lends space for, writing each link-layer reply it owes, which `replies` records with where it
+/// goes, until it yields input or asks for fresh bytes once it has read them all. Returns the
+/// input, if any, and the bytes it hasn't read yet: a caller that handles the input feeds the
+/// rest, even none, to the next receive token, which may still hold frames it read. A malformed
+/// frame the core closes the session on returns its fault.
 pub(crate) fn feed_raw<'a, 'b, C: Role>(
-    mut wait: Wait<'a, C>,
+    mut receive: Receive<'a, C>,
     mut bytes: &'b [u8],
     source: PhysAddr,
     replies: &mut Vec<(Vec<u8>, PhysAddr)>,
 ) -> Result<(Option<Input<'a, C>>, &'b [u8]), LinkFault> {
     loop {
-        wait = match wait.step() {
-            ReadStep::Read {
-                read: mut space, ..
-            } => {
+        receive = match receive.step() {
+            ReceiveStep::Read { mut read, .. } => {
                 if bytes.is_empty() {
                     return Ok((None, bytes));
                 }
-                let count = space
+                let count = read
                     .space()
                     .iter_mut()
                     .zip(bytes)
                     .map(|(dest, src)| *dest = *src)
                     .count();
                 bytes = bytes.get(count..).unwrap_or_default();
-                space.received(count, source)
+                read.received(count, source)
             }
-            ReadStep::Input { input, .. } => return Ok((Some(input), bytes)),
-            ReadStep::Reply { reply, .. } => {
+            ReceiveStep::Input { input, .. } => return Ok((Some(input), bytes)),
+            ReceiveStep::Reply { reply, .. } => {
                 let chunk = reply.chunk();
                 replies.push((chunk.bytes().to_vec(), chunk.destination()));
                 reply.written()
             }
-            ReadStep::Close { fault, .. } => return Err(fault),
+            ReceiveStep::Close { fault, .. } => return Err(fault),
         };
     }
 }

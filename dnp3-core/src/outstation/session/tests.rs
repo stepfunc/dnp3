@@ -155,7 +155,7 @@ impl OutstationApplication for RecordingInfo {
     }
 }
 
-/// Feed `request` to the core's read arm, which must yield it, at the time on `clock`
+/// Feed `request` to the core's receive side, which must yield it, at the time on `clock`
 fn read_request<'a, A: OutstationApplication, D: DatabaseAccess>(
     core: &'a mut Outstation<A, D>,
     clock: &TestClock,
@@ -170,7 +170,8 @@ fn read_request<'a, A: OutstationApplication, D: DatabaseAccess>(
     read_input(core, clock.now(), &frames, request.source.phys).expect("the request")
 }
 
-/// Feed `request` to the core's read arm, and handle it in a single poll without a Tokio runtime
+/// Feed `request` to the core's receive side, and handle it in a single poll without a Tokio
+/// runtime
 fn run_sync_input<A: OutstationApplication, D: DatabaseAccess>(
     core: &mut Outstation<A, D>,
     clock: &TestClock,
@@ -334,8 +335,8 @@ fn fragment_from(source: FragmentAddr, data: &[u8]) -> Request<'_> {
 // number; frames that go where the core sends unsolicited responses rather than to the master
 // whose request they answer; and a confirm wait entered, or its deadline armed, by a frame other
 // than the last, or a `written` that reports the end of the transmission after another frame. No
-// input can arrive between the frames: input comes only out of the read arm, which `poll` offers
-// only once nothing is staged
+// input can arrive between the frames: input comes only out of the receive side, which `poll`
+// offers only once nothing is staged
 #[test]
 fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_confirm_wait() {
     let clock = TestClock::new();
@@ -538,7 +539,7 @@ fn multi_fragment_continuation_updates_confirm_wait() {
         Some(ConfirmWaitInfo::Solicited(Sequence::new(1)))
     );
 
-    // No input can arrive while the continuation is staged: the read arm that yields input is
+    // No input can arrive while the continuation is staged: the receive side that yields input is
     // offered only once nothing is.
     let frag1 = send_expect_fragment(&mut core, &clock);
     assert_eq!(&frag1[..4], &[0x61, 0x81, 0x80, 0x00]); // FIR=0, FIN=1, CON=1, seq=1
@@ -614,7 +615,7 @@ impl OutstationApplication for PendingAttrApp {
     }
 }
 
-// Input comes only out of the read arm, which only a poll offers, so the next poll is where an
+// Input comes only out of the receive side, which only a poll offers, so the next poll is where an
 // abandoned input is recovered from
 #[test]
 fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {

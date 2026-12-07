@@ -13,7 +13,7 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dnp3_core::driver::{MonotonicTime, Now, Output, ReadStep};
+use dnp3_core::driver::{MonotonicTime, Now, Output, ReceiveStep};
 use dnp3_core::outstation::database::{Database, PreparedDatabase};
 use dnp3_core::outstation::Outstation;
 use dnp3_core::outstation::OutstationTransport;
@@ -72,8 +72,8 @@ impl TestClock {
     }
 }
 
-/// Feed `data` from the master to `destination` in a single frame to the core's read arm, which
-/// must yield it, and handle it in a single poll
+/// Feed `data` from the master to `destination` in a single frame to the core's receive side,
+/// which must yield it, and handle it in a single poll
 fn run_sync_input<A: OutstationApplication, D: DatabaseAccess>(
     core: &mut Outstation<A, D>,
     clock: &TestClock,
@@ -88,25 +88,23 @@ fn run_sync_input<A: OutstationApplication, D: DatabaseAccess>(
         data,
     );
     let mut bytes = &frame[..];
-    let Output::Wait { mut read, .. } = core.poll(clock.now()) else {
+    let Output::Wait { mut receive, .. } = core.poll(clock.now()) else {
         panic!("the outstation had something to send before the request arrived");
     };
     let input = loop {
-        read = match read.step() {
-            ReadStep::Read {
-                read: mut space, ..
-            } => {
+        receive = match receive.step() {
+            ReceiveStep::Read { mut read, .. } => {
                 assert!(!bytes.is_empty(), "the frame carried no request");
-                let count = space
+                let count = read
                     .space()
                     .iter_mut()
                     .zip(bytes)
                     .map(|(dest, src)| *dest = *src)
                     .count();
                 bytes = bytes.get(count..).unwrap_or_default();
-                space.received(count, PhysAddr::NONE)
+                read.received(count, PhysAddr::NONE)
             }
-            ReadStep::Input { input, .. } => break input,
+            ReceiveStep::Input { input, .. } => break input,
             step => panic!("unexpected {step:?}"),
         };
     };

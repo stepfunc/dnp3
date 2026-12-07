@@ -11,7 +11,7 @@ use std::mem::DropGuard;
 use std::ops::ControlFlow;
 
 use dnp3_core::driver::{
-    EndReason, Input, MonotonicTime, Now, Output, Read, ReadStep, Reply, Transmit, Wait,
+    EndReason, Input, MonotonicTime, Now, Output, Read, Receive, ReceiveStep, Reply, Transmit,
 };
 use dnp3_core::master::{Complete, EmptyResponseFunction, Master};
 use tokio::task::coop::consume_budget;
@@ -155,7 +155,9 @@ impl<A: MasterApplication> Driver<A> {
             // tasks that keep ending without a write or a wait never reach the wait's handle
             // messages, so take the ones already queued here
             Output::Repoll { .. } => return Ok(self.process_queued(session).await?),
-            Output::Wait { read, deadline, .. } => self.wait(io, read, deadline).await?,
+            Output::Wait {
+                receive, deadline, ..
+            } => self.wait(io, receive, deadline).await?,
         };
         match wake {
             Wake::Message(message) => {
@@ -163,7 +165,7 @@ impl<A: MasterApplication> Driver<A> {
             }
             // the next poll runs what was due
             Wake::Deadline => {}
-            // the time is read as the read arm hands the input over, before it's parsed and
+            // the time is read as the receive side hands the input over, before it's parsed and
             // logged, so the time a response arrived, which a time sync measures a round trip
             // with, doesn't include the time taken to parse it
             Wake::Input(input) => input.handle(self.now()).await,
@@ -171,14 +173,14 @@ impl<A: MasterApplication> Driver<A> {
         Ok(())
     }
 
-    /// Wait until a handle message, the deadline or input from the read arm `arm` ends the wait,
-    /// and return which. A message already queued, a requested shutdown and a deadline already
-    /// passed go before anything the read arm holds, such as the identifying header a connection
-    /// starts with. The deadline check matters only if the clock moved since the poll
+    /// Wait until a handle message, the deadline or input from the receive token `receive` ends
+    /// the wait, and return which. A message already queued, a requested shutdown and a deadline
+    /// already passed go before anything the receive side holds, such as the identifying header a
+    /// connection starts with. The deadline check matters only if the clock moved since the poll
     async fn wait<'a>(
         &mut self,
         io: &mut PhysLayer,
-        mut arm: Wait<'a, Core<A>>,
+        mut receive: Receive<'a, Core<A>>,
         deadline: Option<MonotonicTime>,
     ) -> Result<Wake<'a, A>, RunError> {
         if let Some(message) = self.messages.try_receive()? {
@@ -188,28 +190,28 @@ impl<A: MasterApplication> Driver<A> {
             return Ok(Wake::Deadline);
         }
         loop {
-            arm = match arm.step() {
-                ReadStep::Reply { reply, .. } => self.reply(io, reply, deadline).await?,
-                ReadStep::Read { read, .. } => match self.read(io, read, deadline).await? {
-                    ControlFlow::Continue(arm) => arm,
+            receive = match receive.step() {
+                ReceiveStep::Reply { reply, .. } => self.reply(io, reply, deadline).await?,
+                ReceiveStep::Read { read, .. } => match self.read(io, read, deadline).await? {
+                    ControlFlow::Continue(receive) => receive,
                     ControlFlow::Break(wake) => return Ok(wake),
                 },
-                ReadStep::Input { input, .. } => return Ok(Wake::Input(input)),
-                ReadStep::Close { fault, .. } => return Err(fault.into()),
+                ReceiveStep::Input { input, .. } => return Ok(Wake::Input(input)),
+                ReceiveStep::Close { fault, .. } => return Err(fault.into()),
             };
         }
     }
 
-    /// Read into the read arm `read`, continuing with the read arm after the bytes read, unless a
-    /// handle message, and with it a shutdown, or the deadline comes first and ends the wait.
-    /// Biased, so a message wins over the deadline, and either over a read. A dropped read loses
-    /// nothing: what was read stays in the core
+    /// Read into the space `read` lends, continuing with the receive token after the bytes read,
+    /// unless a handle message, and with it a shutdown, or the deadline comes first and ends the
+    /// wait. Biased, so a message wins over the deadline, and either over a read. A dropped read
+    /// loses nothing: what was read stays in the core
     async fn read<'a>(
         &mut self,
         io: &mut PhysLayer,
         read: Read<'a, Core<A>>,
         deadline: Option<MonotonicTime>,
-    ) -> Result<ControlFlow<Wake<'a, A>, Wait<'a, Core<A>>>, RunError> {
+    ) -> Result<ControlFlow<Wake<'a, A>, Receive<'a, Core<A>>>, RunError> {
         tokio::select! {
             biased;
             res = self.messages.receive() => Ok(ControlFlow::Break(Wake::Message(res?))),
@@ -218,8 +220,8 @@ impl<A: MasterApplication> Driver<A> {
         }
     }
 
-    /// Write the link-layer reply `reply` holds, returning the read arm it continues. A reply is
-    /// finished before anything else: only a shutdown, or its wait's deadline, ends the write,
+    /// Write the link-layer reply `reply` holds, returning the receive token it continues. A reply
+    /// is finished before anything else: only a shutdown, or its wait's deadline, ends the write,
     /// and either ends the connection, so a write cut short is never followed by another. The
     /// write goes before the deadline, so a deadline that passed while reading doesn't end a
     /// connection whose reply completes at once
@@ -228,7 +230,7 @@ impl<A: MasterApplication> Driver<A> {
         io: &mut PhysLayer,
         reply: Reply<'a, Core<A>>,
         deadline: Option<MonotonicTime>,
-    ) -> Result<Wait<'a, Core<A>>, RunError> {
+    ) -> Result<Receive<'a, Core<A>>, RunError> {
         tokio::select! {
             biased;
             _ = self.messages.wait_for_shutdown() => Err(StopReason::Shutdown.into()),
@@ -444,11 +446,11 @@ fn process_poll_message<A: MasterApplication>(
 
 /// What ended a wait
 enum Wake<'a, A: MasterApplication> {
-    /// a handle's message, to process once the read arm no longer borrows the session
+    /// a handle's message, to process once the receive token no longer borrows the session
     Message(Message<A>),
     /// the deadline the session gave passed
     Deadline,
-    /// the read arm has input for the session
+    /// the receive side has input for the session
     Input(Input<'a, Core<A>>),
 }
 

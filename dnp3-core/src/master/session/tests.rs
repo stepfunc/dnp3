@@ -35,7 +35,7 @@ use crate::app::{
     BufferSize, FileStatus, FunctionCode, Group70Var4, Group70Var5, Period, ResponseHeader,
     RetryStrategy, Sequence, Timeout, Timestamp, Variation,
 };
-use crate::driver::token::{Output, ReadStep};
+use crate::driver::token::{Output, ReceiveStep};
 use crate::link::{test_data, EndpointAddress, LinkErrorMode};
 use crate::master::association::AssociationConfig;
 use crate::master::completion::Completions;
@@ -197,7 +197,7 @@ fn send<A: MasterApplication, S: Completions>(session: &mut Session<'_, A, S>, n
     }
 }
 
-/// Feed the core's read arm `frames` at `now`, and handle the input they complete in one poll
+/// Feed the core's receive side `frames` at `now`, and handle the input they complete in one poll
 fn receive_frames<A: MasterApplication, S: Completions>(
     session: &mut Session<'_, A, S>,
     frames: &[u8],
@@ -2030,23 +2030,20 @@ fn written_hands_out_a_request_after_the_reply_that_goes_ahead_of_it() {
     let mut session = master.begin_session(None, START.monotonic);
     // the outstation asks for the link status, and the reply waits, unwritten
     {
-        let Output::Wait { read, .. } = session.poll(START) else {
-            panic!("expected the read arm");
+        let Output::Wait { receive, .. } = session.poll(START) else {
+            panic!("expected the receive side");
         };
-        let ReadStep::Read {
-            read: mut space, ..
-        } = read.step()
-        else {
+        let ReceiveStep::Read { mut read, .. } = receive.step() else {
             panic!("expected a read");
         };
         let request = link_status_request_from(OUTSTATION);
-        let count = space
+        let count = read
             .space()
             .iter_mut()
             .zip(&request)
             .map(|(dest, src)| *dest = *src)
             .count();
-        let ReadStep::Reply { .. } = space.received(count, PhysAddr::NONE).step() else {
+        let ReceiveStep::Reply { .. } = read.received(count, PhysAddr::NONE).step() else {
             panic!("expected the reply");
         };
     }
@@ -2299,10 +2296,10 @@ fn a_session_begun_with_an_identifying_header_answers_it() {
     let header: [u8; 10] = request.as_slice().try_into().unwrap();
     let identity = LinkIdentity::from_header(&header).unwrap();
     let mut session = master.begin_session(Some(identity), START.monotonic);
-    let Output::Wait { read, .. } = session.poll(START) else {
-        panic!("expected the read arm");
+    let Output::Wait { receive, .. } = session.poll(START) else {
+        panic!("expected the receive side");
     };
-    let ReadStep::Reply { reply, .. } = read.step() else {
+    let ReceiveStep::Reply { reply, .. } = receive.step() else {
         panic!("expected the reply to the header");
     };
     let chunk = reply.chunk();
@@ -2373,8 +2370,8 @@ fn owned(chunk: Chunk<'_>) -> (Vec<u8>, PhysAddr) {
     (chunk.bytes.to_vec(), chunk.destination)
 }
 
-/// Feed the read arm of `core` at `now` the bytes of `frame`, read from `source`, and leave the
-/// reply it needs unwritten, as a read arm a deadline or handle message interrupts does,
+/// Feed the receive side of `core` at `now` the bytes of `frame`, read from `source`, and leave the
+/// reply it needs unwritten, as a receive side a deadline or handle message interrupts does,
 /// returning the reply and where it goes
 fn hold_reply<A: MasterApplication, S: Completions>(
     session: &mut Session<'_, A, S>,
@@ -2382,22 +2379,19 @@ fn hold_reply<A: MasterApplication, S: Completions>(
     frame: &[u8],
     source: PhysAddr,
 ) -> (Vec<u8>, PhysAddr) {
-    let Output::Wait { read, .. } = session.poll(now) else {
+    let Output::Wait { receive, .. } = session.poll(now) else {
         panic!("nothing to read");
     };
-    let ReadStep::Read {
-        read: mut space, ..
-    } = read.step()
-    else {
+    let ReceiveStep::Read { mut read, .. } = receive.step() else {
         panic!("expected a read");
     };
-    let count = space
+    let count = read
         .space()
         .iter_mut()
         .zip(frame)
         .map(|(dest, src)| *dest = *src)
         .count();
-    let ReadStep::Reply { reply, .. } = space.received(count, source).step() else {
+    let ReceiveStep::Reply { reply, .. } = read.received(count, source).step() else {
         panic!("expected a reply");
     };
     owned(reply.chunk())
@@ -2466,11 +2460,11 @@ fn a_request_that_cannot_be_formatted_fails_at_once_while_a_reply_waits() {
     assert_eq!(poll(&mut session, START), Polled::Repoll);
     let undefined = BadEncoding::UndefinedVariation(Variation::Group0(0));
     assert_eq!(rx.try_recv(), Ok(Err(undefined.into())));
-    // with nothing to transmit, the read arm offers the reply
-    let Output::Wait { read, .. } = session.poll(START) else {
-        panic!("expected the read arm");
+    // with nothing to transmit, the receive side offers the reply
+    let Output::Wait { receive, .. } = session.poll(START) else {
+        panic!("expected the receive side");
     };
-    let ReadStep::Reply { reply: token, .. } = read.step() else {
+    let ReceiveStep::Reply { reply: token, .. } = receive.step() else {
         panic!("the reply was lost");
     };
     assert_eq!(owned(token.chunk()), reply);
@@ -2545,10 +2539,10 @@ fn a_udp_unsolicited_confirm_goes_to_the_sender_of_the_response() {
         &mut TransportSequence::default(),
         &unsol_null(unsolicited, false),
     );
-    let Output::Wait { read, .. } = session.poll(START) else {
-        panic!("expected the read arm");
+    let Output::Wait { receive, .. } = session.poll(START) else {
+        panic!("expected the receive side");
     };
-    let input = feed(read, &frames, sender).expect("the frames held no input");
+    let input = feed(receive, &frames, sender).expect("the frames held no input");
     assert!(matches!(
         poll_once(pin!(input.handle(START))),
         Poll::Ready(())
@@ -2563,18 +2557,15 @@ fn a_udp_unsolicited_confirm_goes_to_the_sender_of_the_response() {
     assert_eq!(chunk.bytes[11..13], unsol_confirm(unsolicited)[..]);
 }
 
-/// The length of the space the read arm of `session` lends, which must owe no reply
+/// The length of the space the receive side of `session` lends, which must owe no reply
 fn read_space(session: &mut Session<'_, NullHandler, TestCompletions>) -> usize {
-    let Output::Wait { read, .. } = session.poll(START) else {
-        panic!("expected the read arm");
+    let Output::Wait { receive, .. } = session.poll(START) else {
+        panic!("expected the receive side");
     };
-    let ReadStep::Read {
-        read: mut token, ..
-    } = read.step()
-    else {
+    let ReceiveStep::Read { mut read, .. } = receive.step() else {
         panic!("expected a read");
     };
-    token.space().len()
+    read.space().len()
 }
 
 // catches a session that begins with what the session before left, whether that one ended or was

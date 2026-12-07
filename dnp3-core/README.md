@@ -11,11 +11,11 @@ from `SystemTime`. The target needs atomic pointer operations: Cortex-M3 and up 
 Cortex-M0 and M0+ (`thumbv6m`) and `riscv32imc` are not.
 
 Your I/O loop calls a role's `poll` with the time, and the role says what to do next: write the
-bytes of one frame, or run its read arm until a deadline. The read arm says whether to write a
-link-layer reply, read more bytes, or hand the role input, whose callbacks run in the future it
-returns. The tokens in `driver` borrow the role while each step is underway, so the steps can only
-be taken in the order the role hands them out. Your I/O code ends a session when its connection
-ends, giving the master the reason, which it reports to the requests it fails.
+bytes of one frame, or run its receive side until a deadline. The receive token says whether to
+write a link-layer reply, read more bytes, or hand the role input, whose callbacks run in the
+future it returns. The tokens in `driver` borrow the role while each step is underway, so the steps
+can only be taken in the order the role hands them out. Your I/O code ends a session when its
+connection ends, giving the master the reason, which it reports to the requests it fails.
 
 Most applications use the `dnp3` crate, which provides TCP, TLS, UDP and serial transports, Tokio
 I/O loops that run both roles, the handles that control them, and bindings for C, C++, .NET and

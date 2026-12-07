@@ -37,8 +37,8 @@ use crate::util::clock::{MonotonicTime, Now};
 ///
 /// Dropping the future of [`Input::handle`] while it awaits a callback leaves the core to recover
 /// at its next poll, which logs a warning, resets the session's protocol state and re-arms the
-/// database, but doesn't reset the stack: input it already received survives, and the read arm
-/// yields it next. I/O code that wants that input gone ends or abandons the session.
+/// database, but doesn't reset the stack: input it already received survives, and the receive
+/// side yields it next. I/O code that wants that input gone ends or abandons the session.
 /// The master's core drops its task in progress instead.
 pub struct Outstation<A: OutstationApplication, D: DatabaseAccess> {
     phase: Phase,
@@ -185,8 +185,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> Core for Outstation<A, D> {
     }
 
     /// Run timers and staged output at `now`, returning either an [`Output::Transmit`] token
-    /// with the next bytes to write or an [`Output::Wait`] token for the read arm, with the next
-    /// timer deadline. The read arm runs until it has input, the deadline passes, or something
+    /// with the next bytes to write or an [`Output::Wait`] with the receive token and the next
+    /// timer deadline. The receive side runs until it has input, the deadline passes, or something
     /// else needs the core, such as a database update. It never returns [`Output::Repoll`].
     ///
     /// A link-layer reply goes on the wire before anything else: while one waits, a staged
@@ -201,7 +201,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Core for Outstation<A, D> {
     /// poll: a wait that a write begins or that input ends changes it at the next poll, so a
     /// confirm wait has one span, from the first poll during the wait to the first poll after it.
     ///
-    /// Between sessions, it waits with no deadline, and its read arm discards what is read.
+    /// Between sessions, it waits with no deadline, and its receive side discards what is read.
     fn poll(&mut self, now: Now) -> Output<'_, Self> {
         if !self.online {
             return Output::new(self, PollOutcome::Wait(None));
@@ -268,7 +268,7 @@ impl ConfirmSpan {
 impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, Outstation<A, D>> {
     /// Process the input that arrived at `now`, staging any response to be returned by the next
     /// [`Outstation::poll`], in the span of the confirm the core awaits, if any. Input comes
-    /// only out of the read arm, which `poll` offers only once nothing is staged.
+    /// only out of the receive side, which `poll` offers only once nothing is staged.
     ///
     /// The input is taken when the future is first polled, so dropping the future before then
     /// leaves it ready. Dropping it mid-await leaves the phase in flight, so the next `poll`

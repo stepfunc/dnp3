@@ -10,9 +10,9 @@ use crate::outstation::OutstationApplication;
 use crate::outstation::OutstationConfig;
 use dnp3_core::driver::Input;
 use dnp3_core::driver::Output;
-use dnp3_core::driver::ReadStep;
+use dnp3_core::driver::Receive;
+use dnp3_core::driver::ReceiveStep;
 use dnp3_core::driver::Transmit;
-use dnp3_core::driver::Wait;
 use dnp3_core::outstation::database::Database;
 use dnp3_core::outstation::database::PreparedDatabase;
 use dnp3_core::outstation::OutstationTransport;
@@ -166,7 +166,7 @@ impl<A: OutstationApplication> OutstationTask<A> {
         // declared after the guard, so dropped before the session ends
         let mut cancel = pin!(cancel);
         // each step checks for a shutdown before it polls the core, and a wait checks again before
-        // its read arm hands over input it already holds
+        // its receive side hands over input it already holds
         loop {
             let OutstationTask { core, driver, .. } = &mut *task;
             if let ControlFlow::Break(val) = driver.step(io, core, &mut cancel).await? {
@@ -214,8 +214,8 @@ struct Driver {
 }
 
 impl Driver {
-    /// Poll the core, write the transmission it offers or run its read arm, and hand it any input
-    /// the read arm yields, unless `cancel` resolves first
+    /// Poll the core, write the transmission it offers or run its receive side, and hand it any
+    /// input the receive side yields, unless `cancel` resolves first
     async fn step<A: OutstationApplication, R, F: Future<Output = R>>(
         &mut self,
         io: &mut PhysLayer,
@@ -237,7 +237,9 @@ impl Driver {
                     self.transmit(io, tx).await?;
                     Ok(None)
                 }
-                Output::Wait { read, deadline, .. } => self.wait(io, read, deadline).await,
+                Output::Wait {
+                    receive, deadline, ..
+                } => self.wait(io, receive, deadline).await,
             }
         };
 
@@ -249,7 +251,7 @@ impl Driver {
         };
 
         if let Some(input) = input {
-            // input the read arm yields is handled at once, outside the race, and runs to
+            // input the receive side yields is handled at once, outside the race, and runs to
             // completion before switching TCP connections or shutting down
             input.handle(now(clock)).await;
         }
@@ -280,19 +282,19 @@ impl Driver {
         Ok(())
     }
 
-    /// Run the read arm `read` until it yields input, or until the next handle message, timer
-    /// deadline or database change
+    /// Step the receive token `receive` until it yields input, or until the next handle message,
+    /// timer deadline or database change
     ///
     /// Database wakeups are level-triggered hints: returning `Ok(None)` lets the next
     /// `Outstation::poll` re-check whether unsolicited events can be sent.
     async fn wait<'a, A: OutstationApplication>(
         &mut self,
         io: &mut PhysLayer,
-        mut read: Wait<'a, Core<A>>,
+        mut receive: Receive<'a, Core<A>>,
         deadline: Option<MonotonicTime>,
     ) -> Result<Option<Input<'a, Core<A>>>, RunError> {
         // a message already queued, a requested shutdown, and a deadline already passed go
-        // before anything the read arm holds, such as input buffered behind the input just
+        // before anything the receive side holds, such as input buffered behind the input just
         // handled. The deadline check matters only if the clock moved since the poll
         if let Some(res) = self.control.next_queued_message() {
             res?;
@@ -303,13 +305,13 @@ impl Driver {
         }
         let level = self.control.decode_level.physical;
         loop {
-            read = match read.step() {
+            receive = match receive.step() {
                 // a reply is finished before anything else: only a stop, a replacing connection
                 // (the caller's race), or its wait's deadline ends it, and each ends the
                 // connection, so a write cut short is never followed by another. Other messages
                 // are taken while it waits. The write goes before the deadline, so a deadline that
                 // passed while reading doesn't end a connection whose reply completes at once
-                ReadStep::Reply { reply, .. } => tokio::select! {
+                ReceiveStep::Reply { reply, .. } => tokio::select! {
                     biased;
                     stop = self.control.wait_for_stop() => return Err(stop.into()),
                     res = write_reply(io, level, reply) => res?,
@@ -317,7 +319,7 @@ impl Driver {
                 },
                 // biased, so a handle message, and with it a shutdown, wins over input or a
                 // deadline. A dropped read loses nothing: what was read stays in the core
-                ReadStep::Read { read, .. } => tokio::select! {
+                ReceiveStep::Read { read, .. } => tokio::select! {
                     biased;
                     res = self.control.next_message() => {
                         res?;
@@ -327,8 +329,8 @@ impl Driver {
                     res = read_into(io, level, read) => res?,
                     _ = self.database_changes.notified() => return Ok(None),
                 },
-                ReadStep::Input { input, .. } => return Ok(Some(input)),
-                ReadStep::Close { fault, .. } => return Err(fault.into()),
+                ReceiveStep::Input { input, .. } => return Ok(Some(input)),
+                ReceiveStep::Close { fault, .. } => return Err(fault.into()),
             };
         }
     }

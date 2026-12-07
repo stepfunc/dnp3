@@ -4,8 +4,9 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! Tests of the outstation's read arm on the core: how a link-layer reply goes on the wire ahead of
-//! what the core transmits, and what the core forgets when a connection ends or a session starts.
+//! Tests of the outstation's receive side on the core: how a link-layer reply goes on the wire
+//! ahead of what the core transmits, and what the core forgets when a connection ends or a session
+//! starts.
 
 use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::driver::token::commit;
@@ -28,7 +29,7 @@ use std::pin::pin;
 use std::time::Duration;
 
 use crate::app::Timeout;
-use crate::driver::token::{Output, ReadStep};
+use crate::driver::token::{Output, ReceiveStep};
 use crate::link::header::{ControlField, Header};
 use crate::link::{test_data, EndpointAddress, LinkReadMode};
 use crate::outstation::config::OutstationConfig;
@@ -163,7 +164,7 @@ fn response(core: &mut Outstation<NullApplication, Database>, now: Now) -> Vec<u
     data
 }
 
-/// Feed `bytes` from `source` to the core's read arm while it holds nothing, without stepping
+/// Feed `bytes` from `source` to the core's receive side while it holds nothing, without stepping
 /// past the read
 fn buffer(
     core: &mut Outstation<NullApplication, Database>,
@@ -171,26 +172,23 @@ fn buffer(
     bytes: &[u8],
     source: PhysAddr,
 ) {
-    let Output::Wait { read, .. } = core.poll(now) else {
-        panic!("expected the read arm");
+    let Output::Wait { receive, .. } = core.poll(now) else {
+        panic!("expected the receive side");
     };
-    let ReadStep::Read {
-        read: mut space, ..
-    } = read.step()
-    else {
+    let ReceiveStep::Read { mut read, .. } = receive.step() else {
         panic!("expected a read");
     };
-    let count = space
+    let count = read
         .space()
         .iter_mut()
         .zip(bytes)
         .map(|(dest, src)| *dest = *src)
         .count();
     assert_eq!(count, bytes.len());
-    drop(space.received(count, source));
+    drop(read.received(count, source));
 }
 
-/// Feed `request` from the master at `source` to the core's read arm at `now`, and handle it
+/// Feed `request` from the master at `source` to the core's receive side at `now`, and handle it
 fn run_request(
     core: &mut Outstation<NullApplication, Database>,
     now: Now,
@@ -257,10 +255,10 @@ fn a_transmission_waits_unformatted_behind_a_reply() {
         PhysAddr::NONE,
     );
     {
-        let Output::Wait { read, .. } = core.poll(start) else {
-            panic!("expected the read arm");
+        let Output::Wait { receive, .. } = core.poll(start) else {
+            panic!("expected the receive side");
         };
-        assert!(matches!(read.step(), ReadStep::Reply { .. }));
+        assert!(matches!(receive.step(), ReceiveStep::Reply { .. }));
     }
     {
         let Output::Transmit { tx, .. } = core.poll(at(Duration::from_secs(5))) else {
@@ -292,12 +290,12 @@ fn a_reply_to_one_udp_peer_goes_there_ahead_of_a_retry_to_the_configured_remote(
     // another peer requests link status, and the reply isn't written before the retry is due
     buffer(&mut core, start, &from_master(REQUEST_LINK_STATUS), other);
     {
-        let Output::Wait { read, .. } = core.poll(start) else {
-            panic!("expected the read arm");
+        let Output::Wait { receive, .. } = core.poll(start) else {
+            panic!("expected the receive side");
         };
-        let ReadStep::Reply {
+        let ReceiveStep::Reply {
             reply: reply_token, ..
-        } = read.step()
+        } = receive.step()
         else {
             panic!("expected the reply");
         };
@@ -328,29 +326,32 @@ fn owing_an_ack() -> Outstation<NullApplication, Database> {
     ]
     .concat();
     buffer(&mut core, now, &frames, PhysAddr::NONE);
-    let Output::Wait { read, .. } = core.poll(now) else {
-        panic!("expected the read arm");
+    let Output::Wait { receive, .. } = core.poll(now) else {
+        panic!("expected the receive side");
     };
-    let ReadStep::Reply {
+    let ReceiveStep::Reply {
         reply: reset_ack, ..
-    } = read.step()
+    } = receive.step()
     else {
         panic!("expected the ACK to the reset");
     };
-    assert!(matches!(reset_ack.written().step(), ReadStep::Reply { .. }));
+    assert!(matches!(
+        reset_ack.written().step(),
+        ReceiveStep::Reply { .. }
+    ));
     core
 }
 
-/// The read arm asks for new bytes, and the frame they hold is the first it answers
+/// The receive side asks for new bytes, and the frame they hold is the first it answers
 fn reads_only_new_frames(core: &mut Outstation<NullApplication, Database>) {
     let now = at(Duration::ZERO);
     buffer(core, now, &from_master(REQUEST_LINK_STATUS), PhysAddr::NONE);
-    let Output::Wait { read, .. } = core.poll(now) else {
-        panic!("expected the read arm");
+    let Output::Wait { receive, .. } = core.poll(now) else {
+        panic!("expected the receive side");
     };
-    let ReadStep::Reply {
+    let ReceiveStep::Reply {
         reply: reply_token, ..
-    } = read.step()
+    } = receive.step()
     else {
         panic!("expected the reply to the new frame");
     };
@@ -390,11 +391,11 @@ fn a_session_start_forgets_an_owed_ack_the_request_it_holds_and_part_of_a_frame(
     reads_only_new_frames(&mut core);
 }
 
-// catches a read arm that keeps what it reads between sessions: a link status request or a link
-// reset would get a reply, and a malformed frame would close the connection, before any session
-// began on it
+// catches a receive side that keeps what it reads between sessions: a link status request or a
+// link reset would get a reply, and a malformed frame would close the connection, before any
+// session began on it
 #[test]
-fn between_sessions_the_read_arm_reads_and_discards_without_replying_or_closing() {
+fn between_sessions_the_receive_side_reads_and_discards_without_replying_or_closing() {
     let _bound = WallClockBound::new();
     let now = at(Duration::ZERO);
     let mut core = new_core(&base_config(), STREAM);
@@ -403,27 +404,24 @@ fn between_sessions_the_read_arm_reads_and_discards_without_replying_or_closing(
     // the header's CRC
     malformed[9] ^= 0xFF;
 
-    let Output::Wait { mut read, .. } = core.poll(now) else {
-        panic!("expected the read arm");
+    let Output::Wait { mut receive, .. } = core.poll(now) else {
+        panic!("expected the receive side");
     };
     for bytes in [
         from_master(REQUEST_LINK_STATUS),
         from_master(RESET_LINK_STATES),
         malformed,
     ] {
-        let ReadStep::Read {
-            read: mut token, ..
-        } = read.step()
-        else {
+        let ReceiveStep::Read { mut read, .. } = receive.step() else {
             panic!("expected only reads");
         };
-        let count = token
+        let count = read
             .space()
             .iter_mut()
             .zip(&bytes)
             .map(|(dest, src)| *dest = *src)
             .count();
-        read = token.received(count, PhysAddr::NONE);
+        receive = read.received(count, PhysAddr::NONE);
     }
-    assert!(matches!(read.step(), ReadStep::Read { .. }));
+    assert!(matches!(receive.step(), ReceiveStep::Read { .. }));
 }

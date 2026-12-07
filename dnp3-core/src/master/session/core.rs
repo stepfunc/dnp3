@@ -163,7 +163,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// transport sequence starts over.
     ///
     /// A stream connection identified by the link `identity` it received first starts with its
-    /// header, which the first read arm processes as if it had been read then. A UDP master
+    /// header, which the first receive token processes as if it had been read then. A UDP master
     /// passes `None`, and delivers each datagram, the first included, with its sender through
     /// [`Read::received`](crate::driver::Read::received), since a header carries no socket
     /// address to reply to.
@@ -725,7 +725,7 @@ impl<A: MasterApplication, S: Completions> Core for Master<A, S> {
         &self.stack
     }
 
-    /// The read arm logs in the span of the task in progress, if any
+    /// The receive side logs in the span of the task in progress, if any
     fn parts(&mut self) -> (&mut Stack, &Span) {
         (&mut self.stack, self.phase.span())
     }
@@ -739,9 +739,9 @@ impl<A: MasterApplication, S: Completions> Core for Master<A, S> {
     }
 
     /// Run the task in progress at `now`, or start the next one, returning an
-    /// [`Output::Transmit`] borrow token with the next bytes to write, an [`Output::Wait`] token
-    /// for the read arm with the deadline to wait on, or [`Output::Repoll`] when a task ended, or
-    /// a time sync failed to start, without either. The read arm runs until it has input, the
+    /// [`Output::Transmit`] borrow token with the next bytes to write, an [`Output::Wait`] with
+    /// the receive token and the deadline to wait on, or [`Output::Repoll`] when a task ended, or
+    /// a time sync failed to start, without either. The receive side runs until it has input, the
     /// deadline passes if there is one, or a handle message needs the core. The deadline is a
     /// response's, or, when no task is due, the time the next one is.
     ///
@@ -769,8 +769,8 @@ impl<A: MasterApplication, S: Completions> Role for Master<A, S> {
 
 impl<'a, A: MasterApplication, S: Completions> Input<'a, Master<A, S>> {
     /// Process the fragment or link-layer message that arrived at `now`, staging any confirm or
-    /// request to be returned by the next [`Session::poll`]. Input comes only out of the read
-    /// arm, which yields it only during a session, while no transmission is staged.
+    /// request to be returned by the next [`Session::poll`]. Input comes only out of the receive
+    /// side, which yields it only during a session, while no transmission is staged.
     ///
     /// What the input logs goes in the span of the task in progress, if any. The input is taken
     /// and parsed when the future is first polled, so dropping the future before then leaves it

@@ -4,16 +4,16 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! Tests of the read arm over the outstation: the link-layer replies the driver writes and the
-//! input the arm yields after them, the races a stalled reply is and isn't part of, and what the
-//! driver does with what the arm yields.
+//! Tests of the receive side over the outstation: the link-layer replies the driver writes and the
+//! input the receive side yields after them, the races a stalled reply is and isn't part of, and
+//! what the driver does with what the receive side yields.
 
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use dnp3_core::driver::{Input, LinkIdentity, MonotonicTime, Now, Output, ReadStep};
+use dnp3_core::driver::{Input, LinkIdentity, MonotonicTime, Now, Output, ReceiveStep};
 use dnp3_core::outstation::database::{Database, PreparedDatabase};
 use dnp3_core::outstation::Outstation;
 use dnp3_core::outstation::OutstationTransport;
@@ -155,7 +155,7 @@ fn response(core: &mut Outstation<NullApplication, Database>, now: Now) -> Vec<u
     data
 }
 
-/// Feed `bytes` from `source` to the core's read arm while it holds nothing, without stepping
+/// Feed `bytes` from `source` to the core's receive side while it holds nothing, without stepping
 /// past the read
 fn buffer(
     core: &mut Outstation<NullApplication, Database>,
@@ -163,26 +163,23 @@ fn buffer(
     bytes: &[u8],
     source: PhysAddr,
 ) {
-    let Output::Wait { read, .. } = core.poll(now) else {
-        panic!("expected the read arm");
+    let Output::Wait { receive, .. } = core.poll(now) else {
+        panic!("expected the receive side");
     };
-    let ReadStep::Read {
-        read: mut space, ..
-    } = read.step()
-    else {
+    let ReceiveStep::Read { mut read, .. } = receive.step() else {
         panic!("expected a read");
     };
-    let count = space
+    let count = read
         .space()
         .iter_mut()
         .zip(bytes)
         .map(|(dest, src)| *dest = *src)
         .count();
     assert_eq!(count, bytes.len());
-    drop(space.received(count, source));
+    drop(read.received(count, source));
 }
 
-/// Feed `request` from the master at `source` to the core's read arm at `now`, and handle it
+/// Feed `request` from the master at `source` to the core's receive side at `now`, and handle it
 fn run_request(
     core: &mut Outstation<NullApplication, Database>,
     now: Now,
@@ -194,35 +191,33 @@ fn run_request(
     assert!(poll_once(pin!(input.handle(now))).is_ready());
 }
 
-/// Poll `core` at `now`, which must have nothing to send, and feed its read arm `bytes` read from
-/// `source`, until it yields input or has read them all without any
+/// Poll `core` at `now`, which must have nothing to send, and feed its receive side `bytes` read
+/// from `source`, until it yields input or has read them all without any
 fn read_input<'a>(
     core: &'a mut Outstation<NullApplication, Database>,
     now: Now,
     mut bytes: &[u8],
     source: PhysAddr,
 ) -> Option<Input<'a, Outstation<NullApplication, Database>>> {
-    let Output::Wait { mut read, .. } = core.poll(now) else {
+    let Output::Wait { mut receive, .. } = core.poll(now) else {
         panic!("the outstation had something to send before the bytes arrived");
     };
     loop {
-        read = match read.step() {
-            ReadStep::Read {
-                read: mut space, ..
-            } => {
+        receive = match receive.step() {
+            ReceiveStep::Read { mut read, .. } => {
                 if bytes.is_empty() {
                     return None;
                 }
-                let count = space
+                let count = read
                     .space()
                     .iter_mut()
                     .zip(bytes)
                     .map(|(dest, src)| *dest = *src)
                     .count();
                 bytes = bytes.get(count..).unwrap_or_default();
-                space.received(count, source)
+                read.received(count, source)
             }
-            ReadStep::Input { input, .. } => return Some(input),
+            ReceiveStep::Input { input, .. } => return Some(input),
             step => panic!("unexpected {step:?}"),
         };
     }
@@ -265,7 +260,7 @@ fn awaiting_unsolicited_confirm(
 /// confirm
 const DELAY_MEASURE: [u8; 2] = [0xC1, 0x17];
 
-// catches a read arm that hands over the input before the replies it held up, or loses it; a
+// catches a receive side that hands over the input before the replies it held up, or loses it; a
 // reply that takes a transport sequence number, or a retry that doesn't take the next one; and a
 // retry staged before the confirm times out, ahead of the response to a request already received
 #[tokio::test(start_paused = true)]
@@ -286,15 +281,15 @@ async fn a_reply_is_followed_by_its_input_and_the_retry_comes_at_the_next_poll()
         buffer(&mut core, start, &frames, PhysAddr::NONE);
         let now = at(Duration::from_secs(1));
         {
-            let Output::Wait { mut read, .. } = core.poll(now) else {
-                panic!("expected the read arm");
+            let Output::Wait { mut receive, .. } = core.poll(now) else {
+                panic!("expected the receive side");
             };
             let input = loop {
-                read = match read.step() {
-                    ReadStep::Reply { reply, .. } => {
+                receive = match receive.step() {
+                    ReceiveStep::Reply { reply, .. } => {
                         write_reply(&mut io, level, reply).await.unwrap()
                     }
-                    ReadStep::Input { input, .. } => break input,
+                    ReceiveStep::Input { input, .. } => break input,
                     step => panic!("unexpected {step:?}"),
                 };
             };
@@ -742,7 +737,7 @@ fn operate_no_ack(seq: u8) -> Vec<u8> {
     segment(UNCONFIRMED_USER_DATA, true, true, seq, &request)
 }
 
-// catches a wait that hands over input its read arm already holds after a stop was requested:
+// catches a wait that hands over input its receive side already holds after a stop was requested:
 // of two requests read together, the second would run its controls after the application stopped
 // the outstation while handling the first
 #[tokio::test(start_paused = true)]
@@ -846,8 +841,8 @@ async fn no_confirm_timeout_is_reported_after_a_shutdown_requested_while_handlin
     .await;
 }
 
-// catches a read arm that ignores the fault it reads under `LinkErrorMode::Close`, or a driver that
-// ends the session with another reason
+// catches a receive side that ignores the fault it reads under `LinkErrorMode::Close`, or a driver
+// that ends the session with another reason
 #[tokio::test(start_paused = true)]
 async fn a_malformed_frame_ends_the_session_with_its_link_fault() {
     watchdog(async {

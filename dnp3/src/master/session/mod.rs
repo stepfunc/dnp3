@@ -5,8 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! The Tokio driver of the master: [`task::MasterTask`] passes the sans-I/O master the time,
-//! writes what it offers, reads what its read arm asks for, waits for handle messages and the
-//! deadline, and hands it the input the read arm yields.
+//! writes what it offers, reads what its receive side asks for, waits for handle messages and the
+//! deadline, and hands it the input the receive side yields.
 
 mod driver;
 pub(crate) mod task;

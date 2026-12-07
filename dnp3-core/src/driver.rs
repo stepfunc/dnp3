@@ -14,19 +14,19 @@
 //! [`Output`]:
 //!
 //! - On [`Output::Transmit`] it writes the bytes of one frame and calls [`Transmit::written`].
-//! - On [`Output::Wait`] it steps the read arm with [`Wait::step`] until the deadline: it writes
-//!   the link-layer replies the role owes, reads into the space the role lends, and hands the role
-//!   the input that is ready, whose callbacks run in the future the role's `handle` returns. A
-//!   malformed frame the role is configured to close on ends the read arm with
-//!   [`ReadStep::Close`].
+//! - On [`Output::Wait`] it steps the [`Receive`] token with [`Receive::step`] until the deadline:
+//!   it writes the link-layer replies the role owes, reads into the space the role lends, and hands
+//!   the role the input that is ready, whose callbacks run in the future the role's `handle`
+//!   returns. A malformed frame the role is configured to close on ends the receive side with
+//!   [`ReceiveStep::Close`].
 //! - On [`Output::Repoll`], which only the master returns, at the boundary of a piece of its work
 //!   with nothing to send or wait for, the I/O loop may take the requests its handles queued,
 //!   then polls again.
 //!
 //! Each token borrows the role, so the steps can only be taken in the order the role hands them
 //! out. A [`Transmit`] or a [`Reply`] offers the same bytes until its `written` is called, and
-//! dropping a token changes nothing: the next poll offers the same bytes, and the read arm keeps
-//! what it read. The one exception is a master's transmission whose association is removed,
+//! dropping a token changes nothing: the next poll offers the same bytes, and the receive side
+//! keeps what it read. The one exception is a master's transmission whose association is removed,
 //! which the removal drops.
 //!
 //! When its connection ends, your I/O code ends the role's session. A master's session is the
@@ -46,13 +46,14 @@
 //! [`Output::Wait`]: crate::driver::Output::Wait
 //! [`Output::Repoll`]: crate::driver::Output::Repoll
 //! [`Transmit::written`]: crate::driver::Transmit::written
-//! [`Wait::step`]: crate::driver::Wait::step
-//! [`ReadStep::Close`]: crate::driver::ReadStep::Close
+//! [`Receive`]: crate::driver::Receive
+//! [`Receive::step`]: crate::driver::Receive::step
+//! [`ReceiveStep::Close`]: crate::driver::ReceiveStep::Close
 //! [`EndReason`]: crate::driver::EndReason
 //! [`EndReason::Shutdown`]: crate::driver::EndReason::Shutdown
 //! [`Session`]: crate::master::Session
 
-pub use token::{Input, Output, Read, ReadStep, Reply, Role, Transmit, Wait};
+pub use token::{Input, Output, Read, Receive, ReceiveStep, Reply, Role, Transmit};
 
 pub use crate::link::error::LinkFault;
 pub use crate::link::parser::LinkIdentity;

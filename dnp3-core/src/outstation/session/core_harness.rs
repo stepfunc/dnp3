@@ -7,7 +7,7 @@
 //! A synchronous harness over [`Outstation`], run only through its entry points
 //!
 //! The harness frames each request fragment into link frames from the master and feeds them to the
-//! core's read arm, as an I/O loop reading them would, and records what the core transmits in
+//! core's receive side, as an I/O loop reading them would, and records what the core transmits in
 //! order, collecting the frames of each response into its fragment. After every step it polls the
 //! core until the core waits, so a test sees every response and callback a step causes as soon as
 //! the step returns. A test examines each response before it sends the next request, and everything
@@ -159,18 +159,18 @@ pub(crate) fn request_frames(
     fragment_frames(LinkRole::Master, source, destination, seq, fragment)
 }
 
-/// Poll `core` at `now`, which must have nothing to send, and feed its read arm `bytes` read from
-/// `source`, until it yields input or has read them all without any
+/// Poll `core` at `now`, which must have nothing to send, and feed its receive side `bytes` read
+/// from `source`, until it yields input or has read them all without any
 pub(super) fn read_input<'a, A: OutstationApplication, D: DatabaseAccess>(
     core: &'a mut Outstation<A, D>,
     now: Now,
     bytes: &[u8],
     source: PhysAddr,
 ) -> Option<Input<'a, Outstation<A, D>>> {
-    let Output::Wait { read, .. } = core.poll(now) else {
+    let Output::Wait { receive, .. } = core.poll(now) else {
         panic!("the outstation had something to send before the bytes arrived");
     };
-    feed(read, bytes, source)
+    feed(receive, bytes, source)
 }
 
 /// The time on the test clock
@@ -286,10 +286,10 @@ impl CoreHarness {
         self.replies.extend(replies);
     }
 
-    /// Feed the core's read arm `bytes` from the master's physical address, as many at a time as
-    /// it lends space for, writing each link-layer reply it owes, handling each input they complete
-    /// and running the core until it waits after each, until the read arm asks for fresh bytes with
-    /// all of them read. Returns each reply with where it went
+    /// Feed the core's receive side `bytes` from the master's physical address, as many at a time
+    /// as it lends space for, writing each link-layer reply it owes, handling each input they
+    /// complete and running the core until it waits after each, until the receive side asks for
+    /// fresh bytes with all of them read. Returns each reply with where it went
     fn feed_bytes(&mut self, mut bytes: &[u8], step: &'static str) -> Vec<(Vec<u8>, PhysAddr)> {
         // otherwise a response sent before the request it should wait for would look like one sent
         // after it
@@ -303,10 +303,10 @@ impl CoreHarness {
         loop {
             let now = read_clock(&self.application_data);
             progress.poll_at(now);
-            let Output::Wait { read, .. } = self.core.poll(at(now)) else {
+            let Output::Wait { receive, .. } = self.core.poll(at(now)) else {
                 panic!("the outstation had something to send before the frames arrived");
             };
-            let (input, rest) = feed_raw(read, bytes, self.source.phys, &mut replies)
+            let (input, rest) = feed_raw(receive, bytes, self.source.phys, &mut replies)
                 .unwrap_or_else(|fault| panic!("the outstation closed the session: {fault}"));
             let Some(input) = input else {
                 self.run_until_idle(&mut progress);
@@ -319,7 +319,7 @@ impl CoreHarness {
                 }
             }
             self.run_until_idle(&mut progress);
-            // the read arm may still hold frames it read with the input's
+            // the receive side may still hold frames it read with the input's
             bytes = rest;
         }
     }

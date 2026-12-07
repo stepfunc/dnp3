@@ -5,7 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! The tokens that pass I/O between a master or outstation and your code, the same for both: what
-//! `poll` returns, the next bytes of a transmission to write, the read arm, and the input it yields
+//! `poll` returns, the next bytes of a transmission to write, the receive side, and the input it
+//! yields
 //!
 //! Each token borrows the core, so nothing else reaches it while a write or a read is underway.
 //! What differs between cores is behind [`Core`], which stays private: your I/O code reaches a core
@@ -17,7 +18,7 @@ use tracing::Span;
 use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::error::LinkFault;
 use crate::phys::PhysAddr;
-use crate::transport::reader::{Offer, ReceiveStep, Stack};
+use crate::transport::reader::{self, Offer, Stack};
 use crate::transport::writer::Chunk;
 use crate::util::clock::{MonotonicTime, Now};
 
@@ -26,7 +27,7 @@ pub(crate) trait Core: Sized {
     /// The core's stack
     fn stack(&self) -> &Stack;
 
-    /// The core's stack, and the span the read arm logs in
+    /// The core's stack, and the span the receive side logs in
     fn parts(&mut self) -> (&mut Stack, &Span);
 
     /// Whether the core processes what is read. Bytes read while it doesn't are discarded unparsed.
@@ -39,7 +40,7 @@ pub(crate) trait Core: Sized {
     /// has frames left; after its last frame, commits it.
     fn frame_written(&mut self, now: Now) -> bool;
 
-    /// Run timers and staged output at `now`: what to write, or the read arm to run until a
+    /// Run timers and staged output at `now`: what to write, or the receive side to run until a
     /// deadline
     fn poll(&mut self, now: Now) -> Output<'_, Self>
     where
@@ -60,7 +61,7 @@ pub trait Role: Core {
     type Boundary;
 }
 
-/// What a core's `poll` returns: write bytes, run the read arm, or poll again
+/// What a core's `poll` returns: write bytes, run the receive side, or poll again
 #[must_use]
 pub enum Output<'a, C: Role> {
     /// Write the bytes `tx` offers, then call [`Transmit::written`] once the write completes.
@@ -69,12 +70,12 @@ pub enum Output<'a, C: Role> {
         /// the bytes to write
         tx: Transmit<'a, C>,
     },
-    /// Nothing to transmit now: run the read arm until it has input, the deadline passes if there
-    /// is one, or something outside the core needs it
+    /// Nothing to transmit now: run the receive side until it has input, the deadline passes if
+    /// there is one, or something outside the core needs it
     #[non_exhaustive]
     Wait {
-        /// the read arm
-        read: Wait<'a, C>,
+        /// the receive token
+        receive: Receive<'a, C>,
         /// when to poll again if nothing else happens first
         deadline: Option<MonotonicTime>,
     },
@@ -91,7 +92,7 @@ pub(crate) enum PollOutcome<B> {
     /// write the bytes the core's stack offers: its link-layer reply, or the next frame of the
     /// transmission the core holds
     Transmit(Offer),
-    /// run the read arm, until the deadline if there is one
+    /// run the receive side, until the deadline if there is one
     Wait(Option<MonotonicTime>),
     /// poll again, at a boundary the core reached
     Repoll(B),
@@ -105,7 +106,7 @@ impl<'a, C: Role> Output<'a, C> {
                 tx: Transmit { core, offer },
             },
             PollOutcome::Wait(deadline) => Self::Wait {
-                read: Wait(Input(core)),
+                receive: Receive(Input(core)),
                 deadline,
             },
             PollOutcome::Repoll(boundary) => Self::Repoll { boundary },
@@ -171,8 +172,8 @@ pub(crate) fn commit<C: Core>(tx: Transmit<'_, C>, now: Now) -> Option<&'_ mut C
     }
 }
 
-/// Borrow token for a fragment or link-layer message that is ready for the core, which the read
-/// arm's tokens wrap until it's ready. Each core handles its own.
+/// Borrow token for a fragment or link-layer message that is ready for the core, which the receive
+/// side's tokens wrap until it's ready. Each core handles its own.
 #[must_use]
 pub struct Input<'a, C>(&'a mut C);
 
@@ -183,37 +184,37 @@ impl<'a, C> Input<'a, C> {
     }
 }
 
-/// Borrow token for the read arm: the I/O loop steps it until it has input for the core.
+/// Borrow token for the receive side: the I/O loop steps it until it has input for the core.
 ///
 /// Dropping it, or any token a step returns, loses nothing: a link-layer reply keeps its place,
 /// ready input stays ready, and the bytes read so far stay buffered.
 #[must_use]
-pub struct Wait<'a, C>(Input<'a, C>);
+pub struct Receive<'a, C>(Input<'a, C>);
 
-impl<'a, C: Role> Wait<'a, C> {
-    /// What the read arm does next: write a link-layer reply, then hand over input that is ready,
-    /// then process the frames read so far, which may need a reply or complete an input, and read
-    /// once none remain. While the core doesn't process input, it only reads.
-    pub fn step(self) -> ReadStep<'a, C> {
+impl<'a, C: Role> Receive<'a, C> {
+    /// What the receive side does next: write a link-layer reply, then hand over input that is
+    /// ready, then process the frames read so far, which may need a reply or complete an input, and
+    /// read once none remain. While the core doesn't process input, it only reads.
+    pub fn step(self) -> ReceiveStep<'a, C> {
         // an offline core holds nothing to parse: it goes offline with its stack reset, and
         // `Read::received` discards what is read while it's offline
-        let Wait(Input(core)) = self;
+        let Receive(Input(core)) = self;
         let (stack, span) = core.parts();
         let level = stack.level();
         match span.in_scope(|| stack.receiver().step_logged(level)) {
-            ReceiveStep::Reply(frame) => ReadStep::Reply {
+            reader::ReceiveStep::Reply(frame) => ReceiveStep::Reply {
                 reply: Reply { core, frame },
             },
-            ReceiveStep::Input => ReadStep::Input { input: Input(core) },
-            ReceiveStep::Read => ReadStep::Read { read: Read(core) },
-            ReceiveStep::Close(fault) => ReadStep::Close { fault },
+            reader::ReceiveStep::Input => ReceiveStep::Input { input: Input(core) },
+            reader::ReceiveStep::Read => ReceiveStep::Read { read: Read(core) },
+            reader::ReceiveStep::Close(fault) => ReceiveStep::Close { fault },
         }
     }
 }
 
-/// What [`Wait::step`] says the read arm does next
+/// What [`Receive::step`] says the receive side does next
 #[must_use]
-pub enum ReadStep<'a, C> {
+pub enum ReceiveStep<'a, C> {
     /// write a link-layer reply
     #[non_exhaustive]
     Reply {
@@ -258,10 +259,10 @@ impl<'a, C: Role> Reply<'a, C> {
     }
 
     /// The whole reply was written
-    pub fn written(self) -> Wait<'a, C> {
+    pub fn written(self) -> Receive<'a, C> {
         let Reply { core, .. } = self;
         core.parts().0.reply_written();
-        Wait(Input(core))
+        Receive(Input(core))
     }
 }
 
@@ -279,7 +280,7 @@ impl<'a, C: Role> Read<'a, C> {
     /// and a count larger than the space is logged and ignored, which correct I/O code can't cause,
     /// so it doesn't end the session. While the core doesn't process input, the bytes are
     /// discarded, changing neither what the stack received nor where it came from.
-    pub fn received(self, count: usize, source: PhysAddr) -> Wait<'a, C> {
+    pub fn received(self, count: usize, source: PhysAddr) -> Receive<'a, C> {
         let Read(core) = self;
         if core.online() {
             let (stack, span) = core.parts();
@@ -287,7 +288,7 @@ impl<'a, C: Role> Read<'a, C> {
                 span.in_scope(|| tracing::error!("ignoring a read of {count} bytes: {err}"));
             }
         }
-        Wait(Input(core))
+        Receive(Input(core))
     }
 }
 
@@ -304,7 +305,7 @@ impl<C: Role> core::fmt::Debug for Output<'_, C> {
     }
 }
 
-impl<C> core::fmt::Debug for ReadStep<'_, C> {
+impl<C> core::fmt::Debug for ReceiveStep<'_, C> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Reply { .. } => f.write_str("Reply"),
@@ -321,9 +322,9 @@ impl<C> core::fmt::Debug for Transmit<'_, C> {
     }
 }
 
-impl<C> core::fmt::Debug for Wait<'_, C> {
+impl<C> core::fmt::Debug for Receive<'_, C> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Wait").finish_non_exhaustive()
+        f.debug_struct("Receive").finish_non_exhaustive()
     }
 }
 

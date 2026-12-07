@@ -7,7 +7,7 @@
 //! Links the application parsers, the master's extraction, the transport assembler, the link
 //! frame reader (its read space and the checked count of bytes read into it, with any count),
 //! the link layer's header processing, the identification of a link from its first header, and
-//! the receive step that joins them, as both roles' read arms run it, into the test binary with
+//! the receive step that joins them, as both roles' receive sides run it, into the test binary with
 //! input the compiler can't know, so that every function marked `no_panic`, here or in the crate,
 //! is checked for every input. The link fails if the optimizer can't remove every path to a panic
 //! from one of them. The receive step's diagnostics go to a closure that hands them to
@@ -434,10 +434,10 @@ fn link_reader(data: &[u8]) {
     }
 }
 
-/// A read arm over the frames read so far, until it lends space for a read, which takes `read`;
-/// replies are written and input is taken. Returns whether the read was accepted.
+/// The receive side over the frames read so far, until it lends space for a read, which takes
+/// `read`; replies are written and input is taken. Returns whether the read was accepted.
 #[no_panic::no_panic]
-fn read_arm(receiver: &mut Receiver, read: &Read) -> bool {
+fn receive_side(receiver: &mut Receiver, read: &Read) -> bool {
     loop {
         match receiver.step(|event| {
             black_box(event);
@@ -463,9 +463,9 @@ fn read_arm(receiver: &mut Receiver, read: &Read) -> bool {
     }
 }
 
-/// a master's or outstation's read arm configured from the input, given reads from the input,
+/// a master's or outstation's receive side configured from the input, given reads from the input,
 /// each with an independent count
-fn read_arm_steps(data: &[u8]) {
+fn receive_side_steps(data: &[u8]) {
     let [config, size, local_0, local_1, rest @ ..] = data else {
         return;
     };
@@ -494,7 +494,7 @@ fn read_arm_steps(data: &[u8]) {
         usize::from(*size).saturating_mul(16),
     );
     for read in reads(rest, datagram_socket) {
-        black_box(read_arm(&mut receiver, &read));
+        black_box(receive_side(&mut receiver, &read));
     }
 }
 
@@ -556,7 +556,7 @@ fn parsers_with_unknown_input() {
     segments(&data);
     link_headers(&data);
     link_reader(&data);
-    read_arm_steps(&data);
+    receive_side_steps(&data);
     link_identity(&data);
 
     let mut parser = Parser::new(LinkErrorMode::Discard);
