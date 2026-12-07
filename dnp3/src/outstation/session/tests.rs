@@ -379,7 +379,7 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
     });
 
     // the session's access and the callbacks' share the handle's lock
-    let db = DatabaseHandle::share(owner);
+    let db = DatabaseHandle::new(owner);
     let database = PreparedDatabase::new(db.clone());
     let called = Arc::new(Mutex::new(BTreeSet::new()));
     let callbacks = ReentrantCallbacks::new(db.clone(), called.clone());

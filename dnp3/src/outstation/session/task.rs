@@ -55,8 +55,8 @@ impl OutstationSetup {
         database: Database,
         decode_level: DecodeLevel,
     ) -> (Self, OutstationHandle) {
-        let handle = DatabaseHandle::share(database);
-        let (silent, database_changes) = handle.clone().split();
+        let handle = DatabaseHandle::new(database);
+        let (silent, database_changes) = handle.parts();
         // before the handle is published, so the lock this takes is uncontended
         let database = PreparedDatabase::new(silent);
         let (handle, messages) = OutstationHandle::create(handle);

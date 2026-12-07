@@ -60,18 +60,19 @@ impl DatabaseHandle {
         self.database.lock(func)
     }
 
-    /// Share `database`
-    pub(crate) fn share(database: Database) -> Self {
+    /// A handle to `database`, which it shares from now on with the outstation's session
+    pub(crate) fn new(database: Database) -> Self {
         Self {
             database: SilentDatabase(Arc::new(Mutex::new(database))),
             notify: Arc::new(Notify::new()),
         }
     }
 
-    /// The handle's parts: the session's access to the database, which doesn't notify, and the
-    /// notification of the changes made through a handle, which the session's driver waits on
-    pub(crate) fn split(self) -> (SilentDatabase, Arc<Notify>) {
-        (self.database, self.notify)
+    /// What the session takes from the handle: its access to the database, which doesn't notify,
+    /// and the notification of the changes made through a handle, which the session's driver
+    /// waits on
+    pub(crate) fn parts(&self) -> (SilentDatabase, Arc<Notify>) {
+        (self.database.clone(), self.notify.clone())
     }
 }
 
@@ -126,10 +127,10 @@ mod tests {
 
         use crate::util::test_support::poll_once;
 
-        let handle = DatabaseHandle::share(Database::new(DatabaseConfig::new(
+        let handle = DatabaseHandle::new(Database::new(DatabaseConfig::new(
             EventBufferConfig::all_types(5),
         )));
-        let (_, changes) = handle.clone().split();
+        let (_, changes) = handle.parts();
         let mut wait = pin!(changes.notified());
         assert!(matches!(poll_once(wait.as_mut()), Poll::Pending));
 
@@ -152,10 +153,10 @@ mod tests {
 
         use crate::util::test_support::poll_once;
 
-        let mut handle = DatabaseHandle::share(Database::new(DatabaseConfig::new(
+        let mut handle = DatabaseHandle::new(Database::new(DatabaseConfig::new(
             EventBufferConfig::all_types(5),
         )));
-        let (mut database, changes) = handle.clone().split();
+        let (mut database, changes) = handle.parts();
         let mut wait = pin!(changes.notified());
         assert!(matches!(poll_once(wait.as_mut()), Poll::Pending));
 
