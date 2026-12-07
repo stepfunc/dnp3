@@ -9,7 +9,7 @@
 use std::convert::Infallible;
 use std::mem::DropGuard;
 
-use dnp3_core::driver::{EndReason, MonotonicTime, Now, Output, ReadStep, Transmit};
+use dnp3_core::driver::{EndReason, MonotonicTime, Now, Output, ReadStep, Transmit, Wait};
 use dnp3_core::master::{Complete, EmptyResponseFunction, Master};
 use tokio::task::coop::consume_budget;
 
@@ -140,28 +140,43 @@ impl<A: MasterApplication> Driver<A> {
         self.clock.read()
     }
 
-    /// Poll the session, and write what it offers, or run its read arm until the next handle
-    /// message, the deadline, or input, and process what comes first
+    /// Poll `session`, then write what it offers, take the handle messages already queued at a
+    /// task boundary, or wait on its read arm and process the handle message that ended the wait,
+    /// if one did
     async fn step(
         &mut self,
         io: &mut PhysLayer,
         session: &mut Session<'_, A>,
     ) -> Result<(), RunError> {
-        let (mut read, deadline) = match session.poll(self.now()) {
+        let (read, deadline) = match session.poll(self.now()) {
             Output::Transmit { tx, .. } => return self.transmit(io, tx).await,
-            Output::Wait { read, deadline, .. } => (read, deadline),
             // tasks that keep ending without a write or a wait never reach the wait's handle
             // messages, so take the ones already queued here
             Output::Repoll { .. } => return Ok(self.process_queued(session).await?),
+            Output::Wait { read, deadline, .. } => (read, deadline),
         };
-        // a message already queued, a requested shutdown, and a deadline already passed go
-        // before anything the read arm holds, such as the identifying header a connection starts
-        // with. The deadline check matters only if the clock moved since the poll
+        if let Some(message) = self.wait(io, read, deadline).await? {
+            self.process(message, Target::Online(session), self.clock.now())?;
+        }
+        Ok(())
+    }
+
+    /// Run the read arm `read` until a handle message, the deadline or input for the core, and
+    /// return the handle message if one ended the wait. A message already queued, a requested
+    /// shutdown and a deadline already passed go before anything the read arm holds, such as the
+    /// identifying header a connection starts with. The deadline check matters only if the clock
+    /// moved since the poll
+    async fn wait(
+        &mut self,
+        io: &mut PhysLayer,
+        mut read: Wait<'_, Core<A>>,
+        deadline: Option<MonotonicTime>,
+    ) -> Result<Option<Message<A>>, RunError> {
         if let Some(message) = self.messages.try_receive()? {
-            return Ok(self.process(message, Target::Online(session), self.clock.now())?);
+            return Ok(Some(message));
         }
         if self.clock.has_passed(deadline) {
-            return Ok(());
+            return Ok(None);
         }
         let level = self.physical;
         loop {
@@ -182,12 +197,8 @@ impl<A: MasterApplication> Driver<A> {
                 // deadline. A dropped read loses nothing: what was read stays in the core
                 ReadStep::Read { read, .. } => tokio::select! {
                     biased;
-                    res = self.messages.receive() => {
-                        let message = res.map_err(StopReason::from)?;
-                        let now = self.clock.now();
-                        return Ok(self.process(message, Target::Online(session), now)?);
-                    }
-                    _ = self.clock.sleep_until(deadline) => return Ok(()),
+                    res = self.messages.receive() => return Ok(Some(res.map_err(StopReason::from)?)),
+                    _ = self.clock.sleep_until(deadline) => return Ok(None),
                     res = read_into(io, level, read) => res?,
                 },
                 // the time is read as the read arm hands the input over, before it's parsed and
@@ -195,7 +206,7 @@ impl<A: MasterApplication> Driver<A> {
                 // with, doesn't include the time taken to parse it
                 ReadStep::Input { input, .. } => {
                     input.handle(self.now()).await;
-                    return Ok(());
+                    return Ok(None);
                 }
                 ReadStep::Close { fault, .. } => return Err(fault.into()),
             };
