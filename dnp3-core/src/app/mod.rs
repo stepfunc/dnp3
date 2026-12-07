@@ -17,7 +17,7 @@ pub use sequence::*;
 pub use shutdown::*;
 pub use timeout::*;
 pub use types::*;
-pub use variations::Variation;
+pub use variations::*;
 
 mod app_enums;
 /// Types association with Device Attributes (Group 0)
