@@ -13,7 +13,7 @@ use std::future::Future;
 use tracing::Instrument;
 
 use crate::decode::DecodeLevel;
-use crate::outstation::session::task::{OutstationSetup, OutstationTask as InnerOutstationTask};
+use crate::outstation::session::task::OutstationSetup;
 use crate::outstation::{OutstationApplication, OutstationConfig, OutstationHandle};
 use crate::tcp::client::ClientTask;
 use crate::tcp::server_task::ServerRoute;
@@ -56,7 +56,7 @@ pub struct OutstationTask {
 impl std::fmt::Debug for OutstationTask {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OutstationTask")
-            .field("config", &self.setup.config)
+            .field("config", self.setup.config())
             .finish_non_exhaustive()
     }
 }
@@ -168,10 +168,9 @@ impl PhysLayerKind {
                         tracing::info_span!("dnp3-outstation-tcp-client", "endpoint" = ?name)
                     };
 
-                    let session = InnerOutstationTask::with_transport(
+                    let session = setup.into_task(
                         Enabled::No,
                         OutstationTransport::stream(client.link_error_mode),
-                        setup,
                         application,
                     );
                     ClientTask::new(session, client)
@@ -182,10 +181,9 @@ impl PhysLayerKind {
                 #[cfg(feature = "serial")]
                 Self::Serial(port, held) => {
                     let span = tracing::info_span!("dnp3-outstation-serial", "port" = ?port.path);
-                    let session = InnerOutstationTask::with_transport(
+                    let session = setup.into_task(
                         Enabled::Yes,
                         OutstationTransport::stream(crate::serial::LINK_ERROR_MODE),
-                        setup,
                         application,
                     );
                     crate::serial::task::SerialTask::new(port, held, session)
@@ -196,12 +194,7 @@ impl PhysLayerKind {
                 Self::Udp(config) => {
                     let span =
                         tracing::info_span!("dnp3-outstation-udp", "endpoint" = ?config.local);
-                    let session = InnerOutstationTask::with_transport(
-                        Enabled::Yes,
-                        config.transport(),
-                        setup,
-                        application,
-                    );
+                    let session = setup.into_task(Enabled::Yes, config.transport(), application);
                     UdpTask::new(session, config.factory(), config.retry)
                         .run()
                         .instrument(span)
@@ -210,10 +203,9 @@ impl PhysLayerKind {
                 Self::Server(route) => {
                     // a block keeps the borrowed session out of the future
                     let (adapter, span) = {
-                        let session = InnerOutstationTask::with_transport(
+                        let session = setup.into_task(
                             Enabled::Yes,
                             OutstationTransport::stream(route.link_error_mode),
-                            setup,
                             application,
                         );
                         let span = route.span();

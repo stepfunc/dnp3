@@ -93,10 +93,9 @@ impl LinkHarness {
         let (application, control_delay, events) = RecordingApplication::create();
         let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(5)));
         let (setup, handle) = OutstationSetup::new(config, database, level);
-        let task = LinkTask::with_transport(
+        let task = setup.into_task(
             Enabled::Yes,
             OutstationTransport::stream(LinkErrorMode::Close),
-            setup,
             application,
         );
         let (io, session) = spawn_session(task);

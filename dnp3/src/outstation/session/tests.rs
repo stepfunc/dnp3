@@ -712,10 +712,9 @@ fn new_task<A: OutstationApplication>(
         .keep_alive(None);
     let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(5)));
     let (setup, handle) = OutstationSetup::new(config, database, DecodeLevel::nothing());
-    let task = OutstationTask::with_transport(
+    let task = setup.into_task(
         Enabled::Yes,
         OutstationTransport::stream(LinkErrorMode::Close),
-        setup,
         application,
     );
     (task, handle)

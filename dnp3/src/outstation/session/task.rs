@@ -38,14 +38,14 @@ pub(crate) struct OutstationTask<A: OutstationApplication> {
 /// What an outstation session is made from, apart from its transport and handlers: the user's
 /// configuration and database, the queue its handle sends to, and its decode level
 pub(crate) struct OutstationSetup {
-    pub(crate) config: OutstationConfig,
+    config: OutstationConfig,
     /// The database the handles share, prepared while the setup owned it, so starting the session
     /// doesn't lock it
-    pub(crate) database: PreparedDatabase<SilentDatabase>,
+    database: PreparedDatabase<SilentDatabase>,
     /// Notified of the changes made through the outstation's database handles
-    pub(crate) database_changes: Arc<Notify>,
-    pub(crate) messages: RequestReceiver<OutstationMessage>,
-    pub(crate) decode_level: DecodeLevel,
+    database_changes: Arc<Notify>,
+    messages: RequestReceiver<OutstationMessage>,
+    decode_level: DecodeLevel,
 }
 
 impl OutstationSetup {
@@ -69,37 +69,40 @@ impl OutstationSetup {
         };
         (setup, handle)
     }
+
+    /// The outstation's configuration
+    pub(crate) fn config(&self) -> &OutstationConfig {
+        &self.config
+    }
+
+    /// The task that runs the outstation with `application`, reaching its master over `transport`,
+    /// with communication `enabled` or not
+    pub(crate) fn into_task<A: OutstationApplication>(
+        self,
+        enabled: Enabled,
+        transport: OutstationTransport,
+        application: A,
+    ) -> OutstationTask<A> {
+        let clock = TokioClock::new();
+        let core = Outstation::new(
+            &self.config,
+            transport,
+            self.database,
+            application,
+            clock.now(),
+        );
+        let driver = Driver::new(
+            clock,
+            self.database_changes,
+            self.messages,
+            enabled,
+            self.decode_level,
+        );
+        OutstationTask { core, driver }
+    }
 }
 
 impl<A: OutstationApplication> OutstationTask<A> {
-    /// The session of `setup`, reaching its master over `transport`
-    pub(crate) fn with_transport(
-        initial_state: Enabled,
-        transport: OutstationTransport,
-        setup: OutstationSetup,
-        application: A,
-    ) -> Self {
-        let OutstationSetup {
-            config,
-            database,
-            database_changes,
-            messages,
-            decode_level,
-        } = setup;
-        let clock = TokioClock::new();
-        let core = Outstation::new(&config, transport, database, application, clock.now());
-        Self {
-            core,
-            driver: Driver::new(
-                clock,
-                database_changes,
-                messages,
-                initial_state,
-                decode_level,
-            ),
-        }
-    }
-
     pub(crate) fn enabled(&self) -> Enabled {
         self.driver.enabled()
     }
