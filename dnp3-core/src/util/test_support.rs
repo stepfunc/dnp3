@@ -23,11 +23,11 @@ use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::driver::token::{Input, Receive, ReceiveStep};
+use crate::driver::PhysAddr;
 use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::error::LinkFault;
 use crate::link::{test_data, EndpointAddress, LinkRole};
 use crate::outstation::OutstationApplication;
-use crate::phys::PhysAddr;
 use crate::util::clock::MonotonicTime;
 
 /// request link status from outstation 1024 to master 1, and the master's reply

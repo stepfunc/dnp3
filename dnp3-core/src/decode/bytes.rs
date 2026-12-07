@@ -9,7 +9,7 @@ use core::fmt::Write;
 const BYTES_PER_DECODE_LINE: usize = 18;
 
 pub(crate) fn format_bytes(f: &mut core::fmt::Formatter, bytes: &[u8]) -> core::fmt::Result {
-    for chunk in super::chunks::<_, BYTES_PER_DECODE_LINE>(bytes) {
+    for chunk in crate::util::chunks::<_, BYTES_PER_DECODE_LINE>(bytes) {
         writeln!(f)?;
         let mut first = true;
         for byte in chunk {

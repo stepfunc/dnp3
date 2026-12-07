@@ -10,12 +10,12 @@
 use std::collections::VecDeque;
 
 use crate::decode::DecodeLevel;
+use crate::driver::PhysAddr;
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::{AnyAddress, ControlField, Header};
 use crate::link::test_data;
 use crate::link::LinkErrorMode;
 use crate::link::{EndpointAddress, LinkRole};
-use crate::phys::PhysAddr;
 use crate::transport::reader::{ReceiveConfig, ReceiveStep, Receiver};
 use crate::transport::writer::{FrameFormatter, Transmission};
 use crate::transport::{FragmentAddr, LinkLayerMessageType, Outbound, TransportData};

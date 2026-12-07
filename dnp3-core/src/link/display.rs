@@ -36,7 +36,7 @@ impl core::fmt::Display for LinkDisplay<'_> {
             )?;
         }
         if self.level.payload_enabled() {
-            crate::util::decode::format_bytes(f, self.payload)?;
+            crate::decode::format_bytes(f, self.payload)?;
         }
         Ok(())
     }

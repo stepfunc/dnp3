@@ -9,12 +9,12 @@ use alloc::vec;
 use core::cell::Cell;
 
 use crate::decode::LinkDecodeLevel;
+use crate::driver::PhysAddr;
 use crate::link::display::LinkDisplay;
 use crate::link::error::{LinkFault, LogicError};
 use crate::link::header::Header;
 use crate::link::parser::{FramePayload, Parser};
 use crate::link::{LinkConfig, LinkReadMode};
-use crate::phys::PhysAddr;
 
 use crate::link;
 use scursor::ReadCursor;

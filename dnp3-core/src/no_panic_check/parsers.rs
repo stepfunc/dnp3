@@ -4,25 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! Links the application parsers, the master's extraction, the transport assembler, the link
-//! frame reader (its read space and the checked count of bytes read into it, with any count),
-//! the link layer's header processing, the identification of a link from its first header, and
-//! the receive step that joins them, as both roles' receive sides run it, into the test binary with
-//! input the compiler can't know, so that every function marked `no_panic`, here or in the crate,
-//! is checked for every input. The link fails if the optimizer can't remove every path to a panic
-//! from one of them. The receive step's diagnostics go to a closure that hands them to
-//! `black_box`, so `tracing` isn't checked.
-//!
-//! Built by the `no-panic` CI job with `--cfg dnp3_no_panic`, in release with LTO and one
-//! codegen unit, which the optimizer needs to see through calls into other crates. The
-//! [`encode`] module does the same for the encoders, [`queue`] for the bounded queue, and
-//! [`respond`] for the outstation's selection and writing of responses; [`format_rfc3339`]
-//! checks the RFC 3339 UTC timestamp formatter for any `u64` millisecond count.
-
-mod encode;
-mod queue;
-mod respond;
-
 use core::hint::black_box;
 
 use scursor::ReadCursor;
@@ -31,6 +12,7 @@ use crate::app::attr::{AnyAttribute, AttrValue, Attribute, KnownAttribute};
 use crate::app::measurement::*;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{HeaderCollection, ParsedFragment};
+use crate::driver::PhysAddr;
 use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::header::{
     AnyAddress, BroadcastConfirmMode, ControlField, FrameInfo, FrameType, Header as LinkHeader,
@@ -41,96 +23,11 @@ use crate::link::reader::{Reader, Step};
 use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode, LinkReadMode, LinkRole};
 use crate::master::extract::{extract_header, Extracted, ProcessableResponse};
 use crate::master::{HeaderInfo, ReadHandler};
-use crate::phys::PhysAddr;
 use crate::transport::assembler::Assembler;
 use crate::transport::header::Header;
 use crate::transport::reader::{ReceiveConfig, ReceiveStep, Receiver};
 
-/// the bytes of the file named by `DNP3_NO_PANIC_INPUT`, which the compiler can't know
-fn input() -> Vec<u8> {
-    match std::env::var_os("DNP3_NO_PANIC_INPUT") {
-        Some(path) => std::fs::read(path).unwrap_or_default(),
-        None => Vec::new(),
-    }
-}
-
-/// Values drawn from the input in order, zero once it runs out
-struct Source<'a>(&'a [u8]);
-
-impl<'a> Source<'a> {
-    fn u8(&mut self) -> u8 {
-        match self.0 {
-            [first, rest @ ..] => {
-                self.0 = rest;
-                *first
-            }
-            [] => 0,
-        }
-    }
-
-    fn bool(&mut self) -> bool {
-        self.u8() & 0x01 != 0
-    }
-
-    fn u16(&mut self) -> u16 {
-        u16::from_le_bytes([self.u8(), self.u8()])
-    }
-
-    fn u32(&mut self) -> u32 {
-        u32::from_le_bytes([self.u8(), self.u8(), self.u8(), self.u8()])
-    }
-
-    fn u64(&mut self) -> u64 {
-        u64::from_le_bytes([
-            self.u8(),
-            self.u8(),
-            self.u8(),
-            self.u8(),
-            self.u8(),
-            self.u8(),
-            self.u8(),
-            self.u8(),
-        ])
-    }
-
-    /// a length from 0 to 16 MiB
-    fn len(&mut self) -> usize {
-        let len = u32::from_le_bytes([self.u8(), self.u8(), self.u8(), 0]);
-        usize::try_from(len).unwrap_or(0)
-    }
-
-    /// the next `len` bytes, or all that are left
-    fn take(&mut self, len: usize) -> &'a [u8] {
-        let (taken, rest) = self.0.split_at_checked(len).unwrap_or((self.0, &[]));
-        self.0 = rest;
-        taken
-    }
-
-    fn bytes(&mut self) -> Vec<u8> {
-        let len = self.len();
-        (0..len).map(|_| self.u8()).collect()
-    }
-
-    fn string(&mut self) -> String {
-        String::from_utf8_lossy(&self.bytes()).into_owned()
-    }
-
-    fn many<T>(&mut self, mut item: impl FnMut(&mut Self) -> T) -> Vec<T> {
-        let len = self.len();
-        (0..len).map(|_| item(self)).collect()
-    }
-
-    /// one of `all`, which isn't empty
-    fn pick<T: Copy>(&mut self, all: &[T]) -> T {
-        let index = usize::from(self.u8()).checked_rem(all.len()).unwrap_or(0);
-        all[index]
-    }
-
-    /// an output buffer of 0 bytes to 16 MiB
-    fn buffer(&mut self) -> Vec<u8> {
-        vec![0; self.len()]
-    }
-}
+use super::{input, Source};
 
 /// a handler that reads every value it's given
 struct Drain;
@@ -292,7 +189,7 @@ fn assemble(assembler: &mut Assembler, info: FrameInfo, segment: &[u8]) -> usize
 }
 
 /// no physical address, or a UDP address, chosen by bits 2 to 7
-fn phys_addr(flags: u8) -> PhysAddr {
+pub(super) fn phys_addr(flags: u8) -> PhysAddr {
     if flags & 0x04 == 0 {
         PhysAddr::NONE
     } else {
@@ -533,20 +430,6 @@ fn segments(mut data: &[u8]) {
         black_box(assemble(&mut assembler, info, segment));
         data = next;
     }
-}
-
-/// RFC 3339 UTC formatting for any `u64` millisecond timestamp
-#[no_panic::no_panic]
-fn format_rfc3339(millis: u64) -> usize {
-    let formatted = crate::util::rfc3339::FormattedUtcMillis::new(millis);
-    black_box(formatted.as_str()).len()
-}
-
-#[test]
-fn rfc3339_with_unknown_input() {
-    let data = black_box(input());
-    let mut source = Source(&data);
-    black_box(format_rfc3339(source.u64()));
 }
 
 #[test]

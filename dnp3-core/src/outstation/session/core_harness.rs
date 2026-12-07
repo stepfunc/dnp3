@@ -49,6 +49,7 @@ use super::core::Outstation;
 use crate::app::control::CommandStatus;
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
 use crate::driver::token::{Input, Output};
+use crate::driver::PhysAddr;
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::BroadcastConfirmMode;
 use crate::link::{EndpointAddress, LinkRole};
@@ -61,7 +62,6 @@ use crate::outstation::tests::harness::{
 };
 use crate::outstation::traits::OutstationApplication;
 use crate::outstation::BufferState;
-use crate::phys::PhysAddr;
 use crate::transport::sequence::Sequence;
 use crate::transport::writer::fragment_frames;
 use crate::transport::FragmentAddr;

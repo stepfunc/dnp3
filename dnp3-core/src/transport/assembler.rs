@@ -293,9 +293,9 @@ impl Assembler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::driver::PhysAddr;
     use crate::link::header::{BroadcastConfirmMode, FrameType};
     use crate::link::EndpointAddress;
-    use crate::phys::PhysAddr;
 
     const MAX: usize = 8;
 

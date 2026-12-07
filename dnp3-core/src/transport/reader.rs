@@ -9,13 +9,13 @@ use crate::link::LinkReadMode;
 use core::num::NonZeroU16;
 
 use crate::decode::DecodeLevel;
+use crate::driver::PhysAddr;
 use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::error::{LinkFault, LogicError};
 use crate::link::header::{FrameInfo, FrameType};
 use crate::link::layer::{self, Layer};
 use crate::link::parser::FramePayload;
 use crate::link::{EndpointAddress, LinkConfig, LinkRole};
-use crate::phys::PhysAddr;
 use crate::transport::assembler::{Assembler, Discard};
 use crate::transport::display::SegmentDisplay;
 use crate::transport::header::Header;

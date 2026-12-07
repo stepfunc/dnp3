@@ -19,6 +19,7 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::Period;
 use crate::decode::DecodeLevel;
 use crate::driver::token::{Core, Input, Output, Role};
+use crate::driver::PhysAddr;
 use crate::link::parser::LinkIdentity;
 use crate::link::{EndpointAddress, LinkRole};
 use crate::link::{LinkErrorMode, LinkReadMode};
@@ -51,7 +52,6 @@ use crate::master::{
     AuthKey, BlockNumber, DeadBandHeader, FileCredentials, FileError, FileHandle, FileInfo,
     FileReadConfig, MasterApplication, MasterConfig, OpenFile, Request, TaskError,
 };
-use crate::phys::PhysAddr;
 use crate::transport::reader::ReceiveConfig;
 use crate::transport::reader::Stack;
 #[cfg(test)]

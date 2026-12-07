@@ -11,11 +11,11 @@ use core::cell::Cell;
 use core::time::Duration;
 
 use crate::app::Timestamp;
+use crate::driver::PhysAddr;
 use crate::link::EndpointAddress;
 use crate::master::association::{Association, AssociationConfig};
 use crate::master::completion::{Complete, Completions};
 use crate::master::{MasterApplication, NoReader, ReadHandler};
-use crate::phys::PhysAddr;
 use crate::transport::FragmentAddr;
 use crate::util::clock::MonotonicTime;
 

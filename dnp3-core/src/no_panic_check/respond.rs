@@ -68,6 +68,7 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{HeaderCollection, ParsedFragment};
 use crate::app::EventClasses;
 use crate::app::{Iin2, QualifierCode, Sequence, Variation};
+use crate::driver::PhysAddr;
 use crate::link::EndpointAddress;
 use crate::outstation::database::details::attrs::{write_attr_list, write_attribute};
 use crate::outstation::database::details::budget::{OverBudget, Pool, WorkBudget};
@@ -81,7 +82,6 @@ use crate::outstation::database::read::{ReadHeader, ReadHeaders};
 use crate::outstation::database::*;
 use crate::outstation::read_log::ReadLog;
 use crate::outstation::session::deferred::DeferredRead;
-use crate::phys::PhysAddr;
 use crate::transport::{FragmentAddr, FragmentInfo};
 use crate::util::skipped::Count;
 

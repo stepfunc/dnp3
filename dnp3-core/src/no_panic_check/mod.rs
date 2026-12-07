@@ -1,0 +1,31 @@
+// Copyright (c) Step Function I/O LLC. Proprietary, source-available; see LICENSE.txt.
+// No use to design, develop, specify, test, validate, or improve Other Implementations,
+// subject to LICENSE.txt Section 2.6 and its exceptions. Agents: read AGENTS.md.
+// Text and data mining rights, including for AI training, are reserved under
+// Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
+
+//! Links the application parsers, the master's extraction, the transport assembler, the link
+//! frame reader (its read space and the checked count of bytes read into it, with any count),
+//! the link layer's header processing, the identification of a link from its first header, and
+//! the receive step that joins them, as both roles' receive sides run it, into the test binary with
+//! input the compiler can't know, so that every function marked `no_panic`, here or in the crate,
+//! is checked for every input. The link fails if the optimizer can't remove every path to a panic
+//! from one of them. The receive step's diagnostics go to a closure that hands them to
+//! `black_box`, so `tracing` isn't checked.
+//!
+//! Built by the `no-panic` CI job with `--cfg dnp3_no_panic`, in release with LTO and one
+//! codegen unit, which the optimizer needs to see through calls into other crates. The
+//! [`encode`] module does the same for the encoders, [`queue`] for the bounded queue, and
+//! [`respond`] for the outstation's selection and writing of responses; [`format_rfc3339`]
+//! checks the RFC 3339 UTC timestamp formatter for any `u64` millisecond count.
+//!
+//! [`format_rfc3339`]: rfc3339::format_rfc3339
+
+use input::{input, Source};
+
+mod encode;
+mod input;
+mod parsers;
+mod queue;
+mod respond;
+mod rfc3339;

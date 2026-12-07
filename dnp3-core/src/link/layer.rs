@@ -5,6 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::decode::LinkDecodeLevel;
+use crate::driver::PhysAddr;
 use crate::link::constant::{LINK_HEADER_LENGTH, MIN_HEADER_LENGTH_VALUE};
 use crate::link::display::LinkDisplay;
 use crate::link::error::{LinkFault, LogicError};
@@ -16,7 +17,6 @@ use crate::link::header::{
 use crate::link::parser::FramePayload;
 use crate::link::reader::{log_frame, log_partial_datagram, Reader, Step};
 use crate::link::{EndpointAddress, LinkConfig, LinkRole};
-use crate::phys::PhysAddr;
 
 /// The secondary station state, owned by the peer that last reset the link
 enum SecondaryState {

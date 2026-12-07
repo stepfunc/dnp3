@@ -6,9 +6,9 @@
 
 use crate::app::parse::parser::Response;
 use crate::app::{HeaderParseError, ResponseValidationError};
+use crate::driver::PhysAddr;
 use crate::link::header::BroadcastConfirmMode;
 use crate::link::EndpointAddress;
-use crate::phys::PhysAddr;
 
 /// What a sans-I/O core wants its I/O loop to transmit
 #[derive(Copy, Clone, Debug)]

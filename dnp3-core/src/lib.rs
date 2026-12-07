@@ -77,7 +77,6 @@ pub mod master;
 /// Types and traits specific to outstations
 pub mod outstation;
 
-pub(crate) mod phys;
 pub(crate) mod transport;
 pub(crate) mod util;
 

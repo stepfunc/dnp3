@@ -36,6 +36,7 @@ use crate::app::{
     RetryStrategy, Sequence, Timeout, Timestamp, Variation,
 };
 use crate::driver::token::{Output, ReceiveStep};
+use crate::driver::PhysAddr;
 use crate::link::{test_data, EndpointAddress, LinkErrorMode};
 use crate::master::association::AssociationConfig;
 use crate::master::completion::Completions;
@@ -56,7 +57,6 @@ use crate::master::{
     BlockNumber, FileAction, FileError, FileHandle, FileReadConfig, FileReader, MasterApplication,
     MasterConfig, NoReader, ReadHandler, ReadType, TaskError, TaskType,
 };
-use crate::phys::PhysAddr;
 use crate::transport::sequence::Sequence as TransportSequence;
 use crate::transport::writer::{Chunk, Transmission};
 use crate::util::clock::{MonotonicTime, Now};

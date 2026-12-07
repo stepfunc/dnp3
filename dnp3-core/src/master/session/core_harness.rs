@@ -54,6 +54,7 @@ use super::core::{Ending, Master, Session};
 use crate::app::{BufferSize, Period, Permissions, Sequence, Timeout, Timestamp};
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
 use crate::driver::token::{Input, Output, Transmit};
+use crate::driver::PhysAddr;
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::{ControlField, Header};
 use crate::link::{test_data, EndpointAddress, LinkRole};
@@ -75,7 +76,6 @@ use crate::master::{
     MasterConfig, OpenFile, ReadRequest, ReadType, Request, TaskError, TimeSyncError,
     TimeSyncProcedure,
 };
-use crate::phys::PhysAddr;
 use crate::transport::sequence::Sequence as TransportSequence;
 use crate::transport::writer::fragment_frames;
 use crate::util::clock::{MonotonicTime, Now};

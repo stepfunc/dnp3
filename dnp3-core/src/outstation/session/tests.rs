@@ -9,6 +9,7 @@
 //! DB-lock reentrancy) and cancellable-write tests on [`OutstationTask`].
 
 use crate::driver::token::commit;
+use crate::driver::PhysAddr;
 use crate::link::LinkErrorMode;
 use crate::link::LinkReadMode;
 use crate::outstation::database::Add;
@@ -24,7 +25,6 @@ use crate::outstation::database::PreparedDatabase;
 use crate::outstation::database::Update;
 use crate::outstation::database::UpdateOptions;
 use crate::outstation::OutstationTransport;
-use crate::phys::PhysAddr;
 use crate::util::test_support::poll_once;
 use crate::util::test_support::NullApplication;
 use crate::util::test_support::WallClockBound;

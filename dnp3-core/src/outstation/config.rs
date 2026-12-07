@@ -8,8 +8,8 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::{BufferSize, Period, Timeout};
 use core::net::SocketAddr;
 
+use crate::driver::PhysAddr;
 use crate::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
-use crate::phys::PhysAddr;
 use crate::transport::reader::ReceiveConfig;
 
 /// Outstation configuration parameters

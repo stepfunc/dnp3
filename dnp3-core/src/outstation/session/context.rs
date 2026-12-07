@@ -10,11 +10,11 @@ use ::core::time::Duration;
 use super::state::{KeepAlive, SessionState};
 use crate::app::parse::options::ParseOptions;
 use crate::app::Timeout;
+use crate::driver::PhysAddr;
 use crate::link::EndpointAddress;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
-use crate::phys::PhysAddr;
 use crate::transport::FragmentAddr;
 use crate::util::clock::MonotonicTime;
 

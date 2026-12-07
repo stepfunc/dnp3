@@ -10,6 +10,7 @@
 
 use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::driver::token::commit;
+use crate::driver::PhysAddr;
 use crate::link::LinkErrorMode;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::database::PreparedDatabase;
@@ -18,7 +19,6 @@ use crate::outstation::database::UpdateOptions;
 use crate::outstation::session::core_harness::read_input;
 use crate::outstation::session::core_harness::request_frames;
 use crate::outstation::OutstationTransport;
-use crate::phys::PhysAddr;
 use crate::transport::header as transport;
 use crate::transport::sequence::Sequence;
 use crate::util::test_support::poll_once;

@@ -15,9 +15,9 @@
 
 use tracing::Span;
 
+use crate::driver::PhysAddr;
 use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::error::LinkFault;
-use crate::phys::PhysAddr;
 use crate::transport::reader::{self, Offer, Stack};
 use crate::transport::writer::Chunk;
 use crate::util::clock::{MonotonicTime, Now};

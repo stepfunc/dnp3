@@ -78,7 +78,8 @@ use crate::master::{
 use crate::transport::writer::{Formatted, FrameFormatter, Transmission};
 use crate::transport::{FragmentAddr, Outbound};
 
-use super::{phys_addr, Source};
+use super::parsers::phys_addr;
+use super::Source;
 
 /// hand `value`, and anything it refers to, to the optimizer as used
 fn used<T>(value: T) {

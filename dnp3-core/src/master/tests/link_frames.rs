@@ -16,6 +16,7 @@ use core::time::Duration;
 
 use crate::app::{FunctionCode, Sequence};
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
+use crate::driver::PhysAddr;
 use crate::link::header::{ControlField, Header};
 use crate::link::{test_data, EndpointAddress};
 use crate::master::association::AssociationConfig;
@@ -29,7 +30,6 @@ use crate::master::tests::harness::requests::{
 };
 use crate::master::tests::harness::{AssocInfoEvent, ReadEvent, TestApp, OTHER};
 use crate::master::{ReadType, TaskError, TaskType};
-use crate::phys::PhysAddr;
 use crate::transport::sequence::Sequence as TransportSequence;
 use crate::util::test_support::named_case;
 
