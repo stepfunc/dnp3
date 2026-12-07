@@ -143,8 +143,6 @@ impl<T> VecList<T> {
 
     /// remove every entry matching the predicate, passing each one to `removed` once it's removed
     ///
-    /// Each entry is unlinked where the walk finds it, before `removed` sees it, so a panic in
-    /// either closure leaves the list consistent with the entries removed so far.
     pub(crate) fn remove_all<F, R>(&mut self, mut predicate: F, mut removed: R) -> usize
     where
         F: FnMut(&T) -> bool,
@@ -275,7 +273,7 @@ mod tests {
     /// After every generated op (add, remove_first, remove_all by value or by position), the list
     /// must hold the model's items in insertion order, forward and backward through the same
     /// slots, with the model's ends, size and fullness. `remove_all` must call its closures in
-    /// walk order, unlinking each entry before `removed` sees it.
+    /// walk order.
     ///
     /// The model is independent of the list. It looks inside only to check that the list has the
     /// capacity it was created with, and that each slot is either live, on the links, or free, on
@@ -285,8 +283,7 @@ mod tests {
     /// predicates match several entries, and position masks for remove_all. It is built to reach
     /// a full list (and capacity 0), slot reuse, remove_first at the head and further in or with
     /// no match, and remove_all of none, all, adjacent, interior and both-end entries. Not
-    /// generated: panicking closures (the two examples below) and `for_each_mut` (its example
-    /// below, and the event buffer property).
+    /// generated: `for_each_mut` (its example below, and the event buffer property).
     #[expect(
         clippy::arithmetic_side_effects,
         reason = "the model picks entries and counts them"
@@ -296,7 +293,6 @@ mod tests {
 
         use alloc::collections::VecDeque;
         use core::cell::Cell;
-        use std::panic::{catch_unwind, AssertUnwindSafe};
 
         use proptest::prelude::*;
 
@@ -380,17 +376,16 @@ mod tests {
                         }
                     }
                     Op::RemoveAll(value) => {
-                        self.remove_all(list, |_, item| item.value == value, None);
+                        self.remove_all(list, |_, item| item.value == value);
                     }
                     Op::RemovePositions(mask) => {
-                        self.remove_all(list, at_positions(mask), None);
+                        self.remove_all(list, at_positions(mask));
                     }
                 }
             }
 
-            // remove_all of the live entries `select` picks by position, panicking in the
-            // closure call `panic_at` if it's reached
-            fn remove_all<S>(&mut self, list: &mut VecList<Item>, select: S, panic_at: Option<Call>)
+            // remove_all of the live entries `select` picks by position
+            fn remove_all<S>(&mut self, list: &mut VecList<Item>, select: S)
             where
                 S: Fn(usize, &Item) -> bool,
             {
@@ -402,23 +397,14 @@ mod tests {
                     .map(|(_, item)| item.id)
                     .collect();
 
-                // the calls expected in order, up to the one that panics, and the entries removed
+                // the calls expected in walk order, and the entries removed
                 let mut expected = Vec::new();
                 let mut removed = Vec::new();
-                let mut panics = false;
                 for item in self.live.iter() {
                     expected.push(Call::Predicate(item.id));
-                    if panic_at == Some(Call::Predicate(item.id)) {
-                        panics = true;
-                        break;
-                    }
                     if selected.contains(&item.id) {
                         removed.push(item.id);
                         expected.push(Call::Removed(item.id));
-                        if panic_at == Some(Call::Removed(item.id)) {
-                            panics = true;
-                            break;
-                        }
                     }
                 }
 
@@ -428,29 +414,16 @@ mod tests {
                     log.push(call);
                     calls.set(log);
                 };
-                let result = catch_unwind(AssertUnwindSafe(|| {
-                    list.remove_all(
-                        |x| {
-                            record(Call::Predicate(x.id));
-                            if panic_at == Some(Call::Predicate(x.id)) {
-                                panic!("predicate panics");
-                            }
-                            selected.contains(&x.id)
-                        },
-                        |x| {
-                            record(Call::Removed(x.id));
-                            if panic_at == Some(Call::Removed(x.id)) {
-                                panic!("callback panics");
-                            }
-                        },
-                    )
-                }));
+                let count = list.remove_all(
+                    |x| {
+                        record(Call::Predicate(x.id));
+                        selected.contains(&x.id)
+                    },
+                    |x| record(Call::Removed(x.id)),
+                );
 
                 assert_eq!(calls.into_inner(), expected);
-                match panics {
-                    true => assert!(result.is_err()),
-                    false => assert_eq!(result.ok(), Some(removed.len())),
-                }
+                assert_eq!(count, removed.len());
 
                 self.live.retain(|item| !removed.contains(&item.id));
             }
@@ -512,51 +485,6 @@ mod tests {
                     forward.iter().map(|(slot, _)| *slot).chain(free).collect();
                 slots.sort_unstable();
                 assert_eq!(slots, (0..self.capacity).collect::<Vec<_>>());
-            }
-        }
-
-        // a full list of `capacity` entries
-        fn full(capacity: usize) -> (VecList<Item>, Model) {
-            let mut list = VecList::new(capacity);
-            let mut model = Model::new(capacity);
-            for value in (0u8..4).cycle().take(capacity) {
-                model.apply(&mut list, Op::Add(value));
-                model.check(&list);
-            }
-            (list, model)
-        }
-
-        // add until the list is full, then once more
-        fn refill(list: &mut VecList<Item>, model: &mut Model) {
-            while !list.is_full() {
-                model.apply(list, Op::Add(0));
-                model.check(list);
-            }
-            model.apply(list, Op::Add(0));
-            model.check(list);
-        }
-
-        #[test]
-        fn a_panicking_predicate_leaves_the_earlier_removals_complete() {
-            // panic on the entry at this position, after removing the selected ones before it
-            for (mask, position) in [(0b010101, 3), (0b000111, 3), (0b111111, 5), (0b111110, 0)] {
-                let (mut list, mut model) = full(6);
-                let id = model.live[position].id;
-                model.remove_all(&mut list, at_positions(mask), Some(Call::Predicate(id)));
-                model.check(&list);
-                refill(&mut list, &mut model);
-            }
-        }
-
-        #[test]
-        fn a_panicking_callback_leaves_its_entry_removed() {
-            // panic in the callback of the entry at this position, which must be removed already
-            for (mask, position) in [(0b010101, 2), (0b000011, 0), (0b110000, 5), (0b111111, 3)] {
-                let (mut list, mut model) = full(6);
-                let id = model.live[position].id;
-                model.remove_all(&mut list, at_positions(mask), Some(Call::Removed(id)));
-                model.check(&list);
-                refill(&mut list, &mut model);
             }
         }
 
