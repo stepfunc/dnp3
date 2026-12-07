@@ -7,7 +7,7 @@
 use crate::app::Shutdown;
 use crate::decode::DecodeLevel;
 use crate::outstation::database::{Database, DatabaseHandle};
-use crate::outstation::session::task::{ConfigurationChange, OutstationMessage};
+use crate::outstation::messages::OutstationMessage;
 use crate::util::channel::{RequestReceiver, RequestSender};
 
 /// Handle used to control a running outstation task
@@ -52,7 +52,7 @@ impl OutstationHandle {
     /// Set the decode level of the outstation
     pub async fn set_decode_level(&self, decode_level: DecodeLevel) -> Result<(), Shutdown> {
         self.sender
-            .send(ConfigurationChange::SetDecodeLevel(decode_level).into())
+            .send(OutstationMessage::SetDecodeLevel(decode_level))
             .await?;
         Ok(())
     }

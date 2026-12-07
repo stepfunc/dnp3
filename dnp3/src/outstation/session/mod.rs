@@ -8,6 +8,7 @@
 //! [`PhysLayer`](crate::phys::PhysLayer), its clock, and the change notifications of a
 //! [`DatabaseHandle`](crate::outstation::database::DatabaseHandle).
 
+mod driver;
 #[cfg(test)]
 mod receive_tests;
 pub(crate) mod task;
