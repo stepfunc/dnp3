@@ -4,7 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::convert::Infallible;
 use std::future::Future;
 use std::net::SocketAddr;
 
@@ -158,7 +157,7 @@ impl<A: OutstationApplication> SessionAdapter<A> {
     }
 
     /// Serve connections from the server, one at a time, until shut down
-    async fn run_sessions(&mut self) -> Result<Infallible, Shutdown> {
+    async fn run_sessions(&mut self) -> Result<!, Shutdown> {
         let mut session = None;
 
         loop {

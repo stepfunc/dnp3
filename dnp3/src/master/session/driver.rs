@@ -6,7 +6,6 @@
 
 //! The Tokio loop of a master's sessions, and the handle messages it takes during and between them
 
-use std::convert::Infallible;
 use std::mem::DropGuard;
 use std::ops::ControlFlow;
 
@@ -114,7 +113,7 @@ impl<A: MasterApplication> Driver<A> {
         &mut self,
         io: &mut PhysLayer,
         session: &mut Session<'_, A>,
-    ) -> Result<Infallible, RunError> {
+    ) -> Result<!, RunError> {
         loop {
             // a write or a wait sees a shutdown, but a task can end without either (a request
             // that can't be formatted), and tasks that keep doing so would never reach them

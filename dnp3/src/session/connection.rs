@@ -6,7 +6,6 @@
 
 //! Connection lifecycle orchestration for concrete sessions.
 
-use std::convert::Infallible;
 use std::future::Future;
 use std::time::Duration;
 
@@ -60,7 +59,7 @@ pub(crate) async fn run_connection<C: Connection>(connection: &mut C) {
 }
 
 /// Wait until the session is enabled, then run it until it's disabled or shut down
-async fn run_enabled<C: Connection>(connection: &mut C) -> Result<Infallible, StopReason> {
+async fn run_enabled<C: Connection>(connection: &mut C) -> Result<!, StopReason> {
     if connection.session().enabled() == Enabled::No {
         // a shutdown already requested ends the task without reporting `Disabled` first, and
         // without waiting on that callback to drain the queue

@@ -4,7 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use core::convert::Infallible;
 use core::future::Future;
 
 use tracing::Instrument;
@@ -168,7 +167,7 @@ impl Phase {
 }
 
 /// What [`Phase::poll`] decided, which is never to poll again
-type PollOutcome = token::PollOutcome<Infallible>;
+type PollOutcome = token::PollOutcome<!>;
 
 /// A staged transmission and how far its spans have got. It stays in the phase while its spans
 /// are written, until [`Phase::written`] commits it after the last one.

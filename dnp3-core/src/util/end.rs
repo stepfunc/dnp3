@@ -57,7 +57,7 @@ type IoRepr = std::io::ErrorKind;
 
 /// What an [`IoFault`] holds: nothing, since only `std` has I/O errors
 #[cfg(not(feature = "std"))]
-type IoRepr = core::convert::Infallible;
+type IoRepr = !;
 
 #[cfg(feature = "std")]
 impl core::fmt::Display for IoFault {

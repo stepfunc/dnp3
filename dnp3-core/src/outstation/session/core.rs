@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::driver::token::PollOutcome;
-use core::convert::Infallible;
 use core::future::Future;
 
 use tracing::Span;
@@ -227,7 +226,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> DatabaseAccess for Outstation<
 
 impl<A: OutstationApplication, D: DatabaseAccess> Role for Outstation<A, D> {
     /// every poll transmits or waits
-    type Boundary = Infallible;
+    type Boundary = !;
 }
 
 /// The span of the confirm the core awaits, if any, which what the core does for it logs in. It's
