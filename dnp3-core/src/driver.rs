@@ -34,8 +34,8 @@
 //! the queued requests with the [`EndReason`] and hands the master back; dropping it, as when the
 //! I/O loop is cancelled, ends it as [`EndReason::Shutdown`]. The outstation's `end_session()`,
 //! which has nothing to report, takes neither, and an outstation I/O loop that is dropped calls
-//! its `abandon()`. Each new connection starts with `begin_session`, which first ends a session
-//! that didn't end.
+//! its `abandon()`. Each new connection starts with `begin_session`, which on an outstation first
+//! ends a session that didn't end.
 //!
 //! [`Now`]: crate::driver::Now
 //! [`MonotonicTime`]: crate::driver::MonotonicTime

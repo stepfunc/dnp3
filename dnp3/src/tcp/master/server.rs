@@ -574,7 +574,6 @@ impl<A: MasterApplication> SessionTask<A> {
     fn run(mut self) -> impl Future<Output = ()> {
         async move {
             let result = self.serve().await;
-            // the queue drains before anything that can reach user code, including the log below
             self.session.finish().await;
             if let Some(err) = result {
                 tracing::info!("closing: {err}");

@@ -29,8 +29,11 @@ pub(crate) trait Core: Sized {
     /// The core's stack, and the span the read arm logs in
     fn parts(&mut self) -> (&mut Stack, &Span);
 
-    /// Whether the core processes what is read. Bytes read while it doesn't are discarded unparsed
-    fn online(&self) -> bool;
+    /// Whether the core processes what is read. Bytes read while it doesn't are discarded unparsed.
+    /// A core that lends its tokens only while it communicates always does
+    fn online(&self) -> bool {
+        true
+    }
 
     /// The frame the last poll offered was written at `now`. Returns true while the transmission
     /// has frames left; after its last frame, commits it.

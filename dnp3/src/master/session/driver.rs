@@ -8,23 +8,17 @@
 
 use std::convert::Infallible;
 use std::mem::DropGuard;
-use std::net::SocketAddr;
 
-use dnp3_core::decode::DecodeLevel as CoreDecodeLevel;
 use dnp3_core::driver::{EndReason, MonotonicTime, Now, Output, ReadStep, Transmit};
-use dnp3_core::master::{Complete, EmptyResponseFunction, Master, PollId};
+use dnp3_core::master::{Complete, EmptyResponseFunction, Master};
 use tokio::task::coop::consume_budget;
 
-use crate::app::Period;
 use crate::decode::{DecodeLevel, PhysDecodeLevel};
 use crate::link::EndpointAddress;
 use crate::master::messages::{MasterMsg, Message, RequestMsg};
 use crate::master::poll::PollMsg;
-use crate::master::promise::{Promise, PromiseFamily};
-use crate::master::{
-    AssociationConfig, AssociationError, FileReader, MasterApplication, PollError, ReadRequest,
-    TaskError,
-};
+use crate::master::promise::PromiseFamily;
+use crate::master::MasterApplication;
 use crate::phys::PhysLayer;
 use crate::session::io::{read_into, reply_timed_out, write_frames, write_reply};
 use crate::util::channel::RequestReceiver;
@@ -108,8 +102,9 @@ impl<A: MasterApplication> Driver<A> {
 
     /// End `session`, which stopped with `err`: fail the task in progress with it, then the queued
     /// requests, and return `err`, unless the task's callbacks requested shutdown. Then fail the
-    /// handles' queued requests before the associations', which fail with `Shutdown`, and return
-    /// the shutdown, so the connection doesn't retry
+    /// handles' queued requests before the associations', which fail with `Shutdown`, an order
+    /// that holds when this future runs to completion, and return the shutdown, so the connection
+    /// doesn't retry
     pub(super) async fn end(&mut self, session: Session<'_, A>, err: RunError) -> RunError {
         let now = self.clock.now();
         let ending = session.fail_active(err.into(), now);
@@ -251,13 +246,16 @@ impl<A: MasterApplication> Driver<A> {
     fn process(
         &mut self,
         message: Message<A>,
-        mut target: Target<'_, '_, A>,
+        target: Target<'_, '_, A>,
         now: MonotonicTime,
     ) -> Result<(), StopReason> {
         match message {
             Message::Master(msg) => self.process_master_message(msg, target, now)?,
-            Message::Request(address, request) => process_request(&mut target, address, request),
-            Message::Poll(msg) => process_poll_message(msg, &mut target, now),
+            Message::Request(address, request) => match target {
+                Target::Online(session) => process_request(session, address, request),
+                Target::Offline(master) => request.refuse(address, master.refusal(address)),
+            },
+            Message::Poll(msg) => process_poll_message(msg, target, now),
         }
         Ok(())
     }
@@ -265,7 +263,7 @@ impl<A: MasterApplication> Driver<A> {
     fn process_master_message(
         &mut self,
         msg: MasterMsg<A>,
-        mut target: Target<'_, '_, A>,
+        target: Target<'_, '_, A>,
         now: MonotonicTime,
     ) -> Result<(), StopReason> {
         match msg {
@@ -280,112 +278,88 @@ impl<A: MasterApplication> Driver<A> {
                 }
             }
             MasterMsg::AddAssociation(address, destination, config, app, promise) => {
-                promise.complete(target.add_association(address, destination, config, *app, now));
+                promise.complete(match target {
+                    Target::Offline(master) => {
+                        master.add_association(address, destination, config, *app, now)
+                    }
+                    Target::Online(session) => {
+                        session.add_association(address, destination, config, *app, now)
+                    }
+                });
             }
             MasterMsg::RemoveAssociation(address) => {
                 // the driver has no use for the application
-                target.remove_association(address);
+                match target {
+                    Target::Offline(master) => drop(master.remove_association(address)),
+                    Target::Online(session) => drop(session.remove_association(address)),
+                }
             }
             MasterMsg::SetDecodeLevel(level) => {
                 self.physical = level.physical;
-                target.set_decode_level(level.core());
+                match target {
+                    Target::Offline(master) => master.set_decode_level(level.core()),
+                    Target::Online(session) => session.set_decode_level(level.core()),
+                }
             }
             MasterMsg::GetDecodeLevel(promise) => {
-                promise.complete(Ok(DecodeLevel::from_parts(
-                    target.decode_level(),
-                    self.physical,
-                )));
+                let core = match target {
+                    Target::Offline(master) => master.decode_level(),
+                    Target::Online(session) => session.decode_level(),
+                };
+                promise.complete(Ok(DecodeLevel::from_parts(core, self.physical)));
             }
         }
         Ok(())
     }
 }
 
-/// Pass a request to the session's method for its kind, or between sessions, complete it with the
-/// master's refusal. Either completes a request it refuses, so a refusal is only logged
+/// Pass a request to the session's method for its kind. The session completes a request it
+/// refuses, so a refusal is only logged
 fn process_request<A: MasterApplication>(
-    target: &mut Target<'_, '_, A>,
+    session: &mut Session<'_, A>,
     address: EndpointAddress,
     request: RequestMsg<A>,
 ) {
     use RequestMsg as R;
     let result = match request {
-        R::Read(request, done) => target.request(address, done, |session, done| {
-            session.read(address, request, done)
-        }),
-        R::ReadWith(request, reader, done) => target.request(address, done, |session, done| {
-            session.read_with(address, request, reader, done)
-        }),
-        // a function code whose response isn't empty fails the request here, unsent, before the
-        // address is looked at, as the master would fail a request it can't encode
+        R::Read(request, done) => session.read(address, request, done),
+        R::ReadWith(request, reader, done) => session.read_with(address, request, reader, done),
+        // a function code whose response isn't empty fails the request here, unsent, once the
+        // queue admitted it, as the master would fail a request it can't encode
         R::ExpectEmptyResponse(function, request, done) => {
             match EmptyResponseFunction::try_from(function) {
-                Ok(function) => target.request(address, done, |session, done| {
-                    session.expect_empty_response(address, function, request, done)
-                }),
+                Ok(function) => session.expect_empty_response(address, function, request, done),
                 Err(err) => {
                     done.complete(Err(err));
                     Ok(())
                 }
             }
         }
-        R::Operate(mode, headers, done) => target.request(address, done, |session, done| {
-            session.operate(address, mode, headers, done)
-        }),
-        R::OperateNoAck(headers, done) => target.request(address, done, |session, done| {
-            session.operate_no_ack(address, headers, done)
-        }),
-        R::ColdRestart(done) => target.request(address, done, |session, done| {
-            session.cold_restart(address, done)
-        }),
-        R::WarmRestart(done) => target.request(address, done, |session, done| {
-            session.warm_restart(address, done)
-        }),
-        R::SynchronizeTime(procedure, done) => target.request(address, done, |session, done| {
-            session.synchronize_time(address, procedure, done)
-        }),
-        R::WriteDeadBands(headers, done) => target.request(address, done, |session, done| {
-            session.write_dead_bands(address, headers, done)
-        }),
-        R::CheckLinkStatus(done) => target.request(address, done, |session, done| {
-            session.check_link_status(address, done)
-        }),
-        R::GetFileAuthKey(credentials, done) => target.request(address, done, |session, done| {
+        R::Operate(mode, headers, done) => session.operate(address, mode, headers, done),
+        R::OperateNoAck(headers, done) => session.operate_no_ack(address, headers, done),
+        R::ColdRestart(done) => session.cold_restart(address, done),
+        R::WarmRestart(done) => session.warm_restart(address, done),
+        R::SynchronizeTime(procedure, done) => session.synchronize_time(address, procedure, done),
+        R::WriteDeadBands(headers, done) => session.write_dead_bands(address, headers, done),
+        R::CheckLinkStatus(done) => session.check_link_status(address, done),
+        R::GetFileAuthKey(credentials, done) => {
             session.get_file_auth_key(address, credentials, done)
-        }),
-        R::OpenFile(request, done) => target.request(address, done, |session, done| {
-            session.open_file(address, request, done)
-        }),
+        }
+        R::OpenFile(request, done) => session.open_file(address, request, done),
         R::WriteFileBlock(handle, block, data, done) => {
-            target.request(address, done, |session, done| {
-                session.write_file_block(address, handle, block, data, done)
-            })
+            session.write_file_block(address, handle, block, data, done)
         }
-        R::CloseFile(handle, done) => target.request(address, done, |session, done| {
-            session.close_file(address, handle, done)
-        }),
-        R::GetFileInfo(path, done) => target.request(address, done, |session, done| {
-            session.get_file_info(address, path, done)
-        }),
-        R::ReadFile(path, config, credentials, reader) => {
-            // taken out of the message, the reader is told how the read ended once, here or by
-            // the session, rather than that the master shut down
-            let mut reader = DropGuard::dismiss(reader);
-            match target {
-                Target::Online(session) => {
-                    session.read_file(address, path, config, credentials, reader)
-                }
-                Target::Offline(master) => {
-                    let err = master.refusal(address);
-                    reader.aborted(err.into());
-                    Err(err)
-                }
-            }
-        }
+        R::CloseFile(handle, done) => session.close_file(address, handle, done),
+        R::GetFileInfo(path, done) => session.get_file_info(address, path, done),
+        R::ReadFile(path, config, credentials, reader) => session.read_file(
+            address,
+            path,
+            config,
+            credentials,
+            DropGuard::dismiss(reader),
+        ),
         R::ReadDirectory(path, config, credentials, done) => {
-            target.request(address, done, |session, done| {
-                session.read_directory(address, path, config, credentials, done)
-            })
+            session.read_directory(address, path, config, credentials, done)
         }
     };
     if let Err(refused) = result {
@@ -397,21 +371,30 @@ fn process_request<A: MasterApplication>(
 /// that its message was queued, so a poll that no longer exists is only logged
 fn process_poll_message<A: MasterApplication>(
     msg: PollMsg,
-    target: &mut Target<'_, '_, A>,
+    target: Target<'_, '_, A>,
     now: MonotonicTime,
 ) {
     match msg {
-        PollMsg::Add(address, request, period, promise) => {
-            promise.complete(target.add_poll(address, request, period, now))
-        }
+        PollMsg::Add(address, request, period, promise) => promise.complete(match target {
+            Target::Offline(master) => master.add_poll(address, request, period, now),
+            Target::Online(session) => session.add_poll(address, request, period, now),
+        }),
         PollMsg::Demand(id) => {
+            let demanded = match target {
+                Target::Offline(master) => master.demand_poll(id, now),
+                Target::Online(session) => session.demand_poll(id, now),
+            };
             // the demand was only queued, so a stale handle would otherwise do nothing unseen
-            if let Err(err) = target.demand_poll(id, now) {
+            if let Err(err) = demanded {
                 tracing::warn!("{err}");
             }
         }
         PollMsg::Remove(id) => {
-            if let Err(err) = target.remove_poll(id) {
+            let removed = match target {
+                Target::Offline(master) => master.remove_poll(id),
+                Target::Online(session) => session.remove_poll(id),
+            };
+            if let Err(err) = removed {
                 tracing::debug!("{err}");
             }
         }
@@ -424,104 +407,18 @@ enum Target<'a, 'b, A: MasterApplication> {
     Online(&'b mut Session<'a, A>),
 }
 
-impl<'a, A: MasterApplication> Target<'a, '_, A> {
-    /// Make a request with `submit` during a session. Between sessions, complete `done` with the
-    /// master's refusal, which is returned
-    fn request<T, E, F>(
-        &mut self,
-        address: EndpointAddress,
-        done: Promise<Result<T, E>>,
-        submit: F,
-    ) -> Result<(), TaskError>
-    where
-        E: From<TaskError>,
-        F: FnOnce(&mut Session<'a, A>, Promise<Result<T, E>>) -> Result<(), TaskError>,
-    {
-        match self {
-            Self::Online(session) => submit(session, done),
-            Self::Offline(master) => {
-                let err = master.refusal(address);
-                done.complete(Err(err.into()));
-                Err(err)
-            }
-        }
-    }
-
-    fn add_association(
-        &mut self,
-        address: EndpointAddress,
-        destination: Option<SocketAddr>,
-        config: AssociationConfig,
-        app: A,
-        now: MonotonicTime,
-    ) -> Result<(), AssociationError> {
-        match self {
-            Self::Offline(master) => master.add_association(address, destination, config, app, now),
-            Self::Online(session) => {
-                session.add_association(address, destination, config, app, now)
-            }
-        }
-    }
-
-    fn remove_association(&mut self, address: EndpointAddress) -> Option<A> {
-        match self {
-            Self::Offline(master) => master.remove_association(address),
-            Self::Online(session) => session.remove_association(address),
-        }
-    }
-
-    fn add_poll(
-        &mut self,
-        address: EndpointAddress,
-        request: ReadRequest,
-        period: Period,
-        now: MonotonicTime,
-    ) -> Result<PollId, PollError> {
-        match self {
-            Self::Offline(master) => master.add_poll(address, request, period, now),
-            Self::Online(session) => session.add_poll(address, request, period, now),
-        }
-    }
-
-    fn demand_poll(&mut self, id: PollId, now: MonotonicTime) -> Result<(), PollError> {
-        match self {
-            Self::Offline(master) => master.demand_poll(id, now),
-            Self::Online(session) => session.demand_poll(id, now),
-        }
-    }
-
-    fn remove_poll(&mut self, id: PollId) -> Result<(), PollError> {
-        match self {
-            Self::Offline(master) => master.remove_poll(id),
-            Self::Online(session) => session.remove_poll(id),
-        }
-    }
-
-    fn set_decode_level(&mut self, level: CoreDecodeLevel) {
-        match self {
-            Self::Offline(master) => master.set_decode_level(level),
-            Self::Online(session) => session.set_decode_level(level),
-        }
-    }
-
-    fn decode_level(&self) -> CoreDecodeLevel {
-        match self {
-            Self::Offline(master) => master.decode_level(),
-            Self::Online(session) => session.decode_level(),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroUsize;
     use std::time::Duration;
 
+    use dnp3_core::decode::DecodeLevel as CoreDecodeLevel;
     use dnp3_core::master::StreamMasterSetup;
 
     use super::*;
     use crate::decode::{AppDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
     use crate::link::LinkErrorMode;
+    use crate::master::promise::Promise;
     use crate::master::tests::harness::link::{endpoint, MASTER};
     use crate::master::MasterConfig;
     use crate::util::channel::request_queue;

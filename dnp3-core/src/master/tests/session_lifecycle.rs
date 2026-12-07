@@ -21,11 +21,9 @@ use crate::master::session::core_harness::{
 };
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::*;
-use crate::master::tests::harness::{
-    startup_events, AssocInfoEvent, AssocInfoEventQueue, ReadEventQueue, TestApp, OTHER,
-};
+use crate::master::tests::harness::{AssocInfoEventQueue, ReadEventQueue, TestApp, OTHER};
 use crate::master::tests::outcomes::OUTSTATION;
-use crate::master::{CommandBuilder, CommandHeaders, CommandMode, TaskError, TaskType};
+use crate::master::{CommandBuilder, CommandHeaders, CommandMode, TaskError};
 use crate::util::end::EndReason;
 use crate::util::test_support::{named_case, Sent};
 
@@ -47,54 +45,6 @@ fn reading_with_one_queued(
     (harness, seq, [active, queued])
 }
 
-// catches a begin that drops a session it finds open, which only a forgotten one leaves, without
-// ending it: the read in progress would never be completed, the queued read would go out on the new
-// connection, and the startup (DISABLE_UNSOLICITED, the integrity poll, ENABLE_UNSOLICITED)
-// wouldn't run again for the outstation reached through it
-#[test]
-fn a_session_begun_after_a_forgotten_one_ends_that_one_first() {
-    let mut master = create_association(AssociationConfig::default());
-    let (harness, mut seq, [active, queued]) = reading_with_one_queued(&mut master);
-    harness.forget_session();
-    assert_eq!(active.take(), None);
-    assert_eq!(queued.take(), None);
-
-    let mut harness = master.begin();
-    let failed = Some(Err(TaskErrorDetail::NoConnection.into()));
-    assert_eq!(active.take(), failed);
-    assert_eq!(queued.take(), failed);
-    let first = seq.value();
-    harness.startup_procedure(&mut seq);
-    harness.read_events.pop();
-    let failure =
-        AssocInfoEvent::TaskFailure(TaskType::UserRead, TaskErrorDetail::NoConnection.into());
-    assert_eq!(
-        harness.assoc_events.pop(),
-        [vec![failure], startup_events(first)].concat()
-    );
-}
-
-// catches a dropped session that fails its task in progress without telling the application, or
-// tells it of another reason than the shutdown its requesters get
-#[test]
-fn a_dropped_session_tells_the_application_its_task_failed_as_shut_down() {
-    let mut master = create_association(AssociationConfig::default());
-    let (harness, _, [active, queued]) = reading_with_one_queued(&mut master);
-    let mut assoc_events = harness.assoc_events.clone();
-    drop(harness);
-
-    let shutdown = Some(Err(TaskErrorDetail::Shutdown.into()));
-    assert_eq!(active.take(), shutdown);
-    assert_eq!(queued.take(), shutdown);
-    assert_eq!(
-        assoc_events.pop(),
-        [AssocInfoEvent::TaskFailure(
-            TaskType::UserRead,
-            TaskErrorDetail::Shutdown.into()
-        )]
-    );
-}
-
 // catches a session whose task in progress fails with the queued requests, or whose end fails the
 // queue with the reason the task failed with rather than its own: an I/O loop whose failed task's
 // callbacks ask it to shut down couldn't fail the queue as shut down
@@ -102,7 +52,7 @@ fn a_dropped_session_tells_the_application_its_task_failed_as_shut_down() {
 fn failing_the_task_in_progress_leaves_the_queue_to_the_end_of_the_session() {
     let mut master = create_association(AssociationConfig::default());
     let (mut harness, _, [active, queued]) = reading_with_one_queued(&mut master);
-    harness.fail_active(EndReason::Disconnected);
+    let ending = harness.fail_active(EndReason::Disconnected);
     assert_eq!(
         active.take(),
         Some(Err(TaskErrorDetail::NoConnection.into()))
@@ -111,7 +61,7 @@ fn failing_the_task_in_progress_leaves_the_queue_to_the_end_of_the_session() {
     harness.expect_nothing_sent();
     assert_eq!(queued.take(), None);
 
-    harness.end_session(EndReason::Shutdown);
+    ending.end(EndReason::Shutdown, harness.time());
     assert_eq!(queued.take(), Some(Err(TaskErrorDetail::Shutdown.into())));
 }
 
@@ -584,9 +534,12 @@ fn a_poll_failed_in_progress_runs_again_one_period_after_it_failed() {
 
     // no response by 10.5 s, within the response timeout, when the connection is lost
     harness.advance(Duration::from_millis(500));
-    harness.fail_active(EndReason::Disconnected);
-    harness.end_session(EndReason::Disconnected);
-    harness.begin_session();
+    let lost = harness.time();
+    harness
+        .fail_active(EndReason::Disconnected)
+        .end(EndReason::Disconnected, lost);
+    drop(harness);
+    let mut harness = master.begin();
     harness.expect_silence_for(Duration::from_millis(9_999));
     harness.advance(Duration::from_millis(1));
     let Some(again) = harness.next_transmission() else {

@@ -157,17 +157,9 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         self.stack.level()
     }
 
-    #[cfg(test)]
-    pub(crate) fn associations(&mut self) -> &mut AssociationMap<A, S> {
-        &mut self.associations
-    }
-
     /// Start communicating once a connection is up at `now`, returning the session that runs the
-    /// master until it ends. A session left open, as only a [`Session`] or an [`Ending`] that was
-    /// forgotten rather than dropped leaves one, is ended first for [`EndReason::Disconnected`]:
-    /// its task in progress and queued requests fail with `NoConnection`, and each association
-    /// starts over. Poll deadlines and demands carry over from the session before, and the
-    /// connection starts over: what was received and the reply to it are forgotten, and the
+    /// master until it ends. Poll deadlines and demands carry over from the session before, and
+    /// the connection starts over: what was received and the reply to it are forgotten, and the
     /// transport sequence starts over.
     ///
     /// A stream connection identified by the link `identity` it received first starts with its
@@ -180,8 +172,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         identity: Option<LinkIdentity>,
         now: MonotonicTime,
     ) -> Session<'_, A, S> {
-        // a session that already ended ends again without a change
-        self.end_session(EndReason::Disconnected, now);
+        self.saw(now);
         self.stack
             .reset(identity.as_ref().map(LinkIdentity::header));
         Session {
@@ -219,11 +210,18 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         self.phase.fail(&mut self.associations, reason.into());
     }
 
-    /// End the session at `now` for `reason`: fail the task in progress, if [`Self::fail_active`]
-    /// didn't, then each association's queued requests in the order they were queued, and start
-    /// each association over for the next session. The associations and their polls stay
+    /// End the session at `now` for `reason`: fail the task in progress, then what
+    /// [`Self::finish_session`] does
     fn end_session(&mut self, reason: EndReason, now: MonotonicTime) {
         self.fail_active(reason, now);
+        self.finish_session(reason, now);
+    }
+
+    /// Finish ending the session at `now` for `reason` once its task in progress failed: fail each
+    /// association's queued requests in the order they were queued, and start each association
+    /// over for the next session. The associations and their polls stay
+    fn finish_session(&mut self, reason: EndReason, now: MonotonicTime) {
+        self.saw(now);
         self.associations.end_session(reason.into());
     }
 
@@ -309,20 +307,14 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     pub(crate) fn formatting(&self) -> (Option<(Option<usize>, Transmission)>, u8) {
         (self.phase.transmission(), self.stack.next_seq())
     }
-
-    /// The buffer a transmission's fragment is formatted into, which its frames are formatted from
-    #[cfg(test)]
-    pub(crate) fn tx_buffer(&mut self) -> &mut Buffer {
-        &mut self.tx
-    }
 }
 
 /// A master's communication session, from [`Master::begin_session`] until it ends
 ///
 /// It runs the master: [`Self::poll`] returns the tokens for its reads and writes, the user
 /// requests go through it, and so can the master's own methods. It ends in one of three ways, each
-/// of which fails the task in progress and then the queued requests, in the order they were
-/// queued:
+/// of which fails the task in progress and then the queued requests, first in first out within
+/// each association, the associations in the order of their addresses:
 ///
 /// - [`Self::end`] with the reason the connection is gone, such as
 ///   [`EndReason::Disconnected`] for a peer that went away, handing the master back for the next
@@ -332,7 +324,10 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
 ///   callbacks did.
 /// - Dropping it, the fallback for an I/O loop that is cancelled, such as one whose future is
 ///   dropped: the session ends as [`EndReason::Shutdown`] at the latest time any call passed the
-///   master. The master can begin another session afterwards.
+///   master. The master can begin another session afterwards. A task whose input was being
+///   handled when the loop was cancelled, its future awaiting an application callback, left the
+///   master with that future: its requester learns how it ended only from its sink being dropped,
+///   and the application isn't told it failed.
 ///
 /// A loop that runs the master on its own, between sessions and during them, holds one or the
 /// other:
@@ -691,14 +686,14 @@ impl<A: MasterApplication, S: Completions> Session<'_, A, S> {
         self.guard.formatting()
     }
 
-    /// [`Master::tx_buffer`]
+    /// The buffer a transmission's fragment is formatted into, which its frames are formatted from
     pub(crate) fn tx_buffer(&mut self) -> &mut Buffer {
-        self.master().tx_buffer()
+        &mut self.master().tx
     }
 
-    /// [`Master::associations`]
+    /// The master's associations
     pub(crate) fn associations(&mut self) -> &mut AssociationMap<A, S> {
-        self.master().associations()
+        &mut self.master().associations
     }
 }
 
@@ -708,7 +703,7 @@ impl<'a, A: MasterApplication, S: Completions> Ending<'a, A, S> {
     /// master, whose associations and polls stay
     pub fn end(self, reason: EndReason, now: MonotonicTime) -> &'a mut Master<A, S> {
         let master = DropGuard::dismiss(self.guard);
-        master.end_session(reason, now);
+        master.finish_session(reason, now);
         master
     }
 }
@@ -733,11 +728,6 @@ impl<A: MasterApplication, S: Completions> Core for Master<A, S> {
     /// The read arm logs in the span of the task in progress, if any
     fn parts(&mut self) -> (&mut Stack, &Span) {
         (&mut self.stack, self.phase.span())
-    }
-
-    /// A master lends the tokens only through a [`Session`], so it always processes what is read
-    fn online(&self) -> bool {
-        true
     }
 
     /// After the last frame of a transmission, commit it, which starts the wait for a response,

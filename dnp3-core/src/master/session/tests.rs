@@ -18,7 +18,6 @@ use alloc::rc::Rc;
 use core::cell::Cell;
 use core::future::Future;
 use core::marker::PhantomData;
-use core::mem::ManuallyDrop;
 use core::num::{NonZeroU16, NonZeroUsize};
 use core::pin::pin;
 use core::task::Poll;
@@ -1112,7 +1111,8 @@ enum Event {
     /// the end of a read's fragment
     Fragment,
     Success(TaskType),
-    Fail(TaskType),
+    /// the application was told the task failed with this error
+    Fail(TaskType, TaskErrorDetail),
     /// the requester with this name was told whether its request succeeded
     Completed(&'static str, bool),
     /// the requester with this name was told its request failed with this error
@@ -1216,8 +1216,8 @@ impl<F: FileReader> MasterApplication for Logged<F> {
         self.0.push(Event::Success(task_type));
     }
 
-    fn on_task_fail(&mut self, task_type: TaskType, _error: TaskError) {
-        self.0.push(Event::Fail(task_type));
+    fn on_task_fail(&mut self, task_type: TaskType, error: TaskError) {
+        self.0.push(Event::Fail(task_type, error.0));
     }
 }
 
@@ -1284,7 +1284,7 @@ fn a_read_that_times_out_completes_before_its_failure_is_reported() {
         [
             Event::Start(TaskType::UserRead),
             Event::Completed("read", false),
-            Event::Fail(TaskType::UserRead)
+            Event::Fail(TaskType::UserRead, TaskErrorDetail::ResponseTimeout)
         ]
     );
 }
@@ -1336,7 +1336,7 @@ fn a_restart_that_times_out_completes_before_its_failure_is_reported() {
         [
             Event::Start(TaskType::Restart),
             Event::Completed("restart", false),
-            Event::Fail(TaskType::Restart)
+            Event::Fail(TaskType::Restart, TaskErrorDetail::ResponseTimeout)
         ]
     );
 }
@@ -1567,7 +1567,7 @@ fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next
         log.take(),
         [
             Event::Failed("active", TaskErrorDetail::Disabled),
-            Event::Fail(TaskType::UserRead),
+            Event::Fail(TaskType::UserRead, TaskErrorDetail::Disabled),
             Event::Failed("first", TaskErrorDetail::Disabled),
             Event::Failed("second", TaskErrorDetail::Disabled),
         ]
@@ -1636,7 +1636,8 @@ fn logged_reader_core(log: &Log) -> Master<Logged<LoggedReader>, TestCompletions
 
 // catches a dropped session that leaves its work for the next session, which would fail it for
 // `NoConnection`, or reports it to no one: the requester of the task in progress would see its sink
-// dropped, the application wouldn't hear that the task it started ended, or would hear twice, the
+// dropped, the application wouldn't hear that the task it started ended, would hear twice, or of
+// another reason than the shutdown its requesters get, the
 // queued requests would fail out of order, and a file read's reader would never be told how it
 // ended, or would be told twice. With a read in progress, and with a file read in progress
 #[test]
@@ -1668,13 +1669,13 @@ fn dropping_a_session_fails_its_work_as_shut_down() {
         let expected = if file_first {
             vec![
                 Event::Aborted("file", file_shutdown),
-                Event::Fail(TaskType::FileRead),
+                Event::Fail(TaskType::FileRead, shutdown),
                 Event::Failed("queued", shutdown),
             ]
         } else {
             vec![
                 Event::Failed("read", shutdown),
-                Event::Fail(TaskType::UserRead),
+                Event::Fail(TaskType::UserRead, shutdown),
                 Event::Aborted("file", file_shutdown),
                 Event::Failed("queued", shutdown),
             ]
@@ -1708,7 +1709,7 @@ fn dropping_an_ending_session_fails_the_queue_as_shut_down() {
         log.take(),
         [
             Event::Failed("active", TaskErrorDetail::NoConnection),
-            Event::Fail(TaskType::UserRead),
+            Event::Fail(TaskType::UserRead, TaskErrorDetail::NoConnection),
         ]
     );
     drop(ending);
@@ -2331,32 +2332,6 @@ fn a_session_that_ends_mid_request_fails_it_and_the_next_session_starts_over() {
 
     let resumed = after(Duration::from_secs(1));
     let mut session = master.begin_session(None, resumed.monotonic);
-    let _rx = queue_forty_crobs(&mut session);
-    let (first, _) = write_frame(&mut session, resumed);
-    // FIR with sequence 0
-    assert_eq!(transport_header(&first), 0x40);
-    assert_eq!(
-        session.formatting(),
-        (Some((FORTY_CROBS, Transmission::Next(249))), 1)
-    );
-}
-
-// catches a session start that keeps a request left partly written by a session that was
-// forgotten rather than ended, so the new session would go on with its remaining frames
-#[test]
-fn a_session_started_after_one_forgotten_mid_request_drops_it_and_starts_over() {
-    let _bound = WallClockBound::new();
-    let mut master = multi_frame_core(null());
-    let mut session = master.begin_session(None, START.monotonic);
-    let _dropped = queue_forty_crobs(&mut session);
-    assert!(write_frame(&mut session, START).1);
-    // left undropped, as a leaked session is
-    let _forgotten = ManuallyDrop::new(session);
-
-    let resumed = after(Duration::from_secs(1));
-    let mut session = master.begin_session(None, resumed.monotonic);
-    assert_eq!(session.formatting(), (None, 0));
-
     let _rx = queue_forty_crobs(&mut session);
     let (first, _) = write_frame(&mut session, resumed);
     // FIR with sequence 0

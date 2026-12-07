@@ -23,7 +23,7 @@ use crate::master::{
 };
 use crate::master::{AssociationError, CommandError, TaskError, TimeSyncError};
 use crate::util::lifecycle::Enabled;
-use dnp3_core::master::OpenFileRequest;
+use dnp3_core::master::{Complete, EmptyResponseFunction, OpenFileRequest};
 
 /// Messages sent from the handles to the master task via an mpsc.
 pub(crate) enum Message<A: MasterApplication> {
@@ -109,6 +109,42 @@ pub(crate) enum RequestMsg<A: MasterApplication> {
 pub(crate) type Queued<T> = DropGuard<T, fn(T)>;
 
 impl<A: MasterApplication> RequestMsg<A> {
+    /// Complete the request to the association with `address` with `err`, the refusal of a master
+    /// without a session, unless its function code can't expect an empty response, which fails it
+    /// first, as the request it can't encode. A file read's reader is told once. Logged as a
+    /// refusal during a session is, and a read as its failure
+    pub(crate) fn refuse(self, address: EndpointAddress, err: TaskError) {
+        use RequestMsg as R;
+        match self {
+            R::ExpectEmptyResponse(function, _, done) => {
+                if let Err(invalid) = EmptyResponseFunction::try_from(function) {
+                    done.complete(Err(invalid));
+                    return;
+                }
+                done.complete(Err(err));
+            }
+            R::Read(_, done) | R::ReadWith(_, _, done) => {
+                tracing::warn!("read failed: {err}");
+                done.complete(Err(err));
+            }
+            R::OperateNoAck(_, done) | R::WriteDeadBands(_, done) | R::CheckLinkStatus(done) => {
+                done.complete(Err(err))
+            }
+            R::ColdRestart(done) | R::WarmRestart(done) => done.complete(Err(err)),
+            R::Operate(_, _, done) => done.complete(Err(err.into())),
+            R::SynchronizeTime(_, done) => done.complete(Err(err.into())),
+            R::GetFileAuthKey(_, done) => done.complete(Err(err.into())),
+            R::OpenFile(_, done) => done.complete(Err(err.into())),
+            R::WriteFileBlock(_, _, _, done) | R::CloseFile(_, done) => {
+                done.complete(Err(err.into()))
+            }
+            R::GetFileInfo(_, done) => done.complete(Err(err.into())),
+            R::ReadFile(_, _, _, reader) => DropGuard::dismiss(reader).aborted(err.into()),
+            R::ReadDirectory(_, _, _, done) => done.complete(Err(err.into())),
+        }
+        tracing::debug!("refused a request to {address}: {err}");
+    }
+
     /// A read of the file at `path` into `reader`, boxed, so a large reader doesn't make every
     /// message larger
     pub(crate) fn read_file(

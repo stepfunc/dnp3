@@ -103,7 +103,8 @@ pub enum TaskErrorKind {
     WriteError,
     /// The association was removed, or doesn't exist
     AssociationRemoved,
-    /// The master has shut down
+    /// The master has shut down, or its session was dropped, as when the I/O loop running it was
+    /// cancelled, after which the master can begin another session
     Shutdown,
     /// The request's data can't be encoded
     BadEncoding,

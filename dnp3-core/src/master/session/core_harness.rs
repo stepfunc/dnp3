@@ -10,7 +10,8 @@
 //! [`TestApp`], and a [`MasterHarness`] borrows it for a session, as an I/O loop does. The harness
 //! makes requests by calling the session's request methods, each with a sink whose result the test
 //! reads from a [`Slot`]. Tests may add more associations and make requests of them through
-//! [`MasterHarness::association`], and end the session and begin another. After every step the
+//! [`MasterHarness::association`], and end the session, after which the next harness begins another.
+//! After every step the
 //! harness polls the session until the core waits, recording what the core transmits, in order,
 //! with its destination and the time it was sent. So a test sees every request, confirm and completion a step causes as soon as the step
 //! returns, and examines everything the master sent before the harness drops.
@@ -46,7 +47,6 @@ use crate::master::OpenMode;
 use crate::master::PollError;
 use crate::master::StreamMasterSetup;
 use alloc::collections::VecDeque;
-use core::mem::ManuallyDrop;
 use core::pin::pin;
 use core::time::Duration;
 
@@ -207,8 +207,9 @@ impl TestMaster {
     /// from the last harness's time, run until it waits, so whatever the master sends at startup
     /// is there to expect
     pub(crate) fn begin(&mut self) -> MasterHarness<'_> {
+        let session = self.core.begin_session(None, at(self.elapsed).monotonic);
         let mut harness = MasterHarness {
-            link: Some(Link::Offline(&mut self.core)),
+            session: Some(session),
             read_events: self.read_events.clone(),
             assoc_events: self.assoc_events.clone(),
             address: OUTSTATION,
@@ -217,7 +218,7 @@ impl TestMaster {
             deadline: None,
             sent: VecDeque::new(),
         };
-        harness.begin_session();
+        harness.run_until_idle(&mut Progress::new("begin"));
         harness
     }
 
@@ -241,20 +242,10 @@ impl TestMaster {
     }
 }
 
-/// What a harness holds of the master it borrows
-enum Link<'a> {
-    /// the session that runs it
-    Online(TestSession<'a>),
-    /// the session, whose task in progress failed, until it ends
-    Ending(Ending<'a, TestApp, TestCompletions>),
-    /// the master between sessions
-    Offline(&'a mut TestCore),
-}
-
 /// A session of a [`TestMaster`] and its test clock
 pub(crate) struct MasterHarness<'a> {
-    /// what the harness holds of the master, which a step that changes it takes out
-    link: Option<Link<'a>>,
+    /// the session, until a step ends it
+    session: Option<TestSession<'a>>,
     /// the association's read callbacks
     pub(crate) read_events: ReadEventQueue,
     /// the association's diagnostic callbacks
@@ -567,50 +558,26 @@ impl<'a> MasterHarness<'a> {
     // ---------- steps ----------
 
     /// End the session for `reason`, as the I/O loop does when communication is disabled or the
-    /// connection is lost, after failing its task in progress if [`Self::fail_active`] did
+    /// connection is lost. What the session's end fails stays for the test to examine
     pub(crate) fn end_session(&mut self, reason: EndReason) {
-        let now = self.now().monotonic;
-        let master = match self.link.take() {
-            Some(Link::Online(session)) => session.end(reason, now),
-            Some(Link::Ending(ending)) => ending.end(reason, now),
-            Some(Link::Offline(_)) | None => panic!("no session to end"),
-        };
-        self.link = Some(Link::Offline(master));
-        self.deadline = None;
+        let now = self.time();
+        self.take_session().end(reason, now);
     }
 
     /// Fail the task in progress for `reason`, as the I/O loop does before it checks for a
-    /// shutdown, leaving the session to end
-    pub(crate) fn fail_active(&mut self, reason: EndReason) {
-        let now = self.now().monotonic;
-        let Some(Link::Online(session)) = self.link.take() else {
-            panic!("no session to fail the task of");
-        };
-        self.link = Some(Link::Ending(session.fail_active(reason, now)));
+    /// shutdown, returning the session's ending for the test to end
+    pub(crate) fn fail_active(
+        &mut self,
+        reason: EndReason,
+    ) -> Ending<'a, TestApp, TestCompletions> {
+        let now = self.time();
+        self.take_session().fail_active(reason, now)
+    }
+
+    /// The session, which leaves nothing for the harness to poll
+    fn take_session(&mut self) -> TestSession<'a> {
         self.deadline = None;
-    }
-
-    /// Forget the session without ending it, as only a caller that leaks it can, then drop the
-    /// harness, leaving the session for the master's next to end
-    pub(crate) fn forget_session(mut self) {
-        let Some(Link::Online(session)) = self.link.take() else {
-            panic!("no session to forget");
-        };
-        // left undropped, as a leaked session is
-        let _forgotten = ManuallyDrop::new(session);
-    }
-
-    /// Begin a session on a new connection after the last ended, then run the core until it
-    /// waits, so whatever it sends at the start is there to expect
-    pub(crate) fn begin_session(&mut self) {
-        let Some(Link::Offline(master)) = self.link.take() else {
-            panic!("a session is open");
-        };
-        self.link = Some(Link::Online(
-            master.begin_session(None, self.now().monotonic),
-        ));
-        self.seq = TransportSequence::default();
-        self.run_until_idle(&mut Progress::new("begin_session"));
+        self.session.take().expect("no session is open")
     }
 
     /// Hand the core `response` from the association's outstation, then run it until it waits
@@ -776,13 +743,18 @@ impl<'a> MasterHarness<'a> {
         at(self.elapsed())
     }
 
+    /// The time on the test clock, for the master's calls that take no wall time
+    pub(crate) fn time(&self) -> MonotonicTime {
+        self.now().monotonic
+    }
+
     /// Poll the session, recording each transmission and reporting each of its frames written at
     /// the time on the clock then, until the core waits for a deadline not yet due, or none.
     /// Without a session, there is nothing to poll or wait for
     fn run_until_idle(&mut self, progress: &mut Progress) {
         loop {
             let now = self.now();
-            let Some(Link::Online(session)) = &mut self.link else {
+            let Some(session) = &mut self.session else {
                 self.deadline = None;
                 return;
             };
@@ -895,10 +867,7 @@ impl<'a> MasterHarness<'a> {
 
     /// The session, which must be open
     fn session(&mut self) -> &mut TestSession<'a> {
-        let Some(Link::Online(session)) = &mut self.link else {
-            panic!("no session is open");
-        };
-        session
+        self.session.as_mut().expect("no session is open")
     }
 }
 

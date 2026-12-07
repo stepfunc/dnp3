@@ -58,10 +58,13 @@ impl<A: MasterApplication> MasterTask<A> {
     /// Run a session of the master until an error or shutdown occurs, then end it: the task in
     /// progress fails with what stopped it, and the queued requests do too, unless the task's
     /// callbacks requested shutdown. Then the handles' queued requests fail first, and the
-    /// associations' with `Shutdown`. A connection identified by the link `identity` it received
-    /// first starts with its header.
+    /// associations' with `Shutdown`, an order that holds when this future runs to completion. A
+    /// connection identified by the link `identity` it received first starts with its header.
     ///
-    /// Dropping this future ends the session as shut down, as dropping the core's session does.
+    /// Dropping this future ends the session as shut down, as dropping the core's session does,
+    /// except for a task whose input is being handled, its future awaiting an application
+    /// callback: that future goes with it, so its requester is told only by its promise being
+    /// dropped, and the application isn't told the task failed.
     pub(crate) async fn run(
         &mut self,
         io: &mut PhysLayer,
@@ -90,9 +93,6 @@ impl<A: MasterApplication> MasterTask<A> {
 
     /// End the task for good: drain the request queue, so every queued request fails. Between
     /// sessions the associations have none queued
-    ///
-    /// Callers run nothing that can reach user code, including logging, between the session
-    /// stopping with `Shutdown` and this call.
     pub(crate) async fn finish(self) {
         self.driver.close_and_drain().await;
     }

@@ -389,3 +389,41 @@ fn a_session_start_forgets_an_owed_ack_the_request_it_holds_and_part_of_a_frame(
     core.begin_session(Some(MASTER));
     reads_only_new_frames(&mut core);
 }
+
+// catches a read arm that keeps what it reads between sessions: a link status request or a link
+// reset would get a reply, and a malformed frame would close the connection, before any session
+// began on it
+#[test]
+fn between_sessions_the_read_arm_reads_and_discards_without_replying_or_closing() {
+    let _bound = WallClockBound::new();
+    let now = at(Duration::ZERO);
+    let mut core = new_core(&base_config(), STREAM);
+    core.end_session();
+    let mut malformed = from_master(REQUEST_LINK_STATUS);
+    // the header's CRC
+    malformed[9] ^= 0xFF;
+
+    let Output::Wait { mut read, .. } = core.poll(now) else {
+        panic!("expected the read arm");
+    };
+    for bytes in [
+        from_master(REQUEST_LINK_STATUS),
+        from_master(RESET_LINK_STATES),
+        malformed,
+    ] {
+        let ReadStep::Read {
+            read: mut token, ..
+        } = read.step()
+        else {
+            panic!("expected only reads");
+        };
+        let count = token
+            .space()
+            .iter_mut()
+            .zip(&bytes)
+            .map(|(dest, src)| *dest = *src)
+            .count();
+        read = token.received(count, PhysAddr::NONE);
+    }
+    assert!(matches!(read.step(), ReadStep::Read { .. }));
+}
