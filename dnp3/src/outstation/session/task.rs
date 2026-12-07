@@ -4,8 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::outstation::database::DatabaseHandle;
 use crate::outstation::database::SilentDatabase;
-use crate::outstation::DatabaseHandle;
 use crate::outstation::OutstationApplication;
 use crate::outstation::OutstationConfig;
 use dnp3_core::driver::Input;
