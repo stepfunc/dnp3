@@ -197,7 +197,7 @@ impl<A: MasterApplication> Driver<A> {
                 // deadline. A dropped read loses nothing: what was read stays in the core
                 ReadStep::Read { read, .. } => tokio::select! {
                     biased;
-                    res = self.messages.receive() => return Ok(Some(res.map_err(StopReason::from)?)),
+                    res = self.messages.receive() => return Ok(Some(res?)),
                     _ = self.clock.sleep_until(deadline) => return Ok(None),
                     res = read_into(io, level, read) => res?,
                 },
