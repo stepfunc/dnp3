@@ -6,9 +6,9 @@
 
 pub use app_enums::*;
 pub use buffer_size::*;
-pub use event_classes::EventClasses;
+pub use event_classes::*;
 pub use file::*;
-pub use freeze_interval::FreezeInterval;
+pub use freeze_interval::*;
 pub use header::*;
 pub(crate) use parse_error::*;
 pub use period::*;
@@ -22,7 +22,7 @@ pub use variations::Variation;
 /// Types used for making binary and analog output control requests
 pub mod control {
     pub use super::control_enums::*;
-    pub use super::control_types::ControlCode;
+    pub use super::control_types::*;
     pub use super::variations::{Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4};
 }
 

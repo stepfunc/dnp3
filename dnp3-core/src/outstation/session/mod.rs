@@ -29,4 +29,4 @@ mod tests;
 mod unsolicited;
 mod write;
 
-pub use self::core::Outstation;
+pub use self::core::*;

@@ -31,8 +31,8 @@ pub(crate) use g70v6::*;
 pub(crate) use g70v7::*;
 pub(crate) use g70v8::*;
 
-pub(crate) use error::ReadError;
+pub(crate) use error::*;
 use fields::{byte_length, format_auth_key};
-pub use file_type::FileType;
+pub use file_type::*;
 pub use permissions::*;
-pub use status::FileStatus;
+pub use status::*;

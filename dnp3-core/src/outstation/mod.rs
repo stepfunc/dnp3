@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 pub use config::*;
-pub use session::Outstation;
+pub use session::*;
 pub use traits::*;
 
 /// database API to add/remove/update values
