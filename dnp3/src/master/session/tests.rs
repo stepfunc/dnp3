@@ -5,30 +5,33 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! The master's Tokio driver at the byte level: how it races a link-layer reply, the response
-//! timeout and a shutdown, what goes before the header that identified a connection, and how a
-//! ready handle queue shares the runtime
+//! timeout and a shutdown, that a stop requested from a callback goes before the next poll, what
+//! goes before the header that identified a connection, and how a ready handle queue shares the
+//! runtime
 
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dnp3_core::driver::{LinkIdentity, PhysAddr};
+use dnp3_core::driver::{EndReason, LinkIdentity, PhysAddr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::task::JoinHandle;
 
 use super::task::MasterTask;
-use crate::app::Variation;
+use crate::app::{ResponseHeader, Variation};
 use crate::decode::DecodeLevel;
 use crate::link::LinkErrorMode;
 use crate::master::messages::{MasterMsg, Message, RequestMsg};
 use crate::master::promise::Promise;
+use crate::master::tests::harness::ended_by;
 use crate::master::tests::harness::link::{endpoint, request_segment, MASTER, OUTSTATION};
 use crate::master::tests::harness::requests::{class_0, class_0_request, disable_unsol_request};
 use crate::master::{
-    AssociationConfig, MasterChannel, MasterChannelConfig, MasterConfig, ReadRequest, TaskError,
+    AssociationConfig, MasterApplication, MasterChannel, MasterChannelConfig, MasterConfig,
+    NoReader, ReadHandler, ReadRequest, ReadType, TaskError, TaskType,
 };
 use crate::phys::PhysLayer;
 use crate::util::channel::{request_queue, RequestSender};
@@ -152,6 +155,77 @@ async fn a_stalled_reply_is_cancelled_by_a_shutdown() {
             stopped.unwrap().unwrap(),
             RunError::Stop(StopReason::Shutdown)
         );
+    })
+    .await;
+}
+
+/// Takes 6 s over each fragment it's given, then disables its master, and records how each of its
+/// tasks failed
+struct SlowDisable {
+    channel: Arc<Mutex<Option<MasterChannel<SlowDisable>>>>,
+    failures: Arc<Mutex<Vec<TaskError>>>,
+}
+
+impl ReadHandler for SlowDisable {
+    async fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) {
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        let channel = self.channel.lock().unwrap().take();
+        if let Some(channel) = channel {
+            channel.disable().await.unwrap();
+        }
+    }
+}
+
+impl MasterApplication for SlowDisable {
+    type RequestReader = NoReader;
+    type FileReader = NoReader;
+
+    fn on_task_fail(&mut self, _task_type: TaskType, error: TaskError) {
+        self.failures.lock().unwrap().push(error);
+    }
+}
+
+// catches a step that polls the master before it takes a queued disable: a response timeout that
+// passed while the application handled an unsolicited response would fail the READ as a timeout,
+// and tell the application so, after it disabled the master
+#[tokio::test(start_paused = true)]
+async fn a_disable_requested_while_handling_input_goes_before_a_response_timeout_that_passed() {
+    watchdog(async {
+        let config = config();
+        let (channel, messages) = MasterChannel::create(config.request_queue_size);
+        let mut task = MasterTask::new(Enabled::Yes, LinkErrorMode::Close, config, messages);
+        let (mut io, mut peer) = connection(1024);
+        let driver = tokio::spawn(async move { task.run(&mut io, None).await });
+        let failures = Arc::new(Mutex::new(Vec::new()));
+        let app = SlowDisable {
+            channel: Arc::new(Mutex::new(Some(channel.clone()))),
+            failures: failures.clone(),
+        };
+        let association = channel
+            .add_association(endpoint(OUTSTATION), quiet(), app)
+            .await
+            .unwrap();
+        let read = tokio::spawn(async move { association.read(class_0()).await });
+
+        // the READ goes out, and would time out 5 s later
+        let request = request_segment(OUTSTATION, true, true, 0, &class_0_request(0));
+        let mut received = vec![0; request.len()];
+        peer.read_exact(&mut received).await.unwrap();
+        assert_eq!(received, request);
+        // a null unsolicited response, whose handling takes 6 s and then disables the master
+        let unsolicited = segment_frame(
+            0x44,
+            MASTER,
+            OUTSTATION,
+            transport_header(true, true, 0),
+            &[0xD0, 0x82, 0x00, 0x00],
+        );
+        peer.write_all(&unsolicited).await.unwrap();
+
+        assert_eq!(driver.await.unwrap(), RunError::Stop(StopReason::Disable));
+        let disabled = ended_by(EndReason::Disabled);
+        assert_eq!(read.await.unwrap(), Err(disabled));
+        assert_eq!(*failures.lock().unwrap(), [disabled]);
     })
     .await;
 }
