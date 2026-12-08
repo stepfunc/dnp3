@@ -136,8 +136,8 @@ impl<A: MasterApplication> Driver<A> {
             // with, doesn't include the time taken to parse it
             Action::Input { input, .. } => input.handle(self.clock.read()).await,
             Action::Wait { read, deadline, .. } => {
-                // the next poll runs what was due, or processes what was read
-                if let Wake::Message(message) = self.read(io, read, deadline).await? {
+                // otherwise the next poll runs what was due, or processes what was read
+                if let Some(message) = self.read(io, read, deadline).await? {
                     self.process(message, Target::Online(session))?;
                 }
             }
@@ -147,22 +147,23 @@ impl<A: MasterApplication> Driver<A> {
     }
 
     /// Read into the space `read` lends and tell the master what was read, unless a handle
-    /// message, and with it a shutdown, or the deadline comes first. Biased, so a message wins
-    /// over the deadline, and either over a read. A dropped read loses nothing: what was read
-    /// stays in the core
+    /// message, and with it a shutdown, or the deadline comes first. Returns the message, to
+    /// process once the read no longer borrows the session, or nothing after a read or the
+    /// deadline. Biased, so a message wins over the deadline, and either over a read. A dropped
+    /// read loses nothing: what was read stays in the core
     async fn read(
         &mut self,
         io: &mut PhysLayer,
         read: Read<'_, Core<A>>,
         deadline: Option<MonotonicTime>,
-    ) -> Result<Wake<A>, RunError> {
+    ) -> Result<Option<Message<A>>, RunError> {
         tokio::select! {
             biased;
-            res = self.messages.receive() => Ok(Wake::Message(res?)),
-            _ = self.clock.sleep_until(deadline) => Ok(Wake::Deadline),
+            res = self.messages.receive() => Ok(Some(res?)),
+            _ = self.clock.sleep_until(deadline) => Ok(None),
             res = read_into(io, self.physical, read) => {
                 res?;
-                Ok(Wake::Read)
+                Ok(None)
             }
         }
     }
@@ -331,16 +332,6 @@ fn process_poll_message<A: MasterApplication>(
             }
         }
     }
-}
-
-/// What ended a read
-enum Wake<A: MasterApplication> {
-    /// a handle's message, to process once the read no longer borrows the session
-    Message(Message<A>),
-    /// the deadline the session gave passed
-    Deadline,
-    /// bytes were read, which the next poll processes
-    Read,
 }
 
 /// What a handle message reaches: the master between sessions, or the session that runs it

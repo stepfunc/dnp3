@@ -32,10 +32,9 @@ impl TokioClock {
 
     /// Convert a [`MonotonicTime`] into a [`tokio::time::Instant`] sleep deadline.
     ///
-    /// A deadline that has passed keeps its own instant: Tokio rounds a sleep up to the next
-    /// millisecond, so a sleep until `now` could keep losing a select to other ready events, where
-    /// a sleep until a past instant is ready at once. A future deadline clamps excessively large
-    /// delays so it can always be represented.
+    /// A deadline that has passed keeps its own instant, though [`Self::sleep_until`] doesn't
+    /// sleep for one. A future deadline clamps excessively large delays so it can always be
+    /// represented.
     pub(crate) fn to_tokio_instant(self, target: MonotonicTime) -> tokio::time::Instant {
         let now = tokio::time::Instant::now();
         let remaining = target
@@ -47,9 +46,12 @@ impl TokioClock {
         crate::util::deadline::deadline(now, remaining)
     }
 
-    /// Sleep until `deadline`, or stay pending forever when `deadline` is `None`.
+    /// Sleep until `deadline`, or stay pending forever when `deadline` is `None`. A deadline
+    /// already reached returns at once, without a sleep: Tokio rounds one up to its next
+    /// millisecond, so a core waiting until the time it was polled at would wait a tick
     pub(crate) async fn sleep_until(self, deadline: Option<MonotonicTime>) {
         match deadline {
+            Some(target) if target <= self.now() => {}
             Some(target) => tokio::time::sleep_until(self.to_tokio_instant(target)).await,
             None => std::future::pending().await,
         }
@@ -150,6 +152,20 @@ mod tests {
             clock.to_tokio_instant(target),
             tokio_now.checked_add(delay).unwrap()
         );
+    }
+
+    // catches a sleep until a deadline already reached that is given to Tokio, which rounds it
+    // up to its next millisecond: a core that waits until the time it was polled at, to be
+    // polled again at once, would wait a tick each time
+    #[tokio::test(start_paused = true)]
+    async fn sleeping_until_a_deadline_already_reached_takes_no_time() {
+        let clock = TokioClock::new();
+        tokio::time::advance(Duration::from_micros(250)).await;
+        let now = clock.now();
+
+        clock.sleep_until(Some(now)).await;
+
+        assert_eq!(clock.now(), now);
     }
 
     // catches a Tokio clock without the system time, which fails every time sync of the master

@@ -2007,7 +2007,8 @@ fn a_dropped_middle_frame_is_offered_again_and_the_response_timer_starts_after_t
 }
 
 // catches a command without acknowledgement completed by the write of its first frame, or by
-// the poll that offers its last frame instead of that frame's write
+// the poll that offers its last frame instead of that frame's write; and one after which the
+// master waits more than once, or not at all, before it runs the scheduler
 #[test]
 fn a_command_without_acknowledgement_completes_once_its_last_frame_is_written() {
     let _bound = WallClockBound::new();
@@ -2028,7 +2029,35 @@ fn a_command_without_acknowledgement_completes_once_its_last_frame_is_written() 
     assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
     assert!(commit(last, START).is_none());
     assert_eq!(rx.try_recv(), Ok(Ok(())));
+    assert_eq!(poll(&mut session, START), due(START));
     assert_eq!(poll(&mut session, START), Polled::Wait(None));
+}
+
+// catches a command completed by its write that leaves the next poll to start the next task at
+// once: I/O code takes what its application asks for where it waits, so a run of such commands
+// would let nothing in between them, such as a request to disable communication
+#[test]
+fn a_command_completed_by_its_write_is_followed_by_a_wait_before_the_next_task() {
+    let _bound = WallClockBound::new();
+    let mut master = core(null());
+    let mut session = master.begin_session(None);
+    let mut queue = || {
+        let (promise, rx) = test_result();
+        let headers =
+            CommandBuilder::single_header_u16(Group12Var1::from_op_type(OpType::LatchOn), 3);
+        session
+            .operate_no_ack(OUTSTATION, headers, promise)
+            .unwrap();
+        rx
+    };
+    let (first, second) = (queue(), queue());
+
+    send(&mut session, START);
+    assert_eq!(first.try_recv(), Ok(Ok(())));
+    assert_eq!(poll(&mut session, START), due(START));
+    assert_eq!(second.try_recv(), Err(TryRecvError::Empty));
+    send(&mut session, START);
+    assert_eq!(second.try_recv(), Ok(Ok(())));
 }
 
 // catches a collector whose frame budget is what the default transmit buffer holds, which would

@@ -61,7 +61,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     /// The span of the task the phase holds, or none
     pub(super) fn span(&self) -> &Span {
         match &self.state {
-            State::Idle => &NO_TASK,
+            State::Idle | State::Sent => &NO_TASK,
             State::Waiting(_, span) | State::Staged(_, span) | State::Sending(_, span) => span,
         }
     }
@@ -69,7 +69,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     /// Fail the task with `err`, wherever the phase holds it, ending its span with it
     pub(super) fn fail(&mut self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self.take() {
-            State::Idle => {}
+            State::Idle | State::Sent => {}
             State::Waiting(waiting, _) => waiting.fail(associations, err),
             State::Staged(staged, _) => staged.fail(associations, err),
             State::Sending(sending, _) => sending.tx.fail(associations, err),
@@ -102,6 +102,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
                 Settled::Dropped(next) => next.with(span),
             },
             State::Idle => State::Idle,
+            State::Sent => State::Sent,
         };
         self.state = state.without_task_span();
     }
@@ -112,7 +113,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     pub(super) fn transmission(&self) -> Option<(Option<usize>, Transmission)> {
         match &self.state {
             State::Sending(sending, _) => Some((sending.fragment_len, sending.frames)),
-            State::Idle | State::Waiting(..) | State::Staged(..) => None,
+            State::Idle | State::Sent | State::Waiting(..) | State::Staged(..) => None,
         }
     }
 
@@ -122,7 +123,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         match &self.state {
             State::Idle => associations.next_due(),
             State::Waiting(waiting, _) => Some(waiting.deadline().at),
-            State::Staged(..) | State::Sending(..) => None,
+            State::Sent | State::Staged(..) | State::Sending(..) => None,
         }
     }
 
@@ -138,7 +139,8 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     /// A task that fails here, and a time sync that fails to start, ran the application's
     /// callbacks, so nothing is scheduled after them at a time from before them: the poll returns
     /// a wait that ends at the time the master was entered at, for the next poll to go on with
-    /// the time it brings.
+    /// the time it brings. So does the poll after a command that completed when it was written,
+    /// before the scheduler starts the next task.
     ///
     /// A staged transmission is formatted into `tx` once, the first time it's polled: a request
     /// that can't be formatted fails its task then. Its frames are then formatted from `tx`, one
@@ -163,6 +165,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
                 Ok(started) => started,
                 Err(outcome) => return outcome,
             },
+            State::Sent => return due(stack, associations),
             // a transmission that has started offers its next frame, from where it got
             State::Sending(sending, span) => {
                 return self.offer(sending, span, tx, stack, associations);
@@ -228,7 +231,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
             let Some(input) = take_input(associations, receiver, options, level) else {
                 return;
             };
-            if let State::Idle = self.state {
+            if let State::Idle | State::Sent = self.state {
                 self.state = on_idle_input(associations, input).await.with(Span::none());
                 return;
             }
@@ -270,7 +273,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     fn takes_input(&self) -> bool {
         match self.state {
             State::Idle | State::Waiting(..) => true,
-            State::Staged(..) | State::Sending(..) => false,
+            State::Sent | State::Staged(..) | State::Sending(..) => false,
         }
     }
 
@@ -341,6 +344,10 @@ fn due<A: MasterApplication, S: Completions>(
 enum State<A: MasterApplication, S: Completions> {
     /// No task: the next poll runs the scheduler
     Idle,
+    /// A command that expects no response was written, which completed it: the next poll waits
+    /// until the time it's polled at, and the one after runs the scheduler. An I/O loop takes
+    /// what its application asks for where it waits, so it does between two such commands
+    Sent,
     /// A task waiting for a response
     Waiting(Waiting<A, S>, Span),
     /// A transmission not yet formatted: a task's, or a confirm of an unsolicited response that
@@ -356,6 +363,7 @@ impl<A: MasterApplication, S: Completions> State<A, S> {
         let keep = |has_task: bool, span: Span| if has_task { span } else { Span::none() };
         match self {
             Self::Idle => Self::Idle,
+            Self::Sent => Self::Sent,
             Self::Waiting(waiting, span) => {
                 let span = keep(waiting.has_task(), span);
                 Self::Waiting(waiting, span)
@@ -376,6 +384,8 @@ impl<A: MasterApplication, S: Completions> State<A, S> {
 enum Next<A: MasterApplication, S: Completions> {
     /// no task: none was in progress, or the one that was ended
     Idle,
+    /// no task: a command that expects no response was written
+    Sent,
     Waiting(Waiting<A, S>),
     Staged(StagedTx<A, S>),
 }
@@ -386,6 +396,7 @@ impl<A: MasterApplication, S: Completions> Next<A, S> {
     fn with(self, span: Span) -> State<A, S> {
         match self {
             Self::Idle => State::Idle,
+            Self::Sent => State::Sent,
             Self::Waiting(waiting) => State::Waiting(waiting, span),
             Self::Staged(staged) => State::Staged(staged, span),
         }
@@ -959,7 +970,7 @@ impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
             }),
             Self::NoResponse { task, seq } => {
                 task.complete(associations, seq);
-                Next::Idle
+                Next::Sent
             }
             // the confirm was written after the callbacks of what it confirms
             Self::Confirm { then, .. } => then.proceed(associations, NextRun::FromEntry),

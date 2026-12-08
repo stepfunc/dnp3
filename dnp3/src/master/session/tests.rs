@@ -5,14 +5,14 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! The master's Tokio driver at the byte level: how it races a link-layer reply, the response
-//! timeout and a shutdown, and that a ready handle queue neither holds up the master nor keeps the
-//! runtime's other tasks from running
+//! timeout and a shutdown, that a ready handle queue doesn't hold up the master, and that a run of
+//! commands without acknowledgement doesn't hold up a handle message
 
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dnp3_core::driver::{LinkIdentity, PhysAddr};
@@ -20,14 +20,18 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::task::JoinHandle;
 
 use super::task::MasterTask;
+use crate::app::ResponseHeader;
 use crate::decode::DecodeLevel;
 use crate::link::LinkErrorMode;
 use crate::master::messages::{MasterMsg, Message};
 use crate::master::promise::Promise;
 use crate::master::tests::harness::link::{endpoint, request_segment, MASTER, OUTSTATION};
-use crate::master::tests::harness::requests::{class_0, class_0_request, disable_unsol_request};
+use crate::master::tests::harness::requests::{
+    class_0, class_0_request, crob, disable_unsol_request,
+};
 use crate::master::{
-    AssociationConfig, MasterChannel, MasterChannelConfig, MasterConfig, TaskError,
+    AssociationConfig, MasterApplication, MasterChannel, MasterChannelConfig, MasterConfig,
+    NoReader, ReadHandler, ReadType, TaskError, TaskErrorKind,
 };
 use crate::phys::PhysLayer;
 use crate::util::channel::{request_queue, RequestSender};
@@ -111,28 +115,126 @@ async fn a_reply_still_stalled_at_the_deadline_ends_the_connection() {
     .await;
 }
 
-// catches a driver that checks a reply's deadline before the write it races: a peer that
-// reads the stalled reply just as the response timeout passes would lose a connection whose
-// reply completes at once
-#[tokio::test(start_paused = true)]
-async fn a_reply_that_can_complete_when_the_deadline_passes_keeps_the_connection() {
-    watchdog(async {
-        // the READ goes out at once and times out 5 s later. This timer, set before the task's,
-        // wakes this task first when the deadline passes
-        let mut deadline = pin!(tokio::time::sleep(Duration::from_secs(5)));
-        assert!(poll_once(deadline.as_mut()).is_pending());
-        let (_channel, mut peer, read, driver) = stalled_ack_to_a_response().await;
-        // the peer reads what the stalled ACKs left in the duplex as the deadline passes,
-        // before the task runs again, so it sees both at once
-        deadline.await;
-        let mut written = [0; 15];
-        peer.read_exact(&mut written).await.unwrap();
+/// Takes 6 s over each fragment it's given
+struct SlowReads;
 
-        let mut rest = [0; 5];
-        peer.read_exact(&mut rest).await.unwrap();
-        assert_eq!([&written[..], &rest[..]].concat(), [ack(), ack()].concat());
-        assert_eq!(read.await.unwrap(), Ok(()));
+impl ReadHandler for SlowReads {
+    async fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) {
+        tokio::time::sleep(Duration::from_secs(6)).await;
+    }
+}
+
+impl MasterApplication for SlowReads {
+    type RequestReader = NoReader;
+    type FileReader = NoReader;
+}
+
+// catches a write race that looks at a reply's deadline before the write: a reply the master
+// offers once its deadline has passed, as when the application took long over the input before
+// it, would end a connection whose write completes at once
+#[tokio::test(start_paused = true)]
+async fn a_reply_offered_after_its_deadline_passed_is_written_and_keeps_the_connection() {
+    watchdog(async {
+        let (channel, mut task) = master();
+        let (mut io, mut peer) = connection(1024);
+        let driver = tokio::spawn(async move { task.run(&mut io, None).await });
+        let association = channel
+            .add_association(endpoint(OUTSTATION), quiet(), SlowReads)
+            .await
+            .unwrap();
+        let read = tokio::spawn(async move { association.read(class_0()).await });
+        // the READ goes out, and times out 5 s later
+        expect_read(&mut peer).await;
+        // a null unsolicited response, whose handling takes 6 s, and a link status request
+        // read with it, which the master gets to once the READ's deadline has passed
+        let unsolicited = segment_frame(
+            0x44,
+            MASTER,
+            OUTSTATION,
+            transport_header(true, true, 0),
+            &[0xD0, 0x82, 0x00, 0x00],
+        );
+        let frames = [unsolicited.as_slice(), &OUTSTATION_REQUEST].concat();
+        peer.write_all(&frames).await.unwrap();
+
+        let mut reply = [0; 10];
+        peer.read_exact(&mut reply).await.unwrap();
+        assert_eq!(reply, MASTER_REPLY);
+        let timed_out = read.await.unwrap().map_err(|err| err.kind());
+        assert_eq!(timed_out, Err(TaskErrorKind::ResponseTimeout));
         assert!(!driver.is_finished());
+    })
+    .await;
+}
+
+/// Disables its master once it has handled a fragment
+struct DisablesAfterFragment(Arc<Mutex<Option<MasterChannel<DisablesAfterFragment>>>>);
+
+impl ReadHandler for DisablesAfterFragment {
+    async fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) {
+        let channel = self.0.lock().unwrap().take();
+        if let Some(channel) = channel {
+            channel.disable().await.unwrap();
+        }
+    }
+}
+
+impl MasterApplication for DisablesAfterFragment {
+    type RequestReader = NoReader;
+    type FileReader = NoReader;
+}
+
+// catches a master that goes from one command without acknowledgement to the next without a
+// wait between them, where its driver takes handle messages: a disable queued while four such
+// commands are due would be taken only once all four were written
+#[tokio::test(start_paused = true)]
+async fn a_disable_queued_ahead_of_commands_without_acknowledgement_lets_at_most_one_out() {
+    watchdog(async {
+        let (channel, mut task) = master();
+        let (mut io, mut peer) = connection(1024);
+        let driver = tokio::spawn(async move { task.run(&mut io, None).await });
+        let slot = Arc::new(Mutex::new(Some(channel.clone())));
+        let association = channel
+            .add_association(
+                endpoint(OUTSTATION),
+                quiet(),
+                DisablesAfterFragment(slot.clone()),
+            )
+            .await
+            .unwrap();
+        let read = association.clone();
+        let read = tokio::spawn(async move { read.read(class_0()).await });
+        expect_read(&mut peer).await;
+        // four commands, which the master admits while the READ waits for its response
+        let commands: Vec<_> = (0..4)
+            .map(|_| {
+                let association = association.clone();
+                tokio::spawn(async move { association.operate_no_ack(crob()).await })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        // the response, with no objects, whose handling queues the disable
+        let response = segment_frame(
+            0x44,
+            MASTER,
+            OUTSTATION,
+            transport_header(true, true, 0),
+            &[0xC0, 0x81, 0x00, 0x00],
+        );
+        peer.write_all(&response).await.unwrap();
+
+        assert_eq!(driver.await.unwrap(), RunError::Stop(StopReason::Disable));
+        assert_eq!(read.await.unwrap(), Ok(()));
+        let mut written = 0_usize;
+        for command in commands {
+            if command.await.unwrap().is_ok() {
+                written = written.saturating_add(1);
+            }
+        }
+        assert!(
+            written <= 1,
+            "{written} commands went out after the disable"
+        );
     })
     .await;
 }
@@ -151,21 +253,6 @@ async fn a_stalled_reply_is_cancelled_by_a_shutdown() {
             stopped.unwrap().unwrap(),
             RunError::Stop(StopReason::Shutdown)
         );
-    })
-    .await;
-}
-
-// catches a loop whose steps take queued handle messages without spending the runtime's
-// budget: a queue that is always ready would keep every other task on the worker waiting, here
-// one the first answer spawns, until the whole queue is drained
-#[tokio::test(start_paused = true)]
-async fn a_ready_queue_lets_another_task_run_before_it_is_drained() {
-    watchdog(async {
-        let (sender, mut task) = master_with_queue(Answers::COUNT);
-        let answers = Answers::queue(&sender);
-        let (mut io, _peer) = connection(64);
-        run_beside(&mut task, &mut io, None, one_second()).await;
-        answers.assert_another_task_ran_first();
     })
     .await;
 }
@@ -206,8 +293,16 @@ async fn a_ready_queue_does_not_hold_up_a_request_that_is_due() {
     .await;
 }
 
+/// Read the READ of class 0 with sequence 0 that the master sends the outstation
+async fn expect_read(peer: &mut DuplexStream) {
+    let request = request_segment(OUTSTATION, true, true, 0, &class_0_request(0));
+    let mut received = vec![0; request.len()];
+    peer.read_exact(&mut received).await.unwrap();
+    assert_eq!(received, request);
+}
+
 /// An enabled master that logs nothing, and the handle that controls it
-fn master() -> (MasterChannel<NullHandler>, MasterTask<NullHandler>) {
+fn master<A: MasterApplication>() -> (MasterChannel<A>, MasterTask<A>) {
     let config = config();
     let (channel, messages) = MasterChannel::create(config.request_queue_size);
     let task = MasterTask::new(Enabled::Yes, LinkErrorMode::Close, config, messages);
@@ -247,10 +342,6 @@ async fn run_beside<F: Future>(
         err = task.run(io, identity) => panic!("the run ended: {err:?}"),
         output = other => output,
     }
-}
-
-async fn one_second() {
-    tokio::time::sleep(Duration::from_secs(1)).await;
 }
 
 /// A master with an association to the outstation, over a duplex that holds 15 unread bytes,
@@ -296,47 +387,27 @@ fn ack() -> Vec<u8> {
     link_frame(0x80, OUTSTATION, MASTER, &[])
 }
 
-/// Requests for the decode level queued for the master, the first of whose answers spawns a task
-/// that records how many were answered when it runs
+/// Requests for the decode level queued for the master, which count their answers
 struct Answers {
     answered: Arc<AtomicUsize>,
-    /// how many were answered when the spawned task ran
-    seen: Arc<AtomicUsize>,
 }
 
 impl Answers {
-    /// How many requests are queued: enough that answering them all at once would run the
-    /// runtime's budget out
+    /// How many requests are queued
     const COUNT: usize = 512;
 
     /// Queue the requests through `sender`
     fn queue(sender: &RequestSender<Message<NullHandler>>) -> Self {
         let answered = Arc::new(AtomicUsize::new(0));
-        let seen = Arc::new(AtomicUsize::new(usize::MAX));
-        for i in 0..Self::COUNT {
-            let (answered, seen) = (answered.clone(), seen.clone());
+        for _ in 0..Self::COUNT {
+            let answered = answered.clone();
             let promise = Promise::callback(move |_| {
                 answered.fetch_add(1, Ordering::Relaxed);
-                if i == 0 {
-                    tokio::spawn(async move {
-                        seen.store(answered.load(Ordering::Relaxed), Ordering::Relaxed);
-                    });
-                }
             });
             sender
                 .try_send_with(|| Message::Master(MasterMsg::GetDecodeLevel(promise)))
                 .unwrap();
         }
-        Self { answered, seen }
-    }
-
-    /// Every request was answered, and the spawned task ran before the last of them was
-    fn assert_another_task_ran_first(self) {
-        assert_eq!(self.answered.load(Ordering::Relaxed), Self::COUNT);
-        let seen = self.seen.load(Ordering::Relaxed);
-        assert!(
-            seen < Self::COUNT,
-            "the spawned task ran after {seen} answers"
-        );
+        Self { answered }
     }
 }

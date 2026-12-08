@@ -347,7 +347,9 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
     /// A poll that fails a task, as when its response timed out or its request can't be
     /// formatted, or in which a time sync fails to start, ran the application's callbacks, and
     /// starts nothing after them: it returns a wait whose deadline is `now`, so the next poll
-    /// schedules what follows at the time after those callbacks.
+    /// schedules what follows at the time after those callbacks. So does the poll after a
+    /// command that expects no response was written, before the master starts its next task:
+    /// what your I/O code takes where it waits, it takes between two such commands.
     ///
     /// A transmission is formatted once, when it's first polled, and its frames one per poll.
     pub fn poll(&mut self, now: Now) -> Action<'_, Master<A, S>> {

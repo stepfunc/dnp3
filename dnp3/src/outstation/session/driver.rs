@@ -38,19 +38,6 @@ pub(super) struct Driver {
     decode_level: DecodeLevel,
 }
 
-/// What ended a read
-enum Wake {
-    /// a handle message, which the step processes
-    Message(OutstationMessage),
-    /// the deadline the core returned, which the next poll runs
-    Deadline,
-    /// a change to the database, a level-triggered hint: the next poll checks whether there are
-    /// unsolicited events to send
-    DatabaseChange,
-    /// bytes were read, which the next poll processes
-    Read,
-}
-
 impl Driver {
     pub(super) fn new(
         clock: TokioClock,
@@ -145,8 +132,9 @@ impl Driver {
             Action::Transmit { tx, deadline, .. } => self.transmit(io, tx, deadline).await?,
             Action::Input { input, .. } => return Ok(Some(input)),
             Action::Wait { read, deadline, .. } => {
-                // the next poll runs what was due, processes what was read, or sends the events
-                if let Wake::Message(message) = self.read(io, read, deadline).await? {
+                // otherwise the next poll runs what was due, processes what was read, or sends
+                // the events
+                if let Some(message) = self.read(io, read, deadline).await? {
                     self.process(message)?;
                 }
             }
@@ -181,24 +169,26 @@ impl Driver {
     }
 
     /// Read into the space `read` lends and tell the core what was read, unless a handle message,
-    /// and with it a shutdown, or the deadline comes first. Biased: a message, then the deadline,
-    /// then the read, then a database change, which ends the read only when nothing else is
-    /// ready. A dropped read loses nothing: what was read stays in the core
+    /// and with it a shutdown, or the deadline comes first. Returns the message for the step to
+    /// process, or nothing after a read, the deadline or a database change. Biased: a message,
+    /// then the deadline, then the read, then a database change, which ends the read only when
+    /// nothing else is ready. A dropped read loses nothing: what was read stays in the core
     async fn read<A: OutstationApplication>(
         &mut self,
         io: &mut PhysLayer,
         read: Read<'_, Core<A>>,
         deadline: Option<MonotonicTime>,
-    ) -> Result<Wake, RunError> {
+    ) -> Result<Option<OutstationMessage>, RunError> {
         tokio::select! {
             biased;
-            res = self.messages.receive() => Ok(Wake::Message(res?)),
-            _ = self.clock.sleep_until(deadline) => Ok(Wake::Deadline),
+            res = self.messages.receive() => Ok(Some(res?)),
+            _ = self.clock.sleep_until(deadline) => Ok(None),
             res = read_into(io, self.decode_level.physical, read) => {
                 res?;
-                Ok(Wake::Read)
+                Ok(None)
             }
-            _ = self.database_changes.notified() => Ok(Wake::DatabaseChange),
+            // a level-triggered hint: the next poll checks whether there are events to send
+            _ = self.database_changes.notified() => Ok(None),
         }
     }
 
