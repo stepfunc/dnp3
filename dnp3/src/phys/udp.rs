@@ -635,7 +635,7 @@ mod tests {
         ));
         let clock = TokioClock::new();
         let setup = UdpMasterSetup::new();
-        let core = Master::udp(&config.master, setup, LinkReadMode::Datagram, clock.now());
+        let core = Master::udp(&config.master, setup, LinkReadMode::Datagram);
         let mut session = MasterTask::with_core(Enabled::Yes, clock, core, config, rx);
 
         let port_0 = PEER_PORT_0.parse().unwrap();

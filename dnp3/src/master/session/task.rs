@@ -33,8 +33,7 @@ impl<A: MasterApplication> MasterTask<A> {
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
         let clock = TokioClock::new();
-        let setup = StreamMasterSetup::new();
-        let core = Master::stream(&config.master, setup, error_mode, clock.now());
+        let core = Master::stream(&config.master, StreamMasterSetup::new(), error_mode);
         Self::with_core(initial_state, clock, core, config, messages)
     }
 

@@ -22,7 +22,7 @@ pub(crate) fn ended_by(reason: EndReason) -> TaskError {
     let now = MonotonicTime::from_elapsed(Duration::ZERO);
     let setup = StreamMasterSetup::new();
     let mut core =
-        Master::<NullHandler, PromiseFamily>::stream(&config, setup, LinkErrorMode::Close, now);
+        Master::<NullHandler, PromiseFamily>::stream(&config, setup, LinkErrorMode::Close);
     let outstation = endpoint(OUTSTATION);
     core.manage()
         .add_association(outstation, None, quiet(), null(), now)

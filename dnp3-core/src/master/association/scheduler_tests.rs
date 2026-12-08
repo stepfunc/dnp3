@@ -1076,9 +1076,7 @@ fn apply(model: &mut Model, system: &mut System, mut running: Option<&mut Runnin
                 }
             }
             // a removed poll isn't found
-            let _: Result<(), PollErrorDetail> = system
-                .map
-                .demand_poll(system.polls[index][poll], now.monotonic);
+            let _: Result<(), PollErrorDetail> = system.map.demand_poll(system.polls[index][poll]);
         }
         Event::RemovePoll(n, poll) => {
             let Some(index) = model.live(n) else {

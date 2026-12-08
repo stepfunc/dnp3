@@ -25,9 +25,9 @@ fn active_poll() -> ActivePoll {
         0,
         request.into(),
         Period::saturating(Duration::from_secs(1)),
-        None,
+        now,
     );
-    polls.demand(0, now);
+    polls.demand(0);
     let Next::Now(poll) = polls.next(now) else {
         panic!("the poll isn't due");
     };

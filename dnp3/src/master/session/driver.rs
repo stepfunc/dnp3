@@ -386,7 +386,7 @@ fn process_poll_message<A: MasterApplication>(
         }
         PollMsg::Demand(id) => {
             // the demand was only queued, so a stale handle would otherwise do nothing unseen
-            if let Err(err) = manage.demand_poll(id, now) {
+            if let Err(err) = manage.demand_poll(id) {
                 tracing::warn!("{err}");
             }
         }
@@ -443,15 +443,10 @@ mod tests {
 
     const START: MonotonicTime = MonotonicTime::from_elapsed(Duration::ZERO);
 
-    /// A master on a stream with no associations, built at the start of the clock
+    /// A master on a stream with no associations
     fn core() -> Core<NullHandler> {
         let config = MasterConfig::new(endpoint(MASTER));
-        Core::stream(
-            &config,
-            StreamMasterSetup::new(),
-            LinkErrorMode::Close,
-            START,
-        )
+        Core::stream(&config, StreamMasterSetup::new(), LinkErrorMode::Close)
     }
 
     /// A driver of a master that is enabled and logs no physical I/O, taking `messages`

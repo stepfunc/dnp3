@@ -105,12 +105,9 @@ impl TestClock {
     }
 }
 
-/// A UDP master with `config`, reading whole datagrams, built at `now` with no associations
-fn udp_master<A: MasterApplication, S: Completions>(
-    config: &MasterConfig,
-    now: MonotonicTime,
-) -> Master<A, S> {
-    Master::udp(config, UdpMasterSetup::new(), LinkReadMode::Datagram, now)
+/// A UDP master with `config`, reading whole datagrams, with no associations
+fn udp_master<A: MasterApplication, S: Completions>(config: &MasterConfig) -> Master<A, S> {
+    Master::udp(config, UdpMasterSetup::new(), LinkReadMode::Datagram)
 }
 
 /// The master's configuration: requests fit one frame
@@ -139,7 +136,7 @@ fn core_configured<A: MasterApplication, S: Completions>(
     app: A,
     config: AssociationConfig,
 ) -> Master<A, S> {
-    let mut core = stream_master(master, START.monotonic);
+    let mut core = stream_master(master);
     core.manage()
         .add_association(OUTSTATION, None, config, app, START.monotonic)
         .unwrap();
@@ -976,10 +973,7 @@ fn a_periodic_poll_that_cannot_be_formatted_never_runs_again() {
             TaskEvent::Fail(TaskType::PeriodicPoll, TaskErrorDetail::WriteError.into()),
         ]
     );
-    session
-        .manage()
-        .demand_poll(unformattable, failed.monotonic)
-        .unwrap();
+    session.manage().demand_poll(unformattable).unwrap();
     assert_eq!(
         poll(&mut session, failed),
         Polled::Wait(Some(after(period).monotonic))
@@ -1014,7 +1008,7 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
     let time_sync = AssociationConfig::quiet()
         .auto_time_sync(Some(TimeSyncProcedure::Lan))
         .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
-    let mut master: Master<_, TestCompletions> = stream_master(&master_config(), START.monotonic);
+    let mut master: Master<_, TestCompletions> = stream_master(&master_config());
     let mut session = master.begin_session(None);
     for address in [1, 2] {
         let address = EndpointAddress::raw(address);
@@ -1570,10 +1564,7 @@ fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next
     }
     send(&mut session, START);
     assert_eq!(log.take(), [Event::Start(TaskType::UserRead)]);
-    session
-        .manage()
-        .demand_poll(demanded, START.monotonic)
-        .unwrap();
+    session.manage().demand_poll(demanded).unwrap();
 
     let master = session.end(EndReason::Disabled);
     assert_eq!(
@@ -1767,7 +1758,7 @@ fn a_poll_of_a_removed_association_is_not_found_once_its_address_is_added_again(
     let current = add_class0_poll(&mut session, OUTSTATION);
 
     assert_eq!(
-        session.manage().demand_poll(stale, START.monotonic),
+        session.manage().demand_poll(stale),
         Err(PollErrorDetail::NoSuchPoll(stale).into())
     );
     assert_eq!(
@@ -1805,7 +1796,7 @@ fn a_poll_id_paired_with_another_association_is_not_found() {
     let wrong = PollId::from_raw_parts(other, id.serial());
 
     assert_eq!(
-        session.manage().demand_poll(wrong, START.monotonic),
+        session.manage().demand_poll(wrong),
         Err(PollErrorDetail::NoSuchPoll(wrong).into())
     );
     assert_eq!(
@@ -1826,7 +1817,7 @@ fn a_poll_demanded_between_sessions_runs_when_the_next_begins() {
         .manage()
         .add_poll(OUTSTATION, request, period, START.monotonic)
         .unwrap();
-    master.manage().demand_poll(id, START.monotonic).unwrap();
+    master.manage().demand_poll(id).unwrap();
     let (request, period) = class0_poll(Duration::from_secs(10));
     master
         .manage()
@@ -2159,9 +2150,8 @@ fn a_request_in_more_frames_than_the_default_buffer_holds_is_collected_whole() {
 fn an_association_whose_destination_does_not_fit_the_transport_is_refused() {
     let _bound = WallClockBound::new();
     let peer = udp_peers().0.socket_addr();
-    let stream: Master<NullHandler, TestCompletions> =
-        stream_master(&master_config(), START.monotonic);
-    let udp: Master<NullHandler, TestCompletions> = udp_master(&master_config(), START.monotonic);
+    let stream: Master<NullHandler, TestCompletions> = stream_master(&master_config());
+    let udp: Master<NullHandler, TestCompletions> = udp_master(&master_config());
     for (mut core, wrong, fits) in [(stream, peer, None), (udp, None, peer)] {
         let result = core.manage().add_association(
             OUTSTATION,
@@ -2196,7 +2186,6 @@ fn a_udp_master_reading_frames_across_datagrams_still_needs_a_socket_address() {
         &master_config(),
         UdpMasterSetup::new(),
         LinkReadMode::Stream,
-        START.monotonic,
     );
     let result = core.manage().add_association(
         OUTSTATION,
@@ -2219,30 +2208,34 @@ fn a_udp_master_reading_frames_across_datagrams_still_needs_a_socket_address() {
     assert_eq!(result, Ok(()));
 }
 
-// catches a master built from a setup whose polls' timers don't start when it's built: the poll
-// would run at once, or never
+// catches a setup's poll whose timer starts at another time than its add's: the add of its
+// association, or the first poll of the master built from the setup
 #[test]
-fn the_polls_of_a_setup_start_their_timers_when_the_master_is_built() {
+fn the_timer_of_a_poll_added_to_a_setup_starts_at_the_time_of_its_add() {
     let _bound = WallClockBound::new();
     let mut setup = StreamMasterSetup::new();
     setup
-        .add_association(OUTSTATION, AssociationConfig::quiet(), null())
+        .add_association(
+            OUTSTATION,
+            AssociationConfig::quiet(),
+            null(),
+            after(Duration::from_secs(5)).monotonic,
+        )
         .unwrap()
-        .add_poll(class0(), Period::saturating(Duration::from_secs(10)));
-    let built = after(Duration::from_secs(5));
-    let mut master: Master<_, TestCompletions> = Master::stream(
-        &master_config(),
-        setup,
-        LinkErrorMode::Close,
-        built.monotonic,
-    );
+        .add_poll(
+            class0(),
+            Period::saturating(Duration::from_secs(10)),
+            after(Duration::from_secs(8)).monotonic,
+        );
+    let mut master: Master<_, TestCompletions> =
+        Master::stream(&master_config(), setup, LinkErrorMode::Close);
     let mut session = master.begin_session(None);
-    let Output::Wait { deadline, .. } = session.poll(built) else {
+    let Output::Wait { deadline, .. } = session.poll(after(Duration::from_secs(12))) else {
         panic!("expected the wait for the poll");
     };
     assert_eq!(
         deadline,
-        Some(MonotonicTime::from_elapsed(Duration::from_secs(15)))
+        Some(MonotonicTime::from_elapsed(Duration::from_secs(18)))
     );
 }
 
@@ -2251,8 +2244,7 @@ fn the_polls_of_a_setup_start_their_timers_when_the_master_is_built() {
 #[test]
 fn a_session_begun_with_an_identifying_header_answers_it() {
     let _bound = WallClockBound::new();
-    let mut master: Master<NullHandler, TestCompletions> =
-        stream_master(&master_config(), START.monotonic);
+    let mut master: Master<NullHandler, TestCompletions> = stream_master(&master_config());
     let request = link_status_request_from(OUTSTATION);
     let header: [u8; 10] = request.as_slice().try_into().unwrap();
     let identity = LinkIdentity::from_header(&header).unwrap();
@@ -2444,7 +2436,7 @@ fn udp_peers() -> (PhysAddr, PhysAddr) {
 fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outstation() {
     let _bound = WallClockBound::new();
     let (outstation, other) = udp_peers();
-    let mut master: Master<_, TestCompletions> = udp_master(&master_config(), START.monotonic);
+    let mut master: Master<_, TestCompletions> = udp_master(&master_config());
     let mut session = master.begin_session(None);
     session
         .manage()
@@ -2485,7 +2477,7 @@ fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outst
 fn a_udp_unsolicited_confirm_goes_to_the_sender_of_the_response() {
     let _bound = WallClockBound::new();
     let (configured, sender) = udp_peers();
-    let mut master: Master<_, TestCompletions> = udp_master(&master_config(), START.monotonic);
+    let mut master: Master<_, TestCompletions> = udp_master(&master_config());
     let mut session = master.begin_session(None);
     session
         .manage()

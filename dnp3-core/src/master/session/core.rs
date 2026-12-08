@@ -98,30 +98,28 @@ impl<A: MasterApplication, S: Completions> core::fmt::Debug for Master<A, S> {
 impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// A master on a stream, such as TCP, TLS or a serial port, whose link layer treats a
     /// malformed frame as `error_mode` says and whose frames may span reads, with `config`'s
-    /// address, buffers and parsing, and the associations of `setup` with their polls, whose
-    /// timers start at `now`, logging nothing until [`Management::set_decode_level`]
+    /// address, buffers and parsing, and the associations of `setup` with their polls, logging
+    /// nothing until [`Management::set_decode_level`]
     pub fn stream(
         config: &MasterConfig,
         setup: StreamMasterSetup<A, S>,
         error_mode: LinkErrorMode,
-        now: MonotonicTime,
     ) -> Self {
-        let associations = setup.into_associations(now);
+        let associations = setup.into_associations();
         Self::build(config, ReceiveConfig::stream(error_mode), associations)
     }
 
     /// A master on a UDP socket, whose reads return whole datagrams, with a link layer that
     /// discards malformed frames, since any sender can send one, and treats frames that span
     /// datagrams as `read_mode` says, with `config`'s address, buffers and parsing, and the
-    /// associations of `setup` with their polls, whose timers start at `now`, logging nothing
-    /// until [`Management::set_decode_level`]
+    /// associations of `setup` with their polls, logging nothing until
+    /// [`Management::set_decode_level`]
     pub fn udp(
         config: &MasterConfig,
         setup: UdpMasterSetup<A, S>,
         read_mode: LinkReadMode,
-        now: MonotonicTime,
     ) -> Self {
-        let associations = setup.into_associations(now);
+        let associations = setup.into_associations();
         Self::build(config, ReceiveConfig::udp(read_mode), associations)
     }
 
@@ -279,9 +277,9 @@ impl<A: MasterApplication, S: Completions> Management<'_, A, S> {
         Ok(id)
     }
 
-    /// Run the poll with `id` at `now`
-    pub fn demand_poll(&mut self, id: PollId, now: MonotonicTime) -> Result<(), PollError> {
-        Ok(self.master.associations.demand_poll(id, now)?)
+    /// Run the poll with `id` as soon as its association's turn comes
+    pub fn demand_poll(&mut self, id: PollId) -> Result<(), PollError> {
+        Ok(self.master.associations.demand_poll(id)?)
     }
 
     /// Remove the poll with `id`

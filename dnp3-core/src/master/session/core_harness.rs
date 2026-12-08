@@ -190,7 +190,7 @@ impl TestMaster {
         let read_events = app.read_events();
         let assoc_events = app.assoc_events();
         let start = at(Duration::ZERO).monotonic;
-        let mut core = stream_master(&master, start);
+        let mut core = stream_master(&master);
         core.manage().set_decode_level(DECODE_LEVEL);
         core.manage()
             .add_association(OUTSTATION, None, config, app, start)
@@ -502,8 +502,7 @@ impl<'a> MasterHarness<'a> {
 
     /// Demand the poll with `id`, then run the core until it waits
     pub(crate) fn demand_poll(&mut self, id: PollId) {
-        let now = self.now().monotonic;
-        self.session().manage().demand_poll(id, now).unwrap();
+        self.session().manage().demand_poll(id).unwrap();
         self.run_until_idle(&mut Progress::new("demand_poll"));
     }
 
@@ -860,13 +859,11 @@ impl<'a> MasterHarness<'a> {
     }
 }
 
-/// A master on a stream with `config`, closing on a malformed frame, built at `now` with no
-/// associations
+/// A master on a stream with `config`, closing on a malformed frame, with no associations
 pub(super) fn stream_master<A: MasterApplication, S: Completions>(
     config: &MasterConfig,
-    now: MonotonicTime,
 ) -> Master<A, S> {
-    Master::stream(config, StreamMasterSetup::new(), LinkErrorMode::Close, now)
+    Master::stream(config, StreamMasterSetup::new(), LinkErrorMode::Close)
 }
 
 /// The link frames that carry `fragment` from the outstation at `source` to the master, numbered

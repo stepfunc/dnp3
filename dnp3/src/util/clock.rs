@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use dnp3_core::app::Timestamp;
 use dnp3_core::driver::{MonotonicTime, Now};
@@ -16,6 +16,9 @@ pub(crate) struct TokioClock {
 }
 
 impl TokioClock {
+    /// The time a clock tells when it's created
+    pub(crate) const START: MonotonicTime = MonotonicTime::from_elapsed(Duration::ZERO);
+
     /// Capture the current Tokio instant as the epoch for this clock.
     pub(crate) fn new() -> Self {
         Self {
