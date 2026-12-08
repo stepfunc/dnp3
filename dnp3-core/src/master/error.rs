@@ -29,8 +29,6 @@ pub enum AssociationErrorKind {
     Shutdown,
     /// The master already has an association with the address
     DuplicateAddress,
-    /// Never returned: the master doesn't check a destination against its transport
-    WrongDestination,
 }
 
 impl AssociationError {
