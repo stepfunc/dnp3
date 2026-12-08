@@ -162,11 +162,6 @@ impl<T> RequestReceiver<T> {
         }
     }
 
-    /// How many values are queued
-    pub(crate) fn queued(&self) -> usize {
-        self.inner.len()
-    }
-
     /// True once shutdown is requested, or every sender is dropped
     pub(crate) fn is_shutdown(&self) -> bool {
         self.listener.is_shutdown()

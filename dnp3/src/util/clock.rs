@@ -47,11 +47,6 @@ impl TokioClock {
         crate::util::deadline::deadline(now, remaining)
     }
 
-    /// Whether `deadline` has passed: never when it's `None`
-    pub(crate) fn has_passed(self, deadline: Option<MonotonicTime>) -> bool {
-        deadline.is_some_and(|deadline| deadline <= self.now())
-    }
-
     /// Sleep until `deadline`, or stay pending forever when `deadline` is `None`.
     pub(crate) async fn sleep_until(self, deadline: Option<MonotonicTime>) {
         match deadline {

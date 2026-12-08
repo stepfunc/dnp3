@@ -10,11 +10,11 @@
 //! [`CoreHarness`] holds the [`Session`] it begins, as an I/O loop does. Dropping the harness drops
 //! the session, which ends it, after which the next harness begins another.
 //!
-//! The harness frames each request fragment into link frames from the master and feeds them to the
-//! core's receive side, as an I/O loop reading them would, and records what the core transmits in
-//! order, collecting the frames of each response into its fragment. After every step it polls the
-//! core until the core waits, so a test sees every response and callback a step causes as soon as
-//! the step returns. A test examines each response before it sends the next request, and everything
+//! The harness frames each request fragment into link frames from the master and gives them to the
+//! core's reads, as an I/O loop reading them would, and records what the core transmits in
+//! order, collecting the frames of each response into its fragment. Every step runs one I/O loop,
+//! which polls the core and does the one thing each poll returns, until the core waits, so a test
+//! sees every response and callback a step causes as soon as the step returns. A test examines each response before it sends the next request, and everything
 //! the outstation sent and every callback it made before the harness drops.
 //!
 //! Time is the mock application's test clock. It moves only when a test advances it, or when a
@@ -51,7 +51,7 @@ use std::sync::{Arc, Mutex};
 use super::core::{Outstation, Session};
 use crate::app::control::CommandStatus;
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
-use crate::driver::token::{Input, Output};
+use crate::driver::token::{Action, Input};
 use crate::driver::PhysAddr;
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::BroadcastConfirmMode;
@@ -71,7 +71,7 @@ use crate::transport::FragmentAddr;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::div_ceil;
 use crate::util::test_support::{
-    feed, feed_raw, poll_once, FrameCollector, Progress, Sent, WallClockBound,
+    feed, fill, is_reply, poll_once, FrameCollector, Progress, Sent, WallClockBound,
 };
 
 /// the decode level the core logs at: requests and responses in the most detail, frames not at all
@@ -258,18 +258,15 @@ pub(crate) fn request_frames(
     fragment_frames(LinkRole::Master, source, destination, seq, fragment)
 }
 
-/// Poll `session` at `now`, which must have nothing to send, and feed its receive side `bytes` read
-/// from `source`, until it yields input or has read them all without any
+/// Poll `session` at `now`, which must have nothing to send, giving its reads `bytes` from
+/// `source`, until it has input or has read them all without any
 pub(super) fn read_input<'a, A: OutstationApplication, D: DatabaseAccess>(
     session: &'a mut Session<'_, A, D>,
     now: Now,
     bytes: &[u8],
     source: PhysAddr,
 ) -> Option<Input<'a, Outstation<A, D>>> {
-    let Output::Wait { receive, .. } = session.poll(now) else {
-        panic!("the outstation had something to send before the bytes arrived");
-    };
-    feed(receive, bytes, source)
+    feed(session, now, bytes, source)
 }
 
 /// The time on the test clock
@@ -332,11 +329,9 @@ impl CoreHarness<'_> {
         self.replies.extend(replies);
     }
 
-    /// Feed the core's receive side `bytes` from the master's physical address, as many at a time
-    /// as it lends space for, writing each link-layer reply it owes, handling each input they
-    /// complete and running the core until it waits after each, until the receive side asks for
-    /// fresh bytes with all of them read. Returns each reply with where it went
-    fn feed_bytes(&mut self, mut bytes: &[u8], step: &'static str) -> Vec<(Vec<u8>, PhysAddr)> {
+    /// Run the I/O loop with `bytes` to read, from the master's physical address. Returns each
+    /// link-layer reply the core wrote with where it went
+    fn feed_bytes(&mut self, bytes: &[u8], step: &'static str) -> Vec<(Vec<u8>, PhysAddr)> {
         // otherwise a response sent before the request it should wait for would look like one sent
         // after it
         assert_eq!(
@@ -344,30 +339,7 @@ impl CoreHarness<'_> {
             None,
             "examine what the outstation sent before sending it frames"
         );
-        let mut progress = Progress::new(step);
-        let mut replies = Vec::new();
-        loop {
-            let now = read_clock(self.application_data);
-            progress.poll_at(now);
-            let Output::Wait { receive, .. } = running(&mut self.session).poll(at(now)) else {
-                panic!("the outstation had something to send before the frames arrived");
-            };
-            let (input, rest) = feed_raw(receive, bytes, self.source.phys, &mut replies)
-                .unwrap_or_else(|fault| panic!("the outstation closed the session: {fault}"));
-            let Some(input) = input else {
-                self.run_until_idle(&mut progress);
-                return replies;
-            };
-            {
-                let mut future = pin!(input.handle(at(now)));
-                while poll_once(future.as_mut()).is_pending() {
-                    progress.poll_at(read_clock(self.application_data));
-                }
-            }
-            self.run_until_idle(&mut progress);
-            // the receive side may still hold frames it read with the input's
-            bytes = rest;
-        }
+        self.io_loop(bytes, &mut Progress::new(step))
     }
 
     /// Feed the core `request` sent to the broadcast address of `mode`, then run it until it waits
@@ -437,24 +409,66 @@ impl CoreHarness<'_> {
     /// Poll the core, recording each transmission and reporting each of its frames written at the
     /// time on the clock then, until the core waits for a deadline not yet due, or none
     fn run_until_idle(&mut self, progress: &mut Progress) {
+        let replies = self.io_loop(&[], progress);
+        assert_eq!(
+            replies,
+            [],
+            "the outstation held frames it hadn't processed"
+        );
+    }
+
+    /// The I/O loop: poll the core and do the one thing it returns, until the core waits, with
+    /// every byte of `bytes` read, for a deadline not yet due, or none. A read takes as many of
+    /// `bytes`, from the master's physical address, as the core lends space for. A link-layer
+    /// reply is written and returned with where it went, and input is handled. A transmission is
+    /// recorded with each of its frames reported written at the time on the clock then; one that
+    /// starts before the first of `bytes` is read fails the step, since it would look like one
+    /// sent after them
+    fn io_loop(&mut self, mut bytes: &[u8], progress: &mut Progress) -> Vec<(Vec<u8>, PhysAddr)> {
+        // whether the core may act on its own: once it has read some of the bytes, if any
+        let mut free = bytes.is_empty();
+        let mut replies = Vec::new();
         loop {
             let now = read_clock(self.application_data);
-            // the next frame of a response is progress, bounded by the response's size instead
-            if self.frames.is_empty() {
-                progress.poll_at(now);
-            }
             match running(&mut self.session).poll(at(now)) {
-                Output::Wait { deadline, .. } => {
+                Action::Wait { read, deadline, .. } => {
                     assert!(
                         self.frames.is_empty(),
                         "the outstation waited with a response partly sent"
                     );
-                    if Progress::waits(deadline, now) {
-                        self.deadline = deadline;
-                        return;
+                    if bytes.is_empty() {
+                        progress.poll_at(now);
+                        if Progress::waits(deadline, now) {
+                            self.deadline = deadline;
+                            return replies;
+                        }
+                    } else {
+                        let count = fill(read, bytes, self.source.phys);
+                        bytes = bytes.get(count..).unwrap_or_default();
+                        free = true;
                     }
                 }
-                Output::Transmit { tx, .. } => {
+                Action::Input { input, .. } => {
+                    let mut future = pin!(input.handle(at(now)));
+                    while poll_once(future.as_mut()).is_pending() {
+                        progress.poll_at(read_clock(self.application_data));
+                    }
+                }
+                Action::Transmit { tx, .. } if is_reply(tx.chunk().bytes()) => {
+                    let chunk = tx.chunk();
+                    replies.push((chunk.bytes().to_vec(), chunk.destination()));
+                    assert!(tx.written(at(now)).is_none(), "a reply ends its write");
+                }
+                Action::Transmit { tx, .. } => {
+                    assert!(
+                        free,
+                        "the outstation had something to send before the frames arrived"
+                    );
+                    // the next frame of a response is progress, bounded by the response's size
+                    // instead
+                    if self.frames.is_empty() {
+                        progress.poll_at(now);
+                    }
                     let frame = tx.chunk().bytes.to_vec();
                     assert_eq!(
                         frame.get(6..8),
@@ -480,6 +494,9 @@ impl CoreHarness<'_> {
                         }
                         self.sent.push_back((destination, sent, frames));
                     }
+                }
+                Action::Close { fault, .. } => {
+                    panic!("the outstation closed the session: {fault}")
                 }
             }
         }

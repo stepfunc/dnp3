@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dnp3_core::driver::{LinkIdentity, MonotonicTime, Now, Output, ReceiveStep};
+use dnp3_core::driver::{Action, LinkIdentity, MonotonicTime, Now};
 use dnp3_core::outstation::database::Database;
 use dnp3_core::outstation::{Outstation, OutstationTransport, Session};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -76,8 +76,8 @@ impl TestClock {
     }
 }
 
-/// Feed `data` from the master to `destination` in a single frame to the session's receive side,
-/// which must yield it, and handle it in a single poll
+/// Give the session's reads `data` from the master to `destination` in a single frame, which the
+/// session must hand over as input, and handle it in a single poll
 fn run_sync_input<A: OutstationApplication, D: DatabaseAccess>(
     session: &mut Session<'_, A, D>,
     clock: &TestClock,
@@ -92,25 +92,20 @@ fn run_sync_input<A: OutstationApplication, D: DatabaseAccess>(
         data,
     );
     let mut bytes = &frame[..];
-    let Output::Wait { mut receive, .. } = session.poll(clock.now()) else {
-        panic!("the outstation had something to send before the request arrived");
-    };
-    let input = loop {
-        receive = match receive.step() {
-            ReceiveStep::Read { mut read, .. } => {
-                assert!(!bytes.is_empty(), "the frame carried no request");
-                let count = read
-                    .space()
-                    .iter_mut()
-                    .zip(bytes)
-                    .map(|(dest, src)| *dest = *src)
-                    .count();
-                bytes = bytes.get(count..).unwrap_or_default();
-                read.received(count, PhysAddr::NONE)
-            }
-            ReceiveStep::Input { input, .. } => break input,
-            step => panic!("unexpected {step:?}"),
-        };
+    // each read takes as many bytes as the session lends space for, until it has the request
+    while let Action::Wait { mut read, .. } = session.poll(clock.now()) {
+        assert!(!bytes.is_empty(), "the frame carried no request");
+        let count = read
+            .space()
+            .iter_mut()
+            .zip(bytes)
+            .map(|(dest, src)| *dest = *src)
+            .count();
+        bytes = bytes.get(count..).unwrap_or_default();
+        read.received(count, PhysAddr::NONE);
+    }
+    let Action::Input { input, .. } = session.poll(clock.now()) else {
+        panic!("expected the request");
     };
     assert!(poll_once(pin!(input.handle(clock.now()))).is_ready());
 }
@@ -132,7 +127,7 @@ fn send_expect_fragment<A: OutstationApplication, D: DatabaseAccess>(
 ) -> Vec<u8> {
     let mut fragment = Vec::new();
     loop {
-        let Output::Transmit { tx, .. } = session.poll(clock.now()) else {
+        let Action::Transmit { tx, .. } = session.poll(clock.now()) else {
             panic!("expected staged fragment");
         };
         let frame = tx.chunk().bytes();
@@ -473,7 +468,7 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
     exchange_ok(&mut session, &clock, &[0xCE, 0x18]);
     exchange_ok(&mut session, &clock, &[0xCF, 0x01, 60, 2, 0x06]);
     clock.advance(Duration::from_secs(2));
-    assert!(matches!(session.poll(clock.now()), Output::Wait { .. }));
+    assert!(matches!(session.poll(clock.now()), Action::Wait { .. }));
 
     let expected: BTreeSet<&'static str> = [
         "processing_delay_ms",

@@ -8,43 +8,57 @@
 //! and why a session ends
 //!
 //! Call `begin_session` on your [`Master`](crate::master::Master) or
-//! [`Outstation`](crate::outstation::Outstation), then `poll(now)` on the session it returns. In the
-//! resulting [`Output<'_, C>`](crate::driver::Output), `C` is that [`Core`](crate::driver::Core):
-//! the transmit and receive tokens borrow it through the session, so while a token holds the borrow
-//! you can use its operations and the compiler prevents another poll. Both cores use the same token
-//! types.
+//! [`Outstation`](crate::outstation::Outstation), then `poll(now)` on the session it returns, in a
+//! loop. Each poll returns an [`Action`], the one thing for your I/O code to do before it polls
+//! again:
+//!
+//! - On [`Action::Transmit`] it writes the bytes the token offers and calls
+//!   [`Transmit::written`].
+//! - On [`Action::Input`] it runs the future the input's `handle` returns to completion, which
+//!   runs the application's callbacks.
+//! - On [`Action::Wait`] it reads into the space the token lends, until bytes arrive, the
+//!   deadline passes if there is one, or something of its own needs the core, such as a request
+//!   to queue or a changed database. It reports what it read with [`Read::received`].
+//! - On [`Action::Close`], a malformed frame the core is configured to close on, it ends the
+//!   session.
+//! - On [`Action::Repoll`], which only the master returns, at the boundary of a piece of its work
+//!   with nothing else to do, it may take the requests its handles queued.
+//!
+//! In [`Action<'_, C>`](crate::driver::Action), `C` is the [`Core`](crate::driver::Core) polled:
+//! each token borrows it through the session, so while a token holds the borrow you can use its
+//! operations and the compiler prevents another poll. Both cores use the same tokens.
+//!
+//! The loop keeps nothing between two polls, and the order in which things happen is the core's:
+//!
+//! - A link-layer reply the core owes in answer to a frame it read, such as the ACK to a link
+//!   reset or to confirmed user data, or the answer to a link status request, goes on the wire
+//!   before anything the core initiates and before the input that frame carried. While one is
+//!   owed, a poll offers it and runs nothing else. A reply starts no timer.
+//! - Input the core already holds is handed over before its timers run, so a response or a
+//!   confirm that arrived in time isn't failed by a timeout that a late poll would notice first.
+//! - Input is handed over only while no transmission is staged.
+//! - A transmission is formatted once and offered a frame at a time, and a transmission that has
+//!   started offers its next frame before anything else. Writing its last frame starts the timers
+//!   that follow it, so [`Transmit::written`] takes the time.
+//!
+//! Dropping a token changes nothing: the next poll offers the same bytes to write, hands over the
+//! same input, and keeps what was read. The one exception is a master's transmission whose
+//! association is removed, which the removal drops.
+//!
+//! What your I/O code brings to the core between two polls can come in any order: bytes, the
+//! time, and whatever its application asks for. One rule keeps that sound. **Before each poll,
+//! check whether the application asked to stop, and apply what it queued**, such as a request to
+//! disable communication. A poll can run callbacks and hand over the next input, so a stop that
+//! the application requested from a callback then goes before both.
+//!
+//! [`Action::Transmit`] carries a deadline when a write that stalls would hold up something the
+//! core has due: if the write hasn't finished by then, end the connection. A link-layer reply
+//! that comes in place of a wait carries that wait's deadline.
 //!
 //! Your I/O code passes the time into every call that can act on it: a [`Now`] to `poll`, to an
 //! input's `handle` and to [`Transmit::written`], and a [`MonotonicTime`] to the master's other
 //! calls. Only the master's `poll` and its input's `handle` read a [`Now`]'s wall time, for a time
-//! sync. The session's `poll` returns an [`Output`]:
-//!
-//! - On [`Output::Transmit`] it writes the bytes of one frame and calls [`Transmit::written`].
-//! - On [`Output::Wait`] it steps the [`Receive`] token with [`Receive::step`] until the deadline:
-//!   it writes the link-layer replies the core owes, reads into the space the core lends, and hands
-//!   the core the input that is ready, whose callbacks run in the future the core's `handle`
-//!   returns. A malformed frame the core is configured to close on ends the receive side with
-//!   [`ReceiveStep::Close`].
-//! - On [`Output::Repoll`], which only the master returns, at the boundary of a piece of its work
-//!   with nothing to send or wait for, the I/O loop may take the requests its handles queued,
-//!   then polls again.
-//!
-//! Two kinds of bytes go out. A [`Transmit`] carries what the core initiates: its application
-//! layer's responses or requests, cut into frames by its transport layer, and the link status
-//! requests it sends to check the link, formatted once and offered a frame at a time. Writing the
-//! last frame starts the timers that follow it, so [`Transmit::written`] takes the time. A
-//! [`Reply`] carries what the core's link layer owes in answer to a frame just read: the ACK to a
-//! link reset or to confirmed user data, or the answer to a link status request. It goes on the
-//! wire before anything the core initiates, and before the input that frame carried is handed
-//! over, so it comes out of the receive side, and [`Reply::written`] takes no time. A reply whose
-//! token is dropped unwritten stays owed: the next poll offers it as a [`Transmit`], ahead of
-//! anything staged, which isn't formatted until the reply is written.
-//!
-//! Each token borrows the core, so the steps can only be taken in the order the core hands them
-//! out. A [`Transmit`] or a [`Reply`] offers the same bytes until its `written` is called, and
-//! dropping a token changes nothing: the next poll offers the same bytes, and the receive side
-//! keeps what it read. The one exception is a master's transmission whose association is removed,
-//! which the removal drops.
+//! sync.
 //!
 //! Each new connection starts a session with the core's `begin_session`, and when the connection
 //! ends, your I/O code ends the session. A master's session is the [`Session`] its
@@ -58,16 +72,14 @@
 //! [`Now`]: crate::driver::Now
 //! [`MonotonicTime`]: crate::driver::MonotonicTime
 //! [`Transmit`]: crate::driver::Transmit
-//! [`Reply`]: crate::driver::Reply
-//! [`Reply::written`]: crate::driver::Reply::written
-//! [`Output`]: crate::driver::Output
-//! [`Output::Transmit`]: crate::driver::Output::Transmit
-//! [`Output::Wait`]: crate::driver::Output::Wait
-//! [`Output::Repoll`]: crate::driver::Output::Repoll
+//! [`Action`]: crate::driver::Action
+//! [`Action::Transmit`]: crate::driver::Action::Transmit
+//! [`Action::Input`]: crate::driver::Action::Input
+//! [`Action::Wait`]: crate::driver::Action::Wait
+//! [`Action::Close`]: crate::driver::Action::Close
+//! [`Action::Repoll`]: crate::driver::Action::Repoll
 //! [`Transmit::written`]: crate::driver::Transmit::written
-//! [`Receive`]: crate::driver::Receive
-//! [`Receive::step`]: crate::driver::Receive::step
-//! [`ReceiveStep::Close`]: crate::driver::ReceiveStep::Close
+//! [`Read::received`]: crate::driver::Read::received
 //! [`EndReason`]: crate::driver::EndReason
 //! [`EndReason::Shutdown`]: crate::driver::EndReason::Shutdown
 //! [`Session`]: crate::master::Session

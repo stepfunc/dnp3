@@ -10,8 +10,8 @@
 //! phase, the transmit buffer, and the transport and link layers that carry what it sends and
 //! receives. It schedules tasks, stages requests and confirms, formats their frames and the link
 //! layer's replies, and parses what it reads, and never does I/O or reads a clock: your I/O code
-//! passes it the time, writes what it offers, reads what its receive side asks for, and hands it
-//! the input the receive side yields.
+//! passes it the time and does the one thing each poll returns: writes the bytes it offers, runs
+//! the handling of the input it hands over, or reads into the space it lends.
 
 pub(crate) mod core;
 #[cfg(test)]

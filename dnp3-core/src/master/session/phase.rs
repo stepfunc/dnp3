@@ -117,23 +117,29 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         }
     }
 
-    /// Report a task that ended, expire a passed deadline, or start the next task, and have
-    /// `stack` offer the next frame of what is staged. A task that ends here, and a time sync that
-    /// fails to start, return [`PollOutcome::Repoll`] at once.
+    /// Hand over input `stack` holds, or report a task that ended, expire a passed deadline, or
+    /// start the next task, and have `stack` offer the next frame of what is staged. A task that
+    /// ends here, and a time sync that fails to start, return [`PollOutcome::Repoll`] at once.
+    ///
+    /// Input the receive side holds goes first in the states that take it, idle and waiting:
+    /// before the scheduler runs, and before a response's deadline is checked, so a response held
+    /// while its link-layer reply was written isn't failed by a deadline that passed meanwhile.
     ///
     /// A staged transmission is formatted into `tx` once, the first time it's polled: a request
-    /// that can't be formatted fails its task then, whatever holds its frames back. Its frames
-    /// are then formatted from `tx`, one per poll, unless the stack offers its link-layer reply
-    /// ahead of them. A returned [`PollOutcome::Transmit`] leaves the transmission in the phase
-    /// until [`Self::written`] commits the post-send phase once its last frame is written. Until
-    /// then, the next `poll` offers its frames from where they got, the same frame again if it
-    /// wasn't written.
+    /// that can't be formatted fails its task then. Its frames are then formatted from `tx`, one
+    /// per poll. A returned [`PollOutcome::Transmit`] leaves the transmission in the phase until
+    /// [`Self::written`] commits the post-send phase once its last frame is written. Until then,
+    /// the next `poll` offers its frames from where they got, the same frame again if it wasn't
+    /// written.
     pub(super) fn poll(
         &mut self,
         tx: &mut Buffer,
         stack: &mut Stack,
         associations: &mut AssociationMap<A, S>,
     ) -> PollOutcome {
+        if self.takes_input() && stack.holds_input() {
+            return PollOutcome::Input;
+        }
         let (staged, span) = match self.take() {
             State::Finished => return PollOutcome::Repoll(()),
             State::Idle => match start(associations) {
@@ -161,8 +167,8 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         self.offer(sending, span, tx, stack, associations)
     }
 
-    /// Have `stack` offer its link-layer reply or the next frame of `sending`, from the fragment
-    /// `tx` holds, in `span`, and keep `sending` in the phase until its last frame is written
+    /// Have `stack` offer the next frame of `sending`, from the fragment `tx` holds, in `span`, and
+    /// keep `sending` in the phase until its last frame is written
     fn offer(
         &mut self,
         mut sending: Sending<A, S>,
@@ -209,8 +215,8 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
                 self.state = on_idle_input(associations, input).await.with(Span::none());
                 return;
             }
-            // unreachable unless waiting: input comes only out of the receive side, which `poll`
-            // offers only while idle or waiting
+            // unreachable unless waiting: input comes only out of a poll, which hands it over
+            // only while idle or waiting
             let Some((waiting, span)) = self.take_waiting() else {
                 return;
             };
@@ -241,6 +247,15 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
             state => self.state = state,
         }
         false
+    }
+
+    /// Whether the phase takes input: while idle or waiting, with no transmission staged and no
+    /// ended task to report
+    fn takes_input(&self) -> bool {
+        match self.state {
+            State::Idle | State::Waiting(..) => true,
+            State::Finished | State::Staged(..) | State::Sending(..) => false,
+        }
     }
 
     /// Take the state out, leaving the phase idle until it's put back
@@ -299,7 +314,7 @@ type PollOutcome = token::PollOutcome<()>;
 /// What the phase holds: no task, or a task's state with the task's span
 enum State<A: MasterApplication, S: Completions> {
     /// A task ended outside `poll`: the next poll reports it, before the scheduler runs again,
-    /// and before it offers the receive side, so no input arrives meanwhile
+    /// and before it hands over input, so no input arrives meanwhile
     Finished,
     /// No task: the next poll runs the scheduler
     Idle,
@@ -681,7 +696,7 @@ impl<A: MasterApplication, S: Completions> Sending<A, S> {
         }
     }
 
-    /// What `stack` offers: its link-layer reply, or the next frame, from the fragment `tx` holds
+    /// What `stack` offers: the next frame, from the fragment `tx` holds
     fn next_frame(&mut self, tx: &Buffer, stack: &mut Stack) -> Result<Offer, LinkFault> {
         let destination = self.tx.destination();
         // every fragment the master sends starts with an application header, so none is empty,

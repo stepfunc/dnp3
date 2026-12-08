@@ -4,8 +4,9 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! Tests of the outstation's receive side on the core: how a link-layer reply goes on the wire
-//! ahead of what the core transmits, and what the core forgets when a session ends.
+//! Tests of what the outstation's core does with what it receives: how a link-layer reply goes on
+//! the wire ahead of everything else, how input it holds goes ahead of its timers, and what the
+//! core forgets when a session ends.
 
 use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::driver::PhysAddr;
@@ -18,7 +19,7 @@ use crate::outstation::session::core_harness::request_frames;
 use crate::outstation::OutstationTransport;
 use crate::transport::header as transport;
 use crate::transport::sequence::Sequence;
-use crate::util::test_support::feed_raw;
+use crate::util::test_support::fill;
 use crate::util::test_support::poll_once;
 use crate::util::test_support::NullApplication;
 use crate::util::test_support::WallClockBound;
@@ -27,7 +28,7 @@ use std::pin::pin;
 use std::time::Duration;
 
 use crate::app::Timeout;
-use crate::driver::token::{Output, ReceiveStep};
+use crate::driver::token::Action;
 use crate::link::header::{ControlField, Header};
 use crate::link::{test_data, EndpointAddress, LinkReadMode};
 use crate::outstation::config::OutstationConfig;
@@ -35,7 +36,6 @@ use crate::outstation::database::{
     Add, BinaryInputConfig, Database, DatabaseConfig, EventBufferConfig, EventClass,
 };
 use crate::outstation::session::core::{Outstation, Session};
-use crate::transport::writer::Transmission;
 use crate::util::clock::{MonotonicTime, Now};
 
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(10);
@@ -135,7 +135,7 @@ fn new_core(
 /// The transport header and data of every frame of the transmission the session offers at `now`,
 /// written at `now`, with the destination of each
 fn transmission(session: &mut TestSession<'_>, now: Now) -> Vec<(Vec<u8>, PhysAddr)> {
-    let Output::Transmit { tx, .. } = session.poll(now) else {
+    let Action::Transmit { tx, .. } = session.poll(now) else {
         panic!("expected a transmission");
     };
     let mut frames = Vec::new();
@@ -157,26 +157,42 @@ fn response(session: &mut TestSession<'_>, now: Now) -> Vec<u8> {
     data
 }
 
-/// Feed `bytes` from `source` to the session's receive side while it holds nothing, without
-/// stepping past the read
+/// Read `bytes` from `source` into the session at `now`, while it has nothing else to do, without
+/// polling it afterwards
 fn buffer(session: &mut TestSession<'_>, now: Now, bytes: &[u8], source: PhysAddr) {
-    let Output::Wait { receive, .. } = session.poll(now) else {
-        panic!("expected the receive side");
-    };
-    let ReceiveStep::Read { mut read, .. } = receive.step() else {
+    let Action::Wait { read, .. } = session.poll(now) else {
         panic!("expected a read");
     };
-    let count = read
-        .space()
-        .iter_mut()
-        .zip(bytes)
-        .map(|(dest, src)| *dest = *src)
-        .count();
-    assert_eq!(count, bytes.len());
-    drop(read.received(count, source));
+    assert_eq!(fill(read, bytes, source), bytes.len());
 }
 
-/// Feed `request` from the master at `source` to the session's receive side at `now`, and handle it
+/// The link-layer reply the session offers at `now`, where it goes and the deadline offered with
+/// it, written if `write` says so
+fn owed_reply(
+    session: &mut TestSession<'_>,
+    now: Now,
+    write: bool,
+) -> (Vec<u8>, PhysAddr, Option<MonotonicTime>) {
+    let Action::Transmit { tx, deadline, .. } = session.poll(now) else {
+        panic!("expected a reply");
+    };
+    let chunk = tx.chunk();
+    let reply = (chunk.bytes.to_vec(), chunk.destination, deadline);
+    if write {
+        assert!(tx.written(now).is_none());
+    }
+    reply
+}
+
+/// Handle the input the session holds at `now`
+fn handle_input(session: &mut TestSession<'_>, now: Now) {
+    let Action::Input { input, .. } = session.poll(now) else {
+        panic!("expected input");
+    };
+    assert!(poll_once(pin!(input.handle(now))).is_ready());
+}
+
+/// Give the session's reads `request` from the master at `source` at `now`, and handle it
 fn run_request(session: &mut TestSession<'_>, now: Now, source: PhysAddr, request: &[u8]) {
     let frames = request_frames(MASTER, OUTSTATION, &mut Sequence::default(), request);
     let input = read_input(session, now, &frames, source).expect("the request");
@@ -222,15 +238,20 @@ fn awaiting_unsolicited_confirm(
     (session, unsolicited)
 }
 
-// catches a staged transmission formatted while a link-layer reply goes ahead of it, which takes
-// its transport sequence number, and logs it, before the reply is written, though the reply still
-// goes first
+/// The deadline of a confirm awaited since the core started
+const CONFIRM_DEADLINE: Option<MonotonicTime> =
+    Some(MonotonicTime::from_elapsed(Duration::from_secs(5)));
+
+// catches a poll that runs its timers while a link-layer reply is owed, which would stage the
+// retry, and take its transport sequence number, before the reply is written; a reply offered in
+// place of a wait without that wait's deadline; a reply lost when its token is dropped; and the
+// input the reply's frame carried handled after the retry
 #[test]
-fn a_transmission_waits_unformatted_behind_a_reply() {
+fn nothing_runs_while_a_reply_is_owed_and_its_input_follows_it() {
     let _bound = WallClockBound::new();
     let start = at(Duration::ZERO);
     let mut core = unsolicited_core(STREAM);
-    let (mut session, _) = awaiting_unsolicited_confirm(&mut core, PhysAddr::NONE, start);
+    let (mut session, unsolicited) = awaiting_unsolicited_confirm(&mut core, PhysAddr::NONE, start);
     let (_, seq) = session.formatting();
 
     // a link status request, whose reply isn't written before the confirm times out
@@ -240,29 +261,39 @@ fn a_transmission_waits_unformatted_behind_a_reply() {
         &from_master(REQUEST_LINK_STATUS),
         PhysAddr::NONE,
     );
-    {
-        let Output::Wait { receive, .. } = session.poll(start) else {
-            panic!("expected the receive side");
-        };
-        assert!(matches!(receive.step(), ReceiveStep::Reply { .. }));
-    }
-    {
-        let Output::Transmit { tx, .. } = session.poll(at(Duration::from_secs(5))) else {
-            panic!("expected the reply");
-        };
-        assert_eq!(tx.chunk().bytes, reply(LINK_STATUS));
-    }
-    // the retry is staged, but not formatted
-    assert_eq!(session.formatting(), (Some(Transmission::START), seq));
+    let status = reply(LINK_STATUS);
+    assert_eq!(
+        owed_reply(&mut session, start, false),
+        (status.clone(), PhysAddr::NONE, CONFIRM_DEADLINE)
+    );
+    // offered again, with nothing run: no retry is staged
+    let late = at(Duration::from_secs(5));
+    assert_eq!(
+        owed_reply(&mut session, late, true),
+        (status, PhysAddr::NONE, None)
+    );
+    assert_eq!(session.formatting(), (None, seq));
+    handle_input(&mut session, late);
+
+    // then the retry, with the next sequence number
+    let frames = transmission(&mut session, late);
+    assert_eq!(frames.len(), 1);
+    let (header, data) = test_data::user_data(&frames[0].0).expect("a response");
+    assert_eq!(data, unsolicited.1);
+    assert_eq!(
+        header.to_u8(),
+        transport::Header::new(true, true, Sequence::new(unsolicited.0.seq.next())).to_u8()
+    );
 }
 
 /// DELAY_MEASURE with sequence 1, which the core answers while it waits for an unsolicited
 /// confirm
 const DELAY_MEASURE: [u8; 2] = [0xC1, 0x17];
 
-// catches a receive side that hands over the input before the replies it held up, or loses it; a
-// reply that takes a transport sequence number, or a retry that doesn't take the next one; and a
-// retry staged before the confirm times out, ahead of the response to a request already received
+// catches a poll that hands over the input before the replies it held up, or loses it; a
+// reply that takes a transport sequence number, or a retry that doesn't take the next one; a
+// reply whose write starts a timer; and a retry staged before the confirm times out, ahead of
+// the response to a request already received
 #[test]
 fn a_reply_is_followed_by_its_input_and_the_retry_comes_at_the_next_poll() {
     let _bound = WallClockBound::new();
@@ -278,17 +309,10 @@ fn a_reply_is_followed_by_its_input_and_the_retry_comes_at_the_next_poll() {
     .concat();
     buffer(&mut session, start, &frames, PhysAddr::NONE);
     let now = at(Duration::from_secs(1));
-    let mut replies = Vec::new();
-    {
-        let Output::Wait { receive, .. } = session.poll(now) else {
-            panic!("expected the receive side");
-        };
-        let (input, _) = feed_raw(receive, &[], PhysAddr::NONE, &mut replies).unwrap();
-        let input = input.expect("the request");
-        assert!(poll_once(pin!(input.handle(now))).is_ready());
-    }
-    let ack = (reply(0x00), PhysAddr::NONE);
-    assert_eq!(replies, [ack.clone(), ack]);
+    let ack = (reply(0x00), PhysAddr::NONE, CONFIRM_DEADLINE);
+    assert_eq!(owed_reply(&mut session, now, true), ack);
+    assert_eq!(owed_reply(&mut session, now, true), ack);
+    handle_input(&mut session, now);
 
     // the response, before the confirm times out
     let after_unsolicited = Sequence::new(unsolicited.0.seq.next());
@@ -300,13 +324,10 @@ fn a_reply_is_followed_by_its_input_and_the_retry_comes_at_the_next_poll() {
         response_header.to_u8(),
         transport::Header::new(true, true, after_unsolicited).to_u8()
     );
-    let Output::Wait { deadline, .. } = session.poll(now) else {
+    let Action::Wait { deadline, .. } = session.poll(now) else {
         panic!("expected the confirm wait");
     };
-    assert_eq!(
-        deadline,
-        Some(MonotonicTime::from_elapsed(Duration::from_secs(5)))
-    );
+    assert_eq!(deadline, CONFIRM_DEADLINE);
 
     // then the retry, at the poll after the confirm times out, with the next sequence number
     let frames = transmission(&mut session, at(Duration::from_secs(5)));
@@ -319,14 +340,73 @@ fn a_reply_is_followed_by_its_input_and_the_retry_comes_at_the_next_poll() {
     );
 }
 
+/// READ of class 1 with sequence `seq`
+fn read_class_1(seq: u8) -> [u8; 5] {
+    [0xC0 | seq, 0x01, 60, 2, 0x06]
+}
+
+// catches a poll that runs the confirm timeout before it hands over a confirm the core already
+// holds: one that arrived in time, in a frame whose ACK took until after the timeout to write,
+// would be ignored, and the events it confirmed sent again
+#[test]
+fn a_confirm_held_behind_its_ack_is_accepted_though_its_timeout_passed() {
+    let _bound = WallClockBound::new();
+    let start = at(Duration::ZERO);
+    let mut core = new_core(&base_config(), STREAM);
+    let mut session = core.begin_session(None);
+    session.manage().with_database(|db| {
+        db.update(
+            0,
+            &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
+            UpdateOptions::default(),
+        );
+    });
+    run_request(&mut session, start, PhysAddr::NONE, &read_class_1(0));
+    // FIR, FIN and CON, with the event
+    let sent = response(&mut session, start);
+    assert_eq!(sent[0], 0xE0);
+    assert!(sent.len() > 4);
+
+    // the confirm arrives in time, in confirmed user data after a link reset
+    let frames = [
+        from_master(RESET_LINK_STATES),
+        confirmed(true, &[0xC0, 0x00]),
+    ]
+    .concat();
+    buffer(&mut session, start, &frames, PhysAddr::NONE);
+    let now = at(Duration::from_secs(1));
+    let ack = reply(0x00);
+    assert_eq!(
+        owed_reply(&mut session, now, true),
+        (ack.clone(), PhysAddr::NONE, CONFIRM_DEADLINE)
+    );
+    // its ACK is written a second after the confirm's timeout
+    assert_eq!(
+        owed_reply(&mut session, now, false),
+        (ack.clone(), PhysAddr::NONE, CONFIRM_DEADLINE)
+    );
+    let late = at(Duration::from_secs(6));
+    assert_eq!(
+        owed_reply(&mut session, late, true),
+        (ack, PhysAddr::NONE, None)
+    );
+    handle_input(&mut session, late);
+
+    // the event was confirmed: the next READ has none, so its response asks for no confirm
+    let frames = request_frames(MASTER, OUTSTATION, &mut Sequence::new(1), &read_class_1(1));
+    let input = read_input(&mut session, late, &frames, PhysAddr::NONE).expect("the request");
+    assert!(poll_once(pin!(input.handle(late))).is_ready());
+    assert_eq!(response(&mut session, late)[0], 0xC1);
+}
+
 /// The UDP address of a peer on the local network, whose host part is `host`
 fn udp_peer(host: u8) -> SocketAddr {
     SocketAddr::from(([192, 168, 0, host], 20000))
 }
 
-// catches a reply that goes to where the core sends unsolicited responses, as the transmission it
-// goes ahead of does, rather than to the peer whose frame it answers; and a retry that goes to that
-// peer
+// catches a reply that goes to where the core sends unsolicited responses, as the retry after it
+// does, rather than to the peer whose frame it answers, whether offered where the core would wait
+// or again after its token was dropped; and a retry that goes to that peer
 #[test]
 fn a_reply_to_one_udp_peer_goes_there_ahead_of_a_retry_to_the_configured_remote() {
     let _bound = WallClockBound::new();
@@ -344,26 +424,21 @@ fn a_reply_to_one_udp_peer_goes_there_ahead_of_a_retry_to_the_configured_remote(
         &from_master(REQUEST_LINK_STATUS),
         other,
     );
-    {
-        let Output::Wait { receive, .. } = session.poll(start) else {
-            panic!("expected the receive side");
-        };
-        let ReceiveStep::Reply {
-            reply: reply_token, ..
-        } = receive.step()
-        else {
-            panic!("expected the reply");
-        };
-        assert_eq!(reply_token.chunk().destination, other);
-    }
-
-    let frames = transmission(&mut session, at(Duration::from_secs(5)));
-    let destinations: Vec<PhysAddr> = frames.iter().map(|(_, to)| *to).collect();
-    assert_eq!(destinations, [other, remote]);
-    assert_eq!(frames[0].0, reply(LINK_STATUS));
-    // the retry, with the event
+    let status = reply(LINK_STATUS);
     assert_eq!(
-        test_data::user_data(&frames[1].0).unwrap().1[..2],
+        owed_reply(&mut session, start, false),
+        (status.clone(), other, CONFIRM_DEADLINE)
+    );
+    let late = at(Duration::from_secs(5));
+    assert_eq!(owed_reply(&mut session, late, true), (status, other, None));
+    handle_input(&mut session, late);
+
+    // the retry, with the event
+    let frames = transmission(&mut session, late);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].1, remote);
+    assert_eq!(
+        test_data::user_data(&frames[0].0).unwrap().1[..2],
         [0xF1, 0x82]
     );
 }
@@ -382,25 +457,14 @@ fn owing_an_ack(core: &mut Outstation<NullApplication, Database>) -> TestSession
     ]
     .concat();
     buffer(&mut session, now, &frames, PhysAddr::NONE);
-    {
-        let Output::Wait { receive, .. } = session.poll(now) else {
-            panic!("expected the receive side");
-        };
-        let ReceiveStep::Reply {
-            reply: reset_ack, ..
-        } = receive.step()
-        else {
-            panic!("expected the ACK to the reset");
-        };
-        assert!(matches!(
-            reset_ack.written().step(),
-            ReceiveStep::Reply { .. }
-        ));
-    }
+    let ack = (reply(0x00), PhysAddr::NONE, None);
+    // the ACK to the reset, written, then the ACK to the request, which isn't
+    assert_eq!(owed_reply(&mut session, now, true), ack);
+    assert_eq!(owed_reply(&mut session, now, false), ack);
     session
 }
 
-/// The receive side asks for new bytes, and the frame they hold is the first it answers
+/// The session asks for new bytes, and the frame they hold is the first it answers
 fn reads_only_new_frames(session: &mut TestSession<'_>) {
     let now = at(Duration::ZERO);
     buffer(
@@ -409,16 +473,7 @@ fn reads_only_new_frames(session: &mut TestSession<'_>) {
         &from_master(REQUEST_LINK_STATUS),
         PhysAddr::NONE,
     );
-    let Output::Wait { receive, .. } = session.poll(now) else {
-        panic!("expected the receive side");
-    };
-    let ReceiveStep::Reply {
-        reply: reply_token, ..
-    } = receive.step()
-    else {
-        panic!("expected the reply to the new frame");
-    };
-    assert_eq!(reply_token.chunk().bytes, reply(LINK_STATUS));
+    assert_eq!(owed_reply(session, now, false).0, reply(LINK_STATUS));
 }
 
 // catches a session end that keeps what the connection received: the ACK, which the next

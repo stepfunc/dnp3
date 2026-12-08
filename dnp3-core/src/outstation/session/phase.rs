@@ -60,8 +60,11 @@ impl Phase {
         }
     }
 
-    /// Run timers and staged output, and have `stack` offer its link-layer reply or the next
-    /// span of what is staged.
+    /// Hand over input `stack` holds, or run timers and staged output, and have `stack` offer the
+    /// next span of what is staged.
+    ///
+    /// Input the receive side holds goes first while waiting, before any timer runs, so a confirm
+    /// held while its link-layer reply was written isn't lost to a timeout that passed meanwhile.
     ///
     /// A returned [`PollOutcome::Transmit`] leaves its transmission staged, until
     /// [`Self::written`] commits the post-send phase once its last span is written. Until then,
@@ -73,6 +76,9 @@ impl Phase {
         stack: &mut Stack,
         ctx: &mut SessionContext<A, D>,
     ) -> PollOutcome {
+        if matches!(self.state, State::Waiting(_)) && stack.holds_input() {
+            return PollOutcome::Input;
+        }
         let waiting = match self.begin(slots, ctx).on_poll(slots, ctx) {
             Active::Waiting(waiting) => waiting,
             Active::Staged(mut staged) => match staged.kind.outbound(slots, ctx.destination) {

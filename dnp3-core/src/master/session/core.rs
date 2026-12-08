@@ -17,7 +17,7 @@ use super::phase::Phase;
 use crate::app::parse::options::ParseOptions;
 use crate::app::Period;
 use crate::decode::DecodeLevel;
-use crate::driver::token::{Core, CoreOps, Input, Output};
+use crate::driver::token::{self, Action, Core, CoreOps, Input, PollOutcome};
 use crate::driver::PhysAddr;
 use crate::link::parser::LinkIdentity;
 use crate::link::{EndpointAddress, LinkRole};
@@ -140,7 +140,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// transport sequence starts over.
     ///
     /// A stream connection identified by the link `identity` it received first starts with its
-    /// header, which the first receive token processes as if it had been read then. A UDP master
+    /// header, which the session's polls process as if it had been read then. A UDP master
     /// passes `None`, and delivers each datagram, the first included, with its sender through
     /// [`Read::received`](crate::driver::Read::received), since a header carries no socket
     /// address to reply to.
@@ -332,12 +332,26 @@ pub struct Session<'a, A: MasterApplication, S: Completions> {
 type Guard<'a, A, S> = DropGuard<&'a mut Master<A, S>, fn(&mut Master<A, S>)>;
 
 impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
-    /// Run the master's pending work at `now` and return what to do next: write, wait, or poll
-    /// again. See the [module documentation](crate::driver) for what your I/O code does with each.
-    /// A task that ends with nothing to send or wait for returns [`Output::Repoll`], after which
-    /// the I/O loop polls again.
-    pub fn poll(&mut self, now: Now) -> Output<'_, Master<A, S>> {
-        <Master<A, S> as CoreOps>::poll(self.master(), now)
+    /// Run the master's pending work at `now` and return the one thing to do next: write, handle
+    /// input, read, end the session, or poll again. See the
+    /// [module documentation](crate::driver) for what your I/O code does with each. A task that
+    /// ends with nothing to send or wait for returns [`Action::Repoll`], after which the I/O loop
+    /// polls again.
+    ///
+    /// A link-layer reply the master owes goes on the wire before anything else: while one waits,
+    /// a poll offers it and runs nothing. Input the master already holds is handed over
+    /// before the scheduler runs and before a response's deadline is checked, so a response that
+    /// arrived in time isn't failed by a poll that comes late. A transmission that has started
+    /// offers its next frame, or the same frame again if it wasn't written, before either. A task
+    /// boundary is reported by a later poll once any transmission the master already owes, such
+    /// as a confirm of an unsolicited response that arrived after the task ended, is sent.
+    ///
+    /// A transmission is formatted once, when it's first polled, and its frames one per poll.
+    /// Where the master would wait, for a response until its deadline or for the time the next
+    /// task is due, it processes the frames read so far, logging in the span of the task in
+    /// progress, if any.
+    pub fn poll(&mut self, now: Now) -> Action<'_, Master<A, S>> {
+        token::poll(self.master(), now)
     }
 
     /// End the session for `reason`: fail the task in progress, then each association's queued
@@ -634,26 +648,14 @@ impl<A: MasterApplication, S: Completions> CoreOps for Master<A, S> {
         self.phase.written(&mut self.associations, now)
     }
 
-    /// Run the task in progress at `now`, or start the next one, returning an
-    /// [`Output::Transmit`] borrow token with the next bytes to write, an [`Output::Wait`] with
-    /// the receive token and the deadline to wait on, or [`Output::Repoll`] when a task ended, or
-    /// a time sync failed to start, without either. The receive side runs until it has input, the
-    /// deadline passes if there is one, or a handle message needs the core. The deadline is a
-    /// response's, or, when no task is due, the time the next one is.
-    ///
-    /// A transmission is formatted once, when it's first polled, and its frames one per poll. A
-    /// link-layer reply goes on the wire before anything else: while one waits, a formatted
-    /// transmission offers it first and doesn't format its first frame until it's written, so
-    /// nothing the frame logs or numbers comes before the reply. A transmission that has started
-    /// offers its next frame, or the same frame again if it wasn't written, before anything else.
-    /// A task boundary is reported by a later poll once any transmission the core already owes,
-    /// such as a confirm of an unsolicited response that arrived after the task ended, is sent.
-    fn poll(&mut self, now: Now) -> Output<'_, Self> {
+    /// Hand over input the receive side holds, or run the task in progress at `now`, or start the
+    /// next one: the next frame to write, the deadline to wait until, which is a response's, or,
+    /// when no task is due, the time the next one is, or a boundary when a task ended, or a time
+    /// sync failed to start, without either
+    fn run(&mut self, now: Now) -> PollOutcome<<Self as Core>::Boundary> {
         self.associations.enter(now);
-        let outcome = self
-            .phase
-            .poll(&mut self.tx, &mut self.stack, &mut self.associations);
-        Output::new(self, outcome)
+        self.phase
+            .poll(&mut self.tx, &mut self.stack, &mut self.associations)
     }
 }
 
@@ -664,13 +666,13 @@ impl<A: MasterApplication, S: Completions> Core for Master<A, S> {
 
 impl<'a, A: MasterApplication, S: Completions> Input<'a, Master<A, S>> {
     /// Process the fragment or link-layer message that arrived at `now`, staging any confirm or
-    /// request to be returned by the next [`Session::poll`]. Input comes only out of the receive
-    /// side, which yields it only during a session, while no transmission is staged.
+    /// request to be returned by the next [`Session::poll`]. Input comes only out of a poll, which
+    /// hands it over only during a session, while no transmission is staged.
     ///
     /// What the input logs goes in the span of the task in progress, if any. The input is taken
     /// and parsed when the future is first polled, so dropping the future before then leaves it
     /// ready. A task that ended before it stays for a later poll to report with
-    /// [`Output::Repoll`], once any confirm the input stages is sent. Dropping the future while it
+    /// [`Action::Repoll`], once any confirm the input stages is sent. Dropping the future while it
     /// awaits a callback drops the task in progress without reporting it.
     ///
     /// The core takes `now` when this is called, not when the future is first polled. It's not an

@@ -140,26 +140,29 @@ impl Stack {
         self.level
     }
 
-    /// Where the bytes the receiver holds came from, where a link-layer reply goes
-    pub(crate) fn source(&self) -> PhysAddr {
-        self.receiver.source()
-    }
-
     pub(crate) fn receiver(&mut self) -> &mut Receiver {
         &mut self.receiver
     }
 
-    /// What a staged transmission offers next: the link-layer reply, which goes on the wire first,
-    /// before anything the transmission formats, numbers or logs, or else the next frame of
-    /// `outbound`, from where `frames` says it got, formatted and logged
+    /// The link-layer reply the receive side owes, if any, which goes on the wire before anything
+    /// else: a poll offers it before the core's phase runs
+    pub(crate) fn reply(&self) -> Option<[u8; LINK_HEADER_LENGTH]> {
+        self.receiver.reply
+    }
+
+    /// Whether the receive side holds a fragment or link-layer message ready for the core, which
+    /// a phase that takes input is handed before its timers run
+    pub(crate) fn holds_input(&self) -> bool {
+        self.receiver.has_input()
+    }
+
+    /// What a staged transmission offers next: the next frame of `outbound`, from where `frames`
+    /// says it got, formatted and logged. No reply is owed by then: a poll offers one first
     pub(crate) fn offer(
         &mut self,
         frames: &mut Transmission,
         outbound: Outbound<'_>,
     ) -> Result<Offer, LinkFault> {
-        if let Some(reply) = self.receiver.reply {
-            return Ok(Offer::Reply(reply));
-        }
         let len = self.formatter.prepare(frames, outbound, self.level)?;
         Ok(Offer::Frame {
             len,
@@ -182,11 +185,6 @@ impl Stack {
         }
     }
 
-    /// The reply [`Self::offer`] offered was written
-    pub(crate) fn reply_written(&mut self) {
-        self.receiver.reply_written();
-    }
-
     /// The transport sequence number the next data frame takes
     #[cfg(test)]
     pub(crate) fn next_seq(&self) -> u8 {
@@ -197,7 +195,7 @@ impl Stack {
 /// What a core's transmit token offers
 #[derive(Copy, Clone)]
 pub(crate) enum Offer {
-    /// the link-layer reply, ahead of the staged transmission
+    /// the link-layer reply the receive side owes
     Reply([u8; LINK_HEADER_LENGTH]),
     /// the next `len` bytes the formatter holds ready, for `destination`
     Frame {

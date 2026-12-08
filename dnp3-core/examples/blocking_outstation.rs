@@ -5,7 +5,8 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 //! A DNP3 outstation on a blocking TCP socket, with nothing but `std`: the whole integration of
-//! `dnp3-core` with your own I/O, in one loop.
+//! `dnp3-core` with your own I/O, in one loop that polls a session and does the one thing each
+//! poll returns.
 //!
 //! It listens on 127.0.0.1:20000 as outstation 1024 for master 1, serves one master at a time, and
 //! changes analog input 0 every second, which creates a class 1 event that goes out in an
@@ -25,9 +26,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant, SystemTime};
 
 use dnp3_core::app::measurement::{AnalogInput, Flags, Time};
-use dnp3_core::driver::{
-    Input, MonotonicTime, Now, Output, PhysAddr, Read, Receive, ReceiveStep, Transmit,
-};
+use dnp3_core::driver::{Action, MonotonicTime, Now, PhysAddr, Read, Transmit};
 use dnp3_core::link::{EndpointAddress, LinkErrorMode};
 use dnp3_core::outstation::database::{
     Add, AnalogInputConfig, Database, DatabaseAccess, DatabaseConfig, EventBufferConfig,
@@ -81,6 +80,10 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 /// Run a session of `outstation` on `stream` until the master disconnects or an error ends it.
 /// Dropping the session when this returns ends it.
+///
+/// This is the whole I/O loop: poll the session, and do the one thing the poll returns. The
+/// outstation decides the order of everything it sends, handles and times out, so the loop keeps
+/// nothing between two polls.
 fn run_session(
     outstation: &mut Core,
     mut stream: TcpStream,
@@ -89,30 +92,29 @@ fn run_session(
     let mut session = outstation.begin_session(None);
     let mut updates = Updates::new(clock.instant());
     loop {
-        // change the database between polls; the next poll sees the change
+        // what the application wants goes before each poll: here, a change to the database, which
+        // the poll then sees. A loop that can be asked to stop checks for that here too
         updates.apply_due(&mut session, clock.instant());
         match session.poll(clock.now()) {
-            Output::Transmit { tx, .. } => transmit(&mut stream, tx, clock)?,
-            Output::Wait {
-                receive: token,
-                deadline,
-                ..
-            } => {
+            // a link-layer reply, or the frames of a response. This loop lets a write take as
+            // long as it takes, so it doesn't look at the deadline a `Transmit` can carry
+            Action::Transmit { tx, .. } => transmit(&mut stream, tx, clock)?,
+            Action::Input { input, .. } => block_on(input.handle(clock.now())),
+            Action::Wait { read, deadline, .. } => {
                 // wait no longer than the deadline, nor than the next database update
                 let until = deadline.map_or(updates.next, |deadline| {
                     clock.at(deadline).min(updates.next)
                 });
-                match receive(&mut stream, token, until)? {
-                    Received::Input(input) => block_on(input.handle(clock.now())),
-                    Received::PollAgain => {}
-                    Received::Closed => return Ok(()),
+                if read_until(&mut stream, read, until)?.is_break() {
+                    return Ok(());
                 }
             }
+            Action::Close { fault, .. } => return Err(fault.into()),
         }
     }
 }
 
-/// Write each frame of the transmission `tx` offers
+/// Write the bytes `tx` offers, and each frame that follows them in the same transmission
 fn transmit(
     stream: &mut TcpStream,
     mut tx: Transmit<'_, Core>,
@@ -127,57 +129,27 @@ fn transmit(
     }
 }
 
-/// How the receive side's wait ended
-enum Received<'a> {
-    /// input for the outstation to handle
-    Input(Input<'a, Core>),
-    /// the time `receive` waited until came: poll again
-    PollAgain,
-    /// the master closed the connection
-    Closed,
-}
-
-/// Step the receive side until it yields input, `until` comes, or the connection ends: write the
-/// link-layer replies it owes, and read into the space it lends
-fn receive<'a>(
+/// Read into the space `read` lends, waiting no later than `until`, and tell the outstation what
+/// was read. Breaks when the master closed the connection. If the time comes first, nothing was
+/// read, and dropping the read loses nothing
+fn read_until(
     stream: &mut TcpStream,
-    mut token: Receive<'a, Core>,
+    mut read: Read<'_, Core>,
     until: Instant,
-) -> Result<Received<'a>, Box<dyn Error>> {
-    loop {
-        token = match token.step() {
-            ReceiveStep::Reply { reply, .. } => {
-                stream.write_all(reply.chunk().bytes())?;
-                reply.written()
-            }
-            ReceiveStep::Read { read, .. } => match read_until(stream, read, until)? {
-                ControlFlow::Continue(token) => token,
-                ControlFlow::Break(ended) => return Ok(ended),
-            },
-            ReceiveStep::Input { input, .. } => return Ok(Received::Input(input)),
-            ReceiveStep::Close { fault, .. } => return Err(fault.into()),
-        };
-    }
-}
-
-/// Read into the space `read` lends, waiting no later than `until`, and continue with the receive
-/// token after the bytes read, unless the time comes or the master closes the connection. Dropping
-/// the read loses nothing
-fn read_until<'a>(
-    stream: &mut TcpStream,
-    mut read: Read<'a, Core>,
-    until: Instant,
-) -> Result<ControlFlow<Received<'a>, Receive<'a, Core>>, Box<dyn Error>> {
+) -> Result<ControlFlow<()>, Box<dyn Error>> {
     // a zero timeout means none, so wait at least a millisecond
     let timeout = until
         .saturating_duration_since(Instant::now())
         .max(Duration::from_millis(1));
     stream.set_read_timeout(Some(timeout))?;
     match stream.read(read.space()) {
-        Ok(0) => Ok(ControlFlow::Break(Received::Closed)),
-        Ok(count) => Ok(ControlFlow::Continue(read.received(count, PhysAddr::NONE))),
+        Ok(0) => Ok(ControlFlow::Break(())),
+        Ok(count) => {
+            read.received(count, PhysAddr::NONE);
+            Ok(ControlFlow::Continue(()))
+        }
         Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-            Ok(ControlFlow::Break(Received::PollAgain))
+            Ok(ControlFlow::Continue(()))
         }
         Err(err) => Err(err.into()),
     }

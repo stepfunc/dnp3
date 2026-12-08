@@ -4,9 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! The Tokio driver of the master: [`task::MasterTask`] passes the sans-I/O master the time,
-//! writes what it offers, reads what its receive side asks for, waits for handle messages and the
-//! deadline, and hands it the input the receive side yields.
+//! The Tokio driver of the master: [`task::MasterTask`] takes what the handles ask for, passes
+//! the sans-I/O master the time, and does the one thing each of its polls returns: writes the
+//! bytes it offers, runs the handling of the input it hands over, or reads into the space it
+//! lends until a handle message or the deadline comes first.
 
 mod driver;
 pub(crate) mod task;

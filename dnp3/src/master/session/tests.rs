@@ -72,22 +72,17 @@ async fn a_request_queued_while_a_reply_stalls_follows_the_whole_reply() {
     .await;
 }
 
-// catches a driver that drops a stalled reply for a handle message, so the message is
-// processed before the reply is written; one that writes the reply again from its start;
-// and one that goes back to the poll loop between the reply and the response it held up,
-// where the queued removal of the association would fail the READ the response completes
+// catches a driver that cuts a stalled reply short for a handle message and goes on with the
+// connection, which would leave the peer with part of the reply, or with its first bytes twice
+// once it's written again; and one that loses the response the reply's frame carried
 #[tokio::test(start_paused = true)]
 async fn a_stalled_ack_outlasts_a_handle_message_and_its_response_completes_the_read() {
     watchdog(async {
         let (channel, mut peer, read, driver) = stalled_ack_to_a_response().await;
         let other = channel.clone();
         let level = tokio::spawn(async move { other.get_decode_level().await });
-        // processed before the response, it would fail the READ with the association removed
-        channel
-            .remove_association(endpoint(OUTSTATION))
-            .await
-            .unwrap();
         tokio::time::sleep(Duration::from_secs(1)).await;
+        // the write doesn't make way for the message
         assert!(!level.is_finished());
         assert!(!read.is_finished());
 

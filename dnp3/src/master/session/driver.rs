@@ -7,11 +7,8 @@
 //! The Tokio loop of a master's sessions, and the handle messages it takes during and between them
 
 use std::mem::DropGuard;
-use std::ops::ControlFlow;
 
-use dnp3_core::driver::{
-    Input, MonotonicTime, Now, Output, Read, Receive, ReceiveStep, Reply, Transmit,
-};
+use dnp3_core::driver::{Action, MonotonicTime, Now, Read, Transmit};
 use dnp3_core::master::{Complete, EmptyResponseFunction, Management, Master};
 use tokio::task::coop::consume_budget;
 
@@ -22,7 +19,7 @@ use crate::master::poll::PollMsg;
 use crate::master::promise::PromiseFamily;
 use crate::master::MasterApplication;
 use crate::phys::PhysLayer;
-use crate::session::io::{read_into, reply_timed_out, write_frames, write_reply};
+use crate::session::io::{read_into, write_frames, write_timed_out};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
@@ -97,16 +94,15 @@ impl<A: MasterApplication> Driver<A> {
         err
     }
 
-    /// Run `session` until an error or a shutdown, which it returns
+    /// Run `session` until an error or a shutdown, which it returns. The loop keeps nothing from
+    /// one step to the next: each step takes what the handles asked for, polls the master and
+    /// does the one thing the poll returns
     async fn run_until_stopped(
         &mut self,
         io: &mut PhysLayer,
         session: &mut Session<'_, A>,
     ) -> Result<!, RunError> {
         loop {
-            // a write or a wait sees a shutdown, but a task can end without either (a request
-            // that can't be formatted), and tasks that keep doing so would never reach them
-            self.check_shutdown()?;
             self.step(io, session).await?;
             // a step can complete without waiting, as when it takes a queued handle message, so
             // a queue that stays ready would keep other tasks on the worker from running
@@ -119,121 +115,80 @@ impl<A: MasterApplication> Driver<A> {
         self.messages.close_and_drain().await;
     }
 
-    fn check_shutdown(&self) -> Result<(), RunError> {
-        if self.is_shutdown() {
-            return Err(RunError::Stop(StopReason::Shutdown));
-        }
-        Ok(())
-    }
-
-    /// Poll `session` and do what it asks: write what it offers, take the handle messages already
-    /// queued at a task boundary, or wait, and then act on what ended the wait
+    /// Take a handle message already queued, or else poll `session` and do the one thing it
+    /// returns: write what it offers, handle the input it hands over, or read until something
+    /// ends the read
+    ///
+    /// A shutdown already requested and a message already queued go before the poll, which can
+    /// start a task, fail one whose response timed out and hand over the next input, each of
+    /// which runs callbacks: so a shutdown or a disable that the application requested from a
+    /// callback stops the session before any of them. Tasks that keep ending without a write or
+    /// a read, as requests that can't be formatted do, reach the check as often as any other step
     async fn step(
         &mut self,
         io: &mut PhysLayer,
         session: &mut Session<'_, A>,
     ) -> Result<(), RunError> {
-        let wake = match session.poll(self.clock.read()) {
-            Output::Transmit { tx, .. } => return self.transmit(io, tx).await,
-            // tasks that keep ending without a write or a wait never reach the wait's handle
-            // messages, so take the ones already queued here
-            Output::Repoll { .. } => return Ok(self.process_queued(session).await?),
-            Output::Wait {
-                receive, deadline, ..
-            } => self.wait(io, receive, deadline).await?,
-        };
-        match wake {
-            Wake::Message(message) => {
-                self.process(message, Target::Online(session))?;
-            }
-            // the next poll runs what was due
-            Wake::Deadline => {}
-            // the time is read as the receive side hands the input over, before it's parsed and
+        if let Some(message) = self.messages.try_receive()? {
+            return Ok(self.process(message, Target::Online(session))?);
+        }
+        match session.poll(self.clock.read()) {
+            Action::Transmit { tx, deadline, .. } => self.transmit(io, tx, deadline).await?,
+            // the time is read as the master hands the input over, before it's parsed and
             // logged, so the time a response arrived, which a time sync measures a round trip
             // with, doesn't include the time taken to parse it
-            Wake::Input(input) => input.handle(self.clock.read()).await,
+            Action::Input { input, .. } => input.handle(self.clock.read()).await,
+            Action::Wait { read, deadline, .. } => {
+                // the next poll runs what was due, or processes what was read
+                if let Wake::Message(message) = self.read(io, read, deadline).await? {
+                    self.process(message, Target::Online(session))?;
+                }
+            }
+            Action::Close { fault, .. } => return Err(fault.into()),
+            // a task ended: the next step takes what the handles queued meanwhile
+            Action::Repoll { .. } => {}
         }
         Ok(())
     }
 
-    /// Wait until a handle message, the deadline or input from the receive token `receive` ends
-    /// the wait, and return which. A message already queued, a requested shutdown and a deadline
-    /// already passed go before anything the receive side holds, such as the identifying header a
-    /// connection starts with. The deadline check matters only if the clock moved since the poll
-    async fn wait<'a>(
+    /// Read into the space `read` lends and tell the master what was read, unless a handle
+    /// message, and with it a shutdown, or the deadline comes first. Biased, so a message wins
+    /// over the deadline, and either over a read. A dropped read loses nothing: what was read
+    /// stays in the core
+    async fn read(
         &mut self,
         io: &mut PhysLayer,
-        mut receive: Receive<'a, Core<A>>,
+        read: Read<'_, Core<A>>,
         deadline: Option<MonotonicTime>,
-    ) -> Result<Wake<'a, A>, RunError> {
-        if let Some(message) = self.messages.try_receive()? {
-            return Ok(Wake::Message(message));
-        }
-        if self.clock.has_passed(deadline) {
-            return Ok(Wake::Deadline);
-        }
-        loop {
-            receive = match receive.step() {
-                ReceiveStep::Reply { reply, .. } => self.reply(io, reply, deadline).await?,
-                ReceiveStep::Read { read, .. } => match self.read(io, read, deadline).await? {
-                    ControlFlow::Continue(receive) => receive,
-                    ControlFlow::Break(wake) => return Ok(wake),
-                },
-                ReceiveStep::Input { input, .. } => return Ok(Wake::Input(input)),
-                ReceiveStep::Close { fault, .. } => return Err(fault.into()),
-            };
-        }
-    }
-
-    /// Read into the space `read` lends, continuing with the receive token after the bytes read,
-    /// unless a handle message, and with it a shutdown, or the deadline comes first and ends the
-    /// wait. Biased, so a message wins over the deadline, and either over a read. A dropped read
-    /// loses nothing: what was read stays in the core
-    async fn read<'a>(
-        &mut self,
-        io: &mut PhysLayer,
-        read: Read<'a, Core<A>>,
-        deadline: Option<MonotonicTime>,
-    ) -> Result<ControlFlow<Wake<'a, A>, Receive<'a, Core<A>>>, RunError> {
+    ) -> Result<Wake<A>, RunError> {
         tokio::select! {
             biased;
-            res = self.messages.receive() => Ok(ControlFlow::Break(Wake::Message(res?))),
-            _ = self.clock.sleep_until(deadline) => Ok(ControlFlow::Break(Wake::Deadline)),
-            res = read_into(io, self.physical, read) => Ok(ControlFlow::Continue(res?)),
+            res = self.messages.receive() => Ok(Wake::Message(res?)),
+            _ = self.clock.sleep_until(deadline) => Ok(Wake::Deadline),
+            res = read_into(io, self.physical, read) => {
+                res?;
+                Ok(Wake::Read)
+            }
         }
     }
 
-    /// Write the link-layer reply `reply` holds, returning the receive token it continues. A reply
-    /// is finished before anything else: only a shutdown, or its wait's deadline, ends the write,
-    /// and either ends the connection, so a write cut short is never followed by another. The
-    /// write goes before the deadline, so a deadline that passed while reading doesn't end a
-    /// connection whose reply completes at once
-    async fn reply<'a>(
-        &mut self,
-        io: &mut PhysLayer,
-        reply: Reply<'a, Core<A>>,
-        deadline: Option<MonotonicTime>,
-    ) -> Result<Receive<'a, Core<A>>, RunError> {
-        tokio::select! {
-            biased;
-            _ = self.messages.wait_for_shutdown() => Err(StopReason::Shutdown.into()),
-            res = write_reply(io, self.physical, reply) => Ok(res?),
-            _ = self.clock.sleep_until(deadline) => Err(reply_timed_out()),
-        }
-    }
-
-    /// Write the transmission whose first bytes `tx` offers. A write can block on a peer that
-    /// stops reading. Unlike the outstation's, it can't process other handle messages: the
-    /// transmission borrows the core, and with it the associations they update. Biased, so a
-    /// shutdown already requested writes nothing. One race covers all the bytes of a transmission,
-    /// a link-layer reply that goes ahead of it included: they only continue what was formatted,
-    /// and never reach the scheduler. The core formatted and logged the first frame before this
-    /// race, so a shutdown requested from the task's start callback leaves TX logs of a frame
-    /// never written. A written frame starts the core's timers, which read no wall time
+    /// Write the bytes `tx` offers, a link-layer reply or the first frame of a transmission, and
+    /// the frames that follow it. A write can block on a peer that stops reading. Unlike the
+    /// outstation's, it can't process other handle messages: the write borrows the core, and with
+    /// it the associations they update. Biased: a shutdown already requested writes nothing, and
+    /// the write goes before the deadline, so a deadline that passed meanwhile doesn't end a
+    /// connection whose write completes at once. A write still unfinished at the deadline the
+    /// core offered with it ends the connection, as a shutdown does, so a write cut short is
+    /// never followed by another. One race covers all the frames of a transmission: they only
+    /// continue what was formatted, and never reach the scheduler. The core formatted and logged
+    /// the first frame before this race, so a shutdown requested from the task's start callback
+    /// leaves TX logs of a frame never written. A written frame starts the core's timers, which
+    /// read no wall time
     async fn transmit(
         &mut self,
         io: &mut PhysLayer,
         tx: Transmit<'_, Core<A>>,
+        deadline: Option<MonotonicTime>,
     ) -> Result<(), RunError> {
         let clock = self.clock;
         tokio::select! {
@@ -242,24 +197,8 @@ impl<A: MasterApplication> Driver<A> {
             res = write_frames(io, self.physical, move || Now::new(clock.now(), None), tx) => {
                 Ok(res?)
             }
+            _ = clock.sleep_until(deadline) => Err(write_timed_out()),
         }
-    }
-
-    /// Process the handle messages queued now without waiting, during `session`, each at the time
-    /// it's received. Those queued meanwhile wait, so handles that keep sending can't hold up the
-    /// tasks
-    ///
-    /// Each message spends the cooperative budget, so a long queue doesn't keep other tasks on
-    /// the worker from running, such as one a completion it runs makes ready
-    async fn process_queued(&mut self, session: &mut Session<'_, A>) -> Result<(), StopReason> {
-        for _ in 0..self.messages.queued() {
-            let Some(message) = self.messages.try_receive()? else {
-                return Ok(());
-            };
-            self.process(message, Target::Online(session))?;
-            consume_budget().await;
-        }
-        Ok(())
     }
 
     /// Process a handle message. Disabling communication returns [`StopReason::Disable`], as the
@@ -399,14 +338,14 @@ fn process_poll_message<A: MasterApplication>(
     }
 }
 
-/// What ended a wait
-enum Wake<'a, A: MasterApplication> {
-    /// a handle's message, to process once the receive token no longer borrows the session
+/// What ended a read
+enum Wake<A: MasterApplication> {
+    /// a handle's message, to process once the read no longer borrows the session
     Message(Message<A>),
     /// the deadline the session gave passed
     Deadline,
-    /// the receive side has input for the session
-    Input(Input<'a, Core<A>>),
+    /// bytes were read, which the next poll processes
+    Read,
 }
 
 /// What a handle message reaches: the master between sessions, or the session that runs it
@@ -435,7 +374,6 @@ mod tests {
     use super::*;
     use crate::decode::{AppDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
     use crate::link::LinkErrorMode;
-    use crate::master::promise::Promise;
     use crate::master::tests::harness::link::{endpoint, MASTER};
     use crate::master::MasterConfig;
     use crate::util::channel::request_queue;
@@ -457,46 +395,11 @@ mod tests {
         )
     }
 
-    // catches a driver that, at a task boundary, also takes the handle messages queued while it
-    // takes those already queued, so handles that keep sending could hold up the tasks forever,
-    // or that takes only one of those already queued, leaving the rest behind the next task
-    #[tokio::test]
-    async fn a_task_boundary_takes_the_messages_queued_then_and_leaves_those_queued_meanwhile() {
-        let _bound = WallClockBound::new();
-        let (sender, messages) = request_queue(NonZeroUsize::new(3).unwrap());
-        let mut driver = driver(messages);
-        let mut core = core();
-        let (answered, answers) = std::sync::mpsc::channel();
-        // a request for the decode level, whose answer is recorded as `name`
-        let request = |name: &'static str| {
-            let answered = answered.clone();
-            let promise = Promise::callback(move |_| answered.send(name).unwrap());
-            Message::Master(MasterMsg::GetDecodeLevel(promise))
-        };
-        // the first answer queues a third request, as a handle's callback can
-        let third = request("third");
-        let queue = sender.clone();
-        let first_answered = answered.clone();
-        let first = Promise::callback(move |_| {
-            first_answered.send("first").unwrap();
-            queue.try_send_with(|| third).unwrap();
-        });
-        sender
-            .try_send_with(|| Message::Master(MasterMsg::GetDecodeLevel(first)))
-            .unwrap();
-        sender.try_send_with(|| request("second")).unwrap();
-
-        let mut session = core.begin_session(None);
-        driver.process_queued(&mut session).await.unwrap();
-
-        assert_eq!(answers.try_iter().collect::<Vec<_>>(), ["first", "second"]);
-        assert_eq!(driver.messages.queued(), 1);
-    }
-
     // catches a decode level set while the master runs that the driver reports but doesn't pass
     // to the core, which would go on logging what it sends at the old level
     #[test]
     fn a_decode_level_set_while_running_reaches_the_core() {
+        let _bound = WallClockBound::new();
         let (_sender, messages) = request_queue(NonZeroUsize::MIN);
         let mut driver = driver(messages);
         let mut core = core();
