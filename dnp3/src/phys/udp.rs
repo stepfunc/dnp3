@@ -335,7 +335,6 @@ mod tests {
     use crate::master::session::task::MasterTask;
     use crate::master::MasterChannelConfig;
     use crate::phys::PhysLayer;
-    use crate::util::clock::TokioClock;
     use crate::util::lifecycle::Enabled;
     use crate::util::test_support::{MASTER_REPLY, OUTSTATION_REQUEST};
     use dnp3_core::master::{Master, UdpMasterSetup};
@@ -633,10 +632,9 @@ mod tests {
         let config = MasterChannelConfig::new(crate::master::MasterConfig::new(
             EndpointAddress::try_new(1).unwrap(),
         ));
-        let clock = TokioClock::new();
         let setup = UdpMasterSetup::new();
         let core = Master::udp(&config.master, setup, LinkReadMode::Datagram);
-        let mut session = MasterTask::with_core(Enabled::Yes, clock, core, config, rx);
+        let mut session = MasterTask::with_core(Enabled::Yes, core, config, rx);
 
         let port_0 = PEER_PORT_0.parse().unwrap();
         remote

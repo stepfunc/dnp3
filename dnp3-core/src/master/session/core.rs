@@ -69,13 +69,12 @@ use crate::util::end::EndReason;
 /// completes once, when the request ends. A request method that returns `Err(TaskError)` has
 /// already completed the request's sink with that error, so the error needn't be reported again.
 ///
-/// It starts when it's built, then communicates in sessions: [`Self::begin_session`], when a
-/// connection is up, returns the [`Session`] that runs the master until the connection is gone. The
-/// session polls the master and takes the user requests, and its end fails the task in progress
-/// and the queued requests. Between sessions, and before the first, nothing is sent, read or
-/// scheduled, while associations and polls can still be added and removed and their timers keep
-/// running. A request that arrives meanwhile has no session to take it: [`Self::refusal`] says
-/// what to complete it with.
+/// It communicates in sessions: [`Self::begin_session`], when a connection is up, returns the
+/// [`Session`] that runs the master until the connection is gone. The session polls the master and
+/// takes the user requests, and its end fails the task in progress and the queued requests.
+/// Between sessions, and before the first, nothing is sent, read or scheduled, while associations
+/// and polls can still be added and removed and their timers keep running. A request that arrives
+/// meanwhile has no session to take it: [`Self::refusal`] says what to complete it with.
 ///
 /// Dropping the future of [`Input::handle`] while it awaits a callback drops the task in progress
 /// without reporting it: its requester sees what a dropped sink reports, and the next poll runs
@@ -277,7 +276,8 @@ impl<A: MasterApplication, S: Completions> Management<'_, A, S> {
         Ok(id)
     }
 
-    /// Run the poll with `id` as soon as its association's turn comes
+    /// Make the poll with `id` due, so it runs at its association's next turn after any due poll
+    /// added before it. A poll disabled because its request can't be formatted stays disabled.
     pub fn demand_poll(&mut self, id: PollId) -> Result<(), PollError> {
         Ok(self.master.associations.demand_poll(id)?)
     }

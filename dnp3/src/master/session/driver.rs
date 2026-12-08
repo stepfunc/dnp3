@@ -77,7 +77,7 @@ impl<A: MasterApplication> Driver<A> {
     /// received
     pub(super) async fn next_message(&mut self, master: &mut Core<A>) -> Result<(), StopReason> {
         let message = self.messages.receive().await?;
-        self.process(message, Target::Offline(master), self.clock.now())
+        self.process(message, Target::Offline(master))
     }
 
     /// Run `session` until an error or a shutdown stops it, then end it: fail the task in progress
@@ -144,7 +144,7 @@ impl<A: MasterApplication> Driver<A> {
         };
         match wake {
             Wake::Message(message) => {
-                self.process(message, Target::Online(session), self.clock.now())?;
+                self.process(message, Target::Online(session))?;
             }
             // the next poll runs what was due
             Wake::Deadline => {}
@@ -256,28 +256,27 @@ impl<A: MasterApplication> Driver<A> {
             let Some(message) = self.messages.try_receive()? else {
                 return Ok(());
             };
-            self.process(message, Target::Online(session), self.clock.now())?;
+            self.process(message, Target::Online(session))?;
             consume_budget().await;
         }
         Ok(())
     }
 
-    /// Process a handle message received `now`. Disabling communication returns
-    /// [`StopReason::Disable`], as the outstation's does: it stops a session, and a caller waiting
-    /// between sessions decides what it means there
+    /// Process a handle message. Disabling communication returns [`StopReason::Disable`], as the
+    /// outstation's does: it stops a session, and a caller waiting between sessions decides what it
+    /// means there
     fn process(
         &mut self,
         message: Message<A>,
         target: Target<'_, '_, A>,
-        now: MonotonicTime,
     ) -> Result<(), StopReason> {
         match message {
-            Message::Master(msg) => self.process_master_message(msg, target.manage(), now)?,
+            Message::Master(msg) => self.process_master_message(msg, target.manage())?,
             Message::Request(address, request) => match target {
                 Target::Online(session) => process_request(session, address, request),
                 Target::Offline(master) => request.refuse(address, master.refusal(address)),
             },
-            Message::Poll(msg) => process_poll_message(msg, target.manage(), now),
+            Message::Poll(msg) => process_poll_message(msg, target.manage(), self.clock),
         }
         Ok(())
     }
@@ -286,7 +285,6 @@ impl<A: MasterApplication> Driver<A> {
         &mut self,
         msg: MasterMsg<A>,
         mut manage: Management<'_, A, PromiseFamily>,
-        now: MonotonicTime,
     ) -> Result<(), StopReason> {
         match msg {
             MasterMsg::EnableCommunication(enabled) => {
@@ -300,6 +298,7 @@ impl<A: MasterApplication> Driver<A> {
                 }
             }
             MasterMsg::AddAssociation(address, destination, config, app, promise) => {
+                let now = self.clock.now();
                 promise.complete(manage.add_association(address, destination, config, *app, now));
             }
             MasterMsg::RemoveAssociation(address) => {
@@ -373,16 +372,17 @@ fn process_request<A: MasterApplication>(
     }
 }
 
-/// Process a poll message received `now`. A handle that demands or removes a poll is told only
-/// that its message was queued, so a poll that no longer exists is only logged
+/// Process a poll message: an added poll's timer starts at the time `clock` tells. A handle that
+/// demands or removes a poll is told only that its message was queued, so a poll that no longer
+/// exists is only logged
 fn process_poll_message<A: MasterApplication>(
     msg: PollMsg,
     mut manage: Management<'_, A, PromiseFamily>,
-    now: MonotonicTime,
+    clock: TokioClock,
 ) {
     match msg {
         PollMsg::Add(address, request, period, promise) => {
-            promise.complete(manage.add_poll(address, request, period, now));
+            promise.complete(manage.add_poll(address, request, period, clock.now()));
         }
         PollMsg::Demand(id) => {
             // the demand was only queued, so a stale handle would otherwise do nothing unseen
@@ -427,7 +427,6 @@ impl<'b, A: MasterApplication> Target<'_, 'b, A> {
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroUsize;
-    use std::time::Duration;
 
     use dnp3_core::decode::DecodeLevel as CoreDecodeLevel;
     use dnp3_core::master::StreamMasterSetup;
@@ -440,8 +439,6 @@ mod tests {
     use crate::master::MasterConfig;
     use crate::util::channel::request_queue;
     use crate::util::test_support::{NullHandler, WallClockBound};
-
-    const START: MonotonicTime = MonotonicTime::from_elapsed(Duration::ZERO);
 
     /// A master on a stream with no associations
     fn core() -> Core<NullHandler> {
@@ -511,9 +508,7 @@ mod tests {
         );
 
         let set = Message::Master(MasterMsg::SetDecodeLevel(level));
-        driver
-            .process(set, Target::Online(&mut session), START)
-            .unwrap();
+        driver.process(set, Target::Online(&mut session)).unwrap();
 
         assert_eq!(
             session.manage().decode_level(),

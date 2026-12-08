@@ -17,7 +17,7 @@ use super::messages::Message;
 use super::poll::PollHandle;
 use super::promise::PromiseFamily;
 use super::session::task::MasterTask as InnerMasterTask;
-use super::{AssociationConfig, AssociationError, MasterApplication, MasterConfig, ReadRequest};
+use super::{AssociationConfig, AssociationError, MasterApplication, ReadRequest};
 use crate::app::Period;
 use crate::link::EndpointAddress;
 use crate::tcp::client::ClientTask;
@@ -298,17 +298,10 @@ impl<A: MasterApplication> Setup<A> {
         MasterTask { setup: self, phys }
     }
 
-    /// The master task, running the core `build` makes from the master's configuration, on a
-    /// clock that starts now, which is when the timers of the associations added to the builder
-    /// start: they were added at [`TokioClock::START`]. It's built here, in the first poll of the
-    /// master's future, so the future holds the core once
-    fn into_inner<F: FnOnce(&MasterConfig) -> Master<A, PromiseFamily>>(
-        self,
-        build: F,
-    ) -> InnerMasterTask<A> {
-        let clock = TokioClock::new();
-        let core = build(&self.config.master);
-        InnerMasterTask::with_core(self.enabled, clock, core, self.config, self.rx)
+    /// The master task, running `core` on a clock that starts now, which is when the timers of
+    /// the associations added to the builder start: they were added at [`TokioClock::START`]
+    fn into_inner(self, core: Master<A, PromiseFamily>) -> InnerMasterTask<A> {
+        InnerMasterTask::with_core(self.enabled, core, self.config, self.rx)
     }
 }
 
@@ -322,8 +315,8 @@ impl<A: MasterApplication> PhysLayerKind<A> {
             match self {
                 Self::Tcp(client, associations) => {
                     let error_mode = client.link_error_mode;
-                    let session =
-                        setup.into_inner(|config| Master::stream(config, associations, error_mode));
+                    let core = Master::stream(&setup.config.master, associations, error_mode);
+                    let session = setup.into_inner(core);
                     let name = client.handler.endpoint_span_name();
                     let span = if client.is_tls() {
                         tracing::info_span!("dnp3-master-tls-client", "endpoint" = ?name)
@@ -337,9 +330,12 @@ impl<A: MasterApplication> PhysLayerKind<A> {
                 }
                 #[cfg(feature = "serial")]
                 Self::Serial(port, held, associations) => {
-                    let session = setup.into_inner(|config| {
-                        Master::stream(config, associations, crate::serial::LINK_ERROR_MODE)
-                    });
+                    let core = Master::stream(
+                        &setup.config.master,
+                        associations,
+                        crate::serial::LINK_ERROR_MODE,
+                    );
+                    let session = setup.into_inner(core);
                     let span = tracing::info_span!("dnp3-master-serial", "port" = ?port.path);
                     crate::serial::task::SerialTask::new(port, held, session)
                         .run()
@@ -348,8 +344,8 @@ impl<A: MasterApplication> PhysLayerKind<A> {
                 }
                 Self::Udp(endpoint, associations) => {
                     let read_mode = endpoint.read_mode;
-                    let session =
-                        setup.into_inner(|config| Master::udp(config, associations, read_mode));
+                    let core = Master::udp(&setup.config.master, associations, read_mode);
+                    let session = setup.into_inner(core);
                     let span = tracing::info_span!("dnp3-master-udp", "endpoint" = ?endpoint.local);
                     UdpTask::new(session, UdpFactory::bound(endpoint.local), endpoint.retry)
                         .run()

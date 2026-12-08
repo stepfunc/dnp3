@@ -758,46 +758,17 @@ fn add_poll_at<A: MasterApplication, S: Completions>(
     PollId::from_raw_parts(association.address.link, serial)
 }
 
-/// The associations of a master and their polls, added before it's built
-struct Setup<A: MasterApplication, S: Completions> {
-    associations: AssociationMap<A, S>,
-}
-
-impl<A: MasterApplication, S: Completions> Setup<A, S> {
-    fn new() -> Self {
-        Self {
-            associations: AssociationMap::new(),
-        }
-    }
-
-    fn add_association(
-        &mut self,
-        address: FragmentAddr,
-        config: AssociationConfig,
-        app: A,
-        now: MonotonicTime,
-    ) -> Result<AssociationSetup<'_, A, S>, AssociationError> {
-        let (association, next_poll_serial) = self
-            .associations
-            .insert(Association::new(address, config, app, now))?;
-        Ok(AssociationSetup {
-            association,
-            next_poll_serial,
-        })
-    }
-}
-
 /// The associations and polls of a master on a stream, such as TCP, TLS or a serial port, which
 /// has one peer, added before [`Master::stream`](crate::master::Master::stream) builds it
 ///
 /// Each timer starts at the time its add was given, as it does for an add to a running master.
-pub struct StreamMasterSetup<A: MasterApplication, S: Completions>(Setup<A, S>);
+pub struct StreamMasterSetup<A: MasterApplication, S: Completions>(AssociationMap<A, S>);
 
 /// The associations and polls of a master on a UDP socket, each reached at its outstation's
 /// socket address, added before [`Master::udp`](crate::master::Master::udp) builds it
 ///
 /// Each timer starts at the time its add was given, as it does for an add to a running master.
-pub struct UdpMasterSetup<A: MasterApplication, S: Completions>(Setup<A, S>);
+pub struct UdpMasterSetup<A: MasterApplication, S: Completions>(AssociationMap<A, S>);
 
 /// An association added to a [`StreamMasterSetup`] or a [`UdpMasterSetup`], to add polls to
 pub struct AssociationSetup<'a, A: MasterApplication, S: Completions> {
@@ -809,7 +780,7 @@ pub struct AssociationSetup<'a, A: MasterApplication, S: Completions> {
 impl<A: MasterApplication, S: Completions> StreamMasterSetup<A, S> {
     /// No associations yet
     pub fn new() -> Self {
-        Self(Setup::new())
+        Self(AssociationMap::new())
     }
 
     /// Add an association with the outstation at `address`, whose application is `app` and whose
@@ -826,18 +797,18 @@ impl<A: MasterApplication, S: Completions> StreamMasterSetup<A, S> {
             link: address,
             phys: PhysAddr::NONE,
         };
-        self.0.add_association(address, config, app, now)
+        Ok(self.0.register(address, config, app, now)?)
     }
 
     pub(crate) fn into_associations(self) -> AssociationMap<A, S> {
-        self.0.associations
+        self.0
     }
 }
 
 impl<A: MasterApplication, S: Completions> UdpMasterSetup<A, S> {
     /// No associations yet
     pub fn new() -> Self {
-        Self(Setup::new())
+        Self(AssociationMap::new())
     }
 
     /// Add an association with the outstation at `address`, reached at `destination`, whose
@@ -855,11 +826,11 @@ impl<A: MasterApplication, S: Completions> UdpMasterSetup<A, S> {
             link: address,
             phys: PhysAddr::from(destination),
         };
-        self.0.add_association(address, config, app, now)
+        Ok(self.0.register(address, config, app, now)?)
     }
 
     pub(crate) fn into_associations(self) -> AssociationMap<A, S> {
-        self.0.associations
+        self.0
     }
 }
 
@@ -1011,16 +982,25 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         self.deferred = Some(Deferred::TimeSyncFailure(id, err));
     }
 
-    /// Add an association whose timers start `now`
+    /// Add an association whose timers start `now`, unless one has its address, returning it to
+    /// add polls to
     pub(crate) fn register(
         &mut self,
         address: FragmentAddr,
         config: AssociationConfig,
         app: A,
         now: MonotonicTime,
-    ) -> Result<(), AssociationErrorDetail> {
-        self.insert(Association::new(address, config, app, now))?;
-        Ok(())
+    ) -> Result<AssociationSetup<'_, A, S>, AssociationErrorDetail> {
+        match self.map.entry(address.link) {
+            Entry::Occupied(_) => Err(AssociationErrorDetail::DuplicateAddress(address.link)),
+            Entry::Vacant(entry) => {
+                self.priority.push_back(address.link);
+                Ok(AssociationSetup {
+                    association: entry.insert(Association::new(address, config, app, now)),
+                    next_poll_serial: &mut self.next_poll_serial,
+                })
+            }
+        }
     }
 
     /// Add a poll to the association with `address`, whose timer starts `now`
@@ -1065,23 +1045,6 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
             return Err(PollErrorDetail::NoSuchPoll(id));
         }
         Ok(())
-    }
-
-    /// Insert an association, unless one has its address, returning
-    /// it with the serial of the next poll added to any association, so polls can be added to it
-    /// without looking it up
-    fn insert(
-        &mut self,
-        association: Association<A, S>,
-    ) -> Result<(&mut Association<A, S>, &mut u64), AssociationErrorDetail> {
-        let address = association.address.link;
-        match self.map.entry(address) {
-            Entry::Occupied(_) => Err(AssociationErrorDetail::DuplicateAddress(address)),
-            Entry::Vacant(entry) => {
-                self.priority.push_back(address);
-                Ok((entry.insert(association), &mut self.next_poll_serial))
-            }
-        }
     }
 
     /// Remove the association with `address`, failing its queued requests, and return its

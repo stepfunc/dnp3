@@ -137,7 +137,7 @@ impl PollMap {
     pub(crate) fn complete(&mut self, run: PollRun, now: MonotonicTime) {
         if let Some(x) = self.polls.get_mut(&run.serial) {
             if x.demands == run.demands {
-                x.reset_next(now)
+                x.next = after(x.period, now);
             }
         }
     }
@@ -190,10 +190,6 @@ impl Poll {
     fn disable(&mut self) {
         self.disabled = true;
         self.next = None;
-    }
-
-    fn reset_next(&mut self, now: MonotonicTime) {
-        self.next = after(self.period, now)
     }
 
     fn is_ready(&self, now: MonotonicTime) -> bool {

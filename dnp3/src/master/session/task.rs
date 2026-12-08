@@ -32,21 +32,24 @@ impl<A: MasterApplication> MasterTask<A> {
         config: MasterChannelConfig,
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
-        let clock = TokioClock::new();
         let core = Master::stream(&config.master, StreamMasterSetup::new(), error_mode);
-        Self::with_core(initial_state, clock, core, config, messages)
+        Self::with_core(initial_state, core, config, messages)
     }
 
-    /// A master running `core`, built at the time `clock` tells, on `clock`
+    /// A master running `core` on a clock that starts now
     pub(crate) fn with_core(
         enabled: Enabled,
-        clock: TokioClock,
         mut core: Core<A>,
         config: MasterChannelConfig,
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
         core.manage().set_decode_level(config.decode_level.core());
-        let driver = Driver::new(clock, messages, enabled, config.decode_level.physical);
+        let driver = Driver::new(
+            TokioClock::new(),
+            messages,
+            enabled,
+            config.decode_level.physical,
+        );
         Self { core, driver }
     }
 
