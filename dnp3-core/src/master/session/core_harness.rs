@@ -611,10 +611,9 @@ impl<'a> MasterHarness<'a> {
         self.receive(&link_status_from(source));
     }
 
-    /// Feed the core's receive side `bytes` read from `source`, as many at a time as it lends space
-    /// for, writing each link-layer reply it owes, handling each input they complete and running
-    /// the core until it waits after each, until the receive side asks for fresh bytes with all of
-    /// them read. Returns each reply with where it went. Unlike the other steps, the bytes need not
+    /// Give the core's reads `bytes` from `source`, as many at a time as it lends space for,
+    /// writing each link-layer reply it owes and handling each input they complete, until the
+    /// core waits with all of them read. Returns each reply with where it went. Unlike the other steps, the bytes need not
     /// complete a fragment, nor come from the association's outstation
     pub(crate) fn receive_raw(
         &mut self,
@@ -647,7 +646,7 @@ impl<'a> MasterHarness<'a> {
         self.session().manage().set_decode_level(level);
     }
 
-    /// Feed the core's receive side the link frames `frames`, which must complete input and owe no
+    /// Give the core's reads the link frames `frames`, which must complete input and owe no
     /// link-layer reply, handling the input and running the core until it waits
     fn receive(&mut self, frames: &[u8]) {
         let (replies, inputs) = self.feed_bytes(frames, PhysAddr::NONE, "input");

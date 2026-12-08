@@ -253,9 +253,10 @@ impl<A: MasterApplication> MasterChannel<A> {
 
     /// Shut down the master task
     ///
-    /// The task observes the request at its next wait: for a request queue, a timer, or the
-    /// physical layer. A callback in progress completes first, and a request that overlaps this call
-    /// can still complete. Requests still queued or waiting when the task observes it fail with
+    /// The task observes the request before it runs the master again, and while it writes or
+    /// waits: for a request queue, a timer, or the physical layer. A callback in progress completes
+    /// first, and nothing is handled after it, neither a response already received nor a timeout.
+    /// A request that overlaps this call can still complete. Requests still queued or waiting when the task observes it fail with
     /// [`Shutdown`], as does any later request. Calling it again, or after the task has ended, does
     /// nothing.
     ///

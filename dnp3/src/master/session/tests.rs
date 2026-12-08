@@ -100,9 +100,9 @@ async fn a_stalled_ack_outlasts_a_handle_message_and_its_response_completes_the_
     .await;
 }
 
-// catches a driver that doesn't race a stalled reply against the wait's deadline, so a peer
-// that stops reading holds up the response timeout forever, or that goes on with the
-// connection once the deadline cut the reply short
+// catches a driver that doesn't race a stalled reply against the deadline the master offers
+// with it, so a peer that stops reading holds up the response timeout forever, or that goes on
+// with the connection once the deadline cut the reply short
 #[tokio::test(start_paused = true)]
 async fn a_reply_still_stalled_at_the_deadline_ends_the_connection() {
     watchdog(async {
@@ -115,7 +115,7 @@ async fn a_reply_still_stalled_at_the_deadline_ends_the_connection() {
     .await;
 }
 
-// catches a driver that checks the wait's deadline before the reply it races: a peer that
+// catches a driver that checks a reply's deadline before the write it races: a peer that
 // reads the stalled reply just as the response timeout passes would lose a connection whose
 // reply completes at once
 #[tokio::test(start_paused = true)]
@@ -232,8 +232,7 @@ async fn a_disable_requested_while_handling_input_goes_before_a_response_timeout
 
 // catches a session that processes the header that identified its connection ahead of a
 // handle message that is ready or a startup request, which would answer the header first, or
-// that loses it to a receive side that loses the race with the message, which would never
-// answer it
+// that loses the header to the message, which would never answer it
 #[tokio::test(start_paused = true)]
 async fn a_ready_message_and_a_startup_request_go_before_the_identifying_header() {
     watchdog(async {
@@ -270,7 +269,7 @@ async fn a_ready_message_and_a_startup_request_go_before_the_identifying_header(
     .await;
 }
 
-// catches a wait that takes a queued handle message without spending the runtime's budget:
+// catches a step that takes a queued handle message without spending the runtime's budget:
 // a queue that is always ready would keep every other task on the worker waiting, here one
 // the first answer spawns, until the whole queue is drained
 #[tokio::test(start_paused = true)]
@@ -286,7 +285,7 @@ async fn a_ready_queue_lets_another_task_run_before_it_is_drained() {
 }
 
 // catches a task boundary that drains the queue without spending the runtime's budget: a
-// queue that is long when a task ends without a write or a wait keeps every other task on
+// queue that is long when a task ends without a write or a read keeps every other task on
 // the worker waiting, here one the first answer spawns, until all of it is drained
 #[tokio::test(start_paused = true)]
 async fn a_task_boundary_lets_another_task_run_before_the_queue_is_drained() {

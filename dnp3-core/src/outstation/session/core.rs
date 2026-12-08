@@ -35,8 +35,8 @@ use crate::util::clock::{MonotonicTime, Now};
 ///
 /// Dropping the future of [`Input::handle`] while it awaits a callback leaves the core to recover
 /// at its next poll, which logs a warning, resets the session's protocol state and re-arms the
-/// database, but doesn't reset the stack: input it already received survives, and the receive
-/// side yields it next. I/O code that wants that input gone drops the session.
+/// database, but doesn't reset the stack: input it already received survives, and a later poll
+/// hands it over. I/O code that wants that input gone drops the session.
 /// The master's core drops its task in progress instead.
 pub struct Outstation<A: OutstationApplication, D: DatabaseAccess> {
     phase: Phase,
