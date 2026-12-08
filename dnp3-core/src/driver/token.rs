@@ -62,7 +62,9 @@ pub trait Core: CoreOps {
 /// What a core's `poll` returns: write bytes, run the receive side, or poll again
 #[must_use]
 pub enum Output<'a, C: Core> {
-    /// Write the bytes `tx` offers, then call [`Transmit::written`] once the write completes.
+    /// Write the bytes `tx` offers, then call [`Transmit::written`] once the write completes:
+    /// the next frame of what the core sends, or a link-layer reply left owed when its [`Reply`]
+    /// was dropped unwritten.
     #[non_exhaustive]
     Transmit {
         /// the bytes to write
@@ -237,7 +239,12 @@ pub enum ReceiveStep<'a, C> {
     },
 }
 
-/// Borrow token for a link-layer reply to write
+/// Borrow token for a link-layer reply to write: what the link layer owes for a frame just read,
+/// such as an ACK, which goes on the wire before anything the core sends and before the input the
+/// frame carried
+///
+/// Call [`Self::written`] once the write completes, which continues the receive side. Dropping it
+/// unwritten leaves the reply owed: the next `poll` offers it as an [`Output::Transmit`] first.
 #[must_use]
 pub struct Reply<'a, C> {
     core: &'a mut C,
