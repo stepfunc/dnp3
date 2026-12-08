@@ -333,18 +333,19 @@ type Guard<'a, A, S> = DropGuard<&'a mut Master<A, S>, fn(&mut Master<A, S>)>;
 
 impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
     /// Run the master's pending work at `now` and return the one thing to do next: write, handle
-    /// input, read, end the session, or poll again. See the
-    /// [module documentation](crate::driver) for what your I/O code does with each. A task that
-    /// ends with nothing to send or wait for returns [`Action::Repoll`], after which the I/O loop
-    /// polls again.
+    /// input, read, or end the session. See the [module documentation](crate::driver) for what
+    /// your I/O code does with each.
     ///
     /// A link-layer reply the master owes goes on the wire before anything else: while one waits,
     /// a poll offers it and runs nothing. Input the master already holds is handed over
     /// before the scheduler runs and before a response's deadline is checked, so a response that
     /// arrived in time isn't failed by a poll that comes late. A transmission that has started
-    /// offers its next frame, or the same frame again if it wasn't written, before either. A task
-    /// boundary is reported by a later poll once any transmission the master already owes, such
-    /// as a confirm of an unsolicited response that arrived after the task ended, is sent.
+    /// offers its next frame, or the same frame again if it wasn't written, before either.
+    ///
+    /// A poll that fails a task, as when its response timed out or its request can't be
+    /// formatted, or in which a time sync fails to start, ran the application's callbacks, and
+    /// starts nothing after them: it returns a wait whose deadline is `now`, so the next poll
+    /// schedules what follows at the time after those callbacks.
     ///
     /// A transmission is formatted once, when it's first polled, and its frames one per poll.
     /// Where the master would wait, for a response until its deadline or for the time the next
@@ -649,20 +650,18 @@ impl<A: MasterApplication, S: Completions> CoreOps for Master<A, S> {
     }
 
     /// Hand over input the receive side holds, or run the task in progress at `now`, or start the
-    /// next one: the next frame to write, the deadline to wait until, which is a response's, or,
-    /// when no task is due, the time the next one is, or a boundary when a task ended, or a time
-    /// sync failed to start, without either
-    fn run(&mut self, now: Now) -> PollOutcome<<Self as Core>::Boundary> {
+    /// next one: the next frame to write, or the deadline to wait until, which is a response's,
+    /// or, when no task is due, the time the next one is. A task that failed here, or a time sync
+    /// that failed to start, is due for another poll at once, which brings the time after the
+    /// callbacks that reported it
+    fn run(&mut self, now: Now) -> PollOutcome {
         self.associations.enter(now);
         self.phase
             .poll(&mut self.tx, &mut self.stack, &mut self.associations)
     }
 }
 
-impl<A: MasterApplication, S: Completions> Core for Master<A, S> {
-    /// a task boundary with nothing to send or wait for
-    type Boundary = ();
-}
+impl<A: MasterApplication, S: Completions> Core for Master<A, S> {}
 
 impl<'a, A: MasterApplication, S: Completions> Input<'a, Master<A, S>> {
     /// Process the fragment or link-layer message that arrived at `now`, staging any confirm or
@@ -671,9 +670,8 @@ impl<'a, A: MasterApplication, S: Completions> Input<'a, Master<A, S>> {
     ///
     /// What the input logs goes in the span of the task in progress, if any. The input is taken
     /// and parsed when the future is first polled, so dropping the future before then leaves it
-    /// ready. A task that ended before it stays for a later poll to report with
-    /// [`Action::Repoll`], once any confirm the input stages is sent. Dropping the future while it
-    /// awaits a callback drops the task in progress without reporting it.
+    /// ready. Dropping the future while it awaits a callback drops the task in progress without
+    /// reporting it.
     ///
     /// The core takes `now` when this is called, not when the future is first polled. It's not an
     /// `async fn`, which would keep `now` in its future for as long as it runs.

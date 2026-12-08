@@ -228,7 +228,7 @@ pub(crate) fn fill<C: Core>(mut read: Read<'_, C>, bytes: &[u8], source: PhysAdd
 /// Poll `session` at `now`, giving its reads `bytes` from `source`, as many at a time as it lends
 /// space for, until it has input, which it returns, or asks for fresh bytes with all of them
 /// read. Fails if the core has anything to write, a link-layer reply included, closes the
-/// session, reaches a boundary, or has input before it read every byte
+/// session, or has input before it read every byte
 pub(crate) fn feed<'a, C: Core, S: PollSession<C>>(
     session: &'a mut S,
     now: Now,

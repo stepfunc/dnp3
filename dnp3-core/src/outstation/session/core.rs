@@ -160,7 +160,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Drop for Session<'_, A, D> {
 impl<A: OutstationApplication, D: DatabaseAccess> Session<'_, A, D> {
     /// Run the outstation's pending work at `now` and return the one thing to do next: write,
     /// handle input, read, or end the session. See the [module documentation](crate::driver) for
-    /// what your I/O code does with each. It never returns [`Action::Repoll`].
+    /// what your I/O code does with each.
     ///
     /// A link-layer reply the outstation owes goes on the wire before anything else: while one
     /// waits, a poll offers it and runs nothing. Input the outstation already holds is handed
@@ -233,8 +233,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> CoreOps for Outstation<A, D> {
     }
 
     /// Hand over input the receive side holds, or run timers and staged output at `now`: the next
-    /// bytes to write, or the next timer deadline to wait until. It never returns a boundary.
-    fn run(&mut self, now: Now) -> PollOutcome<<Self as Core>::Boundary> {
+    /// bytes to write, or the next timer deadline to wait until.
+    fn run(&mut self, now: Now) -> PollOutcome {
         self.ctx.enter(now.monotonic);
         self.span.update(self.phase.confirm_wait_info());
         let outcome = self.span.span.in_scope(|| {
@@ -246,10 +246,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> CoreOps for Outstation<A, D> {
     }
 }
 
-impl<A: OutstationApplication, D: DatabaseAccess> Core for Outstation<A, D> {
-    /// every poll transmits or waits
-    type Boundary = !;
-}
+impl<A: OutstationApplication, D: DatabaseAccess> Core for Outstation<A, D> {}
 
 /// The span of the confirm the core awaits, if any, which what the core does for it logs in. It's
 /// rebuilt at a poll that finds the awaited confirm changed, so a wait has one span however often

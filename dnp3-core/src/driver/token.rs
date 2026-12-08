@@ -35,9 +35,7 @@ pub(crate) trait CoreOps: Sized {
 
     /// Run the core's phase at `now`: hand over input the receive side holds, or else run timers
     /// and staged output. No link-layer reply is owed when this is called.
-    fn run(&mut self, now: Now) -> PollOutcome<Self::Boundary>
-    where
-        Self: Core;
+    fn run(&mut self, now: Now) -> PollOutcome;
 }
 
 /// A DNP3 master or outstation, borrowed by the I/O tokens
@@ -51,12 +49,7 @@ pub(crate) trait CoreOps: Sized {
     private_bounds,
     reason = "the private supertrait seals Core and gives the tokens the raw I/O operations"
 )]
-pub trait Core: CoreOps {
-    /// What [`Action::Repoll`] carries. A master uses `()`: it reaches boundaries in its work
-    /// with nothing to send, handle or wait for. An outstation uses `!`, since it never does, so
-    /// its I/O loop matches [`Action`] without [`Action::Repoll`].
-    type Boundary;
-}
+pub trait Core: CoreOps {}
 
 /// What a core's `poll` returns: the one thing for your I/O code to do before it polls again
 #[must_use]
@@ -85,7 +78,9 @@ pub enum Action<'a, C: Core> {
     Wait {
         /// the read to make
         read: Read<'a, C>,
-        /// when to poll again if nothing else happens first
+        /// when to poll again if nothing else happens first. It can be due already, as early as
+        /// the time the core was polled at: the core then has more to do once it's given the
+        /// time again, so poll again at once
         deadline: Option<MonotonicTime>,
     },
     /// A malformed frame ends the session
@@ -94,16 +89,10 @@ pub enum Action<'a, C: Core> {
         /// what was wrong with the frame
         fault: LinkFault,
     },
-    /// Nothing to do at a boundary in the core's work: poll again
-    #[non_exhaustive]
-    Repoll {
-        /// what the core says about the boundary it reached
-        boundary: C::Boundary,
-    },
 }
 
 /// What a core's phase decided at a poll
-pub(crate) enum PollOutcome<B> {
+pub(crate) enum PollOutcome {
     /// write the next frame of the transmission the core holds
     Transmit(Offer),
     /// hand over the input the receive side holds
@@ -111,8 +100,9 @@ pub(crate) enum PollOutcome<B> {
     /// process the frames read so far, and read more once none remain, until the deadline if
     /// there is one
     Wait(Option<MonotonicTime>),
-    /// poll again, at a boundary the core reached
-    Repoll(B),
+    /// the phase ran the application's callbacks and has more to do once it's given the time
+    /// again: a wait that is already over
+    Due,
 }
 
 /// Poll `core` at `now`.
@@ -120,7 +110,8 @@ pub(crate) enum PollOutcome<B> {
 /// A link-layer reply left owed goes first, before anything runs. Then the core's phase hands
 /// over input the receive side holds, or runs its timers and staged output. Where the phase would
 /// wait, the receive side processes the frames read so far, which may owe a reply, complete an
-/// input or close the session, and lends space for a read once none remain.
+/// input or close the session, and lends space for a read once none remain. A phase with more to
+/// do once it's given the time again waits until the time it was polled at.
 pub(crate) fn poll<C: Core>(core: &mut C, now: Now) -> Action<'_, C> {
     if let Some(reply) = core.stack().reply() {
         return Action::reply(core, reply, None);
@@ -131,19 +122,26 @@ pub(crate) fn poll<C: Core>(core: &mut C, now: Now) -> Action<'_, C> {
             deadline: None,
         },
         PollOutcome::Input => Action::Input { input: Input(core) },
-        PollOutcome::Wait(deadline) => Action::receive(core, deadline),
-        PollOutcome::Repoll(boundary) => Action::Repoll { boundary },
+        // a reply that stalls holds up whatever the wait would have ended for
+        PollOutcome::Wait(deadline) => Action::receive(core, deadline, deadline),
+        // a reply's write may take longer than a wait that is over as it begins, so it has no
+        // deadline to end the connection at
+        PollOutcome::Due => Action::receive(core, Some(now.monotonic), None),
     }
 }
 
 impl<'a, C: Core> Action<'a, C> {
-    /// What the receive side of `core` does next, in place of a wait until `deadline`
-    fn receive(core: &'a mut C, deadline: Option<MonotonicTime>) -> Self {
+    /// What the receive side of `core` does next, in place of a wait until `deadline`: a
+    /// link-layer reply has until `reply_deadline` to be written
+    fn receive(
+        core: &'a mut C,
+        deadline: Option<MonotonicTime>,
+        reply_deadline: Option<MonotonicTime>,
+    ) -> Self {
         let (stack, span) = core.parts();
         let level = stack.level();
         match span.in_scope(|| stack.receiver().step_logged(level)) {
-            // a reply that stalls holds up whatever the wait would have ended for
-            ReceiveStep::Reply(reply) => Self::reply(core, reply, deadline),
+            ReceiveStep::Reply(reply) => Self::reply(core, reply, reply_deadline),
             ReceiveStep::Input => Self::Input { input: Input(core) },
             ReceiveStep::Read => Self::Wait {
                 read: Read(core),
@@ -200,10 +198,7 @@ impl<'a, C: Core> Transmit<'a, C> {
             Action::Transmit { tx, .. } => Some(tx),
             // unreachable: a core returned by `commit` has frames of the transmission left, which
             // its next poll offers before anything else
-            Action::Input { .. }
-            | Action::Wait { .. }
-            | Action::Close { .. }
-            | Action::Repoll { .. } => None,
+            Action::Input { .. } | Action::Wait { .. } | Action::Close { .. } => None,
         }
     }
 }
@@ -283,7 +278,6 @@ impl<C: Core> core::fmt::Debug for Action<'_, C> {
                 .field("deadline", deadline)
                 .finish_non_exhaustive(),
             Self::Close { fault } => f.debug_struct("Close").field("fault", fault).finish(),
-            Self::Repoll { .. } => f.write_str("Repoll"),
         }
     }
 }

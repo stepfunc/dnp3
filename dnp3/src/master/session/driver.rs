@@ -145,8 +145,6 @@ impl<A: MasterApplication> Driver<A> {
                 }
             }
             Action::Close { fault, .. } => return Err(fault.into()),
-            // a task ended: the next step takes what the handles queued meanwhile
-            Action::Repoll { .. } => {}
         }
         Ok(())
     }

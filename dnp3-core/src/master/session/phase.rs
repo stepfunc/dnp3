@@ -19,7 +19,7 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{parse_fragment, Response};
 use crate::app::{ControlField, FunctionCode, Sequence, Timeout};
 use crate::decode::AppDecodeLevel;
-use crate::driver::token;
+use crate::driver::token::PollOutcome;
 use crate::link::error::{LinkFault, LogicError};
 use crate::link::EndpointAddress;
 use crate::master::association::{AssociationMap, Next as Scheduled, StartFailed};
@@ -61,7 +61,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     /// The span of the task the phase holds, or none
     pub(super) fn span(&self) -> &Span {
         match &self.state {
-            State::Finished | State::Idle => &NO_TASK,
+            State::Idle => &NO_TASK,
             State::Waiting(_, span) | State::Staged(_, span) | State::Sending(_, span) => span,
         }
     }
@@ -69,7 +69,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     /// Fail the task with `err`, wherever the phase holds it, ending its span with it
     pub(super) fn fail(&mut self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self.take() {
-            State::Finished | State::Idle => {}
+            State::Idle => {}
             State::Waiting(waiting, _) => waiting.fail(associations, err),
             State::Staged(staged, _) => staged.fail(associations, err),
             State::Sending(sending, _) => sending.tx.fail(associations, err),
@@ -102,7 +102,6 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
                 Settled::Dropped(next) => next.with(span),
             },
             State::Idle => State::Idle,
-            State::Finished => State::Finished,
         };
         self.state = state.without_task_span();
     }
@@ -113,13 +112,15 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     pub(super) fn transmission(&self) -> Option<(Option<usize>, Transmission)> {
         match &self.state {
             State::Sending(sending, _) => Some((sending.fragment_len, sending.frames)),
-            State::Finished | State::Idle | State::Waiting(..) | State::Staged(..) => None,
+            State::Idle | State::Waiting(..) | State::Staged(..) => None,
         }
     }
 
-    /// Hand over input `stack` holds, or report a task that ended, expire a passed deadline, or
-    /// start the next task, and have `stack` offer the next frame of what is staged. A task that
-    /// ends here, and a time sync that fails to start, return [`PollOutcome::Repoll`] at once.
+    /// Hand over input `stack` holds, or expire a passed deadline, or start the next task, and
+    /// have `stack` offer the next frame of what is staged. A task that fails here, and a time
+    /// sync that fails to start, ran the application's callbacks, so nothing is scheduled after
+    /// them at a time from before them: they return [`PollOutcome::Due`] at once, for the next
+    /// poll to go on with the time it brings.
     ///
     /// Input the receive side holds goes first in the states that take it, idle and waiting:
     /// before the scheduler runs, and before a response's deadline is checked, so a response held
@@ -141,7 +142,6 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
             return PollOutcome::Input;
         }
         let (staged, span) = match self.take() {
-            State::Finished => return PollOutcome::Repoll(()),
             State::Idle => match start(associations) {
                 Ok(started) => started,
                 Err(outcome) => return outcome,
@@ -158,11 +158,11 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
                     return PollOutcome::Wait(Some(deadline.at));
                 }
                 span.in_scope(|| waiting.fail(associations, deadline.expired()));
-                return PollOutcome::Repoll(());
+                return PollOutcome::Due;
             }
         };
         let Some(sending) = span.in_scope(|| staged.format(tx, associations)) else {
-            return PollOutcome::Repoll(());
+            return PollOutcome::Due;
         };
         self.offer(sending, span, tx, stack, associations)
     }
@@ -190,7 +190,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
                     tracing::error!("unable to format staged transmission: {fault}");
                     sending.tx.fail(associations, TaskErrorDetail::Link(fault));
                 });
-                PollOutcome::Repoll(())
+                PollOutcome::Due
             }
         }
     }
@@ -249,12 +249,11 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         false
     }
 
-    /// Whether the phase takes input: while idle or waiting, with no transmission staged and no
-    /// ended task to report
+    /// Whether the phase takes input: while idle or waiting, with no transmission staged
     fn takes_input(&self) -> bool {
         match self.state {
             State::Idle | State::Waiting(..) => true,
-            State::Finished | State::Staged(..) | State::Sending(..) => false,
+            State::Staged(..) | State::Sending(..) => false,
         }
     }
 
@@ -298,24 +297,16 @@ fn start<A: MasterApplication, S: Completions>(
         Ok(Scheduled::Now(task)) => task,
         Ok(Scheduled::NotBefore(time)) => return Err(PollOutcome::Wait(Some(time))),
         Ok(Scheduled::None) => return Err(PollOutcome::Wait(None)),
-        Err(StartFailed) => return Err(PollOutcome::Repoll(())),
+        Err(StartFailed) => return Err(PollOutcome::Due),
     };
     let id = task.details.get_id();
     let span = tracing::info_span!("task", "type" = ?id, "dest" = task.dest.link.raw_value());
     let staged = span.in_scope(|| StagedTx::first(task, associations));
-    staged
-        .map(|staged| (staged, span))
-        .ok_or(PollOutcome::Repoll(()))
+    staged.map(|staged| (staged, span)).ok_or(PollOutcome::Due)
 }
-
-/// What [`Phase::poll`] decided, at a task boundary when the master polls again
-type PollOutcome = token::PollOutcome<()>;
 
 /// What the phase holds: no task, or a task's state with the task's span
 enum State<A: MasterApplication, S: Completions> {
-    /// A task ended outside `poll`: the next poll reports it, before the scheduler runs again,
-    /// and before it hands over input, so no input arrives meanwhile
-    Finished,
     /// No task: the next poll runs the scheduler
     Idle,
     /// A task waiting for a response
@@ -332,7 +323,6 @@ impl<A: MasterApplication, S: Completions> State<A, S> {
     fn without_task_span(self) -> Self {
         let keep = |has_task: bool, span: Span| if has_task { span } else { Span::none() };
         match self {
-            Self::Finished => Self::Finished,
             Self::Idle => Self::Idle,
             Self::Waiting(waiting, span) => {
                 let span = keep(waiting.has_task(), span);
@@ -352,9 +342,7 @@ impl<A: MasterApplication, S: Completions> State<A, S> {
 
 /// What a transition of a task, or of input while no task is in progress, leads to
 enum Next<A: MasterApplication, S: Completions> {
-    /// the task ended
-    Finished,
-    /// no task
+    /// no task: none was in progress, or the one that was ended
     Idle,
     Waiting(Waiting<A, S>),
     Staged(StagedTx<A, S>),
@@ -365,7 +353,6 @@ impl<A: MasterApplication, S: Completions> Next<A, S> {
     /// no task is in progress
     fn with(self, span: Span) -> State<A, S> {
         match self {
-            Self::Finished => State::Finished,
             Self::Idle => State::Idle,
             Self::Waiting(waiting) => State::Waiting(waiting, span),
             Self::Staged(staged) => State::Staged(staged, span),
@@ -573,7 +560,7 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
             {
                 read.on_fragment(associations, response, false).await
             }
-            Self::Unanswered { link, .. } if source.link == link => Next::Finished,
+            Self::Unanswered { link, .. } if source.link == link => Next::Idle,
             // a response from another source, or with another sequence, leaves the wait as it was
             waiting => Next::Waiting(waiting),
         }
@@ -610,13 +597,13 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
                     && msg.message == LinkLayerMessageType::LinkStatusResponse =>
             {
                 check.complete();
-                Next::Finished
+                Next::Idle
             }
             Self::Unanswered { link, .. }
                 if msg.source == link
                     && msg.message == LinkLayerMessageType::LinkStatusResponse =>
             {
-                Next::Finished
+                Next::Idle
             }
             waiting => Next::Waiting(waiting),
         }
@@ -633,17 +620,17 @@ impl<A: MasterApplication, S: Completions> Waiting<A, S> {
         match self {
             Self::AwaitFirst { task, .. } if fails_task(source, task.meta.dest()) => {
                 task.fail(associations, err.into());
-                Next::Finished
+                Next::Idle
             }
             Self::Assembly { read, .. } if fails_task(source, read.read.meta.dest()) => {
                 read.read.fail(associations, err.into());
-                Next::Finished
+                Next::Idle
             }
             Self::AwaitLinkStatus { check, .. } if fails_task(source, check.dest) => {
                 check.fail(TaskErrorDetail::UnexpectedResponseHeaders);
-                Next::Finished
+                Next::Idle
             }
-            Self::Unanswered { link, .. } if source.link == link => Next::Finished,
+            Self::Unanswered { link, .. } if source.link == link => Next::Idle,
             waiting => Next::Waiting(waiting),
         }
     }
@@ -940,7 +927,7 @@ impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
             }),
             Self::NoResponse { task, seq } => {
                 task.complete(associations, seq);
-                Next::Finished
+                Next::Idle
             }
             // the confirm was written after the callbacks of what it confirms
             Self::Confirm { then, .. } => then.proceed(associations, NextRun::FromEntry),
@@ -1002,12 +989,12 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
             Self::FinishRead(read) => {
                 read.read
                     .complete(associations, &read.outcome, read.seq, next_run);
-                Next::Finished
+                Next::Idle
             }
             Self::NonRead(step, seq) => step.proceed(associations, seq),
             Self::FailLinkCheck(check) => {
                 check.fail(TaskErrorDetail::UnexpectedResponseHeaders);
-                Next::Finished
+                Next::Idle
             }
         }
     }
@@ -1062,11 +1049,11 @@ impl<A: MasterApplication, S: Completions> Started<NonReadStep<A, S>> {
                     task: SolicitedTask::NonRead(task),
                     meta,
                 };
-                request(task, associations).map_or(Next::Finished, Next::Staged)
+                request(task, associations).map_or(Next::Idle, Next::Staged)
             }
             NonReadStep::Done(task) => {
                 Started { task, meta }.complete(associations, seq);
-                Next::Finished
+                Next::Idle
             }
         }
     }
@@ -1089,7 +1076,7 @@ impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
     ) -> Next<A, S> {
         if let Err(err) = self.process(associations, response, first).await {
             self.read.fail(associations, err);
-            return Next::Finished;
+            return Next::Idle;
         }
         let control = response.header.control;
         let confirm = control.con.then(|| ControlField::request(self.seq));
@@ -1144,7 +1131,7 @@ impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
             }
             Err(err) => {
                 self.read.fail(associations, err);
-                Next::Finished
+                Next::Idle
             }
         }
     }
@@ -1160,7 +1147,7 @@ impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
     ) -> Next<A, S> {
         if !response.header.control.is_fir_and_fin() {
             self.fail(associations, TaskErrorDetail::MultiFragmentResponse);
-            return Next::Finished;
+            return Next::Idle;
         }
 
         let now = associations.now();
@@ -1168,7 +1155,7 @@ impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
             Ok(association) => association,
             Err(err) => {
                 self.fail(associations, err.into());
-                return Next::Finished;
+                return Next::Idle;
             }
         };
 

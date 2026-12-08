@@ -150,7 +150,6 @@ enum Polled {
     Input,
     Wait(Option<MonotonicTime>),
     Close,
-    Repoll,
 }
 
 /// Poll the core at `now`, without doing what it returns
@@ -160,8 +159,13 @@ fn poll<A: MasterApplication, S: Completions>(session: &mut Session<'_, A, S>, n
         Action::Input { .. } => Polled::Input,
         Action::Wait { deadline, .. } => Polled::Wait(deadline),
         Action::Close { .. } => Polled::Close,
-        Action::Repoll { .. } => Polled::Repoll,
     }
+}
+
+/// What a poll at `now` returns when it ran the application's callbacks and has more to do: a wait
+/// that is over as it begins, for a poll that brings the time after them
+fn due(now: Now) -> Polled {
+    Polled::Wait(Some(now.monotonic))
 }
 
 /// The OPEN response that grants the file
@@ -551,15 +555,17 @@ fn a_time_sync_that_fails_to_start_retries_from_after_the_callbacks() {
     };
     association.on_need_time_observed();
 
-    // each attempt that fails is a task boundary
-    assert_eq!(poll(&mut session, clock.now()), Polled::Repoll);
+    // each attempt that fails leaves the rest to a poll after its callbacks
+    let failed = clock.now();
+    assert_eq!(poll(&mut session, failed), due(failed));
     let after_callbacks = MonotonicTime::from_elapsed(Duration::from_secs(5));
     assert_eq!(
         poll(&mut session, clock.now()),
         Polled::Wait(Some(after_callbacks.saturating_add(retry)))
     );
     clock.advance(retry);
-    assert_eq!(poll(&mut session, clock.now()), Polled::Repoll);
+    let failed = clock.now();
+    assert_eq!(poll(&mut session, failed), due(failed));
     let after_callbacks = MonotonicTime::from_elapsed(Duration::from_secs(11));
     assert_eq!(
         poll(&mut session, clock.now()),
@@ -570,7 +576,7 @@ fn a_time_sync_that_fails_to_start_retries_from_after_the_callbacks() {
 // catches a scheduler that goes on to the next request in the poll where a time sync failed to
 // start: the second would fail in the same poll
 #[test]
-fn each_user_time_sync_that_fails_to_start_is_a_task_boundary() {
+fn a_user_time_sync_that_fails_to_start_leaves_the_next_to_another_poll() {
     let _bound = WallClockBound::new();
     // without a wall time, both fail to start
     let mut master = core(null());
@@ -579,8 +585,8 @@ fn each_user_time_sync_that_fails_to_start_is_a_task_boundary() {
     let second = queue_time_sync(&mut session, TimeSyncProcedure::Lan);
     let not_started = Err(TaskErrorDetail::SystemTimeNotAvailable.into());
 
-    assert_eq!(poll(&mut session, START), Polled::Repoll);
-    assert_eq!(poll(&mut session, START), Polled::Repoll);
+    assert_eq!(poll(&mut session, START), due(START));
+    assert_eq!(poll(&mut session, START), due(START));
     // each requester is told at the entry after its failure
     assert_eq!(first.try_recv(), Ok(not_started));
     assert_eq!(second.try_recv(), Err(TryRecvError::Empty));
@@ -598,7 +604,7 @@ fn removing_an_association_tells_the_requester_of_a_time_sync_that_failed_to_sta
     let mut session = master.begin_session(None);
     let rx = queue_time_sync(&mut session, TimeSyncProcedure::Lan);
 
-    assert_eq!(poll(&mut session, START), Polled::Repoll);
+    assert_eq!(poll(&mut session, START), due(START));
     session.manage().remove_association(OUTSTATION);
     assert_eq!(poll(&mut session, START), Polled::Wait(None));
     assert_eq!(
@@ -629,16 +635,17 @@ fn a_request_that_cannot_be_formatted_ends_its_task_in_the_poll_that_starts_it()
         ReadRequest::new().add_all_objects(Variation::Group0(0)),
     );
 
-    assert_eq!(poll(&mut session, START), Polled::Repoll);
+    assert_eq!(poll(&mut session, START), due(START));
     let undefined = BadEncoding::UndefinedVariation(Variation::Group0(0));
     assert_eq!(rx.try_recv(), Ok(Err(undefined.into())));
     assert_eq!(poll(&mut session, START), Polled::Wait(None));
 }
 
-// catches a response timeout that ends the task without a task boundary, or counts from the time
-// the request was staged rather than written
+// catches a response timeout that goes on to schedule in the poll that failed the task, at a time
+// from before the failure's callbacks, or counts from the time the request was staged rather than
+// written
 #[test]
-fn an_expired_response_deadline_ends_its_task_with_a_repoll() {
+fn an_expired_response_deadline_fails_its_task_and_leaves_the_next_to_another_poll() {
     let _bound = WallClockBound::new();
     let mut master = core(null());
     let mut session = master.begin_session(None);
@@ -657,63 +664,12 @@ fn an_expired_response_deadline_ends_its_task_with_a_repoll() {
         poll(&mut session, written),
         Polled::Wait(Some(deadline.monotonic))
     );
-    assert_eq!(poll(&mut session, deadline), Polled::Repoll);
+    assert_eq!(poll(&mut session, deadline), due(deadline));
     assert_eq!(
         rx.try_recv(),
         Ok(Err(TaskErrorDetail::ResponseTimeout.into()))
     );
     assert_eq!(poll(&mut session, deadline), Polled::Wait(None));
-}
-
-// catches a task completed by its response that leaves the next poll to schedule at once, without
-// a task boundary
-#[test]
-fn a_task_completed_by_its_response_ends_with_a_repoll() {
-    let _bound = WallClockBound::new();
-    let mut master = core(null());
-    let mut session = master.begin_session(None);
-    let rx = queue_read(
-        &mut session,
-        ReadRequest::new().add_classes(Classes::class0()),
-    );
-
-    send(&mut session, START);
-    receive(&mut session, &empty_response(Sequence::new(0)), START);
-    assert_eq!(rx.try_recv(), Ok(Ok(())));
-    assert_eq!(poll(&mut session, START), Polled::Repoll);
-    assert_eq!(poll(&mut session, START), Polled::Wait(None));
-}
-
-// catches a command without acknowledgement completed by its write that leaves the next poll to
-// schedule at once, without a task boundary
-#[test]
-fn a_command_completed_by_its_write_ends_with_a_repoll() {
-    let _bound = WallClockBound::new();
-    let mut master = core(null());
-    let mut session = master.begin_session(None);
-    let (promise, rx) = test_result();
-    let headers = CommandBuilder::single_header_u16(Group12Var1::from_op_type(OpType::LatchOn), 3);
-    session
-        .operate_no_ack(OUTSTATION, headers, promise)
-        .unwrap();
-
-    send(&mut session, START);
-    assert_eq!(rx.try_recv(), Ok(Ok(())));
-    assert_eq!(poll(&mut session, START), Polled::Repoll);
-    assert_eq!(poll(&mut session, START), Polled::Wait(None));
-}
-
-// catches an idle wake, for input or a deadline, taken for a task boundary
-#[test]
-fn an_idle_wake_is_not_a_task_boundary() {
-    let _bound = WallClockBound::new();
-    let mut master = core(null());
-    let mut session = master.begin_session(None);
-
-    assert_eq!(poll(&mut session, START), Polled::Wait(None));
-    assert_eq!(poll(&mut session, START), Polled::Wait(None));
-    receive(&mut session, &null_unsolicited(0), START);
-    assert_eq!(poll(&mut session, START), Polled::Wait(None));
 }
 
 /// An application whose first `begin_fragment` never returns, and that records whether the last
@@ -742,7 +698,7 @@ impl MasterApplication for StallsOnce {
 
 // catches an unsolicited response remembered before it's delivered: the outstation's retry would
 // be taken for a duplicate and never delivered. Also catches a dropped delivery that keeps the task
-// in progress, or leaves its end for the next poll to report as a task boundary
+// in progress
 #[test]
 fn a_dropped_unsolicited_delivery_drops_the_task_and_is_delivered_again() {
     let _bound = WallClockBound::new();
@@ -830,7 +786,6 @@ fn after_a_poll_with_slow_reads(response: &[u8]) -> Polled {
     clock.advance(period);
     send(&mut session, clock.now());
     receive(&mut session, response, clock.now());
-    assert_eq!(poll(&mut session, clock.now()), Polled::Repoll);
     poll(&mut session, clock.now())
 }
 
@@ -894,7 +849,6 @@ fn a_confirmed_periodic_poll_runs_again_one_period_after_its_confirm() {
     receive(&mut session, &[0xE0, 0x81, 0x00, 0x00], clock.now());
     let confirmed = clock.now();
     send(&mut session, confirmed);
-    assert_eq!(poll(&mut session, clock.now()), Polled::Repoll);
     assert_eq!(
         poll(&mut session, clock.now()),
         Polled::Wait(Some(confirmed.monotonic.saturating_add(period)))
@@ -969,7 +923,7 @@ fn a_periodic_poll_that_cannot_be_formatted_never_runs_again() {
         .add_poll(OUTSTATION, request, other_period, START.monotonic)
         .unwrap();
 
-    assert_eq!(poll(&mut session, failed), Polled::Repoll);
+    assert_eq!(poll(&mut session, failed), due(failed));
     assert_eq!(
         events.take(),
         [
@@ -989,7 +943,6 @@ fn a_periodic_poll_that_cannot_be_formatted_never_runs_again() {
         &empty_response(Sequence::new(1)),
         after(period),
     );
-    assert_eq!(poll(&mut session, after(period)), Polled::Repoll);
     assert_eq!(
         poll(&mut session, after(period)),
         Polled::Wait(Some(after(Duration::from_secs(20)).monotonic))
@@ -1044,8 +997,10 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
         .add_poll(polled, request, period, START.monotonic)
         .unwrap();
 
-    assert_eq!(poll(&mut session, clock.now()), Polled::Repoll);
-    assert_eq!(poll(&mut session, clock.now()), Polled::Repoll);
+    for _ in 0..2 {
+        let failed = clock.now();
+        assert_eq!(poll(&mut session, failed), due(failed));
+    }
     // the third association's poll, due since the first second
     assert_eq!(poll(&mut session, clock.now()), Polled::Transmit);
 }
@@ -1101,7 +1056,6 @@ fn an_automatic_time_sync_that_fails_on_a_response_retries_from_after_the_callba
         &delay_measure_response(Sequence::new(0), 0),
         clock.now(),
     );
-    assert_eq!(poll(&mut session, clock.now()), Polled::Repoll);
     let after_callbacks = MonotonicTime::from_elapsed(Duration::from_secs(5));
     assert_eq!(
         poll(&mut session, clock.now()),
@@ -1284,7 +1238,7 @@ fn a_read_that_times_out_completes_before_its_failure_is_reported() {
 
     send(&mut session, START);
     let deadline = after(Timeout::default().into());
-    assert_eq!(poll(&mut session, deadline), Polled::Repoll);
+    assert_eq!(poll(&mut session, deadline), due(deadline));
     assert_eq!(
         log.take(),
         [
@@ -1336,7 +1290,7 @@ fn a_restart_that_times_out_completes_before_its_failure_is_reported() {
 
     send(&mut session, START);
     let deadline = after(Timeout::default().into());
-    assert_eq!(poll(&mut session, deadline), Polled::Repoll);
+    assert_eq!(poll(&mut session, deadline), due(deadline));
     assert_eq!(
         log.take(),
         [
@@ -1388,7 +1342,7 @@ fn a_user_time_sync_that_fails_to_start_completes_at_the_next_entry_without_task
         .unwrap();
 
     // without a wall time, it fails to start
-    assert_eq!(poll(&mut session, START), Polled::Repoll);
+    assert_eq!(poll(&mut session, START), due(START));
     assert_eq!(log.take(), []);
     assert_eq!(poll(&mut session, START), Polled::Wait(None));
     assert_eq!(log.take(), [Event::Completed("time", false)]);
@@ -1586,7 +1540,6 @@ fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next
     // the demanded poll runs at once
     send(&mut session, resumed);
     receive(&mut session, &empty_response(Sequence::new(1)), resumed);
-    assert_eq!(poll(&mut session, resumed), Polled::Repoll);
     // the other poll is still due one period after it was added
     assert_eq!(
         poll(&mut session, resumed),
@@ -1626,7 +1579,7 @@ fn ending_a_session_tells_the_requester_of_a_time_sync_that_failed_to_start() {
     session
         .synchronize_time(OUTSTATION, TimeSyncProcedure::Lan, log.sink("sync"))
         .unwrap();
-    assert_eq!(poll(&mut session, START), Polled::Repoll);
+    assert_eq!(poll(&mut session, START), due(START));
     assert_eq!(log.take(), []);
 
     session.end(EndReason::Disconnected);
@@ -1832,7 +1785,6 @@ fn a_poll_demanded_between_sessions_runs_when_the_next_begins() {
     let mut session = master.begin_session(None);
     send(&mut session, started);
     receive(&mut session, &empty_response(Sequence::new(0)), started);
-    assert_eq!(poll(&mut session, started), Polled::Repoll);
     // the other poll is due one period after it was added
     assert_eq!(
         poll(&mut session, started),
@@ -2076,7 +2028,7 @@ fn a_command_without_acknowledgement_completes_once_its_last_frame_is_written() 
     assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
     assert!(commit(last, START).is_none());
     assert_eq!(rx.try_recv(), Ok(Ok(())));
-    assert_eq!(poll(&mut session, START), Polled::Repoll);
+    assert_eq!(poll(&mut session, START), Polled::Wait(None));
 }
 
 // catches a collector whose frame budget is what the default transmit buffer holds, which would
@@ -2325,7 +2277,35 @@ fn a_request_that_cannot_be_formatted_fails_once_an_owed_reply_is_written() {
         poll_once(pin!(input.handle(START))),
         Poll::Ready(())
     ));
-    assert_eq!(poll(&mut session, START), Polled::Repoll);
+    assert_eq!(poll(&mut session, START), due(START));
+    let undefined = BadEncoding::UndefinedVariation(Variation::Group0(0));
+    assert_eq!(rx.try_recv(), Ok(Err(undefined.into())));
+}
+
+// catches a wait that is over as it begins lending its deadline to a link-layer reply that comes
+// in its place: I/O code ends the connection when a write is unfinished at its deadline, so a
+// reply whose write doesn't finish at once would end it for a deadline nothing was due at
+#[test]
+fn a_reply_in_place_of_a_wait_already_over_has_no_deadline() {
+    let _bound = WallClockBound::new();
+    let mut master = core(null());
+    let mut session = master.begin_session(None);
+    // read, but not processed until the master next waits
+    let Action::Wait { read, .. } = session.poll(START) else {
+        panic!("nothing to read");
+    };
+    let request = OUTSTATION_REQUEST;
+    assert_eq!(fill(read, &request, PhysAddr::NONE), request.len());
+    let rx = queue_read(
+        &mut session,
+        ReadRequest::new().add_all_objects(Variation::Group0(0)),
+    );
+
+    // the read fails, and the wait that follows finds the link status request
+    let Action::Transmit { deadline, .. } = session.poll(START) else {
+        panic!("expected a reply");
+    };
+    assert_eq!(deadline, None);
     let undefined = BadEncoding::UndefinedVariation(Variation::Group0(0));
     assert_eq!(rx.try_recv(), Ok(Err(undefined.into())));
 }
@@ -2388,8 +2368,8 @@ fn a_response_held_behind_its_acks_completes_its_read_though_its_deadline_passed
         poll_once(pin!(input.handle(late))),
         Poll::Ready(())
     ));
-    assert_eq!(poll(&mut session, late), Polled::Repoll);
     assert_eq!(rx.try_recv(), Ok(Ok(())));
+    assert_eq!(poll(&mut session, late), Polled::Wait(None));
 }
 
 /// The UDP addresses of the association's outstation and of another peer

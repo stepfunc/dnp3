@@ -16,7 +16,7 @@ use super::state::{
 };
 use crate::app::{FunctionCode, ResponseHeader, Sequence};
 use crate::decode::AppDecodeLevel;
-use crate::driver::token;
+use crate::driver::token::PollOutcome;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::BroadcastAction;
 use crate::outstation::traits::OutstationApplication;
@@ -171,9 +171,6 @@ impl Phase {
         }
     }
 }
-
-/// What [`Phase::poll`] decided, which is never to poll again
-type PollOutcome = token::PollOutcome<!>;
 
 /// A staged transmission and how far its spans have got. It stays in the phase while its spans
 /// are written, until [`Phase::written`] commits it after the last one.

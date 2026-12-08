@@ -753,10 +753,6 @@ impl<'a> MasterHarness<'a> {
                         free = true;
                     }
                 }
-                Action::Repoll { .. } => {
-                    assert!(free, "the master had a task end before the bytes arrived");
-                    progress.poll_at(now.monotonic);
-                }
                 Action::Transmit { tx, .. } => {
                     let chunk = tx.chunk();
                     if is_reply(chunk.bytes()) {

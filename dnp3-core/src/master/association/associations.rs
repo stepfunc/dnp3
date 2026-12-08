@@ -1065,8 +1065,9 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     }
 
     /// Select the next task at the time the master was entered, and start it. A time sync that
-    /// fails to start ends the scan, so the application's callbacks that reported it are a task
-    /// boundary; the next scan, at the next entry, goes on from there.
+    /// fails to start ends the scan, so nothing is scheduled at a time from before the
+    /// application's callbacks that reported it; the next scan, at the next entry, goes on from
+    /// there.
     pub(crate) fn next_task(&mut self) -> Result<Next<AssociationTask<A, S>>, StartFailed> {
         let now = self.now;
 

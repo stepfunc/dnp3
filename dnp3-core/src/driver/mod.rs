@@ -18,11 +18,11 @@
 //!   runs the application's callbacks.
 //! - On [`Action::Wait`] it reads into the space the token lends, until bytes arrive, the
 //!   deadline passes if there is one, or something of its own needs the core, such as a request
-//!   to queue or a changed database. It reports what it read with [`Read::received`].
+//!   to queue or a changed database. It reports what it read with [`Read::received`]. The
+//!   deadline can be due already: the core then has more to do once it's given the time again,
+//!   so the loop polls again at once.
 //! - On [`Action::Close`], a malformed frame the core is configured to close on, it ends the
 //!   session.
-//! - On [`Action::Repoll`], which only the master returns, at the boundary of a piece of its work
-//!   with nothing else to do, it may take the requests its handles queued.
 //!
 //! In [`Action<'_, C>`](crate::driver::Action), `C` is the [`Core`](crate::driver::Core) polled:
 //! each token borrows it through the session, so while a token holds the borrow you can use its
@@ -53,7 +53,8 @@
 //!
 //! [`Action::Transmit`] carries a deadline when a write that stalls would hold up something the
 //! core has due: if the write hasn't finished by then, end the connection. A link-layer reply
-//! that comes in place of a wait carries that wait's deadline.
+//! that comes in place of a wait carries that wait's deadline, or none if the wait was due
+//! already.
 //!
 //! Your I/O code passes the time into every call that can act on it: a [`Now`] to `poll`, to an
 //! input's `handle` and to [`Transmit::written`], and a [`MonotonicTime`] to the master's other
@@ -77,7 +78,6 @@
 //! [`Action::Input`]: crate::driver::Action::Input
 //! [`Action::Wait`]: crate::driver::Action::Wait
 //! [`Action::Close`]: crate::driver::Action::Close
-//! [`Action::Repoll`]: crate::driver::Action::Repoll
 //! [`Transmit::written`]: crate::driver::Transmit::written
 //! [`Read::received`]: crate::driver::Read::received
 //! [`EndReason`]: crate::driver::EndReason
