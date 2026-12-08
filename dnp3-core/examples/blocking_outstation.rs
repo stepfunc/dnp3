@@ -115,15 +115,16 @@ fn run_session(
 /// Write each frame of the transmission `tx` offers
 fn transmit(
     stream: &mut TcpStream,
-    tx: Transmit<'_, Core>,
+    mut tx: Transmit<'_, Core>,
     clock: &Clock,
-) -> Result<(), Box<dyn Error>> {
-    let mut next = Some(tx);
-    while let Some(tx) = next {
+) -> std::io::Result<()> {
+    loop {
         stream.write_all(tx.chunk().bytes())?;
-        next = tx.written(clock.now());
+        let Some(next) = tx.written(clock.now()) else {
+            return Ok(());
+        };
+        tx = next;
     }
-    Ok(())
 }
 
 /// How the receive side's wait ended
