@@ -1,0 +1,28 @@
+[package]
+name = "m0-outstation"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# a copy of ../../dnp3-core patched for thumbv6m; prepare-core.sh creates it
+dnp3-core = { path = "build/dnp3-core" }
+cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7"
+critical-section = "1"
+embedded-alloc = "0.7"
+panic-halt = "1"
+stm32g0 = { version = "0.16", features = ["stm32g0b1", "rt", "critical-section"] }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+debug = true
+panic = "abort"
+
+[profile.dev]
+panic = "abort"
+opt-level = 1
+
+[workspace]

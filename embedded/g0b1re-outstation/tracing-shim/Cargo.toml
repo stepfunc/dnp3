@@ -1,0 +1,6 @@
+[package]
+name = "tracing"
+version = "0.1.99"
+edition = "2021"
+[features]
+std = []

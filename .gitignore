@@ -45,3 +45,8 @@ proptest-regressions/
 
 # ephemeral local notes, plans and scratch files
 .scratch/
+
+# embedded experiments: firmware builds, and the patched core copy prepare-core.sh makes
+embedded/*/target
+embedded/*/tracing-shim/target
+embedded/g0b1re-outstation/build

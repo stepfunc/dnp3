@@ -1,0 +1,6 @@
+using "platforms/boards/nucleo_h753zi.repl"
+
+// Embassy's time driver runs on TIM12 and programs it for the 64 MHz timer clock of its default
+// clock configuration
+timer12:
+    frequency: 64000000
