@@ -102,8 +102,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         setup: MasterSetup<A, S>,
         error_mode: LinkErrorMode,
     ) -> Self {
-        let associations = setup.into_associations();
-        Self::build(config, ReceiveConfig::stream(error_mode), associations)
+        Self::build(config, ReceiveConfig::stream(error_mode), setup)
     }
 
     /// A master on a UDP socket, whose reads return whole datagrams, with a link layer that
@@ -112,15 +111,10 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// associations of `setup` with their polls, logging nothing until
     /// [`Management::set_decode_level`]
     pub fn udp(config: &MasterConfig, setup: MasterSetup<A, S>, read_mode: LinkReadMode) -> Self {
-        let associations = setup.into_associations();
-        Self::build(config, ReceiveConfig::udp(read_mode), associations)
+        Self::build(config, ReceiveConfig::udp(read_mode), setup)
     }
 
-    fn build(
-        config: &MasterConfig,
-        receive: ReceiveConfig,
-        associations: AssociationMap<A, S>,
-    ) -> Self {
+    fn build(config: &MasterConfig, receive: ReceiveConfig, setup: MasterSetup<A, S>) -> Self {
         Self {
             phase: Phase::new(),
             tx: config.tx_buffer_size.create_buffer(),
@@ -131,7 +125,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
                 config.rx_buffer_size.value(),
             ),
             parse_options: config.parse_options(),
-            associations,
+            associations: setup.into_associations(),
         }
     }
 
@@ -220,10 +214,9 @@ impl<A: MasterApplication, S: Completions> Management<'_, A, S> {
         app: A,
         now: MonotonicTime,
     ) -> Result<AssociationSetup<'_, A, S>, AssociationError> {
-        Ok(self
-            .master
+        self.master
             .associations
-            .register(address, destination, config, app, now)?)
+            .register(address, destination, config, app, now)
     }
 
     /// Remove the association with `address`, failing its queued requests, and return its

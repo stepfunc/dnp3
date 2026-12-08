@@ -789,7 +789,7 @@ impl<A: MasterApplication, S: Completions> MasterSetup<A, S> {
         app: A,
         now: MonotonicTime,
     ) -> Result<AssociationSetup<'_, A, S>, AssociationError> {
-        Ok(self.0.register(address, destination, config, app, now)?)
+        self.0.register(address, destination, config, app, now)
     }
 
     pub(crate) fn into_associations(self) -> AssociationMap<A, S> {
@@ -942,9 +942,9 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         config: AssociationConfig,
         app: A,
         now: MonotonicTime,
-    ) -> Result<AssociationSetup<'_, A, S>, AssociationErrorDetail> {
+    ) -> Result<AssociationSetup<'_, A, S>, AssociationError> {
         match self.map.entry(address) {
-            Entry::Occupied(_) => Err(AssociationErrorDetail::DuplicateAddress(address)),
+            Entry::Occupied(_) => Err(AssociationErrorDetail::DuplicateAddress(address).into()),
             Entry::Vacant(entry) => {
                 let address = FragmentAddr {
                     link: address,
