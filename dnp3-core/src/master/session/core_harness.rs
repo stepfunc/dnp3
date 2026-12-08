@@ -39,7 +39,7 @@
 //!
 //! [`POLLS_PER_INSTANT`]: crate::util::test_support::POLLS_PER_INSTANT
 
-use crate::driver::token::{commit, Core};
+use crate::driver::token::{commit, CoreOps};
 use crate::link::LinkErrorMode;
 use crate::master::AssociationError;
 use crate::master::EmptyResponseFunction;
@@ -932,7 +932,8 @@ pub(super) fn write_transmission<A: MasterApplication, S: Completions>(
             return transmission;
         }
         // what `Transmit::written` does, checking that the core keeps offering frames
-        let Some(Output::Transmit { tx: next, .. }) = core.map(|core| Core::poll(core, now)) else {
+        let Some(Output::Transmit { tx: next, .. }) = core.map(|core| CoreOps::poll(core, now))
+        else {
             panic!("the master stopped offering frames with a transmission partly written");
         };
         tx = next;

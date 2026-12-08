@@ -11,7 +11,7 @@
 //! themselves when they fail ([`named_case`]), polling a future once, link frames and outstation
 //! configurations
 
-use crate::driver::token::Role;
+use crate::driver::token::Core;
 use alloc::sync::Arc;
 use core::fmt::{Debug, Display};
 use core::future::Future;
@@ -187,7 +187,7 @@ impl Progress {
 /// Feed the receive token `receive` the bytes `bytes`, read from `source` as many at a time as it
 /// lends space for, until it yields input or has read them all without any. Fails if the core
 /// replies to them, closes the session or yields input before reading them all
-pub(crate) fn feed<'a, C: Role>(
+pub(crate) fn feed<'a, C: Core>(
     receive: Receive<'a, C>,
     bytes: &[u8],
     source: PhysAddr,
@@ -206,7 +206,7 @@ pub(crate) fn feed<'a, C: Role>(
 /// input, if any, and the bytes it hasn't read yet: a caller that handles the input feeds the
 /// rest, even none, to the next receive token, which may still hold frames it read. A malformed
 /// frame the core closes the session on returns its fault.
-pub(crate) fn feed_raw<'a, 'b, C: Role>(
+pub(crate) fn feed_raw<'a, 'b, C: Core>(
     mut receive: Receive<'a, C>,
     mut bytes: &'b [u8],
     source: PhysAddr,

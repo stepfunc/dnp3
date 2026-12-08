@@ -19,10 +19,10 @@ use crate::decode::PhysDecodeLevel;
 use crate::phys::PhysLayer;
 use crate::util::lifecycle::RunError;
 use dnp3_core::driver::Now;
-use dnp3_core::driver::{Read, Receive, Reply, Role, Transmit};
+use dnp3_core::driver::{Core, Read, Receive, Reply, Transmit};
 
 /// Write the link-layer reply `reply` holds, returning the receive token it continues
-pub(crate) async fn write_reply<'a, C: Role>(
+pub(crate) async fn write_reply<'a, C: Core>(
     io: &mut PhysLayer,
     level: PhysDecodeLevel,
     reply: Reply<'a, C>,
@@ -34,7 +34,7 @@ pub(crate) async fn write_reply<'a, C: Role>(
 }
 
 /// Read into the space `read` lends, returning the receive token it continues
-pub(crate) async fn read_into<'a, C: Role>(
+pub(crate) async fn read_into<'a, C: Core>(
     io: &mut PhysLayer,
     level: PhysDecodeLevel,
     mut read: Read<'a, C>,
@@ -51,7 +51,7 @@ pub(crate) fn reply_timed_out() -> RunError {
 
 /// Write the bytes `tx` offers and those the core offers after them, telling the core each time
 /// they're written at the time `now` reads, until the last bytes of the transmission are
-pub(crate) async fn write_frames<C: Role, N: Fn() -> Now>(
+pub(crate) async fn write_frames<C: Core, N: Fn() -> Now>(
     io: &mut PhysLayer,
     level: PhysDecodeLevel,
     now: N,

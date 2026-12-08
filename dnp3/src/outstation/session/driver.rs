@@ -134,7 +134,8 @@ impl Driver {
         io: &mut PhysLayer,
         session: &'a mut Session<'_, A>,
     ) -> Result<Option<Input<'a, Core<A>>>, RunError> {
-        // a level changed while a transmission was written applies from the next one
+        // the driver owns the decode level, since a message can change it during a write that
+        // borrows the core: the core gets its part before each poll
         session.manage().set_decode_level(self.decode_level.core());
         // polling the core can run its timers' callbacks, such as a confirm timeout, so a
         // shutdown requested since the last step stops the session first. It's checked inside the

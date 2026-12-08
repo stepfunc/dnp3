@@ -18,7 +18,7 @@ use super::phase::Phase;
 use crate::app::parse::options::ParseOptions;
 use crate::app::Period;
 use crate::decode::DecodeLevel;
-use crate::driver::token::{Core, Input, Output, Role};
+use crate::driver::token::{Core, CoreOps, Input, Output};
 use crate::driver::PhysAddr;
 use crate::link::parser::LinkIdentity;
 use crate::link::{EndpointAddress, LinkRole};
@@ -361,7 +361,7 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
     /// A task that ends with nothing to send or wait for returns [`Output::Repoll`], after which
     /// the I/O loop polls again.
     pub fn poll(&mut self, now: Now) -> Output<'_, Master<A, S>> {
-        <Master<A, S> as Core>::poll(self.master(), now)
+        <Master<A, S> as CoreOps>::poll(self.master(), now)
     }
 
     /// End the session for `reason`: fail the task in progress, then each association's queued
@@ -641,7 +641,7 @@ impl<A: MasterApplication, S: Completions> core::fmt::Debug for Management<'_, A
     }
 }
 
-impl<A: MasterApplication, S: Completions> Core for Master<A, S> {
+impl<A: MasterApplication, S: Completions> CoreOps for Master<A, S> {
     fn stack(&self) -> &Stack {
         &self.stack
     }
@@ -681,7 +681,7 @@ impl<A: MasterApplication, S: Completions> Core for Master<A, S> {
     }
 }
 
-impl<A: MasterApplication, S: Completions> Role for Master<A, S> {
+impl<A: MasterApplication, S: Completions> Core for Master<A, S> {
     /// a task boundary with nothing to send or wait for
     type Boundary = ();
 }

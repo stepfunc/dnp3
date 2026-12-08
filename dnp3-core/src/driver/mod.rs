@@ -7,29 +7,35 @@
 //! Running a master or outstation on your own I/O: the tokens for its reads and writes, the time,
 //! and why a session ends
 //!
+//! Call `begin_session` on your [`Master`](crate::master::Master) or
+//! [`Outstation`](crate::outstation::Outstation), then `poll(now)` on the session it returns. In the
+//! resulting [`Output<'_, C>`](crate::driver::Output), `C` is that [`Core`](crate::driver::Core):
+//! the transmit and receive tokens borrow it through the session, so while a token holds the borrow
+//! you can use its operations and the compiler prevents another poll. Both cores use the same token
+//! types.
+//!
 //! Your I/O code passes the time into every call that can act on it: a [`Now`] to `poll`, to an
 //! input's `handle` and to [`Transmit::written`], and a [`MonotonicTime`] to the master's other
 //! calls. Only the master's `poll` and its input's `handle` read a [`Now`]'s wall time, for a time
-//! sync. During a session, the I/O loop calls the `poll` of the session the role's
-//! `begin_session` returned, which returns an [`Output`]:
+//! sync. The session's `poll` returns an [`Output`]:
 //!
 //! - On [`Output::Transmit`] it writes the bytes of one frame and calls [`Transmit::written`].
 //! - On [`Output::Wait`] it steps the [`Receive`] token with [`Receive::step`] until the deadline:
-//!   it writes the link-layer replies the role owes, reads into the space the role lends, and hands
-//!   the role the input that is ready, whose callbacks run in the future the role's `handle`
-//!   returns. A malformed frame the role is configured to close on ends the receive side with
+//!   it writes the link-layer replies the core owes, reads into the space the core lends, and hands
+//!   the core the input that is ready, whose callbacks run in the future the core's `handle`
+//!   returns. A malformed frame the core is configured to close on ends the receive side with
 //!   [`ReceiveStep::Close`].
 //! - On [`Output::Repoll`], which only the master returns, at the boundary of a piece of its work
 //!   with nothing to send or wait for, the I/O loop may take the requests its handles queued,
 //!   then polls again.
 //!
-//! Each token borrows the role, so the steps can only be taken in the order the role hands them
+//! Each token borrows the core, so the steps can only be taken in the order the core hands them
 //! out. A [`Transmit`] or a [`Reply`] offers the same bytes until its `written` is called, and
 //! dropping a token changes nothing: the next poll offers the same bytes, and the receive side
 //! keeps what it read. The one exception is a master's transmission whose association is removed,
 //! which the removal drops.
 //!
-//! Each new connection starts a session with the role's `begin_session`, and when the connection
+//! Each new connection starts a session with the core's `begin_session`, and when the connection
 //! ends, your I/O code ends the session. A master's session is the [`Session`] its
 //! `begin_session` returns, whose `end(reason)` fails the task in progress and the queued requests
 //! with the [`EndReason`] and hands the master back; dropping it, as when the I/O loop is

@@ -9,9 +9,9 @@
 //! yields
 //!
 //! Each token borrows the core, so nothing else reaches it while a write or a read is underway.
-//! What differs between cores is behind [`Core`], which stays private: your I/O code reaches a core
-//! only through the tokens' operations, each of which takes the token that allows it. Each core
-//! handles its own [`Input`].
+//! What differs between cores is behind [`CoreOps`], which stays private: your I/O code reaches a
+//! core only through the tokens' operations, each of which takes the token that allows it. Each
+//! core handles its own [`Input`].
 
 use tracing::Span;
 
@@ -23,7 +23,7 @@ use crate::transport::writer::Chunk;
 use crate::util::clock::{MonotonicTime, Now};
 
 /// What the tokens need from a core
-pub(crate) trait Core: Sized {
+pub(crate) trait CoreOps: Sized {
     /// The core's stack
     fn stack(&self) -> &Stack;
 
@@ -38,26 +38,30 @@ pub(crate) trait Core: Sized {
     /// deadline
     fn poll(&mut self, now: Now) -> Output<'_, Self>
     where
-        Self: Role;
+        Self: Core;
 }
 
-/// A master or an outstation, as the I/O tokens see it
+/// A DNP3 master or outstation, borrowed by the I/O tokens
 ///
-/// Each of the tokens' operations takes the token that allows it, so your I/O code performs them
-/// only in the order the core hands out the tokens. Only this crate's cores are roles.
+/// In [`Output<'_, C>`](Output) and the other tokens, `C` is the
+/// [`Master`](crate::master::Master) or [`Outstation`](crate::outstation::Outstation) whose session
+/// you polled. Each of the tokens' operations takes the token that allows it, so your I/O code
+/// performs them only in the order the core hands out the tokens. The trait is sealed: only this
+/// crate's two cores implement it. Use it as the bound of I/O helpers shared by both.
 #[expect(
     private_bounds,
-    reason = "a role is one of the crate's cores, which I/O code reaches only through the tokens"
+    reason = "the private supertrait seals Core and gives the tokens the raw I/O operations"
 )]
-pub trait Role: Core {
-    /// What [`Output::Repoll`] carries: `()` for a core whose work has boundaries with nothing to
-    /// send or wait for, or an uninhabited type for one that always sends or waits
+pub trait Core: CoreOps {
+    /// What [`Output::Repoll`] carries. A master uses `()`: it reaches boundaries in its work
+    /// with nothing to send or wait for. An outstation uses `!`, since it always sends or waits,
+    /// so its I/O loop matches [`Output`] with only [`Output::Transmit`] and [`Output::Wait`].
     type Boundary;
 }
 
 /// What a core's `poll` returns: write bytes, run the receive side, or poll again
 #[must_use]
-pub enum Output<'a, C: Role> {
+pub enum Output<'a, C: Core> {
     /// Write the bytes `tx` offers, then call [`Transmit::written`] once the write completes.
     #[non_exhaustive]
     Transmit {
@@ -92,7 +96,7 @@ pub(crate) enum PollOutcome<B> {
     Repoll(B),
 }
 
-impl<'a, C: Role> Output<'a, C> {
+impl<'a, C: Core> Output<'a, C> {
     /// The tokens for what `core` decided at a poll
     pub(crate) fn new(core: &'a mut C, outcome: PollOutcome<C::Boundary>) -> Self {
         match outcome {
@@ -122,7 +126,7 @@ pub struct Transmit<'a, C> {
     offer: Offer,
 }
 
-impl<'a, C: Role> Transmit<'a, C> {
+impl<'a, C: Core> Transmit<'a, C> {
     /// The next bytes to write, and where to: the same on every call until [`Self::written`]
     pub fn chunk(&self) -> Chunk<'_> {
         self.core.stack().bytes(&self.offer)
@@ -155,7 +159,7 @@ impl<C> Transmit<'_, C> {
 ///
 /// Returns the core while the transmission has bytes left, so the caller can poll it for the next:
 /// after a link-layer reply, the transmission it went ahead of.
-pub(crate) fn commit<C: Core>(tx: Transmit<'_, C>, now: Now) -> Option<&'_ mut C> {
+pub(crate) fn commit<C: CoreOps>(tx: Transmit<'_, C>, now: Now) -> Option<&'_ mut C> {
     let Transmit { core, offer } = tx;
     match offer {
         Offer::Reply(_) => {
@@ -185,7 +189,7 @@ impl<'a, C> Input<'a, C> {
 #[must_use]
 pub struct Receive<'a, C>(Input<'a, C>);
 
-impl<'a, C: Role> Receive<'a, C> {
+impl<'a, C: Core> Receive<'a, C> {
     /// What the receive side does next: write a link-layer reply, then hand over input that is
     /// ready, then process the frames read so far, which may need a reply or complete an input, and
     /// read once none remain.
@@ -240,7 +244,7 @@ pub struct Reply<'a, C> {
     frame: [u8; LINK_HEADER_LENGTH],
 }
 
-impl<'a, C: Role> Reply<'a, C> {
+impl<'a, C: Core> Reply<'a, C> {
     /// The reply, and where it goes: where the bytes it answers came from, the same on every call
     /// until [`Self::written`]
     pub fn chunk(&self) -> Chunk<'_> {
@@ -262,7 +266,7 @@ impl<'a, C: Role> Reply<'a, C> {
 #[must_use]
 pub struct Read<'a, C>(&'a mut C);
 
-impl<'a, C: Role> Read<'a, C> {
+impl<'a, C: Core> Read<'a, C> {
     /// The space to read into
     pub fn space(&mut self) -> &mut [u8] {
         self.0.parts().0.receiver().space()
@@ -281,7 +285,7 @@ impl<'a, C: Role> Read<'a, C> {
     }
 }
 
-impl<C: Role> core::fmt::Debug for Output<'_, C> {
+impl<C: Core> core::fmt::Debug for Output<'_, C> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Transmit { .. } => f.write_str("Transmit"),

@@ -13,7 +13,7 @@ use super::phase::Phase;
 use super::response::Slots;
 use super::state::ConfirmWaitInfo;
 use crate::decode::DecodeLevel;
-use crate::driver::token::{Core, Input, Output, Role};
+use crate::driver::token::{Core, CoreOps, Input, Output};
 use crate::link::{EndpointAddress, LinkRole};
 use crate::outstation::config::{OutstationConfig, OutstationTransport};
 use crate::outstation::database::{Database, DatabaseAccess};
@@ -162,7 +162,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Session<'_, A, D> {
     /// the [module documentation](crate::driver) for what your I/O code does with each. It always
     /// transmits or waits.
     pub fn poll(&mut self, now: Now) -> Output<'_, Outstation<A, D>> {
-        <Outstation<A, D> as Core>::poll(self.outstation, now)
+        <Outstation<A, D> as CoreOps>::poll(self.outstation, now)
     }
 
     /// Manage the outstation's database and decode level during the session
@@ -201,7 +201,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> core::fmt::Debug for Managemen
     }
 }
 
-impl<A: OutstationApplication, D: DatabaseAccess> Core for Outstation<A, D> {
+impl<A: OutstationApplication, D: DatabaseAccess> CoreOps for Outstation<A, D> {
     fn stack(&self) -> &Stack {
         &self.stack
     }
@@ -247,7 +247,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Core for Outstation<A, D> {
     }
 }
 
-impl<A: OutstationApplication, D: DatabaseAccess> Role for Outstation<A, D> {
+impl<A: OutstationApplication, D: DatabaseAccess> Core for Outstation<A, D> {
     /// every poll transmits or waits
     type Boundary = !;
 }
