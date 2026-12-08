@@ -299,7 +299,8 @@ impl<A: MasterApplication> Driver<A> {
             }
             MasterMsg::AddAssociation(address, destination, config, app, promise) => {
                 let now = self.clock.now();
-                promise.complete(manage.add_association(address, destination, config, *app, now));
+                let added = manage.add_association(address, destination, config, *app, now);
+                promise.complete(added.map(|_| ()));
             }
             MasterMsg::RemoveAssociation(address) => {
                 // the driver has no use for the application
@@ -429,7 +430,7 @@ mod tests {
     use std::num::NonZeroUsize;
 
     use dnp3_core::decode::DecodeLevel as CoreDecodeLevel;
-    use dnp3_core::master::StreamMasterSetup;
+    use dnp3_core::master::MasterSetup;
 
     use super::*;
     use crate::decode::{AppDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
@@ -443,7 +444,7 @@ mod tests {
     /// A master on a stream with no associations
     fn core() -> Core<NullHandler> {
         let config = MasterConfig::new(endpoint(MASTER));
-        Core::stream(&config, StreamMasterSetup::new(), LinkErrorMode::Close)
+        Core::stream(&config, MasterSetup::new(), LinkErrorMode::Close)
     }
 
     /// A driver of a master that is enabled and logs no physical I/O, taking `messages`

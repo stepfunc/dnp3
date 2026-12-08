@@ -43,9 +43,9 @@ use crate::driver::token::{commit, CoreOps};
 use crate::link::LinkErrorMode;
 use crate::master::AssociationError;
 use crate::master::EmptyResponseFunction;
+use crate::master::MasterSetup;
 use crate::master::OpenMode;
 use crate::master::PollError;
-use crate::master::StreamMasterSetup;
 use alloc::collections::VecDeque;
 use core::pin::pin;
 use core::time::Duration;
@@ -193,7 +193,7 @@ impl TestMaster {
         let mut core = stream_master(&master);
         core.manage().set_decode_level(DECODE_LEVEL);
         core.manage()
-            .add_association(OUTSTATION, None, config, app, start)
+            .add_association(OUTSTATION, PhysAddr::NONE, config, app, start)
             .unwrap();
         Self {
             core,
@@ -326,7 +326,8 @@ impl<'a> MasterHarness<'a> {
         drop(session.manage().remove_association(address));
         let added = session
             .manage()
-            .add_association(address, None, config, app, now);
+            .add_association(address, PhysAddr::NONE, config, app, now)
+            .map(|_| ());
         assert_eq!(added, Ok(()));
         self.run_until_idle(&mut Progress::new("replace_association"));
     }
@@ -526,7 +527,8 @@ impl<'a> MasterHarness<'a> {
         let added = self
             .session()
             .manage()
-            .add_association(address, None, config, app, now);
+            .add_association(address, PhysAddr::NONE, config, app, now)
+            .map(|_| ());
         self.run_until_idle(&mut Progress::new("add_association"));
         added
     }
@@ -863,7 +865,7 @@ impl<'a> MasterHarness<'a> {
 pub(super) fn stream_master<A: MasterApplication, S: Completions>(
     config: &MasterConfig,
 ) -> Master<A, S> {
-    Master::stream(config, StreamMasterSetup::new(), LinkErrorMode::Close)
+    Master::stream(config, MasterSetup::new(), LinkErrorMode::Close)
 }
 
 /// The link frames that carry `fragment` from the outstation at `source` to the master, numbered

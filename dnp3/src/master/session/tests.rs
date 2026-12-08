@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use dnp3_core::driver::LinkIdentity;
+use dnp3_core::driver::{LinkIdentity, PhysAddr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::task::JoinHandle;
 
@@ -173,7 +173,7 @@ async fn a_ready_message_and_a_startup_request_go_before_the_identifying_header(
         let (promise, _added) = Promise::one_shot();
         let add = MasterMsg::AddAssociation(
             endpoint(OUTSTATION),
-            None,
+            PhysAddr::NONE,
             AssociationConfig::default(),
             Box::new(null()),
             promise,
@@ -224,8 +224,13 @@ async fn a_task_boundary_lets_another_task_run_before_the_queue_is_drained() {
     watchdog(async {
         let (sender, mut task) = master_with_queue(Answers::COUNT + 2);
         let (added, _) = Promise::one_shot();
-        let add =
-            MasterMsg::AddAssociation(endpoint(OUTSTATION), None, quiet(), Box::new(null()), added);
+        let add = MasterMsg::AddAssociation(
+            endpoint(OUTSTATION),
+            PhysAddr::NONE,
+            quiet(),
+            Box::new(null()),
+            added,
+        );
         sender.try_send_with(|| Message::Master(add)).unwrap();
         // a read the master can't format ends its task without a write or a wait, at a task
         // boundary that takes the messages queued behind it

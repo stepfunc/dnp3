@@ -70,6 +70,7 @@ use crate::app::RetryStrategy;
 use crate::app::Timestamp;
 use crate::app::{ControlField, Iin1, Iin2, Period, ResponseFunction};
 use crate::app::{Sequence, Timeout};
+use crate::driver::PhysAddr;
 use crate::link::EndpointAddress;
 use crate::master::completion::Complete;
 use crate::master::error::PollErrorDetail;
@@ -83,7 +84,7 @@ use crate::master::tasks::auto::AutoTask;
 use crate::master::tasks::read::SingleReadTask;
 use crate::master::tasks::{AssociationTask, ReadTask, Task};
 use crate::master::tasks::{NonReadDone, NonReadStep, NonReadTask, SolicitedTask};
-use crate::master::test_fixtures::{fragment_addr, Slot, TestCompletions, TestSink};
+use crate::master::test_fixtures::{Slot, TestCompletions, TestSink};
 use crate::master::MasterApplication;
 use crate::master::{NoReader, ReadHandler};
 use crate::util::clock::{MonotonicTime, Now};
@@ -819,7 +820,8 @@ impl System {
         let link = EndpointAddress::try_new(address).unwrap();
         self.map
             .register(
-                fragment_addr(link),
+                link,
+                PhysAddr::NONE,
                 config.association_config(),
                 Clock(config.has_clock),
                 self.now().monotonic,

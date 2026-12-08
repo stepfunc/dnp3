@@ -9,7 +9,6 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::future::Future;
 use core::mem::DropGuard;
-use core::net::SocketAddr;
 use core::time::Duration;
 
 use tracing::Span;
@@ -23,11 +22,11 @@ use crate::driver::PhysAddr;
 use crate::link::parser::LinkIdentity;
 use crate::link::{EndpointAddress, LinkRole};
 use crate::link::{LinkErrorMode, LinkReadMode};
-use crate::master::association::{AssociationConfig, AssociationMap};
-use crate::master::association::{StreamMasterSetup, UdpMasterSetup};
+use crate::master::association::MasterSetup;
+use crate::master::association::{AssociationConfig, AssociationMap, AssociationSetup};
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
-use crate::master::error::{AssociationError, AssociationErrorDetail, PollError};
+use crate::master::error::{AssociationError, PollError};
 use crate::master::error::{CommandError, PollErrorDetail, TimeSyncError};
 use crate::master::poll::PollId;
 use crate::master::request::{
@@ -56,7 +55,6 @@ use crate::transport::reader::ReceiveConfig;
 use crate::transport::reader::Stack;
 #[cfg(test)]
 use crate::transport::writer::Transmission;
-use crate::transport::FragmentAddr;
 use crate::util::buffer::Buffer;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
@@ -101,7 +99,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// nothing until [`Management::set_decode_level`]
     pub fn stream(
         config: &MasterConfig,
-        setup: StreamMasterSetup<A, S>,
+        setup: MasterSetup<A, S>,
         error_mode: LinkErrorMode,
     ) -> Self {
         let associations = setup.into_associations();
@@ -113,11 +111,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// datagrams as `read_mode` says, with `config`'s address, buffers and parsing, and the
     /// associations of `setup` with their polls, logging nothing until
     /// [`Management::set_decode_level`]
-    pub fn udp(
-        config: &MasterConfig,
-        setup: UdpMasterSetup<A, S>,
-        read_mode: LinkReadMode,
-    ) -> Self {
+    pub fn udp(config: &MasterConfig, setup: MasterSetup<A, S>, read_mode: LinkReadMode) -> Self {
         let associations = setup.into_associations();
         Self::build(config, ReceiveConfig::udp(read_mode), associations)
     }
@@ -214,31 +208,22 @@ pub struct Management<'a, A: MasterApplication, S: Completions> {
 }
 
 impl<A: MasterApplication, S: Completions> Management<'_, A, S> {
-    /// Add an association with the outstation at `address`, reached at `destination`, at `now`,
-    /// unless the master has one with that address. The destination is the outstation's socket
-    /// address on a master built by [`Master::udp`], and `None` on one built by
-    /// [`Master::stream`], which has one peer: another fails with
-    /// [`AssociationErrorKind::WrongDestination`](crate::master::AssociationErrorKind::WrongDestination).
+    /// Add an association with the outstation at `address` at `now`, unless the master has one
+    /// with that address, returning it to add polls to. Its requests, and the confirms of their
+    /// responses, go to `destination`, as for
+    /// [`MasterSetup::add_association`](crate::master::MasterSetup::add_association).
     pub fn add_association(
         &mut self,
         address: EndpointAddress,
-        destination: Option<SocketAddr>,
+        destination: PhysAddr,
         config: AssociationConfig,
         app: A,
         now: MonotonicTime,
-    ) -> Result<(), AssociationError> {
-        let destination = destination.map_or(PhysAddr::NONE, PhysAddr::from);
-        if !self.master.stack.reaches(destination) {
-            return Err(AssociationErrorDetail::WrongDestination(address).into());
-        }
-        let address = FragmentAddr {
-            link: address,
-            phys: destination,
-        };
-        self.master
+    ) -> Result<AssociationSetup<'_, A, S>, AssociationError> {
+        Ok(self
+            .master
             .associations
-            .register(address, config, app, now)?;
-        Ok(())
+            .register(address, destination, config, app, now)?)
     }
 
     /// Remove the association with `address`, failing its queued requests, and return its

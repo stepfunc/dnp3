@@ -9,7 +9,6 @@ use crate::master::CommandMode;
 use crate::master::ReadRequest;
 use crate::master::TimeSyncProcedure;
 use std::mem::DropGuard;
-use std::net::SocketAddr;
 use std::time::Duration;
 
 use crate::app::{FunctionCode, Shutdown};
@@ -23,6 +22,7 @@ use crate::master::{
 };
 use crate::master::{AssociationError, CommandError, TaskError, TimeSyncError};
 use crate::util::lifecycle::Enabled;
+use dnp3_core::driver::PhysAddr;
 use dnp3_core::master::{Complete, EmptyResponseFunction, OpenFileRequest};
 
 /// Messages sent from the handles to the master task via an mpsc.
@@ -42,7 +42,7 @@ pub(crate) enum MasterMsg<A: MasterApplication> {
     /// with the outstation's address and where it's reached
     AddAssociation(
         EndpointAddress,
-        Option<SocketAddr>,
+        PhysAddr,
         AssociationConfig,
         Box<A>,
         Promise<Result<(), AssociationError>>,

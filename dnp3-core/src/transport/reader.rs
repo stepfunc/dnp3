@@ -145,12 +145,6 @@ impl Stack {
         self.receiver.source()
     }
 
-    /// Whether `destination` is one this stack can send to: a socket address if its reads return
-    /// datagrams, since each peer has its own, and none on a stream, which has one peer
-    pub(crate) fn reaches(&self, destination: PhysAddr) -> bool {
-        self.receiver.datagram_socket == destination.socket_addr().is_some()
-    }
-
     pub(crate) fn receiver(&mut self) -> &mut Receiver {
         &mut self.receiver
     }

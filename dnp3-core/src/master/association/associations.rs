@@ -9,7 +9,6 @@ use crate::master::AssociationError;
 use crate::master::ReadRequest;
 use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, VecDeque};
-use core::net::SocketAddr;
 use core::time::Duration;
 
 use xxhash_rust::xxh64::xxh64;
@@ -758,46 +757,39 @@ fn add_poll_at<A: MasterApplication, S: Completions>(
     PollId::from_raw_parts(association.address.link, serial)
 }
 
-/// The associations and polls of a master on a stream, such as TCP, TLS or a serial port, which
-/// has one peer, added before [`Master::stream`](crate::master::Master::stream) builds it
+/// The associations and polls added before [`Master::stream`](crate::master::Master::stream) or
+/// [`Master::udp`](crate::master::Master::udp) builds a master
 ///
 /// Each timer starts at the time its add was given, as it does for an add to a running master.
-pub struct StreamMasterSetup<A: MasterApplication, S: Completions>(AssociationMap<A, S>);
+pub struct MasterSetup<A: MasterApplication, S: Completions>(AssociationMap<A, S>);
 
-/// The associations and polls of a master on a UDP socket, each reached at its outstation's
-/// socket address, added before [`Master::udp`](crate::master::Master::udp) builds it
-///
-/// Each timer starts at the time its add was given, as it does for an add to a running master.
-pub struct UdpMasterSetup<A: MasterApplication, S: Completions>(AssociationMap<A, S>);
-
-/// An association added to a [`StreamMasterSetup`] or a [`UdpMasterSetup`], to add polls to
+/// An association added to a [`MasterSetup`], to add polls to
 pub struct AssociationSetup<'a, A: MasterApplication, S: Completions> {
     association: &'a mut Association<A, S>,
     /// the master's serial of the next poll added to any association
     next_poll_serial: &'a mut u64,
 }
 
-impl<A: MasterApplication, S: Completions> StreamMasterSetup<A, S> {
+impl<A: MasterApplication, S: Completions> MasterSetup<A, S> {
     /// No associations yet
     pub fn new() -> Self {
         Self(AssociationMap::new())
     }
 
     /// Add an association with the outstation at `address`, whose application is `app` and whose
-    /// keep-alive timer starts at `now`. Fails if the setup already has an association with
-    /// `address`.
+    /// keep-alive timer starts at `now`. Its requests, and the confirms of their responses, go to
+    /// `destination`: the outstation's socket address on an unconnected UDP socket, and
+    /// [`PhysAddr::NONE`] on a stream or a connected socket, which have one peer. Fails if the
+    /// setup already has an association with `address`.
     pub fn add_association(
         &mut self,
         address: EndpointAddress,
+        destination: PhysAddr,
         config: AssociationConfig,
         app: A,
         now: MonotonicTime,
     ) -> Result<AssociationSetup<'_, A, S>, AssociationError> {
-        let address = FragmentAddr {
-            link: address,
-            phys: PhysAddr::NONE,
-        };
-        Ok(self.0.register(address, config, app, now)?)
+        Ok(self.0.register(address, destination, config, app, now)?)
     }
 
     pub(crate) fn into_associations(self) -> AssociationMap<A, S> {
@@ -805,56 +797,15 @@ impl<A: MasterApplication, S: Completions> StreamMasterSetup<A, S> {
     }
 }
 
-impl<A: MasterApplication, S: Completions> UdpMasterSetup<A, S> {
-    /// No associations yet
-    pub fn new() -> Self {
-        Self(AssociationMap::new())
-    }
-
-    /// Add an association with the outstation at `address`, reached at `destination`, whose
-    /// application is `app` and whose keep-alive timer starts at `now`. Fails if the setup already
-    /// has an association with `address`.
-    pub fn add_association(
-        &mut self,
-        address: EndpointAddress,
-        destination: SocketAddr,
-        config: AssociationConfig,
-        app: A,
-        now: MonotonicTime,
-    ) -> Result<AssociationSetup<'_, A, S>, AssociationError> {
-        let address = FragmentAddr {
-            link: address,
-            phys: PhysAddr::from(destination),
-        };
-        Ok(self.0.register(address, config, app, now)?)
-    }
-
-    pub(crate) fn into_associations(self) -> AssociationMap<A, S> {
-        self.0
-    }
-}
-
-impl<A: MasterApplication, S: Completions> Default for StreamMasterSetup<A, S> {
+impl<A: MasterApplication, S: Completions> Default for MasterSetup<A, S> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<A: MasterApplication, S: Completions> Default for UdpMasterSetup<A, S> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<A: MasterApplication, S: Completions> core::fmt::Debug for StreamMasterSetup<A, S> {
+impl<A: MasterApplication, S: Completions> core::fmt::Debug for MasterSetup<A, S> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("StreamMasterSetup").finish_non_exhaustive()
-    }
-}
-
-impl<A: MasterApplication, S: Completions> core::fmt::Debug for UdpMasterSetup<A, S> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("UdpMasterSetup").finish_non_exhaustive()
+        f.debug_struct("MasterSetup").finish_non_exhaustive()
     }
 }
 
@@ -982,18 +933,23 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         self.deferred = Some(Deferred::TimeSyncFailure(id, err));
     }
 
-    /// Add an association whose timers start `now`, unless one has its address, returning it to
-    /// add polls to
+    /// Add an association reached at `destination` whose timers start `now`, unless one has its
+    /// address, returning it to add polls to
     pub(crate) fn register(
         &mut self,
-        address: FragmentAddr,
+        address: EndpointAddress,
+        destination: PhysAddr,
         config: AssociationConfig,
         app: A,
         now: MonotonicTime,
     ) -> Result<AssociationSetup<'_, A, S>, AssociationErrorDetail> {
-        match self.map.entry(address.link) {
-            Entry::Occupied(_) => Err(AssociationErrorDetail::DuplicateAddress(address.link)),
+        match self.map.entry(address) {
+            Entry::Occupied(_) => Err(AssociationErrorDetail::DuplicateAddress(address)),
             Entry::Vacant(entry) => {
+                let address = FragmentAddr {
+                    link: address,
+                    phys: destination,
+                };
                 self.priority.push_back(address.link);
                 Ok(AssociationSetup {
                     association: entry.insert(Association::new(address, config, app, now)),

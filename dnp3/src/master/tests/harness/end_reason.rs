@@ -12,20 +12,20 @@ use crate::master::tests::harness::link::{endpoint, MASTER, OUTSTATION};
 use crate::master::tests::harness::requests::class_0;
 use crate::master::{MasterConfig, TaskError};
 use crate::util::test_support::{null, quiet, NullHandler};
-use dnp3_core::driver::{EndReason, MonotonicTime};
-use dnp3_core::master::{Master, StreamMasterSetup};
+use dnp3_core::driver::{EndReason, MonotonicTime, PhysAddr};
+use dnp3_core::master::{Master, MasterSetup};
 
 /// The error the core fails a request with when its session ends for `reason`, which the driver
 /// must pass on as it is
 pub(crate) fn ended_by(reason: EndReason) -> TaskError {
     let config = MasterConfig::new(endpoint(MASTER));
     let now = MonotonicTime::from_elapsed(Duration::ZERO);
-    let setup = StreamMasterSetup::new();
+    let setup = MasterSetup::new();
     let mut core =
         Master::<NullHandler, PromiseFamily>::stream(&config, setup, LinkErrorMode::Close);
     let outstation = endpoint(OUTSTATION);
     core.manage()
-        .add_association(outstation, None, quiet(), null(), now)
+        .add_association(outstation, PhysAddr::NONE, quiet(), null(), now)
         .unwrap();
     let mut session = core.begin_session(None);
     let (promise, mut reply) = Promise::one_shot();

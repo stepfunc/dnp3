@@ -5,7 +5,7 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use dnp3_core::driver::LinkIdentity;
-use dnp3_core::master::{Master, StreamMasterSetup};
+use dnp3_core::master::{Master, MasterSetup};
 
 use super::driver::{Core, Driver};
 use crate::link::LinkErrorMode;
@@ -32,7 +32,7 @@ impl<A: MasterApplication> MasterTask<A> {
         config: MasterChannelConfig,
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
-        let core = Master::stream(&config.master, StreamMasterSetup::new(), error_mode);
+        let core = Master::stream(&config.master, MasterSetup::new(), error_mode);
         Self::with_core(initial_state, core, config, messages)
     }
 

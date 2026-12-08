@@ -8,12 +8,15 @@ use core::fmt;
 use core::net::SocketAddr;
 
 /// Source or destination at the physical layer from which a link frame was read/written: a
-/// socket address for UDP, and none for everything else
+/// socket address on an unconnected UDP socket, and none on a stream or a connected UDP socket,
+/// which have one peer. A frame that answers another, such as a link-layer reply or the confirm of
+/// an unsolicited response, goes to where that frame came from, so the I/O code writes each chunk
+/// to its own destination.
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub struct PhysAddr(Option<SocketAddr>);
 
 impl PhysAddr {
-    /// No physical address, as for everything other than UDP
+    /// No physical address, as on a stream or a connected UDP socket
     pub const NONE: Self = Self(None);
 
     /// The socket address, if there is one

@@ -12,8 +12,7 @@ use crate::link::parser::LinkIdentity;
 use crate::link::LinkReadMode;
 use crate::master::session::core_harness::link_status_request_from;
 use crate::master::session::core_harness::stream_master;
-use crate::master::AssociationErrorKind;
-use crate::master::{StreamMasterSetup, UdpMasterSetup};
+use crate::master::MasterSetup;
 use alloc::rc::Rc;
 use core::cell::Cell;
 use core::future::Future;
@@ -107,7 +106,7 @@ impl TestClock {
 
 /// A UDP master with `config`, reading whole datagrams, with no associations
 fn udp_master<A: MasterApplication, S: Completions>(config: &MasterConfig) -> Master<A, S> {
-    Master::udp(config, UdpMasterSetup::new(), LinkReadMode::Datagram)
+    Master::udp(config, MasterSetup::new(), LinkReadMode::Datagram)
 }
 
 /// The master's configuration: requests fit one frame
@@ -138,7 +137,7 @@ fn core_configured<A: MasterApplication, S: Completions>(
 ) -> Master<A, S> {
     let mut core = stream_master(master);
     core.manage()
-        .add_association(OUTSTATION, None, config, app, START.monotonic)
+        .add_association(OUTSTATION, PhysAddr::NONE, config, app, START.monotonic)
         .unwrap();
     core
 }
@@ -1014,7 +1013,7 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
         let address = EndpointAddress::raw(address);
         session
             .manage()
-            .add_association(address, None, time_sync, app(), START.monotonic)
+            .add_association(address, PhysAddr::NONE, time_sync, app(), START.monotonic)
             .unwrap();
         session
             .associations()
@@ -1028,7 +1027,7 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
         .manage()
         .add_association(
             polled,
-            None,
+            PhysAddr::NONE,
             AssociationConfig::quiet(),
             app(),
             START.monotonic,
@@ -1701,7 +1700,7 @@ fn between_sessions_a_request_is_refused_for_no_connection_unless_its_associatio
         .manage()
         .add_association(
             other,
-            None,
+            PhysAddr::NONE,
             AssociationConfig::quiet(),
             null(),
             START.monotonic,
@@ -1749,7 +1748,7 @@ fn a_poll_of_a_removed_association_is_not_found_once_its_address_is_added_again(
         .manage()
         .add_association(
             OUTSTATION,
-            None,
+            PhysAddr::NONE,
             AssociationConfig::quiet(),
             null(),
             START.monotonic,
@@ -1785,7 +1784,7 @@ fn a_poll_id_paired_with_another_association_is_not_found() {
         .manage()
         .add_association(
             other,
-            None,
+            PhysAddr::NONE,
             AssociationConfig::quiet(),
             null(),
             START.monotonic,
@@ -2144,79 +2143,16 @@ fn a_request_in_more_frames_than_the_default_buffer_holds_is_collected_whole() {
     assert_eq!(send(&mut session, START), Sent::Fragment(expected));
 }
 
-// catches a master that accepts an association it can't reach: on a stream, a socket address it
-// can't send to, and on UDP, no address, so its requests would go nowhere
-#[test]
-fn an_association_whose_destination_does_not_fit_the_transport_is_refused() {
-    let _bound = WallClockBound::new();
-    let peer = udp_peers().0.socket_addr();
-    let stream: Master<NullHandler, TestCompletions> = stream_master(&master_config());
-    let udp: Master<NullHandler, TestCompletions> = udp_master(&master_config());
-    for (mut core, wrong, fits) in [(stream, peer, None), (udp, None, peer)] {
-        let result = core.manage().add_association(
-            OUTSTATION,
-            wrong,
-            AssociationConfig::quiet(),
-            null(),
-            START.monotonic,
-        );
-        assert_eq!(
-            result.map_err(|err| err.kind()),
-            Err(AssociationErrorKind::WrongDestination)
-        );
-        let result = core.manage().add_association(
-            OUTSTATION,
-            fits,
-            AssociationConfig::quiet(),
-            null(),
-            START.monotonic,
-        );
-        assert_eq!(result, Ok(()));
-    }
-}
-
-// catches a check that follows the read mode instead of the transport: a UDP master that reads
-// frames spanning datagrams still sends to each outstation's socket address, so an association
-// without one is refused, and the refusal leaves its address free
-#[test]
-fn a_udp_master_reading_frames_across_datagrams_still_needs_a_socket_address() {
-    let _bound = WallClockBound::new();
-    let peer = udp_peers().0.socket_addr();
-    let mut core: Master<NullHandler, TestCompletions> = Master::udp(
-        &master_config(),
-        UdpMasterSetup::new(),
-        LinkReadMode::Stream,
-    );
-    let result = core.manage().add_association(
-        OUTSTATION,
-        None,
-        AssociationConfig::quiet(),
-        null(),
-        START.monotonic,
-    );
-    assert_eq!(
-        result.map_err(|err| err.kind()),
-        Err(AssociationErrorKind::WrongDestination)
-    );
-    let result = core.manage().add_association(
-        OUTSTATION,
-        peer,
-        AssociationConfig::quiet(),
-        null(),
-        START.monotonic,
-    );
-    assert_eq!(result, Ok(()));
-}
-
 // catches a setup's poll whose timer starts at another time than its add's: the add of its
 // association, or the first poll of the master built from the setup
 #[test]
 fn the_timer_of_a_poll_added_to_a_setup_starts_at_the_time_of_its_add() {
     let _bound = WallClockBound::new();
-    let mut setup = StreamMasterSetup::new();
+    let mut setup = MasterSetup::new();
     setup
         .add_association(
             OUTSTATION,
+            PhysAddr::NONE,
             AssociationConfig::quiet(),
             null(),
             after(Duration::from_secs(5)).monotonic,
@@ -2304,7 +2240,7 @@ fn removing_another_association_mid_request_keeps_its_frame_progress() {
         .manage()
         .add_association(
             other,
-            None,
+            PhysAddr::NONE,
             AssociationConfig::quiet(),
             null(),
             START.monotonic,
@@ -2442,7 +2378,7 @@ fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outst
         .manage()
         .add_association(
             OUTSTATION,
-            outstation.socket_addr(),
+            outstation,
             AssociationConfig::quiet(),
             null(),
             START.monotonic,
@@ -2470,6 +2406,38 @@ fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outst
     );
 }
 
+// catches a UDP master that refuses an association without a destination: on a socket connected to
+// its one outstation, the I/O code sends without an address, so the request carries none
+#[test]
+fn a_udp_master_on_a_connected_socket_sends_its_requests_without_a_destination() {
+    let _bound = WallClockBound::new();
+    let mut master: Master<_, TestCompletions> = udp_master(&master_config());
+    let mut session = master.begin_session(None);
+    session
+        .manage()
+        .add_association(
+            OUTSTATION,
+            PhysAddr::NONE,
+            AssociationConfig::quiet(),
+            null(),
+            START.monotonic,
+        )
+        .unwrap();
+    let (promise, _rx) = test_result();
+    session.check_link_status(OUTSTATION, promise).unwrap();
+
+    let Output::Transmit { tx, .. } = session.poll(START) else {
+        panic!("nothing to transmit");
+    };
+    assert_eq!(
+        tx.chunk(),
+        Chunk {
+            bytes: &MASTER_REQUEST,
+            destination: PhysAddr::NONE,
+        }
+    );
+}
+
 // catches an unsolicited confirm sent where the association that accepted the response sends its
 // requests instead of where the response came from: an outstation that answers from another
 // socket than it's configured at would never get its confirm, and would repeat the response
@@ -2483,7 +2451,7 @@ fn a_udp_unsolicited_confirm_goes_to_the_sender_of_the_response() {
         .manage()
         .add_association(
             OUTSTATION,
-            configured.socket_addr(),
+            configured,
             AssociationConfig::quiet(),
             null(),
             START.monotonic,

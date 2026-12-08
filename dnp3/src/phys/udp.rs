@@ -337,7 +337,7 @@ mod tests {
     use crate::phys::PhysLayer;
     use crate::util::lifecycle::Enabled;
     use crate::util::test_support::{MASTER_REPLY, OUTSTATION_REQUEST};
-    use dnp3_core::master::{Master, UdpMasterSetup};
+    use dnp3_core::master::{Master, MasterSetup};
     use std::time::Duration;
 
     const LOCAL: &str = "127.0.0.1:0";
@@ -632,7 +632,7 @@ mod tests {
         let config = MasterChannelConfig::new(crate::master::MasterConfig::new(
             EndpointAddress::try_new(1).unwrap(),
         ));
-        let setup = UdpMasterSetup::new();
+        let setup = MasterSetup::new();
         let core = Master::udp(&config.master, setup, LinkReadMode::Datagram);
         let mut session = MasterTask::with_core(Enabled::Yes, core, config, rx);
 
