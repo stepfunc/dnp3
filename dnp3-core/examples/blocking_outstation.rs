@@ -19,23 +19,29 @@ use std::error::Error;
 use std::future::Future;
 use std::io::{ErrorKind, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
+use std::ops::ControlFlow;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant, SystemTime};
 
 use dnp3_core::app::measurement::{AnalogInput, Flags, Time};
-use dnp3_core::driver::{MonotonicTime, Now, Output, PhysAddr, ReceiveStep};
+use dnp3_core::driver::{
+    Input, MonotonicTime, Now, Output, PhysAddr, Read, Receive, ReceiveStep, Transmit,
+};
 use dnp3_core::link::{EndpointAddress, LinkErrorMode};
 use dnp3_core::outstation::database::{
     Add, AnalogInputConfig, Database, DatabaseAccess, DatabaseConfig, EventBufferConfig,
     EventClass, Update, UpdateOptions,
 };
 use dnp3_core::outstation::{
-    Outstation, OutstationApplication, OutstationConfig, OutstationTransport,
+    Outstation, OutstationApplication, OutstationConfig, OutstationTransport, Session,
 };
 
 /// The application: every callback has a default, which suits this example
 struct Application;
+
+/// The outstation this example runs, over a database it owns
+type Core = Outstation<Application, Database>;
 
 impl OutstationApplication for Application {}
 
@@ -54,7 +60,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     database.add(0, Some(EventClass::Class1), AnalogInputConfig::default());
 
     let clock = Clock::new();
-    let mut outstation = Outstation::new(
+    let mut outstation = Core::new(
         &config,
         OutstationTransport::stream(LinkErrorMode::Close),
         database,
@@ -76,80 +82,133 @@ fn main() -> Result<(), Box<dyn Error>> {
 /// Run a session of `outstation` on `stream` until the master disconnects or an error ends it.
 /// Dropping the session when this returns ends it.
 fn run_session(
-    outstation: &mut Outstation<Application, Database>,
+    outstation: &mut Core,
     mut stream: TcpStream,
     clock: &Clock,
 ) -> Result<(), Box<dyn Error>> {
     let mut session = outstation.begin_session(None);
-    let mut next_update = clock.instant();
-    let mut value = 0.0;
-
+    let mut updates = Updates::new(clock.instant());
     loop {
         // change the database between polls; the next poll sees the change
-        if clock.instant() >= next_update {
-            value += 1.0;
-            let measurement = AnalogInput::new(value, Flags::ONLINE, wall_time());
-            session.manage().with_database(|db| {
-                db.update(0, &measurement, UpdateOptions::default());
-            });
-            next_update += UPDATE_PERIOD;
-        }
-
+        updates.apply_due(&mut session, clock.instant());
         match session.poll(clock.now()) {
-            // write each frame of the transmission
-            Output::Transmit { tx, .. } => {
-                let mut next = Some(tx);
-                while let Some(tx) = next {
-                    stream.write_all(tx.chunk().bytes())?;
-                    next = tx.written(clock.now());
-                }
-            }
-            // run the receive side until it hands over input, or until the deadline or the next
-            // database update, whichever comes first
+            Output::Transmit { tx, .. } => transmit(&mut stream, tx, clock)?,
             Output::Wait {
-                mut receive,
+                receive: token,
                 deadline,
                 ..
             } => {
-                let wait_until = deadline
-                    .map_or(next_update, |deadline| clock.at(deadline))
-                    .min(next_update);
-                loop {
-                    receive = match receive.step() {
-                        ReceiveStep::Reply { reply, .. } => {
-                            stream.write_all(reply.chunk().bytes())?;
-                            reply.written()
-                        }
-                        ReceiveStep::Read { mut read, .. } => {
-                            // a zero timeout means none, so wait at least a millisecond
-                            let timeout = wait_until
-                                .saturating_duration_since(clock.instant())
-                                .max(Duration::from_millis(1));
-                            stream.set_read_timeout(Some(timeout))?;
-                            match stream.read(read.space()) {
-                                Ok(0) => return Ok(()),
-                                Ok(count) => read.received(count, PhysAddr::NONE),
-                                // time to poll again; dropping the read loses nothing
-                                Err(err)
-                                    if matches!(
-                                        err.kind(),
-                                        ErrorKind::WouldBlock | ErrorKind::TimedOut
-                                    ) =>
-                                {
-                                    break;
-                                }
-                                Err(err) => return Err(err.into()),
-                            }
-                        }
-                        ReceiveStep::Input { input, .. } => {
-                            block_on(input.handle(clock.now()));
-                            break;
-                        }
-                        ReceiveStep::Close { fault, .. } => return Err(fault.into()),
-                    };
+                // wait no longer than the deadline, nor than the next database update
+                let until = deadline.map_or(updates.next, |deadline| {
+                    clock.at(deadline).min(updates.next)
+                });
+                match receive(&mut stream, token, until)? {
+                    Received::Input(input) => block_on(input.handle(clock.now())),
+                    Received::PollAgain => {}
+                    Received::Closed => return Ok(()),
                 }
             }
         }
+    }
+}
+
+/// Write each frame of the transmission `tx` offers
+fn transmit(
+    stream: &mut TcpStream,
+    tx: Transmit<'_, Core>,
+    clock: &Clock,
+) -> Result<(), Box<dyn Error>> {
+    let mut next = Some(tx);
+    while let Some(tx) = next {
+        stream.write_all(tx.chunk().bytes())?;
+        next = tx.written(clock.now());
+    }
+    Ok(())
+}
+
+/// How the receive side's wait ended
+enum Received<'a> {
+    /// input for the outstation to handle
+    Input(Input<'a, Core>),
+    /// the time `receive` waited until came: poll again
+    PollAgain,
+    /// the master closed the connection
+    Closed,
+}
+
+/// Step the receive side until it yields input, `until` comes, or the connection ends: write the
+/// link-layer replies it owes, and read into the space it lends
+fn receive<'a>(
+    stream: &mut TcpStream,
+    mut token: Receive<'a, Core>,
+    until: Instant,
+) -> Result<Received<'a>, Box<dyn Error>> {
+    loop {
+        token = match token.step() {
+            ReceiveStep::Reply { reply, .. } => {
+                stream.write_all(reply.chunk().bytes())?;
+                reply.written()
+            }
+            ReceiveStep::Read { read, .. } => match read_until(stream, read, until)? {
+                ControlFlow::Continue(token) => token,
+                ControlFlow::Break(ended) => return Ok(ended),
+            },
+            ReceiveStep::Input { input, .. } => return Ok(Received::Input(input)),
+            ReceiveStep::Close { fault, .. } => return Err(fault.into()),
+        };
+    }
+}
+
+/// Read into the space `read` lends, waiting no later than `until`, and continue with the receive
+/// token after the bytes read, unless the time comes or the master closes the connection. Dropping
+/// the read loses nothing
+fn read_until<'a>(
+    stream: &mut TcpStream,
+    mut read: Read<'a, Core>,
+    until: Instant,
+) -> Result<ControlFlow<Received<'a>, Receive<'a, Core>>, Box<dyn Error>> {
+    // a zero timeout means none, so wait at least a millisecond
+    let timeout = until
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_millis(1));
+    stream.set_read_timeout(Some(timeout))?;
+    match stream.read(read.space()) {
+        Ok(0) => Ok(ControlFlow::Break(Received::Closed)),
+        Ok(count) => Ok(ControlFlow::Continue(read.received(count, PhysAddr::NONE))),
+        Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+            Ok(ControlFlow::Break(Received::PollAgain))
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// Analog input 0, which the example changes every second
+struct Updates {
+    value: f64,
+    /// when it changes next
+    next: Instant,
+}
+
+impl Updates {
+    /// Changes starting `now`
+    fn new(now: Instant) -> Self {
+        Self {
+            value: 0.0,
+            next: now,
+        }
+    }
+
+    /// Change the value through `session`'s access to the database, if it's due at `now`
+    fn apply_due(&mut self, session: &mut Session<'_, Application, Database>, now: Instant) {
+        if now < self.next {
+            return;
+        }
+        self.value += 1.0;
+        let measurement = AnalogInput::new(self.value, Flags::ONLINE, wall_time());
+        session.manage().with_database(|db| {
+            db.update(0, &measurement, UpdateOptions::default());
+        });
+        self.next += UPDATE_PERIOD;
     }
 }
 
