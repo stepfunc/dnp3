@@ -137,21 +137,24 @@ fn transmit(
     }
 }
 
-/// Write all of `bytes`, however many writes that takes, or fail with the write's timeout once
-/// `deadline` has passed
+/// Write all of `bytes`, however many writes that takes, or fail with a timeout once `deadline`
+/// has passed with some of them unwritten
 fn write_until(
     stream: &mut TcpStream,
     mut bytes: &[u8],
     deadline: Option<Instant>,
 ) -> std::io::Result<()> {
+    let mut tried = false;
     while !bytes.is_empty() {
-        // a zero timeout is an error, so a write whose deadline was reached gets a millisecond
-        let timeout = deadline.map(|deadline| {
-            deadline
-                .saturating_duration_since(Instant::now())
-                .max(Duration::from_millis(1))
-        });
-        stream.set_write_timeout(timeout)?;
+        let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        // a write that the deadline cut short gets no other try
+        if tried && left.is_some_and(|left| left.is_zero()) {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        tried = true;
+        // a zero timeout is an error, so a write whose deadline was reached as it began gets a
+        // try of a millisecond
+        stream.set_write_timeout(left.map(|left| left.max(Duration::from_millis(1))))?;
         let count = match stream.write(bytes) {
             Ok(0) => return Err(ErrorKind::WriteZero.into()),
             Ok(count) => count,
