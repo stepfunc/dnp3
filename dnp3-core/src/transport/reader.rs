@@ -150,21 +150,15 @@ impl Stack {
         self.receiver.reply
     }
 
-    /// Whether the receive side holds a fragment or link-layer message ready for the core, which
-    /// a phase that takes input is handed before its timers run
-    pub(crate) fn holds_input(&self) -> bool {
-        self.receiver.has_input()
-    }
-
     /// What a staged transmission offers next: the next frame of `outbound`, from where `frames`
     /// says it got, formatted and logged. No reply is owed by then: a poll offers one first
     pub(crate) fn offer(
         &mut self,
         frames: &mut Transmission,
         outbound: Outbound<'_>,
-    ) -> Result<Offer, LinkFault> {
+    ) -> Result<Frame, LinkFault> {
         let len = self.formatter.prepare(frames, outbound, self.level)?;
-        Ok(Offer::Frame {
+        Ok(Frame {
             len,
             destination: outbound.destination().phys,
         })
@@ -178,7 +172,7 @@ impl Stack {
                 bytes: frame,
                 destination: self.receiver.source(),
             },
-            Offer::Frame { len, destination } => Chunk {
+            Offer::Frame(Frame { len, destination }) => Chunk {
                 bytes: self.formatter.bytes(*len),
                 destination: *destination,
             },
@@ -197,11 +191,16 @@ impl Stack {
 pub(crate) enum Offer {
     /// the link-layer reply the receive side owes
     Reply([u8; LINK_HEADER_LENGTH]),
-    /// the next `len` bytes the formatter holds ready, for `destination`
-    Frame {
-        len: NonZeroU16,
-        destination: PhysAddr,
-    },
+    /// the next frame of a transmission
+    Frame(Frame),
+}
+
+/// A frame of a transmission that the formatter holds ready: its `len` bytes, for `destination`.
+/// It's all a core's phase can offer, so a link-layer reply comes only from the receive side
+#[derive(Copy, Clone)]
+pub(crate) struct Frame {
+    len: NonZeroU16,
+    destination: PhysAddr,
 }
 
 /// The link and transport layers' receive side, and the link-layer reply that goes on the wire

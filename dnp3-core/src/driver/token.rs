@@ -17,7 +17,7 @@ use tracing::Span;
 use crate::driver::PhysAddr;
 use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::error::LinkFault;
-use crate::transport::reader::{Offer, ReceiveStep, Stack};
+use crate::transport::reader::{Frame, Offer, ReceiveStep, Stack};
 use crate::transport::writer::Chunk;
 use crate::util::clock::{MonotonicTime, Now};
 
@@ -33,9 +33,18 @@ pub(crate) trait CoreOps: Sized {
     /// has frames left; after its last frame, commits it.
     fn frame_written(&mut self, now: Now) -> bool;
 
-    /// Run the core's phase at `now`: hand over input the receive side holds, or else run timers
-    /// and staged output. No link-layer reply is owed when this is called.
-    fn run(&mut self, now: Now) -> PollOutcome;
+    /// The core is polled at `now`: take the time, and run nothing. A poll that only offers a
+    /// link-layer reply goes no further, and still counts as the core's last entry.
+    fn enter(&mut self, now: Now);
+
+    /// When the wait the core is in ends, if it's in one that has a deadline: what the write of
+    /// a link-layer reply holds up. Changes nothing.
+    fn deadline(&self) -> Option<MonotonicTime>;
+
+    /// Run the core's phase at the time it was entered at. A phase that takes input first has
+    /// the receive side process the frames read so far, and returns what they give it; only then
+    /// does it run its timers and staged output. No link-layer reply is owed when this is called.
+    fn run(&mut self) -> PollOutcome;
 }
 
 /// A DNP3 master or outstation, borrowed by the I/O tokens
@@ -56,16 +65,26 @@ pub trait Core: CoreOps {}
 pub enum Action<'a, C: Core> {
     /// Write the bytes `tx` offers, then call [`Transmit::written`]: a link-layer reply the core
     /// owes, or the next frame of what the core initiates.
+    ///
+    /// Race the write only against a request to stop, and against `deadline` if there is one. A
+    /// write cut short leaves part of a frame on the wire, so end the connection after one.
+    /// Anything else waits for the write, or is handled without cancelling it.
     #[non_exhaustive]
     Transmit {
         /// the bytes to write
         tx: Transmit<'a, C>,
-        /// if the write hasn't finished by then, end the connection: the core has something due
-        /// that the write holds up. `None` leaves how long a write may take to your I/O code
+        /// if the write hasn't finished by then, end the connection. Only a link-layer reply has
+        /// one: when the wait the core is in ends, since its write holds up what is due then. A
+        /// frame of what the core initiates has none, nor has a reply while the core has no
+        /// deadline to wait for: how long those writes may take is left to your I/O code
         deadline: Option<MonotonicTime>,
     },
     /// A fragment or link-layer message is ready: run the future its `handle` returns to
-    /// completion
+    /// completion, and never race it.
+    ///
+    /// The future runs the application's callbacks, and dropping it partway cuts them off: a
+    /// master drops the task in progress without reporting it. A request to stop waits until
+    /// the future finishes.
     #[non_exhaustive]
     Input {
         /// the input for the core
@@ -73,7 +92,10 @@ pub enum Action<'a, C: Core> {
     },
     /// Nothing to write or handle now: read into the space `read` lends until bytes arrive, the
     /// deadline passes if there is one, or something outside the core needs it, and call
-    /// [`Read::received`] with what was read, if anything
+    /// [`Read::received`] with what was read, if anything.
+    ///
+    /// This is the one action to race freely: against bytes, the deadline, a request to queue,
+    /// a request to stop or a changed database. Dropping the read loses nothing.
     #[non_exhaustive]
     Wait {
         /// the read to make
@@ -94,69 +116,67 @@ pub enum Action<'a, C: Core> {
 /// What a core's phase decided at a poll
 pub(crate) enum PollOutcome {
     /// write the next frame of the transmission the core holds
-    Transmit(Offer),
+    Transmit(Frame),
+    /// write the link-layer reply that a frame read so far owes
+    Reply([u8; LINK_HEADER_LENGTH]),
     /// hand over the input the receive side holds
     Input,
-    /// process the frames read so far, and read more once none remain, until the deadline if
-    /// there is one
+    /// a malformed frame ends the session
+    Close(LinkFault),
+    /// read until the deadline, if there is one: the receive side has processed every frame read
+    /// so far, and is ready for a read
     Wait(Option<MonotonicTime>),
-    /// the phase ran the application's callbacks and has more to do once it's given the time
-    /// again: a wait that is already over
-    Due,
+}
+
+impl PollOutcome {
+    /// What the frames `stack` has read so far give a phase that takes input, before any of its
+    /// timers runs: the link-layer reply one owes, the input they complete, or the fault that
+    /// ends the session. Nothing once none remain, which leaves `stack` ready for a read
+    pub(crate) fn received(stack: &mut Stack) -> Option<Self> {
+        let level = stack.level();
+        match stack.receiver().step_logged(level) {
+            ReceiveStep::Reply(reply) => Some(Self::Reply(reply)),
+            ReceiveStep::Input => Some(Self::Input),
+            ReceiveStep::Close(fault) => Some(Self::Close(fault)),
+            ReceiveStep::Read => None,
+        }
+    }
 }
 
 /// Poll `core` at `now`.
 ///
-/// A link-layer reply left owed goes first, before anything runs. Then the core's phase hands
-/// over input the receive side holds, or runs its timers and staged output. Where the phase would
-/// wait, the receive side processes the frames read so far, which may owe a reply, complete an
-/// input or close the session, and lends space for a read once none remain. A phase with more to
-/// do once it's given the time again waits until the time it was polled at.
+/// A link-layer reply left owed goes first, before anything runs. Then the core's phase runs: one
+/// that takes input has the receive side process the frames read so far, which may owe a reply,
+/// complete an input or end the session, before it runs its timers, and one with a transmission
+/// staged offers its next frame.
 pub(crate) fn poll<C: Core>(core: &mut C, now: Now) -> Action<'_, C> {
+    core.enter(now);
     if let Some(reply) = core.stack().reply() {
-        return Action::reply(core, reply, None);
+        return Action::reply(core, reply);
     }
-    match core.run(now) {
-        PollOutcome::Transmit(offer) => Action::Transmit {
-            tx: Transmit { core, offer },
+    match core.run() {
+        PollOutcome::Transmit(frame) => Action::Transmit {
+            tx: Transmit {
+                core,
+                offer: Offer::Frame(frame),
+            },
             deadline: None,
         },
+        PollOutcome::Reply(reply) => Action::reply(core, reply),
         PollOutcome::Input => Action::Input { input: Input(core) },
-        // a reply that stalls holds up whatever the wait would have ended for
-        PollOutcome::Wait(deadline) => Action::receive(core, deadline, deadline),
-        // a reply's write may take longer than a wait that is over as it begins, so it has no
-        // deadline to end the connection at
-        PollOutcome::Due => Action::receive(core, Some(now.monotonic), None),
+        PollOutcome::Close(fault) => Action::Close { fault },
+        PollOutcome::Wait(deadline) => Action::Wait {
+            read: Read(core),
+            deadline,
+        },
     }
 }
 
 impl<'a, C: Core> Action<'a, C> {
-    /// What the receive side of `core` does next, in place of a wait until `deadline`: a
-    /// link-layer reply has until `reply_deadline` to be written
-    fn receive(
-        core: &'a mut C,
-        deadline: Option<MonotonicTime>,
-        reply_deadline: Option<MonotonicTime>,
-    ) -> Self {
-        let (stack, span) = core.parts();
-        let level = stack.level();
-        match span.in_scope(|| stack.receiver().step_logged(level)) {
-            ReceiveStep::Reply(reply) => Self::reply(core, reply, reply_deadline),
-            ReceiveStep::Input => Self::Input { input: Input(core) },
-            ReceiveStep::Read => Self::Wait {
-                read: Read(core),
-                deadline,
-            },
-            ReceiveStep::Close(fault) => Self::Close { fault },
-        }
-    }
-
-    /// Write the link-layer `reply` that `core` owes
-    fn reply(
-        core: &'a mut C,
-        reply: [u8; LINK_HEADER_LENGTH],
-        deadline: Option<MonotonicTime>,
-    ) -> Self {
+    /// Write the link-layer `reply` that `core` owes, before the wait it's in ends: a reply that
+    /// stalls holds up whatever that wait would have ended for
+    fn reply(core: &'a mut C, reply: [u8; LINK_HEADER_LENGTH]) -> Self {
+        let deadline = core.deadline();
         Self::Transmit {
             tx: Transmit {
                 core,
@@ -223,7 +243,7 @@ pub(crate) fn commit<C: CoreOps>(tx: Transmit<'_, C>, now: Now) -> Option<&'_ mu
             core.parts().0.receiver().reply_written();
             None
         }
-        Offer::Frame { .. } => core.frame_written(now).then_some(core),
+        Offer::Frame(_) => core.frame_written(now).then_some(core),
     }
 }
 

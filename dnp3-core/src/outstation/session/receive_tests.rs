@@ -243,9 +243,10 @@ const CONFIRM_DEADLINE: Option<MonotonicTime> =
     Some(MonotonicTime::from_elapsed(Duration::from_secs(5)));
 
 // catches a poll that runs its timers while a link-layer reply is owed, which would stage the
-// retry, and take its transport sequence number, before the reply is written; a reply offered in
-// place of a wait without that wait's deadline; a reply lost when its token is dropped; and the
-// input the reply's frame carried handled after the retry
+// retry, and take its transport sequence number, before the reply is written; a reply offered
+// without the deadline of the wait it holds up, the first time or again after its token was
+// dropped; a reply lost when its token is dropped; and the input the reply's frame carried handled
+// after the retry
 #[test]
 fn nothing_runs_while_a_reply_is_owed_and_its_input_follows_it() {
     let _bound = WallClockBound::new();
@@ -270,7 +271,7 @@ fn nothing_runs_while_a_reply_is_owed_and_its_input_follows_it() {
     let late = at(Duration::from_secs(5));
     assert_eq!(
         owed_reply(&mut session, late, true),
-        (status, PhysAddr::NONE, None)
+        (status, PhysAddr::NONE, CONFIRM_DEADLINE)
     );
     assert_eq!(session.formatting(), (None, seq));
     handle_input(&mut session, late);
@@ -388,12 +389,45 @@ fn a_confirm_held_behind_its_ack_is_accepted_though_its_timeout_passed() {
     let late = at(Duration::from_secs(6));
     assert_eq!(
         owed_reply(&mut session, late, true),
-        (ack, PhysAddr::NONE, None)
+        (ack, PhysAddr::NONE, CONFIRM_DEADLINE)
     );
     handle_input(&mut session, late);
 
     // the event was confirmed: the next READ has none, so its response asks for no confirm
     let frames = request_frames(MASTER, OUTSTATION, &mut Sequence::new(1), &read_class_1(1));
+    let input = read_input(&mut session, late, &frames, PhysAddr::NONE).expect("the request");
+    assert!(poll_once(pin!(input.handle(late))).is_ready());
+    assert_eq!(response(&mut session, late)[0], 0xC1);
+}
+
+// catches a poll that runs the confirm timeout before it has the receive side process what was
+// read: a confirm read in time, with the poll after the read coming once the timeout passed,
+// would be ignored, and the events it confirmed sent again
+#[test]
+fn a_confirm_read_before_its_timeout_is_accepted_by_a_poll_that_comes_after_it() {
+    let _bound = WallClockBound::new();
+    let start = at(Duration::ZERO);
+    let mut core = new_core(&base_config(), STREAM);
+    let mut session = core.begin_session(None);
+    session.manage().with_database(|db| {
+        db.update(
+            0,
+            &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
+            UpdateOptions::default(),
+        );
+    });
+    run_request(&mut session, start, PhysAddr::NONE, &read_class_1(0));
+    // FIR, FIN and CON, with the event, whose confirm times out at 5 s
+    assert_eq!(response(&mut session, start)[0], 0xE0);
+
+    let confirm = request_frames(MASTER, OUTSTATION, &mut Sequence::new(1), &[0xC0, 0x00]);
+    let in_time = at(Duration::from_millis(4_999));
+    buffer(&mut session, in_time, &confirm, PhysAddr::NONE);
+    let late = at(Duration::from_millis(5_001));
+    handle_input(&mut session, late);
+
+    // the event was confirmed: the next READ has none, so its response asks for no confirm
+    let frames = request_frames(MASTER, OUTSTATION, &mut Sequence::new(2), &read_class_1(1));
     let input = read_input(&mut session, late, &frames, PhysAddr::NONE).expect("the request");
     assert!(poll_once(pin!(input.handle(late))).is_ready());
     assert_eq!(response(&mut session, late)[0], 0xC1);
@@ -430,7 +464,10 @@ fn a_reply_to_one_udp_peer_goes_there_ahead_of_a_retry_to_the_configured_remote(
         (status.clone(), other, CONFIRM_DEADLINE)
     );
     let late = at(Duration::from_secs(5));
-    assert_eq!(owed_reply(&mut session, late, true), (status, other, None));
+    assert_eq!(
+        owed_reply(&mut session, late, true),
+        (status, other, CONFIRM_DEADLINE)
+    );
     handle_input(&mut session, late);
 
     // the retry, with the event

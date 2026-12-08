@@ -32,7 +32,7 @@ use crate::master::tasks::{
     SolicitedTask, Task, TaskSink,
 };
 use crate::master::{MasterApplication, TaskType};
-use crate::transport::reader::{Offer, Receiver, Stack};
+use crate::transport::reader::{Frame, Receiver, Stack};
 use crate::transport::writer::Transmission;
 use crate::transport::{
     FragmentAddr, LinkLayerMessage, LinkLayerMessageType, Outbound, TransportData,
@@ -116,15 +116,29 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         }
     }
 
-    /// Hand over input `stack` holds, or expire a passed deadline, or start the next task, and
-    /// have `stack` offer the next frame of what is staged. A task that fails here, and a time
-    /// sync that fails to start, ran the application's callbacks, so nothing is scheduled after
-    /// them at a time from before them: they return [`PollOutcome::Due`] at once, for the next
-    /// poll to go on with the time it brings.
+    /// When the wait the phase is in ends: a response's deadline, or, while idle with no task to
+    /// start yet, when the next one is due. Starts nothing and changes nothing
+    pub(super) fn deadline(&self, associations: &AssociationMap<A, S>) -> Option<MonotonicTime> {
+        match &self.state {
+            State::Idle => associations.next_due(),
+            State::Waiting(waiting, _) => Some(waiting.deadline().at),
+            State::Staged(..) | State::Sending(..) => None,
+        }
+    }
+
+    /// Have `stack` process the frames read so far, then expire a passed deadline, or start the
+    /// next task, and have `stack` offer the next frame of what is staged.
     ///
-    /// Input the receive side holds goes first in the states that take it, idle and waiting:
-    /// before the scheduler runs, and before a response's deadline is checked, so a response held
-    /// while its link-layer reply was written isn't failed by a deadline that passed meanwhile.
+    /// The frames go first in the states that take input, idle and waiting: before the scheduler
+    /// runs, before a response's deadline is checked, and before what the last task left for
+    /// this entry is done, which can complete a request. So a response that was read in time
+    /// isn't failed by a poll that comes late, and nothing runs ahead of a link-layer reply that
+    /// a frame owes. A transmission that is staged or being sent goes before them.
+    ///
+    /// A task that fails here, and a time sync that fails to start, ran the application's
+    /// callbacks, so nothing is scheduled after them at a time from before them: the poll returns
+    /// a wait that ends at the time the master was entered at, for the next poll to go on with
+    /// the time it brings.
     ///
     /// A staged transmission is formatted into `tx` once, the first time it's polled: a request
     /// that can't be formatted fails its task then. Its frames are then formatted from `tx`, one
@@ -138,11 +152,14 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         stack: &mut Stack,
         associations: &mut AssociationMap<A, S>,
     ) -> PollOutcome {
-        if self.takes_input() && stack.holds_input() {
-            return PollOutcome::Input;
+        if self.takes_input() {
+            if let Some(outcome) = self.span().in_scope(|| PollOutcome::received(stack)) {
+                return outcome;
+            }
         }
+        associations.settle();
         let (staged, span) = match self.take() {
-            State::Idle => match start(associations) {
+            State::Idle => match start(stack, associations) {
                 Ok(started) => started,
                 Err(outcome) => return outcome,
             },
@@ -158,11 +175,11 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
                     return PollOutcome::Wait(Some(deadline.at));
                 }
                 span.in_scope(|| waiting.fail(associations, deadline.expired()));
-                return PollOutcome::Due;
+                return due(stack, associations);
             }
         };
         let Some(sending) = span.in_scope(|| staged.format(tx, associations)) else {
-            return PollOutcome::Due;
+            return due(stack, associations);
         };
         self.offer(sending, span, tx, stack, associations)
     }
@@ -178,9 +195,9 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         associations: &mut AssociationMap<A, S>,
     ) -> PollOutcome {
         match span.in_scope(|| sending.next_frame(tx, stack)) {
-            Ok(offer) => {
+            Ok(frame) => {
                 self.state = State::Sending(sending, span);
-                PollOutcome::Transmit(offer)
+                PollOutcome::Transmit(frame)
             }
             // unreachable: the fragment is what the serializer wrote into `tx`, and a frame of it
             // fits the formatter's buffer. Like the outstation's, the transmission is dropped,
@@ -190,7 +207,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
                     tracing::error!("unable to format staged transmission: {fault}");
                     sending.tx.fail(associations, TaskErrorDetail::Link(fault));
                 });
-                PollOutcome::Due
+                due(stack, associations)
             }
         }
     }
@@ -291,18 +308,33 @@ fn take_input<'a, A: MasterApplication, S: Completions>(
 /// Run the scheduler, staging the first request of the task it starts in that task's span, which
 /// it returns with it, or return what the I/O loop does instead
 fn start<A: MasterApplication, S: Completions>(
+    stack: &mut Stack,
     associations: &mut AssociationMap<A, S>,
 ) -> Result<(StagedTx<A, S>, Span), PollOutcome> {
     let task = match associations.next_task() {
         Ok(Scheduled::Now(task)) => task,
         Ok(Scheduled::NotBefore(time)) => return Err(PollOutcome::Wait(Some(time))),
         Ok(Scheduled::None) => return Err(PollOutcome::Wait(None)),
-        Err(StartFailed) => return Err(PollOutcome::Due),
+        Err(StartFailed) => return Err(due(stack, associations)),
     };
     let id = task.details.get_id();
     let span = tracing::info_span!("task", "type" = ?id, "dest" = task.dest.link.raw_value());
-    let staged = span.in_scope(|| StagedTx::first(task, associations));
-    staged.map(|staged| (staged, span)).ok_or(PollOutcome::Due)
+    match span.in_scope(|| StagedTx::first(task, associations)) {
+        Some(staged) => Ok((staged, span)),
+        None => Err(due(stack, associations)),
+    }
+}
+
+/// What a poll returns when it leaves the phase idle with more to do once the master is given
+/// the time again: a wait that ends at the time the master was entered at. A phase that had a
+/// transmission staged didn't have `stack` process the frames read so far, and a read may be
+/// lent only once none remain, so they go first here
+fn due<A: MasterApplication, S: Completions>(
+    stack: &mut Stack,
+    associations: &AssociationMap<A, S>,
+) -> PollOutcome {
+    let now = associations.now().monotonic;
+    PollOutcome::received(stack).unwrap_or(PollOutcome::Wait(Some(now)))
 }
 
 /// What the phase holds: no task, or a task's state with the task's span
@@ -684,7 +716,7 @@ impl<A: MasterApplication, S: Completions> Sending<A, S> {
     }
 
     /// What `stack` offers: the next frame, from the fragment `tx` holds
-    fn next_frame(&mut self, tx: &Buffer, stack: &mut Stack) -> Result<Offer, LinkFault> {
+    fn next_frame(&mut self, tx: &Buffer, stack: &mut Stack) -> Result<Frame, LinkFault> {
         let destination = self.tx.destination();
         // every fragment the master sends starts with an application header, so none is empty,
         // which the formatter would send as a segment with no data

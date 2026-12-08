@@ -97,9 +97,13 @@ fn run_session(
         // or where it writes and reads
         updates.apply_due(&mut session, clock.instant());
         match session.poll(clock.now()) {
-            // a link-layer reply, or the frames of a response. This loop lets a write take as
-            // long as it takes, so it doesn't look at the deadline a `Transmit` can carry
-            Action::Transmit { tx, .. } => transmit(&mut stream, tx, clock)?,
+            // a link-layer reply, or the frames of a response. A reply can carry a deadline, and
+            // a write still unfinished by then ends the session
+            Action::Transmit { tx, deadline, .. } => {
+                let deadline = deadline.map(|deadline| clock.at(deadline));
+                transmit(&mut stream, tx, deadline, clock)?;
+            }
+            // never cut short: it runs the application's callbacks
             Action::Input { input, .. } => block_on(input.handle(clock.now())),
             Action::Wait { read, deadline, .. } => {
                 // wait no longer than the deadline, nor than the next database update
@@ -115,14 +119,17 @@ fn run_session(
     }
 }
 
-/// Write the bytes `tx` offers, and each frame that follows them in the same transmission
+/// Write the bytes `tx` offers, and each frame that follows them in the same transmission, by
+/// `deadline` if there is one. A write that fails, or isn't finished by then, may have left part
+/// of a frame on the wire, so its error ends the session
 fn transmit(
     stream: &mut TcpStream,
     mut tx: Transmit<'_, Core>,
+    deadline: Option<Instant>,
     clock: &Clock,
 ) -> std::io::Result<()> {
     loop {
-        stream.write_all(tx.chunk().bytes())?;
+        write_until(stream, tx.chunk().bytes(), deadline)?;
         let Some(next) = tx.written(clock.now()) else {
             return Ok(());
         };
@@ -130,18 +137,46 @@ fn transmit(
     }
 }
 
+/// Write all of `bytes`, however many writes that takes, or fail with the write's timeout once
+/// `deadline` has passed
+fn write_until(
+    stream: &mut TcpStream,
+    mut bytes: &[u8],
+    deadline: Option<Instant>,
+) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        // a zero timeout is an error, so a write whose deadline was reached gets a millisecond
+        let timeout = deadline.map(|deadline| {
+            deadline
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(1))
+        });
+        stream.set_write_timeout(timeout)?;
+        let count = match stream.write(bytes) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(count) => count,
+            Err(err) if err.kind() == ErrorKind::Interrupted => 0,
+            Err(err) => return Err(err),
+        };
+        bytes = bytes.get(count..).unwrap_or_default();
+    }
+    Ok(())
+}
+
 /// Read into the space `read` lends, waiting no later than `until`, and tell the outstation what
-/// was read. Breaks when the master closed the connection. If the time comes first, nothing was
-/// read, and dropping the read loses nothing
+/// was read. Breaks when the master closed the connection. If the time comes first, or has come
+/// already, nothing was read, and dropping the read loses nothing
 fn read_until(
     stream: &mut TcpStream,
     mut read: Read<'_, Core>,
     until: Instant,
 ) -> Result<ControlFlow<()>, Box<dyn Error>> {
-    // a zero timeout means none, so wait at least a millisecond
-    let timeout = until
-        .saturating_duration_since(Instant::now())
-        .max(Duration::from_millis(1));
+    // a zero timeout is an error, and there is nothing to wait for: the outstation has
+    // something due, which the next poll runs
+    let timeout = until.saturating_duration_since(Instant::now());
+    if timeout.is_zero() {
+        return Ok(ControlFlow::Continue(()));
+    }
     stream.set_read_timeout(Some(timeout))?;
     match stream.read(read.space()) {
         Ok(0) => Ok(ControlFlow::Break(())),

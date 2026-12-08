@@ -51,7 +51,7 @@ use core::time::Duration;
 use super::core::{Master, Session};
 use crate::app::{BufferSize, Period, Permissions, Sequence, Timeout, Timestamp};
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
-use crate::driver::token::{self, commit, Action, Input, Transmit};
+use crate::driver::token::{Action, Input, Transmit};
 use crate::driver::PhysAddr;
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::{ControlField, Header};
@@ -773,6 +773,8 @@ impl<'a> MasterHarness<'a> {
                     }
                 }
                 Action::Input { input, .. } => {
+                    // counted, so input that stays ready after it's handled fails the step
+                    progress.poll_at(now.monotonic);
                     inputs = inputs.saturating_add(1);
                     let mut future = pin!(input.handle(now));
                     while poll_once(future.as_mut()).is_pending() {
@@ -938,13 +940,11 @@ pub(super) fn write_transmission<A: MasterApplication, S: Completions>(
     let mut frames = FrameCollector::new(LinkRole::Master, most);
     loop {
         let frame = tx.chunk().bytes.to_vec();
-        let core = commit(tx, now);
-        if let Some(transmission) = frames.collect(&frame, core.is_none()) {
+        let next = tx.written(now);
+        if let Some(transmission) = frames.collect(&frame, next.is_none()) {
             return transmission;
         }
-        // what `Transmit::written` does, checking that the core keeps offering frames
-        let Some(Action::Transmit { tx: next, .. }) = core.map(|core| token::poll(core, now))
-        else {
+        let Some(next) = next else {
             panic!("the master stopped offering frames with a transmission partly written");
         };
         tx = next;

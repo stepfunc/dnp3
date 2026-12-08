@@ -163,10 +163,11 @@ impl<A: OutstationApplication, D: DatabaseAccess> Session<'_, A, D> {
     /// what your I/O code does with each.
     ///
     /// A link-layer reply the outstation owes goes on the wire before anything else: while one
-    /// waits, a poll offers it and runs nothing. Input the outstation already holds is handed
-    /// over before any timer runs, so a confirm that arrived in time isn't lost to a timeout
-    /// noticed by a poll that comes late. A transmission that has started offers its next bytes,
-    /// or the same bytes again if they weren't written, before either.
+    /// waits, a poll offers it and runs nothing. While it has no transmission staged, the
+    /// outstation processes the frames read so far and hands over the input they complete before
+    /// any timer runs, so a confirm that was read in time isn't lost to a timeout noticed by a
+    /// poll that comes late. A transmission that has started offers its next bytes, or the same
+    /// bytes again if they weren't written, before either.
     ///
     /// The timers a poll processes log in the span of the confirm the outstation awaited when it
     /// was called, if any. What it returns logs in the span of the confirm it awaits once that
@@ -232,10 +233,17 @@ impl<A: OutstationApplication, D: DatabaseAccess> CoreOps for Outstation<A, D> {
         span.span.in_scope(|| phase.written(ctx, now.monotonic))
     }
 
-    /// Hand over input the receive side holds, or run timers and staged output at `now`: the next
-    /// bytes to write, or the next timer deadline to wait until.
-    fn run(&mut self, now: Now) -> PollOutcome {
+    fn enter(&mut self, now: Now) {
         self.ctx.enter(now.monotonic);
+    }
+
+    fn deadline(&self) -> Option<MonotonicTime> {
+        self.phase.deadline(&self.ctx)
+    }
+
+    /// Have the receive side process the frames read so far, or run timers and staged output: the
+    /// next bytes to write, or the next timer deadline to wait until.
+    fn run(&mut self) -> PollOutcome {
         self.span.update(self.phase.confirm_wait_info());
         let outcome = self.span.span.in_scope(|| {
             self.phase

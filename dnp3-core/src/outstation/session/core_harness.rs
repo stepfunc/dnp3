@@ -449,6 +449,8 @@ impl CoreHarness<'_> {
                     }
                 }
                 Action::Input { input, .. } => {
+                    // counted, so input that stays ready after it's handled fails the step
+                    progress.poll_at(now);
                     let mut future = pin!(input.handle(at(now)));
                     while poll_once(future.as_mut()).is_pending() {
                         progress.poll_at(read_clock(self.application_data));

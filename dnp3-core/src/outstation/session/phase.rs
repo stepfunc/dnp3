@@ -60,11 +60,29 @@ impl Phase {
         }
     }
 
-    /// Hand over input `stack` holds, or run timers and staged output, and have `stack` offer the
-    /// next span of what is staged.
+    /// When the wait the phase is in ends: a confirm's deadline, or, while idle, when its next
+    /// timer is due, if that is still ahead. Changes nothing
+    pub(super) fn deadline<A: OutstationApplication, D: DatabaseAccess>(
+        &self,
+        ctx: &SessionContext<A, D>,
+    ) -> Option<MonotonicTime> {
+        match &self.state {
+            // a timer that is due stages a transmission, whose write has no deadline either
+            State::Waiting(Waiting::Idle) => Waiting::Idle
+                .deadline(ctx.state.unsolicited, ctx.keep_alive)
+                .filter(|due| !ctx.has_reached(*due)),
+            State::Waiting(waiting) => waiting.deadline(ctx.state.unsolicited, ctx.keep_alive),
+            State::Staged(_) | State::InFlight => None,
+        }
+    }
+
+    /// Have `stack` process the frames read so far, then run timers and staged output, and have
+    /// `stack` offer the next span of what is staged.
     ///
-    /// Input the receive side holds goes first while waiting, before any timer runs, so a confirm
-    /// held while its link-layer reply was written isn't lost to a timeout that passed meanwhile.
+    /// The frames go first while waiting, before any timer runs, so a confirm that was read in
+    /// time isn't lost to a timeout noticed by a poll that comes late. A staged transmission goes
+    /// before them. A phase left in flight by a dropped `input` is recovered before either, so
+    /// what was read with the input it dropped isn't left behind.
     ///
     /// A returned [`PollOutcome::Transmit`] leaves its transmission staged, until
     /// [`Self::written`] commits the post-send phase once its last span is written. Until then,
@@ -76,27 +94,42 @@ impl Phase {
         stack: &mut Stack,
         ctx: &mut SessionContext<A, D>,
     ) -> PollOutcome {
-        if matches!(self.state, State::Waiting(_)) && stack.holds_input() {
-            return PollOutcome::Input;
+        let active = self.begin(slots, ctx);
+        if let Active::Waiting(_) = active {
+            if let Some(outcome) = PollOutcome::received(stack) {
+                self.state = active.into();
+                return outcome;
+            }
         }
-        let waiting = match self.begin(slots, ctx).on_poll(slots, ctx) {
+        let waiting = match active.on_poll(slots, ctx) {
             Active::Waiting(waiting) => waiting,
-            Active::Staged(mut staged) => match staged.kind.outbound(slots, ctx.destination) {
-                Some(outbound) => match stack.offer(&mut staged.frames, outbound) {
-                    Ok(offer) => {
-                        self.state = State::Staged(staged);
-                        return PollOutcome::Transmit(offer);
+            Active::Staged(mut staged) => {
+                let offered = match staged.kind.outbound(slots, ctx.destination) {
+                    Some(outbound) => stack
+                        .offer(&mut staged.frames, outbound)
+                        .inspect_err(|err| {
+                            tracing::error!("unable to format staged transmission: {err}");
+                        })
+                        .ok(),
+                    None => {
+                        tracing::error!("staged response missing from slot");
+                        None
                     }
-                    Err(err) => {
-                        tracing::error!("unable to format staged transmission: {err}");
-                        staged.kind.unstage()
-                    }
-                },
-                None => {
-                    tracing::error!("staged response missing from slot");
-                    staged.kind.unstage()
+                };
+                if let Some(frame) = offered {
+                    self.state = State::Staged(staged);
+                    return PollOutcome::Transmit(frame);
                 }
-            },
+                // unreachable: a staged response is in its slot, and a frame of it fits the
+                // formatter's buffer. The transmission is dropped, and the frames that `stack`
+                // wasn't asked to process while it was staged go before the wait
+                let waiting = staged.kind.unstage();
+                if let Some(outcome) = PollOutcome::received(stack) {
+                    self.state = State::Waiting(waiting);
+                    return outcome;
+                }
+                waiting
+            }
         };
         let outcome = PollOutcome::Wait(waiting.deadline(ctx.state.unsolicited, ctx.keep_alive));
         self.state = State::Waiting(waiting);

@@ -13,14 +13,20 @@
 //! again:
 //!
 //! - On [`Action::Transmit`] it writes the bytes the token offers and calls
-//!   [`Transmit::written`].
-//! - On [`Action::Input`] it runs the future the input's `handle` returns to completion, which
-//!   runs the application's callbacks.
+//!   [`Transmit::written`]. It races the write only against a request to stop, and against the
+//!   deadline the action carries, if any. A write cut short leaves part of a frame on the wire,
+//!   so it ends the connection after one. Anything else waits for the write, or is handled
+//!   without cancelling it.
+//! - On [`Action::Input`] it runs the future the input's `handle` returns to completion, and
+//!   never races it. The future runs the application's callbacks, and dropping it partway cuts
+//!   them off: a master drops the task in progress without reporting it. A request to stop waits
+//!   until the future finishes.
 //! - On [`Action::Wait`] it reads into the space the token lends, until bytes arrive, the
-//!   deadline passes if there is one, or something of its own needs the core, such as a request
-//!   to queue or a changed database. It reports what it read with [`Read::received`]. The
-//!   deadline can be due already: the core then has more to do once it's given the time again,
-//!   so the loop polls again at once.
+//!   deadline passes if there is one, or something of its own needs the core. This is the one
+//!   action to race freely: against bytes, the deadline, a request to queue, a request to stop or
+//!   a changed database. Dropping the read loses nothing. It reports what it read with
+//!   [`Read::received`]. The deadline can be due already: the core then has more to do once it's
+//!   given the time again, so the loop polls again at once.
 //! - On [`Action::Close`], a malformed frame the core is configured to close on, it ends the
 //!   session.
 //!
@@ -32,18 +38,21 @@
 //!
 //! - A link-layer reply the core owes in answer to a frame it read, such as the ACK to a link
 //!   reset or to confirmed user data, or the answer to a link status request, goes on the wire
-//!   before anything the core initiates and before the input that frame carried. While one is
-//!   owed, a poll offers it and runs nothing else. A reply starts no timer.
-//! - Input the core already holds is handed over before its timers run, so a response or a
-//!   confirm that arrived in time isn't failed by a timeout that a late poll would notice first.
-//! - Input is handed over only while no transmission is staged.
+//!   before the input that frame carried and before anything the core initiates after it. While
+//!   one is owed, a poll offers it and runs nothing else. A reply starts no timer.
+//! - What was read is processed before the core's timers run, so a response or a confirm that
+//!   was read in time isn't failed by a timeout that a late poll would notice first.
+//! - What was read is processed, and its input handed over, only while no transmission is
+//!   staged.
 //! - A transmission is formatted once and offered a frame at a time, and a transmission that has
 //!   started offers its next frame before anything else. Writing its last frame starts the timers
 //!   that follow it, so [`Transmit::written`] takes the time.
 //!
 //! Dropping a token changes nothing: the next poll offers the same bytes to write, hands over the
-//! same input, and keeps what was read. The one exception is a master's transmission whose
-//! association is removed, which the removal drops.
+//! same input, and keeps what was read. There are two exceptions. A master's transmission whose
+//! association is removed is dropped by the removal. And the future an input's `handle` returns
+//! isn't a token: once it has started, dropping it loses the input and cuts off the callbacks it
+//! was running.
 //!
 //! What your I/O code brings to the core between two polls can come in any order: bytes, the
 //! time, and whatever its application asks for, such as a request to queue or to stop. The loop
@@ -51,10 +60,13 @@
 //! where it writes too, since every piece of the core's work ends in a write or a wait: a
 //! request taken a step later than it could have been finds only what the core did meanwhile.
 //!
-//! [`Action::Transmit`] carries a deadline when a write that stalls would hold up something the
-//! core has due: if the write hasn't finished by then, end the connection. A link-layer reply
-//! that comes in place of a wait carries that wait's deadline, or none if the wait was due
-//! already.
+//! Only a link-layer reply's [`Action::Transmit`] carries a deadline, and only while the core is
+//! in a wait that has one: a master's for a response, an outstation's for a confirm, or, while
+//! either is idle, when its next task or timer is due, if that is still ahead. A reply's write
+//! holds up what is due then, so if it hasn't finished by then, end the connection. A reply
+//! offered again after its token was dropped carries the deadline the core has then. No frame of
+//! what the core initiates carries one, a master's confirm of an unsolicited response while it
+//! awaits another response included: how long those writes may take is left to your I/O code.
 //!
 //! Your I/O code passes the time into every call that can act on it: a [`Now`] to `poll`, to an
 //! input's `handle` and to [`Transmit::written`], and a [`MonotonicTime`] to the master's other

@@ -702,6 +702,51 @@ fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {
     assert_eq!(&recovered_unsol[4..], &expected_event_payload);
 }
 
+// catches a poll that decides whether it can hand input over before it recovers from a handler
+// dropped in flight: of two requests read together, the second would stay held while the
+// outstation, idle again, waits with no deadline
+#[test]
+fn a_request_read_with_one_whose_handler_was_dropped_is_handed_over_after_the_recovery() {
+    let clock = TestClock::new();
+    let mut db = new_db();
+    db.with_database(|db| {
+        db.define_attr(
+            AttrProp::writable(),
+            OwnedAttribute::new(
+                AttrSet::Default,
+                246,
+                OwnedAttrValue::VisibleString("init".to_string()),
+            ),
+        )
+        .unwrap();
+    });
+    let mut core = Outstation::new(
+        &base_config(),
+        OutstationTransport::stream(LinkErrorMode::Close),
+        db,
+        PendingAttrApp,
+        clock.monotonic(),
+    );
+    let mut session = core.begin_session(None);
+
+    // a WRITE of g0v246 that suspends in `write_device_attr`, and a DELAY_MEASURE, in one read
+    let write_attr = [0xC0, 0x02, 0, 246, 0x00, 0x00, 0x00, 0x01, 2, b'h', b'i'];
+    let mut seq = TransportSequence::default();
+    let frames = [
+        request_frames(MASTER, OUTSTATION, &mut seq, &write_attr),
+        request_frames(MASTER, OUTSTATION, &mut seq, &[0xC1, 0x17]),
+    ]
+    .concat();
+    {
+        let input = read_input(&mut session, clock.now(), &frames, PhysAddr::NONE)
+            .expect("the first request");
+        let fut = pin!(input.handle(clock.now()));
+        assert!(matches!(poll_once(fut), Poll::Pending));
+    }
+
+    assert!(matches!(session.poll(clock.now()), Action::Input { .. }));
+}
+
 // ---------- generic application ----------
 
 /// Records each CROB select, and never finishes an operate

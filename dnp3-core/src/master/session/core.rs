@@ -337,10 +337,12 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
     /// your I/O code does with each.
     ///
     /// A link-layer reply the master owes goes on the wire before anything else: while one waits,
-    /// a poll offers it and runs nothing. Input the master already holds is handed over
-    /// before the scheduler runs and before a response's deadline is checked, so a response that
-    /// arrived in time isn't failed by a poll that comes late. A transmission that has started
-    /// offers its next frame, or the same frame again if it wasn't written, before either.
+    /// a poll offers it and runs nothing. While it has no transmission staged, the master
+    /// processes the frames read so far, logging in the span of the task in progress, if any, and
+    /// hands over the input they complete, before the scheduler runs and before a response's
+    /// deadline is checked: so a response that was read in time isn't failed by a poll that
+    /// comes late. A transmission that has started offers its next frame, or the same frame
+    /// again if it wasn't written, before either.
     ///
     /// A poll that fails a task, as when its response timed out or its request can't be
     /// formatted, or in which a time sync fails to start, ran the application's callbacks, and
@@ -348,9 +350,6 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
     /// schedules what follows at the time after those callbacks.
     ///
     /// A transmission is formatted once, when it's first polled, and its frames one per poll.
-    /// Where the master would wait, for a response until its deadline or for the time the next
-    /// task is due, it processes the frames read so far, logging in the span of the task in
-    /// progress, if any.
     pub fn poll(&mut self, now: Now) -> Action<'_, Master<A, S>> {
         token::poll(self.master(), now)
     }
@@ -649,13 +648,22 @@ impl<A: MasterApplication, S: Completions> CoreOps for Master<A, S> {
         self.phase.written(&mut self.associations, now)
     }
 
-    /// Hand over input the receive side holds, or run the task in progress at `now`, or start the
-    /// next one: the next frame to write, or the deadline to wait until, which is a response's,
-    /// or, when no task is due, the time the next one is. A task that failed here, or a time sync
-    /// that failed to start, is due for another poll at once, which brings the time after the
-    /// callbacks that reported it
-    fn run(&mut self, now: Now) -> PollOutcome {
-        self.associations.enter(now);
+    /// Take the time without doing what the last task left for this entry, which can complete a
+    /// request: that waits for the phase to run, behind a link-layer reply
+    fn enter(&mut self, now: Now) {
+        self.associations.arrive(now);
+    }
+
+    fn deadline(&self) -> Option<MonotonicTime> {
+        self.phase.deadline(&self.associations)
+    }
+
+    /// Have the receive side process the frames read so far, or run the task in progress, or
+    /// start the next one: the next frame to write, or the deadline to wait until, which is a
+    /// response's, or, when no task is due, the time the next one is. A task that failed here, or
+    /// a time sync that failed to start, is due for another poll at once, which brings the time
+    /// after the callbacks that reported it
+    fn run(&mut self) -> PollOutcome {
         self.phase
             .poll(&mut self.tx, &mut self.stack, &mut self.associations)
     }
