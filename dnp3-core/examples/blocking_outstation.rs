@@ -92,8 +92,9 @@ fn run_session(
     let mut session = outstation.begin_session(None);
     let mut updates = Updates::new(clock.instant());
     loop {
-        // what the application wants goes before each poll: here, a change to the database, which
-        // the poll then sees. A loop that can be asked to stop checks for that here too
+        // this loop applies what its application wants between polls: here, a change to the
+        // database, which the next poll sees. A loop that can be asked to stop can look here too,
+        // or where it writes and reads
         updates.apply_due(&mut session, clock.instant());
         match session.poll(clock.now()) {
             // a link-layer reply, or the frames of a response. This loop lets a write take as

@@ -71,11 +71,9 @@ impl OutstationHandle {
 
     /// Shut down the outstation task
     ///
-    /// The task observes the request before it runs the outstation again, and while it writes or
-    /// waits: for its request queue, a timer, or the physical layer. A callback in progress
-    /// completes first, and nothing is handled after it, neither a request already received nor a
-    /// timeout. A request from the master that overlaps this call can still be answered. Later
-    /// calls that send to the task fail with
+    /// The task observes the request at its next wait: for its request queue, a timer, or the
+    /// physical layer. A callback in progress completes first, and a request from the master that
+    /// overlaps this call can still be answered. Later calls that send to the task fail with
     /// [`Shutdown`]; [`OutstationHandle::transaction`] still updates the database, but nothing
     /// transmits the change. Calling it again, or after the task has ended, does
     /// nothing.

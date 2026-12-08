@@ -46,10 +46,10 @@
 //! association is removed, which the removal drops.
 //!
 //! What your I/O code brings to the core between two polls can come in any order: bytes, the
-//! time, and whatever its application asks for. One rule keeps that sound. **Before each poll,
-//! check whether the application asked to stop, and apply what it queued**, such as a request to
-//! disable communication. A poll can run callbacks and hand over the next input, so a stop that
-//! the application requested from a callback then goes before both.
+//! time, and whatever its application asks for, such as a request to queue or to stop. The loop
+//! needs no rule about when it takes them. Where it waits is enough, with a request to stop
+//! where it writes too, since every piece of the core's work ends in a write or a wait: a
+//! request taken a step later than it could have been finds only what the core did meanwhile.
 //!
 //! [`Action::Transmit`] carries a deadline when a write that stalls would hold up something the
 //! core has due: if the write hasn't finished by then, end the connection. A link-layer reply

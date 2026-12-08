@@ -97,10 +97,10 @@ impl Driver {
     /// handled, and return what it resolved to. The session ends when this returns, or is
     /// dropped, after `replaced` drops
     ///
-    /// The loop keeps nothing from one step to the next: each step takes what the handles asked
-    /// for, polls the core and does the one thing the poll returns. Writes and reads stay
-    /// cancellable by `replaced` and by stop messages, while input the core hands over is handled
-    /// outside the race and always finishes before the session switches connections or shuts down
+    /// The loop keeps nothing from one step to the next: each step polls the core and does the
+    /// one thing the poll returns. Writes and reads stay cancellable by `replaced` and by stop
+    /// messages, while input the core hands over is handled outside the race and always finishes
+    /// before the session switches connections or shuts down
     pub(super) async fn run<A: OutstationApplication, R, C: Future<Output = R>>(
         &mut self,
         io: &mut PhysLayer,
@@ -118,30 +118,26 @@ impl Driver {
             if let Some(input) = input {
                 input.handle(now(self.clock)).await;
             }
-            // a step can complete without waiting, as when it takes a queued handle message, so
-            // a queue that stays ready would keep other tasks on the worker from running
+            // a step can complete without waiting on anything that spends the budget, as when a
+            // database change ends its read or it returns input whose callbacks are ready, so
+            // steps that keep doing so would keep other tasks on the worker from running
             consume_budget().await;
         }
     }
 
-    /// Take a handle message already queued, or else poll `session` and do the one thing it
-    /// returns: write what it offers, read until something ends the read, or return the input it
-    /// hands over for the caller to handle
+    /// Poll `session` and do the one thing it returns: write what it offers, read until
+    /// something ends the read, or return the input it hands over for the caller to handle
     ///
-    /// A shutdown already requested and a message already queued go before the poll, which can
-    /// run a timer's callback, such as a confirm timeout, and hand over the next input: so a
-    /// shutdown or a disable that the application requested while it handled the last input
-    /// stops the session before either. It's checked inside the replacement race, so a replacing
-    /// connection still wins
+    /// A handle message, and with it a shutdown or a disable, is taken where the step writes or
+    /// reads. None is looked for before the poll, so a stop requested while the outstation works,
+    /// from a callback too, takes effect a step later: the poll that follows can run a timer's
+    /// callback, such as a confirm timeout, or hand over input already read. Every piece of the
+    /// outstation's work ends in a write or a read
     async fn step<'a, A: OutstationApplication>(
         &mut self,
         io: &mut PhysLayer,
         session: &'a mut Session<'_, A>,
     ) -> Result<Option<Input<'a, Core<A>>>, RunError> {
-        if let Some(message) = self.messages.try_receive()? {
-            self.process(message)?;
-            return Ok(None);
-        }
         // the driver owns the decode level, since a message can change it during a write that
         // borrows the core: the core gets its part before each poll
         session.manage().set_decode_level(self.decode_level.core());

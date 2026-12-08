@@ -95,8 +95,7 @@ impl<A: MasterApplication> Driver<A> {
     }
 
     /// Run `session` until an error or a shutdown, which it returns. The loop keeps nothing from
-    /// one step to the next: each step takes what the handles asked for, polls the master and
-    /// does the one thing the poll returns
+    /// one step to the next: each step polls the master and does the one thing the poll returns
     async fn run_until_stopped(
         &mut self,
         io: &mut PhysLayer,
@@ -104,8 +103,9 @@ impl<A: MasterApplication> Driver<A> {
     ) -> Result<!, RunError> {
         loop {
             self.step(io, session).await?;
-            // a step can complete without waiting, as when it takes a queued handle message, so
-            // a queue that stays ready would keep other tasks on the worker from running
+            // a step can complete without waiting on anything that spends the budget, as when it
+            // handles input whose callbacks are ready, so steps that keep doing so would keep
+            // other tasks on the worker from running
             consume_budget().await;
         }
     }
@@ -115,23 +115,20 @@ impl<A: MasterApplication> Driver<A> {
         self.messages.close_and_drain().await;
     }
 
-    /// Take a handle message already queued, or else poll `session` and do the one thing it
-    /// returns: write what it offers, handle the input it hands over, or read until something
-    /// ends the read
+    /// Poll `session` and do the one thing it returns: write what it offers, handle the input it
+    /// hands over, or read until something ends the read
     ///
-    /// A shutdown already requested and a message already queued go before the poll, which can
-    /// start a task, fail one whose response timed out and hand over the next input, each of
-    /// which runs callbacks: so a shutdown or a disable that the application requested from a
-    /// callback stops the session before any of them. Tasks that keep ending without a write or
-    /// a read, as requests that can't be formatted do, reach the check as often as any other step
+    /// A shutdown is seen where the step writes or reads, and a handle message is taken where it
+    /// reads. Neither is looked for before the poll, so one requested while the master works,
+    /// from a callback too, takes effect a step later: the poll that follows can hand over input
+    /// already read, fail a task whose response timed out or start the next one. Every piece of
+    /// the master's work ends in a write or a read: a task that fails without either, as a
+    /// request that can't be formatted does, ends in a read whose deadline is due already
     async fn step(
         &mut self,
         io: &mut PhysLayer,
         session: &mut Session<'_, A>,
     ) -> Result<(), RunError> {
-        if let Some(message) = self.messages.try_receive()? {
-            return Ok(self.process(message, Target::Online(session))?);
-        }
         match session.poll(self.clock.read()) {
             Action::Transmit { tx, deadline, .. } => self.transmit(io, tx, deadline).await?,
             // the time is read as the master hands the input over, before it's parsed and

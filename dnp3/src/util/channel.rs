@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::num::NonZeroUsize;
-use tokio::sync::mpsc::error::TryRecvError;
 
 use crate::app::Shutdown;
 use crate::util::shutdown::{shutdown_signal, ShutdownListener, ShutdownSignal};
@@ -143,22 +142,6 @@ impl<T> RequestReceiver<T> {
             biased;
             _ = self.listener.wait() => Err(Shutdown::default()),
             x = self.inner.recv() => x.ok_or(Shutdown::default()),
-        }
-    }
-
-    /// Receive a value already queued without waiting, `None` if none is, or fail once shutdown
-    /// is requested, even with values still queued
-    ///
-    /// It doesn't spend the task's cooperative budget, so a task that takes values this way in a
-    /// loop spends it itself, or a queue that is always ready keeps other tasks from running.
-    pub(crate) fn try_receive(&mut self) -> Result<Option<T>, Shutdown> {
-        if self.is_shutdown() {
-            return Err(Shutdown::default());
-        }
-        match self.inner.try_recv() {
-            Ok(x) => Ok(Some(x)),
-            Err(TryRecvError::Empty) => Ok(None),
-            Err(TryRecvError::Disconnected) => Err(Shutdown::default()),
         }
     }
 

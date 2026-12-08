@@ -359,14 +359,16 @@ pub fn read_file<A: MasterApplication>(
 mod tests {
     use std::cell::Cell;
     use std::num::NonZeroUsize;
+    use std::pin::pin;
     use std::sync::{Arc, Mutex};
+    use std::task::Poll;
 
     use super::*;
     use crate::master::tests::harness::link::{endpoint, OUTSTATION};
     use crate::master::tests::harness::{TestApp, TestFileReader};
     use crate::master::Channel;
     use crate::util::channel::request_queue;
-    use crate::util::test_support::WallClockBound;
+    use crate::util::test_support::{poll_once, WallClockBound};
 
     // catches a file read whose reader is armed to report its drop, or a directory read whose
     // completion is made, before the request has a slot: refused, the binding would hear of the
@@ -451,8 +453,8 @@ mod tests {
         assert_eq!(request(), Ok(()));
         assert_eq!(*made.lock().unwrap(), [None]);
         assert!(matches!(
-            receiver.try_receive(),
-            Ok(Some(Message::Request(
+            poll_once(pin!(receiver.receive())),
+            Poll::Ready(Ok(Message::Request(
                 _,
                 RequestMsg::ExpectEmptyResponse(FunctionCode::Read, ..)
             )))
