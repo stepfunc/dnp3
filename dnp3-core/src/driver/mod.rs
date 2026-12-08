@@ -29,15 +29,16 @@
 //!   with nothing to send or wait for, the I/O loop may take the requests its handles queued,
 //!   then polls again.
 //!
-//! Two kinds of bytes go out. A [`Transmit`] carries what the core decides to send: its responses
-//! or requests, and the link status requests it starts itself, formatted once and offered a frame at
-//! a time. Writing the last frame starts the timers that follow it, so [`Transmit::written`] takes
-//! the time. A [`Reply`] carries what the link layer owes for a frame just read: the ACK to a link
-//! reset or to confirmed user data, or the answer to a link status request. It goes on the wire
-//! before anything the core sends, and before the input that frame carried is handed over, so it
-//! comes out of the receive side, and [`Reply::written`] takes no time. A reply whose token is
-//! dropped unwritten stays owed: the next poll offers it as a [`Transmit`], ahead of anything
-//! staged, which isn't formatted until the reply is written.
+//! Two kinds of bytes go out. A [`Transmit`] carries what the core initiates: its application
+//! layer's responses or requests, cut into frames by its transport layer, and the link status
+//! requests it sends to check the link, formatted once and offered a frame at a time. Writing the
+//! last frame starts the timers that follow it, so [`Transmit::written`] takes the time. A
+//! [`Reply`] carries what the core's link layer owes in answer to a frame just read: the ACK to a
+//! link reset or to confirmed user data, or the answer to a link status request. It goes on the
+//! wire before anything the core initiates, and before the input that frame carried is handed
+//! over, so it comes out of the receive side, and [`Reply::written`] takes no time. A reply whose
+//! token is dropped unwritten stays owed: the next poll offers it as a [`Transmit`], ahead of
+//! anything staged, which isn't formatted until the reply is written.
 //!
 //! Each token borrows the core, so the steps can only be taken in the order the core hands them
 //! out. A [`Transmit`] or a [`Reply`] offers the same bytes until its `written` is called, and
