@@ -93,7 +93,7 @@ wait never ends. In Java, run blocking work in the `...Async` stage variants. .N
 thread pool.
 
 :::note
-Binding methods that wait for the runtime to complete an operation, such as enabling or disabling a channel, adding an association or a poll, or changing an
+Binding methods that wait for the runtime to complete an operation, such as adding an association or a poll, or changing an
 outstation's decode level, can't be called from a callback running on the runtime's threads. They fail with the `RUNTIME_CANNOT_BLOCK_WITHIN_ASYNC` parameter error.
 :::
 

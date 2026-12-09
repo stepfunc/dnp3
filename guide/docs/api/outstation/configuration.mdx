@@ -74,7 +74,8 @@ values={[
 
 The event buffers, the class 0 contents and the READ selection limit are part of a `DatabaseConfig`. An
 `OutstationBuilder` takes the `OutstationConfig` and the `DatabaseConfig`, creates the outstation's database, and lets
-you add its points before the outstation starts. The initial decode level is set on the builder. Starting the
+you add its points before the outstation starts. The initial decode level and the write timeout (default: 30 seconds),
+which is how long one write to the connection may take before it fails and ends the session, are set on the builder. Starting the
 outstation on a connection, or on an `OutstationServer`, consumes the builder.
 
 <Tabs
