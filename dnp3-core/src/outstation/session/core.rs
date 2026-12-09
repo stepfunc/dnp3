@@ -101,10 +101,10 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
         Session { outstation: self }
     }
 
-    /// End the session of a dropped [`Session`]: forget its protocol state, the transmission it
-    /// staged, even one whose bytes weren't all written, what was received and the reply to it,
-    /// and the transport sequence, and re-arm the database, so events sent but not confirmed are
-    /// sent again in the next session
+    /// End the session of a dropped [`Session`]: forget its last request, a pending select and a
+    /// deferred read, the transmission it staged, even one whose bytes weren't all written, what
+    /// was received and the reply to it, and the transport sequence, and re-arm the database, so
+    /// events sent but not confirmed can be sent again in the next session
     fn end_session(&mut self) {
         self.phase.reset();
         self.slots.clear();
@@ -140,9 +140,13 @@ impl<A: OutstationApplication, D: DatabaseAccess> DatabaseAccess for Management<
 ///
 /// It runs the outstation: [`Self::poll`] returns the tokens for its reads and writes, and
 /// [`Self::manage`] reaches the database and decode level meanwhile. Dropping it ends the session:
-/// the outstation forgets the session's protocol state, the transmission it staged, even one whose
-/// bytes weren't all written, what was received and the reply to it, and the transport sequence,
-/// and re-arms the database, so events sent but not confirmed are sent again in the next session.
+/// the outstation forgets the last request, a pending select and a deferred read, the transmission
+/// it staged, even one whose bytes weren't all written, what was received and the reply to it, and
+/// the transport sequence. It re-arms the database, so events sent but not confirmed can be sent
+/// again in the next session, to a read that asks for them or unsolicited if their class is
+/// enabled. It keeps its unsolicited reporting state (the enabled classes, whether its first
+/// unsolicited response was confirmed, its sequence), its restart indication and its keep-alive
+/// timer.
 /// The outstation has nothing to report when a session ends, so unlike the master's, its session
 /// takes no reason.
 #[must_use = "dropping a session ends it"]
@@ -164,8 +168,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> Session<'_, A, D> {
     /// A link-layer reply the outstation owes goes on the wire before anything else: while one
     /// waits, a poll offers it and runs nothing. While it has no transmission staged, the
     /// outstation processes the frames read so far and hands over the input they complete before
-    /// any timer runs, so a confirm that was read in time isn't lost to a timeout noticed by a
-    /// poll that comes late. A transmission that has started offers its next bytes, or the same
+    /// any timer runs. It judges that input against the time of the call that processes it: the
+    /// core records no arrival time for what was read. A transmission that has started offers its next bytes, or the same
     /// bytes again if they weren't written, before either.
     ///
     /// The timers a poll processes log in the span of the confirm the outstation awaited when it
