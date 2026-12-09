@@ -54,6 +54,11 @@ jobs:
         run: cargo clippy -p dnp3-core --all-targets --features tracing -- -D warnings
       - name: Clippy the no_std crate and its tests with std and tracing
         run: cargo clippy -p dnp3-core --all-targets --features std,tracing -- -D warnings
+      # no workspace build logs with log: tracing, which dnp3 enables, takes precedence over it
+      - name: Clippy the no_std crate and its tests with log
+        run: cargo clippy -p dnp3-core --all-targets --features log -- -D warnings
+      - name: Clippy the no_std crate and its tests with std and log
+        run: cargo clippy -p dnp3-core --all-targets --features std,log -- -D warnings
   # Build the workspace with the feature permutations not built by default
   features:
     strategy:
@@ -89,6 +94,7 @@ jobs:
           cargo build --release -p dnp3-core
           cargo build --release -p dnp3-core --features std
           cargo build --release -p dnp3-core --features tracing
+          cargo build --release -p dnp3-core --features log
   # Check the workspace with the minimum supported Rust version declared in Cargo.toml
   msrv:
     runs-on: ubuntu-latest
@@ -293,8 +299,12 @@ jobs:
         run: cargo build -p dnp3-core --target thumbv7em-none-eabihf
       - name: Build it again with tracing
         run: cargo build -p dnp3-core --target thumbv7em-none-eabihf --features tracing
+      - name: Build it again with log
+        run: cargo build -p dnp3-core --target thumbv7em-none-eabihf --features log
       - name: Build the no_std crate for a Cortex-M0+, which has no compare-and-swap
         run: cargo build -p dnp3-core --target thumbv6m-none-eabi
+      - name: Build it again with log, which needs no compare-and-swap
+        run: cargo build -p dnp3-core --target thumbv6m-none-eabi --features log
   # Everything below builds the bindings and their packages: in the merge queue, on tags and on
   # manual runs, not on a PR's own pushes. A PR's FFI changes are compiled by clippy and bindings-test
   # Build API documentation packages

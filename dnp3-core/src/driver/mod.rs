@@ -417,9 +417,12 @@
 //!   other tasks.
 //! - **Logging.** With the crate's `tracing` feature on, a core logs through the
 //!   [`tracing`](https://docs.rs/tracing) crate, under targets that begin with `dnp3_core`, and
-//!   logs nothing unless your program installs a subscriber. With it off, every log statement
-//!   compiles to nothing. The bytes your I/O code reads and writes are its own to log: a
-//!   [`DecodeLevel`] covers the link layer and up.
+//!   logs nothing unless your program installs a subscriber. With its `log` feature on instead,
+//!   it logs through the [`log`](https://docs.rs/log) crate under the same targets, without the
+//!   spans of `tracing`, and logs nothing unless your program installs a logger. With both on, it
+//!   logs through `tracing` alone, and with neither, every log statement compiles to nothing.
+//!   The bytes your I/O code reads and writes are its own to log: a [`DecodeLevel`] covers the
+//!   link layer and up.
 //!
 //! [`Master`]: crate::master::Master
 //! [`Master::udp`]: crate::master::Master::udp
