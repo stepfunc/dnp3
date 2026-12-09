@@ -60,6 +60,12 @@ impl AssociationConfig {
     }
 
     /// Timeout for responses on this association (default: [`Timeout::default`])
+    ///
+    /// An outstation waiting for the confirm of an unsolicited response holds a READ until the
+    /// confirm arrives or its confirm timeout passes, and the master confirms no unsolicited
+    /// response until its startup integrity poll completes. Set this above the outstation's
+    /// unsolicited confirm timeout, or that poll may time out once and be retried when the
+    /// outstation has events to report as the master connects.
     #[must_use]
     pub fn response_timeout(self, value: Timeout) -> Self {
         Self {

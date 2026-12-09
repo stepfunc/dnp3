@@ -796,7 +796,9 @@ fn define_association_config(
         "set_response_timeout",
         DurationType::Milliseconds.into(),
         "Timeout",
-        doc("Set the timeout for receiving a response (default: 5 seconds)"),
+        doc("Set the timeout for receiving a response (default: 5 seconds)").details(
+            "An outstation waiting for the confirm of an unsolicited response holds a READ until the confirm arrives or its confirm timeout passes, and the master confirms no unsolicited response until its startup integrity poll completes. Set this above the outstation's unsolicited confirm timeout, or that poll may time out once and be retried when the outstation has events to report as the master connects.",
+        ),
     )?;
     let set_disable_unsol_classes = setter(
         lib,
