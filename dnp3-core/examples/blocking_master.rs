@@ -9,9 +9,11 @@
 //! poll returns. It's the master counterpart of `blocking_outstation`.
 //!
 //! It connects to 127.0.0.1:20000 as master 1 of outstation 1024. On each connection the master
-//! runs its startup sequence, which reads every class, and a poll reads every class again every
-//! ten seconds. It prints the measurements it receives, unsolicited ones included, and how its
-//! tasks end. When the connection is lost, it connects again five seconds later.
+//! runs its startup sequence, which reads every class. A poll reads every class again: each run
+//! is due ten seconds after the one before it ends. It prints the binary, counter and analog
+//! values it receives, unsolicited ones included, and how its tasks end. Other types, such as
+//! octet strings, go to the handlers it leaves empty. When the connection is lost, it connects
+//! again five seconds later.
 //!
 //! Start an outstation for it to talk to, either the `dnp3` crate's example or this crate's
 //! `blocking_outstation`, then the master:
@@ -44,8 +46,8 @@ use dnp3_core::master::{
     TaskType,
 };
 
-/// The application of the association, which prints what the master receives and how its tasks
-/// end
+/// The application of the association, which prints the binary, counter and analog values the
+/// master receives, and how its tasks end
 struct Application;
 
 /// The results of requests go nowhere: this example makes none
@@ -57,7 +59,7 @@ type Core = Master<Application, NoRequests>;
 /// Where the outstation listens
 const OUTSTATION: &str = "127.0.0.1:20000";
 
-/// How often the poll reads every class
+/// How long after one run of the poll ends the next is due
 const POLL_PERIOD: Duration = Duration::from_secs(10);
 
 /// How long the master waits before it connects again
@@ -154,8 +156,9 @@ fn transmit(
 
 /// Read into the space `read` lends, waiting no later than `until`, or for as long as it takes
 /// when the master has no deadline, and tell the master what was read. Fails when the outstation
-/// closed the connection. If the time comes first, or has come already, nothing was read, and
-/// dropping the read loses nothing
+/// closed the connection. If the time comes first, or has come already, or a signal interrupts
+/// the read, nothing was read, and dropping the read loses nothing: the next poll returns the
+/// deadline again
 fn read_until(
     stream: &mut TcpStream,
     mut read: Read<'_, Core>,
@@ -174,9 +177,18 @@ fn read_until(
             read.received(count, PhysAddr::NONE);
             Ok(())
         }
-        Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => Ok(()),
+        Err(err) if is_retry(err.kind()) => Ok(()),
         Err(err) => Err(io_fault(err)),
     }
+}
+
+/// Whether a read failed only because its timeout passed or a signal interrupted it, which
+/// leaves the connection as it was
+fn is_retry(kind: ErrorKind) -> bool {
+    matches!(
+        kind,
+        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+    )
 }
 
 /// The reason a session ends for when a read or a write fails

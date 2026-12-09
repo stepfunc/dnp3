@@ -4,6 +4,18 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+// The README's links suit the repository. In rustdoc these definitions come first, so they take
+// the place of the README's: the guide in these docs, and the examples as the published crate has
+// them, in the release the docs are built from
+#![doc = concat!(
+    "[driver]: crate::driver\n",
+    "[blocking-outstation]: https://docs.rs/crate/dnp3-core/",
+    env!("CARGO_PKG_VERSION"),
+    "/source/examples/blocking_outstation.rs\n",
+    "[blocking-master]: https://docs.rs/crate/dnp3-core/",
+    env!("CARGO_PKG_VERSION"),
+    "/source/examples/blocking_master.rs\n\n",
+)]
 #![doc = include_str!("../README.md")]
 //!
 //! # Where to start

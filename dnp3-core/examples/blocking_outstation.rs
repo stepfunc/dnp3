@@ -133,7 +133,7 @@ fn transmit(
 
 /// Read into the space `read` lends, waiting no later than `until`, and tell the outstation what
 /// was read. Breaks when the master closed the connection. If the time comes first, or has come
-/// already, nothing was read, and dropping the read loses nothing
+/// already, or a signal interrupts the read, nothing was read, and dropping the read loses nothing
 fn read_until(
     stream: &mut TcpStream,
     mut read: Read<'_, Core>,
@@ -152,11 +152,18 @@ fn read_until(
             read.received(count, PhysAddr::NONE);
             Ok(ControlFlow::Continue(()))
         }
-        Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-            Ok(ControlFlow::Continue(()))
-        }
+        Err(err) if is_retry(err.kind()) => Ok(ControlFlow::Continue(())),
         Err(err) => Err(err.into()),
     }
+}
+
+/// Whether a read failed only because its timeout passed or a signal interrupted it, which
+/// leaves the connection as it was
+fn is_retry(kind: ErrorKind) -> bool {
+    matches!(
+        kind,
+        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+    )
 }
 
 /// Analog input 0, which the example changes every second
