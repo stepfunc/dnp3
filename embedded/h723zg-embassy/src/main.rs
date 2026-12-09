@@ -440,7 +440,8 @@ struct Thermometer {
 
 /// ADC3's input from the temperature sensor on the H72x/H73x. embassy-stm32 0.6 reads channel 18,
 /// where the H74x/H75x have it and where these chips have VREFINT, so `raw` starts the conversion
-/// itself
+/// itself. Embassy's main branch has the right channel (commit aadfce7e, after 0.6), so this goes
+/// once a release includes it
 #[cfg(feature = "board")]
 const SENSOR_CHANNEL: u8 = 17;
 
