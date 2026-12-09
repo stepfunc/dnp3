@@ -13,7 +13,7 @@ use crate::phys::PhysLayer;
 use crate::session::connection::{run_connection, Connection, OpenError};
 use crate::session::{RoleSession, SessionSettings};
 use crate::udp::factory::UdpFactory;
-use crate::util::shutdown::ShutdownListener;
+use crate::util::run_state::RunObserver;
 use dnp3_core::driver::EndReason;
 
 pub(crate) struct UdpTask<S: RoleSession> {
@@ -52,11 +52,11 @@ impl<S: RoleSession> UdpTask<S> {
 }
 
 impl UdpLink {
-    async fn open(&mut self, mut shutdown: ShutdownListener) -> Result<PhysLayer, OpenError> {
-        // biased, so a shutdown wins over an open that is ready
+    async fn open(&mut self, stop: &mut RunObserver) -> Result<PhysLayer, OpenError> {
+        // biased, so a disable or a shutdown wins over an open that is ready
         let result = tokio::select! {
             biased;
-            _ = shutdown.wait() => return Err(OpenError::Shutdown),
+            reason = stop.stopped() => return Err(OpenError::Stop(reason)),
             result = self.factory.open() => result,
         };
         match result {
@@ -85,9 +85,9 @@ impl<S: RoleSession> Connection for UdpTask<S> {
     async fn disabled(&mut self) {}
 
     async fn open(&mut self) -> Result<(PhysLayer, (), SessionSettings), OpenError> {
-        let shutdown = self.session.shutdown_listener();
+        let stop = &mut self.session.messages().run;
         Ok((
-            self.socket.open(shutdown).await?,
+            self.socket.open(stop).await?,
             (),
             SessionSettings::default(),
         ))

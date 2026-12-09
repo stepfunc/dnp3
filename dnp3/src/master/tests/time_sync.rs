@@ -26,7 +26,7 @@ use crate::master::{
 };
 use crate::phys::PhysLayer;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
-use crate::util::lifecycle::{Enabled, RunError, StopReason};
+use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{quiet, watchdog};
 
 // catches a time sync requested through an association's handle that the handle or the driver
@@ -63,7 +63,8 @@ async fn time_syncs_that_keep_failing_to_start_do_not_hold_up_handle_requests() 
             .decode_level(DecodeLevel::nothing());
         let receive = LinkErrorMode::Discard;
         let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
-        let mut task = MasterTask::new(Enabled::Yes, receive, channel_config, rx);
+        master.enable();
+        let mut task = MasterTask::new(receive, channel_config, rx);
         let (io, mut io_handle) = sfio_tokio_mock_io::mock();
         let mut io = PhysLayer::mock(io);
         let run = tokio::spawn(async move { task.run(&mut io, None).await });

@@ -5,15 +5,28 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use std::io::ErrorKind;
+use std::time::Duration;
 
 #[cfg(feature = "enable-tls")]
 use tokio::io::AsyncWrite;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use crate::app::Timeout;
 use crate::decode::PhysDecodeLevel;
 use crate::phys::display::PhysDisplay;
 use crate::phys::udp::UdpLayer;
 use crate::phys::PhysAddr;
+
+/// How long a write may take unless configured otherwise
+pub(crate) const DEFAULT_WRITE_TIMEOUT: Timeout = Timeout::saturating(Duration::from_secs(30));
+
+/// How a session uses its physical layer: what it logs of the bytes it reads and writes, and how
+/// long one write may take
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct PhysSettings {
+    pub(crate) level: PhysDecodeLevel,
+    pub(crate) write_timeout: Timeout,
+}
 
 /// A physical layer: one of those a session can run over
 pub(crate) enum PhysLayer {
@@ -136,22 +149,38 @@ impl PhysLayer {
         Ok((length, addr))
     }
 
-    /// Write a frame to `addr`, logging it first
+    /// Write a frame to `addr`, logging it first, or fail with [`ErrorKind::TimedOut`] if the
+    /// write takes longer than the write timeout in `settings`
     ///
-    /// A stream takes the whole frame, and a TLS stream is flushed afterwards: tokio-rustls
-    /// returns from a write once rustls has accepted the plaintext, even if the ciphertext isn't
-    /// on the socket yet. A datagram goes out whole or not at all. A write that is dropped before
-    /// it completes may have sent part of the frame, so the drivers end the connection then.
+    /// A stream takes the whole frame, and a TLS stream is flushed afterwards, within the same
+    /// timeout: tokio-rustls returns from a write once rustls has accepted the plaintext, even if
+    /// the ciphertext isn't on the socket yet. A datagram goes out whole or not at all. A write
+    /// that times out, or is dropped before it completes, may have sent part of the frame, so the
+    /// drivers end the connection then.
     pub(crate) async fn write_frame(
         &mut self,
         frame: &[u8],
         addr: PhysAddr,
-        level: PhysDecodeLevel,
+        settings: PhysSettings,
     ) -> Result<(), std::io::Error> {
-        if level.enabled() {
-            tracing::info!("PHYS TX - {}", PhysDisplay::new(level, frame));
+        if settings.level.enabled() {
+            tracing::info!("PHYS TX - {}", PhysDisplay::new(settings.level, frame));
         }
 
+        // a peer that stops reading would otherwise hold the session in this write for as long
+        // as the connection lasts: nothing else is done while a write is underway
+        let limit = Duration::from(settings.write_timeout);
+        match tokio::time::timeout(limit, self.write(frame, addr)).await {
+            Ok(result) => result,
+            Err(_) => {
+                tracing::warn!("write didn't complete within the write timeout of {limit:?}");
+                Err(ErrorKind::TimedOut.into())
+            }
+        }
+    }
+
+    /// Write all of `frame`, however long that takes
+    async fn write(&mut self, frame: &[u8], addr: PhysAddr) -> Result<(), std::io::Error> {
         match self {
             Self::Tcp(x) => x.write_all(frame).await,
             Self::Udp(x) => x.write_all(frame, addr).await,
@@ -177,4 +206,33 @@ async fn write_flushed<S: AsyncWrite + Unpin>(
 ) -> Result<(), std::io::Error> {
     stream.write_all(frame).await?;
     stream.flush().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::test_support::{watchdog, MASTER_REQUEST};
+
+    // catches a write with no timeout, which a peer that stops reading stalls for good, and a
+    // timeout reported as another kind of error
+    #[tokio::test(start_paused = true)]
+    async fn a_write_that_outlasts_the_write_timeout_fails_as_timed_out() {
+        watchdog(async {
+            // room for part of the frame, and a peer that reads nothing
+            let (stream, _peer) = tokio::io::duplex(4);
+            let mut phys = PhysLayer::duplex(stream);
+            let settings = PhysSettings {
+                level: PhysDecodeLevel::Nothing,
+                write_timeout: Timeout::from_secs(2).unwrap(),
+            };
+
+            let started = tokio::time::Instant::now();
+            let result = phys
+                .write_frame(&MASTER_REQUEST, PhysAddr::NONE, settings)
+                .await;
+            assert_eq!(result.map_err(|err| err.kind()), Err(ErrorKind::TimedOut));
+            assert_eq!(started.elapsed(), Duration::from_secs(2));
+        })
+        .await;
+    }
 }

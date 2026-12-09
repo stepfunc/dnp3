@@ -21,7 +21,6 @@ mod connection_state;
 /// database API to add/remove/update values
 pub mod database;
 mod handle;
-mod messages;
 pub(crate) mod session;
 #[cfg(test)]
 mod tests;

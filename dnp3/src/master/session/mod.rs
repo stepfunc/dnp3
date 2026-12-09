@@ -7,7 +7,8 @@
 //! The Tokio driver of the master: [`task::MasterTask`] takes what the handles ask for, passes
 //! the sans-I/O master the time, and does the one thing each of its polls returns: writes the
 //! bytes it offers, runs the handling of the input it hands over, or reads into the space it
-//! lends until a handle message or the deadline comes first.
+//! lends until a handle message or the deadline comes first. A disable or a shutdown, which the
+//! handles set in the channel's run state, ends a write or a read at once.
 
 mod driver;
 pub(crate) mod task;

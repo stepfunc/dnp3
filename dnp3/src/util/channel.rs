@@ -4,47 +4,51 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use std::future::ready;
 use std::num::NonZeroUsize;
 
 use crate::app::Shutdown;
-use crate::util::shutdown::{shutdown_signal, ShutdownListener, ShutdownSignal};
+use crate::util::run_state::{run_state, RunControl, RunObserver};
 
 /// How many requests a queue holds unless configured otherwise
 pub(crate) const DEFAULT_QUEUE_SIZE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(15);
 
-/// Create a queue from API handles to a task, with a shutdown signal
+/// Create a queue from API handles to a task, with the run state of the channel, which starts
+/// disabled
 ///
-/// It holds `size` values, at most what Tokio supports. Shutdown is requested by
-/// [`RequestSender::shutdown`] on any clone, or by dropping every clone.
+/// It holds `size` values, at most what Tokio supports. Shutdown is requested through
+/// [`RequestSender::control`] on any clone, or by dropping every clone.
 pub(crate) fn request_queue<T>(size: NonZeroUsize) -> (RequestSender<T>, RequestReceiver<T>) {
-    let (tx, rx) = tokio::sync::mpsc::channel(size.get().min(tokio::sync::Semaphore::MAX_PERMITS));
-    let (signal, listener) = shutdown_signal();
+    let (tx, queue) =
+        tokio::sync::mpsc::channel(size.get().min(tokio::sync::Semaphore::MAX_PERMITS));
+    let (control, run) = run_state();
     (
-        RequestSender { inner: tx, signal },
-        RequestReceiver {
-            inner: rx,
-            listener,
-        },
+        RequestSender { inner: tx, control },
+        RequestReceiver { run, queue },
     )
 }
 
-/// Sending half of [`request_queue`]
+/// Sending half of [`request_queue`], which also enables, disables and shuts down the channel
 pub(crate) struct RequestSender<T> {
     inner: tokio::sync::mpsc::Sender<T>,
-    signal: ShutdownSignal,
+    control: RunControl,
 }
 
-/// Receiving half of [`request_queue`], owned by the task
+/// Receiving half of [`request_queue`], owned by the task: two fields, so a task can wait on the
+/// run state and the queue at once
 pub(crate) struct RequestReceiver<T> {
-    inner: tokio::sync::mpsc::Receiver<T>,
-    listener: ShutdownListener,
+    /// the channel's run state, as its task observes it
+    pub(crate) run: RunObserver,
+    /// what the handles sent. It gives `None` once every sender is dropped, which shuts the
+    /// channel down, so a task that receives one stops as shut down
+    pub(crate) queue: tokio::sync::mpsc::Receiver<T>,
 }
 
 impl<T> Clone for RequestSender<T> {
     fn clone(&self) -> Self {
         Self {
             inner: self.inner.clone(),
-            signal: self.signal.clone(),
+            control: self.control.clone(),
         }
     }
 }
@@ -53,7 +57,7 @@ impl<T> std::fmt::Debug for RequestSender<T> {
     fn fmt(&self, fmt: &mut std::fmt::Formatter) -> std::fmt::Result {
         fmt.debug_struct("RequestSender")
             .field("inner", &self.inner)
-            .field("shutdown", &self.signal.is_shutdown())
+            .field("shutdown", &self.control.is_shutdown())
             .finish()
     }
 }
@@ -64,7 +68,7 @@ impl<T> RequestSender<T> {
     pub(crate) async fn send(&self, value: T) -> Result<(), Shutdown> {
         // without this, a call made right after `shutdown` returns would be accepted while the
         // task hasn't yet closed its queue
-        if self.signal.is_shutdown() {
+        if self.control.is_shutdown() {
             return Err(Shutdown::default());
         }
         self.inner
@@ -86,7 +90,7 @@ impl<T> RequestSender<T> {
         build: impl FnOnce() -> T,
     ) -> Result<(), tokio::sync::mpsc::error::TrySendError<()>> {
         // as in `send`: the task may not have closed its queue yet
-        if self.signal.is_shutdown() {
+        if self.control.is_shutdown() {
             return Err(tokio::sync::mpsc::error::TrySendError::Closed(()));
         }
         let permit = self.inner.try_reserve()?;
@@ -94,19 +98,9 @@ impl<T> RequestSender<T> {
         Ok(())
     }
 
-    /// Request shutdown. Calling it again, or after the task has ended, does nothing.
-    pub(crate) fn shutdown(&self) {
-        self.signal.shutdown();
-    }
-
-    /// True once shutdown was requested through any sender
-    pub(crate) fn is_shutdown(&self) -> bool {
-        self.signal.is_shutdown()
-    }
-
-    /// An observer of this queue's shutdown signal
-    pub(crate) fn listener(&self) -> ShutdownListener {
-        self.signal.listener()
+    /// The channel's run state: enables it, disables it and shuts it down
+    pub(crate) fn control(&self) -> &RunControl {
+        &self.control
     }
 
     /// Wait for the reply to a request already sent: its result, or `Shutdown` if no reply can
@@ -136,38 +130,24 @@ impl<T> RequestSender<T> {
 }
 
 impl<T> RequestReceiver<T> {
-    /// Receive the next value, or fail once shutdown is requested, even with values still queued
-    pub(crate) async fn receive(&mut self) -> Result<T, Shutdown> {
+    /// The next value if one is queued now, without waiting for one
+    pub(crate) async fn take_ready(&mut self) -> Option<T> {
+        // `recv` polled once rather than `try_recv`, which can block the thread
         tokio::select! {
             biased;
-            _ = self.listener.wait() => Err(Shutdown::default()),
-            x = self.inner.recv() => x.ok_or(Shutdown::default()),
+            value = self.queue.recv() => value,
+            () = ready(()) => None,
         }
-    }
-
-    /// True once shutdown is requested, or every sender is dropped
-    pub(crate) fn is_shutdown(&self) -> bool {
-        self.listener.is_shutdown()
-    }
-
-    /// Wait until shutdown is requested, or every sender is dropped
-    pub(crate) async fn wait_for_shutdown(&mut self) {
-        self.listener.wait().await
-    }
-
-    /// Another observer of this queue's shutdown signal, for waits that don't poll the queue
-    pub(crate) fn listener(&self) -> ShutdownListener {
-        self.listener.clone()
     }
 
     /// Close the queue and drop everything in it, including values published by senders that
     /// already held a slot when it closed. Consumes the receiver: nothing can be received
     /// afterwards.
     pub(crate) async fn close_and_drain(mut self) {
-        self.inner.close();
+        self.queue.close();
         // `recv` rather than `try_recv`: while a slot is outstanding this must yield so its holder
         // can publish, and `try_recv` can block the thread
-        while self.inner.recv().await.is_some() {}
+        while self.queue.recv().await.is_some() {}
     }
 }
 
@@ -182,7 +162,7 @@ mod tests {
     #[test]
     fn try_send_after_shutdown_refuses_without_building() {
         let (tx, _rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE);
-        tx.shutdown();
+        tx.control().shutdown();
         let mut built = false;
         let result = tx.try_send_with(|| {
             built = true;
@@ -204,7 +184,7 @@ mod tests {
         });
         assert_eq!(result, Err(TrySendError::Full(())));
         assert!(!built);
-        assert_eq!(rx.inner.try_recv(), Ok(1));
+        assert_eq!(rx.queue.try_recv(), Ok(1));
     }
 
     // catches a non-blocking send that misreports a receiver dropped without a shutdown request,
@@ -227,8 +207,8 @@ mod tests {
     fn try_send_with_room_queues_the_value() {
         let (tx, mut rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE);
         assert_eq!(tx.try_send_with(|| 7), Ok(()));
-        assert_eq!(rx.inner.try_recv(), Ok(7));
-        assert_eq!(rx.inner.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(rx.queue.try_recv(), Ok(7));
+        assert_eq!(rx.queue.try_recv(), Err(TryRecvError::Empty));
     }
 
     // catches a queue size passed to Tokio unclamped, which panics above its maximum
@@ -242,24 +222,12 @@ mod tests {
     async fn send_after_shutdown_fails_without_queuing() {
         watchdog(async {
             let (tx, mut rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE);
-            tx.shutdown();
+            tx.control().shutdown();
             assert_eq!(tx.send(1).await, Err(Shutdown::default()));
             assert_eq!(
-                rx.inner.try_recv(),
+                rx.queue.try_recv(),
                 Err(tokio::sync::mpsc::error::TryRecvError::Empty)
             );
-        })
-        .await;
-    }
-
-    // catches a receive that takes queued values before observing shutdown
-    #[tokio::test]
-    async fn receive_fails_after_shutdown_with_values_queued() {
-        watchdog(async {
-            let (tx, mut rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE);
-            tx.send(1).await.unwrap();
-            tx.shutdown();
-            assert_eq!(rx.receive().await, Err(Shutdown::default()));
         })
         .await;
     }
@@ -272,9 +240,9 @@ mod tests {
             let clone = tx.clone();
             drop(tx);
             clone.send(1).await.unwrap();
-            assert_eq!(rx.receive().await, Ok(1));
+            assert_eq!(rx.queue.recv().await, Some(1));
             drop(clone);
-            assert_eq!(rx.receive().await, Err(Shutdown::default()));
+            assert_eq!(rx.queue.recv().await, None);
         })
         .await;
     }
@@ -344,7 +312,7 @@ mod tests {
             let (tx, mut rx) = request_queue::<Reply>(DEFAULT_QUEUE_SIZE);
             let (reply, caller) = tokio::sync::oneshot::channel();
             tx.send(reply).await.unwrap();
-            rx.receive().await.unwrap().send(Ok(7)).unwrap();
+            rx.queue.recv().await.unwrap().send(Ok(7)).unwrap();
             drop(rx);
             assert_eq!(tx.reply(caller).await, Ok(7));
         })

@@ -34,11 +34,12 @@ impl OutstationInfo {
         !self.handle.is_shutdown() && !self.sender.is_closed()
     }
 
-    /// Wait until the route is no longer available
+    /// Wait until the route is no longer available. Only a shutdown of the outstation ends this
+    /// wait: a disabled one still takes its connections, to close them
     async fn unavailable(&self) {
-        let mut listener = self.handle.shutdown_listener();
+        let mut outstation = self.handle.observer();
         tokio::select! {
-            _ = listener.wait() => {}
+            () = outstation.shut_down() => {}
             _ = self.sender.closed() => {}
         }
     }
@@ -135,7 +136,8 @@ impl Server {
     /// Add an outstation that serves the connections `filter` matches
     ///
     /// Fails if `filter` overlaps the filter of an outstation already added. The outstation starts
-    /// enabled; `listener` hears when it gains and loses a connection.
+    /// disabled, and closes the connections it's handed until [`OutstationHandle::enable`] is
+    /// called; `listener` hears when it gains and loses a connection.
     pub fn add_outstation(
         &mut self,
         builder: OutstationBuilder,
@@ -334,8 +336,8 @@ mod tests {
         test_support::outstation_config(10, 1)
     }
 
-    /// Add the outstation `config` describes to `server`, returning its handle and the future
-    /// that runs it with `application`
+    /// Add the outstation `config` describes to `server`, enabled, returning its handle and the
+    /// future that runs it with `application`
     fn add_outstation_no_spawn<A: OutstationApplication>(
         server: &mut Server,
         config: OutstationConfig,
@@ -344,6 +346,7 @@ mod tests {
         filter: AddressFilter,
     ) -> Result<(OutstationHandle, impl Future<Output = ()>), FilterError> {
         let (handle, task) = server.add_outstation(outstation_builder(config), filter, listener)?;
+        handle.enable();
         Ok((handle, task.run(application)))
     }
 
@@ -976,12 +979,14 @@ mod tests {
     /// after a sleep the server and the outstation have processed everything sent before it.
     mod sessions {
         use super::*;
+        use crate::decode::DecodeLevel;
         use crate::tcp::accept::test_util::assert_closed;
         use crate::util::test_support::{
             segment_frame, transport_header, Timeline, MASTER_REQUEST, MASTER_USER_DATA,
             OUTSTATION_REPLY, OUTSTATION_USER_DATA,
         };
         use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+        use tokio::sync::oneshot;
         use tokio::task::JoinHandle;
 
         const START: Duration = Duration::ZERO;
@@ -996,8 +1001,8 @@ mod tests {
             peers: Peers,
         }
 
-        /// a server in `LinkErrorMode::Close` with outstation 1024, which sends nothing until it is
-        /// asked, running on an in-memory listener
+        /// a server in `LinkErrorMode::Close` with outstation 1024, enabled, which sends nothing
+        /// until it is asked, running on an in-memory listener
         fn spawn() -> Fixture {
             spawn_with_app(|task| tokio::spawn(task.run(NullApplication)))
         }
@@ -1007,12 +1012,30 @@ mod tests {
         fn spawn_with_app(
             run: impl FnOnce(OutstationTask) -> tokio::task::JoinHandle<()>,
         ) -> Fixture {
+            let fixture = spawn_disabled(run);
+            fixture.outstation.enable();
+            fixture
+        }
+
+        /// [`spawn_with_app`] with the outstation as its server starts it: disabled
+        fn spawn_disabled(
+            run: impl FnOnce(OutstationTask) -> tokio::task::JoinHandle<()>,
+        ) -> Fixture {
+            let (listener, states) = Timeline::new();
+            spawn_listening(listener, states, run)
+        }
+
+        /// [`spawn_disabled`] with an outstation that reports its connections to `listener`
+        fn spawn_listening(
+            listener: Box<dyn Listener<ConnectionState>>,
+            states: Timeline<ConnectionState>,
+            run: impl FnOnce(OutstationTask) -> tokio::task::JoinHandle<()>,
+        ) -> Fixture {
             let config = crate::util::test_support::outstation_config(1024, 1).unsolicited(false);
             let mut server = Server::new(
                 TcpServer::new("127.0.0.1:0".parse().unwrap()),
                 LinkErrorMode::Close,
             );
-            let (listener, states) = Timeline::new();
             let (outstation, task) = server
                 .add_outstation(outstation_builder(config), AddressFilter::Any, listener)
                 .unwrap();
@@ -1110,7 +1133,7 @@ mod tests {
                     .expect(START, ConnectionState::Connected)
                     .await;
 
-                fixture.outstation.disable().await.unwrap();
+                fixture.outstation.disable();
                 assert_closed(&mut first).await;
                 fixture
                     .states
@@ -1123,7 +1146,7 @@ mod tests {
                 fixture.states.assert_quiet();
                 assert_closed(&mut second).await;
 
-                fixture.outstation.enable().await.unwrap();
+                fixture.outstation.enable();
                 settle().await;
                 let (mut third, _) = fixture.peers.connect(LOOPBACK);
                 answers(&mut third).await;
@@ -1131,6 +1154,110 @@ mod tests {
                     .states
                     .expect(Duration::from_millis(2), ConnectionState::Connected)
                     .await;
+            })
+            .await;
+        }
+
+        /// Holds the report of a disconnection until released
+        struct HoldsDisconnected(Option<oneshot::Receiver<()>>);
+
+        impl Listener<ConnectionState> for HoldsDisconnected {
+            fn update(&mut self, state: ConnectionState) -> MaybeAsync<()> {
+                match (state, self.0.take()) {
+                    (ConnectionState::Disconnected, Some(released)) => {
+                        MaybeAsync::asynchronous(async move { released.await.unwrap() })
+                    }
+                    (_, released) => {
+                        self.0 = released;
+                        MaybeAsync::ready(())
+                    }
+                }
+            }
+        }
+
+        // catches an outstation that keeps a session's connection open until its listener has
+        // heard of the disconnection: a listener that takes its time would hold the master's
+        // connection open after the session ended
+        #[tokio::test(start_paused = true)]
+        async fn a_session_that_ends_closes_its_connection_before_the_listener_hears_of_it() {
+            watchdog(async {
+                let (release, released) = oneshot::channel();
+                let listener = Box::new(HoldsDisconnected(Some(released)));
+                let (_unused, states) = Timeline::new();
+                let run = |task: OutstationTask| tokio::spawn(task.run(NullApplication));
+                let mut fixture = spawn_listening(listener, states, run);
+                fixture.outstation.enable();
+                let (mut peer, _) = fixture.peers.connect(LOOPBACK);
+                answers(&mut peer).await;
+
+                fixture.outstation.disable();
+                // closed while the listener still holds the report
+                let closed = tokio::time::timeout(SETTLE, assert_closed(&mut peer)).await;
+                assert_eq!(closed, Ok(()));
+                release.send(()).unwrap();
+            })
+            .await;
+        }
+
+        // catches an outstation that leaves its handle's queue unread while it waits for a
+        // connection: the call that found the queue full would wait for one
+        #[tokio::test(start_paused = true)]
+        async fn an_idle_outstation_takes_the_decode_levels_its_handle_sets() {
+            watchdog(async {
+                let fixture = spawn();
+                let set_levels = async {
+                    for _ in 0..64 {
+                        let level = DecodeLevel::nothing();
+                        fixture.outstation.set_decode_level(level).await.unwrap();
+                    }
+                };
+                // far more than the queue holds
+                let set = tokio::time::timeout(SETTLE, set_levels).await;
+                assert_eq!(set, Ok(()));
+            })
+            .await;
+        }
+
+        // catches an outstation that its server starts enabled
+        #[tokio::test(start_paused = true)]
+        async fn an_outstation_closes_its_connections_until_it_is_enabled() {
+            watchdog(async {
+                let mut fixture = spawn_disabled(|task| tokio::spawn(task.run(NullApplication)));
+                let (mut first, _) = fixture.peers.connect(LOOPBACK);
+                assert_closed(&mut first).await;
+                fixture.states.assert_quiet();
+
+                fixture.outstation.enable();
+                let (mut second, _) = fixture.peers.connect(LOOPBACK);
+                answers(&mut second).await;
+                fixture
+                    .states
+                    .expect(START, ConnectionState::Connected)
+                    .await;
+            })
+            .await;
+        }
+
+        // catches an outstation that takes a connection without marking the disables made
+        // before it as seen, whose session would stop at its first wait, and one that waits for
+        // a connection with a wait that a disable ends, which would spin after the pair
+        #[tokio::test(start_paused = true)]
+        async fn a_disable_then_an_enable_while_idle_leaves_the_next_connection_served() {
+            watchdog(async {
+                let mut fixture = spawn();
+                settle().await;
+                fixture.outstation.disable();
+                fixture.outstation.enable();
+
+                let (mut peer, _) = fixture.peers.connect(LOOPBACK);
+                answers(&mut peer).await;
+                fixture
+                    .states
+                    .expect(SETTLE, ConnectionState::Connected)
+                    .await;
+                settle().await;
+                fixture.states.assert_quiet();
+                answers(&mut peer).await;
             })
             .await;
         }

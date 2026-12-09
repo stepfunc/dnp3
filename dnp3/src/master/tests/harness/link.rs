@@ -23,7 +23,7 @@ use crate::master::{
 use crate::phys::PhysLayer;
 use crate::session::wait_for_enabled;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
-use crate::util::lifecycle::{Enabled, RunError, StopReason};
+use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{
     link_frame, quiet, segment_frame, transport_header, user_data, MASTER_USER_DATA,
     OUTSTATION_USER_DATA,
@@ -178,8 +178,8 @@ impl LinkHarness {
         association: AssociationConfig,
     ) -> Self {
         let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
+        master.enable();
         let task = MasterTask::new(
-            Enabled::Yes,
             error_mode,
             MasterChannelConfig::new(config).decode_level(DecodeLevel::nothing()),
             rx,

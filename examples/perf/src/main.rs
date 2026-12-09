@@ -322,6 +322,7 @@ impl Pair {
             .add_outstation(builder, AddressFilter::Any, NullListener::create())
             .unwrap();
         tokio::spawn(task.run(PerfOutstationApplication));
+        outstation.enable();
 
         let (server_handle, task) = server.bind().await.unwrap();
         tokio::spawn(task.run());
@@ -357,10 +358,10 @@ impl Pair {
             )
             .unwrap()
             .into_handle();
-        builder.enable();
 
         let client = TcpClient::new(EndpointList::new(format!("127.0.0.1:{port}")));
         tokio::spawn(builder.tcp_client(client).run());
+        master.enable();
 
         (master, assoc, measurements, rx)
     }

@@ -11,11 +11,10 @@ use super::driver::{Core, Driver};
 use crate::link::LinkErrorMode;
 use crate::master::messages::Message;
 use crate::master::{MasterApplication, MasterChannelConfig};
-use crate::phys::PhysLayer;
+use crate::phys::{PhysLayer, PhysSettings};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
-use crate::util::lifecycle::{Enabled, RunError, StopReason};
-use crate::util::shutdown::ShutdownListener;
+use crate::util::lifecycle::RunError;
 
 /// Thin Tokio driver wiring [`Master`] to a [`PhysLayer`] and the handles' messages.
 pub(crate) struct MasterTask<A: MasterApplication> {
@@ -27,37 +26,30 @@ impl<A: MasterApplication> MasterTask<A> {
     /// A master on a stream with no associations yet, whose link layer treats a malformed frame
     /// as `error_mode` says
     pub(crate) fn new(
-        initial_state: Enabled,
         error_mode: LinkErrorMode,
         config: MasterChannelConfig,
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
         let core = Master::stream(&config.master, MasterSetup::new(), error_mode);
-        Self::with_core(initial_state, core, config, messages)
+        Self::with_core(core, config, messages)
     }
 
     /// A master running `core` on a clock that starts now
     pub(crate) fn with_core(
-        enabled: Enabled,
         mut core: Core<A>,
         config: MasterChannelConfig,
         messages: RequestReceiver<Message<A>>,
     ) -> Self {
         core.manage().set_decode_level(config.decode_level.core());
-        let driver = Driver::new(
-            TokioClock::new(),
-            messages,
-            enabled,
-            config.decode_level.physical,
-        );
+        let phys = PhysSettings {
+            level: config.decode_level.physical,
+            write_timeout: config.write_timeout,
+        };
+        let driver = Driver::new(TokioClock::new(), messages, phys);
         Self { core, driver }
     }
 
-    pub(crate) fn enabled(&self) -> Enabled {
-        self.driver.enabled()
-    }
-
-    /// Run a session of the master until an error or shutdown occurs, then end it: the task in
+    /// Run a session of the master until an error or a stop occurs, then end it: the task in
     /// progress fails with what stopped it, and the queued requests do too. If a shutdown is
     /// pending then, requested by a handle or by the failed task's callbacks, the run returns the
     /// shutdown, and [`Self::finish`] fails the handles' queued requests. A connection identified
@@ -76,19 +68,14 @@ impl<A: MasterApplication> MasterTask<A> {
         self.driver.run(io, session).await
     }
 
-    /// Process received master messages while there is no session
-    pub(crate) async fn process_next_message(&mut self) -> Result<(), StopReason> {
-        self.driver.next_message(&mut self.core).await
+    /// The channel's run state and the handles' messages, for the waits between sessions
+    pub(crate) fn messages(&mut self) -> &mut RequestReceiver<Message<A>> {
+        self.driver.messages()
     }
 
-    /// True once shutdown is requested, or every handle is dropped
-    pub(crate) fn is_shutdown(&self) -> bool {
-        self.driver.is_shutdown()
-    }
-
-    /// An observer of the shutdown signal, for waits outside the session
-    pub(crate) fn shutdown_listener(&self) -> ShutdownListener {
-        self.driver.shutdown_listener()
+    /// Process a handle message received while there is no session
+    pub(crate) fn process_offline(&mut self, message: Message<A>) {
+        self.driver.process_offline(message, &mut self.core);
     }
 
     /// End the task for good: drain the request queue, so every queued request fails. Between

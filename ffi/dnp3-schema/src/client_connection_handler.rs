@@ -34,7 +34,8 @@ pub(crate) fn define(
         .end_callback()?
         .begin_callback(
             "connecting",
-            "Notification that a connection attempt is being made"
+            doc("Notification that a connection attempt is being made")
+                .details("Neither {interface:client_connection_handler.connected()} nor {interface:client_connection_handler.connect_failed()} follows for an attempt that is cut short because the channel was disabled or shut down.")
         )?
         .param("addr", StringType, "Socket address being connected to")?
         .param("hostname", StringType, "Optional hostname (empty string if none)")?

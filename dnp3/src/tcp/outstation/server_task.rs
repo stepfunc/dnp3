@@ -15,7 +15,7 @@ use crate::outstation::session::task::OutstationTask;
 use crate::outstation::{ConnectionState, OutstationApplication};
 use crate::phys::PhysLayer;
 use crate::tcp::session_slot::{session_slot, SessionInbox, SessionOffer};
-use crate::util::lifecycle::{Enabled, RunError, StopReason};
+use crate::util::lifecycle::{RunError, StopReason};
 
 /// message that gets sent to OutstationTaskAdapter when
 /// it needs to switch to a new session
@@ -88,18 +88,26 @@ pub(crate) struct SessionAdapter<A: OutstationApplication> {
 }
 
 impl<A: OutstationApplication> SessionAdapter<A> {
+    /// Wait for the server to hand over a connection, applying the decode levels the handle sets
+    /// meanwhile. Only a shutdown ends this wait: a disabled outstation still takes its
+    /// connections, to close them
     async fn wait_for_session(&mut self) -> Result<NewSession, Shutdown> {
         loop {
-            tokio::select! {
+            let messages = self.task.messages();
+            let level = tokio::select! {
+                biased;
+                () = messages.run.shut_down() => return Err(Shutdown::default()),
                 session = self.inbox.next() => {
+                    // one level with each connection, as with each read, so a peer that keeps
+                    // connecting to a disabled outstation can't starve its handle
+                    if let Some(level) = messages.take_ready().await {
+                        self.task.process_offline(level);
+                    }
                     return session.ok_or(Shutdown::default());
                 }
-                ret = self.task.process_next_message() => {
-                    if let Err(StopReason::Shutdown) = ret {
-                        return Err(Shutdown::default());
-                    }
-                }
-            }
+                level = messages.queue.recv() => level.ok_or(Shutdown::default())?,
+            };
+            self.task.process_offline(level);
         }
     }
 
@@ -123,6 +131,8 @@ impl<A: OutstationApplication> SessionAdapter<A> {
             .run_one_session(&mut session.phys)
             .instrument(tracing::info_span!("session", "id" = id, "remote" = ?remote))
             .await;
+        // the connection is closed before the listener hears that it's gone
+        drop(session);
         self.listener
             .update(ConnectionState::Disconnected)
             .get()
@@ -140,7 +150,10 @@ impl<A: OutstationApplication> SessionAdapter<A> {
                 Ok(None)
             }
             Err(RunError::Stop(StopReason::Shutdown)) => Err(Shutdown::default()),
-            Err(RunError::Stop(StopReason::Disable)) => Ok(None),
+            Err(RunError::Stop(StopReason::Disable)) => {
+                tracing::info!("communication disabled");
+                Ok(None)
+            }
         }
     }
 
@@ -163,7 +176,7 @@ impl<A: OutstationApplication> SessionAdapter<A> {
         loop {
             // a replacement connection can win over a shutdown request; don't start another
             // `Connected` callback for it
-            if self.task.is_shutdown() {
+            if self.task.messages().run.stop() == Some(StopReason::Shutdown) {
                 return Err(Shutdown::default());
             }
             match session.take() {
@@ -171,7 +184,10 @@ impl<A: OutstationApplication> SessionAdapter<A> {
                     session.replace(self.wait_for_session().await?);
                 }
                 Some(s) => {
-                    if self.task.enabled() == Enabled::Yes {
+                    // the run state is read when a connection arrives, a replacement too: if the
+                    // outstation is enabled, this allows the session to run, whatever disables
+                    // came before it
+                    if self.task.messages().run.begin() {
                         if let Some(s) = self.run_new_session(s).await? {
                             session.replace(s);
                         }
@@ -181,5 +197,62 @@ impl<A: OutstationApplication> SessionAdapter<A> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::pin::pin;
+    use std::task::Poll;
+
+    use dnp3_core::outstation::database::Database;
+    use dnp3_core::outstation::OutstationTransport;
+
+    use super::*;
+    use crate::app::NullListener;
+    use crate::decode::DecodeLevel;
+    use crate::outstation::database::{DatabaseConfig, EventBufferConfig};
+    use crate::outstation::session::task::OutstationSetup;
+    use crate::phys::DEFAULT_WRITE_TIMEOUT;
+    use crate::util::channel::DEFAULT_QUEUE_SIZE;
+    use crate::util::test_support::{outstation_config, poll_once, watchdog, NullApplication};
+
+    // catches an idle outstation that takes the connection it's handed without taking a decode
+    // level with it: while connections keep arriving, as for a disabled outstation that closes
+    // each one, a full handle queue would never gain a slot
+    #[tokio::test]
+    async fn a_connection_handed_over_takes_one_queued_decode_level_with_it() {
+        watchdog(async {
+            let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(0)));
+            let (setup, handle) = OutstationSetup::new(
+                outstation_config(1024, 1),
+                database,
+                DecodeLevel::nothing(),
+                DEFAULT_WRITE_TIMEOUT,
+            );
+            let transport = OutstationTransport::stream(LinkErrorMode::Close);
+            let task = setup.into_task(transport, NullApplication);
+            let (route, offer) =
+                ServerRoute::create(NullListener::create(), LinkErrorMode::Close, None);
+            let mut adapter = route.into_adapter(task);
+
+            // both are ready when the outstation looks: a full queue and a connection
+            let level = DecodeLevel::nothing();
+            for _ in 0..DEFAULT_QUEUE_SIZE.get() {
+                handle.set_decode_level(level).await.unwrap();
+            }
+            let (stream, _peer) = tokio::io::duplex(16);
+            let remote = "127.0.0.1:20000".parse().unwrap();
+            offer
+                .offer(NewSession::new(7, remote, PhysLayer::duplex(stream)))
+                .unwrap();
+
+            assert_eq!(adapter.wait_for_session().await.unwrap().id, 7);
+            // one slot of the queue is free, and only one
+            let set = poll_once(pin!(handle.set_decode_level(level)));
+            assert_eq!(set, Poll::Ready(Ok(())));
+            assert!(poll_once(pin!(handle.set_decode_level(level))).is_pending());
+        })
+        .await;
     }
 }

@@ -281,7 +281,10 @@ async fn file_read_cancelled_while_waiting_for_room_aborts_the_reader_once() {
     watchdog(async {
         let (channel, _receiver) = Channel::<TestApp>::create(NonZeroUsize::MIN);
         // takes the queue's only slot
-        channel.enable().await.unwrap();
+        channel
+            .remove_association(endpoint(OUTSTATION))
+            .await
+            .unwrap();
         let association = AssociationHandle::new(endpoint(OUTSTATION), channel);
         let reader = RecordingReader::default();
         {

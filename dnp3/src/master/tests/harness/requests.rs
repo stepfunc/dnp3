@@ -74,6 +74,26 @@ const LATCH_ON_3: [u8; 18] = [
     0x03, 1, 0xE8, 0x03, 0, 0, 0xE8, 0x03, 0, 0, 0x00, // LATCH_ON, count, on, off, status
 ];
 
+/// 40 CROBs, whose 527-byte request takes three frames
+pub(crate) fn forty_crobs() -> CommandHeaders {
+    let mut builder = CommandBuilder::new();
+    for index in 0..40 {
+        builder.add_u16(Group12Var1::from_op_type(OpType::LatchOn), index);
+    }
+    builder.build()
+}
+
+/// `function` with [`forty_crobs`] and sequence 0: a g12v1 header with a two-byte count of 40,
+/// then each CROB with its two-byte index, latching on once for 1000 ms on and 1000 ms off
+pub(crate) fn forty_crobs_request(function: FunctionCode) -> Vec<u8> {
+    let mut objects = vec![12, 1, 0x28, 40, 0];
+    for index in 0..40 {
+        objects.extend([index, 0]);
+        objects.extend([0x03, 1, 0xE8, 0x03, 0, 0, 0xE8, 0x03, 0, 0, 0x00]);
+    }
+    request(0, function, &objects)
+}
+
 /// `function` with [`crob`]
 pub(crate) fn latch_on_3_request(function: FunctionCode, seq: u8) -> Vec<u8> {
     request(seq, function, &LATCH_ON_3)

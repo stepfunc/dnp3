@@ -453,8 +453,8 @@ mod tests {
         assert_eq!(request(), Ok(()));
         assert_eq!(*made.lock().unwrap(), [None]);
         assert!(matches!(
-            poll_once(pin!(receiver.receive())),
-            Poll::Ready(Ok(Message::Request(
+            poll_once(pin!(receiver.queue.recv())),
+            Poll::Ready(Some(Message::Request(
                 _,
                 RequestMsg::ExpectEmptyResponse(FunctionCode::Read, ..)
             )))

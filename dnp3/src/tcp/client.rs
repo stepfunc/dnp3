@@ -14,10 +14,12 @@ use crate::tcp::{
     ClientConnectionHandler, ClientState, ConnectionInfo, EndpointInner, PostConnectionHandler,
     TcpClient,
 };
-use crate::util::shutdown::ShutdownListener;
+use crate::util::lifecycle::StopReason;
+use crate::util::run_state::RunObserver;
 use dnp3_core::driver::EndReason;
 use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpSocket, TcpStream};
@@ -90,24 +92,19 @@ impl<S: RoleSession> ClientTask<S> {
 }
 
 impl ClientLink {
-    async fn connect(&mut self, mut shutdown: ShutdownListener) -> Result<Connected, OpenError> {
-        // cancels resolving, connecting and any TLS handshake; the handler's callbacks are
-        // synchronous, so none is interrupted, and a cancelled connect is not a failed one
-        let is_shutdown = shutdown.clone();
-        tokio::select! {
-            biased;
-            _ = shutdown.wait() => Err(OpenError::Shutdown),
-            res = self.connect_loop(&is_shutdown) => res,
-        }
-    }
-
-    async fn connect_loop(&mut self, shutdown: &ShutdownListener) -> Result<Connected, OpenError> {
+    /// Connect to the first endpoint of the handler's that accepts, or fail with the delay the
+    /// handler asks for once it has none left to try, or with a stop that `stop` observes once
+    /// the handler has answered. Its caller cancels it for a stop requested during an attempt
+    async fn connect_loop(&mut self, stop: &RunObserver) -> Result<Connected, OpenError> {
         loop {
-            // the handler can keep supplying endpoints that fail without waiting
-            if shutdown.is_shutdown() {
-                return Err(OpenError::Shutdown);
+            let next = self.connect_handler.next();
+            // looked for once the handler has answered, before acting on its endpoint or its
+            // delay: the handler can disable the channel itself, which is not a failed connect,
+            // and can keep supplying endpoints that fail without waiting
+            if let Some(reason) = stop.stop() {
+                return Err(OpenError::Stop(reason));
             }
-            let conn_info = self.connect_handler.next().map_err(OpenError::Retry)?;
+            let conn_info = next.map_err(OpenError::Retry)?;
             let master_address = conn_info.settings.master_address;
             if let Some((phys, addr, hostname)) = self.connect_to_endpoint(conn_info).await {
                 self.connect_handler
@@ -119,6 +116,9 @@ impl ClientLink {
                     hostname,
                 });
             }
+            // an attempt can fail without waiting, and this future is polled ahead of the
+            // handles' queue: yielding lets the queue be read before the handler is asked again
+            tokio::task::yield_now().await;
         }
     }
 
@@ -251,8 +251,11 @@ impl<S: RoleSession> Connection for ClientTask<S> {
     }
 
     async fn open(&mut self) -> Result<(PhysLayer, Self::Peer, SessionSettings), OpenError> {
-        let shutdown = self.session.shutdown_listener();
-        let connected = self.link.open(shutdown).await?;
+        // the listener hears of the attempt and of its outcome outside the connect, which a stop
+        // cancels
+        self.link.connecting().await;
+        let result = connect_taking_messages(&mut self.session, &mut self.link).await;
+        let connected = self.link.opened(result).await?;
         let settings = SessionSettings {
             master_address: self.link.master_address,
         };
@@ -268,16 +271,53 @@ impl<S: RoleSession> Connection for ClientTask<S> {
     }
 }
 
-impl ClientLink {
-    async fn open(&mut self, shutdown: ShutdownListener) -> Result<Connected, OpenError> {
-        self.listener.update(ClientState::Connecting).get().await;
+/// Connect as `link` does, taking the handles' messages offline meanwhile, as the wait before a
+/// retry does: management calls apply and return at once, and the requests taken fail for want
+/// of a connection instead of being held until there is one
+///
+/// A disable or a shutdown cancels resolving, connecting and any TLS handshake. The handler's
+/// callbacks are synchronous, so none is interrupted, and a cancelled attempt is not a failed
+/// one: the handler hears nothing more of it. The connect future is pinned once and kept across
+/// the messages. Biased: the connect resolves once, so ahead of the queue it can't starve it,
+/// while handle calls that keep the queue ready would hold off a connect behind it. So a request
+/// queued as the connect completes is taken by the session, and runs.
+async fn connect_taking_messages<S: RoleSession>(
+    session: &mut S,
+    link: &mut ClientLink,
+) -> Result<Connected, OpenError> {
+    // a copy for the check after the handler answers, which the pinned future keeps
+    let stop = session.messages().run.clone();
+    let mut connecting = pin!(link.connect_loop(&stop));
+    loop {
+        let messages = session.messages();
+        let message = tokio::select! {
+            biased;
+            reason = messages.run.stopped() => return Err(OpenError::Stop(reason)),
+            res = connecting.as_mut() => return res,
+            message = messages.queue.recv() => {
+                message.ok_or(OpenError::Stop(StopReason::Shutdown))?
+            }
+        };
+        session.process_offline(message);
+    }
+}
 
-        match self.connect(shutdown).await {
+impl ClientLink {
+    async fn connecting(&mut self) {
+        self.listener.update(ClientState::Connecting).get().await;
+    }
+
+    /// Tell the listener how an attempt to connect ended, unless a stop cancelled it
+    async fn opened(
+        &mut self,
+        result: Result<Connected, OpenError>,
+    ) -> Result<Connected, OpenError> {
+        match result {
             Ok(connected) => {
                 self.listener.update(ClientState::Connected).get().await;
                 Ok(connected)
             }
-            Err(OpenError::Shutdown) => Err(OpenError::Shutdown),
+            Err(OpenError::Stop(reason)) => Err(OpenError::Stop(reason)),
             Err(OpenError::Retry(delay)) => {
                 tracing::info!("waiting {} ms to retry connection", delay.as_millis());
                 self.listener
@@ -319,7 +359,6 @@ mod tests {
     use crate::master::session::task::MasterTask;
     use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
     use crate::tcp::Endpoint;
-    use crate::util::lifecycle::Enabled;
     use crate::util::test_support::NullHandler;
     use crate::util::test_support::{watchdog, Timeline};
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -328,8 +367,7 @@ mod tests {
     async fn connect_task<S: RoleSession>(
         task: &mut ClientTask<S>,
     ) -> Result<(PhysLayer, SocketAddr, Option<Arc<String>>), OpenError> {
-        let shutdown = task.session.shutdown_listener();
-        let connected = task.link.connect(shutdown).await?;
+        let connected = connect_taking_messages(&mut task.session, &mut task.link).await?;
         Ok((connected.phys, connected.addr, connected.hostname))
     }
 
@@ -465,12 +503,14 @@ mod tests {
         (ClientTask::new(session, client), rx, channel)
     }
 
-    /// a disabled master session, with the channel that keeps it from shutting down
+    /// an enabled master session, with the channel that controls it and keeps it from shutting
+    /// down
     fn master_session() -> (MasterTask<NullHandler>, MasterChannel<NullHandler>) {
         let config =
             MasterChannelConfig::new(MasterConfig::new(EndpointAddress::try_new(1).unwrap()));
         let (channel, messages) = MasterChannel::create(config.request_queue_size);
-        let task = MasterTask::new(Enabled::No, LinkErrorMode::Close, config, messages);
+        channel.enable();
+        let task = MasterTask::new(LinkErrorMode::Close, config, messages);
         (task, channel)
     }
 
@@ -522,20 +562,27 @@ mod tests {
         result.map(|(_, addr, hostname)| (addr, hostname.map(|x| x.to_string())))
     }
 
-    // catches reporting a failed connect for one that shutdown abandoned
+    // catches a connect that only a shutdown cancels, so a disable would wait for an attempt
+    // that may never end, and reporting a failed connect for one that a stop abandoned
     #[tokio::test(start_paused = true)]
-    async fn shutdown_during_a_connect_reports_no_failure() {
-        watchdog(async {
-            let (mut task, mut rx, channel) = client_task(BLACK_HOLE, PostConnectionHandler::Tcp);
-            let shutdown = async {
-                tokio::task::yield_now().await;
-                channel.shutdown();
-            };
-            let (result, ()) = tokio::join!(connect_task(&mut task), shutdown);
-            assert_eq!(result.err(), Some(OpenError::Shutdown));
-            assert_eq!(events(&mut rx), [Event::Connecting(BLACK_HOLE, None)]);
-        })
-        .await;
+    async fn a_shutdown_or_a_disable_during_a_connect_cancels_it_and_reports_no_failure() {
+        for reason in [StopReason::Shutdown, StopReason::Disable] {
+            watchdog(async move {
+                let (mut task, mut rx, channel) =
+                    client_task(BLACK_HOLE, PostConnectionHandler::Tcp);
+                let stop = async {
+                    tokio::task::yield_now().await;
+                    match reason {
+                        StopReason::Shutdown => channel.shutdown(),
+                        StopReason::Disable => channel.disable(),
+                    }
+                };
+                let (result, ()) = tokio::join!(connect_task(&mut task), stop);
+                assert_eq!(result.err(), Some(OpenError::Stop(reason)));
+                assert_eq!(events(&mut rx), [Event::Connecting(BLACK_HOLE, None)]);
+            })
+            .await;
+        }
     }
 
     #[tokio::test]

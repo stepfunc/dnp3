@@ -38,7 +38,7 @@ use crate::master::{
 };
 use crate::phys::PhysLayer;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
-use crate::util::lifecycle::{Enabled, RunError, StopReason};
+use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{poll_once, quiet, watchdog};
 use dnp3_core::driver::{EndReason, IoFault};
 
@@ -506,7 +506,7 @@ async fn requests_between_sessions_are_refused_as_the_master_says() {
             .remove_association(endpoint(OTHER))
             .await
             .unwrap();
-        harness.master.disable().await.unwrap();
+        harness.master.disable();
         assert_eq!(harness.respawn().await, RunError::Stop(StopReason::Disable));
 
         let kind = |result: Result<(), TaskError>| result.map_err(|err| err.kind());
@@ -706,8 +706,8 @@ async fn shutdown_lets_a_pending_end_fragment_complete_before_the_session_ends()
 async fn shutdown_during_a_stalled_write_ends_the_session_without_a_link_error() {
     watchdog(async {
         let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
+        master.enable();
         let mut task = MasterTask::new(
-            Enabled::Yes,
             LinkErrorMode::Close,
             MasterChannelConfig::new(MasterConfig::new(endpoint(1))),
             rx,
@@ -879,6 +879,35 @@ async fn a_shutdown_requested_as_the_connection_fails_stops_after_the_session_en
         );
         assert_eq!(
             queued.await.unwrap().map_err(|err| err.kind()),
+            Err(TaskErrorKind::NoConnection)
+        );
+    })
+    .await;
+}
+
+// catches a run that reports a shutdown, which the failed task's callback requested as a disable
+// ended the session, in place of the disable that stopped it: the channel's listener would never
+// hear `Disabled`
+#[tokio::test(start_paused = true)]
+async fn a_shutdown_requested_as_a_disable_ends_the_session_leaves_the_disable_reported() {
+    watchdog(async {
+        let mut harness = LinkHarness::new().await;
+        let app = TestApp::new().shutdown_on_failure(harness.master.clone());
+        let other = harness
+            .master
+            .add_association(endpoint(OTHER), quiet(), app)
+            .await
+            .unwrap();
+        let read = spawn_read(other, class_0());
+        next_link_request(&mut harness, OTHER, 0, FunctionCode::Read).await;
+
+        harness.master.disable();
+        assert_eq!(
+            harness.session.await.unwrap().0,
+            RunError::Stop(StopReason::Disable)
+        );
+        assert_eq!(
+            read.await.unwrap().map_err(|err| err.kind()),
             Err(TaskErrorKind::NoConnection)
         );
     })

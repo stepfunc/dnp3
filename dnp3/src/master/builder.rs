@@ -28,7 +28,6 @@ use crate::udp::task::UdpTask;
 use crate::udp::UdpEndpoint;
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
-use crate::util::lifecycle::Enabled;
 
 /// Builds a master on a stream-based channel (TCP, TLS or serial)
 ///
@@ -115,7 +114,6 @@ struct Setup<A: MasterApplication> {
     associations: MasterSetup<A, PromiseFamily>,
     rx: RequestReceiver<Message<A>>,
     config: MasterChannelConfig,
-    enabled: Enabled,
 }
 
 /// The connection a master runs on
@@ -132,7 +130,8 @@ enum PhysLayerKind {
 impl<A: MasterApplication> MasterBuilder<A> {
     /// Create a builder and the channel that controls its master
     ///
-    /// The master starts disabled unless [`enable`](Self::enable) is called.
+    /// The master starts disabled: call [`MasterChannel::enable`] to let it communicate, before or
+    /// after its task runs.
     pub fn new(config: MasterChannelConfig) -> (Self, MasterChannel<A>) {
         let (channel, rx) = MasterChannel::create(config.request_queue_size);
         let builder = Self {
@@ -140,11 +139,6 @@ impl<A: MasterApplication> MasterBuilder<A> {
             setup: Setup::new(config, rx),
         };
         (builder, channel)
-    }
-
-    /// Start the master enabled, so it communicates as soon as it runs
-    pub fn enable(&mut self) {
-        self.setup.enabled = Enabled::Yes;
     }
 
     /// Add an association, whose application `app` receives its measurements and events, and
@@ -189,7 +183,8 @@ impl<A: MasterApplication> MasterBuilder<A> {
 impl<A: MasterApplication> UdpMasterBuilder<A> {
     /// Create a builder and the channel that controls its master
     ///
-    /// The master starts disabled unless [`enable`](Self::enable) is called.
+    /// The master starts disabled: call [`UdpMasterChannel::enable`] to let it communicate, before or
+    /// after its task runs.
     pub fn new(config: MasterChannelConfig) -> (Self, UdpMasterChannel<A>) {
         let (channel, rx) = UdpMasterChannel::create(config.request_queue_size);
         let builder = Self {
@@ -197,11 +192,6 @@ impl<A: MasterApplication> UdpMasterBuilder<A> {
             setup: Setup::new(config, rx),
         };
         (builder, channel)
-    }
-
-    /// Start the master enabled, so it communicates as soon as it runs
-    pub fn enable(&mut self) {
-        self.setup.enabled = Enabled::Yes;
     }
 
     /// Add an association with the outstation at `destination`, whose application `app` receives
@@ -287,7 +277,6 @@ impl<A: MasterApplication> Setup<A> {
             associations: MasterSetup::new(),
             rx,
             config,
-            enabled: Enabled::No,
         }
     }
 
@@ -299,14 +288,14 @@ impl<A: MasterApplication> Setup<A> {
     /// `error_mode` says
     fn into_stream(self, error_mode: LinkErrorMode) -> InnerMasterTask<A> {
         let core = Master::stream(&self.config.master, self.associations, error_mode);
-        InnerMasterTask::with_core(self.enabled, core, self.config, self.rx)
+        InnerMasterTask::with_core(core, self.config, self.rx)
     }
 
     /// The task of a master on a UDP socket, which reads frames that span datagrams as
     /// `read_mode` says
     fn into_udp(self, read_mode: LinkReadMode) -> InnerMasterTask<A> {
         let core = Master::udp(&self.config.master, self.associations, read_mode);
-        InnerMasterTask::with_core(self.enabled, core, self.config, self.rx)
+        InnerMasterTask::with_core(core, self.config, self.rx)
     }
 }
 
@@ -454,7 +443,7 @@ mod tests {
         assert_eq!(handle.address(), address);
         poll.demand().await.unwrap();
 
-        match builder.setup.rx.receive().await.unwrap() {
+        match builder.setup.rx.queue.recv().await.unwrap() {
             Message::Poll(PollMsg::Demand(id)) => assert_eq!(id, poll.id),
             _ => panic!("expected a poll message"),
         }
@@ -498,33 +487,46 @@ mod tests {
         );
     }
 
+    // catches a task that sets its run state when it starts, overwriting an enable made through
+    // the channel before it ran, and one that reads the state then to decide whether to report
+    // `Disabled`, so the first report would depend on which came first
     #[tokio::test]
-    async fn enabled_tcp_task_does_not_report_disabled() {
-        let (mut builder, channel) = MasterBuilder::<NullHandler>::new(config());
-        builder.enable();
-        let (listener, mut states) = channel_listener();
-        let task =
-            builder.tcp_client(TcpClient::with_handler(NeverConnect::create()).listener(listener));
+    async fn a_master_enabled_before_its_task_runs_reports_disabled_then_connects() {
+        watchdog(async {
+            let (builder, channel) = MasterBuilder::<NullHandler>::new(config());
+            channel.enable();
+            let (listener, mut states) = channel_listener();
+            let client = TcpClient::with_handler(NeverConnect::create()).listener(listener);
 
-        let join = tokio::spawn(task.run());
-        assert_eq!(states.recv().await, Some(ClientState::Connecting));
+            let join = tokio::spawn(builder.tcp_client(client).run());
+            assert_eq!(states.recv().await, Some(ClientState::Disabled));
+            assert_eq!(states.recv().await, Some(ClientState::Connecting));
 
-        drop(channel);
-        join.await.unwrap();
+            drop(channel);
+            join.await.unwrap();
+        })
+        .await;
     }
 
+    // catches a master that starts enabled
     #[tokio::test]
-    async fn disabled_tcp_task_reports_disabled() {
-        let (builder, channel) = MasterBuilder::<NullHandler>::new(config());
-        let (listener, mut states) = channel_listener();
-        let task =
-            builder.tcp_client(TcpClient::with_handler(NeverConnect::create()).listener(listener));
+    async fn a_master_reports_disabled_and_connects_only_once_enabled() {
+        watchdog(async {
+            let (builder, channel) = MasterBuilder::<NullHandler>::new(config());
+            let (listener, mut states) = channel_listener();
+            let client = TcpClient::with_handler(NeverConnect::create()).listener(listener);
 
-        let join = tokio::spawn(task.run());
-        assert_eq!(states.recv().await, Some(ClientState::Disabled));
+            let join = tokio::spawn(builder.tcp_client(client).run());
+            assert_eq!(states.recv().await, Some(ClientState::Disabled));
+            tokio::task::yield_now().await;
+            assert!(states.is_empty());
+            channel.enable();
+            assert_eq!(states.recv().await, Some(ClientState::Connecting));
 
-        drop(channel);
-        join.await.unwrap();
+            drop(channel);
+            join.await.unwrap();
+        })
+        .await;
     }
 
     /// Reports the start of each task as the address of the association it's for
@@ -589,7 +591,7 @@ mod tests {
         watchdog(async {
             let (listener, client) = silent_peer().await;
             let (mut builder, channel) = MasterBuilder::<TaskStarts>::new(config());
-            builder.enable();
+            channel.enable();
             let (tx, mut starts) = unbounded_channel();
             let mut first = add_reporting(&mut builder, endpoint(2048), &tx);
             let first_poll = first.add_poll(class0(), Duration::from_secs(3600));
@@ -639,8 +641,8 @@ mod tests {
     async fn associations_added_before_the_run_start_in_the_order_added() {
         watchdog(async {
             let (listener, client) = silent_peer().await;
-            let (mut builder, _channel) = MasterBuilder::<TaskStarts>::new(config());
-            builder.enable();
+            let (mut builder, channel) = MasterBuilder::<TaskStarts>::new(config());
+            channel.enable();
             let (tx, mut starts) = unbounded_channel();
             for address in [endpoint(2048), endpoint(1024)] {
                 let config = quiet().startup_integrity_classes(Classes::class0());
@@ -665,8 +667,8 @@ mod tests {
     async fn polls_added_before_the_run_keep_the_ids_of_their_handles() {
         watchdog(async {
             let (listener, client) = silent_peer().await;
-            let (mut builder, _channel) = MasterBuilder::<TaskStarts>::new(config());
-            builder.enable();
+            let (mut builder, channel) = MasterBuilder::<TaskStarts>::new(config());
+            channel.enable();
             let (tx, mut starts) = unbounded_channel();
             let mut association = add_reporting(&mut builder, endpoint(1024), &tx);
             let hourly = association.add_poll(class0(), Duration::from_secs(3600));
@@ -698,8 +700,8 @@ mod tests {
     async fn the_timers_of_polls_added_before_the_run_start_when_it_runs() {
         watchdog(async {
             let (listener, client) = silent_peer().await;
-            let (mut builder, _channel) = MasterBuilder::<TaskStarts>::new(config());
-            builder.enable();
+            let (mut builder, channel) = MasterBuilder::<TaskStarts>::new(config());
+            channel.enable();
             let (tx, mut starts) = unbounded_channel();
             let mut association = add_reporting(&mut builder, endpoint(1024), &tx);
             let _poll = association.add_poll(class0(), Duration::from_secs(10));
@@ -754,7 +756,8 @@ mod tests {
 
             drop(builder.tcp_client(TcpClient::with_handler(NeverConnect::create())));
             assert_eq!(answer.await.unwrap(), Err(Shutdown::default()));
-            assert_eq!(channel.enable().await, Err(Shutdown::default()));
+            let removed = channel.remove_association(endpoint(1024)).await;
+            assert_eq!(removed, Err(Shutdown::default()));
         })
         .await;
     }
@@ -779,6 +782,7 @@ mod tests {
         watchdog(async {
             let outstation = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
             let (mut builder, channel) = UdpMasterBuilder::<NullHandler>::new(config());
+            channel.enable();
             let destination = outstation.local_addr().unwrap();
             // whose one startup request disables unsolicited responses, and which outlasts the
             // watchdog, so a stalled test can't see the request again
@@ -789,7 +793,6 @@ mod tests {
                 .add_association(endpoint(OUTSTATION), destination, startup, null())
                 .unwrap()
                 .into_handle();
-            builder.enable();
             let local = "127.0.0.1:0".parse().unwrap();
             let endpoint = UdpEndpoint::new(local).read_mode(LinkReadMode::Stream);
             tokio::spawn(builder.udp(endpoint).run());

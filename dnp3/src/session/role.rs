@@ -6,14 +6,16 @@
 
 use std::future::Future;
 
+use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
+use crate::master::messages::Message;
 use crate::master::session::task::MasterTask;
 use crate::master::MasterApplication;
 use crate::outstation::session::task::OutstationTask;
 use crate::outstation::OutstationApplication;
 use crate::phys::PhysLayer;
-use crate::util::lifecycle::{Enabled, RunError, StopReason};
-use crate::util::shutdown::ShutdownListener;
+use crate::util::channel::RequestReceiver;
+use crate::util::lifecycle::RunError;
 
 /// What a connection supplies for the session it opens, apart from the physical layer
 #[derive(Default, Copy, Clone, Debug)]
@@ -24,15 +26,17 @@ pub(crate) struct SessionSettings {
 
 /// What the shared connection code needs from a master or outstation session
 pub(crate) trait RoleSession {
-    fn enabled(&self) -> Enabled;
+    /// What the role's handles send its task
+    type Message;
 
-    /// True once shutdown is requested, or every handle is dropped
-    fn is_shutdown(&self) -> bool;
+    /// The channel's run state and the handles' messages, for the waits between sessions: a wait
+    /// races a stop, or the channel being enabled, with whatever else it waits on, and takes the
+    /// messages meanwhile
+    fn messages(&mut self) -> &mut RequestReceiver<Self::Message>;
 
-    /// An observer of the shutdown signal, for waits that don't poll the session
-    fn shutdown_listener(&self) -> ShutdownListener;
-
-    fn process_next_message(&mut self) -> impl Future<Output = Result<(), StopReason>>;
+    /// Process a handle message received while there is no session: a request is refused, and
+    /// anything else applies
+    fn process_offline(&mut self, message: Self::Message);
 
     /// Run a session on the physical layer `io` that a connection opened with `settings`
     fn run(
@@ -46,20 +50,14 @@ pub(crate) trait RoleSession {
 }
 
 impl<A: MasterApplication> RoleSession for MasterTask<A> {
-    fn enabled(&self) -> Enabled {
-        self.enabled()
+    type Message = Message<A>;
+
+    fn messages(&mut self) -> &mut RequestReceiver<Message<A>> {
+        self.messages()
     }
 
-    fn is_shutdown(&self) -> bool {
-        self.is_shutdown()
-    }
-
-    fn shutdown_listener(&self) -> ShutdownListener {
-        self.shutdown_listener()
-    }
-
-    fn process_next_message(&mut self) -> impl Future<Output = Result<(), StopReason>> {
-        self.process_next_message()
+    fn process_offline(&mut self, message: Message<A>) {
+        self.process_offline(message);
     }
 
     fn run(
@@ -79,20 +77,14 @@ impl<A: MasterApplication> RoleSession for MasterTask<A> {
 }
 
 impl<A: OutstationApplication> RoleSession for OutstationTask<A> {
-    fn enabled(&self) -> Enabled {
-        self.enabled()
+    type Message = DecodeLevel;
+
+    fn messages(&mut self) -> &mut RequestReceiver<DecodeLevel> {
+        self.messages()
     }
 
-    fn is_shutdown(&self) -> bool {
-        self.is_shutdown()
-    }
-
-    fn shutdown_listener(&self) -> ShutdownListener {
-        self.shutdown_listener()
-    }
-
-    fn process_next_message(&mut self) -> impl Future<Output = Result<(), StopReason>> {
-        self.process_next_message()
+    fn process_offline(&mut self, level: DecodeLevel) {
+        self.process_offline(level);
     }
 
     fn run(
