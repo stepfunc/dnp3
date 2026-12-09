@@ -10,8 +10,9 @@
 //! the address, go to USART3, the ST-LINK's virtual COM port.
 //!
 //! Points: binary input 0 is the blue user button B1; analog input 0 is the chip's temperature in
-//! degrees Celsius, reported past a 0.5 degree dead-band; binary outputs 1 to 3 are the user LEDs
-//! LD1 (green), LD2 (yellow) and LD3 (red), which latch on and off.
+//! degrees Celsius, reported past a 0.5 degree dead-band; analog inputs 1 and 2 are the peak heap
+//! and stack use in bytes, reported as they grow; binary outputs 1 to 3 are the user LEDs LD1
+//! (green), LD2 (yellow) and LD3 (red), which latch on and off.
 
 #![no_std]
 #![no_main]
@@ -74,7 +75,11 @@ type Core = Outstation<Application, Database>;
 static BUTTON: Channel<CriticalSectionRawMutex, bool, 8> = Channel::new();
 /// How long the button must hold a level before it counts
 const DEBOUNCE: Duration = Duration::from_millis(20);
-/// How often the temperature is sampled; the dead-band decides when it's reported
+/// Analog inputs
+const TEMPERATURE: u16 = 0;
+const HEAP_PEAK_POINT: u16 = 1;
+const STACK_PEAK_POINT: u16 = 2;
+/// How often the analog inputs are sampled; the dead-bands decide when they're reported
 const SAMPLE_PERIOD: Duration = Duration::from_millis(250);
 
 #[embassy_executor::task]
@@ -186,10 +191,17 @@ async fn main(spawner: Spawner) {
     let mut database = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(100)));
     database.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
     database.add(
-        0,
+        TEMPERATURE,
         Some(EventClass::Class2),
         AnalogInputConfig::default().deadband(AnalogDeadband::new(0.5).unwrap()),
     );
+    for index in [HEAP_PEAK_POINT, STACK_PEAK_POINT] {
+        database.add(
+            index,
+            Some(EventClass::Class3),
+            AnalogInputConfig::default(),
+        );
+    }
     for index in Application::LEDS {
         database.add(
             index,
@@ -227,8 +239,9 @@ async fn main(spawner: Spawner) {
         let ended = run_session(&mut outstation, &mut socket, &mut inputs).await;
         let _ = writeln!(
             log,
-            "session ended: {ended}; heap peak {} bytes",
-            heap_peak()
+            "session ended: {ended}; peak heap {} bytes, stack {} bytes",
+            heap_peak(),
+            stack_peak()
         );
         socket.abort();
         let _ = socket.flush().await;
@@ -372,7 +385,8 @@ fn led_status(on: bool) -> BinaryOutputStatus {
     BinaryOutputStatus::new(on, Flags::ONLINE, Time::unsynchronized(0))
 }
 
-/// The button and the chip's temperature, applied to the database as they change
+/// The button, the chip's temperature and the peak memory use, applied to the database as they
+/// change
 struct Inputs {
     thermometer: Thermometer,
     next_sample: Instant,
@@ -386,7 +400,7 @@ impl Inputs {
         }
     }
 
-    /// Apply the button changes received so far, and the temperature if a sample is due
+    /// Apply the button changes received so far, and the analog inputs if a sample is due
     fn apply<D: DatabaseAccess>(&mut self, database: &mut D) {
         while let Ok(pressed) = BUTTON.try_receive() {
             let value = BinaryInput::new(pressed, Flags::ONLINE, Time::unsynchronized(0));
@@ -395,10 +409,16 @@ impl Inputs {
             });
         }
         if Instant::now() >= self.next_sample {
-            let celsius = self.thermometer.celsius();
-            let value = AnalogInput::new(celsius.into(), Flags::ONLINE, Time::unsynchronized(0));
+            let samples = [
+                (TEMPERATURE, self.thermometer.celsius().into()),
+                (HEAP_PEAK_POINT, heap_peak() as f64),
+                (STACK_PEAK_POINT, stack_peak() as f64),
+            ];
             database.with_database(|db| {
-                db.update(0, &value, UpdateOptions::detect_event());
+                for (index, value) in samples {
+                    let value = AnalogInput::new(value, Flags::ONLINE, Time::unsynchronized(0));
+                    db.update(index, &value, UpdateOptions::detect_event());
+                }
             });
             self.next_sample = Instant::now() + SAMPLE_PERIOD;
         }
@@ -591,6 +611,21 @@ fn track_heap() {
 
 fn heap_peak() -> usize {
     unsafe { HEAP_PEAK }
+}
+
+/// The deepest the stack has reached, in bytes below its top: where the paint was first
+/// overwritten, scanning up from the bottom
+fn stack_peak() -> usize {
+    extern "C" {
+        /// The top of the stack, from cortex-m-rt's linker script
+        static _stack_start: u32;
+    }
+    let top = core::ptr::addr_of!(_stack_start) as usize;
+    let mut addr = PAINT_FROM;
+    while addr < top && unsafe { core::ptr::read_volatile(addr as *const u32) } == PAINT {
+        addr += 4;
+    }
+    top - addr
 }
 
 /// Print the panic to USART3 with raw register writes, then halt
