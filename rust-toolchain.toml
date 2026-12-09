@@ -5,6 +5,7 @@
 [toolchain]
 channel = "1.100.0"
 components = ["rustfmt", "clippy"]
-# the no-std job builds dnp3-core for a target without the standard library
-targets = ["thumbv7em-none-eabihf"]
+# the no-std job builds dnp3-core for targets without the standard library, one of them also
+# without atomic compare-and-swap
+targets = ["thumbv7em-none-eabihf", "thumbv6m-none-eabi"]
 profile = "minimal"

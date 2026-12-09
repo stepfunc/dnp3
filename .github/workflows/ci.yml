@@ -299,6 +299,8 @@ jobs:
         run: cargo build -p dnp3-core --target thumbv7em-none-eabihf
       - name: Build it again with tracing
         run: cargo build -p dnp3-core --target thumbv7em-none-eabihf --features tracing
+      - name: Build the no_std crate for a Cortex-M0+, which has no compare-and-swap
+        run: cargo build -p dnp3-core --target thumbv6m-none-eabi
   # Everything below builds the bindings and their packages: in the merge queue, on tags and on
   # manual runs, not on a PR's own pushes. A PR's FFI changes are compiled by clippy and bindings-test
   # Build API documentation packages
