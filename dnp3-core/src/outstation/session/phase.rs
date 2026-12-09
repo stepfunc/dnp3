@@ -579,7 +579,13 @@ impl Active {
                             ctx.clear_written_events().await;
                         }
                         ctx.state.unsolicited = UnsolicitedState::Ready { retry_at: None };
-                        return Self::idle();
+                        // IEEE 1815-2012 Table 6-1 row 2: a READ deferred during the wait is
+                        // answered on entry to idle, so it's staged here, before a request read
+                        // with the confirm is processed, which would take its place
+                        return match ctx.stage_deferred_read(&mut slots.sol) {
+                            Some(sol) => Self::stage_idle(IdleTx::Solicited(sol)),
+                            None => Self::idle(),
+                        };
                     }
                     tracing::warn!(
                         "ignoring unsolicited confirm with wrong sequence number ({})",

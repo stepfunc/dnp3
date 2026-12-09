@@ -423,6 +423,33 @@ fn a_confirm_read_before_its_timeout_is_accepted_by_a_poll_that_comes_after_it()
     assert_eq!(response(&mut session, late)[0], 0xC1);
 }
 
+// catches an unsolicited confirm that returns the outstation to idle without answering the READ
+// it deferred during the wait: a request read with the confirm would be processed first, as the
+// frames read are before the idle timers, and take the READ's place
+#[test]
+fn a_read_deferred_during_an_unsolicited_wait_is_answered_before_a_request_read_with_the_confirm() {
+    let _bound = WallClockBound::new();
+    let start = at(Duration::ZERO);
+    let mut core = unsolicited_core(STREAM);
+    let mut session = core.begin_session(None);
+    // the null unsolicited response, whose confirm the outstation awaits
+    assert_eq!(response(&mut session, start), [0xF0, 0x82, 0x80, 0x00]);
+    // a READ of class 1 with sequence 2, which the outstation defers
+    run_request(&mut session, start, PhysAddr::NONE, &read_class_1(2));
+    // the confirm, and a DELAY_MEASURE with sequence 3 read with it
+    let frames = [
+        request_frames(MASTER, OUTSTATION, &mut Sequence::default(), &[0xD0, 0x00]),
+        request_frames(MASTER, OUTSTATION, &mut Sequence::default(), &[0xC3, 0x17]),
+    ]
+    .concat();
+    buffer(&mut session, start, &frames, PhysAddr::NONE);
+    handle_input(&mut session, start);
+
+    assert_eq!(response(&mut session, start)[..2], [0xC2, 0x81]);
+    handle_input(&mut session, start);
+    assert_eq!(response(&mut session, start)[..2], [0xC3, 0x81]);
+}
+
 /// The UDP address of a peer on the local network, whose host part is `host`
 fn udp_peer(host: u8) -> SocketAddr {
     SocketAddr::from(([192, 168, 0, host], 20000))
