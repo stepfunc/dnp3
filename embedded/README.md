@@ -10,8 +10,9 @@ and they aren't part of the workspace or CI.
 | `g0b1re-outstation` | NUCLEO-G0B1RE (Cortex-M0+, `thumbv6m-none-eabi`) | Bare metal loop, serial on USART2 at 115200 baud |
 | `h723zg-embassy` | NUCLEO-H723ZG (Cortex-M7, `thumbv7em-none-eabihf`) | Embassy, TCP on port 20000, address by DHCP |
 
-Both run outstation 1024 for master 1, with one analog input that changes every second and is
-reported in unsolicited responses once the master enables them. Both record their peak heap in a
+Both run outstation 1024 for master 1, and report changes in unsolicited responses once the master
+enables them. The G0B1RE has one analog input that changes every second; the H723ZG's points are on
+the board, below. Both record their peak heap in a
 `HEAP_PEAK` static and fill unused RAM with a pattern at boot, so the simulations can measure peak
 heap and stack.
 
@@ -35,9 +36,18 @@ cargo build --release
 
 It takes its address by DHCP, sending the hostname `nucleo-h723zg`, with a MAC derived from the
 chip's unique ID and a network stack seeded from the hardware RNG. It prints its MAC and address on
-the ST-LINK's virtual COM port at 115200 baud, and answers ping. Build it with
-`--no-default-features` for the simulation, which uses 192.168.100.2, a fixed MAC and a fixed seed:
-Renode's RNG model lacks the conditioning reset the H723's RNG has, so the RNG never comes up there.
+the ST-LINK's virtual COM port at 115200 baud, and answers ping. Its points:
+
+| Point | Board |
+|---|---|
+| Binary input 0 | Blue user button B1, reported as soon as it changes |
+| Analog input 0 | The chip's temperature in degrees Celsius, from ADC3, reported past a 0.5 degree dead-band |
+| Binary outputs 1 to 3 | User LEDs LD1 (green), LD2 (yellow) and LD3 (red), which latch on and off |
+
+Build it with `--no-default-features`, which turns off the `board` feature, for the simulation. It
+then uses 192.168.100.2, a fixed MAC, a fixed seed and a fixed temperature of 25 degrees: there's no
+DHCP server, Renode's RNG model lacks the conditioning reset the H723's RNG has, and Renode ignores
+ADC3's clock select. The simulated board has the button and LEDs.
 
 ## Simulating
 
