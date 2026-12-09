@@ -31,7 +31,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         objects: Result<HeaderCollection<'_>, ObjectParseError>,
     ) -> BroadcastAction {
         if !self.config.broadcast {
-            tracing::warn!(
+            warn!(
                 "ignoring broadcast request (broadcast support disabled): {:?}",
                 header.function
             );
@@ -41,7 +41,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         let objects = match objects {
             Ok(x) => x,
             Err(err) => {
-                tracing::warn!(
+                warn!(
                     "ignoring broadcast message with bad object headers: {}",
                     err
                 );
@@ -88,7 +88,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 BroadcastAction::Processed
             }
             _ => {
-                tracing::warn!("unsupported broadcast function: {:?}", header.function);
+                warn!("unsupported broadcast function: {:?}", header.function);
                 BroadcastAction::UnsupportedFunction(header.function)
             }
         }

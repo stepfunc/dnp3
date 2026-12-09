@@ -44,7 +44,7 @@ impl ReadOutcome {
             return Ok(());
         }
         if self.delivered.values || !task.fails_without_data() {
-            tracing::warn!(
+            warn!(
                 "read completed, but the outstation reported: {}",
                 self.errors
             );

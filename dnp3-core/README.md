@@ -7,8 +7,10 @@ crate runs on [Tokio](https://tokio.rs/). Each role is a full stack, its applica
 machine with the link and transport layers beneath it, that does no I/O, reads no clock and spawns
 nothing, so you can run it on any runtime: Tokio, an embedded executor, or a blocking loop on bare
 metal. It's `no_std` with `alloc`; its `std` feature adds the I/O causes of `std::io` and wall time
-from `SystemTime`. The target needs atomic pointer operations: Cortex-M3 and up are supported, while
-Cortex-M0 and M0+ (`thumbv6m`) and `riscv32imc` are not.
+from `SystemTime`. It logs through the [`tracing`](https://crates.io/crates/tracing) crate when its
+`tracing` feature is on, and logs nothing otherwise. It builds for targets without atomic
+compare-and-swap, such as Cortex-M0 and M0+ (`thumbv6m`) and `riscv32imc`, with that feature off,
+since `tracing` needs them.
 
 When a connection is up, your I/O loop begins a session of the role and calls the session's `poll`
 with the time, and the role says the one thing to do next: write the bytes it offers, handle the

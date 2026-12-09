@@ -44,7 +44,7 @@ pub(crate) fn extract_measurements_inner(
         }
     }
     if let Some(((variation, qualifier), count)) = ignored.first() {
-        tracing::warn!("ignored header variation: {variation} qualifier: {qualifier:?}{count}");
+        warn!("ignored header variation: {variation} qualifier: {qualifier:?}{count}");
     }
     delivered
 }

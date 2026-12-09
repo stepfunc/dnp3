@@ -77,25 +77,25 @@ impl SelectState {
 
         // check the sequence number
         if self.select.seq.next() != seq.value() {
-            tracing::warn!("received OPERATE with non-consecutive sequence number");
+            warn!("received OPERATE with non-consecutive sequence number");
             return Err(CommandStatus::NoSelect);
         }
 
         // check the object hash
         if self.select.object_hash != object_hash {
-            tracing::warn!("received OPERATE with different header than SELECT");
+            warn!("received OPERATE with different header than SELECT");
             return Err(CommandStatus::NoSelect);
         }
 
         // check the time last
         match elapsed {
             None => {
-                tracing::error!("current time is less than time of SELECT, clock error?");
+                error!("current time is less than time of SELECT, clock error?");
                 return Err(CommandStatus::Timeout);
             }
             Some(elapsed) => {
                 if elapsed > timeout.into() {
-                    tracing::warn!("received valid OPERATE after SELECT timeout");
+                    warn!("received valid OPERATE after SELECT timeout");
                     return Err(CommandStatus::Timeout);
                 }
             }

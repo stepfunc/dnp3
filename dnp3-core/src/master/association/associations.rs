@@ -411,10 +411,9 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
 
     /// Disable the periodic poll of `run`, whose request can't be formatted, so it can't be run
     pub(crate) fn disable_poll(&mut self, run: PollRun) {
-        tracing::error!(
+        error!(
             "disabling poll {} of association {}: its request can't be formatted",
-            run.serial,
-            self.address.link
+            run.serial, self.address.link
         );
         self.polls.disable(run);
     }
@@ -451,13 +450,13 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         self.events_available.class2 = iin.iin1.class_2_events();
         self.events_available.class3 = iin.iin1.class_3_events();
         if self.events_to_scan().any() && self.auto_tasks.event_scan.demand() {
-            tracing::info!("scheduled auto event scan");
+            info!("scheduled auto event scan");
         }
     }
 
     pub(crate) fn on_restart_iin_observed(&mut self) {
         if self.auto_tasks.clear_restart_iin.is_idle() {
-            tracing::warn!("device restart detected (address == {})", self.address.link);
+            warn!("device restart detected (address == {})", self.address.link);
             self.auto_tasks.on_restart_iin();
             self.startup_integrity_done = false;
         }
@@ -471,7 +470,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         if self.config.auto_integrity_scan_on_buffer_overflow
             && self.auto_tasks.integrity_scan.demand()
         {
-            tracing::info!("event buffer overflow detected, queuing integrity scan");
+            info!("event buffer overflow detected, queuing integrity scan");
         }
     }
 
@@ -528,7 +527,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
     }
 
     pub(crate) fn on_time_sync_failure(&mut self, now: Now, err: TimeSyncErrorDetail) {
-        tracing::warn!("auto time sync failed: {err}");
+        warn!("auto time sync failed: {err}");
         self.auto_tasks
             .time_sync
             .failure(self.config.auto_tasks_retry_strategy, now.monotonic);
@@ -557,7 +556,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
 
             // Ignore repeat
             if self.last_unsol_frag == Some(new_frag) {
-                tracing::warn!("ignoring duplicate unsolicited response");
+                warn!("ignoring duplicate unsolicited response");
                 self.app
                     .on_unsolicited_response(true, new_frag.header.control.seq);
                 return true; // still want to send confirmation if requested
@@ -568,7 +567,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
             let objects = match ProcessableResponse::new(response.objects) {
                 Ok(objects) => objects,
                 Err(err) => {
-                    tracing::warn!("discarding unsolicited response: {err}");
+                    warn!("discarding unsolicited response: {err}");
                     return false;
                 }
             };
@@ -590,9 +589,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
 
             true
         } else {
-            tracing::warn!(
-                "ignoring unsolicited response received before the end of the startup procedure"
-            );
+            warn!("ignoring unsolicited response received before the end of the startup procedure");
             false
         }
     }

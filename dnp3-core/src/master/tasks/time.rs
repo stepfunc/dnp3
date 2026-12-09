@@ -254,7 +254,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
             Some(x) => x,
             None => {
                 // This should NEVER happen. The master's clock is monotonic
-                tracing::error!("clock rollback detected while synchronizing outstation");
+                error!("clock rollback detected while synchronizing outstation");
                 return Err(TimeSyncErrorDetail::ClockRollback);
             }
         };
@@ -272,7 +272,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         let delay_ms = match delay_ms {
             Some(x) => x,
             None => {
-                tracing::warn!("received unexpected header(s) in response to delay measure");
+                warn!("received unexpected header(s) in response to delay measure");
                 return Err(TaskErrorDetail::UnexpectedResponseHeaders.into());
             }
         };
@@ -286,7 +286,7 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
             match interval.checked_sub(Duration::from_millis(delay_ms.into())) {
                 Some(x) => x / 2,
                 None => {
-                    tracing::warn!("outstation time delay is larger than the response delay");
+                    warn!("outstation time delay is larger than the response delay");
                     return Err(TimeSyncErrorDetail::BadOutstationTimeDelay(delay_ms));
                 }
             };
@@ -294,12 +294,12 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         let time = match self.get_system_time(now.wall) {
             Some(time) => time,
             None => {
-                tracing::warn!("system time not available");
+                warn!("system time not available");
                 return Err(TaskErrorDetail::SystemTimeNotAvailable.into());
             }
         };
 
-        get_timestamp(time, propagation_delay).inspect_err(|err| tracing::error!("{err}"))
+        get_timestamp(time, propagation_delay).inspect_err(|err| error!("{err}"))
     }
 
     /// Advance the time synchronization with the response to its last request

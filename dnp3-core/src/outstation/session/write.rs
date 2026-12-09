@@ -38,7 +38,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
         selector.log();
         if empty {
-            tracing::warn!("empty WRITE request");
+            warn!("empty WRITE request");
         }
 
         ResponseHeader::solicited(seq, Iin::default() | iin2)
@@ -72,7 +72,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             .db
             .with_database(|db| db.inner.get_attr_map().can_write(attr))
         {
-            tracing::warn!("Unable to WRITE attribute: {err}");
+            warn!("Unable to WRITE attribute: {err}");
             return err.into();
         }
 
@@ -86,7 +86,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             .db
             .with_database(|db| db.inner.get_attr_map().write(attr))
         {
-            tracing::error!("Unable to store the WRITE of an attribute: {err}");
+            error!("Unable to store the WRITE of an attribute: {err}");
             return Iin2::PARAMETER_ERROR;
         }
         Iin2::default()
@@ -98,14 +98,14 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             if index == 7 {
                 // Restart IIN
                 if value {
-                    tracing::warn!("ignoring request to write IIN 1.7 to TRUE");
+                    warn!("ignoring request to write IIN 1.7 to TRUE");
                     iin2 |= Iin2::PARAMETER_ERROR;
                 } else {
                     self.state.restart_iin_asserted = false;
                     self.application.on_restart_iin_cleared();
                 }
             } else {
-                tracing::warn!("ignoring write of IIN index {} to value {}", index, value);
+                warn!("ignoring write of IIN index {} to value {}", index, value);
                 iin2 |= Iin2::PARAMETER_ERROR;
             }
         }
@@ -119,7 +119,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 Ok(()) => Iin2::default(),
             }
         } else {
-            tracing::warn!("request lacks a single g50v1");
+            warn!("request lacks a single g50v1");
             Iin2::PARAMETER_ERROR
         }
     }
@@ -134,28 +134,28 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         let value = if let Some(value) = seq.single() {
             value
         } else {
-            tracing::warn!("request didn't have a single g50v3");
+            warn!("request didn't have a single g50v3");
             return Iin2::PARAMETER_ERROR;
         };
 
         let last_recorded_time = if let Some(last_recorded_time) = self.state.last_recorded_time {
             last_recorded_time
         } else {
-            tracing::warn!("no previous RECORD_CURRENT_TIME");
+            warn!("no previous RECORD_CURRENT_TIME");
             return Iin2::PARAMETER_ERROR;
         };
 
         let delay = if let Some(delay) = now.checked_duration_since(last_recorded_time) {
             delay
         } else {
-            tracing::warn!("clock rollback detected");
+            warn!("clock rollback detected");
             return Iin2::PARAMETER_ERROR;
         };
 
         let timestamp = if let Some(timestamp) = value.time.checked_add(delay) {
             timestamp
         } else {
-            tracing::warn!("calculating current time overflown");
+            warn!("calculating current time overflown");
             return Iin2::PARAMETER_ERROR;
         };
 

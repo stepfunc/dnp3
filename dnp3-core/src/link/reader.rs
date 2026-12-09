@@ -240,13 +240,13 @@ pub(crate) enum Step {
 /// Log a frame [`Reader::step`] found
 pub(crate) fn log_frame(header: Header, payload: &[u8], level: LinkDecodeLevel) {
     if level.enabled() {
-        tracing::info!("LINK RX - {}", LinkDisplay::new(header, payload, level));
+        info!("LINK RX - {}", LinkDisplay::new(header, payload, level));
     }
 }
 
 /// Log a datagram that [`Reader::step`] discarded
 pub(crate) fn log_partial_datagram(length: usize) {
-    tracing::warn!("Partial datagram of length {length} did not contain a full link-layer frame. Resetting link-layer parser.");
+    warn!("Partial datagram of length {length} did not contain a full link-layer frame. Resetting link-layer parser.");
 }
 
 #[cfg(test)]

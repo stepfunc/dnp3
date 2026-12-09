@@ -6,14 +6,13 @@
 
 use core::future::Future;
 
-use tracing::Span;
-
 use super::context::SessionContext;
 use super::phase::Phase;
 use super::response::Slots;
 use super::state::ConfirmWaitInfo;
 use crate::decode::DecodeLevel;
 use crate::driver::token::{self, Action, Core, CoreOps, Input, PollOutcome};
+use crate::fmt::Span;
 use crate::link::{EndpointAddress, LinkRole};
 use crate::outstation::config::{OutstationConfig, OutstationTransport};
 use crate::outstation::database::{Database, DatabaseAccess};
@@ -277,10 +276,10 @@ impl ConfirmSpan {
         self.awaited = awaited;
         self.span = match awaited {
             Some(ConfirmWaitInfo::Solicited(ecsn)) => {
-                tracing::info_span!("SolConfirmWait", "ecsn" = ecsn.value())
+                info_span!("SolConfirmWait", "ecsn" = ecsn.value())
             }
             Some(ConfirmWaitInfo::Unsolicited(seq)) => {
-                tracing::info_span!("UnsolConfirmWait", "seq" = seq.value())
+                info_span!("UnsolConfirmWait", "seq" = seq.value())
             }
             None => Span::none(),
         };

@@ -45,7 +45,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
         if let Some(required_master_addr) = self.required_master_address() {
             if fragment.info.addr.link != required_master_addr {
-                tracing::warn!(
+                warn!(
                     "Discarding ASDU from master address: {} (configured address == {})",
                     fragment.info.addr.link.raw_value(),
                     required_master_addr.raw_value()
@@ -72,7 +72,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             Ok(request) => request,
             Err(err) => {
                 // IEEE 1815-2012 clause 6 discards a fragment that isn't a valid request.
-                tracing::warn!("ignoring invalid request: {err}");
+                warn!("ignoring invalid request: {err}");
                 return None;
             }
         };
@@ -202,7 +202,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             return None;
         }
         let deferred = self.db.with_database(|db| deferred_read.select(db))?;
-        tracing::info!("handling deferred READ request");
+        info!("handling deferred READ request");
         let tx =
             self.publish_read_response(sol, deferred.info.addr, true, deferred.seq, deferred.iin2);
         self.state.last_valid_request = Some(LastValidRequest::new(deferred.seq, deferred.hash));
@@ -224,7 +224,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         });
         let header = match result {
             Ok(info) if !info.complete && !staged.has_objects() => {
-                tracing::error!("unable to make progress writing a READ response");
+                error!("unable to make progress writing a READ response");
                 self.db.with_database(|db| db.reset());
                 ResponseHeader::new(
                     ControlField::response(seq, fir, true, false),
@@ -238,7 +238,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 Iin::default() | iin2,
             ),
             Err(err) => {
-                tracing::error!("unable to write a READ response: {err:?}");
+                error!("unable to write a READ response: {err:?}");
                 ResponseHeader::parameter_error(seq)
             }
         };
@@ -301,7 +301,7 @@ impl SessionState {
         if request.header.function == FunctionCode::Select
             && matches!(self.selection, Selection::Active(select) if select.seq() == request.header.control.seq)
         {
-            tracing::warn!("discarding SELECT that repeats the selection's sequence number with different contents");
+            warn!("discarding SELECT that repeats the selection's sequence number with different contents");
             return None;
         }
 

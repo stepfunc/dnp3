@@ -53,7 +53,7 @@ impl<D: Complete<DirectoryResult>> DirectoryReader<D> {
                 match Group70Var7::read(&mut cursor) {
                     Ok(x) => each(x),
                     Err(err) => {
-                        tracing::warn!("Error reading directory information: {err}");
+                        warn!("Error reading directory information: {err}");
                         return Err(ObjectParseError::from(err).into());
                     }
                 }

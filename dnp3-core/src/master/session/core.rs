@@ -11,14 +11,13 @@ use core::future::Future;
 use core::mem::DropGuard;
 use core::time::Duration;
 
-use tracing::Span;
-
 use super::phase::Phase;
 use crate::app::parse::options::ParseOptions;
 use crate::app::Period;
 use crate::decode::DecodeLevel;
 use crate::driver::token::{self, Action, Core, CoreOps, Input, PollOutcome};
 use crate::driver::PhysAddr;
+use crate::fmt::Span;
 use crate::link::parser::LinkIdentity;
 use crate::link::{EndpointAddress, LinkRole};
 use crate::link::{LinkErrorMode, LinkReadMode};

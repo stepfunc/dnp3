@@ -132,7 +132,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 sol.empty(header)
             }
             _ => {
-                tracing::warn!("unsupported function code: {:?}", function);
+                warn!("unsupported function code: {:?}", function);
                 sol.empty(ResponseHeader::solicited(
                     seq,
                     Iin::default() | Iin2::NO_FUNC_CODE_SUPPORT,
@@ -162,7 +162,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         };
 
         if self.state.unsolicited == UnsolicitedState::Disabled {
-            tracing::warn!("received {function:?} request, but unsolicited support is disabled by configuration");
+            warn!("received {function:?} request, but unsolicited support is disabled by configuration");
             return ResponseHeader::solicited(seq, Iin::default() | Iin2::NO_FUNC_CODE_SUPPORT);
         }
 
@@ -190,12 +190,12 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         object_headers: HeaderCollection<'_>,
     ) -> ResponseHeader {
         if !self.application.support_assign_class() {
-            tracing::warn!("received ASSIGN_CLASS request, but the application doesn't support it");
+            warn!("received ASSIGN_CLASS request, but the application doesn't support it");
             return ResponseHeader::solicited(seq, Iin::default() | Iin2::NO_FUNC_CODE_SUPPORT);
         }
         // An assignment set needs at least a class header.
         if object_headers.is_empty() {
-            tracing::warn!("ASSIGN_CLASS request has no object headers");
+            warn!("ASSIGN_CLASS request has no object headers");
             return ResponseHeader::solicited(seq, Iin::default() | Iin2::PARAMETER_ERROR);
         }
         if let Err(iin2) = self
@@ -286,7 +286,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
         selector.log();
         if let Some((variation, count)) = without_timing.first() {
-            tracing::warn!("freeze-at-time on {variation} w/o preceding g50v2{count}");
+            warn!("freeze-at-time on {variation} w/o preceding g50v2{count}");
         }
 
         ResponseHeader::solicited(seq, iin)
@@ -317,7 +317,7 @@ fn get_iin2(function: FunctionCode, object_headers: HeaderCollection) -> Iin2 {
     if object_headers.is_empty() {
         Iin2::default()
     } else {
-        tracing::warn!("ignoring object headers in {:?} request", function);
+        warn!("ignoring object headers in {:?} request", function);
         Iin2::PARAMETER_ERROR
     }
 }
@@ -331,7 +331,7 @@ where
     let header = match result {
         Ok(()) => ResponseHeader::solicited(seq, Iin::default()),
         Err(err) => {
-            tracing::error!("unable to write {item} to the response buffer: {err:?}");
+            error!("unable to write {item} to the response buffer: {err:?}");
             ResponseHeader::parameter_error(seq)
         }
     };

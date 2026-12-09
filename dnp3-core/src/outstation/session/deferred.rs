@@ -107,7 +107,5 @@ pub(crate) fn log_capacity(
     (variation, qualifier): (Variation, QualifierCode),
     count: Count,
 ) {
-    tracing::warn!(
-        "insufficient capacity ({max}) for READ header: {variation} - {qualifier}{count}"
-    );
+    warn!("insufficient capacity ({max}) for READ header: {variation} - {qualifier}{count}");
 }

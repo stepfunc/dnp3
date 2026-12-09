@@ -153,12 +153,12 @@ fn warn_output_status_events_outside_class_zero(
     events: &EventBufferConfig,
 ) {
     if !class_zero.binary_output_status && events.max_binary_output_status > 0 {
-        tracing::warn!(
+        warn!(
             "binary output status is left out of class 0, but its events (g11) are buffered; set max_binary_output_status to 0"
         );
     }
     if !class_zero.analog_output_status && events.max_analog_output_status > 0 {
-        tracing::warn!(
+        warn!(
             "analog output status is left out of class 0, but its events (g42) are buffered; set max_analog_output_status to 0"
         );
     }
