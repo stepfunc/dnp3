@@ -190,14 +190,13 @@ impl Updates {
 }
 
 /// Run `future` to completion on this thread. The application's callbacks here never wait, so it
-/// completes the first time it's polled.
+/// completes the first time it's polled. One that doesn't is a bug in this example: nothing here
+/// would wake it, so it fails loudly instead of polling forever.
 fn block_on<F: Future>(future: F) -> F::Output {
-    let mut future = pin!(future);
     let mut context = Context::from_waker(Waker::noop());
-    loop {
-        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
-            return output;
-        }
+    match pin!(future).poll(&mut context) {
+        Poll::Ready(output) => output,
+        Poll::Pending => panic!("a callback waited, which this example's loop can't do"),
     }
 }
 

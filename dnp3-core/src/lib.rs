@@ -5,6 +5,25 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 #![doc = include_str!("../README.md")]
+//!
+//! # Where to start
+//!
+//! - [`driver`] is the guide to running a master or outstation on your own I/O. It also holds
+//!   what the I/O loop works with: the [`Action`](driver::Action) a poll returns and its tokens,
+//!   the time a loop passes in as a [`Now`](driver::Now), and the
+//!   [`EndReason`](driver::EndReason) of a session.
+//! - [`master`] has the [`Master`](master::Master) and its [`Session`](master::Session), the
+//!   callbacks of an association ([`MasterApplication`](master::MasterApplication) and
+//!   [`ReadHandler`](master::ReadHandler)), the requests a session takes, and how their results
+//!   reach whoever made them ([`Completions`](master::Completions)).
+//! - [`outstation`] has the [`Outstation`](outstation::Outstation) and its
+//!   [`Session`](outstation::Session), its callbacks
+//!   ([`OutstationApplication`](outstation::OutstationApplication)), and the
+//!   [`database`](outstation::database) of points and events it reports.
+//! - [`app`] has what both roles share at the application layer: measurements, controls,
+//!   variations, timeouts and retry strategies.
+//! - [`link`] has link-layer addresses, and how the link layer treats malformed frames.
+//! - [`decode`] sets how much of what is sent and received is logged.
 #![cfg_attr(not(test), no_std)]
 // the asserts that panic (listed in clippy.toml) are denied outside of test builds, and check
 // results in them
@@ -71,8 +90,6 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub mod app;
 /// Types used to control decoding in the log
 pub mod decode;
-/// Running a master or outstation on your own I/O: the tokens for its reads and writes, the time,
-/// and why a session ends
 pub mod driver;
 /// Types specific to the link-layer
 pub mod link;
