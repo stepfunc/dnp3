@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::EventClasses;
-use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::Deref;
@@ -241,11 +240,16 @@ enum ReadInner<H = Vec<ReadHeader>> {
 
 /// The READ of a poll, frozen when the poll is added. A request with several headers shares them,
 /// so a run of the poll copies a reference to them instead of allocating.
-// `Arc` is why the crate needs atomic pointer operations, which targets such as `thumbv6m` and
-// `riscv32imc` lack: `Rc` would make the master `!Send`, and `dnp3` runs it on a multi-threaded
-// runtime
 #[derive(Clone, Debug)]
-pub(crate) struct PollRequest(ReadInner<Arc<[ReadHeader]>>);
+pub(crate) struct PollRequest(ReadInner<Shared<[ReadHeader]>>);
+
+// `Arc` keeps the master `Send`, which `dnp3`'s multi-threaded runtime needs. It exists only on
+// targets with atomic pointer operations. Targets without them (`thumbv6m`, `riscv32imc`) are
+// single-core and have no threads, so `Rc` does the same job there, and the master is `!Send`.
+#[cfg(target_has_atomic = "ptr")]
+type Shared<T> = alloc::sync::Arc<T>;
+#[cfg(not(target_has_atomic = "ptr"))]
+type Shared<T> = alloc::rc::Rc<T>;
 
 impl ReadRequest {
     /// Construct a request with no headers
@@ -338,7 +342,7 @@ impl From<ReadRequest> for PollRequest {
             ReadInner::Multiple(headers) => match headers.as_slice() {
                 [] => ReadInner::Empty,
                 [header] => ReadInner::Single(*header),
-                _ => ReadInner::Multiple(Arc::from(headers)),
+                _ => ReadInner::Multiple(Shared::from(headers)),
             },
         })
     }
