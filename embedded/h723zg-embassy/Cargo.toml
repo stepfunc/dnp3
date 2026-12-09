@@ -11,6 +11,7 @@ embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executo
 embassy-time = { version = "0.5", features = ["tick-hz-1_000_000"] }
 embassy-net = { version = "0.9", features = ["tcp", "proto-ipv4", "medium-ethernet", "auto-icmp-echo-reply"] }
 embassy-futures = "0.1"
+embassy-sync = "0.8"
 cortex-m = { version = "0.7", features = ["inline-asm", "critical-section-single-core"] }
 cortex-m-rt = "0.7"
 embedded-alloc = "0.7"
@@ -18,10 +19,12 @@ embedded-io-async = "0.7"
 heapless = { version = "0.9", default-features = false }
 
 [features]
-default = ["dhcp"]
-# DHCP as nucleo-h723zg, a MAC from the chip's unique ID and a seed from the hardware RNG. Without
-# it, the build the Renode simulation runs: a fixed address, MAC and seed
-dhcp = ["embassy-net/dhcpv4-hostname"]
+default = ["board"]
+# What only the board provides: DHCP as nucleo-h723zg, a MAC from the chip's unique ID, a seed from
+# the hardware RNG, and the temperature from ADC3. Without it, the build the Renode simulation runs,
+# which has no DHCP server and doesn't model the RNG or ADC3's clock: a fixed address, MAC and seed,
+# and a fixed temperature
+board = ["embassy-net/dhcpv4-hostname"]
 
 [profile.release]
 opt-level = "s"

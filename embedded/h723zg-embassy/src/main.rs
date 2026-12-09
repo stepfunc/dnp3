@@ -6,8 +6,12 @@
 
 //! A DNP3 outstation on a NUCLEO-H723ZG with Embassy: TCP on port 20000 over the on-board Ethernet,
 //! outstation 1024 for master 1. It takes its address by DHCP as `nucleo-h723zg`; built without the
-//! default `dhcp` feature, it uses 192.168.100.2 for the Renode simulation instead. Status lines, including
+//! default `board` feature, it uses 192.168.100.2 for the Renode simulation instead. Status lines, including
 //! the address, go to USART3, the ST-LINK's virtual COM port.
+//!
+//! Points: binary input 0 is the blue user button B1; analog input 0 is the chip's temperature in
+//! degrees Celsius, reported past a 0.5 degree dead-band; binary outputs 1 to 3 are the user LEDs
+//! LD1 (green), LD2 (yellow) and LD3 (red), which latch on and off.
 
 #![no_std]
 #![no_main]
@@ -17,33 +21,44 @@ use core::mem::MaybeUninit;
 use core::time::Duration as CoreDuration;
 
 use embassy_executor::Spawner;
-use embassy_futures::select::{select, Either};
+use embassy_futures::select::{select3, Either3};
 use embassy_net::tcp::TcpSocket;
 use embassy_net::StackResources;
+#[cfg(feature = "board")]
+use embassy_stm32::adc::{Adc, SampleTime, Temperature};
 use embassy_stm32::eth::{Ethernet, GenericPhy, PacketQueue, Sma};
-use embassy_stm32::peripherals::{ETH, ETH_SMA, RNG};
+use embassy_stm32::exti::{self, ExtiInput};
+use embassy_stm32::gpio::{Level, Output as Pin, Pull, Speed};
+use embassy_stm32::interrupt::typelevel::EXTI15_10;
+use embassy_stm32::mode::Async;
+use embassy_stm32::peripherals::{ADC3, ETH, ETH_SMA, RNG};
+use embassy_stm32::rcc::mux::Adcsel;
 use embassy_stm32::usart::{self, UartTx};
 use embassy_stm32::{bind_interrupts, eth, rng, Config, Peri};
-use embassy_time::{Instant, Timer};
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::channel::Channel;
+use embassy_time::{Duration, Instant, Timer};
 use embedded_alloc::LlffHeap as Heap;
 use embedded_io_async::Write as _;
 
-use dnp3_core::app::measurement::{AnalogInput, Flags, Time};
+use dnp3_core::app::control::{CommandStatus, Group12Var1, OpType};
+use dnp3_core::app::measurement::{AnalogInput, BinaryInput, BinaryOutputStatus, Flags, Time};
 use dnp3_core::driver::{
     Input, MonotonicTime, Now, Output, PhysAddr, Receive, ReceiveStep, Transmit,
 };
 use dnp3_core::link::{EndpointAddress, LinkErrorMode};
 use dnp3_core::outstation::database::{
-    Add, AnalogInputConfig, Database, DatabaseAccess, DatabaseConfig, EventBufferConfig,
-    EventClass, Update, UpdateOptions,
+    Add, AnalogDeadband, AnalogInputConfig, BinaryInputConfig, BinaryOutputStatusConfig, Database,
+    DatabaseAccess, DatabaseConfig, EventBufferConfig, EventClass, Update, UpdateOptions,
 };
 use dnp3_core::outstation::{
-    Outstation, OutstationApplication, OutstationConfig, OutstationTransport, Session,
+    OperateType, Outstation, OutstationApplication, OutstationConfig, OutstationTransport,
 };
 
 bind_interrupts!(struct Irqs {
     ETH => eth::InterruptHandler;
     RNG => rng::InterruptHandler<RNG>;
+    EXTI15_10 => exti::InterruptHandler<EXTI15_10>;
 });
 
 #[global_allocator]
@@ -55,15 +70,32 @@ static mut HEAP_PEAK: usize = 0;
 
 type Device = Ethernet<'static, ETH, GenericPhy<Sma<'static, ETH_SMA>>>;
 
-struct Application;
-impl OutstationApplication for Application {}
 type Core = Outstation<Application, Database>;
 
-const UPDATE_PERIOD: embassy_time::Duration = embassy_time::Duration::from_secs(1);
+/// The button's level after each change, from its task to the session loop
+static BUTTON: Channel<CriticalSectionRawMutex, bool, 8> = Channel::new();
+/// How long the button must hold a level before it counts
+const DEBOUNCE: Duration = Duration::from_millis(20);
+/// How often the temperature is sampled; the dead-band decides when it's reported
+const SAMPLE_PERIOD: Duration = Duration::from_millis(250);
 
 #[embassy_executor::task]
 async fn net_task(mut runner: embassy_net::Runner<'static, Device>) -> ! {
     runner.run().await
+}
+
+#[embassy_executor::task]
+async fn button_task(mut button: ExtiInput<'static, Async>) -> ! {
+    let mut pressed = button.is_high();
+    BUTTON.send(pressed).await;
+    loop {
+        button.wait_for_any_edge().await;
+        Timer::after(DEBOUNCE).await;
+        if button.is_high() != pressed {
+            pressed = !pressed;
+            BUTTON.send(pressed).await;
+        }
+    }
 }
 
 /// Free RAM below the stack is filled with this pattern at boot, so the debugger can find the
@@ -91,7 +123,10 @@ async fn main(spawner: Spawner) {
         }
     }
 
-    let p = embassy_stm32::init(Config::default());
+    let mut config = Config::default();
+    // ADC3 runs from the peripheral clock (HSI); its default, PLL2, isn't running
+    config.rcc.mux.adcsel = Adcsel::PER;
+    let p = embassy_stm32::init(config);
     let mut log = Log(UartTx::new_blocking(p.USART3, p.PD8, usart::Config::default()).unwrap());
     let _ = writeln!(log, "h7-outstation: starting");
 
@@ -132,25 +167,51 @@ async fn main(spawner: Spawner) {
     spawner.spawn(net_task(runner).unwrap());
     stack.wait_config_up().await;
 
+    // B1 pulls PC13 high when pressed
+    spawner.spawn(button_task(ExtiInput::new(p.PC13, p.EXTI13, Pull::None, Irqs)).unwrap());
+    let mut thermometer = Thermometer::new(p.ADC3);
+    let _ = thermometer.report(&mut log);
+    let mut inputs = Inputs::new(thermometer);
+    let application = Application {
+        leds: [
+            Pin::new(p.PB0, Level::Low, Speed::Low),
+            Pin::new(p.PE1, Level::Low, Speed::Low),
+            Pin::new(p.PB14, Level::Low, Speed::Low),
+        ],
+    };
+
     let config = OutstationConfig::new(
         EndpointAddress::try_new(1024).unwrap(),
         EndpointAddress::try_new(1).unwrap(),
     )
     .unsolicited(true);
     let mut database = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(100)));
-    database.add(0, Some(EventClass::Class1), AnalogInputConfig::default());
+    database.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
+    database.add(
+        0,
+        Some(EventClass::Class2),
+        AnalogInputConfig::default().deadband(AnalogDeadband::new(0.5).unwrap()),
+    );
+    for index in Application::LEDS {
+        database.add(
+            index,
+            Some(EventClass::Class1),
+            BinaryOutputStatusConfig::default(),
+        );
+        database.update(index, &led_status(false), UpdateOptions::no_event());
+    }
     let mut outstation = Core::new(
         &config,
         OutstationTransport::stream(LinkErrorMode::Close),
         database,
-        Application,
+        application,
         monotonic(),
     );
+    inputs.apply(&mut outstation.manage());
     track_heap();
 
     let mut rx = [0u8; 2048];
     let mut tx = [0u8; 2048];
-    let mut updates = Updates::new();
     loop {
         let mut socket = TcpSocket::new(stack, &mut rx, &mut tx);
         match stack.config_v4() {
@@ -165,7 +226,7 @@ async fn main(spawner: Spawner) {
             continue;
         }
         let _ = writeln!(log, "master connected");
-        let ended = run_session(&mut outstation, &mut socket, &mut updates).await;
+        let ended = run_session(&mut outstation, &mut socket, &mut inputs).await;
         let _ = writeln!(
             log,
             "session ended: {ended}; heap peak {} bytes",
@@ -184,12 +245,12 @@ struct NetIdentity {
 }
 
 /// Sent to the DHCP server, so the board is easy to pick out in a router's client list
-#[cfg(feature = "dhcp")]
+#[cfg(feature = "board")]
 const HOSTNAME: &str = "nucleo-h723zg";
 
 impl NetIdentity {
     /// A locally administered MAC from the chip's unique ID, a seed from the hardware RNG, and DHCP
-    #[cfg(feature = "dhcp")]
+    #[cfg(feature = "board")]
     fn new(rng: Peri<'static, RNG>) -> Self {
         let mut mac = [0x02, 0, 0, 0, 0, 0];
         for (i, byte) in embassy_stm32::uid::uid().iter().enumerate() {
@@ -206,7 +267,7 @@ impl NetIdentity {
     }
 
     /// What the simulation expects: a fixed MAC, seed and address, and no RNG
-    #[cfg(not(feature = "dhcp"))]
+    #[cfg(not(feature = "board"))]
     fn new(_rng: Peri<'static, RNG>) -> Self {
         use embassy_net::{Ipv4Address, Ipv4Cidr, StaticConfigV4};
         Self {
@@ -225,7 +286,7 @@ impl core::fmt::Display for NetIdentity {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let [a, b, c, d, e, g] = self.mac;
         write!(f, "mac {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{g:02x}")?;
-        #[cfg(feature = "dhcp")]
+        #[cfg(feature = "board")]
         write!(f, ", dhcp as {HOSTNAME}")?;
         Ok(())
     }
@@ -254,6 +315,181 @@ impl core::fmt::Write for Log {
     }
 }
 
+/// Drives the user LEDs as binary outputs 1 to 3
+struct Application {
+    leds: [Pin<'static>; 3],
+}
+
+impl Application {
+    /// The binary output indices, matching the LEDs' labels LD1 to LD3
+    const LEDS: core::ops::RangeInclusive<u16> = 1..=3;
+
+    fn led(&mut self, index: u16) -> Option<&mut Pin<'static>> {
+        let slot = usize::from(index).checked_sub(1)?;
+        self.leds.get_mut(slot)
+    }
+}
+
+impl OutstationApplication for Application {
+    async fn select_crob(
+        &mut self,
+        control: Group12Var1,
+        index: u16,
+        _database: &mut impl DatabaseAccess,
+    ) -> CommandStatus {
+        match (self.led(index), latch(control)) {
+            (Some(_), Some(_)) => CommandStatus::Success,
+            _ => CommandStatus::NotSupported,
+        }
+    }
+
+    async fn operate_crob(
+        &mut self,
+        control: Group12Var1,
+        index: u16,
+        _op_type: OperateType,
+        database: &mut impl DatabaseAccess,
+    ) -> CommandStatus {
+        let (Some(led), Some(on)) = (self.led(index), latch(control)) else {
+            return CommandStatus::NotSupported;
+        };
+        led.set_level(if on { Level::High } else { Level::Low });
+        database.with_database(|db| {
+            db.update(index, &led_status(on), UpdateOptions::detect_event());
+        });
+        CommandStatus::Success
+    }
+}
+
+/// Whether a CROB latches its output on or off; other operations aren't supported
+fn latch(control: Group12Var1) -> Option<bool> {
+    match control.code.op_type {
+        OpType::LatchOn => Some(true),
+        OpType::LatchOff => Some(false),
+        _ => None,
+    }
+}
+
+fn led_status(on: bool) -> BinaryOutputStatus {
+    BinaryOutputStatus::new(on, Flags::ONLINE, Time::unsynchronized(0))
+}
+
+/// The button and the chip's temperature, applied to the database as they change
+struct Inputs {
+    thermometer: Thermometer,
+    next_sample: Instant,
+}
+
+impl Inputs {
+    fn new(thermometer: Thermometer) -> Self {
+        Self {
+            thermometer,
+            next_sample: Instant::now(),
+        }
+    }
+
+    /// Apply the button changes received so far, and the temperature if a sample is due
+    fn apply<D: DatabaseAccess>(&mut self, database: &mut D) {
+        while let Ok(pressed) = BUTTON.try_receive() {
+            let value = BinaryInput::new(pressed, Flags::ONLINE, Time::unsynchronized(0));
+            database.with_database(|db| {
+                db.update(0, &value, UpdateOptions::detect_event());
+            });
+        }
+        if Instant::now() >= self.next_sample {
+            let celsius = self.thermometer.celsius();
+            let value = AnalogInput::new(celsius.into(), Flags::ONLINE, Time::unsynchronized(0));
+            database.with_database(|db| {
+                db.update(0, &value, UpdateOptions::detect_event());
+            });
+            self.next_sample = Instant::now() + SAMPLE_PERIOD;
+        }
+    }
+}
+
+/// The chip's temperature sensor, read through ADC3
+#[cfg(feature = "board")]
+struct Thermometer {
+    adc: Adc<'static, ADC3>,
+    sensor: Temperature,
+}
+
+/// The temperature sensor's factory calibration: raw ADC3 readings at two temperatures, with VDDA
+/// at 3.3 V, as the H72x/H73x reference manual places them
+#[cfg(feature = "board")]
+const TS_CAL1: *const u16 = 0x1FF1_E820 as *const u16;
+#[cfg(feature = "board")]
+const TS_CAL2: *const u16 = 0x1FF1_E840 as *const u16;
+#[cfg(feature = "board")]
+const TS_CAL1_CELSIUS: u8 = 30;
+#[cfg(feature = "board")]
+const TS_CAL2_CELSIUS: u8 = 130;
+
+#[cfg(feature = "board")]
+impl Thermometer {
+    fn new(adc: Peri<'static, ADC3>) -> Self {
+        let adc = Adc::new(adc);
+        let sensor = adc.enable_temperature();
+        Self { adc, sensor }
+    }
+
+    fn celsius(&mut self) -> f32 {
+        let (cal1, cal2) = Self::calibration();
+        let (t1, t2) = (f32::from(TS_CAL1_CELSIUS), f32::from(TS_CAL2_CELSIUS));
+        let slope = (t2 - t1) / (f32::from(cal2) - f32::from(cal1));
+        slope * (f32::from(self.raw()) - f32::from(cal1)) + t1
+    }
+
+    /// A status line with the calibration and a first reading, to check them against each other.
+    /// It prints tenths of a degree as integers: formatting a float would add about 20 KB.
+    fn report<W: core::fmt::Write>(&mut self, out: &mut W) -> core::fmt::Result {
+        let (cal1, cal2) = Self::calibration();
+        let raw = self.raw();
+        let tenths = (self.celsius() * 10.0) as i32;
+        let sign = if tenths < 0 { "-" } else { "" };
+        let tenths = tenths.unsigned_abs();
+        writeln!(
+            out,
+            "temperature: cal {cal1} at {TS_CAL1_CELSIUS} C, {cal2} at {TS_CAL2_CELSIUS} C; raw {raw}, {sign}{}.{} C",
+            tenths / 10,
+            tenths % 10
+        )
+    }
+
+    fn raw(&mut self) -> u16 {
+        self.adc
+            .blocking_read(&mut self.sensor, SampleTime::CYCLES810_5)
+    }
+
+    fn calibration() -> (u16, u16) {
+        unsafe {
+            (
+                core::ptr::read_volatile(TS_CAL1),
+                core::ptr::read_volatile(TS_CAL2),
+            )
+        }
+    }
+}
+
+/// A fixed reading: Renode ignores ADC3's clock select, so the ADC can't run in the simulation
+#[cfg(not(feature = "board"))]
+struct Thermometer;
+
+#[cfg(not(feature = "board"))]
+impl Thermometer {
+    fn new(_adc: Peri<'static, ADC3>) -> Self {
+        Self
+    }
+
+    fn celsius(&mut self) -> f32 {
+        25.0
+    }
+
+    fn report<W: core::fmt::Write>(&mut self, out: &mut W) -> core::fmt::Result {
+        writeln!(out, "temperature: fixed at 25 C for the simulation")
+    }
+}
+
 /// Why a session ended
 enum Ended {
     Closed,
@@ -274,17 +510,18 @@ impl core::fmt::Display for Ended {
 async fn run_session(
     outstation: &mut Core,
     socket: &mut TcpSocket<'_>,
-    updates: &mut Updates,
+    inputs: &mut Inputs,
 ) -> Ended {
     let mut session = outstation.begin_session(None);
     loop {
-        updates.apply_due(&mut session);
+        inputs.apply(&mut session.manage());
         let result = match session.poll(now()) {
             Output::Transmit { tx, .. } => transmit(socket, tx).await,
             Output::Wait {
                 receive, deadline, ..
             } => {
-                let until = deadline.map_or(updates.next, |d| instant(d).min(updates.next));
+                let until =
+                    deadline.map_or(inputs.next_sample, |d| instant(d).min(inputs.next_sample));
                 match receive_until(socket, receive, until).await {
                     Ok(Some(input)) => {
                         input.handle(now()).await;
@@ -315,7 +552,8 @@ async fn transmit(socket: &mut TcpSocket<'_>, mut tx: Transmit<'_, Core>) -> Res
     }
 }
 
-/// Step the receive side until it yields input, `until` comes, or the connection ends
+/// Step the receive side until it yields input, `until` comes, the button changes, or the
+/// connection ends
 async fn receive_until<'a>(
     socket: &mut TcpSocket<'_>,
     mut token: Receive<'a, Core>,
@@ -331,44 +569,22 @@ async fn receive_until<'a>(
                 reply.written()
             }
             ReceiveStep::Read { mut read, .. } => {
-                let count = match select(socket.read(read.space()), Timer::at(until)).await {
-                    Either::First(Ok(0)) => return Err(Ended::Closed),
-                    Either::First(Ok(count)) => count,
-                    Either::First(Err(_)) => return Err(Ended::Io),
-                    Either::Second(()) => return Ok(None),
+                let wait = select3(
+                    socket.read(read.space()),
+                    Timer::at(until),
+                    BUTTON.ready_to_receive(),
+                );
+                let count = match wait.await {
+                    Either3::First(Ok(0)) => return Err(Ended::Closed),
+                    Either3::First(Ok(count)) => count,
+                    Either3::First(Err(_)) => return Err(Ended::Io),
+                    Either3::Second(()) | Either3::Third(()) => return Ok(None),
                 };
                 read.received(count, PhysAddr::NONE)
             }
             ReceiveStep::Input { input, .. } => return Ok(Some(input)),
             ReceiveStep::Close { .. } => return Err(Ended::Fault),
         };
-    }
-}
-
-/// Analog input 0, which changes every second
-struct Updates {
-    value: f64,
-    next: Instant,
-}
-
-impl Updates {
-    fn new() -> Self {
-        Self {
-            value: 0.0,
-            next: Instant::now(),
-        }
-    }
-
-    fn apply_due(&mut self, session: &mut Session<'_, Application, Database>) {
-        if Instant::now() < self.next {
-            return;
-        }
-        self.value += 1.0;
-        let measurement = AnalogInput::new(self.value, Flags::ONLINE, Time::unsynchronized(0));
-        session.manage().with_database(|db| {
-            db.update(0, &measurement, UpdateOptions::default());
-        });
-        self.next += UPDATE_PERIOD;
     }
 }
 
