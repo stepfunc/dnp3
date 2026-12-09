@@ -856,8 +856,9 @@ async fn stall_an_ack(peer: &mut DuplexStream) {
     tokio::time::sleep(Duration::from_millis(10)).await;
 }
 
-// catches a driver that cancels a stalled reply for a handle message and writes it again from its
-// start, so the peer gets its first bytes twice; and one that loses the input the reply held up,
+// catches a driver that cuts a stalled reply short, for a handle message or when the confirm
+// timeout passes, which the stall outlasts, and writes it again from its start, so the peer gets
+// its first bytes twice, or ends the connection; and one that loses the input the reply held up,
 // or handles it after the confirm timeout's retry
 #[tokio::test(start_paused = true)]
 async fn a_stalled_ack_outlasts_a_handle_message_and_its_input_goes_before_the_retry() {
@@ -868,7 +869,8 @@ async fn a_stalled_ack_outlasts_a_handle_message_and_its_input_goes_before_the_r
             .set_decode_level(DecodeLevel::nothing())
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        // the confirm times out 5 s after the unsolicited response went out
+        tokio::time::sleep(Duration::from_secs(6)).await;
         assert!(!driver.is_finished());
 
         let ack = reply(ACK);
@@ -923,7 +925,7 @@ async fn a_stalled_reply_is_cancelled_by_a_shutdown_and_a_disable() {
                 StopReason::Shutdown => handle.shutdown(),
                 StopReason::Disable => handle.disable().await.unwrap(),
             }
-            // at once, not at the deadline, which would end the run too
+            // at once: nothing else ends a stalled write
             let stopped = tokio::time::timeout(Duration::from_millis(100), driver).await;
             assert_eq!(stopped.unwrap().unwrap(), RunError::Stop(expected));
         })

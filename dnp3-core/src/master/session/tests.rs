@@ -2460,6 +2460,55 @@ fn the_write_of_a_link_layer_reply_counts_as_the_last_entry() {
     );
 }
 
+// catches a master that leaves what a task left for the next entry until an owed link-layer
+// reply is written: a periodic poll whose READ completed would count its next run from the
+// entry after the reply's write, however long that took, not from the first entry after the
+// READ's callbacks
+#[test]
+fn a_periodic_poll_counts_its_next_run_from_the_entry_that_offers_an_owed_reply() {
+    let _bound = WallClockBound::new();
+    let period = Duration::from_secs(10);
+    let mut master = core_with_polls(null(), [class0_poll(period)]);
+    let mut session = master.begin_session(None);
+    send(&mut session, after(period));
+    // the READ's response, which completes it, and a link status request read with it
+    let frames = [
+        response_frames(
+            OUTSTATION,
+            &mut TransportSequence::default(),
+            &empty_response(Sequence::default()),
+        ),
+        OUTSTATION_REQUEST.to_vec(),
+    ]
+    .concat();
+    let read = after(Duration::from_secs(11));
+    let input = read_input(&mut session, read, &frames).expect("the response");
+    assert!(matches!(
+        poll_once(pin!(input.handle(read))),
+        Poll::Ready(())
+    ));
+
+    // the first entry after the READ's callbacks offers the reply, which is written 5 s later
+    let offered = after(Duration::from_secs(12));
+    let Action::Transmit { tx, .. } = session.poll(offered) else {
+        panic!("expected a reply");
+    };
+    let written = after(Duration::from_secs(17));
+    assert!(tx.written(written).is_none());
+    let Action::Input { input, .. } = session.poll(written) else {
+        panic!("the link status request was lost");
+    };
+    assert!(matches!(
+        poll_once(pin!(input.handle(written))),
+        Poll::Ready(())
+    ));
+
+    assert_eq!(
+        poll(&mut session, written),
+        Polled::Wait(Some(offered.monotonic.saturating_add(period)))
+    );
+}
+
 /// The UDP addresses of the association's outstation and of another peer
 fn udp_peers() -> (PhysAddr, PhysAddr) {
     let addr = |port| PhysAddr::from(core::net::SocketAddr::from(([127, 0, 0, 1], port)));

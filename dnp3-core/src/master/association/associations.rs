@@ -633,43 +633,28 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         self.request_queue.pop_front()
     }
 
-    /// The task the schedule has due `now`, or when the next one is
-    fn next_scheduled(&mut self, now: Now) -> Next<QueuedTask<A, S>> {
-        match next_scheduled(
-            now.monotonic,
-            &self.auto_tasks,
-            &self.config,
-            self.events_to_scan(),
-            &self.polls,
-            self.next_link_status_deadline,
-        ) {
+    /// The task the schedule has due `now`, or when the next one is: the association's automatic
+    /// tasks, then its polls, then its link status request
+    fn next_scheduled(&self, now: Now) -> Next<QueuedTask<A, S>> {
+        let now = now.monotonic;
+        let (next, time_sync_retry) =
+            self.auto_tasks
+                .next(now, &self.config, self.events_to_scan());
+        // the automatic tasks must complete before polls and link status requests
+        let next = match next {
+            Next::None => next_poll_or_keep_alive(now, &self.polls, self.next_link_status_deadline),
+            next => next,
+        };
+        // a failed time sync waiting for its retry doesn't hold up the rest of the association
+        let next = match time_sync_retry {
+            Some(retry) => next.or_not_before(retry),
+            None => next,
+        };
+        match next {
             Next::Now(task) => Next::Now(task.into_task()),
             Next::NotBefore(time) => Next::NotBefore(time),
             Next::None => Next::None,
         }
-    }
-}
-
-/// The task an association runs next, given its schedule: its automatic tasks, then its polls,
-/// then its link status request
-fn next_scheduled(
-    now: MonotonicTime,
-    auto_tasks: &TaskStates,
-    config: &AssociationConfig,
-    events_to_scan: EventClasses,
-    polls: &PollMap,
-    link_status_deadline: Option<MonotonicTime>,
-) -> Next<Scheduled> {
-    let (next, time_sync_retry) = auto_tasks.next(now, config, events_to_scan);
-    // the automatic tasks must complete before polls and link status requests
-    let next = match next {
-        Next::None => next_poll_or_keep_alive(now, polls, link_status_deadline),
-        next => next,
-    };
-    // a failed time sync waiting for its retry doesn't hold up the rest of the association
-    match time_sync_retry {
-        Some(retry) => next.or_not_before(retry),
-        None => next,
     }
 }
 

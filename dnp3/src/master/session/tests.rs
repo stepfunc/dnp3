@@ -4,9 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! The master's Tokio driver at the byte level: how it races a link-layer reply, the response
-//! timeout and a shutdown, that a ready handle queue doesn't hold up the master, and that a run of
-//! commands without acknowledgement doesn't hold up a handle message
+//! The master's Tokio driver at the byte level: that a link-layer reply whose write stalls is
+//! written whole however long that takes, unless a shutdown ends it, that a ready handle queue
+//! doesn't hold up the master, and that a run of commands without acknowledgement doesn't hold up
+//! a handle message
 
 use std::future::Future;
 use std::num::NonZeroUsize;
@@ -75,16 +76,19 @@ async fn a_request_queued_while_a_reply_stalls_follows_the_whole_reply() {
     .await;
 }
 
-// catches a driver that cuts a stalled reply short for a handle message and goes on with the
-// connection, which would leave the peer with part of the reply, or with its first bytes twice
-// once it's written again; and one that loses the response the reply's frame carried
+// catches a driver that cuts a stalled reply short, for a handle message or when the response
+// timeout passes, which the stall outlasts: going on with the connection would leave the peer
+// with part of the reply, or with its first bytes twice once it's written again, and ending it
+// would fail the READ. And one that loses the response the reply's frame carried, which was read
+// in time
 #[tokio::test(start_paused = true)]
 async fn a_stalled_ack_outlasts_a_handle_message_and_its_response_completes_the_read() {
     watchdog(async {
         let (channel, mut peer, read, driver) = stalled_ack_to_a_response().await;
         let other = channel.clone();
         let level = tokio::spawn(async move { other.get_decode_level().await });
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        // the READ's response would have timed out 5 s after it went out
+        tokio::time::sleep(Duration::from_secs(6)).await;
         assert!(!read.is_finished());
 
         let mut acks = [0; 20];
@@ -178,7 +182,7 @@ async fn a_stalled_reply_is_cancelled_by_a_shutdown() {
         let (channel, _peer, _read, driver) = stalled_ack_to_a_response().await;
         assert!(!driver.is_finished());
         channel.shutdown();
-        // at once, not at the deadline, which would end the run too
+        // at once: nothing else ends a stalled write
         let stopped = tokio::time::timeout(Duration::from_millis(100), driver).await;
         assert_eq!(
             stopped.unwrap().unwrap(),
