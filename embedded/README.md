@@ -41,7 +41,7 @@ the ST-LINK's virtual COM port at 115200 baud, and answers ping. Its points:
 | Point | Board |
 |---|---|
 | Binary input 0 | Blue user button B1, reported as soon as it changes |
-| Analog input 0 | The chip's temperature in degrees Celsius, from ADC3, reported past a 0.5 degree dead-band |
+| Analog input 0 | The chip's temperature in tenths of a degree Celsius (290 is 29.0 degrees), from ADC3, reported past a 0.5 degree dead-band |
 | Analog inputs 1 and 2 | Peak heap and stack use in bytes, reported as they grow, so a master can read them over the network |
 | Binary outputs 1 to 3 | User LEDs LD1 (green), LD2 (yellow) and LD3 (red), which latch on and off |
 

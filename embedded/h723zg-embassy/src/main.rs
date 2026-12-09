@@ -10,7 +10,7 @@
 //! the address, go to USART3, the ST-LINK's virtual COM port.
 //!
 //! Points: binary input 0 is the blue user button B1; analog input 0 is the chip's temperature in
-//! degrees Celsius, reported past a 0.5 degree dead-band; analog inputs 1 and 2 are the peak heap
+//! tenths of a degree Celsius, reported past half a degree; analog inputs 1 and 2 are the peak heap
 //! and stack use in bytes, reported as they grow; binary outputs 1 to 3 are the user LEDs LD1
 //! (green), LD2 (yellow) and LD3 (red), which latch on and off.
 
@@ -77,6 +77,8 @@ static BUTTON: Channel<CriticalSectionRawMutex, bool, 8> = Channel::new();
 const DEBOUNCE: Duration = Duration::from_millis(20);
 /// Analog inputs
 const TEMPERATURE: u16 = 0;
+/// The temperature is reported in tenths of a degree, so a master reading integers keeps a decimal
+const TEMPERATURE_SCALE: f64 = 10.0;
 const HEAP_PEAK_POINT: u16 = 1;
 const STACK_PEAK_POINT: u16 = 2;
 /// How often the analog inputs are sampled; the dead-bands decide when they're reported
@@ -192,7 +194,8 @@ async fn main(spawner: Spawner) {
     database.add(
         TEMPERATURE,
         Some(EventClass::Class2),
-        AnalogInputConfig::default().deadband(AnalogDeadband::new(0.5).unwrap()),
+        // half a degree
+        AnalogInputConfig::default().deadband(AnalogDeadband::new(5.0).unwrap()),
     );
     for index in [HEAP_PEAK_POINT, STACK_PEAK_POINT] {
         database.add(
@@ -411,7 +414,10 @@ impl Inputs {
         }
         if Instant::now() >= self.next_sample {
             let samples = [
-                (TEMPERATURE, self.thermometer.celsius().into()),
+                (
+                    TEMPERATURE,
+                    f64::from(self.thermometer.celsius()) * TEMPERATURE_SCALE,
+                ),
                 (HEAP_PEAK_POINT, heap_peak() as f64),
                 (STACK_PEAK_POINT, stack_peak() as f64),
             ];
