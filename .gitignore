@@ -8,7 +8,7 @@ dependencies.txt
 .vs
 *.iml
 
-dnp3/codegen/target
+dnp3-core/codegen/target
 
 # this is where criterion puts the benchmark report
 dnp3/target

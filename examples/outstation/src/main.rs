@@ -634,7 +634,7 @@ impl ExampleOutstationApplication {
 
 impl OutstationApplication for ExampleOutstationApplication {
     // ANCHOR: time_sync
-    fn get_application_iin(&self) -> ApplicationIin {
+    fn application_iin(&self) -> ApplicationIin {
         ApplicationIin {
             need_time: self.need_time,
             ..Default::default()
@@ -652,7 +652,7 @@ impl OutstationApplication for ExampleOutstationApplication {
     // ANCHOR: freeze
     async fn freeze_counter(
         &mut self,
-        indices: FreezeIndices,
+        indices: PointIndices,
         freeze_type: FreezeType,
         database: &mut impl DatabaseAccess,
     ) -> Result<(), RequestError> {
@@ -663,8 +663,8 @@ impl OutstationApplication for ExampleOutstationApplication {
             _ => return Err(RequestError::NotSupported),
         };
         let (start, stop) = match indices {
-            FreezeIndices::All => (0, POINT_COUNT - 1),
-            FreezeIndices::Range(start, stop) => (start, stop.min(POINT_COUNT - 1)),
+            PointIndices::All => (0, POINT_COUNT - 1),
+            PointIndices::Range(start, stop) => (start, stop.min(POINT_COUNT - 1)),
         };
         tracing::info!("freeze counters {start} to {stop} (clear: {clear})");
         database.with_database(|db| {

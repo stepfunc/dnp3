@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 use tracing::Instrument;
 
 use crate::app::{Listener, Shutdown};
-use crate::link::{LinkConfig, LinkErrorMode};
+use crate::link::LinkErrorMode;
 use crate::outstation::builder::PhysLayerKind;
 use crate::outstation::{ConnectionState, OutstationBuilder, OutstationHandle, OutstationTask};
 use crate::phys::{PhysLayer, Socket};
@@ -50,7 +50,7 @@ impl OutstationInfo {
 /// [`ServerTask`] it returns. Each outstation runs its own [`OutstationTask`].
 pub struct Server {
     tcp: TcpServer,
-    link_config: LinkConfig,
+    link_error_mode: LinkErrorMode,
     router: Router,
 }
 
@@ -116,7 +116,7 @@ impl Server {
         let no_delay = server.no_delay;
         Self {
             tcp: server,
-            link_config: LinkConfig::stream(link_error_mode),
+            link_error_mode,
             router: Router {
                 connection_id: 0,
                 no_delay,
@@ -152,7 +152,8 @@ impl Server {
         {
             return Err(FilterError);
         }
-        let (route, sender) = ServerRoute::create(listener, self.link_config, self.tcp.address());
+        let (route, sender) =
+            ServerRoute::create(listener, self.link_error_mode, self.tcp.address());
         let (handle, task) = builder.into_task(PhysLayerKind::Server(route));
         self.router.outstations.push(OutstationInfo {
             filter,
@@ -227,7 +228,7 @@ impl Router {
 
         tracing::info!("shutdown");
 
-        Shutdown
+        Shutdown::default()
     }
 
     /// The next connection, with the server's no-delay setting applied
@@ -239,7 +240,7 @@ impl Router {
         // biased, so a shutdown wins over a connection that is ready
         let (stream, addr) = tokio::select! {
             biased;
-            _ = shutdown.wait() => return Err(Shutdown),
+            _ = shutdown.wait() => return Err(Shutdown::default()),
             accepted = acceptor.accept() => accepted,
         };
         configure_no_delay(self.no_delay, &stream);
@@ -274,7 +275,7 @@ impl Router {
         let result = tokio::select! {
             biased;
             _ = shutdown.wait() => return,
-            _ = route.unavailable() => Err(Shutdown),
+            _ = route.unavailable() => Err(Shutdown::default()),
             result = Self::hand_off(&self.connection_handler, route, stream, id, addr) => result,
         };
         if result.is_err() {
@@ -300,7 +301,7 @@ impl Router {
         let Some(phys) = handler.handle(stream, addr).await else {
             return Ok(());
         };
-        route.sender.offer(NewSession::new(id, phys))
+        route.sender.offer(NewSession::new(id, addr, phys))
     }
 }
 
@@ -625,7 +626,7 @@ mod tests {
                 assert_eq!(record_type, [HANDSHAKE_RECORD]);
 
                 drop(handle);
-                let Shutdown = task.await.unwrap();
+                let Shutdown { .. } = task.await.unwrap();
                 assert!(started.elapsed() < crate::tcp::tls::TLS_HANDSHAKE_TIMEOUT);
                 assert_closed(&mut stalled).await;
                 timeline.assert_quiet();
@@ -917,7 +918,7 @@ mod tests {
             let _client = tokio::net::TcpStream::connect(addr).await.unwrap();
             assert_eq!(states.recv().await, Some(ConnectionState::Connected));
             drop(handle);
-            let Shutdown = task.await.unwrap();
+            let Shutdown { .. } = task.await.unwrap();
         })
         .await;
     }
@@ -976,7 +977,10 @@ mod tests {
     mod sessions {
         use super::*;
         use crate::tcp::accept::test_util::assert_closed;
-        use crate::util::test_support::{Timeline, MASTER_REQUEST, OUTSTATION_REPLY};
+        use crate::util::test_support::{
+            segment_frame, transport_header, Timeline, MASTER_REQUEST, MASTER_USER_DATA,
+            OUTSTATION_REPLY, OUTSTATION_USER_DATA,
+        };
         use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
         use tokio::task::JoinHandle;
 
@@ -1003,8 +1007,7 @@ mod tests {
         fn spawn_with_app(
             run: impl FnOnce(OutstationTask) -> tokio::task::JoinHandle<()>,
         ) -> Fixture {
-            let mut config = crate::util::test_support::outstation_config(1024, 1);
-            config.unsolicited = false;
+            let config = crate::util::test_support::outstation_config(1024, 1).unsolicited(false);
             let mut server = Server::new(
                 TcpServer::new("127.0.0.1:0".parse().unwrap()),
                 LinkErrorMode::Close,
@@ -1153,7 +1156,7 @@ mod tests {
             watchdog(async {
                 let mut fixture = spawn();
                 drop(fixture.server);
-                let Shutdown = fixture.server_task.await.unwrap();
+                let Shutdown { .. } = fixture.server_task.await.unwrap();
                 fixture.outstation_task.await.unwrap();
                 assert_eq!(fixture.states.now(), START);
                 fixture.states.assert_quiet();
@@ -1182,19 +1185,12 @@ mod tests {
         }
 
         fn frame(from_master: bool, seq: u8, app: &[u8]) -> Vec<u8> {
-            use crate::link::header::{AnyAddress, Header};
-            use crate::link::test_data;
-            let (dest, src) = if from_master {
-                (1024u16, 1u16)
+            let (control, dest, src) = if from_master {
+                (MASTER_USER_DATA, 1024, 1)
             } else {
-                (1u16, 1024u16)
+                (OUTSTATION_USER_DATA, 1, 1024)
             };
-            let header = Header::unconfirmed_user_data(
-                from_master,
-                AnyAddress::from(dest),
-                AnyAddress::from(src),
-            );
-            test_data::data_frame(header, test_data::segment(true, true, seq), app)
+            segment_frame(control, dest, src, transport_header(true, true, seq), app)
         }
 
         fn write_attr_frame() -> Vec<u8> {
@@ -1392,9 +1388,7 @@ mod tests {
 
         /// outstation 1024, which sends nothing until it is asked
         fn quiet_outstation_1024() -> OutstationConfig {
-            let mut config = test_support::outstation_config(1024, 1);
-            config.unsolicited = false;
-            config
+            test_support::outstation_config(1024, 1).unsolicited(false)
         }
 
         // catches a server that drops the newest connection, or queues every one, while its
@@ -1478,7 +1472,7 @@ mod tests {
             watchdog(async {
                 let fixture = spawn();
                 fixture.server.shutdown();
-                let Shutdown = fixture.server_task.await.unwrap();
+                let Shutdown { .. } = fixture.server_task.await.unwrap();
                 fixture.outstation_task.await.unwrap();
             })
             .await;

@@ -16,9 +16,7 @@ use tracing::Instrument;
 
 use crate::app::{Shutdown, Timeout};
 use crate::decode::PhysDecodeLevel;
-use crate::link;
-use crate::link::parser::LinkIdentity;
-use crate::link::{LinkConfig, LinkErrorMode};
+use crate::link::LinkErrorMode;
 use crate::master::session::task::MasterTask;
 use crate::master::{MasterApplication, MasterChannel, MasterChannelConfig};
 use crate::phys::{PhysLayer, Socket};
@@ -26,9 +24,9 @@ use crate::session::wait_for_enabled;
 use crate::tcp::accept::{Acceptor, Listen};
 use crate::tcp::no_delay::configure_no_delay;
 use crate::tcp::{ServerHandle, TcpServer};
-use crate::transport::real::reader::ReceiveConfig;
 use crate::util::lifecycle::{Enabled, RunError};
 use crate::util::shutdown::ShutdownListener;
+use dnp3_core::driver::LinkIdentity;
 
 /// Configuration that controls how the server performs remote link identification
 #[derive(Copy, Clone, Debug)]
@@ -158,9 +156,9 @@ impl MasterServerTask {
         let task = self.into_accept_task(handler);
         async move {
             tracing::info!("accepting connections");
-            let Shutdown = task.run().await;
+            let shutdown = task.run().await;
             tracing::info!("shutdown");
-            Shutdown
+            shutdown
         }
         .instrument(span)
     }
@@ -367,7 +365,7 @@ impl<A: MasterApplication> AcceptedSession<A> {
     }
 }
 
-type LinkIdResult = std::io::Result<(PhysLayer, SocketAddr, Identified)>;
+type LinkIdResult = std::io::Result<(PhysLayer, SocketAddr, LinkIdentity)>;
 
 struct AcceptTask<C: ConnectionHandler, L: Listen> {
     conn_id: u64,
@@ -412,7 +410,7 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
             loop {
                 match self.next_event().await {
                     Ok(event) => self.process_event(event).await,
-                    Err(Shutdown) => return Shutdown,
+                    Err(shutdown) => return shutdown,
                 }
             }
         }
@@ -454,7 +452,7 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
         tokio::select! {
             biased;
             _ = self.shutdown_listener.wait() => {
-                Err(Shutdown)
+                Err(Shutdown::default())
             }
             // reaping first frees slots, and can't starve accepts since the tasks are bounded
             Some(res) = self.link_id_tasks.join_next(), if !self.link_id_tasks.is_empty() => {
@@ -469,19 +467,23 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
         }
     }
 
-    async fn handle_link_identity(&mut self, phys: PhysLayer, addr: SocketAddr, id: Identified) {
-        let identity = id.identity;
+    async fn handle_link_identity(
+        &mut self,
+        phys: PhysLayer,
+        addr: SocketAddr,
+        identity: LinkIdentity,
+    ) {
         match self
             .handler
-            .accept_link_id(addr, identity.source, identity.destination)
+            .accept_link_id(addr, identity.source(), identity.destination())
             .await
         {
-            Ok(x) => self.start_session(phys, addr, x, Some(id)),
+            Ok(x) => self.start_session(phys, addr, x, Some(identity)),
             Err(Reject) => {
                 tracing::warn!(
                     "Dropping connection from {addr:?} with source = {} and destination = {}",
-                    identity.source,
-                    identity.destination
+                    identity.source(),
+                    identity.destination()
                 );
             }
         }
@@ -502,21 +504,22 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
     }
 
     /// Hand the session, disabled, and the channel that controls it to the handler, with the
-    /// link identity and the header it was read from, if the connection was identified
+    /// link identity, if the connection was identified
     fn start_session(
         &mut self,
         phys: PhysLayer,
         addr: SocketAddr,
         accept: AcceptConfig,
-        link_id: Option<Identified>,
+        link_id: Option<LinkIdentity>,
     ) {
         let conn_id = self.next_conn_id();
-        let header = link_id.map(|id| id.header);
-        let (session, channel) = AcceptedSession::create(phys, addr, conn_id, accept, header);
-        match link_id.map(|id| id.identity) {
-            Some(id) => {
+        // the session takes the identity, so its addresses are read first
+        let addresses = link_id.as_ref().map(|id| (id.source(), id.destination()));
+        let (session, channel) = AcceptedSession::create(phys, addr, conn_id, accept, link_id);
+        match addresses {
+            Some((source, destination)) => {
                 self.handler
-                    .start_with_link_id(channel, session, addr, id.source, id.destination)
+                    .start_with_link_id(channel, session, addr, source, destination)
             }
             None => self.handler.start(channel, session, addr),
         }
@@ -524,16 +527,16 @@ impl<C: ConnectionHandler, L: Listen> AcceptTask<C, L> {
 }
 
 impl<A: MasterApplication> AcceptedSession<A> {
-    /// The session, disabled, which starts with the link `header` that identified its connection,
-    /// if any, and the channel that controls it
+    /// The session, disabled, which starts with the link `identity` of its connection, if any,
+    /// and the channel that controls it
     fn create(
         phys: PhysLayer,
         addr: SocketAddr,
         conn_id: u64,
         accept: AcceptConfig,
-        header: Option<HeaderBytes>,
+        identity: Option<LinkIdentity>,
     ) -> (Self, MasterChannel<A>) {
-        let (task, channel) = SessionTask::create(phys, accept, header);
+        let (task, channel) = SessionTask::create(phys, accept, identity);
         let span = tracing::info_span!("master-session", remote = ?addr, conn = conn_id);
         (Self { task, span }, channel)
     }
@@ -543,23 +546,22 @@ impl<A: MasterApplication> AcceptedSession<A> {
 struct SessionTask<A: MasterApplication> {
     phys: PhysLayer,
     session: MasterTask<A>,
-    /// the link header that identified the connection, which the session processes first
-    header: Option<HeaderBytes>,
+    /// the link identity of the connection, whose header the session processes first
+    identity: Option<LinkIdentity>,
 }
 
 impl<A: MasterApplication> SessionTask<A> {
     fn create(
         phys: PhysLayer,
         accept: AcceptConfig,
-        header: Option<HeaderBytes>,
+        identity: Option<LinkIdentity>,
     ) -> (Self, MasterChannel<A>) {
         let (channel, rx) = MasterChannel::create(accept.config.request_queue_size);
-        let receive = ReceiveConfig::stream(LinkConfig::stream(accept.link_error_mode));
-        let task = MasterTask::new(Enabled::No, receive, accept.config, rx);
+        let task = MasterTask::new(Enabled::No, accept.link_error_mode, accept.config, rx);
         let task = Self {
             phys,
             session: task,
-            header,
+            identity,
         };
         (task, channel)
     }
@@ -572,7 +574,6 @@ impl<A: MasterApplication> SessionTask<A> {
     fn run(mut self) -> impl Future<Output = ()> {
         async move {
             let result = self.serve().await;
-            // the queue drains before anything that can reach user code, including the log below
             self.session.finish().await;
             if let Some(err) = result {
                 tracing::info!("closing: {err}");
@@ -583,19 +584,15 @@ impl<A: MasterApplication> SessionTask<A> {
     /// Wait to be enabled, then run the session. Returns nothing if shut down while waiting.
     async fn serve(&mut self) -> Option<RunError> {
         wait_for_enabled(&mut self.session).await.ok()?;
-        let header = self.header.take();
-        Some(self.session.run(&mut self.phys, header).await)
+        let identity = self.identity.take();
+        Some(self.session.run(&mut self.phys, identity).await)
     }
 }
 
-type HeaderBytes = [u8; link::constant::LINK_HEADER_LENGTH];
+/// The length of the link header that identifies a connection
+const LINK_HEADER_LENGTH: usize = 10;
 
-/// The link identity of a connection, and the header it was read from
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-struct Identified {
-    identity: LinkIdentity,
-    header: HeaderBytes,
-}
+type HeaderBytes = [u8; LINK_HEADER_LENGTH];
 
 /// Spawn a task to identify the remote link layer, outside the generic `AcceptTask`, which would
 /// otherwise compile it again for each handler
@@ -627,7 +624,7 @@ async fn identify_or_timeout(
     layer: &mut PhysLayer,
     decode_level: PhysDecodeLevel,
     timeout: Duration,
-) -> std::io::Result<Identified> {
+) -> std::io::Result<LinkIdentity> {
     match tokio::time::timeout(timeout, read_link_identity(layer, decode_level)).await {
         Ok(Ok(id)) => Ok(id),
         Ok(Err(err)) => Err(std::io::Error::other(err)),
@@ -638,12 +635,12 @@ async fn identify_or_timeout(
 async fn read_link_identity(
     layer: &mut PhysLayer,
     decode_level: PhysDecodeLevel,
-) -> std::io::Result<Identified> {
+) -> std::io::Result<LinkIdentity> {
     async fn read_header(
         layer: &mut PhysLayer,
         decode_level: PhysDecodeLevel,
     ) -> std::io::Result<HeaderBytes> {
-        let mut header = [0; link::constant::LINK_HEADER_LENGTH];
+        let mut header = [0; LINK_HEADER_LENGTH];
         let mut count = 0;
         loop {
             let remaining = header
@@ -651,40 +648,32 @@ async fn read_link_identity(
                 .ok_or_else(|| std::io::Error::other("link header overrun"))?;
             let (num, _) = layer.read(remaining, decode_level).await?;
             count = count.saturating_add(num);
-            if count == link::constant::LINK_HEADER_LENGTH {
+            if count == LINK_HEADER_LENGTH {
                 return Ok(header);
             }
         }
     }
 
     let header = read_header(layer, decode_level).await?;
-    let identity = LinkIdentity::from_header(&header)
-        .map_err(|err| std::io::Error::new(ErrorKind::InvalidData, err.to_string()))?;
-    Ok(Identified { identity, header })
+    LinkIdentity::from_header(&header)
+        .map_err(|err| std::io::Error::new(ErrorKind::InvalidData, err.to_string()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::link::constant::LINK_HEADER_LENGTH;
-    use crate::link::header::{AnyAddress, ControlField, Header};
+    use crate::app::Shutdown;
     use crate::link::EndpointAddress;
-    use crate::link::{test_data, LinkRole};
-    use crate::master::error::AssociationErrorKind;
-    use crate::master::test_fixtures::{null, NullHandler};
-    use crate::master::AssociationConfig;
+    use crate::master::tests::harness::link::{fragment, request_segment, MASTER, OUTSTATION};
+    use crate::master::{AssociationError, TaskErrorKind};
     use crate::tcp::accept::test_util::{
         assert_closed, expect_attempt_gaps, Fault, FaultyListener, LOOPBACK, RESET, UNKNOWN,
     };
     use crate::tcp::accept::ACCEPT_ERROR_DELAY;
-    use crate::transport::real::sequence::Sequence;
-    use crate::transport::real::writer::fragment_frames;
     use crate::util::test_support::{
-        watchdog, MASTER_REPLY, NULL_UNSOLICITED_HEADER, OUTSTATION_REQUEST,
+        link_frame, null, quiet, watchdog, NullHandler, MASTER_REPLY, NULL_UNSOLICITED_HEADER,
+        OUTSTATION_REQUEST,
     };
-
-    const MASTER: EndpointAddress = EndpointAddress::raw(1);
-    const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
 
     /// a frame without data from outstation 1024 to master 1, or the other way, with `control`
     fn header_only(from_master: bool, control: u8) -> Vec<u8> {
@@ -693,11 +682,7 @@ mod tests {
         } else {
             (0, MASTER, OUTSTATION)
         };
-        test_data::header_only(Header::new(
-            ControlField::from(dir | control),
-            AnyAddress::from(destination.raw_value()),
-            AnyAddress::from(source.raw_value()),
-        ))
+        link_frame(dir | control, destination, source, &[])
     }
 
     /// the outstation resets the link, which the master acknowledges
@@ -711,28 +696,12 @@ mod tests {
 
     /// a frame carrying a null unsolicited response with sequence 0 and CON
     fn null_unsolicited_with_con() -> Vec<u8> {
-        let role = LinkRole::Outstation {
-            self_address: false,
-        };
-        let fragment = [0xF0, 0x82, 0x00, 0x00];
-        fragment_frames(
-            role,
-            OUTSTATION,
-            MASTER,
-            &mut Sequence::default(),
-            &fragment,
-        )
+        fragment(OUTSTATION, &[0xF0, 0x82, 0x00, 0x00])
     }
 
     /// the master's confirm of [`null_unsolicited_with_con`], its first frame
     fn unsolicited_confirm() -> Vec<u8> {
-        fragment_frames(
-            LinkRole::Master,
-            MASTER,
-            OUTSTATION,
-            &mut Sequence::default(),
-            &[0xD0, 0x00],
-        )
+        request_segment(OUTSTATION, true, true, 0, &[0xD0, 0x00])
     }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
@@ -932,9 +901,6 @@ mod tests {
     /// A class 0 READ's result on a session accepted with `parse_zero_length_strings` set to
     /// `parse`, answered with a zero-length octet string
     async fn read_zero_length_string(parse: bool) -> Result<(), crate::master::TaskError> {
-        use crate::link::header::{AnyAddress, Header};
-        use crate::link::test_data::{data_frame, segment};
-
         let (io, mut io_handle) = sfio_tokio_mock_io::mock();
         let master = crate::master::MasterConfig::new(EndpointAddress::try_new(1).unwrap())
             .parse_zero_length_strings(parse);
@@ -945,11 +911,7 @@ mod tests {
         tokio::spawn(session.run());
 
         let association = channel
-            .add_association(
-                EndpointAddress::try_new(1024).unwrap(),
-                AssociationConfig::quiet(),
-                null(),
-            )
+            .add_association(EndpointAddress::try_new(1024).unwrap(), quiet(), null())
             .await
             .unwrap();
         channel.enable().await.unwrap();
@@ -964,25 +926,22 @@ mod tests {
         ));
 
         // a response with sequence 0, holding g110v0 with indexes 0 to 0
-        let header =
-            Header::unconfirmed_user_data(false, AnyAddress::from(1), AnyAddress::from(1024));
-        let fragment = [0xC0, 0x81, 0x00, 0x00, 110, 0, 0x00, 0, 0];
-        io_handle.read(&data_frame(header, segment(true, true, 0), &fragment));
+        let response = [0xC0, 0x81, 0x00, 0x00, 110, 0, 0x00, 0, 0];
+        io_handle.read(&fragment(OUTSTATION, &response));
         read.await.unwrap()
     }
 
     // catches an accepted session that parses as the process-wide setting says instead of as its
-    // accept config does
+    // accept config does. Which parse error fails the read is the core's to check
     #[tokio::test]
     async fn an_accepted_session_parses_zero_length_strings_as_its_config_says() {
         watchdog(async {
             assert_eq!(read_zero_length_string(true).await, Ok(()));
             assert_eq!(
-                read_zero_length_string(false).await,
-                Err(crate::master::error::TaskErrorKind::MalformedResponse(
-                    crate::app::ObjectParseError::ZeroLengthOctetData
-                )
-                .into())
+                read_zero_length_string(false)
+                    .await
+                    .map_err(|err| err.kind()),
+                Err(TaskErrorKind::BadResponse)
             );
         })
         .await;
@@ -1067,11 +1026,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let association = channel
-                .add_association(
-                    EndpointAddress::raw(1024),
-                    AssociationConfig::quiet(),
-                    null(),
-                )
+                .add_association(EndpointAddress::try_new(1024).unwrap(), quiet(), null())
                 .await
                 .unwrap();
             self.association = Some(association);
@@ -1156,7 +1111,9 @@ mod tests {
         let mut fixture = Fixture::new(true).await;
         fixture.expect_event(Event::Accept).await;
         let frame = null_unsolicited_with_con();
-        let (header, body) = frame.split_at_checked(LINK_HEADER_LENGTH).unwrap();
+        let (header, body) = frame
+            .split_at_checked(NULL_UNSOLICITED_HEADER.len())
+            .unwrap();
         assert_eq!(header, NULL_UNSOLICITED_HEADER);
         fixture.stream.write_all(header).await.unwrap();
         fixture.expect_event(Event::AcceptLinkId(1024, 1)).await;
@@ -1178,7 +1135,7 @@ mod tests {
 
     /// identifies the link on a pipe while the peer writes `parts`, pausing after each one, then
     /// closes its end
-    async fn identify_from(parts: &[&[u8]]) -> (std::io::Result<Identified>, PhysLayer) {
+    async fn identify_from(parts: &[&[u8]]) -> (std::io::Result<LinkIdentity>, PhysLayer) {
         let (mut peer, stream) = tokio::io::duplex(64);
         let mut phys = PhysLayer::duplex(stream);
         let write = async move {
@@ -1194,24 +1151,20 @@ mod tests {
         (result, phys)
     }
 
+    /// The source and destination an identity holds, the fields the server reads from it
+    fn addresses(identity: LinkIdentity) -> (u16, u16) {
+        (identity.source(), identity.destination())
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_header_split_across_reads_is_identified_like_one_read() {
         watchdog(async {
             let (whole, _) = identify_from(&[&OUTSTATION_REQUEST]).await;
             let (split, _) =
                 identify_from(&[&OUTSTATION_REQUEST[..4], &OUTSTATION_REQUEST[4..]]).await;
-            let whole = whole.unwrap();
-            assert_eq!(
-                whole,
-                Identified {
-                    identity: LinkIdentity {
-                        source: 1024,
-                        destination: 1,
-                    },
-                    header: OUTSTATION_REQUEST,
-                }
-            );
-            assert_eq!(split.unwrap(), whole);
+            let whole = addresses(whole.unwrap());
+            assert_eq!(whole, (1024, 1));
+            assert_eq!(addresses(split.unwrap()), whole);
         })
         .await;
     }
@@ -1231,7 +1184,7 @@ mod tests {
             let trailing = [0xAA, 0xBB, 0xCC];
             let (result, mut phys) =
                 identify_from(&[&[OUTSTATION_REQUEST.as_slice(), &trailing].concat()]).await;
-            assert_eq!(result.unwrap().header, OUTSTATION_REQUEST);
+            assert_eq!(addresses(result.unwrap()), (1024, 1));
             let mut buffer = [0; 16];
             let (count, _) = phys
                 .read(&mut buffer, PhysDecodeLevel::Nothing)
@@ -1384,7 +1337,7 @@ mod tests {
             let (listener, _peers) = FaultyListener::new(&[]);
             let server = FaultyServer::spawn(listener, false);
             server.handle.shutdown();
-            let Shutdown = server.task.await.unwrap();
+            let Shutdown { .. } = server.task.await.unwrap();
         })
         .await;
     }
@@ -1537,7 +1490,7 @@ mod tests {
             assert_eq!(server.events.recv().await, Some(Event::Accept));
 
             drop(server.handle);
-            let Shutdown = server.task.await.unwrap();
+            let Shutdown { .. } = server.task.await.unwrap();
             assert_closed(&mut first).await;
             assert_closed(&mut second).await;
             // closed by the shutdown, not by the identification timeout
@@ -1564,7 +1517,10 @@ mod tests {
             drop(first);
             // the session has seen the connection close
             tokio::time::sleep(Duration::from_millis(1)).await;
-            assert!(matches!(channel.get_decode_level().await, Err(Shutdown)));
+            assert!(matches!(
+                channel.get_decode_level().await,
+                Err(Shutdown { .. })
+            ));
 
             let (mut second, _) = peers.connect(LOOPBACK);
             assert_eq!(server.events.recv().await, Some(Event::Accept));
@@ -1590,13 +1546,12 @@ mod tests {
 
             assert_closed(&mut peer).await;
             let added = channel
-                .add_association(
-                    EndpointAddress::raw(1024),
-                    AssociationConfig::quiet(),
-                    null(),
-                )
+                .add_association(EndpointAddress::try_new(1024).unwrap(), quiet(), null())
                 .await;
-            assert_eq!(added.unwrap_err(), AssociationErrorKind::Shutdown.into());
+            assert_eq!(
+                added.unwrap_err(),
+                AssociationError::from(Shutdown::default())
+            );
         })
         .await;
     }

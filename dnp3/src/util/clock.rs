@@ -4,95 +4,21 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use core::time::Duration;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
-use crate::app::Timestamp;
+use dnp3_core::app::Timestamp;
+use dnp3_core::driver::{MonotonicTime, Now};
 
-/// Monotonic, runtime-independent point in time measured from a clock's epoch.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct MonotonicTime(Duration);
-
-impl MonotonicTime {
-    /// Construct a monotonic time at `elapsed` since the clock's epoch.
-    pub(crate) const fn from_elapsed(elapsed: Duration) -> Self {
-        Self(elapsed)
-    }
-
-    /// The time elapsed since the clock's epoch, so a driver can sleep against the same epoch
-    pub(crate) const fn to_elapsed(self) -> Duration {
-        self.0
-    }
-
-    /// Add `duration`, or `None` if the result can't be represented.
-    pub(crate) fn checked_add(self, duration: Duration) -> Option<Self> {
-        self.0.checked_add(duration).map(Self)
-    }
-
-    /// Add `duration`, saturating at [`Duration::MAX`] instead of overflowing.
-    pub(crate) fn saturating_add(self, duration: Duration) -> Self {
-        Self(self.0.saturating_add(duration))
-    }
-
-    /// Duration elapsed since `earlier`, or `None` if `self < earlier`.
-    pub(crate) fn checked_duration_since(self, earlier: Self) -> Option<Duration> {
-        self.0.checked_sub(earlier.0)
-    }
-
-    /// Duration elapsed since `earlier`, or [`Duration::ZERO`] if `self <= earlier`.
-    pub(crate) fn saturating_duration_since(self, earlier: Self) -> Duration {
-        self.0.saturating_sub(earlier.0)
-    }
-}
-
-/// A clock read once for an operation: its monotonic time, and its wall time, which a master's
-/// time sync uses
-#[derive(Copy, Clone, Debug)]
-pub(crate) struct Now {
-    pub(crate) monotonic: MonotonicTime,
-    pub(crate) wall: Option<Timestamp>,
-}
-
-impl Now {
-    /// Read `clock`
-    pub(crate) fn read<C: MonotonicClock>(clock: &C) -> Self {
-        Self {
-            monotonic: clock.now(),
-            wall: clock.wall_time(),
-        }
-    }
-}
-
-/// Monotonic time source for protocol state machines.
-pub(crate) trait MonotonicClock {
-    /// Current monotonic time.
-    fn now(&self) -> MonotonicTime;
-
-    /// The wall-clock time a master synchronizes outstations to, or `None` if this clock has none
-    fn wall_time(&self) -> Option<Timestamp> {
-        None
-    }
-}
-
-// a method left to its default would ignore the borrowed clock's own, such as its wall time
-#[deny(clippy::missing_trait_methods)]
-impl<C: MonotonicClock + ?Sized> MonotonicClock for &C {
-    fn now(&self) -> MonotonicTime {
-        (**self).now()
-    }
-
-    fn wall_time(&self) -> Option<Timestamp> {
-        (**self).wall_time()
-    }
-}
-
-/// [`MonotonicClock`] backed by [`tokio::time::Instant`], capturing its epoch once at creation.
+/// Monotonic clock backed by [`tokio::time::Instant`], capturing its epoch once at creation.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct TokioClock {
     epoch: tokio::time::Instant,
 }
 
 impl TokioClock {
+    /// The time a clock tells when it's created
+    pub(crate) const START: MonotonicTime = MonotonicTime::from_elapsed(Duration::ZERO);
+
     /// Capture the current Tokio instant as the epoch for this clock.
     pub(crate) fn new() -> Self {
         Self {
@@ -104,81 +30,53 @@ impl TokioClock {
         MonotonicTime::from_elapsed(instant.saturating_duration_since(self.epoch))
     }
 
-    /// Convert a [`MonotonicTime`] into a [`tokio::time::Instant`] sleep deadline.
-    ///
-    /// A deadline that has passed keeps its own instant: Tokio rounds a sleep up to the next
-    /// millisecond, so a sleep until `now` could keep losing a select to other ready events, where
-    /// a sleep until a past instant is ready at once. A future deadline clamps excessively large
-    /// delays so it can always be represented.
-    pub(crate) fn to_tokio_instant(self, target: MonotonicTime) -> tokio::time::Instant {
-        let now = tokio::time::Instant::now();
-        let remaining = target.saturating_duration_since(self.elapsed(now));
-        if remaining.is_zero() {
-            return self.epoch.checked_add(target.to_elapsed()).unwrap_or(now);
-        }
-        crate::util::deadline::deadline(now, remaining)
-    }
-
-    /// Sleep until `deadline`, or stay pending forever when `deadline` is `None`.
+    /// Sleep until `deadline`, or stay pending forever when `deadline` is `None`. A deadline
+    /// already reached returns at once, without a sleep: Tokio rounds one up to its next
+    /// millisecond, so a core waiting until the time it was polled at would wait a tick. One too
+    /// far ahead to represent is clamped
     pub(crate) async fn sleep_until(self, deadline: Option<MonotonicTime>) {
-        match deadline {
-            Some(target) => tokio::time::sleep_until(self.to_tokio_instant(target)).await,
-            None => std::future::pending().await,
+        let Some(target) = deadline else {
+            return std::future::pending().await;
+        };
+        let now = tokio::time::Instant::now();
+        let remaining = target
+            .to_elapsed()
+            .saturating_sub(self.elapsed(now).to_elapsed());
+        if !remaining.is_zero() {
+            tokio::time::sleep_until(crate::util::deadline::deadline(now, remaining)).await;
         }
     }
 }
 
-impl MonotonicClock for TokioClock {
-    fn now(&self) -> MonotonicTime {
+impl TokioClock {
+    /// The current monotonic time
+    pub(crate) fn now(&self) -> MonotonicTime {
         self.elapsed(tokio::time::Instant::now())
     }
 
     /// The system time, or `None` if it can't be represented as a timestamp
-    fn wall_time(&self) -> Option<Timestamp> {
+    pub(crate) fn wall_time(&self) -> Option<Timestamp> {
         Timestamp::try_from_system_time(SystemTime::now())
+    }
+
+    /// Read the clock: its monotonic time and the system time
+    pub(crate) fn read(&self) -> Now {
+        Now::new(self.now(), self.wall_time())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use dnp3_core::app::Timestamp;
+    use dnp3_core::driver::MonotonicTime;
 
-    #[test]
-    fn monotonic_time_ordering_and_arithmetic() {
-        let t0 = MonotonicTime::from_elapsed(Duration::ZERO);
-        let t1 = t0.saturating_add(Duration::from_secs(5));
-        let t2 = t1.saturating_add(Duration::from_millis(250));
+    use crate::util::clock::TokioClock;
+    use crate::util::test_support::poll_once;
 
-        assert!(t0 < t1);
-        assert!(t1 < t2);
-        assert_eq!(t1.checked_duration_since(t0), Some(Duration::from_secs(5)));
-        assert_eq!(
-            t2.checked_duration_since(t1),
-            Some(Duration::from_millis(250))
-        );
-        assert_eq!(t1.checked_duration_since(t1), Some(Duration::ZERO));
-        assert_eq!(t0.checked_duration_since(t1), None);
+    use std::pin::pin;
+    use std::time::Duration;
 
-        assert_eq!(
-            t2.saturating_duration_since(t0),
-            Duration::from_millis(5250)
-        );
-        assert_eq!(t0.saturating_duration_since(t2), Duration::ZERO);
-    }
-
-    #[test]
-    fn monotonic_time_saturates_at_duration_max() {
-        let max = MonotonicTime::from_elapsed(Duration::MAX);
-        let t = MonotonicTime::from_elapsed(Duration::from_secs(10));
-
-        assert_eq!(t.saturating_add(Duration::MAX), max);
-        assert_eq!(max.saturating_add(Duration::from_nanos(1)), max);
-        assert_eq!(max.checked_duration_since(max), Some(Duration::ZERO));
-        assert_eq!(
-            max.checked_duration_since(t),
-            Duration::MAX.checked_sub(Duration::from_secs(10))
-        );
-    }
+    use crate::util::clock::SystemTime;
 
     #[tokio::test(start_paused = true)]
     async fn tokio_clock_advances_monotonically_from_epoch() {
@@ -191,12 +89,6 @@ mod tests {
             MonotonicTime::from_elapsed(Duration::from_secs(12))
         );
 
-        let clock_ref: &dyn MonotonicClock = &clock;
-        assert_eq!(
-            clock_ref.now(),
-            MonotonicTime::from_elapsed(Duration::from_secs(12))
-        );
-
         tokio::time::advance(Duration::from_millis(345)).await;
         assert_eq!(
             clock.now(),
@@ -204,51 +96,60 @@ mod tests {
         );
     }
 
+    // catches a sleep that ends before or after a deadline still ahead, and one that sleeps for
+    // a deadline that passed
     #[tokio::test(start_paused = true)]
-    async fn tokio_clock_converts_and_clamps_deadlines() {
+    async fn sleeps_until_a_deadline_ahead_and_not_at_all_for_one_that_passed() {
         let clock = TokioClock::new();
         tokio::time::advance(Duration::from_secs(10)).await;
-
-        let tokio_now = tokio::time::Instant::now();
         let now = clock.now();
 
-        // ordinary future deadline
-        let delay = Duration::from_secs(5);
-        assert_eq!(
-            clock.to_tokio_instant(now.saturating_add(delay)),
-            tokio_now.checked_add(delay).unwrap()
-        );
+        let passed = MonotonicTime::from_elapsed(Duration::from_secs(3));
+        clock.sleep_until(Some(passed)).await;
+        assert_eq!(clock.now(), now);
 
-        // past and current deadlines keep their own instant
-        let epoch = tokio_now.checked_sub(Duration::from_secs(10)).unwrap();
-        assert_eq!(
-            clock.to_tokio_instant(MonotonicTime::from_elapsed(Duration::from_secs(3))),
-            epoch.checked_add(Duration::from_secs(3)).unwrap()
-        );
-        assert_eq!(clock.to_tokio_instant(now), tokio_now);
-
-        // Duration::MAX saturates and clamps without panicking
-        let max_target = now.saturating_add(Duration::MAX);
-        assert_eq!(
-            clock.to_tokio_instant(max_target),
-            crate::util::deadline::deadline(tokio_now, Duration::MAX)
-        );
+        let ahead = MonotonicTime::from_elapsed(Duration::from_secs(15));
+        clock.sleep_until(Some(ahead)).await;
+        assert_eq!(clock.now(), ahead);
     }
 
+    // catches a sleep whose deadline is counted from the clock's start once the clock has run
+    // for longer than the longest delay a sleep is given, which would clamp it
     #[tokio::test(start_paused = true)]
-    async fn tokio_clock_handles_deadlines_past_max_delay_uptime() {
+    async fn sleeps_until_a_deadline_ahead_on_a_clock_older_than_the_longest_delay() {
         let clock = TokioClock::new();
-        // advance past the 30-year clamp window in deadline.rs
+        // past the 30-year clamp in deadline.rs
         tokio::time::advance(Duration::from_secs(1_000_000_000)).await;
-
-        let tokio_now = tokio::time::Instant::now();
         let delay = Duration::from_secs(5);
-        let target = clock.now().saturating_add(delay);
+        let ahead = MonotonicTime::from_elapsed(clock.now().to_elapsed().saturating_add(delay));
 
-        assert_eq!(
-            clock.to_tokio_instant(target),
-            tokio_now.checked_add(delay).unwrap()
-        );
+        clock.sleep_until(Some(ahead)).await;
+
+        assert_eq!(clock.now(), ahead);
+    }
+
+    // catches a deadline too far ahead to represent that is given to Tokio as it is, which
+    // panics
+    #[tokio::test(start_paused = true)]
+    async fn a_deadline_too_far_ahead_to_represent_is_slept_until_without_a_panic() {
+        let clock = TokioClock::new();
+        let far = MonotonicTime::from_elapsed(Duration::MAX);
+
+        assert!(poll_once(pin!(clock.sleep_until(Some(far)))).is_pending());
+    }
+
+    // catches a sleep until a deadline already reached that is given to Tokio, which rounds it
+    // up to its next millisecond: a core that waits until the time it was polled at, to be
+    // polled again at once, would wait a tick each time
+    #[tokio::test(start_paused = true)]
+    async fn sleeping_until_a_deadline_already_reached_takes_no_time() {
+        let clock = TokioClock::new();
+        tokio::time::advance(Duration::from_micros(250)).await;
+        let now = clock.now();
+
+        clock.sleep_until(Some(now)).await;
+
+        assert_eq!(clock.now(), now);
     }
 
     // catches a Tokio clock without the system time, which fails every time sync of the master

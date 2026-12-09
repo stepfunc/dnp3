@@ -16,9 +16,6 @@ use dnp3::app::{
     Timeout, TimeoutRangeError, Timestamp,
 };
 use dnp3::ffi::requests;
-use dnp3::ffi::{
-    AssociationErrorClass, CommandErrorClass, PollErrorClass, TaskErrorClass, TimeSyncErrorClass,
-};
 use dnp3::link::{EndpointAddress, SpecialAddressError};
 use dnp3::master::*;
 use dnp3::tcp::ClientState;
@@ -494,7 +491,10 @@ pub(crate) unsafe fn association_config_set_max_queued_user_requests(
     instance: *mut crate::AssociationConfig,
     value: u16,
 ) -> Result<(), ParamError> {
-    Config::update(instance, |x| x.max_queued_user_requests(value.into()))
+    // a limit of 0 can't be represented, so it's clamped to 1, as the channel's request queue
+    // size is
+    let value = NonZeroUsize::new(value.into()).unwrap_or(NonZeroUsize::MIN);
+    Config::update(instance, |x| x.max_queued_user_requests(value))
 }
 
 impl From<TimeoutRangeError> for ffi::ParamError {
@@ -685,22 +685,26 @@ pub(crate) unsafe fn master_channel_operate_no_ack(
 
 impl From<CommandError> for ffi::CommandError {
     fn from(value: CommandError) -> Self {
-        match CommandErrorClass::from(value) {
-            CommandErrorClass::Task(err) => err.into(),
-            CommandErrorClass::BadStatus => Self::BadStatus,
-            CommandErrorClass::HeaderMismatch => Self::HeaderMismatch,
+        match value.kind() {
+            CommandErrorKind::Task(err) => err.into(),
+            CommandErrorKind::BadStatus(_) => Self::BadStatus,
+            CommandErrorKind::HeaderMismatch => Self::HeaderMismatch,
+            // a kind added before the bindings have a value for it
+            _ => Self::NoConnection,
         }
     }
 }
 
 impl From<TimeSyncError> for ffi::TimeSyncError {
     fn from(err: TimeSyncError) -> Self {
-        match TimeSyncErrorClass::from(err) {
-            TimeSyncErrorClass::Task(err) => err.into(),
-            TimeSyncErrorClass::ClockRollback => Self::ClockRollback,
-            TimeSyncErrorClass::BadOutstationTimeDelay => Self::BadOutstationTimeDelay,
-            TimeSyncErrorClass::Overflow => Self::Overflow,
-            TimeSyncErrorClass::StillNeedsTime => Self::StillNeedsTime,
+        match err.kind() {
+            TimeSyncErrorKind::Task(err) => err.into(),
+            TimeSyncErrorKind::ClockRollback => Self::ClockRollback,
+            TimeSyncErrorKind::BadOutstationTimeDelay => Self::BadOutstationTimeDelay,
+            TimeSyncErrorKind::Overflow => Self::Overflow,
+            TimeSyncErrorKind::StillNeedsTime => Self::StillNeedsTime,
+            // a kind added before the bindings have a value for it
+            _ => Self::NoConnection,
         }
     }
 }
@@ -907,14 +911,11 @@ pub(crate) unsafe fn master_channel_open_file(
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(association.address)?;
     let file_name = file_name.to_str()?.to_string();
-    let request = requests::OpenFileRequest {
-        file_name,
-        auth_key: AuthKey::new(auth_key),
-        permissions: permissions.into(),
-        file_size,
-        file_mode: file_mode.into(),
-        max_block_size,
-    };
+    let request = requests::OpenFileRequest::new(file_name, open_mode(file_mode))
+        .auth_key(AuthKey::new(auth_key))
+        .permissions(permissions.into())
+        .file_size(file_size)
+        .max_block_size(max_block_size);
     requests::open_file(&channel.handle, address, request, || completion(callback))?;
     Ok(())
 }
@@ -934,7 +935,7 @@ pub(crate) unsafe fn master_channel_write_file_block(
         .as_ref()
         .ok_or(ffi::ParamError::NullParameter)?
         .inner;
-    let mut block_num = dnp3::ffi::block_number(block_number);
+    let mut block_num = BlockNumber::from_raw(block_number);
     if last_block {
         block_num.set_last();
     }
@@ -1126,13 +1127,11 @@ impl From<ffi::SerialSettings> for SerialSettings {
     }
 }
 
-impl From<ffi::FileMode> for FileMode {
-    fn from(value: ffi::FileMode) -> Self {
-        match value {
-            ffi::FileMode::Read => Self::Read,
-            ffi::FileMode::Write => Self::Write,
-            ffi::FileMode::Append => Self::Append,
-        }
+fn open_mode(value: ffi::FileMode) -> requests::OpenMode {
+    match value {
+        ffi::FileMode::Read => requests::OpenMode::Read,
+        ffi::FileMode::Write => requests::OpenMode::Write,
+        ffi::FileMode::Append => requests::OpenMode::Append,
     }
 }
 
@@ -1163,20 +1162,24 @@ impl From<SpecialAddressError> for ffi::ParamError {
 
 impl From<AssociationError> for ffi::ParamError {
     fn from(error: AssociationError) -> Self {
-        match AssociationErrorClass::from(error) {
-            AssociationErrorClass::Shutdown => Self::AlreadyShutdown,
-            AssociationErrorClass::DuplicateAddress => Self::AssociationDuplicateAddress,
+        match error.kind() {
+            AssociationErrorKind::Shutdown => Self::AlreadyShutdown,
+            AssociationErrorKind::DuplicateAddress => Self::AssociationDuplicateAddress,
+            // a kind added before the bindings have a value for it
+            _ => Self::NoSupport,
         }
     }
 }
 
 impl From<PollError> for ffi::ParamError {
     fn from(error: PollError) -> Self {
-        match PollErrorClass::from(error) {
-            PollErrorClass::Shutdown => Self::AlreadyShutdown,
-            PollErrorClass::NoSuchAssociation => Self::AssociationDoesNotExist,
+        match error.kind() {
+            PollErrorKind::Shutdown => Self::AlreadyShutdown,
+            PollErrorKind::NoSuchAssociation => Self::AssociationDoesNotExist,
             // demanding or removing a poll reports only that the request was queued
-            PollErrorClass::NoSuchPoll => Self::AssociationDoesNotExist,
+            PollErrorKind::NoSuchPoll => Self::AssociationDoesNotExist,
+            // a kind added before the bindings have a value for it
+            _ => Self::NoSupport,
         }
     }
 }
@@ -1240,28 +1243,30 @@ impl From<ffi::ConnectStrategy> for ConnectStrategy {
 
 macro_rules! define_task_from_impl {
     ($name:ident, $system_time_not_available:ident) => {
-        impl From<TaskErrorClass> for ffi::$name {
-            fn from(err: TaskErrorClass) -> Self {
+        impl From<TaskErrorKind> for ffi::$name {
+            fn from(err: TaskErrorKind) -> Self {
                 match err {
-                    TaskErrorClass::TooManyRequests => Self::TooManyRequests,
-                    TaskErrorClass::NoConnection => Self::NoConnection,
-                    TaskErrorClass::UnsupportedResponse => Self::UnsupportedResponse,
-                    TaskErrorClass::BadResponse => Self::BadResponse,
-                    TaskErrorClass::UnsupportedOrBadResponse => Self::UnsupportedOrBadResponse,
-                    TaskErrorClass::ResponseTimeout => Self::ResponseTimeout,
-                    TaskErrorClass::WriteError => Self::WriteError,
-                    TaskErrorClass::AssociationRemoved => Self::AssociationRemoved,
-                    TaskErrorClass::Shutdown => Self::Shutdown,
-                    TaskErrorClass::BadEncoding => Self::BadEncoding,
-                    TaskErrorClass::IinError => Self::IinError,
-                    TaskErrorClass::SystemTimeNotAvailable => Self::$system_time_not_available,
+                    TaskErrorKind::TooManyRequests => Self::TooManyRequests,
+                    TaskErrorKind::NoConnection => Self::NoConnection,
+                    TaskErrorKind::UnsupportedResponse => Self::UnsupportedResponse,
+                    TaskErrorKind::BadResponse => Self::BadResponse,
+                    TaskErrorKind::UnsupportedOrBadResponse => Self::UnsupportedOrBadResponse,
+                    TaskErrorKind::ResponseTimeout => Self::ResponseTimeout,
+                    TaskErrorKind::WriteError => Self::WriteError,
+                    TaskErrorKind::AssociationRemoved => Self::AssociationRemoved,
+                    TaskErrorKind::Shutdown => Self::Shutdown,
+                    TaskErrorKind::BadEncoding => Self::BadEncoding,
+                    TaskErrorKind::IinError => Self::IinError,
+                    TaskErrorKind::SystemTimeNotAvailable => Self::$system_time_not_available,
+                    // a kind added before the bindings have a value for it
+                    _ => Self::NoConnection,
                 }
             }
         }
 
         impl From<TaskError> for ffi::$name {
             fn from(err: TaskError) -> Self {
-                TaskErrorClass::from(err).into()
+                err.kind().into()
             }
         }
     };
@@ -1286,7 +1291,7 @@ impl From<ffi::FileReadConfig> for FileReadConfig {
     }
 }
 
-impl From<ffi::DirReadConfig> for DirReadConfig {
+impl From<ffi::DirReadConfig> for FileReadConfig {
     fn from(value: ffi::DirReadConfig) -> Self {
         Self::new()
             .max_block_size(value.max_block_size)

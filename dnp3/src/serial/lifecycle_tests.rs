@@ -17,10 +17,10 @@ use std::time::Duration;
 
 use crate::app::RetryStrategy;
 use crate::link::EndpointAddress;
-use crate::master::test_fixtures::NullHandler;
 use crate::master::{MasterBuilder, MasterChannel, MasterChannelConfig, MasterConfig};
 use crate::outstation::OutstationHandle;
 use crate::serial::{PortState, SerialPort, SerialSettings};
+use crate::util::test_support::NullHandler;
 use crate::util::test_support::{
     outstation_builder, outstation_config, spawn_null_outstation, watchdog, Timeline,
 };
@@ -155,9 +155,7 @@ mod pty {
     /// The configuration of an outstation that doesn't repeat its null unsolicited response
     /// before the watchdog expires, and whose link status keep-alive is longer than the watchdog
     fn session_config() -> OutstationConfig {
-        let mut config = outstation_config(1024, 1);
-        config.confirm_timeout = Timeout::saturating(Timeout::MAX);
-        config
+        outstation_config(1024, 1).confirm_timeout(Timeout::saturating(Timeout::MAX))
     }
 
     /// Expect the null unsolicited response an outstation sends when its session starts, then

@@ -23,7 +23,7 @@ pub type UdpEndpoint = Slot<dnp3::udp::UdpEndpoint>;
 pub type SerialPort = Slot<dnp3::serial::SerialPort>;
 /// Never created: the library was built without serial support
 #[cfg(not(feature = "serial"))]
-pub struct SerialPort(std::convert::Infallible);
+pub struct SerialPort(!);
 
 /// A list of endpoints with their connection settings, copied into each client created from it
 pub struct EndpointList {

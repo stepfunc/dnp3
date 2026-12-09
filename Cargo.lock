@@ -463,10 +463,8 @@ dependencies = [
 name = "dnp3"
 version = "2.0.0-M1"
 dependencies = [
- "assert_matches",
- "no-panic",
+ "dnp3-core",
  "proptest",
- "scursor",
  "sfio-rustls-config",
  "sfio-tokio-mock-io",
  "thiserror",
@@ -474,7 +472,6 @@ dependencies = [
  "tokio-rustls",
  "tokio-serial",
  "tracing",
- "xxhash-rust",
 ]
 
 [[package]]
@@ -495,6 +492,19 @@ dependencies = [
  "clap",
  "dnp3",
  "tracing",
+]
+
+[[package]]
+name = "dnp3-core"
+version = "1.0.0-M1"
+dependencies = [
+ "assert_matches",
+ "no-panic",
+ "proptest",
+ "scursor",
+ "thiserror",
+ "tracing",
+ "xxhash-rust",
 ]
 
 [[package]]

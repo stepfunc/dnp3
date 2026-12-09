@@ -11,11 +11,11 @@
 //! only replace it with the newer one anyway. The outstation takes the newest with
 //! [`next`](SessionInbox::next). Each side can tell when the other is gone.
 
+use crate::app::Shutdown;
 use std::sync::{Arc, Weak};
 
 use tokio::sync::watch;
 
-use crate::app::Shutdown;
 use crate::tcp::server_task::NewSession;
 
 /// The server's side: offers connections
@@ -46,7 +46,7 @@ impl SessionOffer {
     /// the outstation is gone.
     pub(crate) fn offer(&self, session: NewSession) -> Result<(), Shutdown> {
         if self.slot.is_closed() {
-            return Err(Shutdown);
+            return Err(Shutdown::default());
         }
         // the connection replaced, if any, is dropped here
         drop(self.slot.send_replace(Some(session)));
@@ -102,14 +102,19 @@ impl Drop for SessionInbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::net::SocketAddr;
+
+    use tokio::io::{AsyncReadExt, DuplexStream};
+
     use crate::phys::PhysLayer;
     use crate::util::test_support::watchdog;
-    use tokio::io::{AsyncReadExt, DuplexStream};
 
     /// A session with `id`, and the far end of its connection
     fn session(id: u64) -> (NewSession, DuplexStream) {
         let (near, far) = tokio::io::duplex(64);
-        (NewSession::new(id, PhysLayer::duplex(near)), far)
+        let remote = SocketAddr::from(([127, 0, 0, 1], 20000));
+        (NewSession::new(id, remote, PhysLayer::duplex(near)), far)
     }
 
     /// The far end reads the end of the stream: its session was dropped
@@ -168,7 +173,7 @@ mod tests {
             offer.closed().await;
             assert!(offer.is_closed());
             let (refused, mut far) = session(2);
-            assert_eq!(offer.offer(refused), Err(Shutdown));
+            assert_eq!(offer.offer(refused), Err(Shutdown::default()));
             assert_closed(&mut far).await;
         })
         .await;

@@ -7,8 +7,8 @@
 //! Shared enablement and termination types for sessions and connection runners.
 
 use crate::app::Shutdown;
-use crate::link::error::LinkFault;
-use crate::util::end::{EndReason, IoFault};
+use dnp3_core::driver::LinkFault;
+use dnp3_core::driver::{EndReason, IoFault};
 
 /// Just used to avoid bool in methods
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -70,14 +70,15 @@ impl From<StopReason> for RunError {
     }
 }
 
-impl From<EndReason> for RunError {
-    fn from(reason: EndReason) -> Self {
-        match reason {
-            EndReason::Disabled => RunError::Stop(StopReason::Disable),
-            EndReason::Shutdown => RunError::Stop(StopReason::Shutdown),
-            EndReason::Link(fault) => RunError::Link(fault),
-            EndReason::Io(fault) => RunError::Io(fault),
-        }
+impl From<LinkFault> for RunError {
+    fn from(fault: LinkFault) -> Self {
+        RunError::Link(fault)
+    }
+}
+
+impl From<std::io::Error> for RunError {
+    fn from(err: std::io::Error) -> Self {
+        RunError::Io(err.kind().into())
     }
 }
 

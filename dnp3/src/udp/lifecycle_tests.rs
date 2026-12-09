@@ -14,6 +14,7 @@
 //! The tests of where datagrams are accepted from and sent to use the real clock, because the
 //! socket modes are kernel behavior that only real sockets show.
 
+use crate::util::test_support::quiet;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -21,13 +22,13 @@ use tokio::net::UdpSocket;
 
 use crate::app::RetryStrategy;
 use crate::link::EndpointAddress;
-use crate::master::test_fixtures::{null, NullHandler};
 use crate::master::{
-    AssociationConfig, AssociationHandle, Classes, MasterChannelConfig, MasterConfig, ReadRequest,
-    UdpMasterBuilder, UdpMasterChannel,
+    AssociationHandle, Classes, MasterChannelConfig, MasterConfig, ReadRequest, UdpMasterBuilder,
+    UdpMasterChannel,
 };
 use crate::outstation::{OutstationConfig, OutstationHandle};
 use crate::udp::{OutstationUdpConfig, UdpEndpoint, UdpSocketMode};
+use crate::util::test_support::{null, NullHandler};
 use crate::util::test_support::{
     outstation_builder, outstation_config, spawn_null_outstation, watchdog, MASTER_REPLY,
     MASTER_REQUEST, NULL_UNSOLICITED_HEADER, OUTSTATION_REPLY, OUTSTATION_REQUEST,
@@ -282,6 +283,75 @@ async fn outstation_keeps_answering_after_an_oversized_datagram() {
     .await;
 }
 
+/// A UDP master enabled and bound at a free local address, which it returns
+async fn bound_master() -> (UdpMasterChannel<NullHandler>, SocketAddr) {
+    let (address, reservation) = reserve();
+    let (mut builder, channel) = UdpMasterBuilder::<NullHandler>::new(master_config());
+    builder.enable();
+    drop(reservation);
+    tokio::spawn(builder.udp(UdpEndpoint::new(address)).run());
+    while !is_bound(address) {
+        tokio::time::sleep(millis(1)).await;
+    }
+    (channel, address)
+}
+
+/// Expect the master at `master` to reply to `count` requests for link status on `socket`, in
+/// the case `case`
+async fn expect_master_replies(socket: &UdpSocket, master: SocketAddr, count: usize, case: &str) {
+    let mut buffer = [0; 64];
+    for _ in 0..count {
+        let (received, source) = socket.recv_from(&mut buffer).await.unwrap();
+        assert_eq!(
+            (&buffer[..received], source),
+            (MASTER_REPLY.as_slice(), master),
+            "{case}"
+        );
+    }
+}
+
+// catches a UDP session that replies to a frame at the address of an earlier datagram's sender,
+// whether or not that datagram ended in part of a frame
+#[tokio::test]
+async fn master_replies_to_each_sender_of_a_request_at_its_address() {
+    watchdog(async {
+        let (_channel, master) = bound_master().await;
+        let rows: [(&str, &[u8]); 2] = [
+            ("whole frames", &OUTSTATION_REQUEST),
+            (
+                "ending in part of a frame",
+                &[OUTSTATION_REQUEST.as_slice(), &OUTSTATION_REQUEST[..4]].concat(),
+            ),
+        ];
+        for (name, first_datagram) in rows {
+            let first = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let second = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            first.send_to(first_datagram, master).await.unwrap();
+            expect_master_replies(&first, master, 1, name).await;
+            second.send_to(&OUTSTATION_REQUEST, master).await.unwrap();
+            expect_master_replies(&second, master, 1, name).await;
+            assert_nothing_received(first);
+        }
+    })
+    .await;
+}
+
+// catches a UDP session that replies only to the first frame of a datagram, or sends the replies
+// to the others elsewhere
+#[tokio::test]
+async fn master_replies_to_every_request_in_one_datagram_at_its_sender() {
+    watchdog(async {
+        let (_channel, master) = bound_master().await;
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        socket
+            .send_to(&[OUTSTATION_REQUEST, OUTSTATION_REQUEST].concat(), master)
+            .await
+            .unwrap();
+        expect_master_replies(&socket, master, 2, "two requests").await;
+    })
+    .await;
+}
+
 /// Receive the null unsolicited response that the outstation at `outstation` sends when it starts
 async fn expect_null_unsolicited(socket: &UdpSocket, outstation: SocketAddr) {
     let mut buffer = [0; 64];
@@ -446,7 +516,7 @@ async fn master_udp_association_added_before_the_run_reads_from_its_destination(
             .add_association(
                 EndpointAddress::try_new(1024).unwrap(),
                 outstation,
-                AssociationConfig::quiet(),
+                quiet(),
                 null(),
             )
             .unwrap()
@@ -459,8 +529,7 @@ async fn master_udp_association_added_before_the_run_reads_from_its_destination(
 
 /// Outstation 1024 at `local`, answering master 1 and sending no unsolicited responses
 fn spawn_quiet_outstation(local: SocketAddr, master: SocketAddr) -> OutstationHandle {
-    let mut config = outstation_config(1024, 1);
-    config.unsolicited = false;
+    let config = outstation_config(1024, 1).unsolicited(false);
     spawn_outstation_with(UdpSocketMode::OneToMany, config, local, master)
 }
 
@@ -478,7 +547,7 @@ async fn spawn_associated_master(
         .add_association(
             EndpointAddress::try_new(1024).unwrap(),
             destination,
-            AssociationConfig::quiet(),
+            quiet(),
             null(),
         )
         .await

@@ -92,4 +92,5 @@ see [UDP](./udp.mdx).
 
 An association stays on the channel until you remove it, even if you discard what `addAssociation` returned. Remove it
 with `removeAssociation` on the `MasterChannel` (in Rust, `remove` on the association or `remove_association` on the
-channel). This stops its polls and automatic tasks, and any of its requests still waiting in the queue fail.
+channel). This stops its polls and automatic tasks, and its request in progress and any still waiting in the queue
+fail.

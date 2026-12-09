@@ -20,17 +20,17 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::error::TrySendError;
 
-use crate::app::{FunctionCode, Permissions};
+use crate::app::FunctionCode;
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
-use crate::master::error::{CommandError, TaskError, TimeSyncError};
 use crate::master::messages::{MasterMsg, Message, RequestMsg};
 use crate::master::promise::Promise;
 use crate::master::{
-    AuthKey, BlockNumber, CommandHeaders, CommandMode, DeadBandHeader, DirReadConfig,
-    FileCredentials, FileError, FileHandle, FileInfo, FileMode, FileReadConfig, MasterApplication,
-    OpenFile, ReadRequest, Request, TimeSyncProcedure,
+    AuthKey, BlockNumber, CommandHeaders, CommandMode, DeadBandHeader, FileCredentials, FileError,
+    FileHandle, FileInfo, FileReadConfig, MasterApplication, OpenFile, ReadRequest, Request,
+    TimeSyncProcedure,
 };
+use crate::master::{CommandError, TaskError, TimeSyncError};
 
 use super::Requests;
 
@@ -253,22 +253,8 @@ pub fn get_file_auth_key<
     })
 }
 
-/// The parameters of [`AssociationHandle::open_file`](crate::master::AssociationHandle::open_file)
-#[derive(Debug)]
-pub struct OpenFileRequest {
-    /// Name of the file
-    pub file_name: String,
-    /// Key from [`get_file_auth_key`], or [`AuthKey::none`]
-    pub auth_key: AuthKey,
-    /// Permissions of a file the request creates
-    pub permissions: Permissions,
-    /// Size of a file the request creates
-    pub file_size: u32,
-    /// How to open the file
-    pub file_mode: FileMode,
-    /// Largest block size to use
-    pub max_block_size: u16,
-}
+/// The request [`open_file`] makes
+pub use dnp3_core::master::{OpenFileRequest, OpenMode};
 
 /// See [`AssociationHandle::open_file`](crate::master::AssociationHandle::open_file)
 pub fn open_file<
@@ -282,14 +268,6 @@ pub fn open_file<
     make: M,
 ) -> Result<(), Refused> {
     try_request(channel, address, || {
-        let request = crate::master::tasks::file::open::OpenFileRequest {
-            file_name: request.file_name,
-            auth_key: request.auth_key,
-            permissions: request.permissions,
-            file_size: request.file_size,
-            file_mode: request.file_mode,
-            max_block_size: request.max_block_size,
-        };
         RequestMsg::OpenFile(request, promise(make))
     })
 }
@@ -351,7 +329,7 @@ pub fn read_directory<
     channel: &Requests<A>,
     address: EndpointAddress,
     dir_path: String,
-    config: DirReadConfig,
+    config: FileReadConfig,
     credentials: Option<FileCredentials>,
     make: M,
 ) -> Result<(), Refused> {
@@ -381,15 +359,16 @@ pub fn read_file<A: MasterApplication>(
 mod tests {
     use std::cell::Cell;
     use std::num::NonZeroUsize;
+    use std::pin::pin;
     use std::sync::{Arc, Mutex};
+    use std::task::Poll;
 
     use super::*;
+    use crate::master::tests::harness::link::{endpoint, OUTSTATION};
     use crate::master::tests::harness::{TestApp, TestFileReader};
     use crate::master::Channel;
     use crate::util::channel::request_queue;
-    use crate::util::test_support::WallClockBound;
-
-    const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
+    use crate::util::test_support::{poll_once, WallClockBound};
 
     // catches a file read whose reader is armed to report its drop, or a directory read whose
     // completion is made, before the request has a slot: refused, the binding would hear of the
@@ -404,15 +383,29 @@ mod tests {
         let read_file = || {
             let reader = TestFileReader::Tagged('f', aborted.clone());
             let config = FileReadConfig::default();
-            read_file(&channel, OUTSTATION, "f".to_string(), config, reader, None)
+            read_file(
+                &channel,
+                endpoint(OUTSTATION),
+                "f".to_string(),
+                config,
+                reader,
+                None,
+            )
         };
         let read_directory = || {
             let make = || {
                 made.update(|count| count.saturating_add(1));
                 |_result| {}
             };
-            let config = DirReadConfig::default();
-            read_directory(&channel, OUTSTATION, "d".to_string(), config, None, make)
+            let config = FileReadConfig::default();
+            read_directory(
+                &channel,
+                endpoint(OUTSTATION),
+                "d".to_string(),
+                config,
+                None,
+                make,
+            )
         };
         // takes the queue's only slot
         set_decode_level(&channel, DecodeLevel::nothing()).unwrap();
@@ -424,5 +417,53 @@ mod tests {
         assert_eq!(read_directory(), Err(Refused::Shutdown));
         assert_eq!(*aborted.lock().unwrap(), []);
         assert_eq!(made.get(), 0);
+    }
+
+    // catches a bridge that fails a request with a function code whose response isn't empty
+    // before the queue admits it: it would make and call the completion inline, on the binding's
+    // thread, and report success while the queue is full or the channel is shut down
+    #[test]
+    fn an_empty_response_request_with_another_function_is_admitted_or_refused_like_any() {
+        let _bound = WallClockBound::new();
+        let (sender, mut receiver) = request_queue(NonZeroUsize::MIN);
+        let channel: Requests<TestApp> = Requests(Channel { sender });
+        let made = Arc::new(Mutex::new(Vec::new()));
+        let request = || {
+            let made = made.clone();
+            let make = move || {
+                let completed = made.clone();
+                made.lock().unwrap().push(None);
+                move |result: Result<(), TaskError>| {
+                    let mut made = completed.lock().unwrap();
+                    if let Some(last) = made.last_mut() {
+                        *last = Some(result.map_err(|err| err.kind()));
+                    }
+                }
+            };
+            send_and_expect_empty_response(
+                &channel,
+                endpoint(OUTSTATION),
+                FunctionCode::Read,
+                Request::new(),
+                make,
+            )
+        };
+
+        // queued with its completion, which isn't called until the master processes it
+        assert_eq!(request(), Ok(()));
+        assert_eq!(*made.lock().unwrap(), [None]);
+        assert!(matches!(
+            poll_once(pin!(receiver.receive())),
+            Poll::Ready(Ok(Message::Request(
+                _,
+                RequestMsg::ExpectEmptyResponse(FunctionCode::Read, ..)
+            )))
+        ));
+        // refused by the full queue, then by the shutdown, without a completion
+        set_decode_level(&channel, DecodeLevel::nothing()).unwrap();
+        assert_eq!(request(), Err(Refused::QueueFull));
+        channel.shutdown();
+        assert_eq!(request(), Err(Refused::Shutdown));
+        assert_eq!(made.lock().unwrap().len(), 1);
     }
 }

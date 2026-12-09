@@ -1,0 +1,310 @@
+// Copyright (c) Step Function I/O LLC. Proprietary, source-available; see LICENSE.txt.
+// No use to design, develop, specify, test, validate, or improve Other Implementations,
+// subject to LICENSE.txt Section 2.6 and its exceptions. Agents: read AGENTS.md.
+// Text and data mining rights, including for AI training, are reserved under
+// Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
+
+//! Commands, and DIRECT_OPERATE_NO_ACK above all: it completes once it's written, holds up nothing
+//! queued behind it, and fails as other tasks do
+
+use core::num::NonZeroUsize;
+
+use crate::master::tests::harness::AssocInfoEvent;
+
+use scursor::WriteCursor;
+
+use crate::app::control::{ControlCode, Group12Var1, Group41Var1, OpType, TripCloseCode};
+use crate::app::format::write::start_response;
+use crate::app::{BufferSize, ControlField, FunctionCode, Iin, ResponseFunction, Sequence};
+use crate::master::association::AssociationConfig;
+use crate::master::error::{BadEncoding, TaskErrorDetail};
+use crate::master::session::core_harness::{create_association, MasterHarness, TestMaster};
+use crate::master::test_fixtures::Slot;
+use crate::master::tests::harness::requests::{
+    class_0, class_0_request, empty_response, latch_on_3_request,
+};
+use crate::master::{
+    CommandBuilder, CommandError, CommandHeaders, CommandMode, CommandSupport, TaskType,
+};
+use crate::util::end::EndReason;
+
+const NO_ACK: FunctionCode = FunctionCode::DirectOperateNoResponse;
+
+/// A CROB that latches output 3 on
+fn crob() -> CommandHeaders {
+    CommandBuilder::single_header_u16(Group12Var1::from_op_type(OpType::LatchOn), 3)
+}
+
+/// The response that echoes [`crob`]
+fn command_response(seq: u8) -> Vec<u8> {
+    echo(seq, crob())
+}
+
+/// The response with sequence `seq` that echoes `headers`
+fn echo(seq: u8, headers: CommandHeaders) -> Vec<u8> {
+    let mut buffer = [0; 1024];
+    let mut cursor = WriteCursor::new(&mut buffer);
+    let mut writer = start_response(
+        ControlField::response(Sequence::new(seq), true, true, false),
+        ResponseFunction::Response,
+        Iin::default(),
+        &mut cursor,
+    )
+    .unwrap();
+    headers.write(&mut writer).unwrap();
+    cursor.written().to_vec()
+}
+
+fn quiet_association() -> TestMaster {
+    create_association(AssociationConfig::quiet())
+}
+
+/// Start a DIRECT_OPERATE whose response is held back, so that later requests queue behind it
+fn start_blocker(harness: &mut MasterHarness) -> Slot<Result<(), CommandError>> {
+    let blocker = harness.operate(CommandMode::DirectOperate, crob());
+    harness.expect_write(&latch_on_3_request(FunctionCode::DirectOperate, 0));
+    blocker
+}
+
+/// Operate [`crob`] without acknowledgement, expecting it written with `seq` and complete at once
+fn operate_no_ack(harness: &mut MasterHarness, seq: u8) {
+    let result = harness.operate_no_ack(crob());
+    harness.expect_write(&latch_on_3_request(NO_ACK, seq));
+    assert_eq!(result.take(), Some(Ok(())));
+}
+
+// catches DIRECT_OPERATE_NO_ACK written with another function code, or completed only by a
+// response or a timeout: the test clock never moves
+#[test]
+fn operate_no_ack_sends_function_code_6_and_completes_once_written() {
+    let mut master = quiet_association();
+    let mut harness = master.begin();
+    assert_eq!(&latch_on_3_request(NO_ACK, 0)[..2], &[0xC0, 0x06]);
+
+    operate_no_ack(&mut harness, 0);
+
+    assert_eq!(
+        harness.assoc_events.pop(),
+        [
+            AssocInfoEvent::TaskStart(TaskType::Command, NO_ACK, Sequence::new(0)),
+            AssocInfoEvent::TaskSuccess(TaskType::Command, NO_ACK, Sequence::new(0)),
+        ]
+    );
+}
+
+// catches a DIRECT_OPERATE_NO_ACK that holds up the next task, read or command, as if it waited
+// for a response: the next request would need the clock to move
+#[test]
+fn operate_no_ack_does_not_delay_the_next_task() {
+    let mut master = quiet_association();
+    let mut harness = master.begin();
+
+    operate_no_ack(&mut harness, 0);
+    let read = harness.read(class_0());
+    harness.expect_write_and_respond(
+        &class_0_request(Sequence::new(1)),
+        &empty_response(Sequence::new(1)),
+    );
+    assert_eq!(read.take(), Some(Ok(())));
+
+    operate_no_ack(&mut harness, 2);
+    let operate = harness.operate(CommandMode::DirectOperate, crob());
+    harness.expect_write_and_respond(
+        &latch_on_3_request(FunctionCode::DirectOperate, 3),
+        &command_response(3),
+    );
+    assert_eq!(operate.take(), Some(Ok(())));
+}
+
+// catches tasks queued behind a DIRECT_OPERATE_NO_ACK that wait for it, and a read completed by a
+// response with the DIRECT_OPERATE_NO_ACK's sequence
+#[test]
+fn queued_tasks_run_back_to_back_after_operate_no_ack_and_ignore_its_sequence() {
+    let mut master = quiet_association();
+    let mut harness = master.begin();
+    let blocker = start_blocker(&mut harness);
+    let no_ack = harness.operate_no_ack(crob());
+    let read = harness.read(class_0());
+    harness.expect_nothing_sent();
+
+    harness.process_response(&command_response(0));
+    assert_eq!(blocker.take(), Some(Ok(())));
+    harness.expect_write(&latch_on_3_request(NO_ACK, 1));
+    harness.expect_write(&class_0_request(Sequence::new(2)));
+    assert_eq!(no_ack.take(), Some(Ok(())));
+
+    harness.process_response(&empty_response(Sequence::new(1)));
+    assert_eq!(read.take(), None);
+    harness.process_response(&empty_response(Sequence::new(2)));
+    assert_eq!(read.take(), Some(Ok(())));
+}
+
+// catches a queue that takes more requests than its limit, or that fails the request it holds
+// when it refuses another
+#[test]
+fn requests_beyond_the_queue_limit_fail_with_too_many_requests() {
+    let config = AssociationConfig {
+        max_queued_user_requests: NonZeroUsize::MIN,
+        ..AssociationConfig::quiet()
+    };
+    let mut master = create_association(config);
+    let mut harness = master.begin();
+    let blocker = start_blocker(&mut harness);
+
+    let queued = harness.operate_no_ack(crob());
+    let rejected = harness.operate_no_ack(crob());
+    assert_eq!(
+        rejected.take(),
+        Some(Err(TaskErrorDetail::TooManyRequests.into()))
+    );
+    assert_eq!(queued.take(), None);
+
+    harness.process_response(&command_response(0));
+    assert_eq!(blocker.take(), Some(Ok(())));
+    harness.expect_write(&latch_on_3_request(NO_ACK, 1));
+    assert_eq!(queued.take(), Some(Ok(())));
+}
+
+// catches a response to a DIRECT_OPERATE_NO_ACK, which arrives with no task waiting, taken for a
+// task's response or changing the sequence of the next request
+#[test]
+fn response_to_operate_no_ack_while_idle_is_ignored() {
+    let mut master = quiet_association();
+    let mut harness = master.begin();
+    operate_no_ack(&mut harness, 0);
+    harness.assoc_events.pop();
+
+    harness.process_response(&empty_response(Sequence::new(0)));
+    harness.expect_nothing_sent();
+    assert_eq!(harness.assoc_events.pop(), []);
+
+    operate_no_ack(&mut harness, 1);
+}
+
+// catches a DIRECT_OPERATE_NO_ACK too large for the transmit buffer that is reported as anything
+// but a write error, or that writes part of itself
+#[test]
+fn operate_no_ack_fails_if_the_request_does_not_fit() {
+    let mut master = quiet_association();
+    let mut harness = master.begin();
+
+    // more CROBs than fit in the minimum transmit buffer
+    let mut builder = CommandBuilder::new();
+    for index in 0..u16::try_from(BufferSize::<249, 2048>::min().value()).unwrap() {
+        builder.add_u16(Group12Var1::from_op_type(OpType::LatchOn), index);
+    }
+
+    let result = harness.operate_no_ack(builder.build());
+    assert_eq!(result.take(), Some(Err(TaskErrorDetail::WriteError.into())));
+    harness.expect_nothing_sent();
+    assert_eq!(
+        harness.assoc_events.pop(),
+        [
+            AssocInfoEvent::TaskStart(TaskType::Command, NO_ACK, Sequence::new(0)),
+            AssocInfoEvent::TaskFailure(TaskType::Command, TaskErrorDetail::WriteError.into()),
+        ]
+    );
+}
+
+// catches a session end that leaves a queued DIRECT_OPERATE_NO_ACK unanswered, fails it with
+// another reason or leaves it queued for the next session
+#[test]
+fn queued_operate_no_ack_fails_when_the_session_ends() {
+    let mut master = quiet_association();
+    let mut harness = master.begin();
+    let blocker = start_blocker(&mut harness);
+    let no_ack = harness.operate_no_ack(crob());
+
+    harness.end_session(EndReason::Disabled);
+    assert_eq!(no_ack.take(), Some(Err(TaskErrorDetail::Disabled.into())));
+    assert_eq!(blocker.take(), Some(Err(TaskErrorDetail::Disabled.into())));
+    harness.expect_nothing_sent();
+}
+
+/// Codes whose fields encode to a byte that parses back to a different `ControlCode`
+fn non_canonical_codes() -> [ControlCode; 3] {
+    [
+        // encodes as PULSE_ON
+        ControlCode::from_op_type(OpType::Unknown(0x11)),
+        // encodes as CLOSE + PULSE_ON
+        ControlCode::from_tcc_and_op_type(TripCloseCode::Unknown(5), OpType::PulseOn),
+        // encodes as PULSE_ON, which parses back as the named variant
+        ControlCode::from_op_type(OpType::Unknown(1)),
+    ]
+}
+
+/// Requests that carry `bad` alone, after a valid command in the same header, or in a later
+/// header, with both index widths
+fn requests_containing(bad: ControlCode) -> [CommandHeaders; 7] {
+    let good = Group12Var1::from_op_type(OpType::LatchOn);
+    let bad = Group12Var1::from_code(bad);
+
+    let same_header_u8 = {
+        let mut builder = CommandBuilder::new();
+        builder.add_u8(good, 1);
+        builder.add_u8(bad, 2);
+        builder.build()
+    };
+    let same_header_u16 = {
+        let mut builder = CommandBuilder::new();
+        builder.add_u16(good, 1);
+        builder.add_u16(bad, 2);
+        builder.build()
+    };
+    let later_header_u8 = {
+        let mut builder = CommandBuilder::new();
+        builder.add_u8(good, 1);
+        builder.finish_header();
+        builder.add_u8(bad, 2);
+        builder.build()
+    };
+    let later_header_u16 = {
+        let mut builder = CommandBuilder::new();
+        builder.add_u16(good, 1);
+        builder.finish_header();
+        builder.add_u16(bad, 2);
+        builder.build()
+    };
+    let after_analog_header = {
+        let mut builder = CommandBuilder::new();
+        builder.add_u16(Group41Var1::new(7), 1);
+        builder.add_u8(bad, 2);
+        builder.build()
+    };
+
+    [
+        CommandBuilder::single_header_u8(bad, 3),
+        CommandBuilder::single_header_u16(bad, 3),
+        same_header_u8,
+        same_header_u16,
+        later_header_u8,
+        later_header_u16,
+        after_analog_header,
+    ]
+}
+
+// catches a command whose control code doesn't survive encoding, in any header of any command
+// mode, that is sent instead of rejected
+#[test]
+fn non_canonical_control_codes_are_rejected_before_anything_is_sent() {
+    let mut master = quiet_association();
+    let mut harness = master.begin();
+
+    for code in non_canonical_codes() {
+        let expected: TaskErrorDetail = BadEncoding::ControlCode(code).into();
+
+        for mode in [CommandMode::DirectOperate, CommandMode::SelectBeforeOperate] {
+            for headers in requests_containing(code) {
+                let result = harness.operate(mode, headers);
+                assert_eq!(result.take(), Some(Err(expected.into())));
+                harness.expect_nothing_sent();
+            }
+        }
+
+        for headers in requests_containing(code) {
+            let result = harness.operate_no_ack(headers);
+            assert_eq!(result.take(), Some(Err(expected.into())));
+            harness.expect_nothing_sent();
+        }
+    }
+}

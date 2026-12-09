@@ -4,30 +4,35 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::master::poll::PollMsg;
+use crate::master::AssociationConfig;
+use crate::master::CommandHeaders;
+use crate::master::CommandMode;
+use crate::master::MasterApplication;
+use crate::master::MasterConfig;
+use crate::master::PollHandle;
+use crate::master::ReadRequest;
+use crate::master::TimeSyncProcedure;
+use dnp3_core::driver::PhysAddr;
+use dnp3_core::master::PollId;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use crate::app::*;
 
-use crate::app::parse::options::ParseOptions;
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
-use crate::master::association::AssociationConfig;
-use crate::master::error::{AssociationError, CommandError, PollError, TaskError, TimeSyncError};
 use crate::master::messages::{MasterMsg, Message, RequestMsg};
-use crate::master::poll::{PollHandle, PollId, PollMsg};
 use crate::master::promise::Promise;
-use crate::master::request::{CommandHeaders, CommandMode, ReadRequest, TimeSyncProcedure};
-use crate::master::tasks::file::open::OpenFileRequest;
+use crate::master::{AssociationError, CommandError, PollError, TaskError, TimeSyncError};
 use crate::master::{
-    AuthKey, BlockNumber, DeadBandHeader, DirReadConfig, FileCredentials, FileError, FileHandle,
-    FileInfo, FileMode, FileReadConfig, FileReader, OpenFile, ReadHandler, Request,
+    AuthKey, BlockNumber, DeadBandHeader, FileCredentials, FileError, FileHandle, FileInfo,
+    FileReadConfig, OpenFile, OpenMode, Request,
 };
-use crate::phys::PhysAddr;
-use crate::transport::FragmentAddr;
 use crate::util::channel::{RequestReceiver, RequestSender};
 use crate::util::lifecycle::Enabled;
+use dnp3_core::master::OpenFileRequest;
 
 /// Handle to a master task on a stream-based channel (TCP, TLS or serial)
 ///
@@ -99,62 +104,6 @@ impl<A: MasterApplication> std::fmt::Debug for AssociationHandle<A> {
             .field("address", &self.address)
             .field("channel", &self.channel)
             .finish()
-    }
-}
-
-/// Protocol settings of a master: its address, buffer sizes and parsing options
-#[derive(Copy, Clone, Debug)]
-pub struct MasterConfig {
-    pub(crate) master_address: EndpointAddress,
-    pub(crate) tx_buffer_size: BufferSize<249, 2048>,
-    pub(crate) rx_buffer_size: BufferSize<2048, 2048>,
-    pub(crate) parse_zero_length_strings: bool,
-}
-
-impl MasterConfig {
-    /// Create a configuration with default buffer sizes
-    pub fn new(master_address: EndpointAddress) -> Self {
-        Self {
-            master_address,
-            tx_buffer_size: BufferSize::default(),
-            rx_buffer_size: BufferSize::default(),
-            parse_zero_length_strings: false,
-        }
-    }
-
-    /// Size of the buffer requests are written to (default: 2048)
-    #[must_use]
-    pub fn tx_buffer_size(self, value: BufferSize<249, 2048>) -> Self {
-        Self {
-            tx_buffer_size: value,
-            ..self
-        }
-    }
-
-    /// Size of the buffer responses are assembled in (default: 2048)
-    #[must_use]
-    pub fn rx_buffer_size(self, value: BufferSize<2048, 2048>) -> Self {
-        Self {
-            rx_buffer_size: value,
-            ..self
-        }
-    }
-
-    /// Parse zero-length octet strings, such as g110v0, instead of rejecting them (default: false)
-    ///
-    /// Off by default because accepting them makes resource exhaustion easier.
-    #[must_use]
-    pub fn parse_zero_length_strings(self, value: bool) -> Self {
-        Self {
-            parse_zero_length_strings: value,
-            ..self
-        }
-    }
-
-    pub(crate) fn parse_options(&self) -> ParseOptions {
-        ParseOptions {
-            parse_zero_length_strings: self.parse_zero_length_strings,
-        }
     }
 }
 
@@ -254,13 +203,15 @@ impl<A: MasterApplication> Channel<A> {
 
     async fn add_association(
         &self,
-        address: FragmentAddr,
+        address: EndpointAddress,
+        destination: PhysAddr,
         config: AssociationConfig,
         app: A,
     ) -> Result<AssociationHandle<A>, AssociationError> {
         let (promise, rx) = Promise::one_shot();
         self.send_master_message(MasterMsg::AddAssociation(
             address,
+            destination,
             config,
             Box::new(app),
             promise,
@@ -269,7 +220,7 @@ impl<A: MasterApplication> Channel<A> {
         self.sender
             .reply(rx)
             .await
-            .map(|_| AssociationHandle::new(address.link, self.clone()))
+            .map(|_| AssociationHandle::new(address, self.clone()))
     }
 
     pub(crate) async fn remove_association(
@@ -349,11 +300,9 @@ impl<A: MasterApplication> MasterChannel<A> {
         config: AssociationConfig,
         app: A,
     ) -> Result<AssociationHandle<A>, AssociationError> {
-        let address = FragmentAddr {
-            link: address,
-            phys: PhysAddr::NONE,
-        };
-        self.inner.add_association(address, config, app).await
+        self.inner
+            .add_association(address, PhysAddr::NONE, config, app)
+            .await
     }
 
     /// Remove an association
@@ -413,11 +362,9 @@ impl<A: MasterApplication> UdpMasterChannel<A> {
         config: AssociationConfig,
         app: A,
     ) -> Result<AssociationHandle<A>, AssociationError> {
-        let address = FragmentAddr {
-            link: address,
-            phys: PhysAddr::from(destination),
-        };
-        self.inner.add_association(address, config, app).await
+        self.inner
+            .add_association(address, PhysAddr::from(destination), config, app)
+            .await
     }
 
     /// Remove an association
@@ -487,8 +434,10 @@ impl<A: MasterApplication> AssociationHandle<A> {
     /// an empty response is expected from the outstation, and the only indication of success
     /// are bits in IIN.2
     ///
-    /// The request is sent with whatever function code is given. Reads go through
-    /// [`AssociationHandle::read`] with a [`ReadRequest`], which can't carry values.
+    /// The function code must be one whose response is empty, such as WRITE or a freeze: the
+    /// master fails a request with another, without sending it, with an error of the kind
+    /// `TaskErrorKind::BadEncoding`. Reads go through [`AssociationHandle::read`] with a
+    /// [`ReadRequest`], which can't carry values.
     pub async fn send_and_expect_empty_response(
         &self,
         function: FunctionCode,
@@ -611,18 +560,15 @@ impl<A: MasterApplication> AssociationHandle<A> {
         auth_key: AuthKey,
         permissions: Permissions,
         file_size: u32,
-        file_mode: FileMode,
+        file_mode: OpenMode,
         max_block_size: u16,
     ) -> Result<OpenFile, FileError> {
         let (promise, rx) = Promise::one_shot();
-        let request = OpenFileRequest {
-            file_name: file_name.to_string(),
-            auth_key,
-            permissions,
-            file_size,
-            file_mode,
-            max_block_size,
-        };
+        let request = OpenFileRequest::new(file_name.to_string(), file_mode)
+            .auth_key(auth_key)
+            .permissions(permissions)
+            .file_size(file_size)
+            .max_block_size(max_block_size);
         self.send_request(RequestMsg::OpenFile(request, promise))
             .await?;
         self.channel.sender.reply(rx).await
@@ -649,7 +595,8 @@ impl<A: MasterApplication> AssociationHandle<A> {
         self.channel.sender.reply(rx).await
     }
 
-    /// Start an operation to READ a file from the outstation using a [`FileReader`] to receive data
+    /// Start an operation to READ a file from the outstation using a
+    /// [`FileReader`](crate::master::FileReader) to receive data
     pub async fn read_file<T: ToString>(
         &self,
         remote_file_path: T,
@@ -668,13 +615,15 @@ impl<A: MasterApplication> AssociationHandle<A> {
     ///
     /// The returned result is the source of truth for the read. Entries that fail to parse after
     /// the transfer completes return a [`FileError`], while
-    /// [`MasterApplication::on_task_success`] may still report the [`TaskType::FileRead`] task.
+    /// [`MasterApplication::on_task_success`] may still report the
+    /// [`TaskType::FileRead`](crate::master::TaskType::FileRead) task.
     ///
-    /// It needs no [`FileReader`], so it works with [`NoReader`](crate::master::NoReader).
+    /// It needs no [`FileReader`](crate::master::FileReader), so it works with
+    /// [`NoReader`](crate::master::NoReader).
     pub async fn read_directory<T: ToString>(
         &self,
         dir_path: T,
-        config: DirReadConfig,
+        config: FileReadConfig,
         credentials: Option<FileCredentials>,
     ) -> Result<Vec<FileInfo>, FileError> {
         let (promise, rx) = Promise::one_shot();
@@ -700,132 +649,4 @@ impl<A: MasterApplication> AssociationHandle<A> {
             .send(Message::Request(self.address, request))
             .await
     }
-}
-
-/// Task types reported to the `on_task_` methods of [`MasterApplication`]
-#[cfg_attr(not(feature = "ffi"), non_exhaustive)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum TaskType {
-    /// User-defined read request
-    UserRead,
-    /// Periodic poll task
-    PeriodicPoll,
-    /// Startup integrity scan
-    StartupIntegrity,
-    /// Automatic event scan caused by the event class IIN bits (IIN1.1 - IIN1.3) indicating that events are available
-    AutoEventScan,
-    /// Command request
-    ///
-    /// For `DIRECT_OPERATE_NO_ACK` (function code 0x06), success only means that the request
-    /// was written to the transport, since the outstation never responds.
-    Command,
-    /// Clear `RESTART` IIN bit
-    ClearRestartBit,
-    /// Enable unsolicited startup request
-    EnableUnsolicited,
-    /// Disable unsolicited startup request
-    DisableUnsolicited,
-    /// Time synchronisation task
-    TimeSync,
-    /// Cold or warm restart task
-    Restart,
-    /// Write dead-bands
-    WriteDeadBands,
-    /// Generic task which
-    GenericEmptyResponse(FunctionCode),
-    /// Read a file or directory from the outstation
-    ///
-    /// The task fails when a response from the outstation ends the transfer: an unsuccessful OPEN
-    /// status, an authentication key of 0, an unexpected object variation, or an unexpected block
-    /// number. When the master ends the transfer itself, because the [`FileReader`] aborted it or
-    /// the file exceeded the configured maximum size, that doesn't by itself fail the task.
-    ///
-    /// Success therefore doesn't mean that the transfer succeeded. The [`FileReader`] is the source
-    /// of truth for the transfer.
-    FileRead,
-    /// Send username/password and get back an auth key
-    FileAuth,
-    /// Open a file on the outstation
-    FileOpen,
-    /// Write a file block
-    FileWriteBlock,
-    /// Close a file on the outstation
-    FileClose,
-    /// Get information about a file
-    GetFileInfo,
-}
-
-/// The callbacks of one association: its measurements, the time it synchronizes outstations to,
-/// and the progress of its tasks
-///
-/// The [`ReadHandler`] methods receive the measurements of the association's polls, scans,
-/// unsolicited responses and reads, except those of a
-/// [`read_with`](AssociationHandle::read_with), which go to its [`Self::RequestReader`].
-///
-/// Every association of a master has an application of the same type. To give associations
-/// different behavior, use an enum or a type with per-association settings. Name [`NoReader`] for
-/// a reader the application doesn't use:
-///
-/// ```
-/// use dnp3::master::{MasterApplication, NoReader, ReadHandler};
-///
-/// struct Meter;
-///
-/// impl ReadHandler for Meter {}
-///
-/// impl MasterApplication for Meter {
-///     type RequestReader = NoReader;
-///     type FileReader = NoReader;
-/// }
-/// ```
-///
-/// [`NoReader`]: crate::master::NoReader
-///
-/// Its synchronous methods, like those of [`ReadHandler`], must return promptly: the master's fair
-/// turns between associations, and the times it sends to outstations, assume they don't block.
-///
-/// # Diagnostics
-///
-/// The `on_` methods report the progress of the association's tasks, for statistics or health
-/// monitoring. The master doesn't rely on them. They run synchronously, and can run while the
-/// master is shutting down, so they must not wait for another unfinished request on the same
-/// channel.
-#[expect(
-    unused_variables,
-    reason = "the default implementations ignore their arguments"
-)]
-pub trait MasterApplication: ReadHandler {
-    /// The reader of [`AssociationHandle::read_with`]
-    type RequestReader: ReadHandler;
-
-    /// The reader of [`AssociationHandle::read_file`]
-    type FileReader: FileReader;
-
-    /// The time to synchronize the outstation to, given the system time when the master needs it
-    ///
-    /// `clock_time` is the system time, or `None` if it can't be represented as a timestamp. The
-    /// default returns it unchanged. Returning `None` fails the time synchronization.
-    fn current_time(&self, clock_time: Option<Timestamp>) -> Option<Timestamp> {
-        clock_time
-    }
-
-    /// Called when a new task is started
-    fn on_task_start(&mut self, task_type: TaskType, function: FunctionCode, seq: Sequence) {}
-
-    /// Called when a task successfully completes
-    ///
-    /// For [`TaskType::FileRead`], this doesn't mean that the transfer succeeded. See its
-    /// documentation.
-    fn on_task_success(&mut self, task_type: TaskType, function: FunctionCode, seq: Sequence) {}
-
-    /// Called when a task fails
-    fn on_task_fail(&mut self, task_type: TaskType, error: TaskError) {}
-
-    /// Called when an unsolicited response is processed, or when it duplicates the last one
-    /// processed (`is_duplicate`)
-    ///
-    /// For a response that isn't a duplicate, it's called after the response's measurements. An
-    /// unsolicited response that the master discards without confirming, because it's invalid or
-    /// arrives before the startup procedure completes, isn't reported.
-    fn on_unsolicited_response(&mut self, is_duplicate: bool, seq: Sequence) {}
 }

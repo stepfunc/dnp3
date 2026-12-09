@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use super::addr::PhysAddr;
+use dnp3_core::driver::PhysAddr;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
 
@@ -330,13 +330,14 @@ mod tests {
     use super::scripted::{Datagram, Fault};
     use super::*;
     use crate::decode::PhysDecodeLevel;
-    use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode};
+    use crate::link::EndpointAddress;
+    use crate::link::LinkReadMode;
     use crate::master::session::task::MasterTask;
     use crate::master::MasterChannelConfig;
-    use crate::phys::{PhysLayer, WriteProgress};
-    use crate::transport::real::reader::ReceiveConfig;
+    use crate::phys::PhysLayer;
     use crate::util::lifecycle::Enabled;
     use crate::util::test_support::{MASTER_REPLY, OUTSTATION_REQUEST};
+    use dnp3_core::master::{Master, MasterSetup};
     use std::time::Duration;
 
     const LOCAL: &str = "127.0.0.1:0";
@@ -434,27 +435,6 @@ mod tests {
             result: result.map_err(|err| err.kind()),
             attempts: layer.send_attempts(),
             sent,
-        }
-    }
-
-    // catches a datagram frame write that is still marked started once the send completes, so
-    // that no later frame on the socket is logged
-    #[tokio::test]
-    async fn each_datagram_frame_write_leaves_its_progress_at_the_start() {
-        let (layer, mut remote) = UdpLayer::scripted(None, &[]);
-        let mut phys = PhysLayer::udp(layer);
-        let mut progress = WriteProgress::default();
-        for frame in [OUTSTATION_REQUEST, MASTER_REPLY] {
-            phys.write_frame(
-                &frame,
-                PhysAddr::from(peer()),
-                &mut progress,
-                PhysDecodeLevel::Nothing,
-            )
-            .await
-            .unwrap();
-            assert_eq!(progress, WriteProgress::default());
-            assert_eq!(remote.sent.try_recv().unwrap(), (frame.to_vec(), peer()));
         }
     }
 
@@ -647,14 +627,14 @@ mod tests {
         let (layer, mut remote) = UdpLayer::scripted(None, &[]);
         let mut phys = PhysLayer::udp(layer);
         let (_channel, rx) = crate::master::UdpMasterChannel::<
-            crate::master::test_fixtures::NullHandler,
+            crate::util::test_support::NullHandler,
         >::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
-        let mut session = MasterTask::new(
-            Enabled::Yes,
-            ReceiveConfig::udp(LinkConfig::datagram(LinkErrorMode::Discard)),
-            MasterChannelConfig::new(crate::master::MasterConfig::new(EndpointAddress::raw(1))),
-            rx,
-        );
+        let config = MasterChannelConfig::new(crate::master::MasterConfig::new(
+            EndpointAddress::try_new(1).unwrap(),
+        ));
+        let setup = MasterSetup::new();
+        let core = Master::udp(&config.master, setup, LinkReadMode::Datagram);
+        let mut session = MasterTask::with_core(Enabled::Yes, core, config, rx);
 
         let port_0 = PEER_PORT_0.parse().unwrap();
         remote

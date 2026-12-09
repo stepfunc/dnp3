@@ -85,25 +85,34 @@ impl MasterApplication for Application {
     }
 
     fn on_task_start(&mut self, task_type: TaskType, function: FunctionCode, seq: Sequence) {
+        let Some(task_type) = ffi_task_type(task_type) else {
+            return;
+        };
         ffi::AssociationInformation::task_start(
             &self.information,
-            task_type.into(),
+            task_type,
             function.into(),
             seq.value(),
         );
     }
 
     fn on_task_success(&mut self, task_type: TaskType, function: FunctionCode, seq: Sequence) {
+        let Some(task_type) = ffi_task_type(task_type) else {
+            return;
+        };
         ffi::AssociationInformation::task_success(
             &self.information,
-            task_type.into(),
+            task_type,
             function.into(),
             seq.value(),
         );
     }
 
     fn on_task_fail(&mut self, task_type: TaskType, error: TaskError) {
-        ffi::AssociationInformation::task_fail(&self.information, task_type.into(), error.into());
+        let Some(task_type) = ffi_task_type(task_type) else {
+            return;
+        };
+        ffi::AssociationInformation::task_fail(&self.information, task_type, error.into());
     }
 
     fn on_unsolicited_response(&mut self, is_duplicate: bool, seq: Sequence) {
@@ -269,7 +278,9 @@ impl ReadHandler for ffi::ReadHandler {
         info: HeaderInfo,
         iter: &mut dyn Iterator<Item = (BinaryInput, u16)>,
     ) {
-        let info = info.into();
+        let Some(info) = ffi_header_info(info) else {
+            return;
+        };
         let mut iterator = BinaryInputIterator::new(iter);
         ffi::ReadHandler::handle_binary_input(self, info, &mut iterator as *mut _);
     }
@@ -279,7 +290,9 @@ impl ReadHandler for ffi::ReadHandler {
         info: HeaderInfo,
         iter: &mut dyn Iterator<Item = (DoubleBitBinaryInput, u16)>,
     ) {
-        let info = info.into();
+        let Some(info) = ffi_header_info(info) else {
+            return;
+        };
         let mut iterator = DoubleBitBinaryInputIterator::new(iter);
         ffi::ReadHandler::handle_double_bit_binary_input(self, info, &mut iterator as *mut _);
     }
@@ -289,13 +302,17 @@ impl ReadHandler for ffi::ReadHandler {
         info: HeaderInfo,
         iter: &mut dyn Iterator<Item = (BinaryOutputStatus, u16)>,
     ) {
-        let info = info.into();
+        let Some(info) = ffi_header_info(info) else {
+            return;
+        };
         let mut iterator = BinaryOutputStatusIterator::new(iter);
         ffi::ReadHandler::handle_binary_output_status(self, info, &mut iterator as *mut _);
     }
 
     fn handle_counter(&mut self, info: HeaderInfo, iter: &mut dyn Iterator<Item = (Counter, u16)>) {
-        let info = info.into();
+        let Some(info) = ffi_header_info(info) else {
+            return;
+        };
         let mut iterator = CounterIterator::new(iter);
         ffi::ReadHandler::handle_counter(self, info, &mut iterator as *mut _);
     }
@@ -305,7 +322,9 @@ impl ReadHandler for ffi::ReadHandler {
         info: HeaderInfo,
         iter: &mut dyn Iterator<Item = (FrozenCounter, u16)>,
     ) {
-        let info = info.into();
+        let Some(info) = ffi_header_info(info) else {
+            return;
+        };
         let mut iterator = FrozenCounterIterator::new(iter);
         ffi::ReadHandler::handle_frozen_counter(self, info, &mut iterator);
     }
@@ -315,7 +334,9 @@ impl ReadHandler for ffi::ReadHandler {
         info: HeaderInfo,
         iter: &mut dyn Iterator<Item = (AnalogInput, u16)>,
     ) {
-        let info = info.into();
+        let Some(info) = ffi_header_info(info) else {
+            return;
+        };
         let mut iterator = AnalogInputIterator::new(iter);
         ffi::ReadHandler::handle_analog_input(self, info, &mut iterator);
     }
@@ -325,7 +346,9 @@ impl ReadHandler for ffi::ReadHandler {
         info: HeaderInfo,
         iter: &mut dyn Iterator<Item = (FrozenAnalogInput, u16)>,
     ) {
-        let info = info.into();
+        let Some(info) = ffi_header_info(info) else {
+            return;
+        };
         let mut iterator = FrozenAnalogInputIterator::new(iter);
         ffi::ReadHandler::handle_frozen_analog_input(self, info, &mut iterator);
     }
@@ -335,7 +358,9 @@ impl ReadHandler for ffi::ReadHandler {
         info: HeaderInfo,
         iter: &mut dyn Iterator<Item = (AnalogOutputStatus, u16)>,
     ) {
-        let info = info.into();
+        let Some(info) = ffi_header_info(info) else {
+            return;
+        };
         let mut iterator = AnalogOutputStatusIterator::new(iter);
         ffi::ReadHandler::handle_analog_output_status(self, info, &mut iterator);
     }
@@ -345,7 +370,9 @@ impl ReadHandler for ffi::ReadHandler {
         info: HeaderInfo,
         iter: &mut dyn Iterator<Item = (BinaryOutputCommandEvent, u16)>,
     ) {
-        let info = info.into();
+        let Some(info) = ffi_header_info(info) else {
+            return;
+        };
         let mut iterator = BinaryOutputCommandEventIterator::new(iter);
         ffi::ReadHandler::handle_binary_output_command_event(self, info, &mut iterator);
     }
@@ -355,7 +382,9 @@ impl ReadHandler for ffi::ReadHandler {
         info: HeaderInfo,
         iter: &mut dyn Iterator<Item = (AnalogOutputCommandEvent, u16)>,
     ) {
-        let info = info.into();
+        let Some(info) = ffi_header_info(info) else {
+            return;
+        };
         let mut iterator = AnalogOutputCommandEventIterator::new(iter);
         ffi::ReadHandler::handle_analog_output_command_event(self, info, &mut iterator);
     }
@@ -365,7 +394,9 @@ impl ReadHandler for ffi::ReadHandler {
         info: HeaderInfo,
         iter: &mut dyn Iterator<Item = (UnsignedInteger, u16)>,
     ) {
-        let info = info.into();
+        let Some(info) = ffi_header_info(info) else {
+            return;
+        };
         let mut iterator = UnsignedIntegerIterator::new(iter);
         ffi::ReadHandler::handle_unsigned_integer(self, info, &mut iterator);
     }
@@ -375,7 +406,9 @@ impl ReadHandler for ffi::ReadHandler {
         info: HeaderInfo,
         iter: &mut dyn Iterator<Item = (AnalogInputDeadBand, u16)>,
     ) {
-        let info = info.into();
+        let Some(info) = ffi_header_info(info) else {
+            return;
+        };
         let mut iterator = AnalogInputDeadBandIterator::new(iter);
         ffi::ReadHandler::handle_analog_input_dead_band(self, info, &mut iterator);
     }
@@ -385,7 +418,9 @@ impl ReadHandler for ffi::ReadHandler {
         info: HeaderInfo,
         iter: &'a mut dyn Iterator<Item = (&'a [u8], u16)>,
     ) {
-        let info = info.into();
+        let Some(info) = ffi_header_info(info) else {
+            return;
+        };
         let mut iterator = OctetStringIterator::new(iter);
         ffi::ReadHandler::handle_octet_string(self, info, &mut iterator);
     }
@@ -395,11 +430,16 @@ impl ReadHandler for ffi::ReadHandler {
             value: time.raw_value(),
             quality: ffi::TimeQuality::SynchronizedTime.into(),
         };
-        ffi::ReadHandler::handle_abs_time(self, info.into(), ffi_timestamp);
+        let Some(info) = ffi_header_info(info) else {
+            return;
+        };
+        ffi::ReadHandler::handle_abs_time(self, info, ffi_timestamp);
     }
 
     fn handle_device_attribute(&mut self, info: HeaderInfo, attr: AnyAttribute) {
-        let info: ffi::HeaderInfo = info.into();
+        let Some(info) = ffi_header_info(info) else {
+            return;
+        };
         let (set, var, value) = FfiAttrValue::extract(attr);
         match value {
             FfiAttrValue::VariationList(e, v) => {
@@ -610,14 +650,14 @@ impl From<ReadType> for ffi::ReadType {
 impl From<Iin1> for ffi::Iin1 {
     fn from(x: Iin1) -> Self {
         Self {
-            broadcast: x.get_broadcast(),
-            class_1_events: x.get_class_1_events(),
-            class_2_events: x.get_class_2_events(),
-            class_3_events: x.get_class_3_events(),
-            device_restart: x.get_device_restart(),
-            device_trouble: x.get_device_trouble(),
-            local_control: x.get_local_control(),
-            need_time: x.get_need_time(),
+            broadcast: x.broadcast(),
+            class_1_events: x.class_1_events(),
+            class_2_events: x.class_2_events(),
+            class_3_events: x.class_3_events(),
+            device_restart: x.device_restart(),
+            device_trouble: x.device_trouble(),
+            local_control: x.local_control(),
+            need_time: x.need_time(),
         }
     }
 }
@@ -625,14 +665,14 @@ impl From<Iin1> for ffi::Iin1 {
 impl From<Iin2> for ffi::Iin2 {
     fn from(x: Iin2) -> Self {
         Self {
-            no_func_code_support: x.get_no_func_code_support(),
-            object_unknown: x.get_object_unknown(),
-            parameter_error: x.get_parameter_error(),
-            event_buffer_overflow: x.get_event_buffer_overflow(),
-            already_executing: x.get_already_executing(),
-            config_corrupt: x.get_config_corrupt(),
-            reserved_2: x.get_reserved_2(),
-            reserved_1: x.get_reserved_1(),
+            no_func_code_support: x.no_func_code_support(),
+            object_unknown: x.object_unknown(),
+            parameter_error: x.parameter_error(),
+            event_buffer_overflow: x.event_buffer_overflow(),
+            already_executing: x.already_executing(),
+            config_corrupt: x.config_corrupt(),
+            reserved_2: x.reserved_2(),
+            reserved_1: x.reserved_1(),
         }
     }
 }
@@ -660,10 +700,19 @@ impl From<ResponseHeader> for ffi::ResponseHeader {
     }
 }
 
-impl From<HeaderInfo> for ffi::HeaderInfo {
-    fn from(info: HeaderInfo) -> ffi::HeaderInfo {
+/// The binding's header information, or `None`, logged, for a variation it has no value for,
+/// whose header is skipped
+fn ffi_header_info(info: HeaderInfo) -> Option<ffi::HeaderInfo> {
+    let Some(variation) = crate::variation::ffi_variation(info.variation) else {
+        tracing::warn!(
+            "skipping a header of {:?}, which the bindings don't know",
+            info.variation
+        );
+        return None;
+    };
+    Some(
         ffi::HeaderInfoFields {
-            variation: info.variation.into(),
+            variation,
             qualifier: match info.qualifier {
                 QualifierCode::Range8 => ffi::QualifierCode::Range8,
                 QualifierCode::Range16 => ffi::QualifierCode::Range16,
@@ -677,33 +726,41 @@ impl From<HeaderInfo> for ffi::HeaderInfo {
             is_event: info.is_event,
             has_flags: info.has_flags,
         }
-        .into()
-    }
+        .into(),
+    )
 }
 
-impl From<TaskType> for ffi::TaskType {
-    fn from(from: TaskType) -> Self {
-        match from {
-            TaskType::UserRead => ffi::TaskType::UserRead,
-            TaskType::PeriodicPoll => ffi::TaskType::PeriodicPoll,
-            TaskType::StartupIntegrity => ffi::TaskType::StartupIntegrity,
-            TaskType::AutoEventScan => ffi::TaskType::AutoEventScan,
-            TaskType::Command => ffi::TaskType::Command,
-            TaskType::ClearRestartBit => ffi::TaskType::ClearRestartBit,
-            TaskType::EnableUnsolicited => ffi::TaskType::EnableUnsolicited,
-            TaskType::DisableUnsolicited => ffi::TaskType::DisableUnsolicited,
-            TaskType::TimeSync => ffi::TaskType::TimeSync,
-            TaskType::Restart => ffi::TaskType::Restart,
-            TaskType::WriteDeadBands => ffi::TaskType::WriteDeadBands,
-            TaskType::GenericEmptyResponse(_) => ffi::TaskType::GenericEmptyResponse,
-            TaskType::FileRead => ffi::TaskType::FileRead,
-            TaskType::GetFileInfo => ffi::TaskType::GetFileInfo,
-            TaskType::FileWriteBlock => ffi::TaskType::FileWriteBlock,
-            TaskType::FileOpen => ffi::TaskType::FileOpen,
-            TaskType::FileClose => ffi::TaskType::FileClose,
-            TaskType::FileAuth => ffi::TaskType::FileAuth,
+/// The binding's task type, or `None`, logged, for a task type it has no value for, whose
+/// callback is skipped
+fn ffi_task_type(task_type: TaskType) -> Option<ffi::TaskType> {
+    let converted = match task_type {
+        TaskType::UserRead => ffi::TaskType::UserRead,
+        TaskType::PeriodicPoll => ffi::TaskType::PeriodicPoll,
+        TaskType::StartupIntegrity => ffi::TaskType::StartupIntegrity,
+        TaskType::AutoEventScan => ffi::TaskType::AutoEventScan,
+        TaskType::Command => ffi::TaskType::Command,
+        TaskType::ClearRestartBit => ffi::TaskType::ClearRestartBit,
+        TaskType::EnableUnsolicited => ffi::TaskType::EnableUnsolicited,
+        TaskType::DisableUnsolicited => ffi::TaskType::DisableUnsolicited,
+        TaskType::TimeSync => ffi::TaskType::TimeSync,
+        TaskType::Restart => ffi::TaskType::Restart,
+        TaskType::WriteDeadBands => ffi::TaskType::WriteDeadBands,
+        TaskType::GenericEmptyResponse(_) => ffi::TaskType::GenericEmptyResponse,
+        TaskType::FileRead => ffi::TaskType::FileRead,
+        TaskType::GetFileInfo => ffi::TaskType::GetFileInfo,
+        TaskType::FileWriteBlock => ffi::TaskType::FileWriteBlock,
+        TaskType::FileOpen => ffi::TaskType::FileOpen,
+        TaskType::FileClose => ffi::TaskType::FileClose,
+        TaskType::FileAuth => ffi::TaskType::FileAuth,
+        // a task type added before the bindings have a value for it
+        _ => {
+            tracing::warn!(
+                "skipping a task callback for {task_type:?}, which the bindings don't know"
+            );
+            return None;
         }
-    }
+    };
+    Some(converted)
 }
 
 macro_rules! implement_iterator {

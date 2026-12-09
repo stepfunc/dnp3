@@ -7,35 +7,33 @@
 //! The master's next run after the connection drops or the channel is disabled starts the
 //! association over: it redoes the startup sequence, ignores unsolicited data until the integrity
 //! poll completes, and doesn't take the first unsolicited response for a repeat of the last one
-//! before the run ended. A run that is dropped leaves no task for the next.
+//! before the run ended. A run that is dropped fails its requests as the master shutting down,
+//! and leaves nothing for the next.
 
+use crate::link::LinkErrorMode;
 use std::io::ErrorKind;
 use std::pin::pin;
+use std::time::Duration;
 
 use tokio::io::AsyncReadExt;
-use tokio::sync::oneshot::error::TryRecvError;
 
-use crate::app::Sequence;
-use crate::link::{EndpointAddress, LinkConfig};
-use crate::master::association::AssociationConfig;
+use crate::app::Shutdown;
 use crate::master::messages::RequestMsg;
 use crate::master::promise::Promise;
 use crate::master::session::task::MasterTask;
-use crate::master::test_fixtures::null;
-use crate::master::tests::harness::link::{fragment, LinkHarness, OUTSTATION};
+use crate::master::tests::harness::link::{endpoint, fragment, LinkHarness, OUTSTATION};
 use crate::master::tests::harness::requests::{
-    disable_unsol_request, empty_response, enable_unsol_request, integrity_poll_request,
+    class_0, disable_unsol_request, empty_response, enable_unsol_request, integrity_poll_request,
     unsol_confirm, unsol_with_data,
 };
-use crate::master::tests::harness::{startup_events, AssocInfoEvent, ReadEvent, TestApp};
+use crate::master::tests::harness::{barrier, startup_events, AssocInfoEvent, ReadEvent, TestApp};
 use crate::master::{
-    Classes, MasterChannel, MasterChannelConfig, MasterConfig, ReadRequest, ReadType,
+    AssociationConfig, MasterChannel, MasterChannelConfig, MasterConfig, ReadType, TaskError,
 };
 use crate::phys::PhysLayer;
-use crate::transport::real::reader::ReceiveConfig;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
-use crate::util::test_support::watchdog;
+use crate::util::test_support::{null, quiet, watchdog};
 
 /// How the first session ends
 #[derive(Copy, Clone, Debug)]
@@ -94,32 +92,31 @@ async fn next_session_starts_the_association_over(end: End) {
     let mut read_events = app.read_events();
     let mut assoc_events = app.assoc_events();
     let mut harness = LinkHarness::with_association(AssociationConfig::default(), app).await;
-    let mut seq = Sequence::default();
     exchange(
         &mut harness,
         0,
-        &disable_unsol_request(seq),
-        &empty_response(seq.increment()),
+        &disable_unsol_request(0),
+        &empty_response(0),
     )
     .await;
     exchange(
         &mut harness,
         1,
-        &integrity_poll_request(seq),
-        &empty_response(seq.increment()),
+        &integrity_poll_request(1),
+        &empty_response(1),
     )
     .await;
     exchange(
         &mut harness,
         2,
-        &enable_unsol_request(seq),
-        &empty_response(seq.increment()),
+        &enable_unsol_request(2),
+        &empty_response(2),
     )
     .await;
     read_events.pop();
     assoc_events.pop();
 
-    let unsol_seq = Sequence::new(5);
+    let unsol_seq = 5;
     let last = unsol_with_data(unsol_seq, 42, false);
     harness.read(&fragment(OUTSTATION, &last)).await;
     harness.expect_request(3, &unsol_confirm(unsol_seq)).await;
@@ -136,29 +133,24 @@ async fn next_session_starts_the_association_over(end: End) {
     exchange(
         &mut harness,
         0,
-        &disable_unsol_request(seq),
-        &empty_response(seq.increment()),
+        &disable_unsol_request(3),
+        &empty_response(3),
     )
     .await;
-    harness
-        .expect_request(1, &integrity_poll_request(seq))
-        .await;
+    harness.expect_request(1, &integrity_poll_request(4)).await;
     // unsolicited data before the integrity poll completes is neither confirmed nor delivered: the
     // next write is the ENABLE_UNSOLICITED request
     harness
-        .read(&fragment(
-            OUTSTATION,
-            &unsol_with_data(Sequence::new(6), 43, false),
-        ))
+        .read(&fragment(OUTSTATION, &unsol_with_data(6, 43, false)))
         .await;
     harness
-        .read(&fragment(OUTSTATION, &empty_response(seq.increment())))
+        .read(&fragment(OUTSTATION, &empty_response(4)))
         .await;
     exchange(
         &mut harness,
         2,
-        &enable_unsol_request(seq),
-        &empty_response(seq.increment()),
+        &enable_unsol_request(5),
+        &empty_response(5),
     )
     .await;
 
@@ -195,37 +187,33 @@ async fn reenable_starts_the_association_over() {
     watchdog(next_session_starts_the_association_over(End::Disable)).await;
 }
 
-// catches a dropped run that leaves its task in the master: the next connection would go on
-// waiting for the response to the request written on this one
+// catches a dropped run that leaves its task, or a queued request, in the master: the next
+// connection would go on waiting for the response to the request written on this one, or send the
+// queued one. And one that drops their promises rather than failing them with `Shutdown`, which a
+// requester that tells the two apart would see as the master going away unreported
 #[tokio::test(start_paused = true)]
-async fn a_dropped_run_leaves_no_task_for_the_next_connection() {
+async fn a_dropped_run_fails_its_requests_and_leaves_nothing_for_the_next_connection() {
     watchdog(async {
-        let (master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
+        let (mut master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
         let mut task = MasterTask::new(
             Enabled::Yes,
-            ReceiveConfig::stream(LinkConfig::test()),
-            MasterChannelConfig::new(MasterConfig::new(EndpointAddress::raw(1))),
+            LinkErrorMode::Close,
+            MasterChannelConfig::new(MasterConfig::new(endpoint(1))),
             rx,
         );
         let (stream, mut peer) = tokio::io::duplex(1024);
         let mut phys = PhysLayer::duplex(stream);
         // queued directly, so that the receiver tells a completed promise from a dropped one
-        let (promise, mut read) = Promise::one_shot();
+        let (active, mut active_result) = Promise::one_shot();
+        let (queued, mut queued_result) = Promise::one_shot();
         {
             let mut run = pin!(task.run(&mut phys, None));
             let association = tokio::select! {
                 err = &mut run => panic!("the run ended: {err:?}"),
-                res = master.add_association(
-                    EndpointAddress::raw(1024),
-                    AssociationConfig::quiet(),
-                    null(),
-                ) => res.unwrap(),
+                res = master.add_association(endpoint(OUTSTATION), quiet(), null()) => res.unwrap(),
             };
             association
-                .send_request(RequestMsg::Read(
-                    ReadRequest::new().add_classes(Classes::class0()),
-                    promise,
-                ))
+                .send_request(RequestMsg::Read(class_0(), active))
                 .await
                 .unwrap();
             let mut request = [0; 64];
@@ -233,8 +221,33 @@ async fn a_dropped_run_leaves_no_task_for_the_next_connection() {
                 err = &mut run => panic!("the run ended: {err:?}"),
                 res = peer.read(&mut request) => assert_ne!(res.unwrap(), 0),
             }
+            association
+                .send_request(RequestMsg::Read(class_0(), queued))
+                .await
+                .unwrap();
+            tokio::select! {
+                err = &mut run => panic!("the run ended: {err:?}"),
+                _ = barrier(&mut master) => {}
+            }
         }
-        assert_eq!(read.try_recv(), Err(TryRecvError::Closed));
+        assert_eq!(active_result.try_recv(), Ok(Err(shutdown())));
+        assert_eq!(queued_result.try_recv(), Ok(Err(shutdown())));
+
+        // the association has no startup tasks, so the next connection has nothing to send
+        let (stream, mut peer) = tokio::io::duplex(1024);
+        let mut phys = PhysLayer::duplex(stream);
+        let mut byte = [0];
+        tokio::select! {
+            err = task.run(&mut phys, None) => panic!("the run ended: {err:?}"),
+            res = tokio::time::timeout(Duration::from_secs(10), peer.read(&mut byte)) => {
+                assert!(res.is_err(), "the master sent {res:?}");
+            }
+        }
     })
     .await;
+}
+
+/// The error the requests of a run that is dropped get
+fn shutdown() -> TaskError {
+    Shutdown::default().into()
 }

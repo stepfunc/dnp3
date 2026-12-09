@@ -3,6 +3,7 @@ resolver = "2"
 
 members = [
     "dnp3",
+    "dnp3-core",
     "examples/master",
     "examples/outstation",
     "examples/master_tcp_server",
@@ -18,7 +19,7 @@ members = [
 sfio-tokio-ffi = { git = "https://github.com/stepfunc/tokio-ffi", rev = "82be8939ad501e9ce8eb10518d8557b75831d92b" }
 sfio-tracing-ffi = { git = "https://github.com/stepfunc/tracing-ffi", rev = "e40480110ea6dbdab3ba96568e1a532a18b47536" }
 oo-bindgen = { git = "https://github.com/stepfunc/oo_bindgen", branch = "0.9" }
-tracing = "0.1"
+tracing = { version = "0.1", default-features = false }
 tracing-subscriber = "0.3"
 tokio = "1"
 

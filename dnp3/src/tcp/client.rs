@@ -14,8 +14,8 @@ use crate::tcp::{
     ClientConnectionHandler, ClientState, ConnectionInfo, EndpointInner, PostConnectionHandler,
     TcpClient,
 };
-use crate::util::end::EndReason;
 use crate::util::shutdown::ShutdownListener;
+use dnp3_core::driver::EndReason;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -314,13 +314,13 @@ impl ClientLink {
 mod tests {
     use super::*;
     use crate::app::NullListener;
-    use crate::link::{EndpointAddress, LinkConfig};
+    use crate::link::EndpointAddress;
+    use crate::link::LinkErrorMode;
     use crate::master::session::task::MasterTask;
-    use crate::master::test_fixtures::NullHandler;
     use crate::master::{MasterChannel, MasterChannelConfig, MasterConfig};
     use crate::tcp::Endpoint;
-    use crate::transport::real::reader::ReceiveConfig;
     use crate::util::lifecycle::Enabled;
+    use crate::util::test_support::NullHandler;
     use crate::util::test_support::{watchdog, Timeline};
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -467,14 +467,10 @@ mod tests {
 
     /// a disabled master session, with the channel that keeps it from shutting down
     fn master_session() -> (MasterTask<NullHandler>, MasterChannel<NullHandler>) {
-        let config = MasterChannelConfig::new(MasterConfig::new(EndpointAddress::raw(1)));
+        let config =
+            MasterChannelConfig::new(MasterConfig::new(EndpointAddress::try_new(1).unwrap()));
         let (channel, messages) = MasterChannel::create(config.request_queue_size);
-        let task = MasterTask::new(
-            Enabled::No,
-            ReceiveConfig::stream(LinkConfig::test()),
-            config,
-            messages,
-        );
+        let task = MasterTask::new(Enabled::No, LinkErrorMode::Close, config, messages);
         (task, channel)
     }
 

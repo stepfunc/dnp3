@@ -4,63 +4,43 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! The I/O both drivers run for their cores: the read arm, and the writes of a transmission's
-//! bytes
+//! The I/O both drivers run for their cores: the writes of what a core offers, and its reads
+//!
+//! A write runs to completion, or the connection ends: the drivers race a write only against
+//! signals that end the connection. So a write cut short is never followed by another on the same
+//! connection, and none has to resume. Only a read is raced against handle messages, deadlines
+//! and database wakeups, which loses nothing: the bytes read so far stay buffered in the core.
 
 use crate::decode::PhysDecodeLevel;
-use crate::phys::{PhysLayer, WriteProgress};
-use crate::transport::real::token::{Core, Input, ReadStep, Transmit, Wait};
-use crate::util::clock::Now;
-use crate::util::end::EndReason;
+use crate::phys::PhysLayer;
+use dnp3_core::driver::Now;
+use dnp3_core::driver::{Core, Read, Transmit};
 
-/// Write the link-layer replies and read the bytes the read arm `read` asks for, until it yields
-/// input for the core
-///
-/// Dropping it at any point loses nothing: a reply keeps its place in the core and `progress`
-/// how much of it the stream took, ready input stays in the core, and the bytes read so far stay
-/// buffered there.
-pub(crate) async fn read_arm<'a, C: Core>(
+/// Read into the space `read` lends, and tell the core what was read
+pub(crate) async fn read_into<C: Core>(
     io: &mut PhysLayer,
-    progress: &mut WriteProgress,
     level: PhysDecodeLevel,
-    mut read: Wait<'a, C>,
-) -> Result<Input<'a, C>, EndReason> {
-    loop {
-        read = match read.step() {
-            ReadStep::Reply(mut reply) => {
-                let chunk = reply.chunk();
-                io.write_frame(chunk.bytes, chunk.destination, progress, level)
-                    .await?;
-                reply.written()
-            }
-            ReadStep::Read(mut space) => {
-                let (count, source) = io.read(space.space(), level).await?;
-                space.received(count, source)
-            }
-            ReadStep::Input(input) => return Ok(input),
-            ReadStep::Close(fault) => return Err(fault.into()),
-        };
-    }
+    mut read: Read<'_, C>,
+) -> Result<(), std::io::Error> {
+    let (count, source) = io.read(read.space(), level).await?;
+    read.received(count, source);
+    Ok(())
 }
 
-/// Write the bytes `tx` offers and those the core offers after them, telling the core each time
-/// they're written at the time `now` reads, until the last bytes of the transmission are
-///
-/// `progress` records how much of the bytes being written the stream took, so a dropped call
-/// followed by another resumes them where it stopped.
+/// Write the bytes `tx` offers, a link-layer reply or a frame, and the frames that follow it in
+/// its transmission, telling the core each time they're written at the time `now` reads
 pub(crate) async fn write_frames<C: Core, N: Fn() -> Now>(
     io: &mut PhysLayer,
-    progress: &mut WriteProgress,
     level: PhysDecodeLevel,
     now: N,
     mut tx: Transmit<'_, C>,
 ) -> Result<(), std::io::Error> {
     loop {
-        let chunk = tx.bytes();
-        io.write_frame(chunk.bytes, chunk.destination, progress, level)
+        let chunk = tx.chunk();
+        io.write_frame(chunk.bytes(), chunk.destination(), level)
             .await?;
         // nothing runs between the write and the next offer, so they share one reading
-        match tx.next(now()) {
+        match tx.written(now()) {
             Some(next) => tx = next,
             None => return Ok(()),
         }

@@ -4,11 +4,13 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+//! The tests of what the Tokio driver adds to the master: frames on mock I/O, the order of its
+//! reads and writes, how a session ends, reconnection, and the handles' requests
+
 pub(crate) mod harness;
 
-mod auto_tasks;
-mod command_headers;
 mod controls;
+mod file;
 mod link_frames;
 mod outcomes;
 mod read_errors;
@@ -16,10 +18,4 @@ mod read_types;
 mod reconnect;
 mod restart;
 mod scheduling;
-mod shared_link;
-mod startup;
-mod task_model;
 mod time_sync;
-mod unsolicited;
-
-mod file;

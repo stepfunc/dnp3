@@ -4,7 +4,8 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-pub(crate) use connect::PostConnectionHandler;
+pub use client_state::*;
+pub(crate) use connect::*;
 pub use connector::*;
 pub use endpoint_list::*;
 pub use master::*;
@@ -17,6 +18,7 @@ pub use transport::*;
 pub mod tls;
 
 mod accept;
+mod client_state;
 mod connect;
 mod connector;
 mod endpoint_list;
@@ -30,20 +32,3 @@ pub(crate) mod client;
 
 #[cfg(test)]
 mod spawn_tests;
-
-/// state of TCP client connection
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum ClientState {
-    /// client is disabled
-    Disabled,
-    /// client attempting to establish a connection
-    Connecting,
-    /// client is connected
-    Connected,
-    /// client is waiting to retry after a failed attempt to connect
-    WaitAfterFailedConnect(std::time::Duration),
-    /// client is waiting to retry after a disconnection
-    WaitAfterDisconnect(std::time::Duration),
-    /// client has been shut down
-    Shutdown,
-}

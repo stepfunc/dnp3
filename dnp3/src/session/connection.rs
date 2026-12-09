@@ -6,14 +6,13 @@
 
 //! Connection lifecycle orchestration for concrete sessions.
 
-use std::convert::Infallible;
 use std::future::Future;
 use std::time::Duration;
 
 use super::{wait_for_enabled, wait_for_retry, RoleSession, SessionSettings};
 use crate::phys::PhysLayer;
-use crate::util::end::EndReason;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
+use dnp3_core::driver::EndReason;
 
 /// The connection-specific parts of a channel that opens a physical layer, runs a session on it,
 /// and retries when either fails
@@ -60,7 +59,7 @@ pub(crate) async fn run_connection<C: Connection>(connection: &mut C) {
 }
 
 /// Wait until the session is enabled, then run it until it's disabled or shut down
-async fn run_enabled<C: Connection>(connection: &mut C) -> Result<Infallible, StopReason> {
+async fn run_enabled<C: Connection>(connection: &mut C) -> Result<!, StopReason> {
     if connection.session().enabled() == Enabled::No {
         // a shutdown already requested ends the task without reporting `Disabled` first, and
         // without waiting on that callback to drain the queue

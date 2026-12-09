@@ -328,7 +328,7 @@ pub(crate) fn define(
             doc("Send the specified request to the association using the supplied function and collection of request headers")
                 .details("This is useful for constructing various types of WRITE and FREEZE operations where an empty response is expected from the outstation, and the only indication of success are bits in IIN.2.")
                 .details("The request will fail if 1) The response contains object headers or 2) One of the error bits in IIN.2 is set.")
-                .details("The request is sent with whatever function code is given. Reads take a {class:read_request}, which can't carry values.")
+                .details("The function code must be one whose response is empty, such as WRITE or a freeze: the master fails a request with another with {enum:empty_response_error.bad_encoding}, without sending it. Reads take a {class:read_request}, which can't carry values.")
         )?
         .build()?;
 
@@ -849,7 +849,7 @@ fn define_association_config(
         "Classes",
         doc("Set the classes read automatically when the outstation reports events in them"),
     )?;
-    let set_max_queued_user_requests = setter(lib, "set_max_queued_user_requests", Primitive::U16.into(), "Number of requests", doc("Set how many user requests, such as commands and reads, are queued before more are refused (default: 16)"))?;
+    let set_max_queued_user_requests = setter(lib, "set_max_queued_user_requests", Primitive::U16.into(), "Number of requests (0 is treated as 1)", doc("Set how many user requests, such as commands and reads, are queued before more are refused (default: 16)"))?;
 
     let association_config = lib
         .define_class(&association_config)?

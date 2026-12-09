@@ -4,14 +4,13 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::convert::Infallible;
 use std::future::Future;
 use std::net::SocketAddr;
 
 use tracing::Instrument;
 
 use crate::app::{Listener, Shutdown};
-use crate::link::LinkConfig;
+use crate::link::LinkErrorMode;
 use crate::outstation::session::task::OutstationTask;
 use crate::outstation::{ConnectionState, OutstationApplication};
 use crate::phys::PhysLayer;
@@ -23,12 +22,14 @@ use crate::util::lifecycle::{Enabled, RunError, StopReason};
 #[derive(Debug)]
 pub(crate) struct NewSession {
     pub(crate) id: u64,
+    /// the peer's socket address, which the session's span names
+    pub(crate) remote: SocketAddr,
     pub(crate) phys: PhysLayer,
 }
 
 impl NewSession {
-    pub(crate) fn new(id: u64, phys: PhysLayer) -> Self {
-        Self { id, phys }
+    pub(crate) fn new(id: u64, remote: SocketAddr, phys: PhysLayer) -> Self {
+        Self { id, remote, phys }
     }
 }
 
@@ -36,7 +37,7 @@ impl NewSession {
 pub(crate) struct ServerRoute {
     inbox: SessionInbox,
     listener: Box<dyn Listener<ConnectionState>>,
-    pub(crate) link_config: LinkConfig,
+    pub(crate) link_error_mode: LinkErrorMode,
     /// the server's address, if it's known before the server binds
     listen: Option<SocketAddr>,
 }
@@ -45,26 +46,25 @@ impl ServerRoute {
     /// A route, and the sender through which the server hands it connections
     pub(crate) fn create(
         listener: Box<dyn Listener<ConnectionState>>,
-        link_config: LinkConfig,
+        link_error_mode: LinkErrorMode,
         listen: Option<SocketAddr>,
     ) -> (Self, SessionOffer) {
         let (offer, inbox) = session_slot();
         let route = Self {
             inbox,
             listener,
-            link_config,
+            link_error_mode,
             listen,
         };
         (route, offer)
     }
 
-    /// The span of the outstation with `address` on this route
-    pub(crate) fn span(&self, address: u16) -> tracing::Span {
+    /// The span of the outstation on this route. It names no link address: a connection can
+    /// carry several, as on a multi-drop line, so each session's span names its peer instead
+    pub(crate) fn span(&self) -> tracing::Span {
         match self.listen {
-            Some(listen) => {
-                tracing::info_span!("dnp3-outstation-tcp", "listen" = ?listen, "addr" = address)
-            }
-            None => tracing::info_span!("dnp3-outstation-tcp", "addr" = address),
+            Some(listen) => tracing::info_span!("dnp3-outstation-tcp", "listen" = ?listen),
+            None => tracing::info_span!("dnp3-outstation-tcp"),
         }
     }
 
@@ -92,11 +92,11 @@ impl<A: OutstationApplication> SessionAdapter<A> {
         loop {
             tokio::select! {
                 session = self.inbox.next() => {
-                    return session.ok_or(Shutdown);
+                    return session.ok_or(Shutdown::default());
                 }
                 ret = self.task.process_next_message() => {
                     if let Err(StopReason::Shutdown) = ret {
-                        return Err(Shutdown);
+                        return Err(Shutdown::default());
                     }
                 }
             }
@@ -110,18 +110,18 @@ impl<A: OutstationApplication> SessionAdapter<A> {
             .task
             .run_until(io, None, self.inbox.next())
             .await?
-            .ok_or(Shutdown)?)
+            .ok_or(Shutdown::default())?)
     }
 
     pub(crate) async fn run_new_session(
         &mut self,
         mut session: NewSession,
     ) -> Result<Option<NewSession>, Shutdown> {
-        let id = session.id;
+        let (id, remote) = (session.id, session.remote);
         self.listener.update(ConnectionState::Connected).get().await;
         let result = self
             .run_one_session(&mut session.phys)
-            .instrument(tracing::info_span!("session", "id" = id))
+            .instrument(tracing::info_span!("session", "id" = id, "remote" = ?remote))
             .await;
         self.listener
             .update(ConnectionState::Disconnected)
@@ -139,7 +139,7 @@ impl<A: OutstationApplication> SessionAdapter<A> {
                 tracing::warn!("session error: {}", err);
                 Ok(None)
             }
-            Err(RunError::Stop(StopReason::Shutdown)) => Err(Shutdown),
+            Err(RunError::Stop(StopReason::Shutdown)) => Err(Shutdown::default()),
             Err(RunError::Stop(StopReason::Disable)) => Ok(None),
         }
     }
@@ -151,20 +151,20 @@ impl<A: OutstationApplication> SessionAdapter<A> {
     )]
     pub(crate) fn run(mut self) -> impl Future<Output = ()> {
         async move {
-            let Err(Shutdown) = self.run_sessions().await;
+            let Err(Shutdown { .. }) = self.run_sessions().await;
             self.task.finish().await;
         }
     }
 
     /// Serve connections from the server, one at a time, until shut down
-    async fn run_sessions(&mut self) -> Result<Infallible, Shutdown> {
+    async fn run_sessions(&mut self) -> Result<!, Shutdown> {
         let mut session = None;
 
         loop {
             // a replacement connection can win over a shutdown request; don't start another
             // `Connected` callback for it
             if self.task.is_shutdown() {
-                return Err(Shutdown);
+                return Err(Shutdown::default());
             }
             match session.take() {
                 None => {

@@ -5,10 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 #![doc = include_str!("../README.md")]
-#![cfg_attr(
-    test,
-    expect(dead_code, reason = "some crate items are only used outside of tests")
-)]
 // the asserts that panic (listed in clippy.toml) are denied outside of test builds, and check
 // results in them
 #![cfg_attr(not(test), deny(clippy::disallowed_macros))]
@@ -55,10 +51,6 @@
     missing_debug_implementations
 )]
 
-#[cfg(test)]
-#[macro_use]
-extern crate assert_matches;
-
 /// Current version of the library
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -87,8 +79,4 @@ pub mod ffi;
 
 pub(crate) mod phys;
 pub(crate) mod session;
-pub(crate) mod transport;
 pub(crate) mod util;
-
-#[cfg(all(test, dnp3_no_panic))]
-mod no_panic_check;

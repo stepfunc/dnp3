@@ -4,276 +4,110 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use std::collections::{HashMap, VecDeque};
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+//! An outstation application that records the callbacks the driver tests' requests cause, and
+//! whose controls can take real time, as a slow application's would
+//!
+//! It records every callback of the confirm waits, the event confirms, the controls and the
+//! broadcasts, so a test that checks for no callbacks sees an unexpected one. Requests of other
+//! functions, which these tests don't send, get the trait's default answers. It takes only g41v2
+//! controls; others get the default `NotSupported`.
+
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
 use std::time::Duration;
 
-use crate::app::attr::Attribute;
-use crate::app::control::CommandStatus;
-use crate::app::variations::{Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4};
-use crate::app::{FunctionCode, RequestHeader, Sequence, Timestamp};
-use crate::outstation::database::{DatabaseAccess, EventClass};
-use crate::outstation::tests::harness::{Control, Event, EventSender};
-use crate::outstation::traits::{
-    ApplicationIin, BroadcastAction, OperateType, OutstationApplication, RequestError, RestartDelay,
-};
-use crate::outstation::{BufferState, FreezeIndices, FreezeType, PointIndices, PointType};
-use crate::util::clock::MonotonicTime;
+use tokio::sync::mpsc;
 
-/// The status the application returns to a control at each index, `Success` when absent
-pub(crate) type ControlStatuses = Arc<Mutex<HashMap<u16, CommandStatus>>>;
+use crate::app::control::{CommandStatus, Group41Var2};
+use crate::app::{FunctionCode, Sequence};
+use crate::outstation::database::DatabaseAccess;
+use crate::outstation::{BroadcastAction, BufferState, OperateType, OutstationApplication};
 
-/// Records every callback as an [`Event`], answering as its shared settings say
-pub(crate) struct MockOutstationApplication {
-    events: EventSender,
-    data: Arc<Mutex<ApplicationData>>,
-    statuses: ControlStatuses,
-    /// whether to record `on_request_from_idle`, which most tests leave out
-    requests_from_idle: Arc<AtomicBool>,
+/// A callback, and what it was called with
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) enum Event {
+    BeginControls,
+    Select(Group41Var2, u16),
+    Operate(Group41Var2, u16, OperateType),
+    EndControls,
+    BroadcastReceived(FunctionCode, BroadcastAction),
+    EnterSolicitedConfirmWait(u8),
+    SolicitedConfirmReceived(u8),
+    SolicitedConfirmTimeout(u8),
+    SolicitedConfirmWaitNewRequest,
+    WrongSolicitedConfirmSeq(u8, u8),
+    UnexpectedConfirm(bool, u8),
+    EnterUnsolicitedConfirmWait(u8),
+    UnsolicitedConfirmReceived(u8),
+    UnsolicitedConfirmTimeout(u8, bool),
+    ClearRestartIin,
+    BeginConfirm,
+    Cleared(u64),
+    EndConfirm(BufferState),
 }
 
-pub(crate) struct ApplicationData {
-    pub(crate) processing_delay: u16,
-    pub(crate) restart_delay: Option<RestartDelay>,
-    /// when set, time writes and freezes fail with this error, and dead-band writes are declined
-    pub(crate) request_error: Option<RequestError>,
-    /// the IIN bits the application reports for every response
-    pub(crate) application_iin: ApplicationIin,
-    /// whether the application accepts the value of an attribute WRITE
-    pub(crate) accept_attr_writes: bool,
-    /// answer attribute WRITEs from a future that isn't ready when first polled
-    pub(crate) defer_attr_writes: bool,
-    /// whether the application supports ASSIGN_CLASS
-    pub(crate) support_assign_class: bool,
-    /// how long each select, operate and `end_controls` takes before it answers
-    pub(crate) control_delay: Option<Duration>,
-    /// the clock of the synchronous core harness, which a control delay advances; without one,
-    /// as on a Tokio driver, a control delay sleeps
-    pub(crate) test_clock: Option<MonotonicTime>,
-    /// the answers to the next freezes, in order; `Ok` once they run out
-    pub(crate) freeze_results: VecDeque<Result<(), RequestError>>,
+/// the g41v2 control with value 513 at index 7 that the tests send
+const G41V2_513: Group41Var2 = Group41Var2::new(513);
+
+/// the callbacks of an operation of g41v2 with value 513 at index 7
+pub(crate) fn operated(operate_type: OperateType) -> [Event; 3] {
+    [
+        Event::BeginControls,
+        Event::Operate(G41V2_513, 7, operate_type),
+        Event::EndControls,
+    ]
 }
 
-impl ApplicationData {
-    fn new() -> Self {
-        Self {
-            processing_delay: 0,
-            restart_delay: None,
-            request_error: None,
-            application_iin: ApplicationIin::default(),
-            accept_attr_writes: true,
-            defer_attr_writes: false,
-            support_assign_class: true,
-            control_delay: None,
-            test_clock: None,
-            freeze_results: VecDeque::new(),
+/// The callbacks an application recorded, in order
+pub(crate) struct EventReceiver(mpsc::UnboundedReceiver<Event>);
+
+impl EventReceiver {
+    /// The next callbacks already made are `expected`, in order
+    pub(crate) fn check_events(&mut self, expected: &[Event]) {
+        for event in expected {
+            assert_eq!(self.0.try_recv().ok(), Some(*event));
         }
     }
-}
 
-/// What a test keeps to steer the application it gives the harness
-pub(crate) struct ApplicationSettings {
-    pub(crate) data: Arc<Mutex<ApplicationData>>,
-    pub(crate) statuses: ControlStatuses,
-    pub(crate) requests_from_idle: Arc<AtomicBool>,
-}
-
-impl MockOutstationApplication {
-    fn data(&self) -> std::sync::MutexGuard<'_, ApplicationData> {
-        self.data.lock().unwrap()
+    pub(crate) fn check_no_events(&mut self) {
+        assert_eq!(self.0.try_recv().ok(), None);
     }
+}
 
-    pub(crate) fn create(events: EventSender) -> (ApplicationSettings, Self) {
-        let settings = ApplicationSettings {
-            data: Arc::new(Mutex::new(ApplicationData::new())),
-            statuses: ControlStatuses::default(),
-            requests_from_idle: Arc::new(AtomicBool::new(false)),
-        };
-        let app = Self {
+/// Records callbacks as [`Event`]s; each control callback first sleeps for `control_delay`, if set
+pub(crate) struct RecordingApplication {
+    events: mpsc::UnboundedSender<Event>,
+    control_delay: Arc<Mutex<Option<Duration>>>,
+}
+
+impl RecordingApplication {
+    /// An application, the delay of its control callbacks that a test can set, and what it records
+    pub(crate) fn create() -> (Self, Arc<Mutex<Option<Duration>>>, EventReceiver) {
+        let (events, rx) = mpsc::unbounded_channel();
+        let control_delay = Arc::new(Mutex::new(None));
+        let application = Self {
             events,
-            data: settings.data.clone(),
-            statuses: settings.statuses.clone(),
-            requests_from_idle: settings.requests_from_idle.clone(),
+            control_delay: control_delay.clone(),
         };
-        (settings, app)
+        (application, control_delay, EventReceiver(rx))
     }
 
-    fn status(&self, index: u16) -> CommandStatus {
-        self.statuses
-            .lock()
-            .unwrap()
-            .get(&index)
-            .copied()
-            .unwrap_or(CommandStatus::Success)
+    fn send(&self, event: Event) {
+        self.events.send(event).unwrap();
     }
 
-    async fn select(&mut self, control: Control) -> CommandStatus {
-        self.control_delay().await;
-        let index = control.index();
-        self.events.send(Event::Select(control));
-        self.status(index)
-    }
-
-    async fn operate(&mut self, control: Control, op_type: OperateType) -> CommandStatus {
-        self.control_delay().await;
-        let index = control.index();
-        self.events.send(Event::Operate(control, op_type));
-        self.status(index)
-    }
-
-    async fn control_delay(&self) {
-        let delay = {
-            let mut data = self.data();
-            let Some(delay) = data.control_delay else {
-                return;
-            };
-            if let Some(now) = data.test_clock.as_mut() {
-                *now = now.saturating_add(delay);
-                return;
-            }
-            delay
-        };
-        tokio::time::sleep(delay).await;
+    async fn control(&self, event: Event) -> CommandStatus {
+        let delay = *self.control_delay.lock().unwrap();
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
+        self.send(event);
+        CommandStatus::Success
     }
 }
 
-impl OutstationApplication for MockOutstationApplication {
-    fn get_processing_delay_ms(&self) -> u16 {
-        self.data.lock().unwrap().processing_delay
-    }
-
-    fn get_application_iin(&self) -> ApplicationIin {
-        self.data().application_iin
-    }
-
-    async fn write_absolute_time(&mut self, time: Timestamp) -> Result<(), RequestError> {
-        if let Some(err) = self.data().request_error {
-            return Err(err);
-        }
-        self.events.send(Event::WriteAbsoluteTime(time));
-        Ok(())
-    }
-
-    async fn cold_restart(&mut self) -> Option<RestartDelay> {
-        let delay = self.data().restart_delay;
-        self.events.send(Event::ColdRestart(delay));
-        delay
-    }
-
-    async fn warm_restart(&mut self) -> Option<RestartDelay> {
-        let delay = self.data().restart_delay;
-        self.events.send(Event::WarmRestart(delay));
-        delay
-    }
-
-    async fn freeze_counter(
-        &mut self,
-        indices: FreezeIndices,
-        freeze_type: FreezeType,
-        _db: &mut impl DatabaseAccess,
-    ) -> Result<(), RequestError> {
-        if let Some(err) = self.data().request_error {
-            return Err(err);
-        }
-        self.events.send(Event::Freeze(indices, freeze_type));
-        self.data().freeze_results.pop_front().unwrap_or(Ok(()))
-    }
-
-    fn support_write_analog_dead_bands(&mut self) -> bool {
-        self.data().request_error.is_none()
-    }
-
-    fn begin_write_analog_dead_bands(&mut self) {
-        self.events.send(Event::BeginWriteDeadBands);
-    }
-
-    fn write_analog_dead_band(&mut self, index: u16, dead_band: f64) {
-        self.events.send(Event::WriteDeadBand(index, dead_band))
-    }
-
-    async fn end_write_analog_dead_bands(&mut self) {
-        self.events.send(Event::EndWriteDeadBands);
-    }
-
-    fn support_assign_class(&mut self) -> bool {
-        self.data().support_assign_class
-    }
-
-    fn begin_assign_class(&mut self) {
-        self.events.send(Event::BeginAssignClass);
-    }
-
-    fn assign_class(
-        &mut self,
-        point_type: PointType,
-        indices: PointIndices,
-        class: Option<EventClass>,
-    ) {
-        self.events
-            .send(Event::AssignClass(point_type, indices, class));
-    }
-
-    async fn end_assign_class(&mut self) {
-        self.events.send(Event::EndAssignClass);
-    }
-
-    async fn write_device_attr(&mut self, attr: Attribute<'_>) -> bool {
-        self.events
-            .send(Event::WriteDeviceAttr(attr.set, attr.variation));
-        let (accept, defer) = {
-            let data = self.data();
-            (data.accept_attr_writes, data.defer_attr_writes)
-        };
-        if defer {
-            PendingOnce(false).await;
-        }
-        accept
-    }
-
+impl OutstationApplication for RecordingApplication {
     fn begin_controls(&mut self) {
-        self.events.send(Event::BeginControls);
-    }
-
-    async fn select_crob(
-        &mut self,
-        control: Group12Var1,
-        index: u16,
-        _: &mut impl DatabaseAccess,
-    ) -> CommandStatus {
-        self.select(Control::G12V1(control, index)).await
-    }
-
-    async fn operate_crob(
-        &mut self,
-        control: Group12Var1,
-        index: u16,
-        op_type: OperateType,
-        _: &mut impl DatabaseAccess,
-    ) -> CommandStatus {
-        self.operate(Control::G12V1(control, index), op_type).await
-    }
-
-    async fn select_analog_output_i32(
-        &mut self,
-        control: Group41Var1,
-        index: u16,
-        _: &mut impl DatabaseAccess,
-    ) -> CommandStatus {
-        self.select(Control::G41V1(control, index)).await
-    }
-
-    async fn operate_analog_output_i32(
-        &mut self,
-        control: Group41Var1,
-        index: u16,
-        op_type: OperateType,
-        _: &mut impl DatabaseAccess,
-    ) -> CommandStatus {
-        self.operate(Control::G41V1(control, index), op_type).await
+        self.send(Event::BeginControls);
     }
 
     async fn select_analog_output_i16(
@@ -282,7 +116,7 @@ impl OutstationApplication for MockOutstationApplication {
         index: u16,
         _: &mut impl DatabaseAccess,
     ) -> CommandStatus {
-        self.select(Control::G41V2(control, index)).await
+        self.control(Event::Select(control, index)).await
     }
 
     async fn operate_analog_output_i16(
@@ -292,136 +126,66 @@ impl OutstationApplication for MockOutstationApplication {
         op_type: OperateType,
         _: &mut impl DatabaseAccess,
     ) -> CommandStatus {
-        self.operate(Control::G41V2(control, index), op_type).await
-    }
-
-    async fn select_analog_output_f32(
-        &mut self,
-        control: Group41Var3,
-        index: u16,
-        _: &mut impl DatabaseAccess,
-    ) -> CommandStatus {
-        self.select(Control::G41V3(control, index)).await
-    }
-
-    async fn operate_analog_output_f32(
-        &mut self,
-        control: Group41Var3,
-        index: u16,
-        op_type: OperateType,
-        _: &mut impl DatabaseAccess,
-    ) -> CommandStatus {
-        self.operate(Control::G41V3(control, index), op_type).await
-    }
-
-    async fn select_analog_output_f64(
-        &mut self,
-        control: Group41Var4,
-        index: u16,
-        _: &mut impl DatabaseAccess,
-    ) -> CommandStatus {
-        self.select(Control::G41V4(control, index)).await
-    }
-
-    async fn operate_analog_output_f64(
-        &mut self,
-        control: Group41Var4,
-        index: u16,
-        op_type: OperateType,
-        _: &mut impl DatabaseAccess,
-    ) -> CommandStatus {
-        self.operate(Control::G41V4(control, index), op_type).await
+        self.control(Event::Operate(control, index, op_type)).await
     }
 
     async fn end_controls(&mut self, _: &mut impl DatabaseAccess) {
-        self.control_delay().await;
-        self.events.send(Event::EndControls);
+        self.control(Event::EndControls).await;
     }
 
     fn begin_confirm(&mut self) {
-        self.events.send(Event::BeginConfirm);
+        self.send(Event::BeginConfirm);
     }
 
     fn event_cleared(&mut self, id: u64) {
-        self.events.send(Event::Cleared(id));
+        self.send(Event::Cleared(id));
     }
 
     async fn end_confirm(&mut self, state: BufferState) {
-        self.events.send(Event::EndConfirm(state));
-    }
-
-    fn on_request_from_idle(&mut self, header: RequestHeader) {
-        if self.requests_from_idle.load(Ordering::Relaxed) {
-            self.events.send(Event::RequestFromIdle(header))
-        }
+        self.send(Event::EndConfirm(state));
     }
 
     fn on_broadcast(&mut self, function: FunctionCode, action: BroadcastAction) {
-        self.events.send(Event::BroadcastReceived(function, action))
+        self.send(Event::BroadcastReceived(function, action));
     }
 
     fn on_solicited_confirm_wait(&mut self, ecsn: Sequence) {
-        self.events
-            .send(Event::EnterSolicitedConfirmWait(ecsn.value()))
+        self.send(Event::EnterSolicitedConfirmWait(ecsn.value()));
     }
 
     fn on_solicited_confirm_timeout(&mut self, ecsn: Sequence) {
-        self.events
-            .send(Event::SolicitedConfirmTimeout(ecsn.value()))
+        self.send(Event::SolicitedConfirmTimeout(ecsn.value()));
     }
 
     fn on_solicited_confirmed(&mut self, ecsn: Sequence) {
-        self.events
-            .send(Event::SolicitedConfirmReceived(ecsn.value()))
+        self.send(Event::SolicitedConfirmReceived(ecsn.value()));
     }
 
     fn on_solicited_confirm_wait_new_request(&mut self) {
-        self.events.send(Event::SolicitedConfirmWaitNewRequest)
-    }
-
-    fn on_unexpected_confirm(&mut self, unsolicited: bool, seq: Sequence) {
-        self.events
-            .send(Event::UnexpectedConfirm(unsolicited, seq.value()))
+        self.send(Event::SolicitedConfirmWaitNewRequest);
     }
 
     fn on_wrong_solicited_confirm_seq(&mut self, ecsn: Sequence, seq: Sequence) {
-        self.events
-            .send(Event::WrongSolicitedConfirmSeq(ecsn.value(), seq.value()))
+        self.send(Event::WrongSolicitedConfirmSeq(ecsn.value(), seq.value()));
     }
 
-    fn on_restart_iin_cleared(&mut self) {
-        self.events.send(Event::ClearRestartIIN)
+    fn on_unexpected_confirm(&mut self, unsolicited: bool, seq: Sequence) {
+        self.send(Event::UnexpectedConfirm(unsolicited, seq.value()));
     }
 
     fn on_unsolicited_confirm_wait(&mut self, ecsn: Sequence) {
-        self.events
-            .send(Event::EnterUnsolicitedConfirmWait(ecsn.value()))
+        self.send(Event::EnterUnsolicitedConfirmWait(ecsn.value()));
     }
 
     fn on_unsolicited_confirm_timeout(&mut self, ecsn: Sequence, retry: bool) {
-        self.events
-            .send(Event::UnsolicitedConfirmTimeout(ecsn.value(), retry))
+        self.send(Event::UnsolicitedConfirmTimeout(ecsn.value(), retry));
     }
 
     fn on_unsolicited_confirmed(&mut self, ecsn: Sequence) {
-        self.events
-            .send(Event::UnsolicitedConfirmReceived(ecsn.value()))
+        self.send(Event::UnsolicitedConfirmReceived(ecsn.value()));
     }
-}
 
-/// A future that is pending when first polled and ready when polled again
-struct PendingOnce(bool);
-
-impl Future for PendingOnce {
-    type Output = ();
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        if self.0 {
-            return Poll::Ready(());
-        }
-        self.0 = true;
-        // a Tokio driver polls again only once woken
-        cx.waker().wake_by_ref();
-        Poll::Pending
+    fn on_restart_iin_cleared(&mut self) {
+        self.send(Event::ClearRestartIin);
     }
 }

@@ -4,20 +4,19 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::outstation::database::Database;
+use crate::outstation::database::DatabaseConfig;
+use dnp3_core::outstation::OutstationTransport;
 use std::future::Future;
 
 use tracing::Instrument;
 
 use crate::decode::DecodeLevel;
-use crate::link::LinkConfig;
-use crate::outstation::database::{Database, DatabaseAccess, DatabaseConfig, DatabaseOwner};
-use crate::outstation::session::task::{OutstationSetup, OutstationTask as Session};
+use crate::outstation::session::task::OutstationSetup;
 use crate::outstation::{OutstationApplication, OutstationConfig, OutstationHandle};
-use crate::phys::PhysAddr;
 use crate::tcp::client::ClientTask;
 use crate::tcp::server_task::ServerRoute;
 use crate::tcp::TcpClient;
-use crate::transport::real::reader::ReceiveConfig;
 use crate::udp::task::UdpTask;
 use crate::udp::OutstationUdpConfig;
 use crate::util::lifecycle::Enabled;
@@ -29,7 +28,7 @@ use crate::util::lifecycle::Enabled;
 /// to a [`Server`](crate::tcp::Server).
 pub struct OutstationBuilder {
     config: OutstationConfig,
-    database: DatabaseOwner,
+    database: Database,
     decode_level: DecodeLevel,
 }
 
@@ -56,7 +55,7 @@ pub struct OutstationTask {
 impl std::fmt::Debug for OutstationTask {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OutstationTask")
-            .field("config", &self.setup.config)
+            .field("config", self.setup.config())
             .finish_non_exhaustive()
     }
 }
@@ -77,7 +76,7 @@ impl OutstationBuilder {
     pub fn new(config: OutstationConfig, database: DatabaseConfig) -> Self {
         Self {
             config,
-            database: DatabaseOwner::new(database),
+            database: Database::new(database),
             decode_level: DecodeLevel::nothing(),
         }
     }
@@ -85,7 +84,7 @@ impl OutstationBuilder {
     /// Change the outstation's database, such as to add its points, before it exists
     #[must_use]
     pub fn database(mut self, setup: impl FnOnce(&mut Database)) -> Self {
-        self.database.with_database(setup);
+        setup(&mut self.database);
         self
     }
 
@@ -167,12 +166,10 @@ impl PhysLayerKind {
                     } else {
                         tracing::info_span!("dnp3-outstation-tcp-client", "endpoint" = ?name)
                     };
-                    let link_config = LinkConfig::stream(client.link_error_mode);
-                    let session = Session::with_transport(
+
+                    let session = setup.into_task(
                         Enabled::No,
-                        ReceiveConfig::stream(link_config),
-                        PhysAddr::NONE,
-                        setup,
+                        OutstationTransport::stream(client.link_error_mode),
                         application,
                     );
                     ClientTask::new(session, client)
@@ -183,11 +180,9 @@ impl PhysLayerKind {
                 #[cfg(feature = "serial")]
                 Self::Serial(port, held) => {
                     let span = tracing::info_span!("dnp3-outstation-serial", "port" = ?port.path);
-                    let session = Session::with_transport(
+                    let session = setup.into_task(
                         Enabled::Yes,
-                        ReceiveConfig::stream(LinkConfig::serial()),
-                        PhysAddr::NONE,
-                        setup,
+                        OutstationTransport::stream(crate::serial::LINK_ERROR_MODE),
                         application,
                     );
                     crate::serial::task::SerialTask::new(port, held, session)
@@ -198,13 +193,7 @@ impl PhysLayerKind {
                 Self::Udp(config) => {
                     let span =
                         tracing::info_span!("dnp3-outstation-udp", "endpoint" = ?config.local);
-                    let session = Session::with_transport(
-                        Enabled::Yes,
-                        ReceiveConfig::udp(config.link_config()),
-                        PhysAddr::from(config.remote),
-                        setup,
-                        application,
-                    );
+                    let session = setup.into_task(Enabled::Yes, config.transport(), application);
                     UdpTask::new(session, config.factory(), config.retry)
                         .run()
                         .instrument(span)
@@ -213,14 +202,12 @@ impl PhysLayerKind {
                 Self::Server(route) => {
                     // a block keeps the borrowed session out of the future
                     let (adapter, span) = {
-                        let session = Session::with_transport(
+                        let session = setup.into_task(
                             Enabled::Yes,
-                            ReceiveConfig::stream(route.link_config),
-                            PhysAddr::NONE,
-                            setup,
+                            OutstationTransport::stream(route.link_error_mode),
                             application,
                         );
-                        let span = route.span(session.outstation_address().raw_value());
+                        let span = route.span();
                         (route.into_adapter(session), span)
                     };
                     adapter.run().instrument(span).await
@@ -235,7 +222,7 @@ mod tests {
     use super::*;
     use crate::app::measurement::{BinaryInput, Flags, Time};
     use crate::outstation::database::{
-        Add, BinaryInputConfig, EventBufferConfig, Update, UpdateOptions,
+        Add, BinaryInputConfig, EventBufferConfig, Update, UpdateInfo, UpdateOptions,
     };
     use crate::util::test_support::outstation_config;
 
@@ -255,6 +242,7 @@ mod tests {
             .udp(udp);
 
         let value = BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0));
-        assert!(handle.transaction(|db| db.update(0, &value, UpdateOptions::no_event())));
+        let updated = handle.transaction(|db| db.update(0, &value, UpdateOptions::no_event()));
+        assert_ne!(updated, UpdateInfo::NoPoint);
     }
 }

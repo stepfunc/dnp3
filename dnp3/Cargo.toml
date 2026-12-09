@@ -6,7 +6,6 @@ version = "2.0.0-M1"
 authors = ["Step Function I/O LLC <info@stepfunc.io>"]
 description = "Rust implementation of DNP3 (IEEE 1815) with idiomatic bindings for C, C++, .NET, and Java"
 readme = "README.md"
-exclude = ["codegen"] # the scala code used to generate parts of the crate
 
 # inherit from workspace
 rust-version.workspace = true
@@ -21,10 +20,9 @@ categories.workspace = true
 workspace = true
 
 [dependencies]
-tracing = { workspace = true }
+dnp3-core = { path = "../dnp3-core", version = "=1.0.0-M1", features = ["std"] }
+tracing = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["net", "sync", "io-util", "io-std", "time", "rt", "rt-multi-thread", "macros"] }
-xxhash-rust = { version = "0.8", features = ["xxh64"] }
-scursor = "0.2.0"
 thiserror = { version = "2", default-features = false }
 
 # TLS dependencies
@@ -34,12 +32,7 @@ tokio-rustls = { version = "0.26.0", features = ["tls12"], default-features = fa
 # serial dependencies
 tokio-serial = { version = "5.5.0", default-features = false, optional = true }
 
-# only for the no-panic check, which sets --cfg dnp3_no_panic
-[target.'cfg(dnp3_no_panic)'.dev-dependencies]
-no-panic = "0.1"
-
 [dev-dependencies]
-assert_matches = "1.2"
 sfio-tokio-mock-io = "0.2.0"
 tokio = { version = "1", features = ["test-util"] }
 proptest = { version = "1.12", default-features = false, features = ["std"] }

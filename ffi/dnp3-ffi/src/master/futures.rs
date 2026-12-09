@@ -5,14 +5,15 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::{ffi, FileInfoIterator};
-use dnp3::ffi::{shutdown, FileErrorClass};
+use dnp3::app::Shutdown;
+use dnp3::master::FileErrorKind;
 use dnp3::master::*;
 use std::ffi::CString;
 use std::time::Duration;
 
 impl<T> sfio_promise::FutureType<Result<T, TaskError>> for ffi::EmptyResponseCallback {
     fn on_drop() -> Result<T, TaskError> {
-        Err(shutdown().into())
+        Err(Shutdown::default().into())
     }
 
     fn complete(self, result: Result<T, TaskError>) {
@@ -29,7 +30,7 @@ impl<T> sfio_promise::FutureType<Result<T, TaskError>> for ffi::EmptyResponseCal
 
 impl sfio_promise::FutureType<Result<AuthKey, FileError>> for ffi::FileAuthCallback {
     fn on_drop() -> Result<AuthKey, FileError> {
-        Err(shutdown().into())
+        Err(Shutdown::default().into())
     }
 
     fn complete(self, result: Result<AuthKey, FileError>) {
@@ -42,7 +43,7 @@ impl sfio_promise::FutureType<Result<AuthKey, FileError>> for ffi::FileAuthCallb
 
 impl sfio_promise::FutureType<Result<OpenFile, FileError>> for ffi::FileOpenCallback {
     fn on_drop() -> Result<OpenFile, FileError> {
-        Err(shutdown().into())
+        Err(Shutdown::default().into())
     }
 
     fn complete(self, result: Result<OpenFile, FileError>) {
@@ -55,7 +56,7 @@ impl sfio_promise::FutureType<Result<OpenFile, FileError>> for ffi::FileOpenCall
 
 impl sfio_promise::FutureType<Result<(), FileError>> for ffi::FileOperationCallback {
     fn on_drop() -> Result<(), FileError> {
-        Err(shutdown().into())
+        Err(Shutdown::default().into())
     }
 
     fn complete(self, result: Result<(), FileError>) {
@@ -68,7 +69,7 @@ impl sfio_promise::FutureType<Result<(), FileError>> for ffi::FileOperationCallb
 
 impl sfio_promise::FutureType<Result<(), TaskError>> for crate::ffi::ReadTaskCallback {
     fn on_drop() -> Result<(), TaskError> {
-        Err(shutdown().into())
+        Err(Shutdown::default().into())
     }
 
     fn complete(self, result: Result<(), TaskError>) {
@@ -85,7 +86,7 @@ impl sfio_promise::FutureType<Result<(), TaskError>> for crate::ffi::ReadTaskCal
 
 impl sfio_promise::FutureType<Result<(), CommandError>> for crate::ffi::CommandTaskCallback {
     fn on_drop() -> Result<(), CommandError> {
-        Err(shutdown().into())
+        Err(Shutdown::default().into())
     }
 
     fn complete(self, result: Result<(), CommandError>) {
@@ -102,7 +103,7 @@ impl sfio_promise::FutureType<Result<(), CommandError>> for crate::ffi::CommandT
 
 impl sfio_promise::FutureType<Result<(), TimeSyncError>> for crate::ffi::TimeSyncTaskCallback {
     fn on_drop() -> Result<(), TimeSyncError> {
-        Err(shutdown().into())
+        Err(Shutdown::default().into())
     }
 
     fn complete(self, result: Result<(), TimeSyncError>) {
@@ -119,7 +120,7 @@ impl sfio_promise::FutureType<Result<(), TimeSyncError>> for crate::ffi::TimeSyn
 
 impl sfio_promise::FutureType<Result<Duration, TaskError>> for crate::ffi::RestartTaskCallback {
     fn on_drop() -> Result<Duration, TaskError> {
-        Err(shutdown().into())
+        Err(Shutdown::default().into())
     }
 
     fn complete(self, result: Result<Duration, TaskError>) {
@@ -136,7 +137,7 @@ impl sfio_promise::FutureType<Result<Duration, TaskError>> for crate::ffi::Resta
 
 impl sfio_promise::FutureType<Result<(), TaskError>> for crate::ffi::LinkStatusCallback {
     fn on_drop() -> Result<(), TaskError> {
-        Err(shutdown().into())
+        Err(Shutdown::default().into())
     }
 
     fn complete(self, result: Result<(), TaskError>) {
@@ -153,7 +154,7 @@ impl sfio_promise::FutureType<Result<(), TaskError>> for crate::ffi::LinkStatusC
 
 impl sfio_promise::FutureType<Result<FileInfo, FileError>> for crate::ffi::FileInfoCallback {
     fn on_drop() -> Result<FileInfo, FileError> {
-        Err(shutdown().into())
+        Err(Shutdown::default().into())
     }
 
     fn complete(self, result: Result<FileInfo, FileError>) {
@@ -186,7 +187,7 @@ impl sfio_promise::FutureType<Result<Vec<FileInfo>, FileError>>
     for crate::ffi::ReadDirectoryCallback
 {
     fn on_drop() -> Result<Vec<FileInfo>, FileError> {
-        Err(shutdown().into())
+        Err(Shutdown::default().into())
     }
 
     fn complete(self, result: Result<Vec<FileInfo>, FileError>) {
@@ -241,14 +242,16 @@ impl From<dnp3::app::PermissionSet> for ffi::PermissionSet {
 
 impl From<FileError> for ffi::FileError {
     fn from(value: FileError) -> Self {
-        match FileErrorClass::from(value) {
-            FileErrorClass::BadStatus => ffi::FileError::BadStatus,
-            FileErrorClass::NoPermission => ffi::FileError::NoPermission,
-            FileErrorClass::BadBlockNum => ffi::FileError::BadBlockNum,
-            FileErrorClass::AbortByUser => ffi::FileError::AbortByUser,
-            FileErrorClass::MaxLengthExceeded => ffi::FileError::MaxLengthExceeded,
-            FileErrorClass::Task(x) => x.into(),
-            FileErrorClass::WrongHandle => ffi::FileError::WrongHandle,
+        match value.kind() {
+            FileErrorKind::BadStatus(_) => ffi::FileError::BadStatus,
+            FileErrorKind::NoPermission => ffi::FileError::NoPermission,
+            FileErrorKind::BadBlockNum => ffi::FileError::BadBlockNum,
+            FileErrorKind::AbortByUser => ffi::FileError::AbortByUser,
+            FileErrorKind::MaxLengthExceeded => ffi::FileError::MaxLengthExceeded,
+            FileErrorKind::Task(x) => x.into(),
+            FileErrorKind::WrongHandle => ffi::FileError::WrongHandle,
+            // a kind added before the bindings have a value for it
+            _ => ffi::FileError::NoConnection,
         }
     }
 }

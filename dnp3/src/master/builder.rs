@@ -8,30 +8,26 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use dnp3_core::driver::PhysAddr;
+use dnp3_core::master::{AssociationSetup, Master, MasterSetup};
 use tracing::Instrument;
 
-use super::association::{AssociationEntry, AssociationMap};
 use super::handler::UdpMasterChannel;
 use super::handler::{AssociationHandle, Channel, MasterChannel, MasterChannelConfig};
 use super::messages::Message;
 use super::poll::PollHandle;
 use super::promise::PromiseFamily;
-use super::request::{PollRequest, ReadRequest};
-use super::session::core::MasterCore;
 use super::session::task::MasterTask as InnerMasterTask;
-use super::{AssociationConfig, AssociationError, MasterApplication};
+use super::{AssociationConfig, AssociationError, MasterApplication, ReadRequest};
 use crate::app::Period;
-use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode};
-use crate::phys::PhysAddr;
+use crate::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
 use crate::tcp::client::ClientTask;
 use crate::tcp::TcpClient;
-use crate::transport::real::reader::ReceiveConfig;
-use crate::transport::FragmentAddr;
 use crate::udp::factory::UdpFactory;
 use crate::udp::task::UdpTask;
 use crate::udp::UdpEndpoint;
 use crate::util::channel::RequestReceiver;
-use crate::util::clock::{MonotonicTime, Now, TokioClock};
+use crate::util::clock::TokioClock;
 use crate::util::lifecycle::Enabled;
 
 /// Builds a master on a stream-based channel (TCP, TLS or serial)
@@ -82,7 +78,7 @@ impl<A: MasterApplication> std::fmt::Debug for UdpMasterBuilder<A> {
 #[must_use = "the association is added either way; call .into_handle() to keep a handle to it"]
 pub struct AssociationBuilder<'a, A: MasterApplication> {
     handle: AssociationHandle<A>,
-    entry: AssociationEntry<'a, A, PromiseFamily>,
+    entry: AssociationSetup<'a, A, PromiseFamily>,
 }
 
 impl<A: MasterApplication> std::fmt::Debug for AssociationBuilder<'_, A> {
@@ -111,23 +107,18 @@ impl<A: MasterApplication> std::fmt::Debug for MasterTask<A> {
     }
 }
 
-/// What a master builder gathers before it has a connection: the associations and polls added to
-/// it, whose timers start when the master does, and what the core the master runs is built with
-/// once it runs
+/// What a master builder gathers before it has a connection: what the core the master runs is
+/// built with once it runs
 struct Setup<A: MasterApplication> {
+    /// the associations, added at the start of the clock the master's task creates when it first
+    /// runs, which is when their timers start
+    associations: MasterSetup<A, PromiseFamily>,
     rx: RequestReceiver<Message<A>>,
     config: MasterChannelConfig,
     enabled: Enabled,
-    associations: AssociationMap<A, PromiseFamily>,
 }
 
-/// The time associations and polls are added at before the master runs. The core ignores it until
-/// it starts, so their timers start when the master runs, on a clock created in its runtime
-const BEFORE_RUN: Now = Now {
-    monotonic: MonotonicTime::from_elapsed(Duration::ZERO),
-    wall: None,
-};
-
+/// The connection a master runs on
 enum PhysLayerKind {
     Tcp(TcpClient),
     #[cfg(feature = "serial")]
@@ -166,12 +157,14 @@ impl<A: MasterApplication> MasterBuilder<A> {
         config: AssociationConfig,
         app: A,
     ) -> Result<AssociationBuilder<'_, A>, AssociationError> {
-        let address = FragmentAddr {
-            link: address,
-            phys: PhysAddr::NONE,
-        };
-        self.setup
-            .add_association(&self.channel, address, config, app)
+        let entry = self.setup.associations.add_association(
+            address,
+            PhysAddr::NONE,
+            config,
+            app,
+            TokioClock::START,
+        )?;
+        Ok(AssociationBuilder::new(&self.channel, address, entry))
     }
 
     /// A master that connects over TCP, or TLS if the client has a TLS configuration
@@ -222,17 +215,32 @@ impl<A: MasterApplication> UdpMasterBuilder<A> {
         config: AssociationConfig,
         app: A,
     ) -> Result<AssociationBuilder<'_, A>, AssociationError> {
-        let address = FragmentAddr {
-            link: address,
-            phys: PhysAddr::from(destination),
-        };
-        self.setup
-            .add_association(&self.channel, address, config, app)
+        let entry = self.setup.associations.add_association(
+            address,
+            PhysAddr::from(destination),
+            config,
+            app,
+            TokioClock::START,
+        )?;
+        Ok(AssociationBuilder::new(&self.channel, address, entry))
     }
 
     /// A master on a UDP socket
     pub fn udp(self, endpoint: UdpEndpoint) -> MasterTask<A> {
         self.setup.into_task(PhysLayerKind::Udp(endpoint))
+    }
+}
+
+impl<'a, A: MasterApplication> AssociationBuilder<'a, A> {
+    fn new(
+        channel: &Channel<A>,
+        address: EndpointAddress,
+        entry: AssociationSetup<'a, A, PromiseFamily>,
+    ) -> Self {
+        Self {
+            handle: AssociationHandle::new(address, channel.clone()),
+            entry,
+        }
     }
 }
 
@@ -245,10 +253,9 @@ impl<A: MasterApplication> AssociationBuilder<'_, A> {
     ///
     /// Requests made through the returned handle wait for the master to run.
     pub fn add_poll(&mut self, request: ReadRequest, period: Duration) -> PollHandle<A> {
-        let request = PollRequest::from(request);
         let id = self
             .entry
-            .add_poll(request, Period::saturating(period), BEFORE_RUN);
+            .add_poll(request, Period::saturating(period), TokioClock::START);
         self.handle.poll(id)
     }
 
@@ -277,65 +284,42 @@ impl<A: MasterApplication> MasterTask<A> {
 impl<A: MasterApplication> Setup<A> {
     fn new(config: MasterChannelConfig, rx: RequestReceiver<Message<A>>) -> Self {
         Self {
+            associations: MasterSetup::new(),
             rx,
             config,
             enabled: Enabled::No,
-            associations: AssociationMap::new(),
         }
-    }
-
-    fn add_association(
-        &mut self,
-        channel: &Channel<A>,
-        address: FragmentAddr,
-        config: AssociationConfig,
-        app: A,
-    ) -> Result<AssociationBuilder<'_, A>, AssociationError> {
-        let entry = self
-            .associations
-            .register(address, config, app, BEFORE_RUN)?;
-        Ok(AssociationBuilder {
-            handle: AssociationHandle::new(address.link, channel.clone()),
-            entry,
-        })
     }
 
     fn into_task(self, phys: PhysLayerKind) -> MasterTask<A> {
         MasterTask { setup: self, phys }
     }
 
-    /// The master task, running a core built with the associations, whose timers start now,
-    /// receiving as `receive` says. It's built here, in the first poll of the master's future, so
-    /// the future holds the core once
-    fn into_inner(self, receive: ReceiveConfig) -> InnerMasterTask<A> {
-        let core = MasterCore::new(&self.config.master, receive, self.associations);
-        InnerMasterTask::with_core(self.enabled, TokioClock::new(), core, self.config, self.rx)
+    /// The task of a master on a stream, whose link layer treats a malformed frame as
+    /// `error_mode` says
+    fn into_stream(self, error_mode: LinkErrorMode) -> InnerMasterTask<A> {
+        let core = Master::stream(&self.config.master, self.associations, error_mode);
+        InnerMasterTask::with_core(self.enabled, core, self.config, self.rx)
+    }
+
+    /// The task of a master on a UDP socket, which reads frames that span datagrams as
+    /// `read_mode` says
+    fn into_udp(self, read_mode: LinkReadMode) -> InnerMasterTask<A> {
+        let core = Master::udp(&self.config.master, self.associations, read_mode);
+        InnerMasterTask::with_core(self.enabled, core, self.config, self.rx)
     }
 }
 
 impl PhysLayerKind {
-    /// How the master receives on this physical layer
-    fn receive_config(&self) -> ReceiveConfig {
-        match self {
-            Self::Tcp(client) => ReceiveConfig::stream(LinkConfig::stream(client.link_error_mode)),
-            #[cfg(feature = "serial")]
-            Self::Serial(..) => ReceiveConfig::stream(LinkConfig::serial()),
-            Self::Udp(endpoint) => ReceiveConfig::udp(LinkConfig {
-                error_mode: LinkErrorMode::Discard,
-                read_mode: endpoint.read_mode,
-            }),
-        }
-    }
-
     #[expect(
         clippy::manual_async_fn,
         reason = "an async fn's future holds `self` twice, as its argument and as a local"
     )]
     fn run<A: MasterApplication>(self, setup: Setup<A>) -> impl Future<Output = ()> {
         async move {
-            let session = setup.into_inner(self.receive_config());
             match self {
                 Self::Tcp(client) => {
+                    let session = setup.into_stream(client.link_error_mode);
                     let name = client.handler.endpoint_span_name();
                     let span = if client.is_tls() {
                         tracing::info_span!("dnp3-master-tls-client", "endpoint" = ?name)
@@ -349,6 +333,7 @@ impl PhysLayerKind {
                 }
                 #[cfg(feature = "serial")]
                 Self::Serial(port, held) => {
+                    let session = setup.into_stream(crate::serial::LINK_ERROR_MODE);
                     let span = tracing::info_span!("dnp3-master-serial", "port" = ?port.path);
                     crate::serial::task::SerialTask::new(port, held, session)
                         .run()
@@ -356,6 +341,7 @@ impl PhysLayerKind {
                         .await
                 }
                 Self::Udp(endpoint) => {
+                    let session = setup.into_udp(endpoint.read_mode);
                     let span = tracing::info_span!("dnp3-master-udp", "endpoint" = ?endpoint.local);
                     UdpTask::new(session, UdpFactory::bound(endpoint.local), endpoint.retry)
                         .run()
@@ -369,25 +355,28 @@ impl PhysLayerKind {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::app::{FunctionCode, Listener, MaybeAsync, Sequence, Shutdown, Timeout};
-    use crate::link::constant::{MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
-    use crate::link::{test_data, LinkReadMode, LinkRole};
-    use crate::master::messages::Message;
-    use crate::master::poll::{PollId, PollMsg};
-    use crate::master::test_fixtures::{null, NullHandler};
-    use crate::master::tests::harness::requests::{disable_unsol_request, empty_response};
-    use crate::master::{Classes, EventClasses, NoReader, ReadHandler, TaskType};
-    use crate::tcp::{ClientConnectionHandler, ClientState, EndpointList};
-    use crate::transport::real::sequence::Sequence as TransportSequence;
-    use crate::transport::real::writer::fragment_frames;
-    use crate::util::test_support::watchdog;
-
-    const MASTER: EndpointAddress = EndpointAddress::raw(1);
-    const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
     use std::marker::PhantomData;
+
     use tokio::net::TcpListener;
     use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+
+    use super::*;
+    use crate::app::{FunctionCode, Listener, MaybeAsync, Sequence, Shutdown, Timeout};
+    use crate::link::LinkReadMode;
+    use crate::master::messages::Message;
+    use crate::master::poll::PollMsg;
+    use crate::master::tests::harness::link::{fragment, request_segment, OUTSTATION};
+    use crate::master::tests::harness::requests::{disable_unsol_request, empty_response};
+    use crate::master::{
+        AssociationErrorKind, Classes, EventClasses, NoReader, ReadHandler, TaskType,
+    };
+    use crate::tcp::{ClientConnectionHandler, ClientState, EndpointList};
+    use crate::util::test_support::{
+        null, quiet, user_data, watchdog, NullHandler, ACK_FROM_OUTSTATION,
+    };
+    use dnp3_core::master::PollId;
+
+    use crate::util::test_support::{MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
 
     struct ChannelListener<T> {
         tx: tokio::sync::mpsc::UnboundedSender<T>,
@@ -447,7 +436,7 @@ mod tests {
         builder: &mut MasterBuilder<NullHandler>,
         address: EndpointAddress,
     ) -> Result<AssociationBuilder<'_, NullHandler>, AssociationError> {
-        builder.add_association(address, AssociationConfig::quiet(), null())
+        builder.add_association(address, quiet(), null())
     }
 
     #[tokio::test]
@@ -486,14 +475,8 @@ mod tests {
         assert_eq!(
             ids,
             [
-                PollId {
-                    address: endpoint(2048),
-                    serial: 0
-                },
-                PollId {
-                    address: endpoint(1024),
-                    serial: 1
-                }
+                PollId::from_raw_parts(endpoint(2048), 0),
+                PollId::from_raw_parts(endpoint(1024), 1)
             ]
         );
     }
@@ -506,9 +489,12 @@ mod tests {
         let association = add_stream_association(&mut builder, address).unwrap();
         let _handle = association.into_handle();
 
+        // which address the error names is the core's to check
         assert_eq!(
-            add_stream_association(&mut builder, address).unwrap_err(),
-            crate::master::error::AssociationErrorKind::DuplicateAddress(address).into()
+            add_stream_association(&mut builder, address)
+                .unwrap_err()
+                .kind(),
+            AssociationErrorKind::DuplicateAddress
         );
     }
 
@@ -575,11 +561,7 @@ mod tests {
         starts: &UnboundedSender<(EndpointAddress, TaskType)>,
     ) -> AssociationBuilder<'a, TaskStarts> {
         builder
-            .add_association(
-                address,
-                AssociationConfig::quiet(),
-                reporting(address, starts),
-            )
+            .add_association(address, quiet(), reporting(address, starts))
             .unwrap()
     }
 
@@ -635,11 +617,7 @@ mod tests {
             );
 
             let third = channel
-                .add_association(
-                    endpoint(4096),
-                    AssociationConfig::quiet(),
-                    reporting(endpoint(4096), &tx),
-                )
+                .add_association(endpoint(4096), quiet(), reporting(endpoint(4096), &tx))
                 .await
                 .unwrap();
             tokio::spawn(async move { third.read(class0()).await });
@@ -665,8 +643,7 @@ mod tests {
             builder.enable();
             let (tx, mut starts) = unbounded_channel();
             for address in [endpoint(2048), endpoint(1024)] {
-                let config =
-                    AssociationConfig::quiet().startup_integrity_classes(Classes::class0());
+                let config = quiet().startup_integrity_classes(Classes::class0());
                 let _association = builder
                     .add_association(address, config, reporting(address, &tx))
                     .unwrap();
@@ -776,8 +753,8 @@ mod tests {
             tokio::task::yield_now().await;
 
             drop(builder.tcp_client(TcpClient::with_handler(NeverConnect::create())));
-            assert_eq!(answer.await.unwrap(), Err(Shutdown));
-            assert_eq!(channel.enable().await, Err(Shutdown));
+            assert_eq!(answer.await.unwrap(), Err(Shutdown::default()));
+            assert_eq!(channel.enable().await, Err(Shutdown::default()));
         })
         .await;
     }
@@ -786,18 +763,9 @@ mod tests {
     /// `seq` and CON whose binary inputs fill the frame
     fn full_unsolicited(seq: u8) -> Vec<u8> {
         // g1v2 with 1-byte start and stop indices: binary inputs 0 to 239, each online
-        let mut fragment = vec![0xF0 | seq, 0x82, 0x00, 0x00, 0x01, 0x02, 0x00, 0x00, 239];
-        fragment.resize(MAX_APP_BYTES_PER_FRAME, 0x01);
-        let role = LinkRole::Outstation {
-            self_address: false,
-        };
-        let frame = fragment_frames(
-            role,
-            OUTSTATION,
-            MASTER,
-            &mut TransportSequence::default(),
-            &fragment,
-        );
+        let mut data = vec![0xF0 | seq, 0x82, 0x00, 0x00, 0x01, 0x02, 0x00, 0x00, 239];
+        data.resize(MAX_APP_BYTES_PER_FRAME, 0x01);
+        let frame = fragment(OUTSTATION, &data);
         assert_eq!(frame.len(), MAX_LINK_FRAME_LENGTH);
         frame
     }
@@ -814,11 +782,11 @@ mod tests {
             let destination = outstation.local_addr().unwrap();
             // whose one startup request disables unsolicited responses, and which outlasts the
             // watchdog, so a stalled test can't see the request again
-            let startup = AssociationConfig::quiet()
+            let startup = quiet()
                 .disable_unsol_classes(EventClasses::all())
                 .response_timeout(Timeout::from_secs(60).unwrap());
             let _association = builder
-                .add_association(OUTSTATION, destination, startup, null())
+                .add_association(endpoint(OUTSTATION), destination, startup, null())
                 .unwrap()
                 .into_handle();
             builder.enable();
@@ -829,24 +797,9 @@ mod tests {
             // the master with nothing to send
             let mut buffer = [0; MAX_LINK_FRAME_LENGTH];
             let (count, master) = outstation.recv_from(&mut buffer).await.unwrap();
-            let request = fragment_frames(
-                LinkRole::Master,
-                MASTER,
-                OUTSTATION,
-                &mut TransportSequence::default(),
-                &disable_unsol_request(Sequence::default()),
-            );
+            let request = request_segment(OUTSTATION, true, true, 0, &disable_unsol_request(0));
             assert_eq!(buffer[..count], request);
-            let role = LinkRole::Outstation {
-                self_address: false,
-            };
-            let response = fragment_frames(
-                role,
-                OUTSTATION,
-                MASTER,
-                &mut TransportSequence::default(),
-                &empty_response(Sequence::default()),
-            );
+            let response = fragment(OUTSTATION, &empty_response(0));
             outstation.send_to(&response, master).await.unwrap();
 
             // the master ignores the ACKs. The first datagram fills its largest read, leaving
@@ -854,13 +807,13 @@ mod tests {
             let frames: Vec<Vec<u8>> = (0..10).map(full_unsolicited).collect();
             let (ninth_start, ninth_end) = frames[8].split_at_checked(283).unwrap();
             let (tenth_start, tenth_end) = frames[9].split_at_checked(283).unwrap();
-            let mut first = test_data::ACK.bytes.to_vec();
+            let mut first = ACK_FROM_OUTSTATION.to_vec();
             first.extend(frames[..8].concat());
             first.extend(ninth_start);
             let datagrams = [
                 first,
                 [ninth_end, tenth_start].concat(),
-                [tenth_end, test_data::ACK.bytes].concat(),
+                [tenth_end, &ACK_FROM_OUTSTATION].concat(),
             ];
             assert_eq!(
                 datagrams.each_ref().map(|x| x.len()),
@@ -872,7 +825,7 @@ mod tests {
 
             for seq in 0..10u8 {
                 let (count, _) = outstation.recv_from(&mut buffer).await.unwrap();
-                let (_, confirm) = test_data::user_data(&buffer[..count]).unwrap();
+                let (_, confirm) = user_data(&buffer[..count]).unwrap();
                 assert_eq!(confirm, [0xD0 | seq, 0x00]);
             }
             drop(channel);

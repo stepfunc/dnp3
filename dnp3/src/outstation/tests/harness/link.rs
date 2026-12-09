@@ -4,62 +4,61 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! An outstation task over the real link and transport layers and mock physical I/O, for the
-//! tests of what the Tokio driver adds to the core: frames, wakeups, the order of its reads and
-//! writes, and what a dropped connection leaves for the next one
+//! An outstation task over mock physical I/O, for the tests of what the Tokio driver adds to the
+//! core: frames, wakeups, the order of its reads and writes, and what a dropped connection leaves
+//! for the next one
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use dnp3_core::driver::IoFault;
+use dnp3_core::outstation::database::Database;
+use dnp3_core::outstation::OutstationTransport;
 use tokio::task::JoinHandle;
 
+use super::application::{Event, EventReceiver, RecordingApplication};
 use crate::decode::DecodeLevel;
-use crate::link::header::{AnyAddress, Header};
-use crate::link::{test_data, LinkConfig};
-use crate::outstation::config::OutstationConfig;
-use crate::outstation::database::DatabaseOwner;
+use crate::link::{EndpointAddress, LinkErrorMode};
+use crate::outstation::database::{DatabaseConfig, EventBufferConfig};
 use crate::outstation::session::task::{OutstationSetup, OutstationTask};
-use crate::outstation::tests::harness::{
-    default_database, empty_response, event_handlers, read_class_0, ApplicationData, Event,
-    EventReceiver, MockOutstationApplication,
-};
-use crate::outstation::OutstationHandle;
-use crate::phys::{PhysAddr, PhysLayer};
-use crate::transport::real::reader::ReceiveConfig;
-use crate::util::end::IoFault;
+use crate::outstation::{OutstationConfig, OutstationHandle};
+use crate::phys::PhysLayer;
 use crate::util::lifecycle::{Enabled, RunError};
+use crate::util::test_support::{
+    segment_frame, transport_header, MASTER_USER_DATA, OUTSTATION_USER_DATA,
+};
 
-/// the addresses in `get_default_config`
+/// the addresses of [`config`]
 pub(crate) const OUTSTATION: u16 = 10;
 pub(crate) const MASTER: u16 = 1;
 
-/// a single-segment fragment in an unconfirmed user data frame
-pub(crate) fn frame(
-    from_master: bool,
-    destination: u16,
-    source: u16,
-    transport_seq: u8,
-    app: &[u8],
-) -> Vec<u8> {
-    let header = Header::unconfirmed_user_data(
-        from_master,
-        AnyAddress::from(destination),
-        AnyAddress::from(source),
-    );
-    test_data::data_frame(header, test_data::segment(true, true, transport_seq), app)
+/// The configuration of the tests' outstation, with broadcast processing on
+pub(crate) fn config() -> OutstationConfig {
+    OutstationConfig::new(
+        EndpointAddress::try_new(OUTSTATION).unwrap(),
+        EndpointAddress::try_new(MASTER).unwrap(),
+    )
+    .broadcast(true)
 }
 
-/// a request frame from `source` to `destination`
-pub(crate) fn request(destination: u16, source: u16, app: &[u8]) -> Vec<u8> {
-    frame(true, destination, source, 0, app)
+/// A single-segment fragment in unconfirmed user data with link control `control`
+fn frame(control: u8, destination: u16, source: u16, transport_seq: u8, app: &[u8]) -> Vec<u8> {
+    segment_frame(
+        control,
+        destination,
+        source,
+        transport_header(true, true, transport_seq),
+        app,
+    )
 }
 
-/// a request frame from the configured master to the outstation
+/// a request frame from the master to the outstation
 pub(crate) fn from_master(app: &[u8]) -> Vec<u8> {
-    request(OUTSTATION, MASTER, app)
+    frame(MASTER_USER_DATA, OUTSTATION, MASTER, 0, app)
 }
 
 /// The outstation task, which keeps its database and application from one connection to the next
-pub(crate) type LinkTask = OutstationTask<MockOutstationApplication>;
+pub(crate) type LinkTask = OutstationTask<RecordingApplication>;
 
 /// A running session, which ends with the task and why the session ended
 type Session = JoinHandle<(LinkTask, RunError)>;
@@ -75,13 +74,15 @@ fn spawn_session(mut task: LinkTask) -> (sfio_tokio_mock_io::Handle, Session) {
     (io_handle, session)
 }
 
-/// An outstation running over the real link and transport layers
+/// An outstation running over mock I/O, with a recording application and a database that keeps 5
+/// events of each type
 pub(crate) struct LinkHarness {
     /// the connection the session runs over
     pub(crate) io: sfio_tokio_mock_io::Handle,
     events: EventReceiver,
     pub(crate) handle: OutstationHandle,
-    pub(crate) application_data: Arc<Mutex<ApplicationData>>,
+    /// how long each control callback takes
+    pub(crate) control_delay: Arc<Mutex<Option<Duration>>>,
     /// the transport sequence of the next frame the outstation writes
     tx_seq: u8,
     session: Session,
@@ -89,15 +90,12 @@ pub(crate) struct LinkHarness {
 
 impl LinkHarness {
     pub(crate) fn new(config: OutstationConfig, level: DecodeLevel) -> Self {
-        let (sender, events) = event_handlers();
-        let (settings, application) = MockOutstationApplication::create(sender);
-        let database = DatabaseOwner::new(default_database());
+        let (application, control_delay, events) = RecordingApplication::create();
+        let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(5)));
         let (setup, handle) = OutstationSetup::new(config, database, level);
-        let task = LinkTask::with_transport(
+        let task = setup.into_task(
             Enabled::Yes,
-            ReceiveConfig::stream(LinkConfig::test()),
-            PhysAddr::NONE,
-            setup,
+            OutstationTransport::stream(LinkErrorMode::Close),
             application,
         );
         let (io, session) = spawn_session(task);
@@ -105,7 +103,7 @@ impl LinkHarness {
             io,
             events,
             handle,
-            application_data: settings.data,
+            control_delay,
             tx_seq: 0,
             session,
         }
@@ -140,9 +138,9 @@ impl LinkHarness {
         assert_eq!(self.io.next_event().await, sfio_tokio_mock_io::Event::Read);
     }
 
-    /// expect the outstation to write `app` to `destination` as its next frame
-    pub(crate) async fn expect_response(&mut self, destination: u16, app: &[u8]) {
-        let expected = frame(false, destination, OUTSTATION, self.tx_seq, app);
+    /// expect the outstation to write `app` to the master as its next frame
+    pub(crate) async fn expect_response(&mut self, app: &[u8]) {
+        let expected = frame(OUTSTATION_USER_DATA, MASTER, OUTSTATION, self.tx_seq, app);
         self.tx_seq = self.tx_seq.wrapping_add(1) & 0x3F;
         assert_eq!(
             self.io.next_event().await,
@@ -150,6 +148,7 @@ impl LinkHarness {
         );
     }
 
+    /// The outstation wrote nothing and made no callback that the test didn't examine
     pub(crate) fn expect_nothing(&mut self) {
         assert_eq!(self.io.pop_event(), None);
         self.events.check_no_events();
@@ -157,18 +156,5 @@ impl LinkHarness {
 
     pub(crate) fn check_events(&mut self, expected: &[Event]) {
         self.events.check_events(expected);
-    }
-
-    pub(crate) async fn send_dropped(&mut self, frame: &[u8]) {
-        self.send(frame).await;
-        self.expect_nothing();
-    }
-
-    /// a READ from the master is still answered normally, without anything left behind by the
-    /// frames before it
-    pub(crate) async fn probe(&mut self) {
-        self.send(&from_master(&read_class_0(0))).await;
-        self.expect_response(MASTER, &empty_response(0, 0)).await;
-        self.expect_nothing();
     }
 }

@@ -65,9 +65,12 @@ impl<T> RequestSender<T> {
         // without this, a call made right after `shutdown` returns would be accepted while the
         // task hasn't yet closed its queue
         if self.signal.is_shutdown() {
-            return Err(Shutdown);
+            return Err(Shutdown::default());
         }
-        self.inner.send(value).await.map_err(|_| Shutdown)
+        self.inner
+            .send(value)
+            .await
+            .map_err(|_| Shutdown::default())
     }
 
     /// Send the value `build` makes if the queue has room now, calling `build` only then
@@ -126,8 +129,8 @@ impl<T> RequestSender<T> {
         tokio::select! {
             // a reply sent before the queue closed wins
             biased;
-            x = reply => x.unwrap_or_else(|_| Err(Shutdown.into())),
-            _ = self.inner.closed() => Err(Shutdown.into()),
+            x = reply => x.unwrap_or_else(|_| Err(Shutdown::default().into())),
+            _ = self.inner.closed() => Err(Shutdown::default().into()),
         }
     }
 }
@@ -137,22 +140,9 @@ impl<T> RequestReceiver<T> {
     pub(crate) async fn receive(&mut self) -> Result<T, Shutdown> {
         tokio::select! {
             biased;
-            _ = self.listener.wait() => Err(Shutdown),
-            x = self.inner.recv() => x.ok_or(Shutdown),
+            _ = self.listener.wait() => Err(Shutdown::default()),
+            x = self.inner.recv() => x.ok_or(Shutdown::default()),
         }
-    }
-
-    /// Receive a value already queued without waiting, unless shutdown is requested
-    pub(crate) fn try_receive(&mut self) -> Option<T> {
-        if self.is_shutdown() {
-            return None;
-        }
-        self.inner.try_recv().ok()
-    }
-
-    /// How many values are queued
-    pub(crate) fn queued(&self) -> usize {
-        self.inner.len()
     }
 
     /// True once shutdown is requested, or every sender is dropped
@@ -253,7 +243,7 @@ mod tests {
         watchdog(async {
             let (tx, mut rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE);
             tx.shutdown();
-            assert_eq!(tx.send(1).await, Err(Shutdown));
+            assert_eq!(tx.send(1).await, Err(Shutdown::default()));
             assert_eq!(
                 rx.inner.try_recv(),
                 Err(tokio::sync::mpsc::error::TryRecvError::Empty)
@@ -269,7 +259,7 @@ mod tests {
             let (tx, mut rx) = request_queue::<u8>(DEFAULT_QUEUE_SIZE);
             tx.send(1).await.unwrap();
             tx.shutdown();
-            assert_eq!(rx.receive().await, Err(Shutdown));
+            assert_eq!(rx.receive().await, Err(Shutdown::default()));
         })
         .await;
     }
@@ -284,7 +274,7 @@ mod tests {
             clone.send(1).await.unwrap();
             assert_eq!(rx.receive().await, Ok(1));
             drop(clone);
-            assert_eq!(rx.receive().await, Err(Shutdown));
+            assert_eq!(rx.receive().await, Err(Shutdown::default()));
         })
         .await;
     }
@@ -301,7 +291,7 @@ mod tests {
             });
             tokio::task::yield_now().await;
             rx.close_and_drain().await;
-            assert_eq!(blocked.await.unwrap(), Err(Shutdown));
+            assert_eq!(blocked.await.unwrap(), Err(Shutdown::default()));
         })
         .await;
     }
@@ -340,7 +330,7 @@ mod tests {
             drop(rx);
             let (reply, caller) = tokio::sync::oneshot::channel();
             permit.send(reply);
-            assert_eq!(tx.reply(caller).await, Err(Shutdown));
+            assert_eq!(tx.reply(caller).await, Err(Shutdown::default()));
         })
         .await;
     }
