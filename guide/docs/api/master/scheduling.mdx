@@ -77,6 +77,11 @@ keep-alives and link status checks, which shows which automatic task is failing.
 
 * **Keep the response timeout close to the slowest response you expect.** A silent outstation holds the whole channel for a
   full response timeout on every request, which delays every other association on the channel.
+* **Set the response timeout above the outstation's unsolicited confirm timeout.** An outstation waiting for the master to
+  confirm an unsolicited response holds any READ until the confirm arrives or its confirm timeout passes, as the standard
+  requires. Right after it connects, the master confirms no unsolicited response until its startup integrity poll completes,
+  so if the outstation has events to report, that poll can wait a full outstation confirm timeout. With a response timeout
+  no longer than that, the poll may time out once and be retried.
 * **Size poll periods for the whole channel.** The time between two runs of a poll is its period, plus the time it waits for
   the channel, plus its response time. If the channel's work in one cycle takes about as long as your poll periods, polls
   run back to back and less often than configured.
