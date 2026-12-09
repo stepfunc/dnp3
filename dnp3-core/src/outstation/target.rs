@@ -91,7 +91,7 @@ pub(crate) fn log_unsupported(
     (variation, qualifier): (Variation, QualifierCode),
     count: Count,
 ) {
-    tracing::warn!("{function:?} doesn't support {variation} with qualifier {qualifier}{count}");
+    warn!("{function:?} doesn't support {variation} with qualifier {qualifier}{count}");
 }
 
 /// What a WRITE of a variation writes

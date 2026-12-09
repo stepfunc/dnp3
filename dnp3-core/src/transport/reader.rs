@@ -41,13 +41,13 @@ impl Event<'_> {
             Self::Link(event) => event.log(level.link),
             Self::Segment(header, data) => {
                 if level.transport.enabled() {
-                    tracing::info!(
+                    info!(
                         "TRANSPORT RX - {}",
                         SegmentDisplay::new(header, data, level.transport)
                     );
                 }
             }
-            Self::NoTransportHeader => tracing::warn!("received link data frame with no payload"),
+            Self::NoTransportHeader => warn!("received link data frame with no payload"),
             Self::Discarded(reason) => reason.log(),
         }
     }

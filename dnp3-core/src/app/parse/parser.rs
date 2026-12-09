@@ -61,8 +61,8 @@ pub(crate) fn parse_fragment(
     let parsed = ParsedFragment::parse(options, fragment);
     if level.enabled() {
         match &parsed {
-            Ok(fragment) => tracing::info!("APP RX - {}", fragment.display(level)),
-            Err(err) => tracing::warn!("error parsing fragment header: {}", err),
+            Ok(fragment) => info!("APP RX - {}", fragment.display(level)),
+            Err(err) => warn!("error parsing fragment header: {}", err),
         }
     }
     parsed

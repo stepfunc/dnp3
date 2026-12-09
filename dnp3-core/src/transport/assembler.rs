@@ -76,8 +76,8 @@ impl Discard {
     /// log the reason, which the reader passes to [`Assembler::assemble`]
     pub(crate) fn log(self) {
         match self {
-            Self::Repeat { .. } | Self::Pending => tracing::debug!("transport: {self}"),
-            _ => tracing::warn!("transport: {self}"),
+            Self::Repeat { .. } | Self::Pending => debug!("transport: {self}"),
+            _ => warn!("transport: {self}"),
         }
     }
 }

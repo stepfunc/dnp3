@@ -60,6 +60,10 @@ extern crate std;
 #[macro_use]
 extern crate assert_matches;
 
+// first, so that its logging macros are in scope in every module declared after it
+#[macro_use]
+mod fmt;
+
 /// Current version of the library
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

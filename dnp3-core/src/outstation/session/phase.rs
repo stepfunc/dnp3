@@ -6,8 +6,6 @@
 
 use core::future::Future;
 
-use tracing::Instrument;
-
 use super::context::SessionContext;
 use super::response::Slots;
 use super::state::{
@@ -17,6 +15,7 @@ use super::state::{
 use crate::app::{FunctionCode, ResponseHeader, Sequence};
 use crate::decode::AppDecodeLevel;
 use crate::driver::token::PollOutcome;
+use crate::fmt::{Instrument, Span};
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::BroadcastAction;
 use crate::outstation::traits::OutstationApplication;
@@ -92,11 +91,11 @@ impl Phase {
                     Some(outbound) => stack
                         .offer(&mut staged.frames, outbound)
                         .inspect_err(|err| {
-                            tracing::error!("unable to format staged transmission: {err}");
+                            error!("unable to format staged transmission: {err}");
                         })
                         .ok(),
                     None => {
-                        tracing::error!("staged response missing from slot");
+                        error!("staged response missing from slot");
                         None
                     }
                 };
@@ -132,7 +131,7 @@ impl Phase {
         ctx: &'a mut SessionContext<A, D>,
         receiver: &'a mut Receiver,
         app_decode_level: AppDecodeLevel,
-        span: tracing::Span,
+        span: Span,
     ) -> impl Future<Output = ()> + 'a {
         async move {
             let Some(input) = receiver.pop() else {
@@ -180,7 +179,7 @@ impl Phase {
             State::Waiting(waiting) => Active::Waiting(waiting),
             State::Staged(staged) => Active::Staged(staged),
             State::InFlight => {
-                tracing::warn!("recovering outstation core after abandoned operation");
+                warn!("recovering outstation core after abandoned operation");
                 slots.clear();
                 ctx.reset();
                 Active::Waiting(Waiting::Idle)
@@ -360,7 +359,7 @@ impl Active {
                 }
                 ctx.application
                     .on_solicited_confirm_timeout(wait.series.ecsn);
-                tracing::warn!("confirm timeout");
+                warn!("confirm timeout");
                 ctx.db.with_database(|db| db.reset());
                 Self::idle_poll(slots, ctx)
             }
@@ -477,7 +476,7 @@ impl Active {
                 } else {
                     "solicited"
                 };
-                tracing::warn!(
+                warn!(
                     "ignoring {kind} CONFIRM from idle state with seq: {}",
                     header.control.seq.value()
                 );
@@ -504,13 +503,13 @@ impl Active {
                 let seq = header.control.seq;
                 if header.control.uns {
                     ctx.application.on_unexpected_confirm(true, seq);
-                    tracing::warn!("ignoring unsolicited confirm with seq: {}", seq.value());
+                    warn!("ignoring unsolicited confirm with seq: {}", seq.value());
                     return Self::sol_wait(wait);
                 }
                 if seq != wait.series.ecsn {
                     ctx.application
                         .on_wrong_solicited_confirm_seq(wait.series.ecsn, seq);
-                    tracing::warn!(
+                    warn!(
                         "ignoring confirm with wrong sequence number: {}",
                         seq.value()
                     );
@@ -547,7 +546,7 @@ impl Active {
             }
             intake @ (Intake::UnknownFunction(..) | Intake::Request(_)) => {
                 ctx.application.on_solicited_confirm_wait_new_request();
-                tracing::info!("aborting solicited response due to new request");
+                info!("aborting solicited response due to new request");
                 ctx.db.with_database(|db| db.reset());
                 Self::idle_input(slots, ctx, intake).await
             }
@@ -587,7 +586,7 @@ impl Active {
                             None => Self::idle(),
                         };
                     }
-                    tracing::warn!(
+                    warn!(
                         "ignoring unsolicited confirm with wrong sequence number ({})",
                         seq.value()
                     );
@@ -603,7 +602,7 @@ impl Active {
                     {
                         ctx.state.broadcast.confirmed(ResponseKind::Solicited);
                     } else {
-                        tracing::warn!("ignoring solicited confirm with seq: {}", seq.value());
+                        warn!("ignoring solicited confirm with seq: {}", seq.value());
                     }
                 }
                 Self::unsol_wait(wait)

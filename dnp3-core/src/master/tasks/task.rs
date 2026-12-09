@@ -581,13 +581,13 @@ impl<A: MasterApplication, S: Completions> ReadTask<A, S> {
         };
         match self {
             ReadTask::StartupIntegrity(_) => {
-                tracing::warn!("startup integrity scan failed: {cause}")
+                warn!("startup integrity scan failed: {cause}")
             }
             ReadTask::PeriodicPoll(poll) => {
-                tracing::warn!("poll {} failed: {cause}", poll.run().serial)
+                warn!("poll {} failed: {cause}", poll.run().serial)
             }
-            ReadTask::EventScan(_) => tracing::warn!("automatic event scan failed: {cause}"),
-            ReadTask::SingleRead(_) => tracing::warn!("read failed: {cause}"),
+            ReadTask::EventScan(_) => warn!("automatic event scan failed: {cause}"),
+            ReadTask::SingleRead(_) => warn!("read failed: {cause}"),
         }
     }
 

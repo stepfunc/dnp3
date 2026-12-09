@@ -35,7 +35,7 @@ pub(crate) trait ReadLog {
     fn read_over_budget(over: OverBudget);
 }
 
-/// Logs each diagnostic with `tracing`
+/// Logs each diagnostic
 pub(crate) struct Tracing;
 
 impl ReadLog for Tracing {

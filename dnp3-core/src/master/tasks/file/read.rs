@@ -189,7 +189,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
         let obj = match header {
             ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var5(obj)) => obj,
             _ => {
-                tracing::warn!(
+                warn!(
                     "File READ response contains unexpected variation: {}",
                     header.variation()
                 );
@@ -198,7 +198,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
         };
 
         if obj.file_handle != u32::from(rs.handle) {
-            tracing::warn!(
+            warn!(
                 "File READ response has handle {:#010X}, expected {:#010X}",
                 obj.file_handle,
                 u32::from(rs.handle)
@@ -209,7 +209,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
         let rx_block = BlockNumber::from_raw(obj.block_number);
 
         if rx_block.number() != rs.block.number() {
-            tracing::warn!(
+            warn!(
                 "Expected file block {} but received block {}",
                 rs.block.number(),
                 rx_block.number()
@@ -219,14 +219,14 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
 
         let new_total = match rs.total_rx.checked_add(obj.file_data.len()) {
             None => {
-                tracing::error!("Total rx file data overflow");
+                error!("Total rx file data overflow");
                 return Err(FileErrorDetail::MaxLengthExceeded);
             }
             Some(x) => x,
         };
 
         if new_total > settings.max_size {
-            tracing::warn!(
+            warn!(
                 "Received bytes ({new_total}) exceeds configured maximum {}",
                 settings.max_size
             );
@@ -239,7 +239,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> FileReadTask<F, D> {
             .await
             .is_abort()
         {
-            tracing::warn!("File transfer aborted by user");
+            warn!("File transfer aborted by user");
             return Err(FileErrorDetail::AbortByUser);
         }
 
@@ -308,7 +308,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> ResponseTask for FileReadTask<
             State::Open(_) => {
                 let file = parse_open_response(header?)?;
                 if self.settings.reader.opened(file.file_size).is_abort() {
-                    tracing::warn!("File transfer aborted by user");
+                    warn!("File transfer aborted by user");
                     self.end_early(file.file_handle, FileErrorDetail::AbortByUser);
                 } else {
                     self.state = State::Read(ReadState::new(file.file_handle));
@@ -343,9 +343,7 @@ impl<F: FileReader, D: Complete<DirectoryResult>> ResponseTask for FileReadTask<
     fn complete(mut self, result: Result<(), FileErrorDetail>) {
         if let Err(err) = result {
             if let State::Close(_, Some(early)) = self.state {
-                tracing::warn!(
-                    "Unable to close the file after the transfer ended ({early}): {err}"
-                );
+                warn!("Unable to close the file after the transfer ended ({early}): {err}");
             }
             self.settings.reader.aborted(err);
         }
@@ -358,7 +356,7 @@ fn closed_early(
     closed: Result<(), FileErrorDetail>,
 ) -> Result<(), FileErrorDetail> {
     if let Err(close_err) = closed {
-        tracing::warn!("Unable to close the file after the transfer ended ({err}): {close_err}");
+        warn!("Unable to close the file after the transfer ended ({err}): {close_err}");
     }
 
     match err {

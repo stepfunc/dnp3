@@ -12,9 +12,8 @@
 //! core only through the tokens' operations, each of which takes the token that allows it. Each
 //! core handles its own [`Input`].
 
-use tracing::Span;
-
 use crate::driver::PhysAddr;
+use crate::fmt::Span;
 use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::error::LinkFault;
 use crate::transport::reader::{Frame, Offer, ReceiveStep, Stack};
@@ -270,7 +269,7 @@ impl<C: Core> Read<'_, C> {
     pub fn received(self, count: usize, source: PhysAddr) {
         let (stack, span) = self.0.parts();
         if let Err(err) = stack.receiver().received(count, source) {
-            span.in_scope(|| tracing::error!("ignoring a read of {count} bytes: {err}"));
+            span.in_scope(|| error!("ignoring a read of {count} bytes: {err}"));
         }
     }
 }

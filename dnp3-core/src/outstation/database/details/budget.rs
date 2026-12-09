@@ -100,7 +100,7 @@ pub(crate) fn log_over_budget(function: FunctionCode, over: OverBudget) {
         visits,
         allowance,
     } = over;
-    tracing::warn!(
+    warn!(
         "{function:?} rejected: it visits more than {allowance} {} records ({visits})",
         match pool {
             Pool::Static => "static",

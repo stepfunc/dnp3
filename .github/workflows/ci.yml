@@ -51,6 +51,11 @@ jobs:
         run: cargo clippy -p dnp3-core --all-targets -- -D warnings
       - name: Clippy the no_std crate and its tests with std
         run: cargo clippy -p dnp3-core --all-targets --features std -- -D warnings
+      # its logging compiles to nothing without tracing, which no workspace build leaves off
+      - name: Clippy the no_std crate and its tests with tracing
+        run: cargo clippy -p dnp3-core --all-targets --features tracing -- -D warnings
+      - name: Clippy the no_std crate and its tests with std and tracing
+        run: cargo clippy -p dnp3-core --all-targets --features std,tracing -- -D warnings
   # Build the workspace with the feature permutations not built by default
   features:
     if: github.event_name != 'pull_request'
@@ -81,11 +86,12 @@ jobs:
       - name: Clippy the core crate and its tests with the features
         run: cargo clippy -p dnp3 --all-targets ${{ matrix.feature-args }} -- -D warnings
       # alone, as a dependent that doesn't unify features with the workspace builds it
-      - name: Build the no_std crate without features and with std
+      - name: Build the no_std crate without features and with each feature
         if: matrix.feature-args == '--no-default-features'
         run: |
           cargo build --release -p dnp3-core
           cargo build --release -p dnp3-core --features std
+          cargo build --release -p dnp3-core --features tracing
   # Check the workspace with the minimum supported Rust version declared in Cargo.toml
   msrv:
     if: github.event_name != 'pull_request'
@@ -153,7 +159,8 @@ jobs:
       - name: Run the core crate's tests with the AWS-LC TLS backend
         if: matrix.os == 'ubuntu-latest'
         run: cargo test -p dnp3 --no-default-features --features serial,tls-aws-lc,unstable
-      # the workspace run unifies std on, so it never tests the no_std crate without it
+      # the workspace run unifies std and tracing on, so it never tests the no_std crate without
+      # them
       - name: Run the no_std crate's tests without features
         if: matrix.os == 'ubuntu-latest'
         run: cargo test -p dnp3-core
@@ -238,11 +245,11 @@ jobs:
           baseline-rev: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
   # Check that the parsers can't panic for any input, and the encoders, the outstation's event
   # buffer and deferred READ storage for any value, database and output buffer up to 16 MiB
-  # (dnp3-core/src/no_panic_check/, linked with std as dnp3 uses it), with arithmetic overflow
-  # checks off as in release and on as in debug. The proof comes from the optimizer, so it depends on the
-  # toolchain rust-toolchain.toml pins: a new one can lose an optimization and fail the link
-  # without any change to the code. dnp3-core links with fat LTO: with thin LTO, whether a call
-  # into core::str::from_utf8 is known not to unwind depends on what else the binary holds, and
+  # (dnp3-core/src/no_panic_check/, linked with std and tracing as dnp3 uses it), with arithmetic
+  # overflow checks off as in release and on as in debug. The proof comes from the optimizer, so it
+  # depends on the toolchain rust-toolchain.toml pins: a new one can lose an optimization and fail
+  # the link without any change to the code. dnp3-core links with fat LTO: with thin LTO, whether a
+  # call into core::str::from_utf8 is known not to unwind depends on what else the binary holds, and
   # core's smaller test binary doesn't get that.
   no-panic:
     runs-on: ubuntu-latest
@@ -260,14 +267,14 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Link the parsers, encoders and responses with the no-panic check
         if: (github.event_name != 'pull_request' || github.base_ref != '2.0')
-        run: cargo test -p dnp3-core --features std --lib --release --no-run
+        run: cargo test -p dnp3-core --features std,tracing --lib --release --no-run
         env:
           RUSTFLAGS: --cfg dnp3_no_panic
           CARGO_PROFILE_RELEASE_LTO: fat
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
       - name: Link them again with overflow checks on
         if: (github.event_name != 'pull_request' || github.base_ref != '2.0')
-        run: cargo test -p dnp3-core --features std --lib --release --no-run
+        run: cargo test -p dnp3-core --features std,tracing --lib --release --no-run
         env:
           RUSTFLAGS: --cfg dnp3_no_panic
           CARGO_PROFILE_RELEASE_LTO: fat
@@ -290,6 +297,8 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build the no_std crate for a Cortex-M4F
         run: cargo build -p dnp3-core --target thumbv7em-none-eabihf
+      - name: Build it again with tracing
+        run: cargo build -p dnp3-core --target thumbv7em-none-eabihf --features tracing
   # Everything below builds the bindings and their packages: in the merge queue, on tags and on
   # manual runs, not on a PR's own pushes. A PR's FFI changes are compiled by clippy and bindings-test
   # Build API documentation packages

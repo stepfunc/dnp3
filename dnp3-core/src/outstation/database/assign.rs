@@ -50,7 +50,7 @@ impl Iterator for Assignments<'_> {
                 Ok(AssignClassHeader::Class(class)) => self.class = Some(class),
                 Ok(AssignClassHeader::Points(point_type, indices)) => {
                     let Some(class) = self.class else {
-                        tracing::warn!(
+                        warn!(
                             "ASSIGN_CLASS of points to no class, before any class header, isn't supported"
                         );
                         return Some(Err(Iin2::PARAMETER_ERROR));

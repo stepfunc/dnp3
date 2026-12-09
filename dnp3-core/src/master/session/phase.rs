@@ -10,8 +10,6 @@
 
 use core::future::Future;
 
-use tracing::{Instrument, Span};
-
 use super::read::ReadOutcome;
 use super::started::{LinkCheck, NextRun, Started, TaskMeta};
 use crate::app::format::write;
@@ -20,6 +18,7 @@ use crate::app::parse::parser::{parse_fragment, Response};
 use crate::app::{ControlField, FunctionCode, Sequence, Timeout};
 use crate::decode::AppDecodeLevel;
 use crate::driver::token::PollOutcome;
+use crate::fmt::{Instrument, Span};
 use crate::link::error::{LinkFault, LogicError};
 use crate::link::EndpointAddress;
 use crate::master::association::{AssociationMap, Next as Scheduled, StartFailed};
@@ -195,7 +194,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
             // failing its task with the fault, and the session goes on
             Err(fault) => {
                 span.in_scope(|| {
-                    tracing::error!("unable to format staged transmission: {fault}");
+                    error!("unable to format staged transmission: {fault}");
                     sending.tx.fail(associations, TaskErrorDetail::Link(fault));
                 });
                 due(stack, associations)
@@ -309,7 +308,7 @@ fn start<A: MasterApplication, S: Completions>(
         Err(StartFailed) => return Err(due(stack, associations)),
     };
     let id = task.details.get_id();
-    let span = tracing::info_span!("task", "type" = ?id, "dest" = task.dest.link.raw_value());
+    let span = info_span!("task", "type" = ?id, "dest" = task.dest.link.raw_value());
     match span.in_scope(|| StagedTx::first(task, associations)) {
         Some(staged) => Ok((staged, span)),
         None => Err(due(stack, associations)),
@@ -473,7 +472,7 @@ impl Deadline {
     }
 
     fn expired(self) -> TaskErrorDetail {
-        tracing::warn!("no response within timeout: {}", self.timeout);
+        warn!("no response within timeout: {}", self.timeout);
         TaskErrorDetail::ResponseTimeout
     }
 }
@@ -788,7 +787,7 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
     ) -> Option<Self> {
         match associations.get_mut(check.dest.link) {
             Ok(association) => {
-                tracing::info!("sending link status request (for {})", check.dest.link);
+                info!("sending link status request (for {})", check.dest.link);
                 let timeout = association.response_timeout();
                 Some(Self::LinkStatus { check, timeout })
             }
@@ -1141,7 +1140,7 @@ impl<A: MasterApplication, S: Completions> ReadProgress<A, S> {
         let association = associations.get_mut(self.read.meta.dest().link)?;
         association.process_iin(response.header.iin);
         let objects = ProcessableResponse::new(response.objects).inspect_err(|err| {
-            tracing::warn!("discarding response: {err}");
+            warn!("discarding response: {err}");
         })?;
         let delivered = association
             .deliver_read_response(&mut self.read.task, response.header, objects)
@@ -1242,7 +1241,7 @@ async fn handle_unsolicited<A: MasterApplication, S: Completions>(
     response: Response<'_>,
 ) -> Option<ControlField> {
     let Ok(association) = associations.get_mut(source.link) else {
-        tracing::warn!(
+        warn!(
             "received unsolicited response from unknown address: {}",
             source.link
         );
@@ -1258,7 +1257,7 @@ async fn handle_unsolicited<A: MasterApplication, S: Completions>(
 }
 
 fn warn_unexpected(response: Response<'_>) {
-    tracing::warn!(
+    warn!(
         "unexpected response with sequence: {}",
         response.header.control.seq.value()
     )
@@ -1273,16 +1272,15 @@ fn is_response_to(
     response: Response<'_>,
 ) -> bool {
     if source.link != dest.link {
-        tracing::debug!(
+        debug!(
             "Received response from {} while expecting response from {}",
-            source.link,
-            dest.link
+            source.link, dest.link
         );
         return false;
     }
 
     if response.header.control.seq != seq {
-        tracing::warn!(
+        warn!(
             "response with seq: {} doesn't match expected seq: {}",
             response.header.control.seq.value(),
             seq.value()
@@ -1299,10 +1297,9 @@ fn fails_task(source: FragmentAddr, destination: FragmentAddr) -> bool {
     if source.link == destination.link {
         return true;
     }
-    tracing::debug!(
+    debug!(
         "ignoring malformed fragment from {} while expecting response from {}",
-        source.link,
-        destination.link
+        source.link, destination.link
     );
     false
 }

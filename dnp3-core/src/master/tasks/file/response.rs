@@ -15,7 +15,7 @@ pub(super) fn parse_auth_response(header: ObjectHeader) -> Result<AuthKey, FileE
     let obj = match header {
         ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var2(obj)) => obj,
         _ => {
-            tracing::warn!(
+            warn!(
                 "File AUTHENTICATE response contains unexpected variation: {}",
                 header.variation()
             );
@@ -24,7 +24,7 @@ pub(super) fn parse_auth_response(header: ObjectHeader) -> Result<AuthKey, FileE
     };
 
     if obj.auth_key == 0 {
-        tracing::warn!("Outstation returned auth key == 0: no permission to access file");
+        warn!("Outstation returned auth key == 0: no permission to access file");
         return Err(FileErrorDetail::NoPermission);
     }
 
@@ -35,7 +35,7 @@ pub(super) fn parse_open_response(header: ObjectHeader) -> Result<OpenFile, File
     let obj = parse_status_object(header, "OPEN")?;
 
     if obj.status_code != FileStatus::Success {
-        tracing::warn!("Unable to open file (status code == {:?})", obj.status_code);
+        warn!("Unable to open file (status code == {:?})", obj.status_code);
         return Err(FileErrorDetail::BadStatus(obj.status_code));
     }
 
@@ -54,7 +54,7 @@ pub(super) fn check_close_response(
     let obj = parse_status_object(header, "CLOSE")?;
 
     if obj.file_handle != u32::from(handle) {
-        tracing::warn!(
+        warn!(
             "File CLOSE response has handle {:#010X}, expected {:#010X}",
             obj.file_handle,
             u32::from(handle)
@@ -63,7 +63,7 @@ pub(super) fn check_close_response(
     }
 
     if obj.status_code != FileStatus::Success {
-        tracing::warn!(
+        warn!(
             "Unable to close file (status code == {:?})",
             obj.status_code
         );
@@ -81,7 +81,7 @@ fn parse_status_object<'a>(
     match header {
         ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var4(obj)) => Ok(obj),
         _ => {
-            tracing::warn!(
+            warn!(
                 "File {function} response contains unexpected variation: {}",
                 header.variation()
             );

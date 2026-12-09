@@ -58,12 +58,12 @@ impl OneShotRequest for GetFileInfoRequest {
             ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var7(obj)) => Ok(obj.into()),
             ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var4(obj)) => {
                 if obj.status_code != FileStatus::Success {
-                    tracing::warn!("Unable to get file info: {}", obj.text);
+                    warn!("Unable to get file info: {}", obj.text);
                 }
                 Err(FileErrorDetail::BadStatus(obj.status_code))
             }
             _ => {
-                tracing::warn!(
+                warn!(
                     "File GET_FILE_INFO response contains unexpected variation: {}",
                     header.variation()
                 );

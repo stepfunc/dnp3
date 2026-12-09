@@ -33,9 +33,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         };
 
         if !control_response_fits(sol, &controls) {
-            tracing::warn!(
-                "ignoring control request whose response doesn't fit in the response buffer"
-            );
+            warn!("ignoring control request whose response doesn't fit in the response buffer");
             return sol.empty(ResponseHeader::parameter_error(seq));
         }
 
@@ -128,10 +126,9 @@ fn controls(object_headers: HeaderCollection<'_>) -> Option<ControlCollection<'_
     match ControlCollection::from(object_headers) {
         Ok(controls) => Some(controls),
         Err(err) => {
-            tracing::warn!(
+            warn!(
                 "ignoring control request containing non-control object header {} - {}",
-                err.variation,
-                err.qualifier
+                err.variation, err.qualifier
             );
             None
         }
@@ -162,7 +159,7 @@ fn control_response(
             ResponseHeader::solicited(seq, iin)
         }
         Err(_) => {
-            tracing::warn!("control response doesn't fit in the response buffer");
+            warn!("control response doesn't fit in the response buffer");
             ResponseHeader::parameter_error(seq)
         }
     };

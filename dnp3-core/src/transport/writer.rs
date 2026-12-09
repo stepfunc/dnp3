@@ -192,7 +192,7 @@ impl FrameFormatter {
                 link,
             }) => {
                 if level.transport.enabled() {
-                    tracing::info!(
+                    info!(
                         "TRANSPORT TX - {}",
                         SegmentDisplay::new(header, chunk, level.transport)
                     );
@@ -299,7 +299,7 @@ impl FrameFormatter {
                 .bytes(len)
                 .get(LINK_HEADER_LENGTH..)
                 .unwrap_or_default();
-            tracing::info!("LINK TX - {}", LinkDisplay::new(header, payload, level));
+            info!("LINK TX - {}", LinkDisplay::new(header, payload, level));
         }
     }
 }
@@ -316,8 +316,8 @@ fn frame_len(frame: &[u8]) -> Result<NonZeroU16, LogicError> {
 fn log_fragment(level: AppDecodeLevel, fragment: &[u8]) {
     if level.enabled() {
         match ParsedFragment::parse(ParseOptions::parse_everything(), fragment) {
-            Ok(parsed) => tracing::info!("APP TX - {}", parsed.display(level)),
-            Err(err) => tracing::error!("error decoding transmitted fragment: {err}"),
+            Ok(parsed) => info!("APP TX - {}", parsed.display(level)),
+            Err(err) => error!("error decoding transmitted fragment: {err}"),
         }
     }
 }

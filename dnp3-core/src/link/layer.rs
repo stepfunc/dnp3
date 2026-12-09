@@ -68,7 +68,7 @@ impl Event<'_> {
             Self::Ignored(reason) => reason.log(),
             Self::Replied(header) => {
                 if level.enabled() {
-                    tracing::info!("LINK TX - {}", LinkDisplay::new(header, &[], level));
+                    info!("LINK TX - {}", LinkDisplay::new(header, &[], level));
                 }
             }
         }
@@ -100,9 +100,9 @@ impl Ignored {
     /// log the reason, which [`Layer::next_frame`] reports
     pub(crate) fn log(self) {
         match self {
-            Self::OtherDestination(_) => tracing::debug!("{self}"),
-            Self::NotReset | Self::RepeatedFcb => tracing::info!("{self}"),
-            _ => tracing::warn!("{self}"),
+            Self::OtherDestination(_) => debug!("{self}"),
+            Self::NotReset | Self::RepeatedFcb => info!("{self}"),
+            _ => warn!("{self}"),
         }
     }
 }

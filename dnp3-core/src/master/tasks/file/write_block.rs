@@ -50,7 +50,7 @@ impl OneShotRequest for WriteBlockRequest {
         let obj = match header {
             ObjectHeader::FreeFormat(FreeFormatVariation::Group70Var6(obj)) => obj,
             _ => {
-                tracing::warn!(
+                warn!(
                     "File WRITE response contains unexpected variation: {}",
                     header.variation()
                 );
@@ -59,7 +59,7 @@ impl OneShotRequest for WriteBlockRequest {
         };
 
         if obj.status_code != FileStatus::Success {
-            tracing::warn!(
+            warn!(
                 "Unable to write file block (status code == {:?})",
                 obj.status_code
             );
