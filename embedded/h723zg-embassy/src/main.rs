@@ -26,7 +26,7 @@ use embassy_futures::select::{select3, Either3};
 use embassy_net::tcp::TcpSocket;
 use embassy_net::StackResources;
 #[cfg(feature = "board")]
-use embassy_stm32::adc::{Adc, SampleTime, Temperature};
+use embassy_stm32::adc::Adc;
 use embassy_stm32::eth::{Ethernet, GenericPhy, PacketQueue, Sma};
 use embassy_stm32::exti::{self, ExtiInput};
 use embassy_stm32::gpio::{Level, Output as Pin, Pull, Speed};
@@ -168,7 +168,6 @@ async fn main(spawner: Spawner) {
         identity.seed,
     );
     spawner.spawn(net_task(runner).unwrap());
-    stack.wait_config_up().await;
 
     // B1 pulls PC13 high when pressed
     spawner.spawn(button_task(ExtiInput::new(p.PC13, p.EXTI13, Pull::None, Irqs)).unwrap());
@@ -220,6 +219,8 @@ async fn main(spawner: Spawner) {
     inputs.apply(&mut outstation.manage());
     track_heap();
 
+    // the outstation listens once it has an address; the points are live before that
+    stack.wait_config_up().await;
     let mut rx = [0u8; 2048];
     let mut tx = [0u8; 2048];
     loop {
@@ -425,12 +426,17 @@ impl Inputs {
     }
 }
 
-/// The chip's temperature sensor, read through ADC3
+/// The chip's temperature sensor, read through ADC3, which the driver sets up and owns
 #[cfg(feature = "board")]
 struct Thermometer {
-    adc: Adc<'static, ADC3>,
-    sensor: Temperature,
+    _adc: Adc<'static, ADC3>,
 }
+
+/// ADC3's input from the temperature sensor on the H72x/H73x. embassy-stm32 0.6 reads channel 18,
+/// where the H74x/H75x have it and where these chips have VREFINT, so `raw` starts the conversion
+/// itself
+#[cfg(feature = "board")]
+const SENSOR_CHANNEL: u8 = 17;
 
 /// The temperature sensor's factory calibration: raw ADC3 readings at two temperatures, with VDDA
 /// at 3.3 V, as the H72x/H73x reference manual places them
@@ -447,8 +453,9 @@ const TS_CAL2_CELSIUS: u8 = 130;
 impl Thermometer {
     fn new(adc: Peri<'static, ADC3>) -> Self {
         let adc = Adc::new(adc);
-        let sensor = adc.enable_temperature();
-        Self { adc, sensor }
+        // the sensor's enable bit is the same on every H7; only its channel differs
+        let _ = adc.enable_temperature();
+        Self { _adc: adc }
     }
 
     fn celsius(&mut self) -> f32 {
@@ -474,9 +481,28 @@ impl Thermometer {
         )
     }
 
+    /// One conversion of the sensor channel, with the longest sample time, as the sensor needs
     fn raw(&mut self) -> u16 {
-        self.adc
-            .blocking_read(&mut self.sensor, SampleTime::CYCLES810_5)
+        use embassy_stm32::pac::adc::vals::{Pcsel, SampleTime};
+        let adc = embassy_stm32::pac::ADC3;
+        if !adc.cr().read().aden() {
+            adc.isr().write(|w| w.set_adrdy(true));
+            adc.cr().modify(|w| w.set_aden(true));
+            while !adc.isr().read().adrdy() {}
+        }
+        adc.pcsel()
+            .modify(|w| w.set_pcsel(SENSOR_CHANNEL.into(), Pcsel::PRESELECTED));
+        // SMPR2 holds channels 10 to 19
+        adc.smpr(1)
+            .modify(|w| w.set_smp(usize::from(SENSOR_CHANNEL - 10), SampleTime::CYCLES810_5));
+        adc.sqr1().write(|w| {
+            w.set_l(0);
+            w.set_sq(0, SENSOR_CHANNEL);
+        });
+        adc.isr().write(|w| w.set_eoc(true));
+        adc.cr().modify(|w| w.set_adstart(true));
+        while !adc.isr().read().eoc() {}
+        adc.dr().read().rdata()
     }
 
     fn calibration() -> (u16, u16) {
