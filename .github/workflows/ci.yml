@@ -51,7 +51,7 @@ jobs:
         run: cargo clippy -p dnp3-core --all-targets -- -D warnings
       - name: Clippy the no_std crate and its tests with std
         run: cargo clippy -p dnp3-core --all-targets --features std -- -D warnings
-      # its logging compiles to nothing without tracing, which no workspace build leaves off
+      # its logging compiles to nothing without tracing or log; every workspace build enables tracing
       - name: Clippy the no_std crate and its tests with tracing
         run: cargo clippy -p dnp3-core --all-targets --features tracing -- -D warnings
       - name: Clippy the no_std crate and its tests with std and tracing
