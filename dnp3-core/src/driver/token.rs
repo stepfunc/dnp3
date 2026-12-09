@@ -33,8 +33,9 @@ pub(crate) trait CoreOps: Sized {
     /// has frames left; after its last frame, commits it.
     fn frame_written(&mut self, now: Now) -> bool;
 
-    /// The core is polled at `now`: take the time, and run nothing. A poll that only offers a
-    /// link-layer reply goes no further, and still counts as the core's last entry.
+    /// The core is entered at `now`, by a poll or by the write of a link-layer reply: take the
+    /// time, and start nothing. A poll that only offers a reply goes no further, and still counts
+    /// as the core's last entry, as the reply's write does.
     fn enter(&mut self, now: Now);
 
     /// Run the core's phase at the time it was entered at. A phase that takes input first has
@@ -137,10 +138,10 @@ impl PollOutcome {
 
 /// Poll `core` at `now`.
 ///
-/// A link-layer reply left owed goes first, before anything runs. Then the core's phase runs: one
-/// that takes input has the receive side process the frames read so far, which may owe a reply,
-/// complete an input or end the session, before it runs its timers, and one with a transmission
-/// staged offers its next frame.
+/// The core takes the time, and a link-layer reply left owed goes first. Otherwise the core's
+/// phase runs: one that takes input has the receive side process the frames read so far, which
+/// may owe a reply, complete an input or end the session, before it runs its timers, and one
+/// with a transmission staged offers its next frame.
 pub(crate) fn poll<C: Core>(core: &mut C, now: Now) -> Action<'_, C> {
     core.enter(now);
     if let Some(reply) = core.stack().reply() {
@@ -219,8 +220,8 @@ impl<C> Transmit<'_, C> {
     }
 }
 
-/// All of the bytes `tx` offers were written at `now`: a link-layer reply is no longer owed, and
-/// after the last frame of a transmission, the core commits it.
+/// All of the bytes `tx` offers were written at `now`: a link-layer reply is no longer owed, which
+/// the core takes the time of, and after the last frame of a transmission, the core commits it.
 ///
 /// Returns the core while the transmission has frames left, so the caller can poll it for the
 /// next.
@@ -228,6 +229,7 @@ pub(crate) fn commit<C: CoreOps>(tx: Transmit<'_, C>, now: Now) -> Option<&'_ mu
     let Transmit { core, offer } = tx;
     match offer {
         Offer::Reply(_) => {
+            core.enter(now);
             core.parts().0.receiver().reply_written();
             None
         }

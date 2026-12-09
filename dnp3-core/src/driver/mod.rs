@@ -38,7 +38,7 @@
 //! - A link-layer reply the core owes in answer to a frame it read, such as the ACK to a link
 //!   reset or to confirmed user data, or the answer to a link status request, goes on the wire
 //!   before the input that frame carried and before anything the core initiates after it. While
-//!   one is owed, a poll offers it and runs nothing else. A reply starts no timer.
+//!   one is owed, a poll offers it and starts nothing else. A reply starts no timer.
 //! - What was read is processed before the core's timers run, so a response or a confirm that
 //!   was read in time isn't failed by a timeout that a late poll would notice first.
 //! - What was read is processed, and its input handed over, only while no transmission is

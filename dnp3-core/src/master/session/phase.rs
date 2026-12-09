@@ -121,10 +121,9 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     /// next task, and have `stack` offer the next frame of what is staged.
     ///
     /// The frames go first in the states that take input, idle and waiting: before the scheduler
-    /// runs, before a response's deadline is checked, and before what the last task left for
-    /// this entry is done, which can complete a request. So a response that was read in time
-    /// isn't failed by a poll that comes late, and nothing runs ahead of a link-layer reply that
-    /// a frame owes. A transmission that is staged or being sent goes before them.
+    /// runs, and before a response's deadline is checked. So a response that was read in time
+    /// isn't failed by a poll that comes late, and nothing starts ahead of a link-layer reply
+    /// that a frame owes. A transmission that is staged or being sent goes before them.
     ///
     /// A task that fails here, and a time sync that fails to start, ran the application's
     /// callbacks, so nothing is scheduled after them at a time from before them: the poll returns
@@ -149,7 +148,6 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
                 return outcome;
             }
         }
-        associations.settle();
         let (staged, span) = match self.take() {
             State::Idle => match start(stack, associations) {
                 Ok(started) => started,
@@ -221,7 +219,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
             let Some(input) = take_input(associations, receiver, options, level) else {
                 return;
             };
-            if let State::Idle | State::Sent = self.state {
+            if let State::Idle = self.state {
                 self.state = on_idle_input(associations, input).await.with(Span::none());
                 return;
             }

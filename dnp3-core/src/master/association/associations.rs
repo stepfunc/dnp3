@@ -898,20 +898,7 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
 
     /// Enter the master at `now`, doing first what the last task left for this time
     pub(crate) fn enter(&mut self, now: Now) {
-        self.arrive(now);
-        self.settle();
-    }
-
-    /// Take the time of an entry without doing what the last task left for it, which can
-    /// complete a request: a poll that only offers a link-layer reply runs nothing, and still
-    /// counts as the last time the master was entered
-    pub(crate) fn arrive(&mut self, now: Now) {
         self.now = now;
-    }
-
-    /// Do what the last task left for the next entry, at the time the master was entered at
-    pub(crate) fn settle(&mut self) {
-        let now = self.now;
         match self.deferred.take() {
             Some(Deferred::PollRun(id, run)) => {
                 if let Ok(association) = self.get_mut(id) {

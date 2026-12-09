@@ -2429,6 +2429,37 @@ fn a_poll_that_only_offers_an_owed_reply_counts_as_the_last_entry() {
     );
 }
 
+// catches the write of a link-layer reply that doesn't take the time: the master's last entry
+// would stay at the poll that offered the reply, so a periodic poll whose READ the end of the
+// session interrupts would run again a period after that one
+#[test]
+fn the_write_of_a_link_layer_reply_counts_as_the_last_entry() {
+    let _bound = WallClockBound::new();
+    let period = Duration::from_secs(10);
+    let mut master = core_with_polls(null(), [class0_poll(period)]);
+    let mut session = master.begin_session(None);
+    send(&mut session, after(period));
+    // a link status request, whose reply is offered at 11 s and written at 13 s
+    let offered = after(Duration::from_secs(11));
+    let Action::Wait { read, .. } = session.poll(offered) else {
+        panic!("nothing to read");
+    };
+    let request = OUTSTATION_REQUEST;
+    assert_eq!(fill(read, &request, PhysAddr::NONE), request.len());
+    let Action::Transmit { tx, .. } = session.poll(offered) else {
+        panic!("expected a reply");
+    };
+    let written = after(Duration::from_secs(13));
+    assert!(tx.written(written).is_none());
+
+    let master = session.end(EndReason::Disabled);
+    let mut session = master.begin_session(None);
+    assert_eq!(
+        poll(&mut session, after(Duration::from_secs(14))),
+        Polled::Wait(Some(written.monotonic.saturating_add(period)))
+    );
+}
+
 /// The UDP addresses of the association's outstation and of another peer
 fn udp_peers() -> (PhysAddr, PhysAddr) {
     let addr = |port| PhysAddr::from(core::net::SocketAddr::from(([127, 0, 0, 1], port)));

@@ -337,7 +337,7 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
     /// your I/O code does with each.
     ///
     /// A link-layer reply the master owes goes on the wire before anything else: while one waits,
-    /// a poll offers it and runs nothing. While it has no transmission staged, the master
+    /// a poll offers it and starts nothing. While it has no transmission staged, the master
     /// processes the frames read so far, logging in the span of the task in progress, if any, and
     /// hands over the input they complete, before the scheduler runs and before a response's
     /// deadline is checked: so a response that was read in time isn't failed by a poll that
@@ -650,10 +650,10 @@ impl<A: MasterApplication, S: Completions> CoreOps for Master<A, S> {
         self.phase.written(&mut self.associations, now)
     }
 
-    /// Take the time without doing what the last task left for this entry, which can complete a
-    /// request: that waits for the phase to run, behind a link-layer reply
+    /// Take the time, and do what the last task left for this entry: tell the requester of a
+    /// time sync that failed to start, or count a periodic poll's next run
     fn enter(&mut self, now: Now) {
-        self.associations.arrive(now);
+        self.associations.enter(now);
     }
 
     /// Have the receive side process the frames read so far, or run the task in progress, or
