@@ -13,7 +13,7 @@ use super::phase::Phase;
 use super::response::Slots;
 use super::state::ConfirmWaitInfo;
 use crate::decode::DecodeLevel;
-use crate::driver::token::{Core, CoreOps, Input, Output};
+use crate::driver::token::{self, Action, Core, CoreOps, Input, PollOutcome};
 use crate::link::{EndpointAddress, LinkRole};
 use crate::outstation::config::{OutstationConfig, OutstationTransport};
 use crate::outstation::database::{Database, DatabaseAccess};
@@ -35,8 +35,8 @@ use crate::util::clock::{MonotonicTime, Now};
 ///
 /// Dropping the future of [`Input::handle`] while it awaits a callback leaves the core to recover
 /// at its next poll, which logs a warning, resets the session's protocol state and re-arms the
-/// database, but doesn't reset the stack: input it already received survives, and the receive
-/// side yields it next. I/O code that wants that input gone drops the session.
+/// database, but doesn't reset the stack: input it already received survives, and a later poll
+/// hands it over. I/O code that wants that input gone drops the session.
 /// The master's core drops its task in progress instead.
 pub struct Outstation<A: OutstationApplication, D: DatabaseAccess> {
     phase: Phase,
@@ -158,11 +158,25 @@ impl<A: OutstationApplication, D: DatabaseAccess> Drop for Session<'_, A, D> {
 }
 
 impl<A: OutstationApplication, D: DatabaseAccess> Session<'_, A, D> {
-    /// Run the outstation's pending work at `now` and return what to do next: write or wait. See
-    /// the [module documentation](crate::driver) for what your I/O code does with each. It always
-    /// transmits or waits.
-    pub fn poll(&mut self, now: Now) -> Output<'_, Outstation<A, D>> {
-        <Outstation<A, D> as CoreOps>::poll(self.outstation, now)
+    /// Run the outstation's pending work at `now` and return the one thing to do next: write,
+    /// handle input, read, or end the session. See the [module documentation](crate::driver) for
+    /// what your I/O code does with each.
+    ///
+    /// A link-layer reply the outstation owes goes on the wire before anything else: while one
+    /// waits, a poll offers it and runs nothing. While it has no transmission staged, the
+    /// outstation processes the frames read so far and hands over the input they complete before
+    /// any timer runs, so a confirm that was read in time isn't lost to a timeout noticed by a
+    /// poll that comes late. A transmission that has started offers its next bytes, or the same
+    /// bytes again if they weren't written, before either.
+    ///
+    /// The timers a poll processes log in the span of the confirm the outstation awaited when it
+    /// was called, if any. What it returns logs in the span of the confirm it awaits once that
+    /// is processed. The outstation keeps that span, and brings it in step with the awaited
+    /// confirm at each poll: a wait that a write begins or that input ends changes it at the next
+    /// poll, so a confirm wait has one span, from the first poll during the wait to the first
+    /// poll after it.
+    pub fn poll(&mut self, now: Now) -> Action<'_, Outstation<A, D>> {
+        token::poll(self.outstation, now)
     }
 
     /// Manage the outstation's database and decode level during the session
@@ -219,38 +233,24 @@ impl<A: OutstationApplication, D: DatabaseAccess> CoreOps for Outstation<A, D> {
         span.span.in_scope(|| phase.written(ctx, now.monotonic))
     }
 
-    /// Run timers and staged output at `now`, returning either an [`Output::Transmit`] token
-    /// with the next bytes to write or an [`Output::Wait`] with the receive token and the next
-    /// timer deadline. The receive side runs until it has input, the deadline passes, or something
-    /// else needs the core, such as a database update. It never returns [`Output::Repoll`].
-    ///
-    /// A link-layer reply goes on the wire before anything else: while one waits, a staged
-    /// transmission offers it first and isn't formatted until it's written, so nothing the
-    /// transmission logs or numbers comes before the reply. A transmission that has started
-    /// offers its next bytes, or the same bytes again if they weren't written, before anything
-    /// else.
-    ///
-    /// The timers it processes log in the span of the confirm the core awaited when it was called,
-    /// if any. The tokens it returns log in the span of the confirm it awaits once they're
-    /// processed. The core keeps that span, and brings it in step with the awaited confirm at each
-    /// poll: a wait that a write begins or that input ends changes it at the next poll, so a
-    /// confirm wait has one span, from the first poll during the wait to the first poll after it.
-    fn poll(&mut self, now: Now) -> Output<'_, Self> {
+    fn enter(&mut self, now: Now) {
         self.ctx.enter(now.monotonic);
+    }
+
+    /// Have the receive side process the frames read so far, or run timers and staged output: the
+    /// next bytes to write, or the next timer deadline to wait until.
+    fn run(&mut self) -> PollOutcome {
         self.span.update(self.phase.confirm_wait_info());
         let outcome = self.span.span.in_scope(|| {
             self.phase
                 .poll(&mut self.slots, &mut self.stack, &mut self.ctx)
         });
         self.span.update(self.phase.confirm_wait_info());
-        Output::new(self, outcome)
+        outcome
     }
 }
 
-impl<A: OutstationApplication, D: DatabaseAccess> Core for Outstation<A, D> {
-    /// every poll transmits or waits
-    type Boundary = !;
-}
+impl<A: OutstationApplication, D: DatabaseAccess> Core for Outstation<A, D> {}
 
 /// The span of the confirm the core awaits, if any, which what the core does for it logs in. It's
 /// rebuilt at a poll that finds the awaited confirm changed, so a wait has one span however often
@@ -290,8 +290,7 @@ impl ConfirmSpan {
 impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, Outstation<A, D>> {
     /// Process the input that arrived at `now`, staging any response to be returned by the next
     /// [`Session::poll`], in the span of the confirm the core awaits, if any. Input comes
-    /// only out of the receive side, which `poll` offers only during a session, once nothing is
-    /// staged.
+    /// only out of a poll, which hands it over only during a session, once nothing is staged.
     ///
     /// The input is taken when the future is first polled, so dropping the future before then
     /// leaves it ready. Dropping it mid-await leaves the phase in flight, so the next `poll`

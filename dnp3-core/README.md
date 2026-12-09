@@ -11,12 +11,13 @@ from `SystemTime`. The target needs atomic pointer operations: Cortex-M3 and up 
 Cortex-M0 and M0+ (`thumbv6m`) and `riscv32imc` are not.
 
 When a connection is up, your I/O loop begins a session of the role and calls the session's `poll`
-with the time, and the role says what to do next: write the bytes of one frame, or run its receive
-side until a deadline. The receive token says whether to write a link-layer reply, read more bytes,
-or hand the role input, whose callbacks run in the future it returns. The tokens in `driver` borrow
-the role while each step is underway, so the steps can only be taken in the order the role hands
-them out. Your I/O code ends the session when its connection ends, giving the master the reason,
-which it reports to the requests it fails; dropping the outstation's session ends it.
+with the time, and the role says the one thing to do next: write the bytes it offers, handle the
+input it has ready, whose callbacks run in the future that returns, read into the space it lends
+until a deadline, or end the session. The role decides the order of everything it sends, handles
+and times out, so the loop keeps nothing between two polls. The tokens in `driver` borrow the role
+while each step is underway, so the steps can only be taken in the order the role hands them out.
+Your I/O code ends the session when its connection ends, giving the master the reason, which it
+reports to the requests it fails; dropping the outstation's session ends it.
 
 [`examples/blocking_outstation.rs`](examples/blocking_outstation.rs) is the whole integration in
 one loop: an outstation on a blocking TCP socket, using nothing but `std`. Run it with

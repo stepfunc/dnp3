@@ -12,8 +12,7 @@ use crate::link::parser::LinkIdentity;
 use crate::link::LinkReadMode;
 use crate::master::session::core_harness::link_status_request_from;
 use crate::master::session::core_harness::stream_master;
-use crate::master::AssociationErrorKind;
-use crate::master::{StreamMasterSetup, UdpMasterSetup};
+use crate::master::MasterSetup;
 use alloc::rc::Rc;
 use core::cell::Cell;
 use core::future::Future;
@@ -35,8 +34,9 @@ use crate::app::{
     BufferSize, FileStatus, FunctionCode, Group70Var4, Group70Var5, Period, ResponseHeader,
     RetryStrategy, Sequence, Timeout, Timestamp, Variation,
 };
-use crate::driver::token::{Output, ReceiveStep};
+use crate::driver::token::Action;
 use crate::driver::PhysAddr;
+use crate::link::header::{ControlField, Header};
 use crate::link::{test_data, EndpointAddress, LinkErrorMode};
 use crate::master::association::AssociationConfig;
 use crate::master::completion::Completions;
@@ -62,7 +62,7 @@ use crate::transport::writer::{Chunk, Transmission};
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
 use crate::util::test_support::{
-    feed, poll_once, Sent, WallClockBound, MASTER_REPLY, MASTER_REQUEST, OUTSTATION_REQUEST,
+    feed, fill, poll_once, Sent, WallClockBound, MASTER_REPLY, MASTER_REQUEST, OUTSTATION_REQUEST,
 };
 
 const OUTSTATION: EndpointAddress = EndpointAddress::raw(1024);
@@ -105,12 +105,9 @@ impl TestClock {
     }
 }
 
-/// A UDP master with `config`, reading whole datagrams, built at `now` with no associations
-fn udp_master<A: MasterApplication, S: Completions>(
-    config: &MasterConfig,
-    now: MonotonicTime,
-) -> Master<A, S> {
-    Master::udp(config, UdpMasterSetup::new(), LinkReadMode::Datagram, now)
+/// A UDP master with `config`, reading whole datagrams, with no associations
+fn udp_master<A: MasterApplication, S: Completions>(config: &MasterConfig) -> Master<A, S> {
+    Master::udp(config, MasterSetup::new(), LinkReadMode::Datagram)
 }
 
 /// The master's configuration: requests fit one frame
@@ -139,28 +136,36 @@ fn core_configured<A: MasterApplication, S: Completions>(
     app: A,
     config: AssociationConfig,
 ) -> Master<A, S> {
-    let mut core = stream_master(master, START.monotonic);
+    let mut core = stream_master(master);
     core.manage()
-        .add_association(OUTSTATION, None, config, app, START.monotonic)
+        .add_association(OUTSTATION, PhysAddr::NONE, config, app, START.monotonic)
         .unwrap();
     core
 }
 
-/// What a poll returned, leaving any transmission staged
+/// What a poll returned, leaving any transmission staged and any input unhandled
 #[derive(Debug, PartialEq)]
 enum Polled {
     Transmit,
+    Input,
     Wait(Option<MonotonicTime>),
-    Repoll,
+    Close,
 }
 
-/// Poll the core at `now`, without writing what it stages
+/// Poll the core at `now`, without doing what it returns
 fn poll<A: MasterApplication, S: Completions>(session: &mut Session<'_, A, S>, now: Now) -> Polled {
     match session.poll(now) {
-        Output::Transmit { .. } => Polled::Transmit,
-        Output::Wait { deadline, .. } => Polled::Wait(deadline),
-        Output::Repoll { .. } => Polled::Repoll,
+        Action::Transmit { .. } => Polled::Transmit,
+        Action::Input { .. } => Polled::Input,
+        Action::Wait { deadline, .. } => Polled::Wait(deadline),
+        Action::Close { .. } => Polled::Close,
     }
+}
+
+/// What a poll at `now` returns when it ran the application's callbacks and has more to do: a wait
+/// that is over as it begins, for a poll that brings the time after them
+fn due(now: Now) -> Polled {
+    Polled::Wait(Some(now.monotonic))
 }
 
 /// The OPEN response that grants the file
@@ -193,12 +198,12 @@ fn last_block_response(seq: u8) -> Vec<u8> {
 /// Write the request the core staged at `now`, returning what it was
 fn send<A: MasterApplication, S: Completions>(session: &mut Session<'_, A, S>, now: Now) -> Sent {
     match session.poll(now) {
-        Output::Transmit { tx, .. } => write_transmission(tx, now).1,
-        Output::Wait { .. } | Output::Repoll { .. } => panic!("nothing to transmit"),
+        Action::Transmit { tx, .. } => write_transmission(tx, now).1,
+        action => panic!("nothing to transmit: {action:?}"),
     }
 }
 
-/// Feed the core's receive side `frames` at `now`, and handle the input they complete in one poll
+/// Give the core's reads `frames` at `now`, and handle the input they complete in one poll
 fn receive_frames<A: MasterApplication, S: Completions>(
     session: &mut Session<'_, A, S>,
     frames: &[u8],
@@ -550,15 +555,17 @@ fn a_time_sync_that_fails_to_start_retries_from_after_the_callbacks() {
     };
     association.on_need_time_observed();
 
-    // each attempt that fails is a task boundary
-    assert_eq!(poll(&mut session, clock.now()), Polled::Repoll);
+    // each attempt that fails leaves the rest to a poll after its callbacks
+    let failed = clock.now();
+    assert_eq!(poll(&mut session, failed), due(failed));
     let after_callbacks = MonotonicTime::from_elapsed(Duration::from_secs(5));
     assert_eq!(
         poll(&mut session, clock.now()),
         Polled::Wait(Some(after_callbacks.saturating_add(retry)))
     );
     clock.advance(retry);
-    assert_eq!(poll(&mut session, clock.now()), Polled::Repoll);
+    let failed = clock.now();
+    assert_eq!(poll(&mut session, failed), due(failed));
     let after_callbacks = MonotonicTime::from_elapsed(Duration::from_secs(11));
     assert_eq!(
         poll(&mut session, clock.now()),
@@ -569,7 +576,7 @@ fn a_time_sync_that_fails_to_start_retries_from_after_the_callbacks() {
 // catches a scheduler that goes on to the next request in the poll where a time sync failed to
 // start: the second would fail in the same poll
 #[test]
-fn each_user_time_sync_that_fails_to_start_is_a_task_boundary() {
+fn a_user_time_sync_that_fails_to_start_leaves_the_next_to_another_poll() {
     let _bound = WallClockBound::new();
     // without a wall time, both fail to start
     let mut master = core(null());
@@ -578,8 +585,8 @@ fn each_user_time_sync_that_fails_to_start_is_a_task_boundary() {
     let second = queue_time_sync(&mut session, TimeSyncProcedure::Lan);
     let not_started = Err(TaskErrorDetail::SystemTimeNotAvailable.into());
 
-    assert_eq!(poll(&mut session, START), Polled::Repoll);
-    assert_eq!(poll(&mut session, START), Polled::Repoll);
+    assert_eq!(poll(&mut session, START), due(START));
+    assert_eq!(poll(&mut session, START), due(START));
     // each requester is told at the entry after its failure
     assert_eq!(first.try_recv(), Ok(not_started));
     assert_eq!(second.try_recv(), Err(TryRecvError::Empty));
@@ -597,7 +604,7 @@ fn removing_an_association_tells_the_requester_of_a_time_sync_that_failed_to_sta
     let mut session = master.begin_session(None);
     let rx = queue_time_sync(&mut session, TimeSyncProcedure::Lan);
 
-    assert_eq!(poll(&mut session, START), Polled::Repoll);
+    assert_eq!(poll(&mut session, START), due(START));
     session.manage().remove_association(OUTSTATION);
     assert_eq!(poll(&mut session, START), Polled::Wait(None));
     assert_eq!(
@@ -628,16 +635,17 @@ fn a_request_that_cannot_be_formatted_ends_its_task_in_the_poll_that_starts_it()
         ReadRequest::new().add_all_objects(Variation::Group0(0)),
     );
 
-    assert_eq!(poll(&mut session, START), Polled::Repoll);
+    assert_eq!(poll(&mut session, START), due(START));
     let undefined = BadEncoding::UndefinedVariation(Variation::Group0(0));
     assert_eq!(rx.try_recv(), Ok(Err(undefined.into())));
     assert_eq!(poll(&mut session, START), Polled::Wait(None));
 }
 
-// catches a response timeout that ends the task without a task boundary, or counts from the time
-// the request was staged rather than written
+// catches a response timeout that goes on to schedule in the poll that failed the task, at a time
+// from before the failure's callbacks, or counts from the time the request was staged rather than
+// written
 #[test]
-fn an_expired_response_deadline_ends_its_task_with_a_repoll() {
+fn an_expired_response_deadline_fails_its_task_and_leaves_the_next_to_another_poll() {
     let _bound = WallClockBound::new();
     let mut master = core(null());
     let mut session = master.begin_session(None);
@@ -648,7 +656,7 @@ fn an_expired_response_deadline_ends_its_task_with_a_repoll() {
     let written = after(Duration::from_secs(1));
     let deadline = after(Duration::from_secs(1).saturating_add(Timeout::default().into()));
 
-    let Output::Transmit { tx, .. } = session.poll(START) else {
+    let Action::Transmit { tx, .. } = session.poll(START) else {
         panic!("nothing to transmit");
     };
     write_transmission(tx, written);
@@ -656,63 +664,12 @@ fn an_expired_response_deadline_ends_its_task_with_a_repoll() {
         poll(&mut session, written),
         Polled::Wait(Some(deadline.monotonic))
     );
-    assert_eq!(poll(&mut session, deadline), Polled::Repoll);
+    assert_eq!(poll(&mut session, deadline), due(deadline));
     assert_eq!(
         rx.try_recv(),
         Ok(Err(TaskErrorDetail::ResponseTimeout.into()))
     );
     assert_eq!(poll(&mut session, deadline), Polled::Wait(None));
-}
-
-// catches a task completed by its response that leaves the next poll to schedule at once, without
-// a task boundary
-#[test]
-fn a_task_completed_by_its_response_ends_with_a_repoll() {
-    let _bound = WallClockBound::new();
-    let mut master = core(null());
-    let mut session = master.begin_session(None);
-    let rx = queue_read(
-        &mut session,
-        ReadRequest::new().add_classes(Classes::class0()),
-    );
-
-    send(&mut session, START);
-    receive(&mut session, &empty_response(Sequence::new(0)), START);
-    assert_eq!(rx.try_recv(), Ok(Ok(())));
-    assert_eq!(poll(&mut session, START), Polled::Repoll);
-    assert_eq!(poll(&mut session, START), Polled::Wait(None));
-}
-
-// catches a command without acknowledgement completed by its write that leaves the next poll to
-// schedule at once, without a task boundary
-#[test]
-fn a_command_completed_by_its_write_ends_with_a_repoll() {
-    let _bound = WallClockBound::new();
-    let mut master = core(null());
-    let mut session = master.begin_session(None);
-    let (promise, rx) = test_result();
-    let headers = CommandBuilder::single_header_u16(Group12Var1::from_op_type(OpType::LatchOn), 3);
-    session
-        .operate_no_ack(OUTSTATION, headers, promise)
-        .unwrap();
-
-    send(&mut session, START);
-    assert_eq!(rx.try_recv(), Ok(Ok(())));
-    assert_eq!(poll(&mut session, START), Polled::Repoll);
-    assert_eq!(poll(&mut session, START), Polled::Wait(None));
-}
-
-// catches an idle wake, for input or a deadline, taken for a task boundary
-#[test]
-fn an_idle_wake_is_not_a_task_boundary() {
-    let _bound = WallClockBound::new();
-    let mut master = core(null());
-    let mut session = master.begin_session(None);
-
-    assert_eq!(poll(&mut session, START), Polled::Wait(None));
-    assert_eq!(poll(&mut session, START), Polled::Wait(None));
-    receive(&mut session, &null_unsolicited(0), START);
-    assert_eq!(poll(&mut session, START), Polled::Wait(None));
 }
 
 /// An application whose first `begin_fragment` never returns, and that records whether the last
@@ -741,7 +698,7 @@ impl MasterApplication for StallsOnce {
 
 // catches an unsolicited response remembered before it's delivered: the outstation's retry would
 // be taken for a duplicate and never delivered. Also catches a dropped delivery that keeps the task
-// in progress, or leaves its end for the next poll to report as a task boundary
+// in progress
 #[test]
 fn a_dropped_unsolicited_delivery_drops_the_task_and_is_delivered_again() {
     let _bound = WallClockBound::new();
@@ -829,7 +786,6 @@ fn after_a_poll_with_slow_reads(response: &[u8]) -> Polled {
     clock.advance(period);
     send(&mut session, clock.now());
     receive(&mut session, response, clock.now());
-    assert_eq!(poll(&mut session, clock.now()), Polled::Repoll);
     poll(&mut session, clock.now())
 }
 
@@ -893,7 +849,6 @@ fn a_confirmed_periodic_poll_runs_again_one_period_after_its_confirm() {
     receive(&mut session, &[0xE0, 0x81, 0x00, 0x00], clock.now());
     let confirmed = clock.now();
     send(&mut session, confirmed);
-    assert_eq!(poll(&mut session, clock.now()), Polled::Repoll);
     assert_eq!(
         poll(&mut session, clock.now()),
         Polled::Wait(Some(confirmed.monotonic.saturating_add(period)))
@@ -968,7 +923,7 @@ fn a_periodic_poll_that_cannot_be_formatted_never_runs_again() {
         .add_poll(OUTSTATION, request, other_period, START.monotonic)
         .unwrap();
 
-    assert_eq!(poll(&mut session, failed), Polled::Repoll);
+    assert_eq!(poll(&mut session, failed), due(failed));
     assert_eq!(
         events.take(),
         [
@@ -976,10 +931,7 @@ fn a_periodic_poll_that_cannot_be_formatted_never_runs_again() {
             TaskEvent::Fail(TaskType::PeriodicPoll, TaskErrorDetail::WriteError.into()),
         ]
     );
-    session
-        .manage()
-        .demand_poll(unformattable, failed.monotonic)
-        .unwrap();
+    session.manage().demand_poll(unformattable).unwrap();
     assert_eq!(
         poll(&mut session, failed),
         Polled::Wait(Some(after(period).monotonic))
@@ -991,7 +943,6 @@ fn a_periodic_poll_that_cannot_be_formatted_never_runs_again() {
         &empty_response(Sequence::new(1)),
         after(period),
     );
-    assert_eq!(poll(&mut session, after(period)), Polled::Repoll);
     assert_eq!(
         poll(&mut session, after(period)),
         Polled::Wait(Some(after(Duration::from_secs(20)).monotonic))
@@ -1014,13 +965,13 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
     let time_sync = AssociationConfig::quiet()
         .auto_time_sync(Some(TimeSyncProcedure::Lan))
         .auto_tasks_retry_strategy(RetryStrategy::new(retry, retry));
-    let mut master: Master<_, TestCompletions> = stream_master(&master_config(), START.monotonic);
+    let mut master: Master<_, TestCompletions> = stream_master(&master_config());
     let mut session = master.begin_session(None);
     for address in [1, 2] {
         let address = EndpointAddress::raw(address);
         session
             .manage()
-            .add_association(address, None, time_sync, app(), START.monotonic)
+            .add_association(address, PhysAddr::NONE, time_sync, app(), START.monotonic)
             .unwrap();
         session
             .associations()
@@ -1034,7 +985,7 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
         .manage()
         .add_association(
             polled,
-            None,
+            PhysAddr::NONE,
             AssociationConfig::quiet(),
             app(),
             START.monotonic,
@@ -1046,8 +997,10 @@ fn associations_whose_time_syncs_fail_to_start_take_turns_with_the_others() {
         .add_poll(polled, request, period, START.monotonic)
         .unwrap();
 
-    assert_eq!(poll(&mut session, clock.now()), Polled::Repoll);
-    assert_eq!(poll(&mut session, clock.now()), Polled::Repoll);
+    for _ in 0..2 {
+        let failed = clock.now();
+        assert_eq!(poll(&mut session, failed), due(failed));
+    }
     // the third association's poll, due since the first second
     assert_eq!(poll(&mut session, clock.now()), Polled::Transmit);
 }
@@ -1103,7 +1056,6 @@ fn an_automatic_time_sync_that_fails_on_a_response_retries_from_after_the_callba
         &delay_measure_response(Sequence::new(0), 0),
         clock.now(),
     );
-    assert_eq!(poll(&mut session, clock.now()), Polled::Repoll);
     let after_callbacks = MonotonicTime::from_elapsed(Duration::from_secs(5));
     assert_eq!(
         poll(&mut session, clock.now()),
@@ -1260,7 +1212,7 @@ fn a_read_completes_once_its_confirm_is_written_and_before_its_success_is_report
         log.take(),
         [Event::Start(TaskType::UserRead), Event::Fragment]
     );
-    let Output::Transmit { tx: confirm, .. } = session.poll(START) else {
+    let Action::Transmit { tx: confirm, .. } = session.poll(START) else {
         panic!("no confirm to transmit");
     };
     // offered, but not yet written
@@ -1286,7 +1238,7 @@ fn a_read_that_times_out_completes_before_its_failure_is_reported() {
 
     send(&mut session, START);
     let deadline = after(Timeout::default().into());
-    assert_eq!(poll(&mut session, deadline), Polled::Repoll);
+    assert_eq!(poll(&mut session, deadline), due(deadline));
     assert_eq!(
         log.take(),
         [
@@ -1338,7 +1290,7 @@ fn a_restart_that_times_out_completes_before_its_failure_is_reported() {
 
     send(&mut session, START);
     let deadline = after(Timeout::default().into());
-    assert_eq!(poll(&mut session, deadline), Polled::Repoll);
+    assert_eq!(poll(&mut session, deadline), due(deadline));
     assert_eq!(
         log.take(),
         [
@@ -1390,7 +1342,7 @@ fn a_user_time_sync_that_fails_to_start_completes_at_the_next_entry_without_task
         .unwrap();
 
     // without a wall time, it fails to start
-    assert_eq!(poll(&mut session, START), Polled::Repoll);
+    assert_eq!(poll(&mut session, START), due(START));
     assert_eq!(log.take(), []);
     assert_eq!(poll(&mut session, START), Polled::Wait(None));
     assert_eq!(log.take(), [Event::Completed("time", false)]);
@@ -1570,10 +1522,7 @@ fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next
     }
     send(&mut session, START);
     assert_eq!(log.take(), [Event::Start(TaskType::UserRead)]);
-    session
-        .manage()
-        .demand_poll(demanded, START.monotonic)
-        .unwrap();
+    session.manage().demand_poll(demanded).unwrap();
 
     let master = session.end(EndReason::Disabled);
     assert_eq!(
@@ -1591,7 +1540,6 @@ fn ending_a_session_fails_its_requests_in_order_and_keeps_the_polls_for_the_next
     // the demanded poll runs at once
     send(&mut session, resumed);
     receive(&mut session, &empty_response(Sequence::new(1)), resumed);
-    assert_eq!(poll(&mut session, resumed), Polled::Repoll);
     // the other poll is still due one period after it was added
     assert_eq!(
         poll(&mut session, resumed),
@@ -1631,7 +1579,7 @@ fn ending_a_session_tells_the_requester_of_a_time_sync_that_failed_to_start() {
     session
         .synchronize_time(OUTSTATION, TimeSyncProcedure::Lan, log.sink("sync"))
         .unwrap();
-    assert_eq!(poll(&mut session, START), Polled::Repoll);
+    assert_eq!(poll(&mut session, START), due(START));
     assert_eq!(log.take(), []);
 
     session.end(EndReason::Disconnected);
@@ -1710,7 +1658,7 @@ fn between_sessions_a_request_is_refused_for_no_connection_unless_its_associatio
         .manage()
         .add_association(
             other,
-            None,
+            PhysAddr::NONE,
             AssociationConfig::quiet(),
             null(),
             START.monotonic,
@@ -1758,7 +1706,7 @@ fn a_poll_of_a_removed_association_is_not_found_once_its_address_is_added_again(
         .manage()
         .add_association(
             OUTSTATION,
-            None,
+            PhysAddr::NONE,
             AssociationConfig::quiet(),
             null(),
             START.monotonic,
@@ -1767,7 +1715,7 @@ fn a_poll_of_a_removed_association_is_not_found_once_its_address_is_added_again(
     let current = add_class0_poll(&mut session, OUTSTATION);
 
     assert_eq!(
-        session.manage().demand_poll(stale, START.monotonic),
+        session.manage().demand_poll(stale),
         Err(PollErrorDetail::NoSuchPoll(stale).into())
     );
     assert_eq!(
@@ -1794,7 +1742,7 @@ fn a_poll_id_paired_with_another_association_is_not_found() {
         .manage()
         .add_association(
             other,
-            None,
+            PhysAddr::NONE,
             AssociationConfig::quiet(),
             null(),
             START.monotonic,
@@ -1805,7 +1753,7 @@ fn a_poll_id_paired_with_another_association_is_not_found() {
     let wrong = PollId::from_raw_parts(other, id.serial());
 
     assert_eq!(
-        session.manage().demand_poll(wrong, START.monotonic),
+        session.manage().demand_poll(wrong),
         Err(PollErrorDetail::NoSuchPoll(wrong).into())
     );
     assert_eq!(
@@ -1826,7 +1774,7 @@ fn a_poll_demanded_between_sessions_runs_when_the_next_begins() {
         .manage()
         .add_poll(OUTSTATION, request, period, START.monotonic)
         .unwrap();
-    master.manage().demand_poll(id, START.monotonic).unwrap();
+    master.manage().demand_poll(id).unwrap();
     let (request, period) = class0_poll(Duration::from_secs(10));
     master
         .manage()
@@ -1837,7 +1785,6 @@ fn a_poll_demanded_between_sessions_runs_when_the_next_begins() {
     let mut session = master.begin_session(None);
     send(&mut session, started);
     receive(&mut session, &empty_response(Sequence::new(0)), started);
-    assert_eq!(poll(&mut session, started), Polled::Repoll);
     // the other poll is due one period after it was added
     assert_eq!(
         poll(&mut session, started),
@@ -1850,7 +1797,7 @@ fn staged<A: MasterApplication, S: Completions>(
     session: &mut Session<'_, A, S>,
     now: Now,
 ) -> Vec<u8> {
-    let Output::Transmit { tx, .. } = session.poll(now) else {
+    let Action::Transmit { tx, .. } = session.poll(now) else {
         panic!("nothing to transmit");
     };
     tx.chunk().bytes.to_vec()
@@ -1936,7 +1883,7 @@ fn write_frame<A: MasterApplication, S: Completions>(
     session: &mut Session<'_, A, S>,
     now: Now,
 ) -> (Vec<u8>, bool) {
-    let Output::Transmit { tx, .. } = session.poll(now) else {
+    let Action::Transmit { tx, .. } = session.poll(now) else {
         panic!("nothing to transmit");
     };
     let frame = tx.chunk().bytes.to_vec();
@@ -1972,55 +1919,17 @@ fn written_hands_out_each_frame_of_a_request_and_nothing_after_the_last() {
     let mut master = multi_frame_core(null());
     let mut session = master.begin_session(None);
     let _rx = queue_forty_crobs(&mut session);
-    let Output::Transmit { tx, .. } = session.poll(START) else {
+    let Action::Transmit { tx, .. } = session.poll(START) else {
         panic!("expected the request");
     };
     let frames = written_frames(tx, START);
     let headers: Vec<u8> = frames.iter().map(|frame| transport_header(frame)).collect();
     // FIR with sequence 0, then 1, then FIN with sequence 2
     assert_eq!(headers, [0x40, 0x01, 0x82]);
-    assert!(matches!(session.poll(START), Output::Wait { .. }));
-}
-
-// catches a `Transmit::written` that ends the transmission after a link-layer reply that goes
-// ahead of it, so an I/O loop following it would never write the request
-#[test]
-fn written_hands_out_a_request_after_the_reply_that_goes_ahead_of_it() {
-    let _bound = WallClockBound::new();
-    let mut master = multi_frame_core(null());
-    let mut session = master.begin_session(None);
-    // the outstation asks for the link status, and the reply waits, unwritten
-    {
-        let Output::Wait { receive, .. } = session.poll(START) else {
-            panic!("expected the receive side");
-        };
-        let ReceiveStep::Read { mut read, .. } = receive.step() else {
-            panic!("expected a read");
-        };
-        let request = link_status_request_from(OUTSTATION);
-        let count = read
-            .space()
-            .iter_mut()
-            .zip(&request)
-            .map(|(dest, src)| *dest = *src)
-            .count();
-        let ReceiveStep::Reply { .. } = read.received(count, PhysAddr::NONE).step() else {
-            panic!("expected the reply");
-        };
-    }
-    let _rx = queue_forty_crobs(&mut session);
-    let Output::Transmit { tx, .. } = session.poll(START) else {
-        panic!("expected the reply");
-    };
-    let frames = written_frames(tx, START);
-    // LINK_STATUS from the master, DIR set, then the request's three frames
-    assert_eq!(frames.len(), 4);
-    assert_eq!(frames[0][3], 0x8B);
-    let headers: Vec<u8> = frames[1..]
-        .iter()
-        .map(|frame| transport_header(frame))
-        .collect();
-    assert_eq!(headers, [0x40, 0x01, 0x82]);
+    assert_eq!(
+        poll(&mut session, START),
+        Polled::Wait(Some(after(Timeout::default().into()).monotonic))
+    );
 }
 
 // catches a request formatted again from its task for each frame, which starts it over at its
@@ -2081,7 +1990,7 @@ fn a_dropped_middle_frame_is_offered_again_and_the_response_timer_starts_after_t
     // the response timeout passes while the middle frame waits
     let resumed = after(Duration::from_secs(10));
     assert_eq!(write_frame(&mut session, resumed), (middle.clone(), true));
-    let Output::Transmit { tx, .. } = session.poll(after(Duration::from_secs(11))) else {
+    let Action::Transmit { tx, .. } = session.poll(after(Duration::from_secs(11))) else {
         panic!("nothing to transmit");
     };
     let last = tx.chunk().bytes.to_vec();
@@ -2098,7 +2007,8 @@ fn a_dropped_middle_frame_is_offered_again_and_the_response_timer_starts_after_t
 }
 
 // catches a command without acknowledgement completed by the write of its first frame, or by
-// the poll that offers its last frame instead of that frame's write
+// the poll that offers its last frame instead of that frame's write; and one after which the
+// master waits more than once, or not at all, before it runs the scheduler
 #[test]
 fn a_command_without_acknowledgement_completes_once_its_last_frame_is_written() {
     let _bound = WallClockBound::new();
@@ -2113,13 +2023,41 @@ fn a_command_without_acknowledgement_completes_once_its_last_frame_is_written() 
         assert!(write_frame(&mut session, START).1);
         assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
     }
-    let Output::Transmit { tx: last, .. } = session.poll(START) else {
+    let Action::Transmit { tx: last, .. } = session.poll(START) else {
         panic!("nothing to transmit");
     };
     assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
     assert!(commit(last, START).is_none());
     assert_eq!(rx.try_recv(), Ok(Ok(())));
-    assert_eq!(poll(&mut session, START), Polled::Repoll);
+    assert_eq!(poll(&mut session, START), due(START));
+    assert_eq!(poll(&mut session, START), Polled::Wait(None));
+}
+
+// catches a command completed by its write that leaves the next poll to start the next task at
+// once: I/O code takes what its application asks for where it waits, so a run of such commands
+// would let nothing in between them, such as a request to disable communication
+#[test]
+fn a_command_completed_by_its_write_is_followed_by_a_wait_before_the_next_task() {
+    let _bound = WallClockBound::new();
+    let mut master = core(null());
+    let mut session = master.begin_session(None);
+    let mut queue = || {
+        let (promise, rx) = test_result();
+        let headers =
+            CommandBuilder::single_header_u16(Group12Var1::from_op_type(OpType::LatchOn), 3);
+        session
+            .operate_no_ack(OUTSTATION, headers, promise)
+            .unwrap();
+        rx
+    };
+    let (first, second) = (queue(), queue());
+
+    send(&mut session, START);
+    assert_eq!(first.try_recv(), Ok(Ok(())));
+    assert_eq!(poll(&mut session, START), due(START));
+    assert_eq!(second.try_recv(), Err(TryRecvError::Empty));
+    send(&mut session, START);
+    assert_eq!(second.try_recv(), Ok(Ok(())));
 }
 
 // catches a collector whose frame budget is what the default transmit buffer holds, which would
@@ -2153,96 +2091,35 @@ fn a_request_in_more_frames_than_the_default_buffer_holds_is_collected_whole() {
     assert_eq!(send(&mut session, START), Sent::Fragment(expected));
 }
 
-// catches a master that accepts an association it can't reach: on a stream, a socket address it
-// can't send to, and on UDP, no address, so its requests would go nowhere
+// catches a setup's poll whose timer starts at another time than its add's: the add of its
+// association, or the first poll of the master built from the setup
 #[test]
-fn an_association_whose_destination_does_not_fit_the_transport_is_refused() {
+fn the_timer_of_a_poll_added_to_a_setup_starts_at_the_time_of_its_add() {
     let _bound = WallClockBound::new();
-    let peer = udp_peers().0.socket_addr();
-    let stream: Master<NullHandler, TestCompletions> =
-        stream_master(&master_config(), START.monotonic);
-    let udp: Master<NullHandler, TestCompletions> = udp_master(&master_config(), START.monotonic);
-    for (mut core, wrong, fits) in [(stream, peer, None), (udp, None, peer)] {
-        let result = core.manage().add_association(
-            OUTSTATION,
-            wrong,
-            AssociationConfig::quiet(),
-            null(),
-            START.monotonic,
-        );
-        assert_eq!(
-            result.map_err(|err| err.kind()),
-            Err(AssociationErrorKind::WrongDestination)
-        );
-        let result = core.manage().add_association(
-            OUTSTATION,
-            fits,
-            AssociationConfig::quiet(),
-            null(),
-            START.monotonic,
-        );
-        assert_eq!(result, Ok(()));
-    }
-}
-
-// catches a check that follows the read mode instead of the transport: a UDP master that reads
-// frames spanning datagrams still sends to each outstation's socket address, so an association
-// without one is refused, and the refusal leaves its address free
-#[test]
-fn a_udp_master_reading_frames_across_datagrams_still_needs_a_socket_address() {
-    let _bound = WallClockBound::new();
-    let peer = udp_peers().0.socket_addr();
-    let mut core: Master<NullHandler, TestCompletions> = Master::udp(
-        &master_config(),
-        UdpMasterSetup::new(),
-        LinkReadMode::Stream,
-        START.monotonic,
-    );
-    let result = core.manage().add_association(
-        OUTSTATION,
-        None,
-        AssociationConfig::quiet(),
-        null(),
-        START.monotonic,
-    );
-    assert_eq!(
-        result.map_err(|err| err.kind()),
-        Err(AssociationErrorKind::WrongDestination)
-    );
-    let result = core.manage().add_association(
-        OUTSTATION,
-        peer,
-        AssociationConfig::quiet(),
-        null(),
-        START.monotonic,
-    );
-    assert_eq!(result, Ok(()));
-}
-
-// catches a master built from a setup whose polls' timers don't start when it's built: the poll
-// would run at once, or never
-#[test]
-fn the_polls_of_a_setup_start_their_timers_when_the_master_is_built() {
-    let _bound = WallClockBound::new();
-    let mut setup = StreamMasterSetup::new();
+    let mut setup = MasterSetup::new();
     setup
-        .add_association(OUTSTATION, AssociationConfig::quiet(), null())
+        .add_association(
+            OUTSTATION,
+            PhysAddr::NONE,
+            AssociationConfig::quiet(),
+            null(),
+            after(Duration::from_secs(5)).monotonic,
+        )
         .unwrap()
-        .add_poll(class0(), Period::saturating(Duration::from_secs(10)));
-    let built = after(Duration::from_secs(5));
-    let mut master: Master<_, TestCompletions> = Master::stream(
-        &master_config(),
-        setup,
-        LinkErrorMode::Close,
-        built.monotonic,
-    );
+        .add_poll(
+            class0(),
+            Period::saturating(Duration::from_secs(10)),
+            after(Duration::from_secs(8)).monotonic,
+        );
+    let mut master: Master<_, TestCompletions> =
+        Master::stream(&master_config(), setup, LinkErrorMode::Close);
     let mut session = master.begin_session(None);
-    let Output::Wait { deadline, .. } = session.poll(built) else {
+    let Action::Wait { deadline, .. } = session.poll(after(Duration::from_secs(12))) else {
         panic!("expected the wait for the poll");
     };
     assert_eq!(
         deadline,
-        Some(MonotonicTime::from_elapsed(Duration::from_secs(15)))
+        Some(MonotonicTime::from_elapsed(Duration::from_secs(18)))
     );
 }
 
@@ -2251,19 +2128,15 @@ fn the_polls_of_a_setup_start_their_timers_when_the_master_is_built() {
 #[test]
 fn a_session_begun_with_an_identifying_header_answers_it() {
     let _bound = WallClockBound::new();
-    let mut master: Master<NullHandler, TestCompletions> =
-        stream_master(&master_config(), START.monotonic);
+    let mut master: Master<NullHandler, TestCompletions> = stream_master(&master_config());
     let request = link_status_request_from(OUTSTATION);
     let header: [u8; 10] = request.as_slice().try_into().unwrap();
     let identity = LinkIdentity::from_header(&header).unwrap();
     let mut session = master.begin_session(Some(identity));
-    let Output::Wait { receive, .. } = session.poll(START) else {
-        panic!("expected the receive side");
-    };
-    let ReceiveStep::Reply { reply, .. } = receive.step() else {
+    let Action::Transmit { tx, .. } = session.poll(START) else {
         panic!("expected the reply to the header");
     };
-    let chunk = reply.chunk();
+    let chunk = tx.chunk();
     // LINK_STATUS from the master, DIR set, to the outstation that sent the header
     assert_eq!(chunk.bytes[3], 0x8B);
     assert_eq!(chunk.bytes[4..6], OUTSTATION.raw_value().to_le_bytes());
@@ -2312,7 +2185,7 @@ fn removing_another_association_mid_request_keeps_its_frame_progress() {
         .manage()
         .add_association(
             other,
-            None,
+            PhysAddr::NONE,
             AssociationConfig::quiet(),
             null(),
             START.monotonic,
@@ -2332,39 +2205,47 @@ fn owned(chunk: Chunk<'_>) -> (Vec<u8>, PhysAddr) {
     (chunk.bytes.to_vec(), chunk.destination)
 }
 
-/// Feed the receive side of `core` at `now` the bytes of `frame`, read from `source`, and leave the
-/// reply it needs unwritten, as a receive side a deadline or handle message interrupts does,
-/// returning the reply and where it goes
+/// Read the bytes of `frame` from `source` into the session at `now`, and leave the link-layer
+/// reply it owes unwritten, as an I/O loop whose write of it doesn't complete does, returning the
+/// reply and where it goes
 fn hold_reply<A: MasterApplication, S: Completions>(
     session: &mut Session<'_, A, S>,
     now: Now,
     frame: &[u8],
     source: PhysAddr,
 ) -> (Vec<u8>, PhysAddr) {
-    let Output::Wait { receive, .. } = session.poll(now) else {
+    let Action::Wait { read, .. } = session.poll(now) else {
         panic!("nothing to read");
     };
-    let ReceiveStep::Read { mut read, .. } = receive.step() else {
-        panic!("expected a read");
-    };
-    let count = read
-        .space()
-        .iter_mut()
-        .zip(frame)
-        .map(|(dest, src)| *dest = *src)
-        .count();
-    let ReceiveStep::Reply { reply, .. } = read.received(count, source).step() else {
+    assert_eq!(fill(read, frame, source), frame.len());
+    let Action::Transmit { tx, .. } = session.poll(now) else {
         panic!("expected a reply");
     };
-    owned(reply.chunk())
+    owned(tx.chunk())
 }
 
-// catches a request scheduled while a link-layer reply waits that goes ahead of the reply, that
-// formats its first frame behind the reply, taking a transport sequence number before the reply
-// is written, that loses the reply, or the input the reply held up, and input taken by a handling
-// future dropped before it's polled
+/// Write the link-layer reply the session owes at `now`, which must be `reply`, with nothing
+/// scheduled or formatted behind it, and which ends its write
+fn write_owed_reply<A: MasterApplication, S: Completions>(
+    session: &mut Session<'_, A, S>,
+    now: Now,
+    reply: &(Vec<u8>, PhysAddr),
+) {
+    let Action::Transmit { tx, .. } = session.poll(now) else {
+        panic!("the reply was lost");
+    };
+    assert_eq!(&owned(tx.chunk()), reply);
+    // no task is started, so no request is formatted and no sequence number taken
+    assert_eq!(tx.core().formatting(), (None, 0));
+    assert!(tx.written(now).is_none());
+}
+
+// catches a poll that runs the scheduler while a link-layer reply is owed, which would start,
+// number and format a request ahead of the reply; a reply's `written` that hands out the frame of
+// a request, ahead of the input the reply's frame carried; a reply or that input lost when its
+// token is dropped; and input taken by a handling future dropped before it's polled
 #[test]
-fn a_held_reply_goes_ahead_of_a_newly_scheduled_request_whose_first_frame_waits_for_it() {
+fn an_owed_reply_goes_before_the_scheduler_and_its_input_before_a_request_queued_meanwhile() {
     let _bound = WallClockBound::new();
     let mut master = core(null());
     let mut session = master.begin_session(None);
@@ -2372,44 +2253,37 @@ fn a_held_reply_goes_ahead_of_a_newly_scheduled_request_whose_first_frame_waits_
     assert_eq!(reply, (MASTER_REPLY.to_vec(), PhysAddr::NONE));
     let _rx = queue_read(&mut session, class0());
 
-    let Output::Transmit { tx, .. } = session.poll(START) else {
-        panic!("nothing to transmit");
-    };
-    assert_eq!(owned(tx.chunk()), reply);
-    // the READ, with sequence 0, class 0, is formatted, and none of its frames
-    assert_eq!(
-        tx.core().formatting(),
-        (Some((Some(5), Transmission::START)), 0)
-    );
-    assert!(commit(tx, START).is_some());
-    assert_eq!(
-        send(&mut session, START),
-        Sent::Fragment(vec![0xC0, 0x01, 0x3C, 0x01, 0x06])
-    );
+    write_owed_reply(&mut session, START, &reply);
     // the link status request the reply answered is input once the reply is written, and stays
-    // input while a future that would handle it is dropped unpolled
-    let Some(input) = read_input(&mut session, START, &[]) else {
-        panic!("the link status request was lost");
+    // input while its token, or a future that would handle it, is dropped unpolled
+    assert_eq!(poll(&mut session, START), Polled::Input);
+    let Action::Input { input, .. } = session.poll(START) else {
+        panic!("the link status request was lost with its token");
     };
     drop(input.handle(START));
-    let Some(input) = read_input(&mut session, START, &[]) else {
+    let Action::Input { input, .. } = session.poll(START) else {
         panic!("the link status request was lost with an unpolled future");
     };
     assert!(matches!(
         poll_once(pin!(input.handle(START))),
         Poll::Ready(())
     ));
-    assert!(read_input(&mut session, START, &[]).is_none());
+    // only then the READ, with sequence 0, class 0
+    assert_eq!(
+        send(&mut session, START),
+        Sent::Fragment(vec![0xC0, 0x01, 0x3C, 0x01, 0x06])
+    );
     assert_eq!(
         poll(&mut session, START),
         Polled::Wait(Some(after(Timeout::default().into()).monotonic))
     );
 }
 
-// catches a reply that holds up a request the core can't format, so the failure reaches its
-// requester, and the poll's end the I/O loop's handle messages, only once the reply is written
+// catches a poll that runs the scheduler while a link-layer reply is owed, failing a request it
+// can't format before the reply is written, and a reply, or a request's failure, lost behind the
+// other
 #[test]
-fn a_request_that_cannot_be_formatted_fails_at_once_while_a_reply_waits() {
+fn a_request_that_cannot_be_formatted_fails_once_an_owed_reply_is_written() {
     let _bound = WallClockBound::new();
     let mut master = core(null());
     let mut session = master.begin_session(None);
@@ -2419,17 +2293,220 @@ fn a_request_that_cannot_be_formatted_fails_at_once_while_a_reply_waits() {
         ReadRequest::new().add_all_objects(Variation::Group0(0)),
     );
 
-    assert_eq!(poll(&mut session, START), Polled::Repoll);
+    write_owed_reply(&mut session, START, &reply);
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+    let Action::Input { input, .. } = session.poll(START) else {
+        panic!("the link status request was lost");
+    };
+    assert!(matches!(
+        poll_once(pin!(input.handle(START))),
+        Poll::Ready(())
+    ));
+    assert_eq!(poll(&mut session, START), due(START));
     let undefined = BadEncoding::UndefinedVariation(Variation::Group0(0));
     assert_eq!(rx.try_recv(), Ok(Err(undefined.into())));
-    // with nothing to transmit, the receive side offers the reply
-    let Output::Wait { receive, .. } = session.poll(START) else {
-        panic!("expected the receive side");
+}
+
+/// A link reset from the outstation, then `fragment` in confirmed user data with FCB set, each of
+/// which the master ACKs
+fn reset_then_confirmed(fragment: &[u8]) -> Vec<u8> {
+    let header = |control: u8| {
+        Header::new(
+            ControlField::from(control),
+            EndpointAddress::raw(1).wrap(),
+            OUTSTATION.wrap(),
+        )
     };
-    let ReceiveStep::Reply { reply: token, .. } = receive.step() else {
-        panic!("the reply was lost");
+    [
+        // PRM set, RESET_LINK_STATES
+        test_data::header_only(header(0x40)),
+        // PRM, FCB and FCV set, CONFIRMED_USER_DATA
+        test_data::data_frame(header(0x73), test_data::segment(true, true, 0), fragment),
+    ]
+    .concat()
+}
+
+// catches a poll that checks a response's deadline before it processes what was read, so a
+// response read in time, in a frame behind another whose ACK took until after the deadline to
+// write, would fail its READ with a timeout
+#[test]
+fn a_response_held_behind_its_acks_completes_its_read_though_its_deadline_passed() {
+    let _bound = WallClockBound::new();
+    let mut master = core(null());
+    let mut session = master.begin_session(None);
+    let rx = queue_read(&mut session, class0());
+    assert_eq!(
+        send(&mut session, START),
+        Sent::Fragment(vec![0xC0, 0x01, 0x3C, 0x01, 0x06])
+    );
+    let response_deadline = Some(after(Timeout::default().into()).monotonic);
+    let bytes = reset_then_confirmed(&empty_response(Sequence::default()));
+    {
+        let Action::Wait { read, deadline, .. } = session.poll(START) else {
+            panic!("expected a read");
+        };
+        assert_eq!(deadline, response_deadline);
+        assert_eq!(fill(read, &bytes, PhysAddr::NONE), bytes.len());
+    }
+    // the first ACK is written a second after the response's deadline, and the second, to
+    // the frame that carries the response, is offered then
+    let late = after(Duration::from_secs(6));
+    for now in [START, late] {
+        let Action::Transmit { tx, .. } = session.poll(now) else {
+            panic!("expected an ACK");
+        };
+        assert!(tx.written(late).is_none());
+    }
+    let Action::Input { input, .. } = session.poll(late) else {
+        panic!("expected the response, not its timeout");
     };
-    assert_eq!(owned(token.chunk()), reply);
+    assert!(matches!(
+        poll_once(pin!(input.handle(late))),
+        Poll::Ready(())
+    ));
+    assert_eq!(rx.try_recv(), Ok(Ok(())));
+    assert_eq!(poll(&mut session, late), Polled::Wait(None));
+}
+
+// catches a poll that checks a response's deadline before it has the receive side process what
+// was read: a response read in time, with the poll after the read coming once the deadline
+// passed, would fail its READ with a timeout and then be dropped as unexpected
+#[test]
+fn a_response_read_before_its_deadline_completes_its_read_at_a_poll_that_comes_after_it() {
+    let _bound = WallClockBound::new();
+    let mut master = core(null());
+    let mut session = master.begin_session(None);
+    let rx = queue_read(&mut session, class0());
+    send(&mut session, START);
+    let timeout: Duration = Timeout::default().into();
+    let in_time = after(timeout.saturating_sub(Duration::from_millis(1)));
+    let frames = response_frames(
+        OUTSTATION,
+        &mut TransportSequence::default(),
+        &empty_response(Sequence::default()),
+    );
+    let Action::Wait { read, .. } = session.poll(in_time) else {
+        panic!("expected a read");
+    };
+    assert_eq!(fill(read, &frames, PhysAddr::NONE), frames.len());
+
+    let late = after(timeout);
+    let Action::Input { input, .. } = session.poll(late) else {
+        panic!("expected the response");
+    };
+    assert!(matches!(
+        poll_once(pin!(input.handle(late))),
+        Poll::Ready(())
+    ));
+    assert_eq!(rx.try_recv(), Ok(Ok(())));
+}
+
+// catches a poll that offers an owed link-layer reply without taking the time: the master's last
+// entry would stay at the poll before, so a periodic poll whose READ the end of the session
+// interrupts would run again a period after that one
+#[test]
+fn a_poll_that_only_offers_an_owed_reply_counts_as_the_last_entry() {
+    let _bound = WallClockBound::new();
+    let period = Duration::from_secs(10);
+    let mut master = core_with_polls(null(), [class0_poll(period)]);
+    let mut session = master.begin_session(None);
+    send(&mut session, after(period));
+    // a link status request, whose reply is offered at 11 s, and again at 13 s
+    hold_reply(
+        &mut session,
+        after(Duration::from_secs(11)),
+        &OUTSTATION_REQUEST,
+        PhysAddr::NONE,
+    );
+    let last = after(Duration::from_secs(13));
+    assert_eq!(poll(&mut session, last), Polled::Transmit);
+
+    let master = session.end(EndReason::Disabled);
+    let mut session = master.begin_session(None);
+    assert_eq!(
+        poll(&mut session, after(Duration::from_secs(14))),
+        Polled::Wait(Some(last.monotonic.saturating_add(period)))
+    );
+}
+
+// catches the write of a link-layer reply that doesn't take the time: the master's last entry
+// would stay at the poll that offered the reply, so a periodic poll whose READ the end of the
+// session interrupts would run again a period after that one
+#[test]
+fn the_write_of_a_link_layer_reply_counts_as_the_last_entry() {
+    let _bound = WallClockBound::new();
+    let period = Duration::from_secs(10);
+    let mut master = core_with_polls(null(), [class0_poll(period)]);
+    let mut session = master.begin_session(None);
+    send(&mut session, after(period));
+    // a link status request, whose reply is offered at 11 s and written at 13 s
+    let offered = after(Duration::from_secs(11));
+    let Action::Wait { read, .. } = session.poll(offered) else {
+        panic!("nothing to read");
+    };
+    let request = OUTSTATION_REQUEST;
+    assert_eq!(fill(read, &request, PhysAddr::NONE), request.len());
+    let Action::Transmit { tx, .. } = session.poll(offered) else {
+        panic!("expected a reply");
+    };
+    let written = after(Duration::from_secs(13));
+    assert!(tx.written(written).is_none());
+
+    let master = session.end(EndReason::Disabled);
+    let mut session = master.begin_session(None);
+    assert_eq!(
+        poll(&mut session, after(Duration::from_secs(14))),
+        Polled::Wait(Some(written.monotonic.saturating_add(period)))
+    );
+}
+
+// catches a master that leaves what a task left for the next entry until an owed link-layer
+// reply is written: a periodic poll whose READ completed would count its next run from the
+// entry after the reply's write, however long that took, not from the first entry after the
+// READ's callbacks
+#[test]
+fn a_periodic_poll_counts_its_next_run_from_the_entry_that_offers_an_owed_reply() {
+    let _bound = WallClockBound::new();
+    let period = Duration::from_secs(10);
+    let mut master = core_with_polls(null(), [class0_poll(period)]);
+    let mut session = master.begin_session(None);
+    send(&mut session, after(period));
+    // the READ's response, which completes it, and a link status request read with it
+    let frames = [
+        response_frames(
+            OUTSTATION,
+            &mut TransportSequence::default(),
+            &empty_response(Sequence::default()),
+        ),
+        OUTSTATION_REQUEST.to_vec(),
+    ]
+    .concat();
+    let read = after(Duration::from_secs(11));
+    let input = read_input(&mut session, read, &frames).expect("the response");
+    assert!(matches!(
+        poll_once(pin!(input.handle(read))),
+        Poll::Ready(())
+    ));
+
+    // the first entry after the READ's callbacks offers the reply, which is written 5 s later
+    let offered = after(Duration::from_secs(12));
+    let Action::Transmit { tx, .. } = session.poll(offered) else {
+        panic!("expected a reply");
+    };
+    let written = after(Duration::from_secs(17));
+    assert!(tx.written(written).is_none());
+    let Action::Input { input, .. } = session.poll(written) else {
+        panic!("the link status request was lost");
+    };
+    assert!(matches!(
+        poll_once(pin!(input.handle(written))),
+        Poll::Ready(())
+    ));
+
+    assert_eq!(
+        poll(&mut session, written),
+        Polled::Wait(Some(offered.monotonic.saturating_add(period)))
+    );
 }
 
 /// The UDP addresses of the association's outstation and of another peer
@@ -2438,19 +2515,20 @@ fn udp_peers() -> (PhysAddr, PhysAddr) {
     (addr(20000), addr(20001))
 }
 
-// catches a reply sent to where the request after it goes rather than to the peer it answers, on
-// either path a reply goes out, and a request sent to the peer the reply went to
+// catches a reply sent to where the request after it goes rather than to the peer it answers,
+// whether offered where the master would wait or again after its token was dropped, and a request
+// sent to the peer the reply went to
 #[test]
 fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outstation() {
     let _bound = WallClockBound::new();
     let (outstation, other) = udp_peers();
-    let mut master: Master<_, TestCompletions> = udp_master(&master_config(), START.monotonic);
+    let mut master: Master<_, TestCompletions> = udp_master(&master_config());
     let mut session = master.begin_session(None);
     session
         .manage()
         .add_association(
             OUTSTATION,
-            outstation.socket_addr(),
+            outstation,
             AssociationConfig::quiet(),
             null(),
             START.monotonic,
@@ -2461,12 +2539,15 @@ fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outst
     let (promise, _rx) = test_result();
     session.check_link_status(OUTSTATION, promise).unwrap();
 
-    let Output::Transmit { tx, .. } = session.poll(START) else {
-        panic!("nothing to transmit");
+    write_owed_reply(&mut session, START, &reply);
+    let Action::Input { input, .. } = session.poll(START) else {
+        panic!("the link status request was lost");
     };
-    assert_eq!(owned(tx.chunk()), reply);
-    assert!(commit(tx, START).is_some());
-    let Output::Transmit { tx, .. } = session.poll(START) else {
+    assert!(matches!(
+        poll_once(pin!(input.handle(START))),
+        Poll::Ready(())
+    ));
+    let Action::Transmit { tx, .. } = session.poll(START) else {
         panic!("nothing to transmit");
     };
     assert_eq!(
@@ -2478,6 +2559,38 @@ fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outst
     );
 }
 
+// catches a UDP master that refuses an association without a destination: on a socket connected to
+// its one outstation, the I/O code sends without an address, so the request carries none
+#[test]
+fn a_udp_master_on_a_connected_socket_sends_its_requests_without_a_destination() {
+    let _bound = WallClockBound::new();
+    let mut master: Master<_, TestCompletions> = udp_master(&master_config());
+    let mut session = master.begin_session(None);
+    session
+        .manage()
+        .add_association(
+            OUTSTATION,
+            PhysAddr::NONE,
+            AssociationConfig::quiet(),
+            null(),
+            START.monotonic,
+        )
+        .unwrap();
+    let (promise, _rx) = test_result();
+    session.check_link_status(OUTSTATION, promise).unwrap();
+
+    let Action::Transmit { tx, .. } = session.poll(START) else {
+        panic!("nothing to transmit");
+    };
+    assert_eq!(
+        tx.chunk(),
+        Chunk {
+            bytes: &MASTER_REQUEST,
+            destination: PhysAddr::NONE,
+        }
+    );
+}
+
 // catches an unsolicited confirm sent where the association that accepted the response sends its
 // requests instead of where the response came from: an outstation that answers from another
 // socket than it's configured at would never get its confirm, and would repeat the response
@@ -2485,13 +2598,13 @@ fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outst
 fn a_udp_unsolicited_confirm_goes_to_the_sender_of_the_response() {
     let _bound = WallClockBound::new();
     let (configured, sender) = udp_peers();
-    let mut master: Master<_, TestCompletions> = udp_master(&master_config(), START.monotonic);
+    let mut master: Master<_, TestCompletions> = udp_master(&master_config());
     let mut session = master.begin_session(None);
     session
         .manage()
         .add_association(
             OUTSTATION,
-            configured.socket_addr(),
+            configured,
             AssociationConfig::quiet(),
             null(),
             START.monotonic,
@@ -2503,16 +2616,13 @@ fn a_udp_unsolicited_confirm_goes_to_the_sender_of_the_response() {
         &mut TransportSequence::default(),
         &unsol_null(unsolicited, false),
     );
-    let Output::Wait { receive, .. } = session.poll(START) else {
-        panic!("expected the receive side");
-    };
-    let input = feed(receive, &frames, sender).expect("the frames held no input");
+    let input = feed(&mut session, START, &frames, sender).expect("the frames held no input");
     assert!(matches!(
         poll_once(pin!(input.handle(START))),
         Poll::Ready(())
     ));
 
-    let Output::Transmit { tx, .. } = session.poll(START) else {
+    let Action::Transmit { tx, .. } = session.poll(START) else {
         panic!("expected the confirm");
     };
     let chunk = tx.chunk();
@@ -2521,12 +2631,9 @@ fn a_udp_unsolicited_confirm_goes_to_the_sender_of_the_response() {
     assert_eq!(chunk.bytes[11..13], unsol_confirm(unsolicited)[..]);
 }
 
-/// The length of the space the receive side of `session` lends, which must owe no reply
+/// The length of the space `session` lends for a read, which must owe no reply and hold no input
 fn read_space(session: &mut Session<'_, NullHandler, TestCompletions>) -> usize {
-    let Output::Wait { receive, .. } = session.poll(START) else {
-        panic!("expected the receive side");
-    };
-    let ReceiveStep::Read { mut read, .. } = receive.step() else {
+    let Action::Wait { mut read, .. } = session.poll(START) else {
         panic!("expected a read");
     };
     read.space().len()

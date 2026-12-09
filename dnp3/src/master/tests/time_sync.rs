@@ -47,9 +47,10 @@ async fn user_time_sync_through_the_handle_uses_the_requested_procedure() {
     .await;
 }
 
-// catches a session that takes handle requests only while it waits: two associations whose time
-// syncs keep failing to start, each due again by the time the other's failure is handled, never
-// let it wait. On the Tokio driver, which takes the requests, with a real clock, since the
+// catches a master whose tasks can keep failing without a wait between them, or a session that
+// takes no handle request at a wait that is over as it begins: two associations whose time syncs
+// keep failing to start, each due again by the time the other's failure is handled, would never
+// let a request in. On the Tokio driver, which takes the requests, with a real clock, since the
 // callbacks block, and the session never yields its thread while they do
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn time_syncs_that_keep_failing_to_start_do_not_hold_up_handle_requests() {

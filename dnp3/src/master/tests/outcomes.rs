@@ -801,10 +801,11 @@ async fn a_directory_read_drained_at_shutdown_fails_with_the_shutdown() {
     .await;
 }
 
-// catches a session that only observes shutdown while waiting or writing: the second read, queued
-// with the first, would start after the first one's callback requested shutdown
+// catches a session that goes on to the next task after a request that can't be formatted without
+// looking for a shutdown: the second read, queued with the first, would start after the callback
+// that reported the first one's failure requested shutdown
 #[tokio::test(start_paused = true)]
-async fn a_shutdown_requested_by_a_task_callback_starts_no_other_task() {
+async fn a_shutdown_requested_as_a_request_fails_to_format_starts_no_other_task() {
     watchdog(async {
         let mut harness = LinkHarness::new().await;
         let app = TestApp::new().shutdown_on_failure(harness.master.clone());
@@ -884,10 +885,11 @@ async fn a_shutdown_requested_as_the_connection_fails_stops_after_the_session_en
     .await;
 }
 
-// catches a session that checks for shutdown only after scheduling: the scheduler would ask for
-// the time to prepare the queued time sync after the read's callback requested shutdown
+// catches a session that schedules after a response timeout without looking for a shutdown: the
+// scheduler would ask for the time to prepare the queued time sync after the callback that
+// reported the read's timeout requested shutdown
 #[tokio::test(start_paused = true)]
-async fn a_shutdown_requested_by_a_task_callback_runs_no_scheduler_callback() {
+async fn a_shutdown_requested_as_a_response_times_out_runs_no_scheduler_callback() {
     watchdog(async {
         let mut harness = LinkHarness::new().await;
         let time_requests = Arc::new(AtomicUsize::new(0));

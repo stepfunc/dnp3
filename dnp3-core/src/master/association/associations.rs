@@ -9,7 +9,6 @@ use crate::master::AssociationError;
 use crate::master::ReadRequest;
 use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, VecDeque};
-use core::net::SocketAddr;
 use core::time::Duration;
 
 use xxhash_rust::xxh64::xxh64;
@@ -351,8 +350,13 @@ pub(crate) struct Association<A: MasterApplication, S: Completions> {
 }
 
 impl<A: MasterApplication, S: Completions> Association<A, S> {
-    /// An association whose timers start when [`Self::start`] is called
-    pub(crate) fn new(address: FragmentAddr, config: AssociationConfig, app: A) -> Self {
+    /// An association whose keep-alive timer starts at `now`
+    pub(crate) fn new(
+        address: FragmentAddr,
+        config: AssociationConfig,
+        app: A,
+        now: MonotonicTime,
+    ) -> Self {
         Self {
             address,
             seq: Sequence::default(),
@@ -360,18 +364,12 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
             request_queue: VecDeque::new(),
             auto_tasks: TaskStates::new(),
             app,
-            config,
             polls: PollMap::new(),
-            next_link_status_deadline: None,
+            next_link_status_deadline: config.keep_alive.map(|period| period.deadline(now)),
             startup_integrity_done: false,
             events_available: EventClasses::none(),
+            config,
         }
-    }
-
-    /// Start the keep-alive timer, and those of the polls added before, at `now`
-    pub(crate) fn start(&mut self, now: MonotonicTime) {
-        self.next_link_status_deadline = self.config.keep_alive.map(|period| period.deadline(now));
-        self.polls.start(now);
     }
 
     /// Where the association's requests go
@@ -635,43 +633,28 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
         self.request_queue.pop_front()
     }
 
-    /// The task the schedule has due `now`, or when the next one is
-    fn next_scheduled(&mut self, now: Now) -> Next<QueuedTask<A, S>> {
-        match next_scheduled(
-            now.monotonic,
-            &self.auto_tasks,
-            &self.config,
-            self.events_to_scan(),
-            &self.polls,
-            self.next_link_status_deadline,
-        ) {
+    /// The task the schedule has due `now`, or when the next one is: the association's automatic
+    /// tasks, then its polls, then its link status request
+    fn next_scheduled(&self, now: Now) -> Next<QueuedTask<A, S>> {
+        let now = now.monotonic;
+        let (next, time_sync_retry) =
+            self.auto_tasks
+                .next(now, &self.config, self.events_to_scan());
+        // the automatic tasks must complete before polls and link status requests
+        let next = match next {
+            Next::None => next_poll_or_keep_alive(now, &self.polls, self.next_link_status_deadline),
+            next => next,
+        };
+        // a failed time sync waiting for its retry doesn't hold up the rest of the association
+        let next = match time_sync_retry {
+            Some(retry) => next.or_not_before(retry),
+            None => next,
+        };
+        match next {
             Next::Now(task) => Next::Now(task.into_task()),
             Next::NotBefore(time) => Next::NotBefore(time),
             Next::None => Next::None,
         }
-    }
-}
-
-/// The task an association runs next, given its schedule: its automatic tasks, then its polls,
-/// then its link status request
-fn next_scheduled(
-    now: MonotonicTime,
-    auto_tasks: &TaskStates,
-    config: &AssociationConfig,
-    events_to_scan: EventClasses,
-    polls: &PollMap,
-    link_status_deadline: Option<MonotonicTime>,
-) -> Next<Scheduled> {
-    let (next, time_sync_retry) = auto_tasks.next(now, config, events_to_scan);
-    // the automatic tasks must complete before polls and link status requests
-    let next = match next {
-        Next::None => next_poll_or_keep_alive(now, polls, link_status_deadline),
-        next => next,
-    };
-    // a failed time sync waiting for its retry doesn't hold up the rest of the association
-    match time_sync_retry {
-        Some(retry) => next.or_not_before(retry),
-        None => next,
     }
 }
 
@@ -743,16 +726,15 @@ pub(crate) struct AssociationMap<A: MasterApplication, S: Completions> {
     next_poll_serial: u64,
 }
 
-/// Add a poll to `association` at `now`, whose timer starts then, or when the association starts
-/// if `None`, without checking that its request can be formatted: one that can't is disabled the
-/// first time it runs. `next_poll_serial` is the master's serial of the next poll added to any
-/// association
+/// Add a poll to `association`, whose first run is one period after `now`, without checking that
+/// its request can be formatted: one that can't is disabled the first time it runs.
+/// `next_poll_serial` is the master's serial of the next poll added to any association
 fn add_poll_at<A: MasterApplication, S: Completions>(
     association: &mut Association<A, S>,
     next_poll_serial: &mut u64,
     request: PollRequest,
     period: Period,
-    now: Option<MonotonicTime>,
+    now: MonotonicTime,
 ) -> PollId {
     let serial = *next_poll_serial;
     *next_poll_serial = serial.wrapping_add(1);
@@ -760,152 +742,68 @@ fn add_poll_at<A: MasterApplication, S: Completions>(
     PollId::from_raw_parts(association.address.link, serial)
 }
 
-/// The associations of a master and their polls, added before it's built
-struct Setup<A: MasterApplication, S: Completions> {
-    associations: AssociationMap<A, S>,
-}
-
-impl<A: MasterApplication, S: Completions> Setup<A, S> {
-    fn new() -> Self {
-        Self {
-            associations: AssociationMap::new(),
-        }
-    }
-
-    fn add_association(
-        &mut self,
-        address: FragmentAddr,
-        config: AssociationConfig,
-        app: A,
-    ) -> Result<AssociationSetup<'_, A, S>, AssociationError> {
-        let (association, next_poll_serial) = self
-            .associations
-            .insert(Association::new(address, config, app))?;
-        Ok(AssociationSetup {
-            association,
-            next_poll_serial,
-        })
-    }
-
-    /// The associations, for a master built at `now`, which starts their timers
-    fn into_associations(self, now: MonotonicTime) -> AssociationMap<A, S> {
-        let mut associations = self.associations;
-        associations.now = Now::new(now, None);
-        for association in associations.map.values_mut() {
-            association.start(now);
-        }
-        associations
-    }
-}
-
-/// The associations and polls of a master on a stream, such as TCP, TLS or a serial port, which
-/// has one peer, added before [`Master::stream`](crate::master::Master::stream) builds it
+/// The associations and polls added before [`Master::stream`](crate::master::Master::stream) or
+/// [`Master::udp`](crate::master::Master::udp) builds a master
 ///
-/// Their timers start when the master is built.
-pub struct StreamMasterSetup<A: MasterApplication, S: Completions>(Setup<A, S>);
+/// Each timer starts at the time its add was given, as it does for an add to a running master.
+pub struct MasterSetup<A: MasterApplication, S: Completions>(AssociationMap<A, S>);
 
-/// The associations and polls of a master on a UDP socket, each reached at its outstation's
-/// socket address, added before [`Master::udp`](crate::master::Master::udp) builds it
-///
-/// Their timers start when the master is built.
-pub struct UdpMasterSetup<A: MasterApplication, S: Completions>(Setup<A, S>);
-
-/// An association added to a [`StreamMasterSetup`] or a [`UdpMasterSetup`], to add polls to
+/// An association added to a [`MasterSetup`], to add polls to
 pub struct AssociationSetup<'a, A: MasterApplication, S: Completions> {
     association: &'a mut Association<A, S>,
     /// the master's serial of the next poll added to any association
     next_poll_serial: &'a mut u64,
 }
 
-impl<A: MasterApplication, S: Completions> StreamMasterSetup<A, S> {
+impl<A: MasterApplication, S: Completions> MasterSetup<A, S> {
     /// No associations yet
     pub fn new() -> Self {
-        Self(Setup::new())
+        Self(AssociationMap::new())
     }
 
-    /// Add an association with the outstation at `address`, whose application is `app`. Fails if
-    /// the setup already has an association with `address`.
+    /// Add an association with the outstation at `address`, whose application is `app` and whose
+    /// keep-alive timer starts at `now`. Its requests, and the confirms of their responses, go to
+    /// `destination`: the outstation's socket address on an unconnected UDP socket, and
+    /// [`PhysAddr::NONE`] on a stream or a connected socket, which have one peer. Fails if the
+    /// setup already has an association with `address`.
     pub fn add_association(
         &mut self,
         address: EndpointAddress,
+        destination: PhysAddr,
         config: AssociationConfig,
         app: A,
+        now: MonotonicTime,
     ) -> Result<AssociationSetup<'_, A, S>, AssociationError> {
-        let address = FragmentAddr {
-            link: address,
-            phys: PhysAddr::NONE,
-        };
-        self.0.add_association(address, config, app)
+        self.0.register(address, destination, config, app, now)
     }
 
-    /// The associations, for a master built at `now`
-    pub(crate) fn into_associations(self, now: MonotonicTime) -> AssociationMap<A, S> {
-        self.0.into_associations(now)
+    pub(crate) fn into_associations(self) -> AssociationMap<A, S> {
+        self.0
     }
 }
 
-impl<A: MasterApplication, S: Completions> UdpMasterSetup<A, S> {
-    /// No associations yet
-    pub fn new() -> Self {
-        Self(Setup::new())
-    }
-
-    /// Add an association with the outstation at `address`, reached at `destination`, whose
-    /// application is `app`. Fails if the setup already has an association with `address`.
-    pub fn add_association(
-        &mut self,
-        address: EndpointAddress,
-        destination: SocketAddr,
-        config: AssociationConfig,
-        app: A,
-    ) -> Result<AssociationSetup<'_, A, S>, AssociationError> {
-        let address = FragmentAddr {
-            link: address,
-            phys: PhysAddr::from(destination),
-        };
-        self.0.add_association(address, config, app)
-    }
-
-    /// The associations, for a master built at `now`
-    pub(crate) fn into_associations(self, now: MonotonicTime) -> AssociationMap<A, S> {
-        self.0.into_associations(now)
-    }
-}
-
-impl<A: MasterApplication, S: Completions> Default for StreamMasterSetup<A, S> {
+impl<A: MasterApplication, S: Completions> Default for MasterSetup<A, S> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<A: MasterApplication, S: Completions> Default for UdpMasterSetup<A, S> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<A: MasterApplication, S: Completions> core::fmt::Debug for StreamMasterSetup<A, S> {
+impl<A: MasterApplication, S: Completions> core::fmt::Debug for MasterSetup<A, S> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("StreamMasterSetup").finish_non_exhaustive()
-    }
-}
-
-impl<A: MasterApplication, S: Completions> core::fmt::Debug for UdpMasterSetup<A, S> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("UdpMasterSetup").finish_non_exhaustive()
+        f.debug_struct("MasterSetup").finish_non_exhaustive()
     }
 }
 
 impl<A: MasterApplication, S: Completions> AssociationSetup<'_, A, S> {
-    /// Add a poll that reads `request` every `period`, returning its id. Its timer starts when the
-    /// master is built. A poll whose request can't be formatted is disabled the first time it runs.
-    pub fn add_poll(&mut self, request: ReadRequest, period: Period) -> PollId {
+    /// Add a poll that reads `request` every `period`, first one period after `now`, returning its
+    /// id. A poll whose request can't be formatted is disabled the first time it runs.
+    pub fn add_poll(&mut self, request: ReadRequest, period: Period, now: MonotonicTime) -> PollId {
         add_poll_at(
             self.association,
             self.next_poll_serial,
             PollRequest::from(request),
             period,
-            None,
+            now,
         )
     }
 }
@@ -1020,18 +918,30 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
         self.deferred = Some(Deferred::TimeSyncFailure(id, err));
     }
 
-    /// Add an association whose timers start `now`
+    /// Add an association reached at `destination` whose timers start `now`, unless one has its
+    /// address, returning it to add polls to
     pub(crate) fn register(
         &mut self,
-        address: FragmentAddr,
+        address: EndpointAddress,
+        destination: PhysAddr,
         config: AssociationConfig,
         app: A,
         now: MonotonicTime,
-    ) -> Result<(), AssociationErrorDetail> {
-        self.insert(Association::new(address, config, app))?
-            .0
-            .start(now);
-        Ok(())
+    ) -> Result<AssociationSetup<'_, A, S>, AssociationError> {
+        match self.map.entry(address) {
+            Entry::Occupied(_) => Err(AssociationErrorDetail::DuplicateAddress(address).into()),
+            Entry::Vacant(entry) => {
+                let address = FragmentAddr {
+                    link: address,
+                    phys: destination,
+                };
+                self.priority.push_back(address.link);
+                Ok(AssociationSetup {
+                    association: entry.insert(Association::new(address, config, app, now)),
+                    next_poll_serial: &mut self.next_poll_serial,
+                })
+            }
+        }
     }
 
     /// Add a poll to the association with `address`, whose timer starts `now`
@@ -1051,20 +961,16 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
             &mut self.next_poll_serial,
             request,
             period,
-            Some(now),
+            now,
         ))
     }
 
-    /// Run the poll with `id` at `now`
-    pub(crate) fn demand_poll(
-        &mut self,
-        id: PollId,
-        now: MonotonicTime,
-    ) -> Result<(), PollErrorDetail> {
+    /// Make the poll with `id` due
+    pub(crate) fn demand_poll(&mut self, id: PollId) -> Result<(), PollErrorDetail> {
         let found = self
             .map
             .get_mut(&id.address())
-            .is_some_and(|x| x.polls.demand(id.serial(), now));
+            .is_some_and(|x| x.polls.demand(id.serial()));
         if !found {
             return Err(PollErrorDetail::NoSuchPoll(id));
         }
@@ -1080,23 +986,6 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
             return Err(PollErrorDetail::NoSuchPoll(id));
         }
         Ok(())
-    }
-
-    /// Insert an association, unless one has its address, returning
-    /// it with the serial of the next poll added to any association, so polls can be added to it
-    /// without looking it up
-    fn insert(
-        &mut self,
-        association: Association<A, S>,
-    ) -> Result<(&mut Association<A, S>, &mut u64), AssociationErrorDetail> {
-        let address = association.address.link;
-        match self.map.entry(address) {
-            Entry::Occupied(_) => Err(AssociationErrorDetail::DuplicateAddress(address)),
-            Entry::Vacant(entry) => {
-                self.priority.push_back(address);
-                Ok((entry.insert(association), &mut self.next_poll_serial))
-            }
-        }
     }
 
     /// Remove the association with `address`, failing its queued requests, and return its
@@ -1161,8 +1050,9 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     }
 
     /// Select the next task at the time the master was entered, and start it. A time sync that
-    /// fails to start ends the scan, so the application's callbacks that reported it are a task
-    /// boundary; the next scan, at the next entry, goes on from there.
+    /// fails to start ends the scan, so nothing is scheduled at a time from before the
+    /// application's callbacks that reported it; the next scan, at the next entry, goes on from
+    /// there.
     pub(crate) fn next_task(&mut self) -> Result<Next<AssociationTask<A, S>>, StartFailed> {
         let now = self.now;
 

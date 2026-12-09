@@ -13,6 +13,7 @@ use crate::master::MasterConfig;
 use crate::master::PollHandle;
 use crate::master::ReadRequest;
 use crate::master::TimeSyncProcedure;
+use dnp3_core::driver::PhysAddr;
 use dnp3_core::master::PollId;
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
@@ -203,7 +204,7 @@ impl<A: MasterApplication> Channel<A> {
     async fn add_association(
         &self,
         address: EndpointAddress,
-        destination: Option<SocketAddr>,
+        destination: PhysAddr,
         config: AssociationConfig,
         app: A,
     ) -> Result<AssociationHandle<A>, AssociationError> {
@@ -299,7 +300,9 @@ impl<A: MasterApplication> MasterChannel<A> {
         config: AssociationConfig,
         app: A,
     ) -> Result<AssociationHandle<A>, AssociationError> {
-        self.inner.add_association(address, None, config, app).await
+        self.inner
+            .add_association(address, PhysAddr::NONE, config, app)
+            .await
     }
 
     /// Remove an association
@@ -360,7 +363,7 @@ impl<A: MasterApplication> UdpMasterChannel<A> {
         app: A,
     ) -> Result<AssociationHandle<A>, AssociationError> {
         self.inner
-            .add_association(address, Some(destination), config, app)
+            .add_association(address, PhysAddr::from(destination), config, app)
             .await
     }
 

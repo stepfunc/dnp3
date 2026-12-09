@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dnp3_core::driver::{LinkIdentity, MonotonicTime, Now, Output, ReceiveStep};
+use dnp3_core::driver::{Action, LinkIdentity, MonotonicTime, Now};
 use dnp3_core::outstation::database::Database;
 use dnp3_core::outstation::{Outstation, OutstationTransport, Session};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -76,8 +76,8 @@ impl TestClock {
     }
 }
 
-/// Feed `data` from the master to `destination` in a single frame to the session's receive side,
-/// which must yield it, and handle it in a single poll
+/// Give the session's reads `data` from the master to `destination` in a single frame, which the
+/// session must hand over as input, and handle it in a single poll
 fn run_sync_input<A: OutstationApplication, D: DatabaseAccess>(
     session: &mut Session<'_, A, D>,
     clock: &TestClock,
@@ -92,25 +92,20 @@ fn run_sync_input<A: OutstationApplication, D: DatabaseAccess>(
         data,
     );
     let mut bytes = &frame[..];
-    let Output::Wait { mut receive, .. } = session.poll(clock.now()) else {
-        panic!("the outstation had something to send before the request arrived");
-    };
-    let input = loop {
-        receive = match receive.step() {
-            ReceiveStep::Read { mut read, .. } => {
-                assert!(!bytes.is_empty(), "the frame carried no request");
-                let count = read
-                    .space()
-                    .iter_mut()
-                    .zip(bytes)
-                    .map(|(dest, src)| *dest = *src)
-                    .count();
-                bytes = bytes.get(count..).unwrap_or_default();
-                read.received(count, PhysAddr::NONE)
-            }
-            ReceiveStep::Input { input, .. } => break input,
-            step => panic!("unexpected {step:?}"),
-        };
+    // each read takes as many bytes as the session lends space for, until it has the request
+    while let Action::Wait { mut read, .. } = session.poll(clock.now()) {
+        assert!(!bytes.is_empty(), "the frame carried no request");
+        let count = read
+            .space()
+            .iter_mut()
+            .zip(bytes)
+            .map(|(dest, src)| *dest = *src)
+            .count();
+        bytes = bytes.get(count..).unwrap_or_default();
+        read.received(count, PhysAddr::NONE);
+    }
+    let Action::Input { input, .. } = session.poll(clock.now()) else {
+        panic!("expected the request");
     };
     assert!(poll_once(pin!(input.handle(clock.now()))).is_ready());
 }
@@ -132,7 +127,7 @@ fn send_expect_fragment<A: OutstationApplication, D: DatabaseAccess>(
 ) -> Vec<u8> {
     let mut fragment = Vec::new();
     loop {
-        let Output::Transmit { tx, .. } = session.poll(clock.now()) else {
+        let Action::Transmit { tx, .. } = session.poll(clock.now()) else {
             panic!("expected staged fragment");
         };
         let frame = tx.chunk().bytes();
@@ -473,7 +468,7 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
     exchange_ok(&mut session, &clock, &[0xCE, 0x18]);
     exchange_ok(&mut session, &clock, &[0xCF, 0x01, 60, 2, 0x06]);
     clock.advance(Duration::from_secs(2));
-    assert!(matches!(session.poll(clock.now()), Output::Wait { .. }));
+    assert!(matches!(session.poll(clock.now()), Action::Wait { .. }));
 
     let expected: BTreeSet<&'static str> = [
         "processing_delay_ms",
@@ -861,8 +856,9 @@ async fn stall_an_ack(peer: &mut DuplexStream) {
     tokio::time::sleep(Duration::from_millis(10)).await;
 }
 
-// catches a driver that cancels a stalled reply for a handle message and writes it again from its
-// start, so the peer gets its first bytes twice; and one that loses the input the reply held up,
+// catches a driver that cuts a stalled reply short, for a handle message or when the confirm
+// timeout passes, which the stall outlasts, and writes it again from its start, so the peer gets
+// its first bytes twice, or ends the connection; and one that loses the input the reply held up,
 // or handles it after the confirm timeout's retry
 #[tokio::test(start_paused = true)]
 async fn a_stalled_ack_outlasts_a_handle_message_and_its_input_goes_before_the_retry() {
@@ -873,7 +869,8 @@ async fn a_stalled_ack_outlasts_a_handle_message_and_its_input_goes_before_the_r
             .set_decode_level(DecodeLevel::nothing())
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        // the confirm times out 5 s after the unsolicited response went out
+        tokio::time::sleep(Duration::from_secs(6)).await;
         assert!(!driver.is_finished());
 
         let ack = reply(ACK);
@@ -890,9 +887,9 @@ async fn a_stalled_ack_outlasts_a_handle_message_and_its_input_goes_before_the_r
     .await;
 }
 
-// catches a driver that polls the core again after a reply, before it takes the input the reply
-// held up: an event that arrived while the reply stalled would go out in an unsolicited response
-// ahead of the response to the request the reply acknowledged
+// catches an outstation that, once a stalled reply is written, looks for events to send before
+// it handles the input the reply held up: an event that arrived while the reply stalled would go
+// out in an unsolicited response ahead of the response to the request the reply acknowledged
 #[tokio::test(start_paused = true)]
 async fn a_request_acknowledged_by_a_stalled_reply_is_answered_before_an_event_that_arrived_meanwhile(
 ) {
@@ -915,55 +912,6 @@ async fn a_request_acknowledged_by_a_stalled_reply_is_answered_before_an_event_t
     .await;
 }
 
-// catches a driver that doesn't race a stalled reply against the wait's deadline, so a peer that
-// stops reading holds up the confirm timeout forever, or that goes on with the connection once
-// the deadline cut the reply short, which would write the next frame after half a reply
-#[tokio::test(start_paused = true)]
-async fn a_reply_still_stalled_at_the_deadline_ends_the_connection() {
-    watchdog(async {
-        let (_handle, mut peer, _, driver) = awaiting_confirm_over_a_small_duplex().await;
-        stall_an_ack(&mut peer).await;
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        let timed_out = RunError::Io(std::io::ErrorKind::TimedOut.into());
-        assert_eq!(driver.await.unwrap(), timed_out);
-    })
-    .await;
-}
-
-// catches a driver that checks the wait's deadline before the reply it races: a peer that reads
-// the stalled reply just as the deadline passes would lose a connection whose reply completes at
-// once
-#[tokio::test(start_paused = true)]
-async fn a_reply_that_can_complete_when_the_deadline_passes_keeps_the_connection() {
-    watchdog(async {
-        let (_handle, mut peer, unsolicited, driver) = awaiting_confirm_over_a_small_duplex().await;
-        // the confirm times out 5 s after the unsolicited response was sent, which was now. This
-        // timer, set before the task's, wakes this task first when the deadline passes
-        let mut deadline = pin!(tokio::time::sleep(Duration::from_secs(5)));
-        assert!(poll_once(deadline.as_mut()).is_pending());
-        stall_an_ack(&mut peer).await;
-        // the peer reads what the stalled ACKs left in the duplex as the deadline passes, before
-        // the task runs again, so it sees both at once
-        deadline.await;
-        let mut written = [0; 15];
-        peer.read_exact(&mut written).await.unwrap();
-
-        let mut rest = [0; 5];
-        peer.read_exact(&mut rest).await.unwrap();
-        let ack = reply(ACK);
-        assert_eq!(
-            [&written[..], &rest[..]].concat(),
-            [&ack[..], &ack[..]].concat()
-        );
-        let response = user_data(&read_frame(&mut peer).await).unwrap();
-        assert_eq!(response.1[..2], [0xC1, 0x81]);
-        let retry = user_data(&read_frame(&mut peer).await).unwrap();
-        assert_eq!(retry.1, unsolicited);
-        assert!(!driver.is_finished());
-    })
-    .await;
-}
-
 // catches a driver that writes a stalled reply under no race at all, so a shutdown or a disable
 // waits for a peer that may never read
 #[tokio::test(start_paused = true)]
@@ -977,7 +925,7 @@ async fn a_stalled_reply_is_cancelled_by_a_shutdown_and_a_disable() {
                 StopReason::Shutdown => handle.shutdown(),
                 StopReason::Disable => handle.disable().await.unwrap(),
             }
-            // at once, not at the deadline, which would end the run too
+            // at once: nothing else ends a stalled write
             let stopped = tokio::time::timeout(Duration::from_millis(100), driver).await;
             assert_eq!(stopped.unwrap().unwrap(), RunError::Stop(expected));
         })
@@ -985,169 +933,7 @@ async fn a_stalled_reply_is_cancelled_by_a_shutdown_and_a_disable() {
     }
 }
 
-/// Counts the CROBs it operates, and stops its outstation as `stop` says once the first request's
-/// controls end
-#[derive(Clone)]
-struct StopsAfterControls {
-    operated: Arc<AtomicUsize>,
-    handle: Arc<std::sync::Mutex<Option<OutstationHandle>>>,
-    stop: StopReason,
-}
-
-impl OutstationApplication for StopsAfterControls {
-    async fn operate_crob(
-        &mut self,
-        _control: Group12Var1,
-        _index: u16,
-        _op_type: OperateType,
-        _database: &mut impl DatabaseAccess,
-    ) -> CommandStatus {
-        self.operated.fetch_add(1, Ordering::Relaxed);
-        CommandStatus::Success
-    }
-
-    async fn end_controls(&mut self, _database: &mut impl DatabaseAccess) {
-        let handle = self.handle.lock().unwrap().take();
-        if let Some(handle) = handle {
-            match self.stop {
-                StopReason::Shutdown => handle.shutdown(),
-                StopReason::Disable => handle.disable().await.unwrap(),
-            }
-        }
-    }
-}
-
-/// DIRECT_OPERATE_NO_ACK of a CROB that latches point 0 on, with application and transport
-/// sequence `seq`, in unconfirmed user data
-fn operate_no_ack(seq: u8) -> Vec<u8> {
-    let request = [
-        0xC0 | seq,
-        0x06,
-        12,
-        1,
-        0x17,
-        0x01,
-        0x00,
-        0x03,
-        0x01,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0x00,
-    ];
-    segment(UNCONFIRMED_USER_DATA, true, true, seq, &request)
-}
-
-// catches a wait that hands over input its receive side already holds after a stop was requested:
-// of two requests read together, the second would run its controls after the application stopped
-// the outstation while handling the first
-#[tokio::test(start_paused = true)]
-async fn a_stop_requested_while_handling_input_goes_before_the_input_read_with_it() {
-    for stop in [StopReason::Shutdown, StopReason::Disable] {
-        watchdog(async move {
-            let operated = Arc::new(AtomicUsize::new(0));
-            let slot = Arc::new(std::sync::Mutex::new(None));
-            let application = StopsAfterControls {
-                operated: operated.clone(),
-                handle: slot.clone(),
-                stop,
-            };
-            let (mut task, handle) = new_task(false, application);
-            *slot.lock().unwrap() = Some(handle.clone());
-            let (stream, mut peer) = tokio::io::duplex(1024);
-            let driver = tokio::spawn(async move {
-                let mut phys = PhysLayer::duplex(stream);
-                task.run(&mut phys, None).await
-            });
-
-            peer.write_all(&[operate_no_ack(0), operate_no_ack(1)].concat())
-                .await
-                .unwrap();
-            let stopped = tokio::time::timeout(Duration::from_secs(1), driver).await;
-            assert_eq!(stopped.unwrap().unwrap(), RunError::Stop(stop));
-            assert_eq!(operated.load(Ordering::Relaxed), 1, "{stop:?}");
-        })
-        .await;
-    }
-}
-
-/// Counts its unsolicited confirm timeouts, and takes 6 s over the controls of a request before it
-/// shuts its outstation down
-#[derive(Clone)]
-struct SlowShutdown {
-    timeouts: Arc<AtomicUsize>,
-    handle: Arc<std::sync::Mutex<Option<OutstationHandle>>>,
-}
-
-impl OutstationApplication for SlowShutdown {
-    async fn end_controls(&mut self, _database: &mut impl DatabaseAccess) {
-        tokio::time::sleep(Duration::from_secs(6)).await;
-        let handle = self.handle.lock().unwrap().take();
-        if let Some(handle) = handle {
-            handle.shutdown();
-        }
-    }
-
-    fn on_unsolicited_confirm_timeout(&mut self, _ecsn: Sequence, _retry: bool) {
-        self.timeouts.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-// catches a step that polls the core before it checks for a shutdown: a confirm timeout that
-// passed while the application handled a request would be reported to it after it shut the
-// outstation down
-#[tokio::test(start_paused = true)]
-async fn no_confirm_timeout_is_reported_after_a_shutdown_requested_while_handling_input() {
-    watchdog(async {
-        let timeouts = Arc::new(AtomicUsize::new(0));
-        let slot = Arc::new(std::sync::Mutex::new(None));
-        let application = SlowShutdown {
-            timeouts: timeouts.clone(),
-            handle: slot.clone(),
-        };
-        let (mut task, handle) = new_task(true, application);
-        *slot.lock().unwrap() = Some(handle.clone());
-        handle.transaction(|db| {
-            db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
-        });
-        let (stream, mut peer) = tokio::io::duplex(1024);
-        let run = async {
-            let mut phys = PhysLayer::duplex(stream);
-            task.run(&mut phys, None).await
-        };
-        let peer_side = async {
-            // the null unsolicited response, confirmed, then unsolicited responses enabled
-            read_frame(&mut peer).await;
-            let confirm = segment(UNCONFIRMED_USER_DATA, true, true, 0, &[0xD0, 0x00]);
-            peer.write_all(&confirm).await.unwrap();
-            let enable = [0xC0, 0x14, 60, 2, 0x06];
-            peer.write_all(&segment(UNCONFIRMED_USER_DATA, true, true, 1, &enable))
-                .await
-                .unwrap();
-            read_frame(&mut peer).await;
-            // an unsolicited response, whose confirm times out in 5 s, then a request whose
-            // controls take 6 s
-            change_binary_input(&handle);
-            read_frame(&mut peer).await;
-            peer.write_all(&operate_no_ack(2)).await.unwrap();
-            std::future::pending::<()>().await;
-        };
-        let stopped = tokio::select! {
-            stopped = run => stopped,
-            _ = peer_side => panic!("the peer side ended"),
-        };
-        assert_eq!(stopped, RunError::Stop(StopReason::Shutdown));
-        assert_eq!(timeouts.load(Ordering::Relaxed), 0);
-    })
-    .await;
-}
-
-// catches a receive side that ignores the fault it reads under `LinkErrorMode::Close`, or a driver
+// catches an outstation that ignores the fault it reads under `LinkErrorMode::Close`, or a driver
 // that ends the session with another reason
 #[tokio::test(start_paused = true)]
 async fn a_malformed_frame_ends_the_session_with_its_link_fault() {

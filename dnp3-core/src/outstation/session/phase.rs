@@ -16,7 +16,7 @@ use super::state::{
 };
 use crate::app::{FunctionCode, ResponseHeader, Sequence};
 use crate::decode::AppDecodeLevel;
-use crate::driver::token;
+use crate::driver::token::PollOutcome;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::BroadcastAction;
 use crate::outstation::traits::OutstationApplication;
@@ -60,8 +60,13 @@ impl Phase {
         }
     }
 
-    /// Run timers and staged output, and have `stack` offer its link-layer reply or the next
-    /// span of what is staged.
+    /// Have `stack` process the frames read so far, then run timers and staged output, and have
+    /// `stack` offer the next span of what is staged.
+    ///
+    /// The frames go first while waiting, before any timer runs, so a confirm that was read in
+    /// time isn't lost to a timeout noticed by a poll that comes late. A staged transmission goes
+    /// before them. A phase left in flight by a dropped `input` is recovered before either, so
+    /// what was read with the input it dropped isn't left behind.
     ///
     /// A returned [`PollOutcome::Transmit`] leaves its transmission staged, until
     /// [`Self::written`] commits the post-send phase once its last span is written. Until then,
@@ -73,24 +78,42 @@ impl Phase {
         stack: &mut Stack,
         ctx: &mut SessionContext<A, D>,
     ) -> PollOutcome {
-        let waiting = match self.begin(slots, ctx).on_poll(slots, ctx) {
+        let active = self.begin(slots, ctx);
+        if let Active::Waiting(_) = active {
+            if let Some(outcome) = PollOutcome::received(stack) {
+                self.state = active.into();
+                return outcome;
+            }
+        }
+        let waiting = match active.on_poll(slots, ctx) {
             Active::Waiting(waiting) => waiting,
-            Active::Staged(mut staged) => match staged.kind.outbound(slots, ctx.destination) {
-                Some(outbound) => match stack.offer(&mut staged.frames, outbound) {
-                    Ok(offer) => {
-                        self.state = State::Staged(staged);
-                        return PollOutcome::Transmit(offer);
+            Active::Staged(mut staged) => {
+                let offered = match staged.kind.outbound(slots, ctx.destination) {
+                    Some(outbound) => stack
+                        .offer(&mut staged.frames, outbound)
+                        .inspect_err(|err| {
+                            tracing::error!("unable to format staged transmission: {err}");
+                        })
+                        .ok(),
+                    None => {
+                        tracing::error!("staged response missing from slot");
+                        None
                     }
-                    Err(err) => {
-                        tracing::error!("unable to format staged transmission: {err}");
-                        staged.kind.unstage()
-                    }
-                },
-                None => {
-                    tracing::error!("staged response missing from slot");
-                    staged.kind.unstage()
+                };
+                if let Some(frame) = offered {
+                    self.state = State::Staged(staged);
+                    return PollOutcome::Transmit(frame);
                 }
-            },
+                // unreachable: a staged response is in its slot, and a frame of it fits the
+                // formatter's buffer. The transmission is dropped, and the frames that `stack`
+                // wasn't asked to process while it was staged go before the wait
+                let waiting = staged.kind.unstage();
+                if let Some(outcome) = PollOutcome::received(stack) {
+                    self.state = State::Waiting(waiting);
+                    return outcome;
+                }
+                waiting
+            }
         };
         let outcome = PollOutcome::Wait(waiting.deadline(ctx.state.unsolicited, ctx.keep_alive));
         self.state = State::Waiting(waiting);
@@ -165,9 +188,6 @@ impl Phase {
         }
     }
 }
-
-/// What [`Phase::poll`] decided, which is never to poll again
-type PollOutcome = token::PollOutcome<!>;
 
 /// A staged transmission and how far its spans have got. It stays in the phase while its spans
 /// are written, until [`Phase::written`] commits it after the last one.
@@ -559,7 +579,13 @@ impl Active {
                             ctx.clear_written_events().await;
                         }
                         ctx.state.unsolicited = UnsolicitedState::Ready { retry_at: None };
-                        return Self::idle();
+                        // IEEE 1815-2012 Table 6-1 row 2: a READ deferred during the wait is
+                        // answered on entry to idle, so it's staged here, before a request read
+                        // with the confirm is processed, which would take its place
+                        return match ctx.stage_deferred_read(&mut slots.sol) {
+                            Some(sol) => Self::stage_idle(IdleTx::Solicited(sol)),
+                            None => Self::idle(),
+                        };
                     }
                     tracing::warn!(
                         "ignoring unsolicited confirm with wrong sequence number ({})",

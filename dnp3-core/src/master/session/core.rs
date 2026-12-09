@@ -9,7 +9,6 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::future::Future;
 use core::mem::DropGuard;
-use core::net::SocketAddr;
 use core::time::Duration;
 
 use tracing::Span;
@@ -18,16 +17,16 @@ use super::phase::Phase;
 use crate::app::parse::options::ParseOptions;
 use crate::app::Period;
 use crate::decode::DecodeLevel;
-use crate::driver::token::{Core, CoreOps, Input, Output};
+use crate::driver::token::{self, Action, Core, CoreOps, Input, PollOutcome};
 use crate::driver::PhysAddr;
 use crate::link::parser::LinkIdentity;
 use crate::link::{EndpointAddress, LinkRole};
 use crate::link::{LinkErrorMode, LinkReadMode};
-use crate::master::association::{AssociationConfig, AssociationMap};
-use crate::master::association::{StreamMasterSetup, UdpMasterSetup};
+use crate::master::association::MasterSetup;
+use crate::master::association::{AssociationConfig, AssociationMap, AssociationSetup};
 use crate::master::completion::Completions;
 use crate::master::error::TaskErrorDetail;
-use crate::master::error::{AssociationError, AssociationErrorDetail, PollError};
+use crate::master::error::{AssociationError, PollError};
 use crate::master::error::{CommandError, PollErrorDetail, TimeSyncError};
 use crate::master::poll::PollId;
 use crate::master::request::{
@@ -56,7 +55,6 @@ use crate::transport::reader::ReceiveConfig;
 use crate::transport::reader::Stack;
 #[cfg(test)]
 use crate::transport::writer::Transmission;
-use crate::transport::FragmentAddr;
 use crate::util::buffer::Buffer;
 use crate::util::clock::{MonotonicTime, Now};
 use crate::util::end::EndReason;
@@ -69,13 +67,12 @@ use crate::util::end::EndReason;
 /// completes once, when the request ends. A request method that returns `Err(TaskError)` has
 /// already completed the request's sink with that error, so the error needn't be reported again.
 ///
-/// It starts when it's built, then communicates in sessions: [`Self::begin_session`], when a
-/// connection is up, returns the [`Session`] that runs the master until the connection is gone. The
-/// session polls the master and takes the user requests, and its end fails the task in progress
-/// and the queued requests. Between sessions, and before the first, nothing is sent, read or
-/// scheduled, while associations and polls can still be added and removed and their timers keep
-/// running. A request that arrives meanwhile has no session to take it: [`Self::refusal`] says
-/// what to complete it with.
+/// It communicates in sessions: [`Self::begin_session`], when a connection is up, returns the
+/// [`Session`] that runs the master until the connection is gone. The session polls the master and
+/// takes the user requests, and its end fails the task in progress and the queued requests.
+/// Between sessions, and before the first, nothing is sent, read or scheduled, while associations
+/// and polls can still be added and removed and their timers keep running. A request that arrives
+/// meanwhile has no session to take it: [`Self::refusal`] says what to complete it with.
 ///
 /// Dropping the future of [`Input::handle`] while it awaits a callback drops the task in progress
 /// without reporting it: its requester sees what a dropped sink reports, and the next poll runs
@@ -98,38 +95,26 @@ impl<A: MasterApplication, S: Completions> core::fmt::Debug for Master<A, S> {
 impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// A master on a stream, such as TCP, TLS or a serial port, whose link layer treats a
     /// malformed frame as `error_mode` says and whose frames may span reads, with `config`'s
-    /// address, buffers and parsing, and the associations of `setup` with their polls, whose
-    /// timers start at `now`, logging nothing until [`Management::set_decode_level`]
+    /// address, buffers and parsing, and the associations of `setup` with their polls, logging
+    /// nothing until [`Management::set_decode_level`]
     pub fn stream(
         config: &MasterConfig,
-        setup: StreamMasterSetup<A, S>,
+        setup: MasterSetup<A, S>,
         error_mode: LinkErrorMode,
-        now: MonotonicTime,
     ) -> Self {
-        let associations = setup.into_associations(now);
-        Self::build(config, ReceiveConfig::stream(error_mode), associations)
+        Self::build(config, ReceiveConfig::stream(error_mode), setup)
     }
 
     /// A master on a UDP socket, whose reads return whole datagrams, with a link layer that
     /// discards malformed frames, since any sender can send one, and treats frames that span
     /// datagrams as `read_mode` says, with `config`'s address, buffers and parsing, and the
-    /// associations of `setup` with their polls, whose timers start at `now`, logging nothing
-    /// until [`Management::set_decode_level`]
-    pub fn udp(
-        config: &MasterConfig,
-        setup: UdpMasterSetup<A, S>,
-        read_mode: LinkReadMode,
-        now: MonotonicTime,
-    ) -> Self {
-        let associations = setup.into_associations(now);
-        Self::build(config, ReceiveConfig::udp(read_mode), associations)
+    /// associations of `setup` with their polls, logging nothing until
+    /// [`Management::set_decode_level`]
+    pub fn udp(config: &MasterConfig, setup: MasterSetup<A, S>, read_mode: LinkReadMode) -> Self {
+        Self::build(config, ReceiveConfig::udp(read_mode), setup)
     }
 
-    fn build(
-        config: &MasterConfig,
-        receive: ReceiveConfig,
-        associations: AssociationMap<A, S>,
-    ) -> Self {
+    fn build(config: &MasterConfig, receive: ReceiveConfig, setup: MasterSetup<A, S>) -> Self {
         Self {
             phase: Phase::new(),
             tx: config.tx_buffer_size.create_buffer(),
@@ -140,7 +125,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
                 config.rx_buffer_size.value(),
             ),
             parse_options: config.parse_options(),
-            associations,
+            associations: setup.into_associations(),
         }
     }
 
@@ -155,7 +140,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
     /// transport sequence starts over.
     ///
     /// A stream connection identified by the link `identity` it received first starts with its
-    /// header, which the first receive token processes as if it had been read then. A UDP master
+    /// header, which the session's polls process as if it had been read then. A UDP master
     /// passes `None`, and delivers each datagram, the first included, with its sender through
     /// [`Read::received`](crate::driver::Read::received), since a header carries no socket
     /// address to reply to.
@@ -217,31 +202,21 @@ pub struct Management<'a, A: MasterApplication, S: Completions> {
 }
 
 impl<A: MasterApplication, S: Completions> Management<'_, A, S> {
-    /// Add an association with the outstation at `address`, reached at `destination`, at `now`,
-    /// unless the master has one with that address. The destination is the outstation's socket
-    /// address on a master built by [`Master::udp`], and `None` on one built by
-    /// [`Master::stream`], which has one peer: another fails with
-    /// [`AssociationErrorKind::WrongDestination`](crate::master::AssociationErrorKind::WrongDestination).
+    /// Add an association with the outstation at `address` at `now`, unless the master has one
+    /// with that address, returning it to add polls to. Its requests, and the confirms of their
+    /// responses, go to `destination`, as for
+    /// [`MasterSetup::add_association`](crate::master::MasterSetup::add_association).
     pub fn add_association(
         &mut self,
         address: EndpointAddress,
-        destination: Option<SocketAddr>,
+        destination: PhysAddr,
         config: AssociationConfig,
         app: A,
         now: MonotonicTime,
-    ) -> Result<(), AssociationError> {
-        let destination = destination.map_or(PhysAddr::NONE, PhysAddr::from);
-        if !self.master.stack.reaches(destination) {
-            return Err(AssociationErrorDetail::WrongDestination(address).into());
-        }
-        let address = FragmentAddr {
-            link: address,
-            phys: destination,
-        };
+    ) -> Result<AssociationSetup<'_, A, S>, AssociationError> {
         self.master
             .associations
-            .register(address, config, app, now)?;
-        Ok(())
+            .register(address, destination, config, app, now)
     }
 
     /// Remove the association with `address`, failing its queued requests, and return its
@@ -279,9 +254,10 @@ impl<A: MasterApplication, S: Completions> Management<'_, A, S> {
         Ok(id)
     }
 
-    /// Run the poll with `id` at `now`
-    pub fn demand_poll(&mut self, id: PollId, now: MonotonicTime) -> Result<(), PollError> {
-        Ok(self.master.associations.demand_poll(id, now)?)
+    /// Make the poll with `id` due, so it runs at its association's next turn after any due poll
+    /// added before it. A poll disabled because its request can't be formatted stays disabled.
+    pub fn demand_poll(&mut self, id: PollId) -> Result<(), PollError> {
+        Ok(self.master.associations.demand_poll(id)?)
     }
 
     /// Remove the poll with `id`
@@ -356,12 +332,28 @@ pub struct Session<'a, A: MasterApplication, S: Completions> {
 type Guard<'a, A, S> = DropGuard<&'a mut Master<A, S>, fn(&mut Master<A, S>)>;
 
 impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
-    /// Run the master's pending work at `now` and return what to do next: write, wait, or poll
-    /// again. See the [module documentation](crate::driver) for what your I/O code does with each.
-    /// A task that ends with nothing to send or wait for returns [`Output::Repoll`], after which
-    /// the I/O loop polls again.
-    pub fn poll(&mut self, now: Now) -> Output<'_, Master<A, S>> {
-        <Master<A, S> as CoreOps>::poll(self.master(), now)
+    /// Run the master's pending work at `now` and return the one thing to do next: write, handle
+    /// input, read, or end the session. See the [module documentation](crate::driver) for what
+    /// your I/O code does with each.
+    ///
+    /// A link-layer reply the master owes goes on the wire before anything else: while one waits,
+    /// a poll offers it and starts nothing. While it has no transmission staged, the master
+    /// processes the frames read so far, logging in the span of the task in progress, if any, and
+    /// hands over the input they complete, before the scheduler runs and before a response's
+    /// deadline is checked: so a response that was read in time isn't failed by a poll that
+    /// comes late. A transmission that has started offers its next frame, or the same frame
+    /// again if it wasn't written, before either.
+    ///
+    /// A poll that fails a task, as when its response timed out or its request can't be
+    /// formatted, or in which a time sync fails to start, ran the application's callbacks, and
+    /// starts nothing after them: it returns a wait whose deadline is `now`, so the next poll
+    /// schedules what follows at the time after those callbacks. So does the poll after a
+    /// command that expects no response was written, before the master starts its next task:
+    /// what your I/O code takes where it waits, it takes between two such commands.
+    ///
+    /// A transmission is formatted once, when it's first polled, and its frames one per poll.
+    pub fn poll(&mut self, now: Now) -> Action<'_, Master<A, S>> {
+        token::poll(self.master(), now)
     }
 
     /// End the session for `reason`: fail the task in progress, then each association's queued
@@ -658,44 +650,34 @@ impl<A: MasterApplication, S: Completions> CoreOps for Master<A, S> {
         self.phase.written(&mut self.associations, now)
     }
 
-    /// Run the task in progress at `now`, or start the next one, returning an
-    /// [`Output::Transmit`] borrow token with the next bytes to write, an [`Output::Wait`] with
-    /// the receive token and the deadline to wait on, or [`Output::Repoll`] when a task ended, or
-    /// a time sync failed to start, without either. The receive side runs until it has input, the
-    /// deadline passes if there is one, or a handle message needs the core. The deadline is a
-    /// response's, or, when no task is due, the time the next one is.
-    ///
-    /// A transmission is formatted once, when it's first polled, and its frames one per poll. A
-    /// link-layer reply goes on the wire before anything else: while one waits, a formatted
-    /// transmission offers it first and doesn't format its first frame until it's written, so
-    /// nothing the frame logs or numbers comes before the reply. A transmission that has started
-    /// offers its next frame, or the same frame again if it wasn't written, before anything else.
-    /// A task boundary is reported by a later poll once any transmission the core already owes,
-    /// such as a confirm of an unsolicited response that arrived after the task ended, is sent.
-    fn poll(&mut self, now: Now) -> Output<'_, Self> {
+    /// Take the time, and do what the last task left for this entry: tell the requester of a
+    /// time sync that failed to start, or count a periodic poll's next run
+    fn enter(&mut self, now: Now) {
         self.associations.enter(now);
-        let outcome = self
-            .phase
-            .poll(&mut self.tx, &mut self.stack, &mut self.associations);
-        Output::new(self, outcome)
+    }
+
+    /// Have the receive side process the frames read so far, or run the task in progress, or
+    /// start the next one: the next frame to write, or the deadline to wait until, which is a
+    /// response's, or, when no task is due, the time the next one is. A task that failed here, or
+    /// a time sync that failed to start, is due for another poll at once, which brings the time
+    /// after the callbacks that reported it
+    fn run(&mut self) -> PollOutcome {
+        self.phase
+            .poll(&mut self.tx, &mut self.stack, &mut self.associations)
     }
 }
 
-impl<A: MasterApplication, S: Completions> Core for Master<A, S> {
-    /// a task boundary with nothing to send or wait for
-    type Boundary = ();
-}
+impl<A: MasterApplication, S: Completions> Core for Master<A, S> {}
 
 impl<'a, A: MasterApplication, S: Completions> Input<'a, Master<A, S>> {
     /// Process the fragment or link-layer message that arrived at `now`, staging any confirm or
-    /// request to be returned by the next [`Session::poll`]. Input comes only out of the receive
-    /// side, which yields it only during a session, while no transmission is staged.
+    /// request to be returned by the next [`Session::poll`]. Input comes only out of a poll, which
+    /// hands it over only during a session, while no transmission is staged.
     ///
     /// What the input logs goes in the span of the task in progress, if any. The input is taken
     /// and parsed when the future is first polled, so dropping the future before then leaves it
-    /// ready. A task that ended before it stays for a later poll to report with
-    /// [`Output::Repoll`], once any confirm the input stages is sent. Dropping the future while it
-    /// awaits a callback drops the task in progress without reporting it.
+    /// ready. Dropping the future while it awaits a callback drops the task in progress without
+    /// reporting it.
     ///
     /// The core takes `now` when this is called, not when the future is first polled. It's not an
     /// `async fn`, which would keep `now` in its future for as long as it runs.

@@ -39,7 +39,7 @@ use crate::app::attr::{AttrProp, AttrSet, Attribute, OwnedAttrValue, OwnedAttrib
 use crate::app::control::{CommandStatus, Group12Var1};
 use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::{BufferSize, FunctionCode, RequestHeader, Sequence, Timeout};
-use crate::driver::token::{Input, Output, Transmit};
+use crate::driver::token::{Action, Input, Transmit};
 use crate::link::{test_data, EndpointAddress};
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::session::core::{Management, Outstation, Session};
@@ -154,7 +154,7 @@ impl OutstationApplication for RecordingInfo {
     }
 }
 
-/// Feed `request` to the session's receive side, which must yield it, at the time on `clock`
+/// Give the session's reads `request`, which it must hand over as input, at the time on `clock`
 fn read_request<'a, A: OutstationApplication, D: DatabaseAccess>(
     session: &'a mut Session<'_, A, D>,
     clock: &TestClock,
@@ -169,8 +169,7 @@ fn read_request<'a, A: OutstationApplication, D: DatabaseAccess>(
     read_input(session, clock.now(), &frames, request.source.phys).expect("the request")
 }
 
-/// Feed `request` to the session's receive side, and handle it in a single poll without a Tokio
-/// runtime
+/// Give the session's reads `request`, and handle it in a single poll without a Tokio runtime
 fn run_sync_input<A: OutstationApplication, D: DatabaseAccess>(
     session: &mut Session<'_, A, D>,
     clock: &TestClock,
@@ -188,7 +187,7 @@ fn send_expect_fragment<A: OutstationApplication, D: DatabaseAccess>(
 ) -> Vec<u8> {
     let mut fragment = Vec::new();
     loop {
-        let Output::Transmit { tx, .. } = session.poll(clock.now()) else {
+        let Action::Transmit { tx, .. } = session.poll(clock.now()) else {
             panic!("expected staged fragment");
         };
         let (header, data) = response_segment(&tx);
@@ -241,7 +240,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
 
     assert!(matches!(
         session.poll(clock.now()),
-        Output::Wait { deadline: None, .. }
+        Action::Wait { deadline: None, .. }
     ));
 
     // READ class 1 (g60v2, qualifier 0x06), seq 0 -> stages a response requiring confirm.
@@ -250,7 +249,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
 
     // Drop `Transmit` without calling `sent` (a write that never completed, without `reset`).
     let first = {
-        let Output::Transmit { tx, .. } = session.poll(clock.now()) else {
+        let Action::Transmit { tx, .. } = session.poll(clock.now()) else {
             panic!("expected staged response");
         };
         outbound_fragment(&tx)
@@ -274,7 +273,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
     // The next `poll` offers the same response. Its write completes at `t2`, so `sent` arms the
     // deadline from `t2`.
     clock.advance(Duration::from_secs(1));
-    let Output::Transmit { tx, .. } = session.poll(clock.now()) else {
+    let Action::Transmit { tx, .. } = session.poll(clock.now()) else {
         panic!("expected the staged response again");
     };
     assert_eq!(outbound_fragment(&tx), first);
@@ -289,7 +288,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
 
     let expected_deadline = t2.saturating_add(Duration::from_secs(5));
     assert!(
-        matches!(session.poll(clock.now()), Output::Wait { deadline: Some(d), .. } if d == expected_deadline)
+        matches!(session.poll(clock.now()), Action::Wait { deadline: Some(d), .. } if d == expected_deadline)
     );
 }
 
@@ -335,8 +334,8 @@ fn fragment_from(source: FragmentAddr, data: &[u8]) -> Request<'_> {
 // number; frames that go where the core sends unsolicited responses rather than to the master
 // whose request they answer; and a confirm wait entered, or its deadline armed, by a frame other
 // than the last, or a `written` that reports the end of the transmission after another frame. No
-// input can arrive between the frames: input comes only out of the receive side, which `poll`
-// offers only once nothing is staged
+// input can arrive between the frames: input comes only out of a poll, which hands it over only
+// once nothing is staged
 #[test]
 fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_confirm_wait() {
     let clock = TestClock::new();
@@ -361,7 +360,7 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
         vec![InfoEvent::RequestFromIdle(FunctionCode::Read, 0)]
     );
 
-    let Output::Transmit { tx, .. } = session.poll(clock.now()) else {
+    let Action::Transmit { tx, .. } = session.poll(clock.now()) else {
         panic!("expected the first frame");
     };
     let first = offered(&tx);
@@ -369,19 +368,19 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
 
     // the write of the middle frame doesn't complete
     let middle = {
-        let Output::Transmit { tx, .. } = session.poll(clock.now()) else {
+        let Action::Transmit { tx, .. } = session.poll(clock.now()) else {
             panic!("expected the middle frame");
         };
         offered(&tx)
     };
     clock.advance(Duration::from_secs(1));
-    let Output::Transmit { tx, .. } = session.poll(clock.now()) else {
+    let Action::Transmit { tx, .. } = session.poll(clock.now()) else {
         panic!("expected the middle frame again");
     };
     assert_eq!(offered(&tx), middle);
     assert!(commit(tx, clock.now()).is_some());
 
-    let Output::Transmit { tx, .. } = session.poll(clock.now()) else {
+    let Action::Transmit { tx, .. } = session.poll(clock.now()) else {
         panic!("expected the last frame");
     };
     let last = offered(&tx);
@@ -393,7 +392,7 @@ fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_co
     // FIR with sequence 0, sequence 1, FIN with sequence 2
     assert_eq!([first.0[10], middle.0[10], last.0[10]], [0x40, 0x01, 0x82]);
     assert_eq!([first.1, middle.1, last.1], [master.phys; 3]);
-    let Output::Wait { deadline, .. } = session.poll(clock.now()) else {
+    let Action::Wait { deadline, .. } = session.poll(clock.now()) else {
         panic!("expected the confirm wait");
     };
     assert_eq!(
@@ -426,7 +425,7 @@ fn every_frame_of_a_solicited_response_goes_to_the_master_that_asked() {
     let to_asked = (asked.link.raw_value().to_le_bytes().to_vec(), asked.phys);
     // three offers, so a response that restarts fails here instead of running on
     for continues in [true, true, false] {
-        let Output::Transmit { tx, .. } = session.poll(clock.now()) else {
+        let Action::Transmit { tx, .. } = session.poll(clock.now()) else {
             panic!("expected the next frame");
         };
         let (frame, phys) = offered(&tx);
@@ -468,7 +467,7 @@ fn a_session_after_a_dropped_one_drops_its_half_written_transmission_and_has_the
     };
     run_sync_input(&mut session, &clock, fragment_from(master, &READ_CLASS_1));
     clock.advance(Duration::from_secs(5));
-    let Output::Transmit { tx, .. } = session.poll(clock.now()) else {
+    let Action::Transmit { tx, .. } = session.poll(clock.now()) else {
         panic!("expected the first frame");
     };
     assert!(commit(tx, clock.now()).is_some());
@@ -478,7 +477,7 @@ fn a_session_after_a_dropped_one_drops_its_half_written_transmission_and_has_the
     let mut session = core.begin_session(Some(new_master));
 
     // the null unsolicited response to the new master, with the first transport sequence
-    let Output::Transmit { tx, .. } = session.poll(clock.now()) else {
+    let Action::Transmit { tx, .. } = session.poll(clock.now()) else {
         panic!("expected the null unsolicited response");
     };
     let (frame, destination) = offered(&tx);
@@ -540,8 +539,8 @@ fn multi_fragment_continuation_updates_confirm_wait() {
         Some(ConfirmWaitInfo::Solicited(Sequence::new(1)))
     );
 
-    // No input can arrive while the continuation is staged: the receive side that yields input is
-    // offered only once nothing is.
+    // No input can arrive while the continuation is staged: a poll hands input over only once
+    // nothing is.
     let frag1 = send_expect_fragment(&mut session, &clock);
     assert_eq!(&frag1[..4], &[0x61, 0x81, 0x80, 0x00]); // FIR=0, FIN=1, CON=1, seq=1
 
@@ -604,7 +603,7 @@ fn static_final_continuation_fragment_does_not_hold_confirm_wait() {
     assert_eq!(session.confirm_wait_info(), None);
     assert!(matches!(
         session.poll(clock.now()),
-        Output::Wait { deadline: None, .. }
+        Action::Wait { deadline: None, .. }
     ));
 }
 
@@ -616,8 +615,7 @@ impl OutstationApplication for PendingAttrApp {
     }
 }
 
-// Input comes only out of the receive side, which only a poll offers, so the next poll is where an
-// abandoned input is recovered from
+// Input comes only out of a poll, so the next poll is where an abandoned input is recovered from
 #[test]
 fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {
     let clock = TestClock::new();
@@ -702,6 +700,51 @@ fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {
     let recovered_unsol = send_expect_fragment(&mut session, &clock);
     assert_eq!(&recovered_unsol[..4], &[0xF2, 0x82, 0x80, 0x00]);
     assert_eq!(&recovered_unsol[4..], &expected_event_payload);
+}
+
+// catches a poll that decides whether it can hand input over before it recovers from a handler
+// dropped in flight: of two requests read together, the second would stay held while the
+// outstation, idle again, waits with no deadline
+#[test]
+fn a_request_read_with_one_whose_handler_was_dropped_is_handed_over_after_the_recovery() {
+    let clock = TestClock::new();
+    let mut db = new_db();
+    db.with_database(|db| {
+        db.define_attr(
+            AttrProp::writable(),
+            OwnedAttribute::new(
+                AttrSet::Default,
+                246,
+                OwnedAttrValue::VisibleString("init".to_string()),
+            ),
+        )
+        .unwrap();
+    });
+    let mut core = Outstation::new(
+        &base_config(),
+        OutstationTransport::stream(LinkErrorMode::Close),
+        db,
+        PendingAttrApp,
+        clock.monotonic(),
+    );
+    let mut session = core.begin_session(None);
+
+    // a WRITE of g0v246 that suspends in `write_device_attr`, and a DELAY_MEASURE, in one read
+    let write_attr = [0xC0, 0x02, 0, 246, 0x00, 0x00, 0x00, 0x01, 2, b'h', b'i'];
+    let mut seq = TransportSequence::default();
+    let frames = [
+        request_frames(MASTER, OUTSTATION, &mut seq, &write_attr),
+        request_frames(MASTER, OUTSTATION, &mut seq, &[0xC1, 0x17]),
+    ]
+    .concat();
+    {
+        let input = read_input(&mut session, clock.now(), &frames, PhysAddr::NONE)
+            .expect("the first request");
+        let fut = pin!(input.handle(clock.now()));
+        assert!(matches!(poll_once(fut), Poll::Pending));
+    }
+
+    assert!(matches!(session.poll(clock.now()), Action::Input { .. }));
 }
 
 // ---------- generic application ----------

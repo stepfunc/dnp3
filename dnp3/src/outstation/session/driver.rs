@@ -8,13 +8,10 @@
 //! them
 
 use std::future::Future;
-use std::ops::ControlFlow;
 use std::pin::pin;
 use std::sync::Arc;
 
-use dnp3_core::driver::{
-    Input, MonotonicTime, Now, Output, Read, Receive, ReceiveStep, Reply, Transmit,
-};
+use dnp3_core::driver::{Action, Input, MonotonicTime, Now, Read, Transmit};
 use tokio::sync::Notify;
 use tokio::task::coop::consume_budget;
 
@@ -23,7 +20,7 @@ use crate::decode::DecodeLevel;
 use crate::outstation::messages::OutstationMessage;
 use crate::outstation::OutstationApplication;
 use crate::phys::PhysLayer;
-use crate::session::io::{read_into, reply_timed_out, write_frames, write_reply};
+use crate::session::io::{read_into, write_frames};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
@@ -39,19 +36,6 @@ pub(super) struct Driver {
     /// all of it: a level a message changes while a write borrows the core reaches the core at
     /// the next step
     decode_level: DecodeLevel,
-}
-
-/// What ended a wait
-enum Wake<'a, A: OutstationApplication> {
-    /// a handle message, which the step processes
-    Message(OutstationMessage),
-    /// the deadline the core returned, which the next poll runs
-    Deadline,
-    /// a change to the database, a level-triggered hint: the next poll checks whether there are
-    /// unsolicited events to send
-    DatabaseChange,
-    /// input from the receive side, which the step hands to the core
-    Input(Input<'a, Core<A>>),
 }
 
 impl Driver {
@@ -100,10 +84,10 @@ impl Driver {
     /// handled, and return what it resolved to. The session ends when this returns, or is
     /// dropped, after `replaced` drops
     ///
-    /// Writes and waits stay cancellable by `replaced` and by stop messages, while input the
-    /// receive side yields is handled outside the race and always finishes before the session
-    /// switches connections or shuts down. Each step checks for a shutdown before it polls the
-    /// core, and a wait checks again before its receive side hands over input it already holds
+    /// The loop keeps nothing from one step to the next: each step polls the core and does the
+    /// one thing the poll returns. Writes and reads stay cancellable by `replaced` and by stop
+    /// messages, while input the core hands over is handled outside the race and always finishes
+    /// before the session switches connections or shuts down
     pub(super) async fn run<A: OutstationApplication, R, C: Future<Output = R>>(
         &mut self,
         io: &mut PhysLayer,
@@ -121,14 +105,21 @@ impl Driver {
             if let Some(input) = input {
                 input.handle(now(self.clock)).await;
             }
-            // a step can complete without waiting, as when it takes a queued handle message, so
-            // a queue that stays ready would keep other tasks on the worker from running
+            // a step can complete without waiting on anything that spends the budget, as when a
+            // database change ends its read or it returns input whose callbacks are ready, so
+            // steps that keep doing so would keep other tasks on the worker from running
             consume_budget().await;
         }
     }
 
-    /// Poll `session` and do what it asks: write what it offers, or wait and act on what ended the
-    /// wait, returning the input the receive side yielded, if any, for the caller to handle
+    /// Poll `session` and do the one thing it returns: write what it offers, read until
+    /// something ends the read, or return the input it hands over for the caller to handle
+    ///
+    /// A handle message, and with it a shutdown or a disable, is taken where the step writes or
+    /// reads. None is looked for before the poll, so a stop requested while the outstation works,
+    /// from a callback too, takes effect a step later: the poll that follows can run a timer's
+    /// callback, such as a confirm timeout, or hand over input already read. Every piece of the
+    /// outstation's work ends in a write or a read
     async fn step<'a, A: OutstationApplication>(
         &mut self,
         io: &mut PhysLayer,
@@ -137,35 +128,28 @@ impl Driver {
         // the driver owns the decode level, since a message can change it during a write that
         // borrows the core: the core gets its part before each poll
         session.manage().set_decode_level(self.decode_level.core());
-        // polling the core can run its timers' callbacks, such as a confirm timeout, so a
-        // shutdown requested since the last step stops the session first. It's checked inside the
-        // replacement race, so a replacing connection still wins
-        if self.messages.is_shutdown() {
-            return Err(RunError::Stop(StopReason::Shutdown));
-        }
-        let wake = match session.poll(now(self.clock)) {
-            Output::Transmit { tx, .. } => {
-                self.transmit(io, tx).await?;
-                return Ok(None);
+        match session.poll(now(self.clock)) {
+            Action::Transmit { tx, .. } => self.transmit(io, tx).await?,
+            Action::Input { input, .. } => return Ok(Some(input)),
+            Action::Wait { read, deadline, .. } => {
+                // otherwise the next poll runs what was due, processes what was read, or sends
+                // the events
+                if let Some(message) = self.read(io, read, deadline).await? {
+                    self.process(message)?;
+                }
             }
-            Output::Wait {
-                receive, deadline, ..
-            } => self.wait(io, receive, deadline).await?,
-        };
-        match wake {
-            Wake::Message(message) => self.process(message)?,
-            // the next poll runs what was due, or sends the events
-            Wake::Deadline | Wake::DatabaseChange => {}
-            Wake::Input(input) => return Ok(Some(input)),
+            Action::Close { fault, .. } => return Err(fault.into()),
         }
         Ok(None)
     }
 
-    /// Write the transmission whose first bytes `tx` offers. A write can block on a peer that
-    /// stops reading. Biased, so a shutdown or disable already requested writes nothing. Other
+    /// Write the bytes `tx` offers, a link-layer reply or the first frame of a transmission, and
+    /// the frames that follow it. A write can block on a peer that stops reading. Biased: a
+    /// shutdown or disable already requested writes nothing. Only a stop cuts a write short, and
+    /// it ends the connection, so a write cut short is never followed by another. Other
     /// messages are taken while it waits, and a decode level they change applies to the core from
-    /// the next transmission. One race covers all the frames of a transmission, which is cheaper
-    /// than one per frame, and nothing else needs to run between them
+    /// the next poll. One race covers all the frames of a transmission, which is cheaper than one
+    /// per frame, and nothing else needs to run between them
     async fn transmit<A: OutstationApplication>(
         &mut self,
         io: &mut PhysLayer,
@@ -180,75 +164,27 @@ impl Driver {
         }
     }
 
-    /// Wait until a handle message, the deadline, a database change or input from the receive
-    /// token `receive` ends the wait, and return which. A message already queued, a requested
-    /// shutdown and a deadline already passed go before anything the receive side holds, such as
-    /// input buffered behind the input just handled. The deadline check matters only if the clock
-    /// moved since the poll
-    async fn wait<'a, A: OutstationApplication>(
+    /// Read into the space `read` lends and tell the core what was read, unless a handle message,
+    /// and with it a shutdown, or the deadline comes first. Returns the message for the step to
+    /// process, or nothing after a read, the deadline or a database change. Biased: a message,
+    /// then the deadline, then the read, then a database change, which ends the read only when
+    /// nothing else is ready. A dropped read loses nothing: what was read stays in the core
+    async fn read<A: OutstationApplication>(
         &mut self,
         io: &mut PhysLayer,
-        mut receive: Receive<'a, Core<A>>,
+        read: Read<'_, Core<A>>,
         deadline: Option<MonotonicTime>,
-    ) -> Result<Wake<'a, A>, RunError> {
-        if let Some(message) = self.messages.try_receive()? {
-            return Ok(Wake::Message(message));
-        }
-        if self.clock.has_passed(deadline) {
-            return Ok(Wake::Deadline);
-        }
-        loop {
-            receive = match receive.step() {
-                ReceiveStep::Reply { reply, .. } => self.reply(io, reply, deadline).await?,
-                ReceiveStep::Read { read, .. } => match self.read(io, read, deadline).await? {
-                    ControlFlow::Continue(receive) => receive,
-                    ControlFlow::Break(wake) => return Ok(wake),
-                },
-                ReceiveStep::Input { input, .. } => return Ok(Wake::Input(input)),
-                ReceiveStep::Close { fault, .. } => return Err(fault.into()),
-            };
-        }
-    }
-
-    /// Read into the space `read` lends, continuing with the receive token after the bytes read,
-    /// unless a handle message, and with it a shutdown, or the deadline comes first and ends the
-    /// wait. Biased: a message, then the deadline, then the read, then a database change, which
-    /// ends the wait only when nothing else is ready. A dropped read loses nothing: what was read
-    /// stays in the core
-    async fn read<'a, A: OutstationApplication>(
-        &mut self,
-        io: &mut PhysLayer,
-        read: Read<'a, Core<A>>,
-        deadline: Option<MonotonicTime>,
-    ) -> Result<ControlFlow<Wake<'a, A>, Receive<'a, Core<A>>>, RunError> {
+    ) -> Result<Option<OutstationMessage>, RunError> {
         tokio::select! {
             biased;
-            res = self.messages.receive() => Ok(ControlFlow::Break(Wake::Message(res?))),
-            _ = self.clock.sleep_until(deadline) => Ok(ControlFlow::Break(Wake::Deadline)),
-            res = read_into(io, self.decode_level.physical, read) => Ok(ControlFlow::Continue(res?)),
-            _ = self.database_changes.notified() => Ok(ControlFlow::Break(Wake::DatabaseChange)),
-        }
-    }
-
-    /// Write the link-layer reply `reply` holds, returning the receive token it continues. A reply
-    /// is finished before anything else: only a stop, a replacing connection (the caller's race),
-    /// or its wait's deadline ends the write, and each ends the connection, so a write cut short is
-    /// never followed by another. Other messages are taken while it waits. The write goes before
-    /// the deadline, so a deadline that passed while reading doesn't end a connection whose reply
-    /// completes at once
-    async fn reply<'a, A: OutstationApplication>(
-        &mut self,
-        io: &mut PhysLayer,
-        reply: Reply<'a, Core<A>>,
-        deadline: Option<MonotonicTime>,
-    ) -> Result<Receive<'a, Core<A>>, RunError> {
-        let physical = self.decode_level.physical;
-        let clock = self.clock;
-        tokio::select! {
-            biased;
-            stop = self.wait_for_stop() => Err(stop.into()),
-            res = write_reply(io, physical, reply) => Ok(res?),
-            _ = clock.sleep_until(deadline) => Err(reply_timed_out()),
+            res = self.messages.receive() => Ok(Some(res?)),
+            _ = self.clock.sleep_until(deadline) => Ok(None),
+            res = read_into(io, self.decode_level.physical, read) => {
+                res?;
+                Ok(None)
+            }
+            // a level-triggered hint: the next poll checks whether there are events to send
+            _ = self.database_changes.notified() => Ok(None),
         }
     }
 

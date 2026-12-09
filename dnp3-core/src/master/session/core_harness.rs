@@ -19,9 +19,8 @@
 //! The core transmits link frames, which the harness collects into the addressed application
 //! fragment, or link status request, each transmission carries: the test sees one for each
 //! transmission. The test hands the core response fragments and link status replies, which the
-//! harness frames as the outstation would and feeds the core's receive side. Only
-//! [`write_transmission`], which collects transmissions, and [`read_input`], which feeds input,
-//! know how the core transmits and receives.
+//! harness frames as the outstation would and gives the core's reads. Its steps run one I/O loop,
+//! which polls the session and does the one thing each poll returns.
 //!
 //! Time is a test clock that starts at zero and moves only when a test advances it. The harness
 //! reads it afresh for every call into the core, and polls the core only at the deadlines the core
@@ -39,13 +38,12 @@
 //!
 //! [`POLLS_PER_INSTANT`]: crate::util::test_support::POLLS_PER_INSTANT
 
-use crate::driver::token::{commit, CoreOps};
 use crate::link::LinkErrorMode;
 use crate::master::AssociationError;
 use crate::master::EmptyResponseFunction;
+use crate::master::MasterSetup;
 use crate::master::OpenMode;
 use crate::master::PollError;
-use crate::master::StreamMasterSetup;
 use alloc::collections::VecDeque;
 use core::pin::pin;
 use core::time::Duration;
@@ -53,7 +51,7 @@ use core::time::Duration;
 use super::core::{Master, Session};
 use crate::app::{BufferSize, Period, Permissions, Sequence, Timeout, Timestamp};
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
-use crate::driver::token::{Input, Output, Transmit};
+use crate::driver::token::{Action, Input, Transmit};
 use crate::driver::PhysAddr;
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::{ControlField, Header};
@@ -82,7 +80,7 @@ use crate::util::clock::{MonotonicTime, Now};
 use crate::util::div_ceil;
 use crate::util::end::EndReason;
 use crate::util::test_support::{
-    feed, feed_raw, poll_once, FrameCollector, Progress, Sent, WallClockBound,
+    feed, fill, is_reply, poll_once, FrameCollector, Progress, Sent, WallClockBound,
 };
 
 /// The address of the association's outstation
@@ -190,10 +188,10 @@ impl TestMaster {
         let read_events = app.read_events();
         let assoc_events = app.assoc_events();
         let start = at(Duration::ZERO).monotonic;
-        let mut core = stream_master(&master, start);
+        let mut core = stream_master(&master);
         core.manage().set_decode_level(DECODE_LEVEL);
         core.manage()
-            .add_association(OUTSTATION, None, config, app, start)
+            .add_association(OUTSTATION, PhysAddr::NONE, config, app, start)
             .unwrap();
         Self {
             core,
@@ -296,7 +294,7 @@ impl<'a> MasterHarness<'a> {
         let (address, now) = (self.address, self.now());
         let session = self.session();
         let _admission = session.operate_no_ack(address, headers, done);
-        let Output::Transmit { .. } = session.poll(now) else {
+        let Action::Transmit { .. } = session.poll(now) else {
             panic!("expected the command");
         };
         slot
@@ -306,7 +304,7 @@ impl<'a> MasterHarness<'a> {
     /// loop whose write was cut short before its first byte, returning the frame it offered
     pub(crate) fn offer_unwritten(&mut self) -> Vec<u8> {
         let now = self.now();
-        let Output::Transmit { tx, .. } = self.session().poll(now) else {
+        let Action::Transmit { tx, .. } = self.session().poll(now) else {
             panic!("expected a transmission");
         };
         tx.chunk().bytes.to_vec()
@@ -326,7 +324,8 @@ impl<'a> MasterHarness<'a> {
         drop(session.manage().remove_association(address));
         let added = session
             .manage()
-            .add_association(address, None, config, app, now);
+            .add_association(address, PhysAddr::NONE, config, app, now)
+            .map(|_| ());
         assert_eq!(added, Ok(()));
         self.run_until_idle(&mut Progress::new("replace_association"));
     }
@@ -502,8 +501,7 @@ impl<'a> MasterHarness<'a> {
 
     /// Demand the poll with `id`, then run the core until it waits
     pub(crate) fn demand_poll(&mut self, id: PollId) {
-        let now = self.now().monotonic;
-        self.session().manage().demand_poll(id, now).unwrap();
+        self.session().manage().demand_poll(id).unwrap();
         self.run_until_idle(&mut Progress::new("demand_poll"));
     }
 
@@ -527,7 +525,8 @@ impl<'a> MasterHarness<'a> {
         let added = self
             .session()
             .manage()
-            .add_association(address, None, config, app, now);
+            .add_association(address, PhysAddr::NONE, config, app, now)
+            .map(|_| ());
         self.run_until_idle(&mut Progress::new("add_association"));
         added
     }
@@ -601,14 +600,8 @@ impl<'a> MasterHarness<'a> {
     ) {
         let frames = response_frames(source, &mut self.seq, response);
         let now = self.now();
-        let Output::Wait { receive, .. } = self.session().poll(now) else {
-            panic!("the master had something to send before the response arrived");
-        };
-        let mut replies = Vec::new();
-        let (input, rest) = feed_raw(receive, &frames, PhysAddr::NONE, &mut replies)
-            .unwrap_or_else(|fault| panic!("the core closed the session: {fault}"));
-        assert_eq!((replies.as_slice(), rest), ([].as_slice(), [].as_slice()));
-        let mut future = pin!(input.expect("the response").handle(now));
+        let input = feed(self.session(), now, &frames, PhysAddr::NONE).expect("the response");
+        let mut future = pin!(input.handle(now));
         assert!(poll_once(future.as_mut()).is_ready());
     }
 
@@ -618,10 +611,9 @@ impl<'a> MasterHarness<'a> {
         self.receive(&link_status_from(source));
     }
 
-    /// Feed the core's receive side `bytes` read from `source`, as many at a time as it lends space
-    /// for, writing each link-layer reply it owes, handling each input they complete and running
-    /// the core until it waits after each, until the receive side asks for fresh bytes with all of
-    /// them read. Returns each reply with where it went. Unlike the other steps, the bytes need not
+    /// Give the core's reads `bytes` from `source`, as many at a time as it lends space for,
+    /// writing each link-layer reply it owes and handling each input they complete, until the
+    /// core waits with all of them read. Returns each reply with where it went. Unlike the other steps, the bytes need not
     /// complete a fragment, nor come from the association's outstation
     pub(crate) fn receive_raw(
         &mut self,
@@ -635,7 +627,7 @@ impl<'a> MasterHarness<'a> {
     /// completed
     fn feed_bytes(
         &mut self,
-        mut bytes: &[u8],
+        bytes: &[u8],
         source: PhysAddr,
         step: &'static str,
     ) -> (Vec<(Vec<u8>, PhysAddr)>, usize) {
@@ -646,32 +638,7 @@ impl<'a> MasterHarness<'a> {
             None,
             "examine what the master sent before it receives a response"
         );
-        let mut progress = Progress::new(step);
-        let mut replies = Vec::new();
-        let mut inputs = 0_usize;
-        loop {
-            let now = self.now();
-            progress.poll_at(now.monotonic);
-            let Output::Wait { receive, .. } = self.session().poll(now) else {
-                panic!("the master had something to send before the bytes arrived");
-            };
-            let (input, rest) = feed_raw(receive, bytes, source, &mut replies)
-                .unwrap_or_else(|fault| panic!("the core closed the session: {fault}"));
-            let Some(input) = input else {
-                self.run_until_idle(&mut progress);
-                return (replies, inputs);
-            };
-            inputs = inputs.saturating_add(1);
-            {
-                let mut future = pin!(input.handle(now));
-                while poll_once(future.as_mut()).is_pending() {
-                    progress.poll_at(now.monotonic);
-                }
-            }
-            self.run_until_idle(&mut progress);
-            // the receive side may still hold frames it read with the input's
-            bytes = rest;
-        }
+        self.io_loop(bytes, source, &mut Progress::new(step))
     }
 
     /// Log at `level` from now on
@@ -679,7 +646,7 @@ impl<'a> MasterHarness<'a> {
         self.session().manage().set_decode_level(level);
     }
 
-    /// Feed the core's receive side the link frames `frames`, which must complete input and owe no
+    /// Give the core's reads the link frames `frames`, which must complete input and owe no
     /// link-layer reply, handling the input and running the core until it waits
     fn receive(&mut self, frames: &[u8]) {
         let (replies, inputs) = self.feed_bytes(frames, PhysAddr::NONE, "input");
@@ -741,29 +708,80 @@ impl<'a> MasterHarness<'a> {
     /// the time on the clock then, until the core waits for a deadline not yet due, or none.
     /// Without a session, there is nothing to poll or wait for
     fn run_until_idle(&mut self, progress: &mut Progress) {
+        let (replies, inputs) = self.io_loop(&[], PhysAddr::NONE, progress);
+        assert_eq!(
+            (replies.as_slice(), inputs),
+            ([].as_slice(), 0),
+            "the master held frames it hadn't processed"
+        );
+    }
+
+    /// The I/O loop: poll the session and do the one thing it returns, until the core waits, with
+    /// every byte of `bytes` read, for a deadline not yet due, or none. A read takes as many of
+    /// `bytes`, from `source`, as the core lends space for. A link-layer reply is written and
+    /// returned with where it went, and input is handled and counted. A transmission is recorded
+    /// with each of its frames reported written at the time on the clock then; one that comes
+    /// before the first of `bytes` is read fails the step, since it would look like one sent
+    /// after them. Without a session, there is nothing to poll or wait for
+    fn io_loop(
+        &mut self,
+        mut bytes: &[u8],
+        source: PhysAddr,
+        progress: &mut Progress,
+    ) -> (Vec<(Vec<u8>, PhysAddr)>, usize) {
+        // whether the core may act on its own: once it has read some of the bytes, if any
+        let mut free = bytes.is_empty();
+        let mut replies = Vec::new();
+        let mut inputs = 0_usize;
         loop {
             let now = self.now();
             let Some(session) = &mut self.session else {
                 self.deadline = None;
-                return;
+                return (replies, inputs);
             };
-            progress.poll_at(now.monotonic);
             match session.poll(now) {
-                Output::Wait { deadline, .. } => {
-                    if Progress::waits(deadline, now.monotonic) {
-                        self.deadline = deadline;
-                        return;
+                Action::Wait { read, deadline, .. } => {
+                    if bytes.is_empty() {
+                        progress.poll_at(now.monotonic);
+                        if Progress::waits(deadline, now.monotonic) {
+                            self.deadline = deadline;
+                            return (replies, inputs);
+                        }
+                    } else {
+                        let count = fill(read, bytes, source);
+                        bytes = bytes.get(count..).unwrap_or_default();
+                        free = true;
                     }
                 }
-                Output::Repoll { .. } => {}
-                Output::Transmit { tx, .. } => {
-                    let (to, sent) = write_transmission(tx, now);
-                    self.sent.push_back(Transmission {
-                        to,
-                        at: self.elapsed(),
-                        sent,
-                    });
+                Action::Transmit { tx, .. } => {
+                    let chunk = tx.chunk();
+                    if is_reply(chunk.bytes()) {
+                        replies.push((chunk.bytes().to_vec(), chunk.destination()));
+                        assert!(tx.written(now).is_none(), "a reply ends its write");
+                    } else {
+                        assert!(
+                            free,
+                            "the master had something to send before the bytes arrived"
+                        );
+                        progress.poll_at(now.monotonic);
+                        let (to, sent) = write_transmission(tx, now);
+                        self.sent.push_back(Transmission {
+                            to,
+                            at: *self.elapsed,
+                            sent,
+                        });
+                    }
                 }
+                Action::Input { input, .. } => {
+                    // counted, so input that stays ready after it's handled fails the step
+                    progress.poll_at(now.monotonic);
+                    inputs = inputs.saturating_add(1);
+                    let mut future = pin!(input.handle(now));
+                    while poll_once(future.as_mut()).is_pending() {
+                        progress.poll_at(now.monotonic);
+                    }
+                }
+                Action::Close { fault, .. } => panic!("the core closed the session: {fault}"),
             }
         }
     }
@@ -860,13 +878,11 @@ impl<'a> MasterHarness<'a> {
     }
 }
 
-/// A master on a stream with `config`, closing on a malformed frame, built at `now` with no
-/// associations
+/// A master on a stream with `config`, closing on a malformed frame, with no associations
 pub(super) fn stream_master<A: MasterApplication, S: Completions>(
     config: &MasterConfig,
-    now: MonotonicTime,
 ) -> Master<A, S> {
-    Master::stream(config, StreamMasterSetup::new(), LinkErrorMode::Close, now)
+    Master::stream(config, MasterSetup::new(), LinkErrorMode::Close)
 }
 
 /// The link frames that carry `fragment` from the outstation at `source` to the master, numbered
@@ -896,17 +912,14 @@ pub(crate) fn link_status_request_from(source: EndpointAddress) -> Vec<u8> {
     test_data::header_only(Header::new(control, MASTER.wrap(), source.wrap()))
 }
 
-/// Poll `session` at `now`, which must have nothing to send, and feed its receive side `bytes`,
-/// read from a stream, until it yields input or has read them all without any
+/// Poll `session` at `now`, which must have nothing to send, giving its reads `bytes` from a
+/// stream, until it has input or has read them all without any
 pub(super) fn read_input<'a, A: MasterApplication, S: Completions>(
     session: &'a mut Session<'_, A, S>,
     now: Now,
     bytes: &[u8],
 ) -> Option<Input<'a, Master<A, S>>> {
-    let Output::Wait { receive, .. } = session.poll(now) else {
-        panic!("the master had something to send before the bytes arrived");
-    };
-    feed(receive, bytes, PhysAddr::NONE)
+    feed(session, now, bytes, PhysAddr::NONE)
 }
 
 /// Write each frame of the transmission whose first frame `tx` offers at `now`, polling the core
@@ -927,13 +940,11 @@ pub(super) fn write_transmission<A: MasterApplication, S: Completions>(
     let mut frames = FrameCollector::new(LinkRole::Master, most);
     loop {
         let frame = tx.chunk().bytes.to_vec();
-        let core = commit(tx, now);
-        if let Some(transmission) = frames.collect(&frame, core.is_none()) {
+        let next = tx.written(now);
+        if let Some(transmission) = frames.collect(&frame, next.is_none()) {
             return transmission;
         }
-        // what `Transmit::written` does, checking that the core keeps offering frames
-        let Some(Output::Transmit { tx: next, .. }) = core.map(|core| CoreOps::poll(core, now))
-        else {
+        let Some(next) = next else {
             panic!("the master stopped offering frames with a transmission partly written");
         };
         tx = next;

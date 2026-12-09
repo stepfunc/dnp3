@@ -1165,7 +1165,6 @@ impl From<AssociationError> for ffi::ParamError {
         match error.kind() {
             AssociationErrorKind::Shutdown => Self::AlreadyShutdown,
             AssociationErrorKind::DuplicateAddress => Self::AssociationDuplicateAddress,
-            AssociationErrorKind::WrongDestination => Self::InvalidSocketAddress,
             // a kind added before the bindings have a value for it
             _ => Self::NoSupport,
         }

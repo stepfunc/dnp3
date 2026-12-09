@@ -6,12 +6,11 @@
 
 //! Test support shared across the crate: the configuration every property runs with
 //! ([`proptest_config`]), the wall-clock bound of a synchronous test ([`WallClockBound`]), the poll
-//! budget of a synchronous core harness ([`Progress`]), how it feeds a core's receive side
+//! budget of a synchronous core harness ([`Progress`]), how it gives a core's reads their bytes
 //! ([`feed`]) and collects what the core sends ([`FrameCollector`], [`Sent`]), table rows that name
 //! themselves when they fail ([`named_case`]), polling a future once, link frames and outstation
 //! configurations
 
-use crate::driver::token::Core;
 use alloc::sync::Arc;
 use core::fmt::{Debug, Display};
 use core::future::Future;
@@ -22,13 +21,15 @@ use std::io::Write;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::driver::token::{Input, Receive, ReceiveStep};
+use crate::driver::token::{Action, Core, Input, Read};
 use crate::driver::PhysAddr;
 use crate::link::constant::LINK_HEADER_LENGTH;
-use crate::link::error::LinkFault;
 use crate::link::{test_data, EndpointAddress, LinkRole};
-use crate::outstation::OutstationApplication;
-use crate::util::clock::MonotonicTime;
+use crate::master::completion::Completions;
+use crate::master::{self, Master, MasterApplication};
+use crate::outstation::database::DatabaseAccess;
+use crate::outstation::{self, Outstation, OutstationApplication};
+use crate::util::clock::{MonotonicTime, Now};
 
 /// request link status from outstation 1024 to master 1, and the master's reply
 pub(crate) const OUTSTATION_REQUEST: [u8; 10] =
@@ -184,57 +185,68 @@ impl Progress {
     }
 }
 
-/// Feed the receive token `receive` the bytes `bytes`, read from `source` as many at a time as it
-/// lends space for, until it yields input or has read them all without any. Fails if the core
-/// replies to them, closes the session or yields input before reading them all
-pub(crate) fn feed<'a, C: Core>(
-    receive: Receive<'a, C>,
-    bytes: &[u8],
-    source: PhysAddr,
-) -> Option<Input<'a, C>> {
-    let mut replies = Vec::new();
-    let (input, rest) = feed_raw(receive, bytes, source, &mut replies)
-        .unwrap_or_else(|fault| panic!("the core closed the session: {fault}"));
-    assert_eq!(replies, [], "unexpected link-layer reply");
-    assert_eq!(rest, [], "the core yielded input before reading every byte");
-    input
+/// A master's or outstation's session, to the helpers that poll either
+pub(crate) trait PollSession<C: Core> {
+    /// The session's `poll`
+    fn poll(&mut self, now: Now) -> Action<'_, C>;
 }
 
-/// Feed the receive token `receive` the raw bytes `bytes`, read from `source` as many at a time as
-/// it lends space for, writing each link-layer reply it owes, which `replies` records with where it
-/// goes, until it yields input or asks for fresh bytes once it has read them all. Returns the
-/// input, if any, and the bytes it hasn't read yet: a caller that handles the input feeds the
-/// rest, even none, to the next receive token, which may still hold frames it read. A malformed
-/// frame the core closes the session on returns its fault.
-pub(crate) fn feed_raw<'a, 'b, C: Core>(
-    mut receive: Receive<'a, C>,
-    mut bytes: &'b [u8],
+impl<A: MasterApplication, S: Completions> PollSession<Master<A, S>> for master::Session<'_, A, S> {
+    fn poll(&mut self, now: Now) -> Action<'_, Master<A, S>> {
+        master::Session::poll(self, now)
+    }
+}
+
+impl<A: OutstationApplication, D: DatabaseAccess> PollSession<Outstation<A, D>>
+    for outstation::Session<'_, A, D>
+{
+    fn poll(&mut self, now: Now) -> Action<'_, Outstation<A, D>> {
+        outstation::Session::poll(self, now)
+    }
+}
+
+/// Whether `frame`, which a core offered to write, is a link-layer reply: a frame without user
+/// data from a secondary station, whose control field has PRM clear. What a core initiates comes
+/// from a primary station.
+pub(crate) fn is_reply(frame: &[u8]) -> bool {
+    frame.len() == LINK_HEADER_LENGTH && frame[3] & 0x40 == 0
+}
+
+/// Copy into the space `read` lends as many of `bytes` as fit, and report them read from
+/// `source`. Returns how many were read
+pub(crate) fn fill<C: Core>(mut read: Read<'_, C>, bytes: &[u8], source: PhysAddr) -> usize {
+    let count = read
+        .space()
+        .iter_mut()
+        .zip(bytes)
+        .map(|(dest, src)| *dest = *src)
+        .count();
+    read.received(count, source);
+    count
+}
+
+/// Poll `session` at `now`, giving its reads `bytes` from `source`, as many at a time as it lends
+/// space for, until it has input, which it returns, or asks for fresh bytes with all of them
+/// read. Fails if the core has anything to write, a link-layer reply included, closes the
+/// session, or has input before it read every byte
+pub(crate) fn feed<'a, C: Core, S: PollSession<C>>(
+    session: &'a mut S,
+    now: Now,
+    mut bytes: &[u8],
     source: PhysAddr,
-    replies: &mut Vec<(Vec<u8>, PhysAddr)>,
-) -> Result<(Option<Input<'a, C>>, &'b [u8]), LinkFault> {
-    loop {
-        receive = match receive.step() {
-            ReceiveStep::Read { mut read, .. } => {
-                if bytes.is_empty() {
-                    return Ok((None, bytes));
-                }
-                let count = read
-                    .space()
-                    .iter_mut()
-                    .zip(bytes)
-                    .map(|(dest, src)| *dest = *src)
-                    .count();
-                bytes = bytes.get(count..).unwrap_or_default();
-                read.received(count, source)
-            }
-            ReceiveStep::Input { input, .. } => return Ok((Some(input), bytes)),
-            ReceiveStep::Reply { reply, .. } => {
-                let chunk = reply.chunk();
-                replies.push((chunk.bytes().to_vec(), chunk.destination()));
-                reply.written()
-            }
-            ReceiveStep::Close { fault, .. } => return Err(fault),
-        };
+) -> Option<Input<'a, C>> {
+    while let Action::Wait { read, .. } = session.poll(now) {
+        if bytes.is_empty() {
+            return None;
+        }
+        let count = fill(read, bytes, source);
+        bytes = bytes.get(count..).unwrap_or_default();
+    }
+    assert_eq!(bytes, [], "the core stopped reading before every byte");
+    // dropping what ended the reads changed nothing, so the core offers it again
+    match session.poll(now) {
+        Action::Input { input, .. } => Some(input),
+        action => panic!("the bytes gave the core something other than input: {action:?}"),
     }
 }
 

@@ -51,9 +51,12 @@ pub(crate) fn association<A: MasterApplication, S: Completions>(
     config: AssociationConfig,
     app: A,
 ) -> Association<A, S> {
-    let mut association = Association::new(fragment_addr(link), config, app);
-    association.start(MonotonicTime::from_elapsed(Duration::ZERO));
-    association
+    Association::new(
+        fragment_addr(link),
+        config,
+        app,
+        MonotonicTime::from_elapsed(Duration::ZERO),
+    )
 }
 
 /// Completions for tests that run the master without Tokio: each result goes to a closure the
