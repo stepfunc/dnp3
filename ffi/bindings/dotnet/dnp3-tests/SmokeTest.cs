@@ -195,6 +195,10 @@ namespace dnp3_tests
                     new OutstationConfig(OutstationAddress, MasterAddress),
                     new DatabaseConfig(EventBufferConfig.NoEvents())
                 );
+                // a write timeout is from 1 millisecond to 1 hour
+                var refused = Assert.ThrowsException<ParamException>(() => builder.SetWriteTimeout(TimeSpan.Zero));
+                Assert.AreEqual(ParamError.InvalidTimeout, refused.error);
+                builder.SetWriteTimeout(TimeSpan.FromSeconds(10));
                 builder.Database(db =>
                 {
                     var online = new Flags(Flag.Online);
@@ -203,7 +207,7 @@ namespace dnp3_tests
                     db.UpdateBinaryInput(new BinaryInput(0, true, online, Timestamp.InvalidTimestamp()), UpdateOptions.DetectEvent());
                     db.UpdateAnalogInput(new AnalogInput(0, 42.0, online, Timestamp.InvalidTimestamp()), UpdateOptions.DetectEvent());
                 });
-                server.StartOutstation(
+                var outstation = server.StartOutstation(
                     builder,
                     AddressFilter.Any(),
                     dnp3.functional.ConnectionStateListener.create(state => { }),
@@ -211,6 +215,8 @@ namespace dnp3_tests
                     new OutstationInformation(),
                     controlHandler
                 );
+                // an outstation starts disabled
+                outstation.Enable();
                 // the started outstation took the builder: what's left only reports that it was consumed
                 var consumed = Assert.ThrowsException<ParamException>(() => builder.Database(db => { }));
                 Assert.AreEqual(ParamError.Consumed, consumed.error);
@@ -222,7 +228,9 @@ namespace dnp3_tests
                 {
                     if (state == ClientState.Connected) connected.TrySetResult(true);
                 }));
-                var channel = MasterChannel.StartTcpClient(runtime, new MasterChannelConfig(MasterAddress), client);
+                var channelConfig = new MasterChannelConfig(MasterAddress);
+                channelConfig.SetWriteTimeout(TimeSpan.FromSeconds(10));
+                var channel = MasterChannel.StartTcpClient(runtime, channelConfig, client);
                 // the channel took the client: what's left only reports that it was consumed
                 var clientConsumed = Assert.ThrowsException<ParamException>(() => client.SetNoDelay(false));
                 Assert.AreEqual(ParamError.Consumed, clientConsumed.error);

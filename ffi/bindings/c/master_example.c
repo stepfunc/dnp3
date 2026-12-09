@@ -313,12 +313,8 @@ int run_channel(dnp3_master_channel_t *channel, dnp3_association_id_t associatio
         return EXIT_FAILURE;
     }
 
-    // enable communications
-    err = dnp3_master_channel_enable(channel);
-    if (err) {
-        printf("unable to enable channel: %s\n", dnp3_param_error_to_string(err));
-        return EXIT_FAILURE;
-    }
+    // a master starts disabled: enable communications
+    dnp3_master_channel_enable(channel);
 
     print_help();
 
@@ -342,10 +338,12 @@ int run_channel(dnp3_master_channel_t *channel, dnp3_association_id_t associatio
 void run_command(dnp3_master_channel_t *channel, dnp3_association_id_t association_id, dnp3_poll_id_t poll_id, const char *cmd)
 {
     if (strcmp(cmd, "enable") == 0) {
-        print_outcome("enable", dnp3_master_channel_enable(channel), "success");
+        dnp3_master_channel_enable(channel);
+        printf("enable: success\n");
     }
     else if (strcmp(cmd, "disable") == 0) {
-        print_outcome("disable", dnp3_master_channel_disable(channel), "success");
+        dnp3_master_channel_disable(channel);
+        printf("disable: success\n");
     }
     else if (strcmp(cmd, "dln") == 0) {
         print_outcome("dln", dnp3_master_channel_set_decode_level(channel, dnp3_decode_level_nothing()), "success");

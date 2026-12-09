@@ -102,8 +102,6 @@ class ExampleOutstation
             new ExampleControlHandler()
         );
 
-        // a TCP client outstation starts disabled: enable it to start connecting
-        outstation.Enable();
         RunOutstation(outstation);
     }
 
@@ -290,6 +288,9 @@ class ExampleOutstation
     // run the same logic regardless of the connection type
     private static void RunOutstation(Outstation outstation)
     {
+        // an outstation starts disabled, whatever it runs on: let it communicate
+        outstation.Enable();
+
         var binaryInputValue = false;
         var doubleBitBinaryInputValue = DoubleBit.DeterminedOff;
         var binaryOutputStatusValue = false;

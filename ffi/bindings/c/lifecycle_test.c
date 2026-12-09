@@ -315,7 +315,18 @@ static dnp3_param_error_t create_outstation_server(dnp3_runtime_t *runtime, cons
                                                   outstation);
     dnp3_outstation_builder_destroy(builder);
     dnp3_address_filter_destroy(filter);
+    if (!err) {
+        // an outstation starts disabled
+        dnp3_outstation_enable(*outstation);
+    }
     return err;
+}
+
+// enable `channel`, which starts disabled; true, so it reads in a chain of checks
+static bool enable_master(dnp3_master_channel_t *channel)
+{
+    dnp3_master_channel_enable(channel);
+    return true;
 }
 
 static dnp3_param_error_t create_master_with_config(dnp3_runtime_t *runtime, const char *endpoint, state_t *state,
@@ -424,8 +435,10 @@ static bool server_closes_the_connection(dnp3_connection_handler_t handler, cons
         dnp3_tcp_client_destroy(client);
         dnp3_endpoint_list_destroy(endpoints);
     }
-    ok = ok && check_param(dnp3_outstation_enable(outstation), DNP3_PARAM_ERROR_OK, "enable the outstation") &&
-         wait_for(&state, &is_connected, "the outstation to connect") &&
+    if (ok) {
+        dnp3_outstation_enable(outstation);
+    }
+    ok = ok && wait_for(&state, &is_connected, "the outstation to connect") &&
          wait_for(&state, &is_disconnected_after_connect, "the server to close the connection");
     if (handler.accept_with_link_id) {
         lock(&state);
@@ -473,7 +486,7 @@ static bool destroying_a_channel_stops_it_and_fails_queued_requests(void)
               check_param(dnp3_outstation_server_bind(server), DNP3_PARAM_ERROR_OK, "bind the server") &&
               check_param(create_master(runtime, "127.0.0.1:20145", &state, read_handler, &state.channel, &association),
                           DNP3_PARAM_ERROR_OK, "create the master") &&
-              check_param(dnp3_master_channel_enable(state.channel), DNP3_PARAM_ERROR_OK, "enable the master") &&
+              enable_master(state.channel) &&
               wait_for(&state, &is_connected, "the master to connect") &&
               // the master's task is held in the read handler, so the second read waits behind it
               check_param(start_read(state.channel, association, &state), DNP3_PARAM_ERROR_OK, "start the first read") &&
@@ -525,7 +538,7 @@ static bool destroying_a_server_owned_wrapper_leaves_the_outstation_running(void
 
     ok = ok && check_param(create_master(runtime, "127.0.0.1:20142", &state, read_handler, &channel, &association), DNP3_PARAM_ERROR_OK,
                            "create the master") &&
-         check_param(dnp3_master_channel_enable(channel), DNP3_PARAM_ERROR_OK, "enable the master") &&
+         enable_master(channel) &&
          wait_for(&state, &is_connected, "the master to connect") &&
          check_param(start_read(channel, association, &state), DNP3_PARAM_ERROR_OK, "start the read") &&
          wait_for(&state, &is_read_done, "the read");
@@ -561,7 +574,7 @@ static bool shutdown_overlaps_a_call_in_progress(void)
               check_param(dnp3_outstation_server_bind(server), DNP3_PARAM_ERROR_OK, "bind the server") &&
               check_param(create_master(runtime, "127.0.0.1:20143", &state, read_handler, &state.channel, &association),
                           DNP3_PARAM_ERROR_OK, "create the master") &&
-              check_param(dnp3_master_channel_enable(state.channel), DNP3_PARAM_ERROR_OK, "enable the master") &&
+              enable_master(state.channel) &&
               wait_for(&state, &is_connected, "the master to connect") &&
               // the master's task is held in the read handler
               check_param(start_read(state.channel, association, &state), DNP3_PARAM_ERROR_OK, "start the read") &&
@@ -578,7 +591,11 @@ static bool shutdown_overlaps_a_call_in_progress(void)
         // queued behind the read that the handler is holding
         sleep_ms(200);
         dnp3_master_channel_shutdown(state.channel);
-        ok = check_param(dnp3_master_channel_enable(state.channel), DNP3_PARAM_ERROR_ALREADY_SHUTDOWN, "enable after shutdown");
+        ok = check_param(dnp3_master_channel_set_decode_level(state.channel, dnp3_decode_level_nothing()),
+                         DNP3_PARAM_ERROR_ALREADY_SHUTDOWN, "a call after shutdown");
+        // enabling and disabling never fail: after a shutdown they do nothing
+        dnp3_master_channel_enable(state.channel);
+        dnp3_master_channel_disable(state.channel);
         dnp3_master_channel_shutdown(state.channel);
     }
 
@@ -639,7 +656,7 @@ static bool a_full_request_queue_refuses_the_request(void)
               check_param(dnp3_outstation_server_bind(server), DNP3_PARAM_ERROR_OK, "bind the server") &&
               check_param(create_master_with_config(runtime, "127.0.0.1:20147", &state, config, read_handler, &channel, &association),
                           DNP3_PARAM_ERROR_OK, "create the master") &&
-              check_param(dnp3_master_channel_enable(channel), DNP3_PARAM_ERROR_OK, "enable the master") &&
+              enable_master(channel) &&
               wait_for(&state, &is_connected, "the master to connect") &&
               // the master's task is held in the read handler, so it takes nothing from its queue
               check_param(start_read(channel, association, &state), DNP3_PARAM_ERROR_OK, "start the held read") &&

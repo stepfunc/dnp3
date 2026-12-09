@@ -12,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import io.stepfunc.dnp3.*;
 import io.stepfunc.dnp3.Runtime;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -241,6 +242,11 @@ class SmokeTest {
           new OutstationBuilder(
               new OutstationConfig(OUTSTATION_ADDRESS, MASTER_ADDRESS),
               new DatabaseConfig(EventBufferConfig.noEvents()));
+      // a write timeout is from 1 millisecond to 1 hour
+      ParamException badTimeout =
+          assertThrows(ParamException.class, () -> builder.setWriteTimeout(Duration.ZERO));
+      assertEquals(ParamError.INVALID_TIMEOUT, badTimeout.error);
+      builder.setWriteTimeout(Duration.ofSeconds(10));
       builder.database(
           db -> {
             Flags online = new Flags(Flag.ONLINE);
@@ -265,6 +271,8 @@ class SmokeTest {
       ParamException consumed =
           assertThrows(ParamException.class, () -> builder.database(db -> {}));
       assertEquals(ParamError.CONSUMED, consumed.error);
+      // an outstation starts disabled
+      outstation.enable();
       server.bind();
 
       CompletableFuture<Void> connected = new CompletableFuture<>();
@@ -275,8 +283,9 @@ class SmokeTest {
               connected.complete(null);
             }
           });
-      MasterChannel channel =
-          MasterChannel.startTcpClient(runtime, new MasterChannelConfig(MASTER_ADDRESS), client);
+      MasterChannelConfig channelConfig = new MasterChannelConfig(MASTER_ADDRESS);
+      channelConfig.setWriteTimeout(Duration.ofSeconds(10));
+      MasterChannel channel = MasterChannel.startTcpClient(runtime, channelConfig, client);
       // the channel took the client: what's left only reports that it was consumed
       ParamException clientConsumed =
           assertThrows(ParamException.class, () -> client.setNoDelay(false));

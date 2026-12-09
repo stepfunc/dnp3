@@ -114,8 +114,6 @@ public class OutstationExample {
             new ExampleControlHandler()
     );
 
-    // a TCP client outstation starts disabled: enable it to start connecting
-    outstation.enable();
     runOutstation(outstation);
   }
 
@@ -283,6 +281,9 @@ public class OutstationExample {
 
   // run the same logic regardless of the connection type
   private static void runOutstation(Outstation outstation) throws IOException {
+    // an outstation starts disabled, whatever it runs on: let it communicate
+    outstation.enable();
+
     boolean binaryValue = false;
     DoubleBit doubleBitBinaryValue = DoubleBit.DETERMINED_OFF;
     boolean binaryOutputStatusValue = false;
