@@ -13,6 +13,9 @@
 use core::future::Future;
 use core::marker::PhantomData;
 
+/// Whether anything is logged: work done only to log can be skipped when it isn't
+pub(crate) const LOGS: bool = false;
+
 /// Takes a format string and its arguments, as `format_args!` does
 macro_rules! debug {
     ($($arg:tt)*) => {
