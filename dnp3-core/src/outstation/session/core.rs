@@ -237,10 +237,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> CoreOps for Outstation<A, D> {
         self.ctx.enter(now.monotonic);
     }
 
-    fn deadline(&self) -> Option<MonotonicTime> {
-        self.phase.deadline(&self.ctx)
-    }
-
     /// Have the receive side process the frames read so far, or run timers and staged output: the
     /// next bytes to write, or the next timer deadline to wait until.
     fn run(&mut self) -> PollOutcome {

@@ -592,9 +592,7 @@ async fn stalled_write_is_cancelled_immediately_by_shutdown_and_disable() {
 const UNCONFIRMED_USER_DATA: u8 = 0x44;
 const CONFIRMED_USER_DATA: u8 = 0x53;
 const RESET_LINK_STATES: u8 = 0x40;
-const REQUEST_LINK_STATUS: u8 = 0x49;
 const ACK: u8 = 0x00;
-const LINK_STATUS: u8 = 0x0B;
 const FCB: u8 = 0x20;
 
 /// DELAY_MEASURE with sequence 1
@@ -795,39 +793,27 @@ async fn unsolicited_over_a_small_duplex() -> (
     DuplexStream,
     tokio::task::JoinHandle<RunError>,
 ) {
-    let (mut task, handle) = unsolicited_task(NullApplication);
+    let (mut task, handle) = new_task(true, NullApplication);
+    handle.transaction(|db| {
+        db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
+    });
     let (stream, mut peer) = tokio::io::duplex(15);
     let driver = tokio::spawn(async move {
         let mut phys = PhysLayer::duplex(stream);
         task.run(&mut phys, None).await
     });
-    enable_unsolicited(&mut peer).await;
-    (handle, peer, driver)
-}
 
-/// A task with unsolicited responses, whose binary input 0 reports class 1 events, and its handle
-fn unsolicited_task<A: OutstationApplication>(
-    application: A,
-) -> (OutstationTask<A>, OutstationHandle) {
-    let (task, handle) = new_task(true, application);
-    handle.transaction(|db| {
-        db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
-    });
-    (task, handle)
-}
-
-/// Confirm the null unsolicited response of the task that `peer` reaches, which just started, and
-/// enable unsolicited responses for class 1
-async fn enable_unsolicited(peer: &mut DuplexStream) {
-    read_frame(peer).await;
+    // the null unsolicited response, confirmed, then unsolicited responses enabled for class 1
+    read_frame(&mut peer).await;
     let confirm = segment(UNCONFIRMED_USER_DATA, true, true, 0, &[0xD0, 0x00]);
     peer.write_all(&confirm).await.unwrap();
     let enable = [0xC0, 0x14, 60, 2, 0x06];
     peer.write_all(&segment(UNCONFIRMED_USER_DATA, true, true, 1, &enable))
         .await
         .unwrap();
-    let response = user_data(&read_frame(peer).await).unwrap();
+    let response = user_data(&read_frame(&mut peer).await).unwrap();
     assert_eq!(response.1, [0xC0, 0x81, 0x80, 0x00]);
+    (handle, peer, driver)
 }
 
 /// A change of binary input 0, which reports an event
@@ -919,69 +905,6 @@ async fn a_request_acknowledged_by_a_stalled_reply_is_answered_before_an_event_t
         assert_eq!(response.1[..2], [0xC1, 0x81]);
         let unsolicited = user_data(&read_frame(&mut peer).await).unwrap();
         assert_eq!(unsolicited.1[1], 0x82);
-        assert!(!driver.is_finished());
-    })
-    .await;
-}
-
-// catches a driver that doesn't race a stalled reply against the deadline the outstation offers
-// with it, so a peer that stops reading holds up the confirm timeout forever, or that goes on
-// with the connection once the deadline cut the reply short, which would write the next frame
-// after half a reply
-#[tokio::test(start_paused = true)]
-async fn a_reply_still_stalled_at_the_deadline_ends_the_connection() {
-    watchdog(async {
-        let (_handle, mut peer, _, driver) = awaiting_confirm_over_a_small_duplex().await;
-        stall_an_ack(&mut peer).await;
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        let timed_out = RunError::Io(std::io::ErrorKind::TimedOut.into());
-        assert_eq!(driver.await.unwrap(), timed_out);
-    })
-    .await;
-}
-
-/// Takes 6 s over a cold restart, which it doesn't support
-struct SlowRestart;
-
-impl OutstationApplication for SlowRestart {
-    async fn cold_restart(&mut self) -> Option<RestartDelay> {
-        tokio::time::sleep(Duration::from_secs(6)).await;
-        None
-    }
-}
-
-// catches a write race that looks at a reply's deadline before the write: a reply the outstation
-// offers once its deadline has passed, as when the application took long over the request before
-// it, would end a connection whose write completes at once
-#[tokio::test(start_paused = true)]
-async fn a_reply_offered_after_its_deadline_passed_is_written_and_keeps_the_connection() {
-    watchdog(async {
-        let (mut task, handle) = unsolicited_task(SlowRestart);
-        let (stream, mut peer) = tokio::io::duplex(1024);
-        let driver = tokio::spawn(async move {
-            let mut phys = PhysLayer::duplex(stream);
-            task.run(&mut phys, None).await
-        });
-        enable_unsolicited(&mut peer).await;
-        // binary input 0's event in an unsolicited response, whose confirm times out 5 s later
-        change_binary_input(&handle);
-        let unsolicited = user_data(&read_frame(&mut peer).await).unwrap();
-        assert_eq!(unsolicited.1[..2], [0xF1, 0x82]);
-        // a COLD_RESTART, which takes 6 s, and a link status request read with it, which the
-        // outstation gets to once the confirm's deadline has passed
-        let frames = [
-            segment(UNCONFIRMED_USER_DATA, true, true, 2, &[0xC1, 0x0D]),
-            from_master(REQUEST_LINK_STATUS),
-        ]
-        .concat();
-        peer.write_all(&frames).await.unwrap();
-
-        let response = user_data(&read_frame(&mut peer).await).unwrap();
-        assert_eq!(response.1[..2], [0xC1, 0x81]);
-        assert_eq!(read_frame(&mut peer).await, reply(LINK_STATUS));
-        // then the retry, since the confirm timed out
-        let retry = user_data(&read_frame(&mut peer).await).unwrap();
-        assert_eq!(retry.1, unsolicited.1);
         assert!(!driver.is_finished());
     })
     .await;

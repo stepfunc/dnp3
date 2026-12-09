@@ -7,16 +7,12 @@
 //! The I/O both drivers run for their cores: the writes of what a core offers, and its reads
 //!
 //! A write runs to completion, or the connection ends: the drivers race a write only against
-//! signals that end the connection, and against the deadline the core offers with it, which ends
-//! the connection too. So a write cut short is never followed by another on the same connection,
-//! and none has to resume. Only a read is raced against handle messages, deadlines and database
-//! wakeups, which loses nothing: the bytes read so far stay buffered in the core.
-
-use std::io::ErrorKind;
+//! signals that end the connection. So a write cut short is never followed by another on the same
+//! connection, and none has to resume. Only a read is raced against handle messages, deadlines
+//! and database wakeups, which loses nothing: the bytes read so far stay buffered in the core.
 
 use crate::decode::PhysDecodeLevel;
 use crate::phys::PhysLayer;
-use crate::util::lifecycle::RunError;
 use dnp3_core::driver::Now;
 use dnp3_core::driver::{Core, Read, Transmit};
 
@@ -29,12 +25,6 @@ pub(crate) async fn read_into<C: Core>(
     let (count, source) = io.read(read.space(), level).await?;
     read.received(count, source);
     Ok(())
-}
-
-/// What ends a connection whose write is still unfinished at the deadline the core offered with
-/// it: an I/O timeout, so requests see a connection failure
-pub(crate) fn write_timed_out() -> RunError {
-    std::io::Error::from(ErrorKind::TimedOut).into()
 }
 
 /// Write the bytes `tx` offers, a link-layer reply or a frame, and the frames that follow it in

@@ -117,16 +117,6 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         }
     }
 
-    /// When the wait the phase is in ends: a response's deadline, or, while idle with no task to
-    /// start yet, when the next one is due. Starts nothing and changes nothing
-    pub(super) fn deadline(&self, associations: &AssociationMap<A, S>) -> Option<MonotonicTime> {
-        match &self.state {
-            State::Idle => associations.next_due(),
-            State::Waiting(waiting, _) => Some(waiting.deadline().at),
-            State::Sent | State::Staged(..) | State::Sending(..) => None,
-        }
-    }
-
     /// Have `stack` process the frames read so far, then expire a passed deadline, or start the
     /// next task, and have `stack` offer the next frame of what is staged.
     ///

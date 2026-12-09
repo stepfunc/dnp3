@@ -166,18 +166,13 @@ fn buffer(session: &mut TestSession<'_>, now: Now, bytes: &[u8], source: PhysAdd
     assert_eq!(fill(read, bytes, source), bytes.len());
 }
 
-/// The link-layer reply the session offers at `now`, where it goes and the deadline offered with
-/// it, written if `write` says so
-fn owed_reply(
-    session: &mut TestSession<'_>,
-    now: Now,
-    write: bool,
-) -> (Vec<u8>, PhysAddr, Option<MonotonicTime>) {
-    let Action::Transmit { tx, deadline, .. } = session.poll(now) else {
+/// The link-layer reply the session offers at `now` and where it goes, written if `write` says so
+fn owed_reply(session: &mut TestSession<'_>, now: Now, write: bool) -> (Vec<u8>, PhysAddr) {
+    let Action::Transmit { tx, .. } = session.poll(now) else {
         panic!("expected a reply");
     };
     let chunk = tx.chunk();
-    let reply = (chunk.bytes.to_vec(), chunk.destination, deadline);
+    let reply = (chunk.bytes.to_vec(), chunk.destination);
     if write {
         assert!(tx.written(now).is_none());
     }
@@ -243,10 +238,8 @@ const CONFIRM_DEADLINE: Option<MonotonicTime> =
     Some(MonotonicTime::from_elapsed(Duration::from_secs(5)));
 
 // catches a poll that runs its timers while a link-layer reply is owed, which would stage the
-// retry, and take its transport sequence number, before the reply is written; a reply offered
-// without the deadline of the wait it holds up, the first time or again after its token was
-// dropped; a reply lost when its token is dropped; and the input the reply's frame carried handled
-// after the retry
+// retry, and take its transport sequence number, before the reply is written; a reply lost when
+// its token is dropped; and the input the reply's frame carried handled after the retry
 #[test]
 fn nothing_runs_while_a_reply_is_owed_and_its_input_follows_it() {
     let _bound = WallClockBound::new();
@@ -265,13 +258,13 @@ fn nothing_runs_while_a_reply_is_owed_and_its_input_follows_it() {
     let status = reply(LINK_STATUS);
     assert_eq!(
         owed_reply(&mut session, start, false),
-        (status.clone(), PhysAddr::NONE, CONFIRM_DEADLINE)
+        (status.clone(), PhysAddr::NONE)
     );
     // offered again, with nothing run: no retry is staged
     let late = at(Duration::from_secs(5));
     assert_eq!(
         owed_reply(&mut session, late, true),
-        (status, PhysAddr::NONE, CONFIRM_DEADLINE)
+        (status, PhysAddr::NONE)
     );
     assert_eq!(session.formatting(), (None, seq));
     handle_input(&mut session, late);
@@ -310,7 +303,7 @@ fn a_reply_is_followed_by_its_input_and_the_retry_comes_at_the_next_poll() {
     .concat();
     buffer(&mut session, start, &frames, PhysAddr::NONE);
     let now = at(Duration::from_secs(1));
-    let ack = (reply(0x00), PhysAddr::NONE, CONFIRM_DEADLINE);
+    let ack = (reply(0x00), PhysAddr::NONE);
     assert_eq!(owed_reply(&mut session, now, true), ack);
     assert_eq!(owed_reply(&mut session, now, true), ack);
     handle_input(&mut session, now);
@@ -379,18 +372,15 @@ fn a_confirm_held_behind_its_ack_is_accepted_though_its_timeout_passed() {
     let ack = reply(0x00);
     assert_eq!(
         owed_reply(&mut session, now, true),
-        (ack.clone(), PhysAddr::NONE, CONFIRM_DEADLINE)
+        (ack.clone(), PhysAddr::NONE)
     );
     // its ACK is written a second after the confirm's timeout
     assert_eq!(
         owed_reply(&mut session, now, false),
-        (ack.clone(), PhysAddr::NONE, CONFIRM_DEADLINE)
+        (ack.clone(), PhysAddr::NONE)
     );
     let late = at(Duration::from_secs(6));
-    assert_eq!(
-        owed_reply(&mut session, late, true),
-        (ack, PhysAddr::NONE, CONFIRM_DEADLINE)
-    );
+    assert_eq!(owed_reply(&mut session, late, true), (ack, PhysAddr::NONE));
     handle_input(&mut session, late);
 
     // the event was confirmed: the next READ has none, so its response asks for no confirm
@@ -461,13 +451,10 @@ fn a_reply_to_one_udp_peer_goes_there_ahead_of_a_retry_to_the_configured_remote(
     let status = reply(LINK_STATUS);
     assert_eq!(
         owed_reply(&mut session, start, false),
-        (status.clone(), other, CONFIRM_DEADLINE)
+        (status.clone(), other)
     );
     let late = at(Duration::from_secs(5));
-    assert_eq!(
-        owed_reply(&mut session, late, true),
-        (status, other, CONFIRM_DEADLINE)
-    );
+    assert_eq!(owed_reply(&mut session, late, true), (status, other));
     handle_input(&mut session, late);
 
     // the retry, with the event
@@ -494,7 +481,7 @@ fn owing_an_ack(core: &mut Outstation<NullApplication, Database>) -> TestSession
     ]
     .concat();
     buffer(&mut session, now, &frames, PhysAddr::NONE);
-    let ack = (reply(0x00), PhysAddr::NONE, None);
+    let ack = (reply(0x00), PhysAddr::NONE);
     // the ACK to the reset, written, then the ACK to the request, which isn't
     assert_eq!(owed_reply(&mut session, now, true), ack);
     assert_eq!(owed_reply(&mut session, now, false), ack);

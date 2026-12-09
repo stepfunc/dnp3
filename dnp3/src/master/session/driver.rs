@@ -19,7 +19,7 @@ use crate::master::poll::PollMsg;
 use crate::master::promise::PromiseFamily;
 use crate::master::MasterApplication;
 use crate::phys::PhysLayer;
-use crate::session::io::{read_into, write_frames, write_timed_out};
+use crate::session::io::{read_into, write_frames};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
@@ -130,7 +130,7 @@ impl<A: MasterApplication> Driver<A> {
         session: &mut Session<'_, A>,
     ) -> Result<(), RunError> {
         match session.poll(self.clock.read()) {
-            Action::Transmit { tx, deadline, .. } => self.transmit(io, tx, deadline).await?,
+            Action::Transmit { tx, .. } => self.transmit(io, tx).await?,
             // the time is read as the master hands the input over, before it's parsed and
             // logged, so the time a response arrived, which a time sync measures a round trip
             // with, doesn't include the time taken to parse it
@@ -171,10 +171,8 @@ impl<A: MasterApplication> Driver<A> {
     /// Write the bytes `tx` offers, a link-layer reply or the first frame of a transmission, and
     /// the frames that follow it. A write can block on a peer that stops reading. Unlike the
     /// outstation's, it can't process other handle messages: the write borrows the core, and with
-    /// it the associations they update. Biased: a shutdown already requested writes nothing, and
-    /// the write goes before the deadline, so a deadline that passed meanwhile doesn't end a
-    /// connection whose write completes at once. A write still unfinished at the deadline the
-    /// core offered with it ends the connection, as a shutdown does, so a write cut short is
+    /// it the associations they update. Biased: a shutdown already requested writes nothing.
+    /// Only a shutdown cuts a write short, and it ends the connection, so a write cut short is
     /// never followed by another. One race covers all the frames of a transmission: they only
     /// continue what was formatted, and never reach the scheduler. The core formatted and logged
     /// the first frame before this race, so a shutdown requested from the task's start callback
@@ -184,7 +182,6 @@ impl<A: MasterApplication> Driver<A> {
         &mut self,
         io: &mut PhysLayer,
         tx: Transmit<'_, Core<A>>,
-        deadline: Option<MonotonicTime>,
     ) -> Result<(), RunError> {
         let clock = self.clock;
         tokio::select! {
@@ -193,7 +190,6 @@ impl<A: MasterApplication> Driver<A> {
             res = write_frames(io, self.physical, move || Now::new(clock.now(), None), tx) => {
                 Ok(res?)
             }
-            _ = clock.sleep_until(deadline) => Err(write_timed_out()),
         }
     }
 

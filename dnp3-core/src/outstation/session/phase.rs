@@ -60,22 +60,6 @@ impl Phase {
         }
     }
 
-    /// When the wait the phase is in ends: a confirm's deadline, or, while idle, when its next
-    /// timer is due, if that is still ahead. Changes nothing
-    pub(super) fn deadline<A: OutstationApplication, D: DatabaseAccess>(
-        &self,
-        ctx: &SessionContext<A, D>,
-    ) -> Option<MonotonicTime> {
-        match &self.state {
-            // a timer that is due stages a transmission, whose write has no deadline either
-            State::Waiting(Waiting::Idle) => Waiting::Idle
-                .deadline(ctx.state.unsolicited, ctx.keep_alive)
-                .filter(|due| !ctx.has_reached(*due)),
-            State::Waiting(waiting) => waiting.deadline(ctx.state.unsolicited, ctx.keep_alive),
-            State::Staged(_) | State::InFlight => None,
-        }
-    }
-
     /// Have `stack` process the frames read so far, then run timers and staged output, and have
     /// `stack` offer the next span of what is staged.
     ///

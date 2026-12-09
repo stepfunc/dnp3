@@ -37,10 +37,6 @@ pub(crate) trait CoreOps: Sized {
     /// link-layer reply goes no further, and still counts as the core's last entry.
     fn enter(&mut self, now: Now);
 
-    /// When the wait the core is in ends, if it's in one that has a deadline: what the write of
-    /// a link-layer reply holds up. Changes nothing.
-    fn deadline(&self) -> Option<MonotonicTime>;
-
     /// Run the core's phase at the time it was entered at. A phase that takes input first has
     /// the receive side process the frames read so far, and returns what they give it; only then
     /// does it run its timers and staged output. No link-layer reply is owed when this is called.
@@ -66,18 +62,14 @@ pub enum Action<'a, C: Core> {
     /// Write the bytes `tx` offers, then call [`Transmit::written`]: a link-layer reply the core
     /// owes, or the next frame of what the core initiates.
     ///
-    /// Race the write only against a request to stop, and against `deadline` if there is one. A
-    /// write cut short leaves part of a frame on the wire, so end the connection after one.
-    /// Anything else waits for the write, or is handled without cancelling it.
+    /// Race the write only against a request to stop. A write cut short leaves part of a frame
+    /// on the wire, so end the connection after one. Anything else waits for the write, or is
+    /// handled without cancelling it. How long a write may take is left to your I/O code: the
+    /// core's timers wait for it.
     #[non_exhaustive]
     Transmit {
         /// the bytes to write
         tx: Transmit<'a, C>,
-        /// if the write hasn't finished by then, end the connection. Only a link-layer reply has
-        /// one: when the wait the core is in ends, since its write holds up what is due then. A
-        /// frame of what the core initiates has none, nor has a reply while the core has no
-        /// deadline to wait for: how long those writes may take is left to your I/O code
-        deadline: Option<MonotonicTime>,
     },
     /// A fragment or link-layer message is ready: run the future its `handle` returns to
     /// completion, and never race it.
@@ -160,7 +152,6 @@ pub(crate) fn poll<C: Core>(core: &mut C, now: Now) -> Action<'_, C> {
                 core,
                 offer: Offer::Frame(frame),
             },
-            deadline: None,
         },
         PollOutcome::Reply(reply) => Action::reply(core, reply),
         PollOutcome::Input => Action::Input { input: Input(core) },
@@ -173,16 +164,13 @@ pub(crate) fn poll<C: Core>(core: &mut C, now: Now) -> Action<'_, C> {
 }
 
 impl<'a, C: Core> Action<'a, C> {
-    /// Write the link-layer `reply` that `core` owes, before the wait it's in ends: a reply that
-    /// stalls holds up whatever that wait would have ended for
+    /// Write the link-layer `reply` that `core` owes
     fn reply(core: &'a mut C, reply: [u8; LINK_HEADER_LENGTH]) -> Self {
-        let deadline = core.deadline();
         Self::Transmit {
             tx: Transmit {
                 core,
                 offer: Offer::Reply(reply),
             },
-            deadline,
         }
     }
 }
@@ -288,10 +276,7 @@ impl<C: Core> Read<'_, C> {
 impl<C: Core> core::fmt::Debug for Action<'_, C> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Transmit { deadline, .. } => f
-                .debug_struct("Transmit")
-                .field("deadline", deadline)
-                .finish_non_exhaustive(),
+            Self::Transmit { .. } => f.write_str("Transmit"),
             Self::Input { .. } => f.write_str("Input"),
             Self::Wait { deadline, .. } => f
                 .debug_struct("Wait")

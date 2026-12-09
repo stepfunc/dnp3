@@ -635,33 +635,15 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
 
     /// The task the schedule has due `now`, or when the next one is
     fn next_scheduled(&mut self, now: Now) -> Next<QueuedTask<A, S>> {
-        match self.scheduled(now.monotonic) {
-            Next::Now(task) => Next::Now(task.into_task()),
-            Next::NotBefore(time) => Next::NotBefore(time),
-            Next::None => Next::None,
-        }
-    }
-
-    /// What the schedule has due `now`, or when the next one is, without starting anything
-    fn scheduled(&self, now: MonotonicTime) -> Next<Scheduled> {
-        next_scheduled(
-            now,
+        match next_scheduled(
+            now.monotonic,
             &self.auto_tasks,
             &self.config,
             self.events_to_scan(),
             &self.polls,
             self.next_link_status_deadline,
-        )
-    }
-
-    /// When the association's next task is due, if it has none to start `now`: no request is
-    /// queued, and the schedule has nothing due yet
-    fn next_due(&self, now: MonotonicTime) -> Next<()> {
-        if !self.request_queue.is_empty() {
-            return Next::Now(());
-        }
-        match self.scheduled(now) {
-            Next::Now(_) => Next::Now(()),
+        ) {
+            Next::Now(task) => Next::Now(task.into_task()),
             Next::NotBefore(time) => Next::NotBefore(time),
             Next::None => Next::None,
         }
@@ -952,21 +934,6 @@ impl<A: MasterApplication, S: Completions> AssociationMap<A, S> {
     /// The time the master was last entered at
     pub(crate) fn now(&self) -> Now {
         self.now
-    }
-
-    /// When an idle master's next task is due, if it has none to start at the time it was
-    /// entered at: the deadline of its wait. Starts nothing and changes nothing, unlike
-    /// [`Self::next_task`]
-    pub(crate) fn next_due(&self) -> Option<MonotonicTime> {
-        let mut earliest: Option<MonotonicTime> = None;
-        for association in self.map.values() {
-            match association.next_due(self.now.monotonic) {
-                Next::Now(()) => return None,
-                Next::NotBefore(x) => earliest = Some(earliest.map_or(x, |e| e.min(x))),
-                Next::None => {}
-            }
-        }
-        earliest
     }
 
     /// Schedule the next run of a periodic poll whose run completed, at the next entry

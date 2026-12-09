@@ -2207,34 +2207,34 @@ fn owned(chunk: Chunk<'_>) -> (Vec<u8>, PhysAddr) {
 
 /// Read the bytes of `frame` from `source` into the session at `now`, and leave the link-layer
 /// reply it owes unwritten, as an I/O loop whose write of it doesn't complete does, returning the
-/// reply, where it goes, and the deadline offered with it
+/// reply and where it goes
 fn hold_reply<A: MasterApplication, S: Completions>(
     session: &mut Session<'_, A, S>,
     now: Now,
     frame: &[u8],
     source: PhysAddr,
-) -> ((Vec<u8>, PhysAddr), Option<MonotonicTime>) {
+) -> (Vec<u8>, PhysAddr) {
     let Action::Wait { read, .. } = session.poll(now) else {
         panic!("nothing to read");
     };
     assert_eq!(fill(read, frame, source), frame.len());
-    let Action::Transmit { tx, deadline, .. } = session.poll(now) else {
+    let Action::Transmit { tx, .. } = session.poll(now) else {
         panic!("expected a reply");
     };
-    (owned(tx.chunk()), deadline)
+    owned(tx.chunk())
 }
 
-/// Write the link-layer reply the session owes at `now`, which must be `reply`, offered without a
-/// deadline, with nothing scheduled or formatted behind it, and which ends its write
+/// Write the link-layer reply the session owes at `now`, which must be `reply`, with nothing
+/// scheduled or formatted behind it, and which ends its write
 fn write_owed_reply<A: MasterApplication, S: Completions>(
     session: &mut Session<'_, A, S>,
     now: Now,
     reply: &(Vec<u8>, PhysAddr),
 ) {
-    let Action::Transmit { tx, deadline, .. } = session.poll(now) else {
+    let Action::Transmit { tx, .. } = session.poll(now) else {
         panic!("the reply was lost");
     };
-    assert_eq!((owned(tx.chunk()), deadline), (reply.clone(), None));
+    assert_eq!(&owned(tx.chunk()), reply);
     // no task is started, so no request is formatted and no sequence number taken
     assert_eq!(tx.core().formatting(), (None, 0));
     assert!(tx.written(now).is_none());
@@ -2249,12 +2249,8 @@ fn an_owed_reply_goes_before_the_scheduler_and_its_input_before_a_request_queued
     let _bound = WallClockBound::new();
     let mut master = core(null());
     let mut session = master.begin_session(None);
-    // no task waits, so no deadline bounds the reply's write
-    let (reply, deadline) = hold_reply(&mut session, START, &OUTSTATION_REQUEST, PhysAddr::NONE);
-    assert_eq!(
-        (&reply, deadline),
-        (&(MASTER_REPLY.to_vec(), PhysAddr::NONE), None)
-    );
+    let reply = hold_reply(&mut session, START, &OUTSTATION_REQUEST, PhysAddr::NONE);
+    assert_eq!(reply, (MASTER_REPLY.to_vec(), PhysAddr::NONE));
     let _rx = queue_read(&mut session, class0());
 
     write_owed_reply(&mut session, START, &reply);
@@ -2291,7 +2287,7 @@ fn a_request_that_cannot_be_formatted_fails_once_an_owed_reply_is_written() {
     let _bound = WallClockBound::new();
     let mut master = core(null());
     let mut session = master.begin_session(None);
-    let (reply, _) = hold_reply(&mut session, START, &OUTSTATION_REQUEST, PhysAddr::NONE);
+    let reply = hold_reply(&mut session, START, &OUTSTATION_REQUEST, PhysAddr::NONE);
     let rx = queue_read(
         &mut session,
         ReadRequest::new().add_all_objects(Variation::Group0(0)),
@@ -2332,8 +2328,7 @@ fn reset_then_confirmed(fragment: &[u8]) -> Vec<u8> {
 
 // catches a poll that checks a response's deadline before it processes what was read, so a
 // response read in time, in a frame behind another whose ACK took until after the deadline to
-// write, would fail its READ with a timeout; and a reply offered without the deadline of the wait
-// it holds up, which would leave its write nothing to end at
+// write, would fail its READ with a timeout
 #[test]
 fn a_response_held_behind_its_acks_completes_its_read_though_its_deadline_passed() {
     let _bound = WallClockBound::new();
@@ -2357,10 +2352,9 @@ fn a_response_held_behind_its_acks_completes_its_read_though_its_deadline_passed
     // the frame that carries the response, is offered then
     let late = after(Duration::from_secs(6));
     for now in [START, late] {
-        let Action::Transmit { tx, deadline, .. } = session.poll(now) else {
+        let Action::Transmit { tx, .. } = session.poll(now) else {
             panic!("expected an ACK");
         };
-        assert_eq!(deadline, response_deadline);
         assert!(tx.written(late).is_none());
     }
     let Action::Input { input, .. } = session.poll(late) else {
@@ -2405,35 +2399,6 @@ fn a_response_read_before_its_deadline_completes_its_read_at_a_poll_that_comes_a
         Poll::Ready(())
     ));
     assert_eq!(rx.try_recv(), Ok(Ok(())));
-}
-
-// catches a reply found while the master is idle that has no deadline, so a write that stalls
-// would hold up the next task for good; one offered again, after its token was dropped, without
-// the deadline the master has then; a deadline found by running the scheduler, which would start
-// a task ahead of the reply; and a deadline already reached once a task is due, which would end
-// a connection whose reply's write doesn't finish at once, though a request's write has no
-// deadline either
-#[test]
-fn a_reply_found_while_idle_has_until_the_next_task_is_due() {
-    let _bound = WallClockBound::new();
-    let period = Duration::from_secs(10);
-    let mut master = core_with_polls(null(), [class0_poll(period)]);
-    let mut session = master.begin_session(None);
-    let poll_due = after(period);
-
-    let (reply, deadline) = hold_reply(&mut session, START, &OUTSTATION_REQUEST, PhysAddr::NONE);
-    assert_eq!(deadline, Some(poll_due.monotonic));
-    for (now, expected) in [
-        (after(Duration::from_secs(1)), Some(poll_due.monotonic)),
-        (poll_due, None),
-    ] {
-        let Action::Transmit { tx, deadline, .. } = session.poll(now) else {
-            panic!("the reply was lost");
-        };
-        assert_eq!((owned(tx.chunk()), deadline), (reply.clone(), expected));
-        // no task is started ahead of the reply
-        assert_eq!(tx.core().formatting(), (None, 0));
-    }
 }
 
 // catches a poll that offers an owed link-layer reply without taking the time: the master's last
@@ -2489,7 +2454,7 @@ fn a_udp_reply_goes_to_the_peer_it_answers_and_the_request_after_it_to_its_outst
             START.monotonic,
         )
         .unwrap();
-    let (reply, _) = hold_reply(&mut session, START, &OUTSTATION_REQUEST, other);
+    let reply = hold_reply(&mut session, START, &OUTSTATION_REQUEST, other);
     assert_eq!(reply, (MASTER_REPLY.to_vec(), other));
     let (promise, _rx) = test_result();
     session.check_link_status(OUTSTATION, promise).unwrap();

@@ -656,10 +656,6 @@ impl<A: MasterApplication, S: Completions> CoreOps for Master<A, S> {
         self.associations.arrive(now);
     }
 
-    fn deadline(&self) -> Option<MonotonicTime> {
-        self.phase.deadline(&self.associations)
-    }
-
     /// Have the receive side process the frames read so far, or run the task in progress, or
     /// start the next one: the next frame to write, or the deadline to wait until, which is a
     /// response's, or, when no task is due, the time the next one is. A task that failed here, or

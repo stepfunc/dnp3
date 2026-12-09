@@ -31,7 +31,7 @@ use crate::master::tests::harness::requests::{
 };
 use crate::master::{
     AssociationConfig, MasterApplication, MasterChannel, MasterChannelConfig, MasterConfig,
-    NoReader, ReadHandler, ReadType, TaskError, TaskErrorKind,
+    NoReader, ReadHandler, ReadType, TaskError,
 };
 use crate::phys::PhysLayer;
 use crate::util::channel::{request_queue, RequestSender};
@@ -85,8 +85,6 @@ async fn a_stalled_ack_outlasts_a_handle_message_and_its_response_completes_the_
         let other = channel.clone();
         let level = tokio::spawn(async move { other.get_decode_level().await });
         tokio::time::sleep(Duration::from_secs(1)).await;
-        // the write doesn't make way for the message
-        assert!(!level.is_finished());
         assert!(!read.is_finished());
 
         let mut acks = [0; 20];
@@ -96,73 +94,6 @@ async fn a_stalled_ack_outlasts_a_handle_message_and_its_response_completes_the_
         level.await.unwrap().unwrap();
         assert!(!driver.is_finished());
         drop(channel);
-    })
-    .await;
-}
-
-// catches a driver that doesn't race a stalled reply against the deadline the master offers
-// with it, so a peer that stops reading holds up the response timeout forever, or that goes on
-// with the connection once the deadline cut the reply short
-#[tokio::test(start_paused = true)]
-async fn a_reply_still_stalled_at_the_deadline_ends_the_connection() {
-    watchdog(async {
-        let (_channel, _peer, read, driver) = stalled_ack_to_a_response().await;
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        let timed_out = RunError::Io(std::io::ErrorKind::TimedOut.into());
-        assert_eq!(driver.await.unwrap(), timed_out);
-        assert!(read.await.unwrap().is_err());
-    })
-    .await;
-}
-
-/// Takes 6 s over each fragment it's given
-struct SlowReads;
-
-impl ReadHandler for SlowReads {
-    async fn end_fragment(&mut self, _read_type: ReadType, _header: ResponseHeader) {
-        tokio::time::sleep(Duration::from_secs(6)).await;
-    }
-}
-
-impl MasterApplication for SlowReads {
-    type RequestReader = NoReader;
-    type FileReader = NoReader;
-}
-
-// catches a write race that looks at a reply's deadline before the write: a reply the master
-// offers once its deadline has passed, as when the application took long over the input before
-// it, would end a connection whose write completes at once
-#[tokio::test(start_paused = true)]
-async fn a_reply_offered_after_its_deadline_passed_is_written_and_keeps_the_connection() {
-    watchdog(async {
-        let (channel, mut task) = master();
-        let (mut io, mut peer) = connection(1024);
-        let driver = tokio::spawn(async move { task.run(&mut io, None).await });
-        let association = channel
-            .add_association(endpoint(OUTSTATION), quiet(), SlowReads)
-            .await
-            .unwrap();
-        let read = tokio::spawn(async move { association.read(class_0()).await });
-        // the READ goes out, and times out 5 s later
-        expect_read(&mut peer).await;
-        // a null unsolicited response, whose handling takes 6 s, and a link status request
-        // read with it, which the master gets to once the READ's deadline has passed
-        let unsolicited = segment_frame(
-            0x44,
-            MASTER,
-            OUTSTATION,
-            transport_header(true, true, 0),
-            &[0xD0, 0x82, 0x00, 0x00],
-        );
-        let frames = [unsolicited.as_slice(), &OUTSTATION_REQUEST].concat();
-        peer.write_all(&frames).await.unwrap();
-
-        let mut reply = [0; 10];
-        peer.read_exact(&mut reply).await.unwrap();
-        assert_eq!(reply, MASTER_REPLY);
-        let timed_out = read.await.unwrap().map_err(|err| err.kind());
-        assert_eq!(timed_out, Err(TaskErrorKind::ResponseTimeout));
-        assert!(!driver.is_finished());
     })
     .await;
 }

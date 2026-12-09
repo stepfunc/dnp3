@@ -97,12 +97,9 @@ fn run_session(
         // or where it writes and reads
         updates.apply_due(&mut session, clock.instant());
         match session.poll(clock.now()) {
-            // a link-layer reply, or the frames of a response. A reply can carry a deadline, and
-            // a write still unfinished by then ends the session
-            Action::Transmit { tx, deadline, .. } => {
-                let deadline = deadline.map(|deadline| clock.at(deadline));
-                transmit(&mut stream, tx, deadline, clock)?;
-            }
+            // a link-layer reply, or the frames of a response. This loop lets a write take as
+            // long as it takes: a write that fails ends the session
+            Action::Transmit { tx, .. } => transmit(&mut stream, tx, clock)?,
             // never cut short: it runs the application's callbacks
             Action::Input { input, .. } => block_on(input.handle(clock.now())),
             Action::Wait { read, deadline, .. } => {
@@ -119,51 +116,19 @@ fn run_session(
     }
 }
 
-/// Write the bytes `tx` offers, and each frame that follows them in the same transmission, by
-/// `deadline` if there is one. A write that fails, or isn't finished by then, may have left part
-/// of a frame on the wire, so its error ends the session
+/// Write the bytes `tx` offers, and each frame that follows them in the same transmission
 fn transmit(
     stream: &mut TcpStream,
     mut tx: Transmit<'_, Core>,
-    deadline: Option<Instant>,
     clock: &Clock,
 ) -> std::io::Result<()> {
     loop {
-        write_until(stream, tx.chunk().bytes(), deadline)?;
+        stream.write_all(tx.chunk().bytes())?;
         let Some(next) = tx.written(clock.now()) else {
             return Ok(());
         };
         tx = next;
     }
-}
-
-/// Write all of `bytes`, however many writes that takes, or fail with a timeout once `deadline`
-/// has passed with some of them unwritten
-fn write_until(
-    stream: &mut TcpStream,
-    mut bytes: &[u8],
-    deadline: Option<Instant>,
-) -> std::io::Result<()> {
-    let mut tried = false;
-    while !bytes.is_empty() {
-        let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
-        // a write that the deadline cut short gets no other try
-        if tried && left.is_some_and(|left| left.is_zero()) {
-            return Err(ErrorKind::TimedOut.into());
-        }
-        tried = true;
-        // a zero timeout is an error, so a write whose deadline was reached as it began gets a
-        // try of a millisecond
-        stream.set_write_timeout(left.map(|left| left.max(Duration::from_millis(1))))?;
-        let count = match stream.write(bytes) {
-            Ok(0) => return Err(ErrorKind::WriteZero.into()),
-            Ok(count) => count,
-            Err(err) if err.kind() == ErrorKind::Interrupted => 0,
-            Err(err) => return Err(err),
-        };
-        bytes = bytes.get(count..).unwrap_or_default();
-    }
-    Ok(())
 }
 
 /// Read into the space `read` lends, waiting no later than `until`, and tell the outstation what

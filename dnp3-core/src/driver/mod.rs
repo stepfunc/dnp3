@@ -13,10 +13,9 @@
 //! again:
 //!
 //! - On [`Action::Transmit`] it writes the bytes the token offers and calls
-//!   [`Transmit::written`]. It races the write only against a request to stop, and against the
-//!   deadline the action carries, if any. A write cut short leaves part of a frame on the wire,
-//!   so it ends the connection after one. Anything else waits for the write, or is handled
-//!   without cancelling it.
+//!   [`Transmit::written`]. It races the write only against a request to stop. A write cut short
+//!   leaves part of a frame on the wire, so it ends the connection after one. Anything else waits
+//!   for the write, or is handled without cancelling it.
 //! - On [`Action::Input`] it runs the future the input's `handle` returns to completion, and
 //!   never races it. The future runs the application's callbacks, and dropping it partway cuts
 //!   them off: a master drops the task in progress without reporting it. A request to stop waits
@@ -59,14 +58,6 @@
 //! needs no rule about when it takes them. Where it waits is enough, with a request to stop
 //! where it writes too, since every piece of the core's work ends in a write or a wait: a
 //! request taken a step later than it could have been finds only what the core did meanwhile.
-//!
-//! Only a link-layer reply's [`Action::Transmit`] carries a deadline, and only while the core is
-//! in a wait that has one: a master's for a response, an outstation's for a confirm, or, while
-//! either is idle, when its next task or timer is due, if that is still ahead. A reply's write
-//! holds up what is due then, so if it hasn't finished by then, end the connection. A reply
-//! offered again after its token was dropped carries the deadline the core has then. No frame of
-//! what the core initiates carries one, a master's confirm of an unsolicited response while it
-//! awaits another response included: how long those writes may take is left to your I/O code.
 //!
 //! Your I/O code passes the time into every call that can act on it: a [`Now`] to `poll`, to an
 //! input's `handle` and to [`Transmit::written`], and a [`MonotonicTime`] to the master's other

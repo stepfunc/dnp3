@@ -20,7 +20,7 @@ use crate::decode::DecodeLevel;
 use crate::outstation::messages::OutstationMessage;
 use crate::outstation::OutstationApplication;
 use crate::phys::PhysLayer;
-use crate::session::io::{read_into, write_frames, write_timed_out};
+use crate::session::io::{read_into, write_frames};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
 use crate::util::lifecycle::{Enabled, RunError, StopReason};
@@ -129,7 +129,7 @@ impl Driver {
         // borrows the core: the core gets its part before each poll
         session.manage().set_decode_level(self.decode_level.core());
         match session.poll(now(self.clock)) {
-            Action::Transmit { tx, deadline, .. } => self.transmit(io, tx, deadline).await?,
+            Action::Transmit { tx, .. } => self.transmit(io, tx).await?,
             Action::Input { input, .. } => return Ok(Some(input)),
             Action::Wait { read, deadline, .. } => {
                 // otherwise the next poll runs what was due, processes what was read, or sends
@@ -145,10 +145,8 @@ impl Driver {
 
     /// Write the bytes `tx` offers, a link-layer reply or the first frame of a transmission, and
     /// the frames that follow it. A write can block on a peer that stops reading. Biased: a
-    /// shutdown or disable already requested writes nothing, and the write goes before the
-    /// deadline, so a deadline that passed meanwhile doesn't end a connection whose write
-    /// completes at once. A write still unfinished at the deadline the core offered with it ends
-    /// the connection, as a stop does, so a write cut short is never followed by another. Other
+    /// shutdown or disable already requested writes nothing. Only a stop cuts a write short, and
+    /// it ends the connection, so a write cut short is never followed by another. Other
     /// messages are taken while it waits, and a decode level they change applies to the core from
     /// the next poll. One race covers all the frames of a transmission, which is cheaper than one
     /// per frame, and nothing else needs to run between them
@@ -156,7 +154,6 @@ impl Driver {
         &mut self,
         io: &mut PhysLayer,
         tx: Transmit<'_, Core<A>>,
-        deadline: Option<MonotonicTime>,
     ) -> Result<(), RunError> {
         let physical = self.decode_level.physical;
         let clock = self.clock;
@@ -164,7 +161,6 @@ impl Driver {
             biased;
             stop = self.wait_for_stop() => Err(stop.into()),
             res = write_frames(io, physical, move || now(clock), tx) => Ok(res?),
-            _ = clock.sleep_until(deadline) => Err(write_timed_out()),
         }
     }
 
