@@ -43,9 +43,7 @@ use embedded_io_async::Write as _;
 
 use dnp3_core::app::control::{CommandStatus, Group12Var1, OpType};
 use dnp3_core::app::measurement::{AnalogInput, BinaryInput, BinaryOutputStatus, Flags, Time};
-use dnp3_core::driver::{
-    Input, MonotonicTime, Now, Output, PhysAddr, Receive, ReceiveStep, Transmit,
-};
+use dnp3_core::driver::{Action, MonotonicTime, Now, PhysAddr, Read, Transmit};
 use dnp3_core::link::{EndpointAddress, LinkErrorMode};
 use dnp3_core::outstation::database::{
     Add, AnalogDeadband, AnalogInputConfig, BinaryInputConfig, BinaryOutputStatusConfig, Database,
@@ -507,6 +505,7 @@ impl core::fmt::Display for Ended {
     }
 }
 
+/// Run a session until the connection ends: each poll returns the one thing to do next
 async fn run_session(
     outstation: &mut Core,
     socket: &mut TcpSocket<'_>,
@@ -516,21 +515,17 @@ async fn run_session(
     loop {
         inputs.apply(&mut session.manage());
         let result = match session.poll(now()) {
-            Output::Transmit { tx, .. } => transmit(socket, tx).await,
-            Output::Wait {
-                receive, deadline, ..
-            } => {
+            Action::Transmit { tx, .. } => transmit(socket, tx).await,
+            Action::Input { input, .. } => {
+                input.handle(now()).await;
+                Ok(())
+            }
+            Action::Wait { read, deadline, .. } => {
                 let until =
                     deadline.map_or(inputs.next_sample, |d| instant(d).min(inputs.next_sample));
-                match receive_until(socket, receive, until).await {
-                    Ok(Some(input)) => {
-                        input.handle(now()).await;
-                        Ok(())
-                    }
-                    Ok(None) => Ok(()),
-                    Err(ended) => Err(ended),
-                }
+                read_until(socket, read, until).await
             }
+            Action::Close { .. } => Err(Ended::Fault),
         };
         track_heap();
         if let Err(ended) = result {
@@ -552,40 +547,25 @@ async fn transmit(socket: &mut TcpSocket<'_>, mut tx: Transmit<'_, Core>) -> Res
     }
 }
 
-/// Step the receive side until it yields input, `until` comes, the button changes, or the
-/// connection ends
-async fn receive_until<'a>(
+/// Read until bytes arrive, `until` comes, the button changes, or the connection ends
+async fn read_until(
     socket: &mut TcpSocket<'_>,
-    mut token: Receive<'a, Core>,
+    mut read: Read<'_, Core>,
     until: Instant,
-) -> Result<Option<Input<'a, Core>>, Ended> {
-    loop {
-        token = match token.step() {
-            ReceiveStep::Reply { reply, .. } => {
-                socket
-                    .write_all(reply.chunk().bytes())
-                    .await
-                    .map_err(|_| Ended::Io)?;
-                reply.written()
-            }
-            ReceiveStep::Read { mut read, .. } => {
-                let wait = select3(
-                    socket.read(read.space()),
-                    Timer::at(until),
-                    BUTTON.ready_to_receive(),
-                );
-                let count = match wait.await {
-                    Either3::First(Ok(0)) => return Err(Ended::Closed),
-                    Either3::First(Ok(count)) => count,
-                    Either3::First(Err(_)) => return Err(Ended::Io),
-                    Either3::Second(()) | Either3::Third(()) => return Ok(None),
-                };
-                read.received(count, PhysAddr::NONE)
-            }
-            ReceiveStep::Input { input, .. } => return Ok(Some(input)),
-            ReceiveStep::Close { .. } => return Err(Ended::Fault),
-        };
-    }
+) -> Result<(), Ended> {
+    let wait = select3(
+        socket.read(read.space()),
+        Timer::at(until),
+        BUTTON.ready_to_receive(),
+    );
+    let count = match wait.await {
+        Either3::First(Ok(0)) => return Err(Ended::Closed),
+        Either3::First(Ok(count)) => count,
+        Either3::First(Err(_)) => return Err(Ended::Io),
+        Either3::Second(()) | Either3::Third(()) => return Ok(()),
+    };
+    read.received(count, PhysAddr::NONE);
+    Ok(())
 }
 
 fn monotonic() -> MonotonicTime {
