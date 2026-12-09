@@ -415,9 +415,10 @@
 //! - **Sharing the executor.** A step whose callbacks are ready finishes without waiting on
 //!   anything, so on a cooperative executor a loop that yields now and then leaves room for
 //!   other tasks.
-//! - **Logging.** A core logs through the [`tracing`](https://docs.rs/tracing) crate, under
-//!   targets that begin with `dnp3_core`, and logs nothing unless your program installs a
-//!   subscriber. The bytes your I/O code reads and writes are its own to log: a
+//! - **Logging.** With the crate's `tracing` feature on, a core logs through the
+//!   [`tracing`](https://docs.rs/tracing) crate, under targets that begin with `dnp3_core`, and
+//!   logs nothing unless your program installs a subscriber. With it off, every log statement
+//!   compiles to nothing. The bytes your I/O code reads and writes are its own to log: a
 //!   [`DecodeLevel`] covers the link layer and up.
 //!
 //! [`Master`]: crate::master::Master
