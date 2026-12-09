@@ -9,9 +9,6 @@
 
 pub(crate) use ::tracing::{Instrument, Span};
 
-/// Whether anything is logged: work done only to log can be skipped when it isn't
-pub(crate) const LOGS: bool = true;
-
 macro_rules! debug {
     ($($arg:tt)*) => {
         ::tracing::debug!($($arg)*)

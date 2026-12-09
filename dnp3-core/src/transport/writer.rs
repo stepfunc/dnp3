@@ -12,7 +12,6 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::ParsedFragment;
 use crate::decode::{AppDecodeLevel, DecodeLevel, LinkDecodeLevel};
 use crate::driver::PhysAddr;
-use crate::fmt::LOGS;
 use crate::link::constant::{LINK_HEADER_LENGTH, MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
 use crate::link::display::LinkDisplay;
 use crate::link::error::{LinkFault, LogicError};
@@ -313,10 +312,9 @@ fn frame_len(frame: &[u8]) -> Result<NonZeroU16, LogicError> {
         .ok_or(LogicError::Size)
 }
 
-/// Log a fragment that is about to be sent at `level`. Parsing it is only for the log, so a build
-/// that logs nothing skips it.
+/// Log a fragment that is about to be sent at `level`
 fn log_fragment(level: AppDecodeLevel, fragment: &[u8]) {
-    if LOGS && level.enabled() {
+    if level.enabled() {
         match ParsedFragment::parse(ParseOptions::parse_everything(), fragment) {
             Ok(parsed) => info!("APP TX - {}", parsed.display(level)),
             Err(err) => error!("error decoding transmitted fragment: {err}"),
