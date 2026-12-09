@@ -133,7 +133,7 @@ fn transmit(
 
 /// Read into the space `read` lends, waiting no later than `until`, and tell the outstation what
 /// was read. Breaks when the master closed the connection. If the time comes first, or has come
-/// already, nothing was read, and dropping the read loses nothing
+/// already, or a signal interrupts the read, nothing was read, and dropping the read loses nothing
 fn read_until(
     stream: &mut TcpStream,
     mut read: Read<'_, Core>,
@@ -152,11 +152,18 @@ fn read_until(
             read.received(count, PhysAddr::NONE);
             Ok(ControlFlow::Continue(()))
         }
-        Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-            Ok(ControlFlow::Continue(()))
-        }
+        Err(err) if is_retry(err.kind()) => Ok(ControlFlow::Continue(())),
         Err(err) => Err(err.into()),
     }
+}
+
+/// Whether a read failed only because its timeout passed or a signal interrupted it, which
+/// leaves the connection as it was
+fn is_retry(kind: ErrorKind) -> bool {
+    matches!(
+        kind,
+        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+    )
 }
 
 /// Analog input 0, which the example changes every second
@@ -190,14 +197,13 @@ impl Updates {
 }
 
 /// Run `future` to completion on this thread. The application's callbacks here never wait, so it
-/// completes the first time it's polled.
+/// completes the first time it's polled. One that doesn't is a bug in this example: nothing here
+/// would wake it, so it fails loudly instead of polling forever.
 fn block_on<F: Future>(future: F) -> F::Output {
-    let mut future = pin!(future);
     let mut context = Context::from_waker(Waker::noop());
-    loop {
-        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
-            return output;
-        }
+    match pin!(future).poll(&mut context) {
+        Poll::Ready(output) => output,
+        Poll::Pending => panic!("a callback waited, which this example's loop can't do"),
     }
 }
 

@@ -14,17 +14,20 @@ since `tracing` needs them.
 
 When a connection is up, your I/O loop begins a session of the role and calls the session's `poll`
 with the time, and the role says the one thing to do next: write the bytes it offers, handle the
-input it has ready, whose callbacks run in the future that returns, read into the space it lends
-until a deadline, or end the session. The role decides the order of everything it sends, handles
-and times out, so the loop keeps nothing between two polls. The tokens in `driver` borrow the role
-while each step is underway, so the steps can only be taken in the order the role hands them out.
-Your I/O code ends the session when its connection ends, giving the master the reason, which it
-reports to the requests it fails; dropping the outstation's session ends it.
+input it has ready, read into the space it lends until a deadline, or end the session. The
+documentation of the [`driver`][driver] module is the guide to writing that loop.
 
-[`examples/blocking_outstation.rs`](examples/blocking_outstation.rs) is the whole integration in
-one loop: an outstation on a blocking TCP socket, using nothing but `std`. Run it with
-`cargo run -p dnp3-core --features std --example blocking_outstation`.
+[`examples/blocking_outstation.rs`][blocking-outstation] and
+[`examples/blocking_master.rs`][blocking-master] are each the whole integration in one loop: an
+outstation and a master on a blocking TCP socket, using nothing but `std`. Run them with
+`cargo run -p dnp3-core --features std --example blocking_outstation` and
+`cargo run -p dnp3-core --features std --example blocking_master`.
 
+[driver]: https://docs.rs/dnp3-core/latest/dnp3_core/driver/
+[blocking-outstation]: examples/blocking_outstation.rs
+[blocking-master]: examples/blocking_master.rs
+
+This crate is for embedded targets and for applications with a runtime or an I/O loop of their own.
 Most applications use the `dnp3` crate, which provides TCP, TLS, UDP and serial transports, Tokio
 I/O loops that run both roles, the handles that control them, and bindings for C, C++, .NET and
 Java.

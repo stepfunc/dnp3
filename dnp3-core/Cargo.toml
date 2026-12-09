@@ -41,3 +41,8 @@ proptest = { version = "1.12", default-features = false, features = ["std"] }
 std = ["tracing?/std"]
 # log with the tracing crate; without it, the crate logs nothing
 tracing = ["dep:tracing"]
+
+# reports the I/O error that ended a session, and reads the wall time
+[[example]]
+name = "blocking_master"
+required-features = ["std"]
