@@ -5,7 +5,8 @@
 #
 #   RENODE=/path/to/renode unshare -rn sim/session.sh
 #
-# Build the firmware (cargo build --release) and the master (cargo build -p example-master) first.
+# Build the firmware without DHCP (cargo build --release --no-default-features) and the master
+# (cargo build -p example-master) first.
 set -e
 cd "$(dirname "$0")/.."
 HERE=$(pwd); REPO=$(cd ../.. && pwd); OUT=$HERE/target/sim

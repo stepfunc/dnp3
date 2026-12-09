@@ -4,8 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! A DNP3 outstation on a NUCLEO-H723ZG with Embassy: TCP on 192.168.100.2:20000 over the on-board
-//! Ethernet, outstation 1024 for master 1. Status lines go to USART3, the ST-LINK's virtual COM port.
+//! A DNP3 outstation on a NUCLEO-H723ZG with Embassy: TCP on port 20000 over the on-board Ethernet,
+//! outstation 1024 for master 1. It takes its address by DHCP as `nucleo-h723zg`; built without the
+//! default `dhcp` feature, it uses 192.168.100.2 for the Renode simulation instead. Status lines, including
+//! the address, go to USART3, the ST-LINK's virtual COM port.
 
 #![no_std]
 #![no_main]
@@ -17,11 +19,11 @@ use core::time::Duration as CoreDuration;
 use embassy_executor::Spawner;
 use embassy_futures::select::{select, Either};
 use embassy_net::tcp::TcpSocket;
-use embassy_net::{Ipv4Address, Ipv4Cidr, StackResources, StaticConfigV4};
+use embassy_net::StackResources;
 use embassy_stm32::eth::{Ethernet, GenericPhy, PacketQueue, Sma};
-use embassy_stm32::peripherals::{ETH, ETH_SMA};
+use embassy_stm32::peripherals::{ETH, ETH_SMA, RNG};
 use embassy_stm32::usart::{self, UartTx};
-use embassy_stm32::{bind_interrupts, eth, Config};
+use embassy_stm32::{bind_interrupts, eth, rng, Config, Peri};
 use embassy_time::{Instant, Timer};
 use embedded_alloc::LlffHeap as Heap;
 use embedded_io_async::Write as _;
@@ -41,6 +43,7 @@ use dnp3_core::outstation::{
 
 bind_interrupts!(struct Irqs {
     ETH => eth::InterruptHandler;
+    RNG => rng::InterruptHandler<RNG>;
 });
 
 #[global_allocator]
@@ -96,6 +99,8 @@ async fn main(spawner: Spawner) {
     static mut PACKETS: PacketQueue<4, 4> = PacketQueue::new();
     #[allow(static_mut_refs)]
     let packets = unsafe { &mut PACKETS };
+    let identity = NetIdentity::new(p.RNG);
+    let _ = writeln!(log, "{identity}");
     let device = Ethernet::new(
         packets,
         p.ETH,
@@ -107,28 +112,25 @@ async fn main(spawner: Spawner) {
         p.PG13, // TXD0
         p.PB13, // TXD1
         p.PG11, // TX_EN
-        [0x02, 0x00, 0x00, 0x00, 0x00, 0x01],
+        identity.mac,
         p.ETH_SMA,
         p.PA2, // MDIO
         p.PC1, // MDC
     );
 
-    let net_config = embassy_net::Config::ipv4_static(StaticConfigV4 {
-        address: Ipv4Cidr::new(Ipv4Address::new(192, 168, 100, 2), 24),
-        gateway: None,
-        dns_servers: Default::default(),
-    });
-    static mut RESOURCES: StackResources<2> = StackResources::new();
+    // one TCP socket at a time, and DHCP's
+    static mut RESOURCES: StackResources<3> = StackResources::new();
     let (stack, runner) = embassy_net::new(
         device,
-        net_config,
+        identity.config,
         unsafe {
             #[allow(static_mut_refs)]
             &mut RESOURCES
         },
-        0x1234_5678,
+        identity.seed,
     );
     spawner.spawn(net_task(runner).unwrap());
+    stack.wait_config_up().await;
 
     let config = OutstationConfig::new(
         EndpointAddress::try_new(1024).unwrap(),
@@ -151,7 +153,14 @@ async fn main(spawner: Spawner) {
     let mut updates = Updates::new();
     loop {
         let mut socket = TcpSocket::new(stack, &mut rx, &mut tx);
-        let _ = writeln!(log, "listening on 192.168.100.2:20000");
+        match stack.config_v4() {
+            Some(v4) => {
+                let _ = writeln!(log, "listening on {}:20000", v4.address.address());
+            }
+            None => {
+                let _ = writeln!(log, "listening on port 20000, no address");
+            }
+        }
         if socket.accept(20000).await.is_err() {
             continue;
         }
@@ -164,6 +173,61 @@ async fn main(spawner: Spawner) {
         );
         socket.abort();
         let _ = socket.flush().await;
+    }
+}
+
+/// The board's MAC address, the network stack's random seed, and how it gets its address
+struct NetIdentity {
+    mac: [u8; 6],
+    seed: u64,
+    config: embassy_net::Config,
+}
+
+/// Sent to the DHCP server, so the board is easy to pick out in a router's client list
+#[cfg(feature = "dhcp")]
+const HOSTNAME: &str = "nucleo-h723zg";
+
+impl NetIdentity {
+    /// A locally administered MAC from the chip's unique ID, a seed from the hardware RNG, and DHCP
+    #[cfg(feature = "dhcp")]
+    fn new(rng: Peri<'static, RNG>) -> Self {
+        let mut mac = [0x02, 0, 0, 0, 0, 0];
+        for (i, byte) in embassy_stm32::uid::uid().iter().enumerate() {
+            mac[1 + i % 5] ^= byte;
+        }
+        let seed = rng::Rng::new(rng, Irqs).next_u64();
+        let mut dhcp = embassy_net::DhcpConfig::default();
+        dhcp.hostname = heapless::String::try_from(HOSTNAME).ok();
+        Self {
+            mac,
+            seed,
+            config: embassy_net::Config::dhcpv4(dhcp),
+        }
+    }
+
+    /// What the simulation expects: a fixed MAC, seed and address, and no RNG
+    #[cfg(not(feature = "dhcp"))]
+    fn new(_rng: Peri<'static, RNG>) -> Self {
+        use embassy_net::{Ipv4Address, Ipv4Cidr, StaticConfigV4};
+        Self {
+            mac: [0x02, 0x00, 0x00, 0x00, 0x00, 0x01],
+            seed: 0x1234_5678,
+            config: embassy_net::Config::ipv4_static(StaticConfigV4 {
+                address: Ipv4Cidr::new(Ipv4Address::new(192, 168, 100, 2), 24),
+                gateway: None,
+                dns_servers: Default::default(),
+            }),
+        }
+    }
+}
+
+impl core::fmt::Display for NetIdentity {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let [a, b, c, d, e, g] = self.mac;
+        write!(f, "mac {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{g:02x}")?;
+        #[cfg(feature = "dhcp")]
+        write!(f, ", dhcp as {HOSTNAME}")?;
+        Ok(())
     }
 }
 
