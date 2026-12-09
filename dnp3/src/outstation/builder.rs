@@ -11,25 +11,30 @@ use std::future::Future;
 
 use tracing::Instrument;
 
+use crate::app::Timeout;
 use crate::decode::DecodeLevel;
 use crate::outstation::session::task::OutstationSetup;
 use crate::outstation::{OutstationApplication, OutstationConfig, OutstationHandle};
+use crate::phys::DEFAULT_WRITE_TIMEOUT;
 use crate::tcp::client::ClientTask;
 use crate::tcp::server_task::ServerRoute;
 use crate::tcp::TcpClient;
 use crate::udp::task::UdpTask;
 use crate::udp::OutstationUdpConfig;
-use crate::util::lifecycle::Enabled;
 
 /// Builds an outstation from its configuration and database
 ///
 /// Add the database's points with [`database`](Self::database), then give the builder a connection
 /// to get the outstation's [`OutstationHandle`] and the [`OutstationTask`] that runs it, or add it
 /// to a [`Server`](crate::tcp::Server).
+///
+/// The outstation starts disabled, whatever it runs on: call [`OutstationHandle::enable`] to let
+/// it communicate, before or after its task runs.
 pub struct OutstationBuilder {
     config: OutstationConfig,
     database: Database,
     decode_level: DecodeLevel,
+    write_timeout: Timeout,
 }
 
 impl std::fmt::Debug for OutstationBuilder {
@@ -37,6 +42,7 @@ impl std::fmt::Debug for OutstationBuilder {
         f.debug_struct("OutstationBuilder")
             .field("config", &self.config)
             .field("decode_level", &self.decode_level)
+            .field("write_timeout", &self.write_timeout)
             .finish_non_exhaustive()
     }
 }
@@ -78,6 +84,7 @@ impl OutstationBuilder {
             config,
             database: Database::new(database),
             decode_level: DecodeLevel::nothing(),
+            write_timeout: DEFAULT_WRITE_TIMEOUT,
         }
     }
 
@@ -97,10 +104,22 @@ impl OutstationBuilder {
         }
     }
 
+    /// How long the outstation waits for one write to its channel to complete (default: 30
+    /// seconds)
+    ///
+    /// A write takes this long only when the master has stopped reading, or a serial line has
+    /// stalled. It then fails, which ends the session as any I/O failure does, and the outstation
+    /// retries as it does after one.
+    #[must_use]
+    pub fn write_timeout(self, value: Timeout) -> Self {
+        Self {
+            write_timeout: value,
+            ..self
+        }
+    }
+
     /// An outstation that connects to a master over TCP, or TLS if the client has a TLS
     /// configuration
-    ///
-    /// It starts disabled: call [`OutstationHandle::enable`] to start connecting.
     pub fn tcp_client(self, client: TcpClient) -> (OutstationHandle, OutstationTask) {
         self.into_task(PhysLayerKind::TcpClient(client))
     }
@@ -126,7 +145,12 @@ impl OutstationBuilder {
     }
 
     pub(crate) fn into_task(self, phys: PhysLayerKind) -> (OutstationHandle, OutstationTask) {
-        let (setup, handle) = OutstationSetup::new(self.config, self.database, self.decode_level);
+        let (setup, handle) = OutstationSetup::new(
+            self.config,
+            self.database,
+            self.decode_level,
+            self.write_timeout,
+        );
         (handle, OutstationTask { setup, phys })
     }
 }
@@ -168,7 +192,6 @@ impl PhysLayerKind {
                     };
 
                     let session = setup.into_task(
-                        Enabled::No,
                         OutstationTransport::stream(client.link_error_mode),
                         application,
                     );
@@ -181,7 +204,6 @@ impl PhysLayerKind {
                 Self::Serial(port, held) => {
                     let span = tracing::info_span!("dnp3-outstation-serial", "port" = ?port.path);
                     let session = setup.into_task(
-                        Enabled::Yes,
                         OutstationTransport::stream(crate::serial::LINK_ERROR_MODE),
                         application,
                     );
@@ -193,7 +215,7 @@ impl PhysLayerKind {
                 Self::Udp(config) => {
                     let span =
                         tracing::info_span!("dnp3-outstation-udp", "endpoint" = ?config.local);
-                    let session = setup.into_task(Enabled::Yes, config.transport(), application);
+                    let session = setup.into_task(config.transport(), application);
                     UdpTask::new(session, config.factory(), config.retry)
                         .run()
                         .instrument(span)
@@ -203,7 +225,6 @@ impl PhysLayerKind {
                     // a block keeps the borrowed session out of the future
                     let (adapter, span) = {
                         let session = setup.into_task(
-                            Enabled::Yes,
                             OutstationTransport::stream(route.link_error_mode),
                             application,
                         );
@@ -219,30 +240,66 @@ impl PhysLayerKind {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use dnp3_core::driver::IoFault;
+
     use super::*;
     use crate::app::measurement::{BinaryInput, Flags, Time};
+    use crate::link::LinkErrorMode;
     use crate::outstation::database::{
         Add, BinaryInputConfig, EventBufferConfig, Update, UpdateInfo, UpdateOptions,
     };
-    use crate::util::test_support::outstation_config;
+    use crate::phys::PhysLayer;
+    use crate::util::lifecycle::RunError;
+    use crate::util::test_support::{outstation_config, watchdog, NullApplication};
+
+    fn udp() -> OutstationUdpConfig {
+        OutstationUdpConfig::new(
+            "127.0.0.1:20000".parse().unwrap(),
+            "127.0.0.1:20001".parse().unwrap(),
+        )
+    }
 
     // catches a builder that gives its outstation a new, empty database instead of the one filled
     // through it; it also needs no runtime
     #[test]
     fn the_handle_reaches_the_points_added_through_the_builder() {
         let database = DatabaseConfig::new(EventBufferConfig::all_types(0));
-        let udp = OutstationUdpConfig::new(
-            "127.0.0.1:20000".parse().unwrap(),
-            "127.0.0.1:20001".parse().unwrap(),
-        );
         let (handle, _task) = OutstationBuilder::new(outstation_config(1024, 1), database)
             .database(|db| {
                 db.add(0, None, BinaryInputConfig::default());
             })
-            .udp(udp);
+            .udp(udp());
 
         let value = BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0));
         let updated = handle.transaction(|db| db.update(0, &value, UpdateOptions::no_event()));
         assert_ne!(updated, UpdateInfo::NoPoint);
+    }
+
+    // catches a builder that drops its write timeout, whose outstation would write with the
+    // default: the session of the task it makes runs here over a stream that holds less than the
+    // null unsolicited response it starts with, which no peer reads
+    #[tokio::test(start_paused = true)]
+    async fn the_write_timeout_set_on_the_builder_ends_a_write_that_outlasts_it() {
+        watchdog(async {
+            let limit = Duration::from_secs(2);
+            let database = DatabaseConfig::new(EventBufferConfig::all_types(0));
+            let (handle, task) = OutstationBuilder::new(outstation_config(1024, 1), database)
+                .write_timeout(Timeout::from_duration(limit).unwrap())
+                .udp(udp());
+            handle.enable();
+            let transport = OutstationTransport::stream(LinkErrorMode::Close);
+            let mut session = task.setup.into_task(transport, NullApplication);
+            let (stream, _peer) = tokio::io::duplex(4);
+            let mut phys = PhysLayer::duplex(stream);
+
+            let started = tokio::time::Instant::now();
+            let err = session.run(&mut phys, None).await;
+            let timed_out = IoFault::from(std::io::ErrorKind::TimedOut);
+            assert_eq!(err, RunError::Io(timed_out));
+            assert_eq!(started.elapsed(), limit);
+        })
+        .await;
     }
 }

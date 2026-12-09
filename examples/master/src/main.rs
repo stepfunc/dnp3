@@ -306,9 +306,9 @@ fn spawn_stream_master(
     let poll = add_event_poll(&mut association);
     let association = association.into_handle();
     // ANCHOR: spawn_master
-    // communicate as soon as the master runs
-    builder.enable();
     tokio::spawn(transport(builder).run());
+    // a master starts disabled: communicate from now on
+    channel.enable();
     // ANCHOR_END: spawn_master
     Ok((Channel::Stream(channel), association, poll))
 }
@@ -329,9 +329,10 @@ fn spawn_udp_master(
     )?;
     let poll = add_event_poll(&mut association);
     let association = association.into_handle();
-    builder.enable();
     let task = builder.udp(UdpEndpoint::new(local_endpoint));
     tokio::spawn(task.run());
+    // a master starts disabled: communicate from now on
+    channel.enable();
     // ANCHOR_END: create_udp_master
     Ok((Channel::Udp(channel), association, poll))
 }
@@ -388,17 +389,17 @@ enum Channel {
 }
 
 impl Channel {
-    async fn enable(&self) -> Result<(), Shutdown> {
+    fn enable(&self) {
         match self {
-            Self::Stream(x) => x.enable().await,
-            Self::Udp(x) => x.enable().await,
+            Self::Stream(x) => x.enable(),
+            Self::Udp(x) => x.enable(),
         }
     }
 
-    async fn disable(&self) -> Result<(), Shutdown> {
+    fn disable(&self) {
         match self {
-            Self::Stream(x) => x.disable().await,
-            Self::Udp(x) => x.disable().await,
+            Self::Stream(x) => x.disable(),
+            Self::Udp(x) => x.disable(),
         }
     }
 
@@ -424,10 +425,10 @@ impl CliHandler {
     ) -> Result<&'static str, Box<dyn std::error::Error>> {
         match cmd {
             "enable" => {
-                self.channel.enable().await?;
+                self.channel.enable();
             }
             "disable" => {
-                self.channel.disable().await?;
+                self.channel.disable();
             }
             "dln" => {
                 self.channel

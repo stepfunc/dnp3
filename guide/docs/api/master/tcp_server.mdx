@@ -158,7 +158,7 @@ In Rust, these callbacks also hand you an `AcceptedSession`, the channel's maste
 `ConnectionHandler` names the type of the applications its sessions use (`type Application`). Spawn the session's
 `run()` future first, then spawn a task that adds the association and enables the channel: the session serves those
 requests, so setup awaited before it runs never completes. Dropping the session without running it closes the
-connection. In the bindings, the library runs each session itself, but adding an association and enabling a channel
+connection. In the bindings, the library runs each session itself, but adding an association
 [can't be called from a callback](../runtime.mdx#callbacks), so pass the channel to another thread. The Java example
 puts it on a queue that a starter thread reads.
 

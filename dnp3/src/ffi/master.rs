@@ -34,13 +34,13 @@ impl<A: MasterApplication> Requests<A> {
     }
 
     /// Enable the master's communication
-    pub async fn enable(&self) -> Result<(), Shutdown> {
-        self.0.enable().await
+    pub fn enable(&self) {
+        self.0.enable();
     }
 
     /// Disable the master's communication
-    pub async fn disable(&self) -> Result<(), Shutdown> {
-        self.0.disable().await
+    pub fn disable(&self) {
+        self.0.disable();
     }
 
     /// The master's decode level

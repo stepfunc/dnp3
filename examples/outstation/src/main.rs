@@ -251,8 +251,6 @@ async fn run_tcp_client(
         .listener(LogListener::create("client"));
     let (outstation, task) = create_outstation(cli).tcp_client(client);
     spawn_outstation(task);
-    // a TCP client outstation starts disabled: enable it to start connecting
-    outstation.enable().await?;
     run_outstation(outstation).await
 }
 
@@ -407,6 +405,9 @@ fn initialize_database(db: &mut Database) {
 
 // run the same logic regardless of the connection type
 async fn run_outstation(outstation: OutstationHandle) -> Result<(), Box<dyn std::error::Error>> {
+    // an outstation starts disabled, whatever it runs on: let it communicate
+    outstation.enable();
+
     let mut binary_input_value = false;
     let mut double_bit_binary_input_value = DoubleBit::DeterminedOff;
     let mut binary_output_status_value = false;
@@ -423,10 +424,10 @@ async fn run_outstation(outstation: OutstationHandle) -> Result<(), Box<dyn std:
             "x" => return Ok(()),
             "help" => print_help(),
             "enable" => {
-                outstation.enable().await?;
+                outstation.enable();
             }
             "disable" => {
-                outstation.disable().await?;
+                outstation.disable();
             }
             "bi" => {
                 binary_input_value = !binary_input_value;

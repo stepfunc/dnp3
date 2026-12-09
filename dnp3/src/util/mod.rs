@@ -8,6 +8,7 @@ pub(crate) mod channel;
 pub(crate) mod clock;
 pub(crate) mod deadline;
 pub(crate) mod lifecycle;
+pub(crate) mod run_state;
 pub(crate) mod shutdown;
 #[cfg(test)]
 pub(crate) mod test_support;

@@ -76,7 +76,7 @@ async fn setup_channel(
             NullApplication,
         )
         .await?;
-    channel.enable().await?;
+    channel.enable();
     Ok(association)
 }
 // ANCHOR_END: start_channel

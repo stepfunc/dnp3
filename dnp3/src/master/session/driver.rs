@@ -8,22 +8,21 @@
 
 use std::mem::DropGuard;
 
-use dnp3_core::driver::{Action, MonotonicTime, Now, Read, Transmit};
+use dnp3_core::driver::Action;
 use dnp3_core::master::{Complete, EmptyResponseFunction, Management, Master};
 use tokio::task::coop::consume_budget;
 
-use crate::decode::{DecodeLevel, PhysDecodeLevel};
+use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
 use crate::master::messages::{MasterMsg, Message, RequestMsg};
 use crate::master::poll::PollMsg;
 use crate::master::promise::PromiseFamily;
 use crate::master::MasterApplication;
-use crate::phys::PhysLayer;
-use crate::session::io::{read_into, write_frames};
+use crate::phys::{PhysLayer, PhysSettings};
+use crate::session::io::{transmit, wait};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
-use crate::util::lifecycle::{Enabled, RunError, StopReason};
-use crate::util::shutdown::ShutdownListener;
+use crate::util::lifecycle::{RunError, StopReason};
 
 /// The core the driver runs, whose requesters wait on promises
 pub(super) type Core<A> = Master<A, PromiseFamily>;
@@ -31,56 +30,38 @@ pub(super) type Core<A> = Master<A, PromiseFamily>;
 /// A session of the core the driver runs
 pub(super) type Session<'a, A> = dnp3_core::master::Session<'a, A, PromiseFamily>;
 
-/// What a master's sessions need besides the core: the clock, the handles' messages, whether
-/// communication is enabled, and how physical I/O logs
+/// What a master's sessions need besides the core: the clock, the channel's run state and the
+/// handles' messages, and how physical I/O logs and how long it lets a write take
 pub(super) struct Driver<A: MasterApplication> {
     clock: TokioClock,
     messages: RequestReceiver<Message<A>>,
-    enabled: Enabled,
-    /// the level physical I/O logs at; the core keeps the levels of the other layers
-    physical: PhysDecodeLevel,
+    /// the core keeps the decode levels of the other layers
+    phys: PhysSettings,
 }
 
 impl<A: MasterApplication> Driver<A> {
     pub(super) fn new(
         clock: TokioClock,
         messages: RequestReceiver<Message<A>>,
-        enabled: Enabled,
-        physical: PhysDecodeLevel,
+        phys: PhysSettings,
     ) -> Self {
         Self {
             clock,
             messages,
-            enabled,
-            physical,
+            phys,
         }
     }
 
-    pub(super) fn enabled(&self) -> Enabled {
-        self.enabled
+    /// The channel's run state and the handles' messages, for the waits between sessions
+    pub(super) fn messages(&mut self) -> &mut RequestReceiver<Message<A>> {
+        &mut self.messages
     }
 
-    /// True once shutdown is requested, or every handle is dropped
-    pub(super) fn is_shutdown(&self) -> bool {
-        self.messages.is_shutdown()
-    }
-
-    /// An observer of the shutdown signal, for waits outside the session
-    pub(super) fn shutdown_listener(&self) -> ShutdownListener {
-        self.messages.listener()
-    }
-
-    /// Receive and process the next handle message while there is no session, at the time it's
-    /// received
-    pub(super) async fn next_message(&mut self, master: &mut Core<A>) -> Result<(), StopReason> {
-        let message = self.messages.receive().await?;
-        self.process(message, Target::Offline(master))
-    }
-
-    /// Run `session` until an error or a shutdown stops it, then end it: fail the task in progress
-    /// with what stopped it, then the queued requests. Returns what stopped it, or a shutdown if
-    /// one is pending once the session has ended, as when the failed task's callbacks requested
-    /// it, so the connection doesn't retry. [`Self::close_and_drain`] fails the handles' requests
+    /// Run `session` until an error or a stop ends it, then end it: fail the task in progress
+    /// with what stopped it, then the queued requests. Returns what stopped it. An I/O or link
+    /// failure becomes a shutdown if one is pending once the session has ended, as when the
+    /// failed task's callbacks requested it, so the connection doesn't wait to retry.
+    /// [`Self::close_and_drain`] fails the handles' requests
     pub(super) async fn run(
         &mut self,
         io: &mut PhysLayer,
@@ -88,14 +69,19 @@ impl<A: MasterApplication> Driver<A> {
     ) -> RunError {
         let Err(err) = self.run_until_stopped(io, &mut session).await;
         session.end(err.into());
-        if self.is_shutdown() {
-            return RunError::Stop(StopReason::Shutdown);
+        match err {
+            // what stopped the session is reported as it is: after a disable the listener hears
+            // `Disabled`, and the wait to be enabled then sees the shutdown
+            RunError::Stop(_) => err,
+            RunError::Link(_) | RunError::Io(_) => match self.messages.run.stop() {
+                Some(StopReason::Shutdown) => RunError::Stop(StopReason::Shutdown),
+                _ => err,
+            },
         }
-        err
     }
 
-    /// Run `session` until an error or a shutdown, which it returns. The loop keeps nothing from
-    /// one step to the next: each step polls the master and does the one thing the poll returns
+    /// Run `session` until an error or a stop, which it returns. The loop keeps nothing from one
+    /// step to the next: each step polls the master and does the one thing the poll returns
     async fn run_until_stopped(
         &mut self,
         io: &mut PhysLayer,
@@ -118,27 +104,35 @@ impl<A: MasterApplication> Driver<A> {
     /// Poll `session` and do the one thing it returns: write what it offers, handle the input it
     /// hands over, or read until something ends the read
     ///
-    /// A shutdown is seen where the step writes or reads, and a handle message is taken where it
-    /// reads. Neither is looked for before the poll, so one requested while the master works,
-    /// from a callback too, takes effect a step later: the poll that follows can hand over input
-    /// already read, fail a task whose response timed out or start the next one. Every piece of
-    /// the master's work ends in a write or a read: a task that fails without either, as a
-    /// request that can't be formatted does, ends in a read whose deadline is due already
+    /// A disable or a shutdown is seen where the step writes or reads, and a handle message is
+    /// taken where it reads. Neither is looked for before the poll, so one requested while the
+    /// master works, from a callback too, takes effect a step later: the poll that follows can
+    /// hand over input already read, fail a task whose response timed out or start the next one.
+    /// Every piece of the master's work ends in a write or a read: a task that fails without
+    /// either, as a request that can't be formatted does, ends in a read whose deadline is due
+    /// already
     async fn step(
         &mut self,
         io: &mut PhysLayer,
         session: &mut Session<'_, A>,
     ) -> Result<(), RunError> {
         match session.poll(self.clock.read()) {
-            Action::Transmit { tx, .. } => self.transmit(io, tx).await?,
+            Action::Transmit { tx, .. } => {
+                transmit(&mut self.messages.run, io, self.phys, self.clock, tx).await?
+            }
             // the time is read as the master hands the input over, before it's parsed and
             // logged, so the time a response arrived, which a time sync measures a round trip
             // with, doesn't include the time taken to parse it
             Action::Input { input, .. } => input.handle(self.clock.read()).await,
             Action::Wait { read, deadline, .. } => {
+                // nothing but the deadline wakes a master that has nothing to read
+                let wake = std::future::pending();
+                let (level, clock) = (self.phys.level, self.clock);
+                let message =
+                    wait(&mut self.messages, io, level, read, clock, deadline, wake).await?;
                 // otherwise the next poll runs what was due, or processes what was read
-                if let Some(message) = self.read(io, read, deadline).await? {
-                    self.process(message, Target::Online(session))?;
+                if let Some(message) = message {
+                    self.process(message, Target::Online(session));
                 }
             }
             Action::Close { fault, .. } => return Err(fault.into()),
@@ -146,88 +140,30 @@ impl<A: MasterApplication> Driver<A> {
         Ok(())
     }
 
-    /// Read into the space `read` lends and tell the master what was read, unless a handle
-    /// message, and with it a shutdown, or the deadline comes first. Returns the message, to
-    /// process once the read no longer borrows the session, or nothing after a read or the
-    /// deadline. Biased, so a message wins over the deadline, and either over a read. A dropped
-    /// read loses nothing: what was read stays in the core
-    async fn read(
-        &mut self,
-        io: &mut PhysLayer,
-        read: Read<'_, Core<A>>,
-        deadline: Option<MonotonicTime>,
-    ) -> Result<Option<Message<A>>, RunError> {
-        tokio::select! {
-            biased;
-            res = self.messages.receive() => Ok(Some(res?)),
-            _ = self.clock.sleep_until(deadline) => Ok(None),
-            res = read_into(io, self.physical, read) => {
-                res?;
-                Ok(None)
-            }
-        }
+    /// Process a handle message while there is no session, at the time it's received: a request
+    /// is refused, and anything else applies to the master
+    pub(super) fn process_offline(&mut self, message: Message<A>, master: &mut Core<A>) {
+        self.process(message, Target::Offline(master));
     }
 
-    /// Write the bytes `tx` offers, a link-layer reply or the first frame of a transmission, and
-    /// the frames that follow it. A write can block on a peer that stops reading. Unlike the
-    /// outstation's, it can't process other handle messages: the write borrows the core, and with
-    /// it the associations they update. Biased: a shutdown already requested writes nothing.
-    /// Only a shutdown cuts a write short, and it ends the connection, so a write cut short is
-    /// never followed by another. One race covers all the frames of a transmission: they only
-    /// continue what was formatted, and never reach the scheduler. The core formatted and logged
-    /// the first frame before this race, so a shutdown requested from the task's start callback
-    /// leaves TX logs of a frame never written. A written frame starts the core's timers, which
-    /// read no wall time
-    async fn transmit(
-        &mut self,
-        io: &mut PhysLayer,
-        tx: Transmit<'_, Core<A>>,
-    ) -> Result<(), RunError> {
-        let clock = self.clock;
-        tokio::select! {
-            biased;
-            _ = self.messages.wait_for_shutdown() => Err(StopReason::Shutdown.into()),
-            res = write_frames(io, self.physical, move || Now::new(clock.now(), None), tx) => {
-                Ok(res?)
-            }
-        }
-    }
-
-    /// Process a handle message. Disabling communication returns [`StopReason::Disable`], as the
-    /// outstation's does: it stops a session, and a caller waiting between sessions decides what it
-    /// means there
-    fn process(
-        &mut self,
-        message: Message<A>,
-        target: Target<'_, '_, A>,
-    ) -> Result<(), StopReason> {
+    /// Process a handle message
+    fn process(&mut self, message: Message<A>, target: Target<'_, '_, A>) {
         match message {
-            Message::Master(msg) => self.process_master_message(msg, target.manage())?,
+            Message::Master(msg) => self.process_master_message(msg, target.manage()),
             Message::Request(address, request) => match target {
                 Target::Online(session) => process_request(session, address, request),
                 Target::Offline(master) => request.refuse(address, master.refusal(address)),
             },
             Message::Poll(msg) => process_poll_message(msg, target.manage(), self.clock),
         }
-        Ok(())
     }
 
     fn process_master_message(
         &mut self,
         msg: MasterMsg<A>,
         mut manage: Management<'_, A, PromiseFamily>,
-    ) -> Result<(), StopReason> {
+    ) {
         match msg {
-            MasterMsg::EnableCommunication(enabled) => {
-                self.enabled = enabled;
-                match enabled {
-                    Enabled::Yes => tracing::info!("communication enabled"),
-                    Enabled::No => {
-                        tracing::info!("communication disabled");
-                        return Err(StopReason::Disable);
-                    }
-                }
-            }
             MasterMsg::AddAssociation(address, destination, config, app, promise) => {
                 let now = self.clock.now();
                 let added = manage.add_association(address, destination, config, *app, now);
@@ -238,15 +174,14 @@ impl<A: MasterApplication> Driver<A> {
                 drop(manage.remove_association(address));
             }
             MasterMsg::SetDecodeLevel(level) => {
-                self.physical = level.physical;
+                self.phys.level = level.physical;
                 manage.set_decode_level(level.core());
             }
             MasterMsg::GetDecodeLevel(promise) => {
                 let core = manage.decode_level();
-                promise.complete(Ok(DecodeLevel::from_parts(core, self.physical)));
+                promise.complete(Ok(DecodeLevel::from_parts(core, self.phys.level)));
             }
         }
-        Ok(())
     }
 }
 
@@ -354,10 +289,11 @@ mod tests {
     use dnp3_core::master::MasterSetup;
 
     use super::*;
-    use crate::decode::{AppDecodeLevel, LinkDecodeLevel, TransportDecodeLevel};
+    use crate::decode::{AppDecodeLevel, LinkDecodeLevel, PhysDecodeLevel, TransportDecodeLevel};
     use crate::link::LinkErrorMode;
     use crate::master::tests::harness::link::{endpoint, MASTER};
     use crate::master::MasterConfig;
+    use crate::phys::DEFAULT_WRITE_TIMEOUT;
     use crate::util::channel::request_queue;
     use crate::util::test_support::{NullHandler, WallClockBound};
 
@@ -367,14 +303,13 @@ mod tests {
         Core::stream(&config, MasterSetup::new(), LinkErrorMode::Close)
     }
 
-    /// A driver of a master that is enabled and logs no physical I/O, taking `messages`
+    /// A driver of a master that logs no physical I/O, taking `messages`
     fn driver(messages: RequestReceiver<Message<NullHandler>>) -> Driver<NullHandler> {
-        Driver::new(
-            TokioClock::new(),
-            messages,
-            Enabled::Yes,
-            PhysDecodeLevel::Nothing,
-        )
+        let phys = PhysSettings {
+            level: PhysDecodeLevel::Nothing,
+            write_timeout: DEFAULT_WRITE_TIMEOUT,
+        };
+        Driver::new(TokioClock::new(), messages, phys)
     }
 
     // catches a decode level set while the master runs that the driver reports but doesn't pass
@@ -394,7 +329,7 @@ mod tests {
         );
 
         let set = Message::Master(MasterMsg::SetDecodeLevel(level));
-        driver.process(set, Target::Online(&mut session)).unwrap();
+        driver.process(set, Target::Online(&mut session));
 
         assert_eq!(
             session.manage().decode_level(),

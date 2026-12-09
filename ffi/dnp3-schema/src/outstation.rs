@@ -162,7 +162,7 @@ pub(crate) fn define(
         .returns(outstation.declaration(), "The running outstation")?
         .fails_with(shared_def.error_type.clone())?
         .doc(doc("Start an outstation on the server")
-            .details("The outstation runs at once and serves the connections its filter matches once the server is bound with {class:outstation_server.bind()}.")
+            .details("The outstation starts disabled. Once the server is bound with {class:outstation_server.bind()}, it serves the connections its filter matches from when {class:outstation.enable()} is called, and closes them until then.")
             .details("Fails with {enum:param_error.address_filter_conflict} if the filter overlaps the filter of an outstation already on the server. The builder is consumed even then.")
             .warning("Code that runs during this call, such as a logging callback, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
         .build()?;
@@ -217,7 +217,7 @@ fn define_outstation(
         .define_method("shutdown", outstation.clone())?
         .doc(
             doc("Shut down the outstation")
-                .details("A request in progress completes its callbacks, then the session ends. Later calls that need the outstation fail with a shutdown error. Calling it again does nothing.")
+                .details("A request in progress completes its callbacks, then the session ends. Later calls that need the outstation fail with a shutdown error, except {class:outstation.enable()} and {class:outstation.disable()}, which do nothing. Calling it again does nothing.")
                 .details("An outstation on an {class:outstation_server} stops while the server and its other outstations keep running.")
                 .details("Shutting down doesn't free the object."),
         )?
@@ -245,14 +245,19 @@ fn define_outstation(
 
     let enable = lib
         .define_method("enable", outstation.clone())?
-        .fails_with(shared.error_type.clone())?
-        .doc("enable communications")?
+        .doc(
+            doc("Enable communications")
+                .details("An outstation starts disabled, whatever it runs on. Once enabled, it connects, opens its port or socket, or serves the connections its server accepts for it, until it is disabled or shut down. The call never waits, and does nothing if the outstation is enabled already or was shut down."),
+        )?
         .build()?;
 
     let disable = lib
         .define_method("disable", outstation.clone())?
-        .fails_with(shared.error_type.clone())?
-        .doc("disable communications")?
+        .doc(
+            doc("Disable communications")
+                .details("Ends whatever the outstation is doing: a session, a connection attempt, or the wait before the next one. A callback that is running completes first. An outstation on a server closes the connections it is handed while disabled. The call never waits, and does nothing if the outstation is disabled already or was shut down.")
+                .details("Disabling and then enabling always ends the session. Enabling and then disabling before the outstation has started anything starts nothing."),
+        )?
         .build()?;
 
     let outstation = lib
@@ -302,6 +307,17 @@ fn define_outstation_builder(
         .param("value", shared.decode_level.clone(), "Decode level")?
         .fails_with(shared.error_type.clone())?
         .doc("Set the initial decode level, which {class:outstation.set_decode_level()} changes later (default: nothing)")?
+        .build()?;
+
+    let set_write_timeout = lib
+        .define_method("set_write_timeout", builder.clone())?
+        .param(
+            "value",
+            DurationType::Milliseconds,
+            "Timeout, from 1 millisecond to 1 hour",
+        )?
+        .fails_with(shared.error_type.clone())?
+        .doc(doc("Set how long the outstation waits for one write to its channel to complete (default: 30 seconds)").details("A write takes this long only when the master has stopped reading, or a serial line has stalled. It then fails, which ends the session as any I/O failure does, and the outstation retries as it does after one."))?
         .build()?;
 
     let database = lib
@@ -354,7 +370,7 @@ fn define_outstation_builder(
     };
 
     let start_tcp_client = start(lib, "start_tcp_client", "client", transport.tcp_client.declaration(), "TCP or TLS client to connect with",
-        doc("Start an outstation that connects to a master over TCP, or TLS if the client is configured for it").details("It starts disabled: call {class:outstation.enable()} to start connecting."))?;
+        doc("Start an outstation that connects to a master over TCP, or TLS if the client is configured for it"))?;
     let start_serial = start(
         lib,
         "start_serial",
@@ -380,6 +396,7 @@ fn define_outstation_builder(
         .constructor(constructor)?
         .destructor(destructor)?
         .method(set_decode_level)?
+        .method(set_write_timeout)?
         .method(database)?
         .method(start_tcp_client)?
         .method(start_serial)?
@@ -387,6 +404,7 @@ fn define_outstation_builder(
         .doc(
             doc("An outstation and its database, not yet started")
                 .details("Starting it, with a start method or {class:outstation_server.start_outstation()}, consumes it: afterwards its methods fail with {enum:param_error.consumed}, and it must still be destroyed.")
+                .details("However it is started, the outstation starts disabled: call {class:outstation.enable()} to let it communicate.")
                 .details("Not safe to use from more than one thread at a time."),
         )?
         .build()?;

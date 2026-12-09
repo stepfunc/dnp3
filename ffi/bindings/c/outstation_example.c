@@ -199,8 +199,6 @@ int run_tcp_client(dnp3_runtime_t *runtime, const char *endpoint)
         return EXIT_FAILURE;
     }
 
-    // a TCP client outstation starts disabled: enable it to connect
-    dnp3_outstation_enable(outstation);
     int ret = run_outstation(outstation);
     dnp3_outstation_destroy(outstation);
     return ret;
@@ -404,6 +402,9 @@ int run_outstation(dnp3_outstation_t *outstation)
         .analog_input = 0.0,
         .analog_output_status = 0.0,
     };
+
+    // an outstation starts disabled, whatever it runs on: let it communicate
+    dnp3_outstation_enable(outstation);
 
     print_help();
 

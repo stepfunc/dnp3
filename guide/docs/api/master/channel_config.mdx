@@ -14,8 +14,10 @@ the following pages cover what's specific to each kind of connection.
 ## Configuration
 
 A `MasterChannelConfig` holds the settings every channel has: the master's address (different channels can use
-different addresses), the initial decode level for logging, and the buffer sizes. Increase the receive buffer only if an
-outstation sends larger fragments than usual. The response timeout is set for each association, in its
+different addresses), the initial decode level for logging, the buffer sizes, and the write timeout. Increase the
+receive buffer only if an outstation sends larger fragments than usual. The write timeout (default: 30 seconds) is how
+long one write to the connection may take: a write takes that long only when the outstation has stopped reading. It
+then fails, which ends the session as any I/O failure does, and a channel that reconnects retries as it does after one. The response timeout is set for each association, in its
 [`AssociationConfig`](./association_config.mdx). In Rust, the master's own settings, its address and buffer sizes, are a
 `MasterConfig` inside the `MasterChannelConfig`.
 
@@ -69,12 +71,25 @@ values={[
 ## Enabling
 
 In Rust, a `MasterBuilder` (a `UdpMasterBuilder` on UDP) creates the master and its channel. Add associations and polls
-to the builder, give it a connection, then spawn the future that the resulting task's `run` returns. The builder's
-`enable` starts the master enabled.
+to the builder, give it a connection, then spawn the future that the resulting task's `run` returns.
 
-A channel doesn't communicate until you call `enable`, so you can add its associations and polls first. Call `disable`
-to stop communicating without losing them. A channel created by a master server is different: it ends for good when
-it's disabled or its connection drops.
+Every channel starts disabled and doesn't communicate until you call `enable`, so you can add its associations and
+polls first. Call `disable` to stop communicating without losing them. Neither call waits for the master, and neither
+can fail:
+
+* `disable` ends whatever the channel is doing: a session, a connection attempt, or the wait before the next one. A
+  callback that is running finishes first, and requests in progress fail. A connection attempt that is cut short isn't
+  reported as a failed one.
+* `disable` followed by `enable` always closes the connection and opens a new one. `enable` followed by `disable`,
+  before the master has started anything, starts nothing.
+* After `shutdown`, both do nothing.
+
+While a TCP or TLS client is connecting, and between its connections, the master takes requests and fails them with
+`NoConnection` instead of holding them, so a request made right after `enable` can fail: to be sure one runs, wait for
+the listener to report `Connected`. A serial port or a UDP socket opens at once, so there the same request runs.
+
+A channel created by a master server is different: it ends for good when a disable stops its session, or when its
+session fails or its connection drops.
 
 ## Lifetime
 
@@ -98,8 +113,8 @@ Requests wait in the channel's queue until the master takes them, and each assoc
 callback or future). In Rust, a request made while the channel's queue is full waits for space. In the bindings, a
 request that completes through a callback or future, `setDecodeLevel` and `readFile` can't wait, so they're refused at
 once with the `TooManyRequests` parameter error, before they're made: limit how many requests you have outstanding and
-retry later. Methods that wait for the master's answer, such as `enable`, `addAssociation` or `getDecodeLevel`, wait for
-space instead. `MasterChannelConfig`'s `request_queue_size` sets how many requests the channel's queue
+retry later. Methods that wait for the master's answer, such as `addAssociation` or `getDecodeLevel`, wait for
+space instead. `enable`, `disable` and `shutdown` don't use the queue. `MasterChannelConfig`'s `request_queue_size` sets how many requests the channel's queue
 holds (default: 16).
 
 ## Logging at runtime

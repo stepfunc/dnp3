@@ -8,13 +8,11 @@
 //! behind it, writes that fail, disabling, and a command spanning frames
 
 use crate::master::tests::harness::barrier;
-use dnp3_core::master::CommandSupport;
 use std::io::ErrorKind;
 
 use sfio_tokio_mock_io::Event;
 use tokio::time::Instant;
 
-use crate::app::control::{Group12Var1, OpType};
 use crate::app::{BufferSize, FunctionCode};
 use crate::link::LinkErrorMode;
 use crate::master::messages::RequestMsg;
@@ -23,22 +21,24 @@ use crate::master::tests::harness::link::{
     fragment, master_config, request_segment, segment, LinkHarness, OUTSTATION,
 };
 use crate::master::tests::harness::requests::{
-    command_response, crob, latch_on_3_request, response, unsol_confirm, unsol_with_data,
+    command_response, crob, forty_crobs, forty_crobs_request, latch_on_3_request, response,
+    unsol_confirm, unsol_with_data,
 };
 use crate::master::tests::harness::{ended_by, AssocInfoEvent, ReadEvent, TestApp};
-use crate::master::{CommandBuilder, CommandHeaders, CommandMode, TaskType};
+use crate::master::{CommandMode, TaskType};
 use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{user_data, watchdog, MAX_APP_BYTES_PER_FRAME};
 use dnp3_core::driver::{EndReason, IoFault};
 
 const NO_ACK: FunctionCode = FunctionCode::DirectOperateNoResponse;
 
-// catches a driver that reads input between tasks that end without waiting for any, which would
-// take the unsolicited response, already readable when the first DIRECT_OPERATE_NO_ACK of the batch
-// starts, in the middle of the batch, and one that lets time pass while it writes the batch. On the
-// Tokio driver, since the order of its reads and writes and their timing are what this checks
+// catches a driver that lets time pass while it writes a batch of commands that wait for no
+// response, and one that loses a command of the batch, or the unsolicited response that is
+// already readable when the batch starts, by reading between tasks that end without waiting.
+// Where the confirmation falls among the commands is the driver's choice, so it isn't pinned.
+// On the Tokio driver, since its reads and writes and their timing are what this checks
 #[tokio::test(start_paused = true)]
-async fn unsolicited_response_already_readable_is_processed_after_a_queued_batch_drains() {
+async fn an_unsolicited_response_readable_as_a_queued_batch_starts_is_confirmed_beside_it() {
     watchdog(async {
         let app = TestApp::new();
         let read_events = app.read_events();
@@ -70,20 +70,23 @@ async fn unsolicited_response_already_readable_is_processed_after_a_queued_batch
         let unsolicited = unsol_with_data(0, 42, false);
         harness.io.read(&fragment(OUTSTATION, &unsolicited));
 
-        assert_eq!(harness.io.next_event().await, Event::Read);
-        for seq in 1..=3 {
-            harness
-                .expect_request(seq, &latch_on_3_request(NO_ACK, seq))
-                .await;
+        // the three commands in order, and the confirmation among them
+        let mut sent = Vec::new();
+        while sent.len() < 4 {
+            if let Event::Write(frame) = harness.io.next_event().await {
+                sent.push(user_data(&frame).unwrap().1);
+            }
         }
+        let confirm = unsol_confirm(0);
+        let commands: Vec<&Vec<u8>> = sent.iter().filter(|data| **data != confirm).collect();
+        let expected = [1, 2, 3].map(|seq| latch_on_3_request(NO_ACK, seq));
+        assert_eq!(commands, expected.iter().collect::<Vec<_>>());
+        assert!(sent.contains(&confirm));
         for mut rx in batch {
             assert_eq!(rx.try_recv(), Ok(Ok(())));
         }
         assert_eq!(blocker.await.unwrap(), Ok(()));
         assert_eq!(Instant::now(), released);
-
-        assert_eq!(harness.io.next_event().await, Event::Read);
-        harness.expect_request(4, &unsol_confirm(0)).await;
         assert_eq!(read_events.count(ReadEvent::AnalogInput), 1);
     })
     .await;
@@ -136,8 +139,11 @@ async fn disabling_fails_the_queued_operate_no_ack_and_one_made_while_disabled_i
             .send_request(RequestMsg::OperateNoAck(crob(), promise))
             .await
             .unwrap();
+        // the master takes the request before the disable stops it: a request still in the
+        // handles' queue then is refused for want of a connection
+        barrier(&mut harness.master).await;
 
-        harness.master.disable().await.unwrap();
+        harness.master.disable();
         assert_eq!(harness.respawn().await, RunError::Stop(StopReason::Disable));
         let disabled = ended_by(EndReason::Disabled);
         assert_eq!(no_ack.try_recv(), Ok(Err(disabled)));
@@ -170,9 +176,13 @@ async fn a_command_spanning_frames_is_written_frame_by_frame_and_completes_on_it
             assert_eq!(frame, request_segment(OUTSTATION, fir, fin, seq, &data));
             request.extend(data);
         }
-        assert_eq!(request, forty_crobs_request());
+        assert_eq!(request, forty_crobs_request(FunctionCode::DirectOperate));
 
-        let response = response(0xC0, [0, 0], &forty_crobs_request()[2..]);
+        let response = response(
+            0xC0,
+            [0, 0],
+            &forty_crobs_request(FunctionCode::DirectOperate)[2..],
+        );
         let (blocks, rest) = response.as_chunks::<MAX_APP_BYTES_PER_FRAME>();
         let segments: Vec<&[u8]> = blocks
             .iter()
@@ -189,25 +199,4 @@ async fn a_command_spanning_frames_is_written_frame_by_frame_and_completes_on_it
         assert_eq!(command.await.unwrap(), Ok(()));
     })
     .await;
-}
-
-/// 40 CROBs, whose 527-byte DIRECT_OPERATE takes three frames
-fn forty_crobs() -> CommandHeaders {
-    let mut builder = CommandBuilder::new();
-    for index in 0..40 {
-        builder.add_u16(Group12Var1::from_op_type(OpType::LatchOn), index);
-    }
-    builder.build()
-}
-
-/// The DIRECT_OPERATE of [`forty_crobs`] with sequence 0: a g12v1 header with a two-byte count of
-/// 40, then each CROB with its two-byte index, latching on once for 1000 ms on and 1000 ms off
-fn forty_crobs_request() -> Vec<u8> {
-    // FIR, FIN and sequence 0, DIRECT_OPERATE
-    let mut request = vec![0xC0, 0x05, 12, 1, 0x28, 40, 0];
-    for index in 0..40 {
-        request.extend([index, 0]);
-        request.extend([0x03, 1, 0xE8, 0x03, 0, 0, 0xE8, 0x03, 0, 0, 0x00]);
-    }
-    request
 }

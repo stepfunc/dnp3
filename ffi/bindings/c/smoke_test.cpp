@@ -260,6 +260,15 @@ void run(State &state)
     dnp3::OutstationConfig outstation_config(outstation_address, master_address);
     dnp3::DatabaseConfig database_config(dnp3::EventBufferConfig::no_events());
     dnp3::OutstationBuilder builder(outstation_config, database_config);
+    // a write timeout is from 1 millisecond to 1 hour
+    try {
+        builder.set_write_timeout(std::chrono::milliseconds(0));
+        check(false, "a write timeout of zero is refused");
+    }
+    catch (const dnp3::ParamException &ex) {
+        check(ex.error == dnp3::ParamError::invalid_timeout, "a write timeout of zero is refused");
+    }
+    builder.set_write_timeout(std::chrono::seconds(10));
     auto add_points = dnp3::functional::database_transaction([](dnp3::Database &db) {
         const dnp3::Flags online(dnp3::flag::online);
         db.add_binary_input(0, dnp3::EventClass::none, dnp3::BinaryInputConfig());
@@ -280,6 +289,8 @@ void run(State &state)
     catch (const dnp3::ParamException &ex) {
         check(ex.error == dnp3::ParamError::consumed, "a started builder is consumed");
     }
+    // an outstation starts disabled
+    outstation.enable();
     server.bind();
 
     dnp3::EndpointList endpoints{std::string(endpoint)};
@@ -288,6 +299,7 @@ void run(State &state)
         state.update([&]() { state.connected = client_state == dnp3::ClientState::connected; });
     }));
     dnp3::MasterChannelConfig channel_config(master_address);
+    channel_config.set_write_timeout(std::chrono::seconds(10));
     auto channel = dnp3::MasterChannel::start_tcp_client(runtime, channel_config, client);
     // the channel took the client: what's left only reports that it was consumed
     try {

@@ -32,7 +32,7 @@ use crate::master::{
 };
 use crate::phys::PhysLayer;
 use crate::util::channel::DEFAULT_QUEUE_SIZE;
-use crate::util::lifecycle::{Enabled, RunError, StopReason};
+use crate::util::lifecycle::{RunError, StopReason};
 use crate::util::test_support::{null, quiet, watchdog};
 
 /// How the first session ends
@@ -51,9 +51,9 @@ impl End {
                 harness.respawn().await
             }
             End::Disable => {
-                harness.master.disable().await.unwrap();
+                harness.master.disable();
                 let err = harness.respawn().await;
-                harness.master.enable().await.unwrap();
+                harness.master.enable();
                 err
             }
         }
@@ -195,8 +195,8 @@ async fn reenable_starts_the_association_over() {
 async fn a_dropped_run_fails_its_requests_and_leaves_nothing_for_the_next_connection() {
     watchdog(async {
         let (mut master, rx) = MasterChannel::create(DEFAULT_QUEUE_SIZE);
+        master.enable();
         let mut task = MasterTask::new(
-            Enabled::Yes,
             LinkErrorMode::Close,
             MasterChannelConfig::new(MasterConfig::new(endpoint(1))),
             rx,

@@ -137,7 +137,7 @@ fn define_connection_handler(
     // --- start ---
     .begin_callback(
         "start",
-        doc("Start a communication session that was previously accepted using only the socket address").details("The callback takes ownership of the channel: keep it for as long as the session should run, and shut it down when done. In C++, the channel is passed by reference to an object the library owns, so move-construct it into its new owner before returning.").warning("You must add associations and/or enable the channel from a different thread than this callback as those methods cannot be called on the Tokio runtime")
+        doc("Start a communication session that was previously accepted using only the socket address").details("The callback takes ownership of the channel: keep it for as long as the session should run, and shut it down when done. In C++, the channel is passed by reference to an object the library owns, so move-construct it into its new owner before returning.").warning("You must add associations from a different thread than this callback, as methods that wait for the master cannot be called on the Tokio runtime. Then enable the channel, which starts disabled.")
     )?
     .param("remote_addr", StringType, "Socket address of the remote outstation, e.g. 192.168.0.22:51532")?
     .param("channel", master_channel.clone(), "Class used to control the channel")?
@@ -152,7 +152,7 @@ fn define_connection_handler(
     // --- start_with_link_id ---
     .begin_callback(
         "start_with_link_id",
-        doc("Start a communication session that was previously accepted using link identity information.").details("The callback takes ownership of the channel: keep it for as long as the session should run, and shut it down when done. In C++, the channel is passed by reference to an object the library owns, so move-construct it into its new owner before returning.").warning("You must add associations and/or enable the channel from a different thread than this callback as those methods cannot be called on the Tokio runtime")
+        doc("Start a communication session that was previously accepted using link identity information.").details("The callback takes ownership of the channel: keep it for as long as the session should run, and shut it down when done. In C++, the channel is passed by reference to an object the library owns, so move-construct it into its new owner before returning.").warning("You must add associations from a different thread than this callback, as methods that wait for the master cannot be called on the Tokio runtime. Then enable the channel, which starts disabled.")
     )?
     .param("remote_addr", StringType, "Socket address of the remote outstation, e.g. 192.168.0.22:51532")?
     .param("source", Primitive::U16, "Source address from the frame")?

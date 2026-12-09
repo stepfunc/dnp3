@@ -30,8 +30,8 @@ use crate::master::{
     AuthKey, BlockNumber, DeadBandHeader, FileCredentials, FileError, FileHandle, FileInfo,
     FileReadConfig, OpenFile, OpenMode, Request,
 };
+use crate::phys::DEFAULT_WRITE_TIMEOUT;
 use crate::util::channel::{RequestReceiver, RequestSender};
-use crate::util::lifecycle::Enabled;
 use dnp3_core::master::OpenFileRequest;
 
 /// Handle to a master task on a stream-based channel (TCP, TLS or serial)
@@ -113,15 +113,18 @@ pub struct MasterChannelConfig {
     pub(crate) master: MasterConfig,
     pub(crate) decode_level: DecodeLevel,
     pub(crate) request_queue_size: NonZeroUsize,
+    pub(crate) write_timeout: Timeout,
 }
 
 impl MasterChannelConfig {
-    /// Create a configuration with no decoding and the default request queue size
+    /// Create a configuration with no decoding, the default request queue size and the default
+    /// write timeout
     pub fn new(master: MasterConfig) -> Self {
         Self {
             master,
             decode_level: DecodeLevel::nothing(),
             request_queue_size: crate::util::channel::DEFAULT_QUEUE_SIZE,
+            write_timeout: DEFAULT_WRITE_TIMEOUT,
         }
     }
 
@@ -142,6 +145,20 @@ impl MasterChannelConfig {
     pub fn request_queue_size(self, value: NonZeroUsize) -> Self {
         Self {
             request_queue_size: value,
+            ..self
+        }
+    }
+
+    /// How long the master waits for one write to the channel to complete (default: 30 seconds)
+    ///
+    /// A write takes this long only when the peer has stopped reading, or a serial line has
+    /// stalled. It then fails, which ends the session as any I/O failure does: a channel that
+    /// reconnects retries as it does after one, and the channel of a connection that a master
+    /// server accepted ends for good.
+    #[must_use]
+    pub fn write_timeout(self, value: Timeout) -> Self {
+        Self {
+            write_timeout: value,
             ..self
         }
     }
@@ -176,17 +193,15 @@ impl<A: MasterApplication> Channel<A> {
     }
 
     pub(crate) fn shutdown(&self) {
-        self.sender.shutdown();
+        self.sender.control().shutdown();
     }
 
-    pub(crate) async fn enable(&self) -> Result<(), Shutdown> {
-        self.send_master_message(MasterMsg::EnableCommunication(Enabled::Yes))
-            .await
+    pub(crate) fn enable(&self) {
+        self.sender.control().enable();
     }
 
-    pub(crate) async fn disable(&self) -> Result<(), Shutdown> {
-        self.send_master_message(MasterMsg::EnableCommunication(Enabled::No))
-            .await
+    pub(crate) fn disable(&self) {
+        self.sender.control().disable();
     }
 
     async fn set_decode_level(&self, decode_level: DecodeLevel) -> Result<(), Shutdown> {
@@ -256,8 +271,9 @@ impl<A: MasterApplication> MasterChannel<A> {
     /// The task observes the request at its next wait: for a request queue, a timer, or the
     /// physical layer. A callback in progress completes first, and a request that overlaps this call
     /// can still complete. Requests still queued or waiting when the task observes it fail with
-    /// [`Shutdown`], as does any later request. Calling it again, or after the task has ended, does
-    /// nothing.
+    /// [`Shutdown`], as does any later request. Shutdown is final: [`Self::enable`] and
+    /// [`Self::disable`] do nothing afterwards. Calling it again, or after the task has ended,
+    /// does nothing.
     ///
     /// Dropping every clone of the handle has the same effect. A Rust caller that holds a pending
     /// request future which has already been given a slot in the queue, and neither polls nor
@@ -270,13 +286,38 @@ impl<A: MasterApplication> MasterChannel<A> {
     }
 
     /// Enable communications
-    pub async fn enable(&self) -> Result<(), Shutdown> {
-        self.inner.enable().await
+    ///
+    /// A master starts disabled. Once enabled, its task connects, or opens its serial port, and
+    /// runs the master until it's disabled or shut down. The call returns without waiting for the
+    /// task, and does nothing if the master is enabled already or was shut down.
+    ///
+    /// A request that the master takes while its TCP or TLS client is still connecting fails
+    /// with [`TaskErrorKind::NoConnection`](crate::master::TaskErrorKind::NoConnection) instead of
+    /// waiting for the connection, so one made right after this call can fail: to be sure a
+    /// request runs, wait for [`ClientState::Connected`](crate::tcp::ClientState::Connected). A
+    /// serial port opens at once, so there the same request runs, and the channel of a connection
+    /// that a master server accepted is connected already.
+    pub fn enable(&self) {
+        self.inner.enable();
     }
 
     /// Disable communications
-    pub async fn disable(&self) -> Result<(), Shutdown> {
-        self.inner.disable().await
+    ///
+    /// Ends whatever the master is doing when this is called: a session, a connection attempt, or
+    /// the wait before the next one. The task observes it at its next wait, after any application
+    /// callback that is running, closes the connection, and fails the requests in progress. It
+    /// then waits to be enabled, so `disable()` followed by `enable()` always reconnects, while
+    /// `enable()` followed by `disable()` before the task has seen either starts nothing.
+    ///
+    /// The channel of a connection that a master server accepted is the exception: it has that
+    /// one connection, so a disable that stops its session ends it for good, and its later calls
+    /// fail with [`Shutdown`].
+    ///
+    /// The call returns without waiting for the task, and does nothing if the master is disabled
+    /// already or was shut down. It isn't ordered with requests made through other calls: a
+    /// request made just before it can still fail.
+    pub fn disable(&self) {
+        self.inner.disable();
     }
 
     /// Set the decoding level used by this master
@@ -329,14 +370,15 @@ impl<A: MasterApplication> UdpMasterChannel<A> {
         self.inner.shutdown();
     }
 
-    /// Enable communications
-    pub async fn enable(&self) -> Result<(), Shutdown> {
-        self.inner.enable().await
+    /// Enable communications, as [`MasterChannel::enable`] does: the task binds its socket, and
+    /// a request made right after this call runs
+    pub fn enable(&self) {
+        self.inner.enable();
     }
 
-    /// Disable communications
-    pub async fn disable(&self) -> Result<(), Shutdown> {
-        self.inner.disable().await
+    /// Disable communications, as [`MasterChannel::disable`] does
+    pub fn disable(&self) {
+        self.inner.disable();
     }
 
     /// Set the decoding level used by this master

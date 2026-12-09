@@ -880,6 +880,9 @@ class Dnp3IntegrationPlugin extends IntegrationPlugin {
     app.onWriteStringAttribute = trackingDatabase.writeStringAttribute
     app.onAssignClass = trackingDatabase.assignClass
 
+    // An outstation starts disabled
+    this.outstation.enable()
+
     // Start the server
     this.server.bind()
   }

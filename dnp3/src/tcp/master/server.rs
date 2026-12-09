@@ -24,7 +24,7 @@ use crate::session::wait_for_enabled;
 use crate::tcp::accept::{Acceptor, Listen};
 use crate::tcp::no_delay::configure_no_delay;
 use crate::tcp::{ServerHandle, TcpServer};
-use crate::util::lifecycle::{Enabled, RunError};
+use crate::util::lifecycle::RunError;
 use crate::util::shutdown::ShutdownListener;
 use dnp3_core::driver::LinkIdentity;
 
@@ -272,7 +272,7 @@ pub enum AcceptAction {
 ///             let address = EndpointAddress::try_new(1024).unwrap();
 ///             let config = AssociationConfig::default();
 ///             if let Ok(association) = channel.add_association(address, config, Meter).await {
-///                 let _ = channel.enable().await;
+///                 channel.enable();
 ///                 // the handle keeps the session running until its connection closes
 ///                 let _ = session.await;
 ///                 drop(association);
@@ -557,7 +557,7 @@ impl<A: MasterApplication> SessionTask<A> {
         identity: Option<LinkIdentity>,
     ) -> (Self, MasterChannel<A>) {
         let (channel, rx) = MasterChannel::create(accept.config.request_queue_size);
-        let task = MasterTask::new(Enabled::No, accept.link_error_mode, accept.config, rx);
+        let task = MasterTask::new(accept.link_error_mode, accept.config, rx);
         let task = Self {
             phys,
             session: task,
@@ -581,9 +581,11 @@ impl<A: MasterApplication> SessionTask<A> {
         }
     }
 
-    /// Wait to be enabled, then run the session. Returns nothing if shut down while waiting.
+    /// Wait to be enabled, processing the channel's requests meanwhile, so associations can be
+    /// added before it is, then run the session. Returns nothing if shut down while waiting.
     async fn serve(&mut self) -> Option<RunError> {
         wait_for_enabled(&mut self.session).await.ok()?;
+        tracing::info!("communication enabled");
         let identity = self.identity.take();
         Some(self.session.run(&mut self.phys, identity).await)
     }
@@ -914,7 +916,7 @@ mod tests {
             .add_association(EndpointAddress::try_new(1024).unwrap(), quiet(), null())
             .await
             .unwrap();
-        channel.enable().await.unwrap();
+        channel.enable();
         let read = tokio::spawn(async move {
             let request =
                 crate::master::ReadRequest::new().add_classes(crate::master::Classes::class0());
@@ -1005,7 +1007,7 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            channel.enable().await.unwrap();
+            channel.enable();
             self.channel = Some(channel);
         }
 
@@ -1030,7 +1032,7 @@ mod tests {
                 .await
                 .unwrap();
             self.association = Some(association);
-            channel.enable().await.unwrap();
+            channel.enable();
             self.channel = Some(channel);
         }
 
@@ -1511,7 +1513,7 @@ mod tests {
             assert_eq!(server.events.recv().await, Some(Event::Accept));
             assert_eq!(server.events.recv().await, Some(Event::Start));
             let channel = server.channels.recv().await.unwrap();
-            channel.enable().await.unwrap();
+            channel.enable();
             answers(&mut first).await;
 
             drop(first);
@@ -1526,7 +1528,7 @@ mod tests {
             assert_eq!(server.events.recv().await, Some(Event::Accept));
             assert_eq!(server.events.recv().await, Some(Event::Start));
             let channel = server.channels.recv().await.unwrap();
-            channel.enable().await.unwrap();
+            channel.enable();
             answers(&mut second).await;
         })
         .await;
@@ -1567,7 +1569,7 @@ mod tests {
             assert_eq!(server.events.recv().await, Some(Event::Accept));
             assert_eq!(server.events.recv().await, Some(Event::Start));
             let channel = server.channels.recv().await.unwrap();
-            channel.enable().await.unwrap();
+            channel.enable();
             answers(&mut peer).await;
 
             drop(channel);

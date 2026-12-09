@@ -34,14 +34,19 @@ namespace dnp3_tests
             // no startup integrity poll or unsolicited setup, so only the test's own requests are made
             SmokeTest.QuietAssociation();
 
-        static Outstation AddOutstation(OutstationServer server, ushort address) =>
-            server.StartOutstation(
+        // an outstation on `server`, enabled: one starts disabled
+        static Outstation AddOutstation(OutstationServer server, ushort address)
+        {
+            var outstation = server.StartOutstation(
                 new OutstationBuilder(new OutstationConfig(address, MasterAddress), new DatabaseConfig(EventBufferConfig.NoEvents())),
                 AddressFilter.Any(),
                 dnp3.functional.ConnectionStateListener.create(state => { }),
                 new SmokeTest.OutstationApplication(),
                 new SmokeTest.OutstationInformation(),
                 new SmokeTest.ControlHandler());
+            outstation.Enable();
+            return outstation;
+        }
 
         static void AddBinaryInput(Outstation outstation) =>
             outstation.Transaction(db =>
@@ -137,7 +142,9 @@ namespace dnp3_tests
                 channel.Shutdown();
                 channel.Shutdown();
 
-                AssertParamError(ParamError.AlreadyShutdown, () => channel.Enable());
+                // enabling and disabling never fail: after a shutdown they do nothing
+                channel.Enable();
+                channel.Disable();
                 AssertParamError(ParamError.AlreadyShutdown, () => channel.SetDecodeLevel(DecodeLevel.Nothing()));
                 AssertParamError(ParamError.AlreadyShutdown, () => channel.Read(association, Class0()));
             }
@@ -165,9 +172,10 @@ namespace dnp3_tests
 
             runtime.Shutdown();
 
+            // enabling and disabling need no runtime, and do nothing now
+            channel.Enable();
+            channel.Disable();
             // every blocking method of the master channel
-            AssertParamError(ParamError.AlreadyShutdown, () => channel.Enable());
-            AssertParamError(ParamError.AlreadyShutdown, () => channel.Disable());
             AssertParamError(ParamError.AlreadyShutdown, () => AddAssociation(channel, 1025, new SmokeTest.ReadHandler()));
             AssertParamError(ParamError.AlreadyShutdown, () => udpChannel.AddUdpAssociation(
                 OutstationAddress,
@@ -192,8 +200,8 @@ namespace dnp3_tests
             AssertParamError(ParamError.AlreadyShutdown, () => channel.Read(association, Class0()));
 
             // the outstation
-            AssertParamError(ParamError.AlreadyShutdown, () => outstation.Enable());
-            AssertParamError(ParamError.AlreadyShutdown, () => outstation.Disable());
+            outstation.Enable();
+            outstation.Disable();
             AssertParamError(ParamError.AlreadyShutdown, () => outstation.SetDecodeLevel(DecodeLevel.Nothing()));
             AddBinaryInput(outstation);
 
@@ -275,7 +283,7 @@ namespace dnp3_tests
                 await Task.Delay(200);
 
                 channel.Shutdown();
-                AssertParamError(ParamError.AlreadyShutdown, () => channel.Enable());
+                AssertParamError(ParamError.AlreadyShutdown, () => channel.SetDecodeLevel(DecodeLevel.Nothing()));
                 channel.Shutdown();
 
                 release.Set();

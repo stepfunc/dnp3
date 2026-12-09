@@ -31,13 +31,20 @@ const fn secs(x: u64) -> Duration {
     Duration::from_secs(x)
 }
 
-fn spawn_outstation(path: &str, retry: RetryStrategy) -> (OutstationHandle, Timeline<PortState>) {
-    let (listener, timeline) = Timeline::new();
+/// An outstation on the port at `path`, enabled before its task runs, and its port's states after
+/// the `Disabled` it reports when it starts
+async fn spawn_outstation(
+    path: &str,
+    retry: RetryStrategy,
+) -> (OutstationHandle, Timeline<PortState>) {
+    let (listener, mut timeline) = Timeline::new();
     let port = SerialPort::new(path, SerialSettings::default())
         .retry(retry)
         .listener(listener);
     let (handle, task) = outstation_builder(outstation_config(1024, 1)).serial(port);
+    handle.enable();
     spawn_null_outstation(task);
+    timeline.expect(secs(0), PortState::Disabled).await;
     (handle, timeline)
 }
 
@@ -60,20 +67,42 @@ fn spawn_master(
 async fn outstation_retries_failed_opens_with_growing_delays_kept_across_a_disable() {
     watchdog(async {
         let (handle, mut timeline) =
-            spawn_outstation(MISSING_PORT, RetryStrategy::new(secs(1), secs(4)));
+            spawn_outstation(MISSING_PORT, RetryStrategy::new(secs(1), secs(4))).await;
         timeline.expect(secs(0), PortState::Wait(secs(1))).await;
         timeline.expect(secs(1), PortState::Wait(secs(2))).await;
         timeline.expect(secs(3), PortState::Wait(secs(4))).await;
         timeline.expect(secs(7), PortState::Wait(secs(4))).await;
-        handle.disable().await.unwrap();
+        handle.disable();
         timeline.expect(secs(7), PortState::Disabled).await;
 
         tokio::time::sleep(secs(10)).await;
         timeline.assert_quiet();
-        handle.enable().await.unwrap();
+        handle.enable();
         timeline.expect(secs(17), PortState::Wait(secs(4))).await;
         drop(handle);
         timeline.expect(secs(17), PortState::Shutdown).await;
+    })
+    .await;
+}
+
+// catches an outstation on a serial port that starts enabled
+#[tokio::test(start_paused = true)]
+async fn outstation_starts_disabled_and_opens_its_port_only_once_enabled() {
+    watchdog(async {
+        let (listener, mut timeline) = Timeline::new();
+        let port = SerialPort::new(MISSING_PORT, SerialSettings::default())
+            .retry(RetryStrategy::new(secs(1), secs(1)))
+            .listener(listener);
+        let (handle, task) = outstation_builder(outstation_config(1024, 1)).serial(port);
+        spawn_null_outstation(task);
+        timeline.expect(secs(0), PortState::Disabled).await;
+        tokio::time::sleep(secs(5)).await;
+        timeline.assert_quiet();
+
+        handle.enable();
+        timeline.expect(secs(5), PortState::Wait(secs(1))).await;
+        drop(handle);
+        timeline.expect(secs(5), PortState::Shutdown).await;
     })
     .await;
 }
@@ -85,7 +114,7 @@ async fn master_starts_disabled_and_retries_failed_opens_with_a_fixed_delay() {
         timeline.expect(secs(0), PortState::Disabled).await;
         tokio::time::sleep(secs(5)).await;
         timeline.assert_quiet();
-        channel.enable().await.unwrap();
+        channel.enable();
         timeline.expect(secs(5), PortState::Wait(secs(2))).await;
         timeline.expect(secs(7), PortState::Wait(secs(2))).await;
         timeline.expect(secs(9), PortState::Wait(secs(2))).await;
@@ -189,8 +218,10 @@ mod pty {
                 .unwrap();
             // only the descriptor already open reaches this pseudo-terminal now
             link.remove();
-            let (_handle, task) = outstation_builder(session_config()).open_serial(port);
+            let (handle, task) = outstation_builder(session_config()).open_serial(port);
+            handle.enable();
             spawn_null_outstation(task);
+            timeline.expect_state(PortState::Disabled).await;
             timeline.expect_state(PortState::Open).await;
             exchange(&mut controller).await;
 
@@ -208,7 +239,7 @@ mod pty {
         watchdog(async {
             let link = Link::new("outstation-back-off");
             let (handle, mut timeline) =
-                spawn_outstation(link.path(), RetryStrategy::new(secs(1), secs(4)));
+                spawn_outstation(link.path(), RetryStrategy::new(secs(1), secs(4))).await;
             timeline.expect(secs(0), PortState::Wait(secs(1))).await;
             timeline.expect(secs(1), PortState::Wait(secs(2))).await;
             timeline.expect(secs(3), PortState::Wait(secs(4))).await;
@@ -237,7 +268,7 @@ mod pty {
             let mut controller = link.connect();
             let (channel, mut timeline) = spawn_master(link.path(), secs(2));
             timeline.expect(secs(0), PortState::Disabled).await;
-            channel.enable().await.unwrap();
+            channel.enable();
             timeline.expect(secs(0), PortState::Open).await;
 
             drop(controller);
@@ -260,15 +291,15 @@ mod pty {
             let mut controller = link.connect();
             let (channel, mut timeline) = spawn_master(link.path(), secs(2));
             timeline.expect(secs(0), PortState::Disabled).await;
-            channel.enable().await.unwrap();
+            channel.enable();
             timeline.expect(secs(0), PortState::Open).await;
-            channel.disable().await.unwrap();
+            channel.disable();
             timeline.expect(secs(0), PortState::Disabled).await;
             assert_closed(&mut controller).await;
 
             tokio::time::sleep(secs(10)).await;
             timeline.assert_quiet();
-            channel.enable().await.unwrap();
+            channel.enable();
             timeline.expect(secs(10), PortState::Open).await;
             drop(channel);
             timeline.expect(secs(10), PortState::Shutdown).await;
@@ -283,12 +314,12 @@ mod pty {
             let controller = link.connect();
             let (channel, mut timeline) = spawn_master(link.path(), secs(5));
             timeline.expect(secs(0), PortState::Disabled).await;
-            channel.enable().await.unwrap();
+            channel.enable();
             timeline.expect(secs(0), PortState::Open).await;
             drop(controller);
             link.remove();
             timeline.expect(secs(0), PortState::Wait(secs(5))).await;
-            channel.disable().await.unwrap();
+            channel.disable();
             timeline.expect(secs(0), PortState::Disabled).await;
             drop(channel);
             timeline.expect(secs(0), PortState::Shutdown).await;
@@ -330,11 +361,11 @@ mod pty {
             .listener(listener)
             .open()
             .unwrap();
-        let (mut builder, channel) = MasterBuilder::new(MasterChannelConfig::new(
-            MasterConfig::new(EndpointAddress::try_new(1).unwrap()),
-        ));
+        let (builder, channel) = MasterBuilder::new(MasterChannelConfig::new(MasterConfig::new(
+            EndpointAddress::try_new(1).unwrap(),
+        )));
         if enabled {
-            builder.enable();
+            channel.enable();
         }
         (builder.open_serial(port), channel)
     }
@@ -350,6 +381,7 @@ mod pty {
             // only the descriptor already open reaches this pseudo-terminal now
             link.remove();
             tokio::spawn(task.run());
+            timeline.expect_state(PortState::Disabled).await;
             timeline.expect_state(PortState::Open).await;
             exchange_with_master(&mut controller).await;
 
@@ -375,7 +407,7 @@ mod pty {
 
             tokio::time::sleep(secs(10)).await;
             timeline.assert_quiet();
-            channel.enable().await.unwrap();
+            channel.enable();
             timeline.expect(secs(10), PortState::Open).await;
             tokio::time::resume();
             exchange_with_master(&mut controller).await;

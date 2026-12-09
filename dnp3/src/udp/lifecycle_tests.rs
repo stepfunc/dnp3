@@ -105,7 +105,7 @@ async fn master_binds_when_enabled_and_retries_a_failed_bind_after_the_delay() {
         // when its retry delay ends, before the delay that the enable starts
         tokio::time::sleep(secs(1)).await;
 
-        channel.enable().await.unwrap();
+        channel.enable();
         let enabled = tokio::time::Instant::now();
         settle().await;
         drop(blocker);
@@ -130,17 +130,17 @@ async fn master_disable_during_a_session_closes_the_socket_until_enabled() {
         let (address, reservation) = reserve();
         let channel = spawn_master(address);
         drop(reservation);
-        channel.enable().await.unwrap();
+        channel.enable();
         settle().await;
         assert!(is_bound(address));
 
-        channel.disable().await.unwrap();
+        channel.disable();
         settle().await;
         assert!(!is_bound(address));
         tokio::time::sleep(secs(10)).await;
         assert!(!is_bound(address));
 
-        channel.enable().await.unwrap();
+        channel.enable();
         settle().await;
         assert!(is_bound(address));
         exchange_with_master(address).await;
@@ -153,15 +153,15 @@ async fn master_disable_during_a_retry_wait_skips_the_rest_of_the_delay() {
     watchdog(async {
         let (address, blocker) = reserve();
         let channel = spawn_master(address);
-        channel.enable().await.unwrap();
+        channel.enable();
         settle().await;
-        channel.disable().await.unwrap();
+        channel.disable();
         settle().await;
         drop(blocker);
 
         tokio::time::sleep(secs(10)).await;
         assert!(!is_bound(address));
-        channel.enable().await.unwrap();
+        channel.enable();
         settle().await;
         assert!(is_bound(address));
     })
@@ -173,7 +173,7 @@ async fn master_shutdown_during_a_retry_wait_ends_the_task_at_once() {
     watchdog(async {
         let (address, _blocker) = reserve();
         let channel = spawn_master(address);
-        channel.enable().await.unwrap();
+        channel.enable();
         settle().await;
         assert_eq!(alive_tasks(), 1);
         drop(channel);
@@ -202,8 +202,29 @@ fn spawn_outstation_with(
         .socket_mode(socket_mode)
         .retry(RetryStrategy::new(secs(2), secs(3)));
     let (handle, task) = outstation_builder(config).udp(udp_config);
+    handle.enable();
     spawn_null_outstation(task);
     handle
+}
+
+// catches an outstation on UDP that starts enabled
+#[tokio::test(start_paused = true)]
+async fn outstation_binds_only_once_enabled() {
+    watchdog(async {
+        let (local, reservation) = reserve();
+        let (remote, _remote) = reserve();
+        drop(reservation);
+        let udp_config = OutstationUdpConfig::new(local, remote);
+        let (handle, task) = outstation_builder(outstation_config(1024, 1)).udp(udp_config);
+        spawn_null_outstation(task);
+        settle().await;
+        assert!(!is_bound(local));
+
+        handle.enable();
+        settle().await;
+        assert!(is_bound(local));
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -286,8 +307,8 @@ async fn outstation_keeps_answering_after_an_oversized_datagram() {
 /// A UDP master enabled and bound at a free local address, which it returns
 async fn bound_master() -> (UdpMasterChannel<NullHandler>, SocketAddr) {
     let (address, reservation) = reserve();
-    let (mut builder, channel) = UdpMasterBuilder::<NullHandler>::new(master_config());
-    builder.enable();
+    let (builder, channel) = UdpMasterBuilder::<NullHandler>::new(master_config());
+    channel.enable();
     drop(reservation);
     tokio::spawn(builder.udp(UdpEndpoint::new(address)).run());
     while !is_bound(address) {
@@ -433,7 +454,7 @@ async fn master_backs_off_failed_binds_and_starts_over_after_one_succeeds() {
     watchdog(async {
         let (address, blocker) = reserve();
         let channel = spawn_master_with(address, RetryStrategy::new(secs(1), secs(4)));
-        channel.enable().await.unwrap();
+        channel.enable();
         let enabled = tokio::time::Instant::now();
         settle().await;
 
@@ -445,10 +466,10 @@ async fn master_backs_off_failed_binds_and_starts_over_after_one_succeeds() {
         tokio::time::sleep_until(enabled.checked_add(millis(7001)).unwrap()).await;
         assert!(is_bound(address));
 
-        channel.disable().await.unwrap();
+        channel.disable();
         settle().await;
         let blocker = std::net::UdpSocket::bind(address).unwrap();
-        channel.enable().await.unwrap();
+        channel.enable();
         let enabled = tokio::time::Instant::now();
         settle().await;
         drop(blocker);
@@ -485,22 +506,6 @@ async fn outstation_retries_failed_binds_as_its_config_says() {
     .await;
 }
 
-// catches a builder whose `enable` the master ignores
-#[tokio::test(start_paused = true)]
-async fn master_enabled_by_its_builder_binds_without_being_enabled() {
-    watchdog(async {
-        let (address, reservation) = reserve();
-        let (mut builder, _channel) = UdpMasterBuilder::<NullHandler>::new(master_config());
-        builder.enable();
-        drop(reservation);
-        tokio::spawn(builder.udp(UdpEndpoint::new(address)).run());
-        settle().await;
-        assert!(is_bound(address));
-        exchange_with_master(address).await;
-    })
-    .await;
-}
-
 // catches an association added before the run that loses its destination
 #[tokio::test]
 async fn master_udp_association_added_before_the_run_reads_from_its_destination() {
@@ -510,8 +515,8 @@ async fn master_udp_association_added_before_the_run_reads_from_its_destination(
         drop((master_reservation, outstation_reservation));
         let _outstation = spawn_quiet_outstation(outstation, master);
 
-        let (mut builder, _channel) = UdpMasterBuilder::<NullHandler>::new(master_config());
-        builder.enable();
+        let (mut builder, channel) = UdpMasterBuilder::<NullHandler>::new(master_config());
+        channel.enable();
         let association = builder
             .add_association(
                 EndpointAddress::try_new(1024).unwrap(),
@@ -542,7 +547,7 @@ async fn spawn_associated_master(
     AssociationHandle<NullHandler>,
 ) {
     let channel = spawn_master(local);
-    channel.enable().await.unwrap();
+    channel.enable();
     let association = channel
         .add_association(
             EndpointAddress::try_new(1024).unwrap(),

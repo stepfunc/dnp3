@@ -21,7 +21,6 @@ use crate::master::{
     FileHandle, FileInfo, FileReadConfig, FileReader, MasterApplication, OpenFile, Request,
 };
 use crate::master::{AssociationError, CommandError, TaskError, TimeSyncError};
-use crate::util::lifecycle::Enabled;
 use dnp3_core::driver::PhysAddr;
 use dnp3_core::master::{Complete, EmptyResponseFunction, OpenFileRequest};
 
@@ -36,8 +35,6 @@ pub(crate) enum Message<A: MasterApplication> {
 }
 
 pub(crate) enum MasterMsg<A: MasterApplication> {
-    /// enable or disable communication
-    EnableCommunication(Enabled),
     /// Add an association to the master
     /// with the outstation's address and where it's reached
     AddAssociation(

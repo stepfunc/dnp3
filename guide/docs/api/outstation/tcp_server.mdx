@@ -82,7 +82,7 @@ values={[
 ## Adding outstations
 
 You can now start one or more outstations on the server. `OutstationServer::startOutstation` takes the outstation's `OutstationBuilder` and an `AddressFilter`, followed by the callback interfaces discussed in previous sections. The filter determines which masters are allowed to associate with a specific outstation.
-If the filter allows the same address(es) as an existing outstation's filter, then `OutstationServer::startOutstation` fails. The outstation runs at once, and serves connections once the server is bound.
+If the filter allows the same address(es) as an existing outstation's filter, then `OutstationServer::startOutstation` fails. The outstation starts disabled, like any other: once the server is bound, it closes the connections it's handed until you [enable](./outstation.mdx) it.
 
 <Tabs
 groupId="language"

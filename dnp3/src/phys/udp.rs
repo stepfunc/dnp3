@@ -335,7 +335,6 @@ mod tests {
     use crate::master::session::task::MasterTask;
     use crate::master::MasterChannelConfig;
     use crate::phys::PhysLayer;
-    use crate::util::lifecycle::Enabled;
     use crate::util::test_support::{MASTER_REPLY, OUTSTATION_REQUEST};
     use dnp3_core::master::{Master, MasterSetup};
     use std::time::Duration;
@@ -626,15 +625,17 @@ mod tests {
     async fn master_session_ignores_a_request_from_port_0_and_answers_the_next() {
         let (layer, mut remote) = UdpLayer::scripted(None, &[]);
         let mut phys = PhysLayer::udp(layer);
-        let (_channel, rx) = crate::master::UdpMasterChannel::<
-            crate::util::test_support::NullHandler,
-        >::create(crate::util::channel::DEFAULT_QUEUE_SIZE);
+        let (channel, rx) =
+            crate::master::UdpMasterChannel::<crate::util::test_support::NullHandler>::create(
+                crate::util::channel::DEFAULT_QUEUE_SIZE,
+            );
+        channel.enable();
         let config = MasterChannelConfig::new(crate::master::MasterConfig::new(
             EndpointAddress::try_new(1).unwrap(),
         ));
         let setup = MasterSetup::new();
         let core = Master::udp(&config.master, setup, LinkReadMode::Datagram);
-        let mut session = MasterTask::with_core(Enabled::Yes, core, config, rx);
+        let mut session = MasterTask::with_core(core, config, rx);
 
         let port_0 = PEER_PORT_0.parse().unwrap();
         remote

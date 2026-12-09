@@ -4,20 +4,11 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! Shared enablement and termination types for sessions and connection runners.
+//! Shared termination types for sessions and connection runners.
 
 use crate::app::Shutdown;
 use dnp3_core::driver::LinkFault;
 use dnp3_core::driver::{EndReason, IoFault};
-
-/// Just used to avoid bool in methods
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Enabled {
-    /// Communication session is enabled
-    Yes,
-    /// Communication session is disabled
-    No,
-}
 
 /// Communication sessions might be stopped due to being disabled, or due to being shutdown permanently
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

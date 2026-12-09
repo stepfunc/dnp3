@@ -50,14 +50,18 @@ class LifecycleTest {
     return new OutstationBuilder(config, new DatabaseConfig(EventBufferConfig.noEvents()));
   }
 
+  // an outstation on `server`, enabled: one starts disabled
   static Outstation addOutstation(OutstationServer server, UShort address, AddressFilter filter) {
-    return server.startOutstation(
-        builder(new OutstationConfig(address, MASTER_ADDRESS)),
-        filter,
-        state -> {},
-        new SmokeTest.TestOutstationApplication(),
-        new SmokeTest.TestOutstationInformation(),
-        new SmokeTest.TestControlHandler());
+    Outstation outstation =
+        server.startOutstation(
+            builder(new OutstationConfig(address, MASTER_ADDRESS)),
+            filter,
+            state -> {},
+            new SmokeTest.TestOutstationApplication(),
+            new SmokeTest.TestOutstationInformation(),
+            new SmokeTest.TestControlHandler());
+    outstation.enable();
+    return outstation;
   }
 
   static void addBinaryInput(Outstation outstation) {
@@ -196,7 +200,9 @@ class LifecycleTest {
       channel.shutdown();
       channel.shutdown();
 
-      assertParamError(ParamError.ALREADY_SHUTDOWN, channel::enable);
+      // enabling and disabling never fail: after a shutdown they do nothing
+      channel.enable();
+      channel.disable();
       assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.removePoll(poll));
       assertParamError(
           ParamError.ALREADY_SHUTDOWN, () -> channel.setDecodeLevel(DecodeLevel.nothing()));
@@ -229,9 +235,10 @@ class LifecycleTest {
 
     runtime.shutdown();
 
+    // enabling and disabling need no runtime, and do nothing now
+    channel.enable();
+    channel.disable();
     // every blocking method of the master channel
-    assertParamError(ParamError.ALREADY_SHUTDOWN, channel::enable);
-    assertParamError(ParamError.ALREADY_SHUTDOWN, channel::disable);
     assertParamError(
         ParamError.ALREADY_SHUTDOWN,
         () -> addAssociation(channel, ushort(1025), new ReadHandler() {}));
@@ -267,15 +274,15 @@ class LifecycleTest {
     assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.checkLinkStatus(association));
 
     // the outstation
-    assertParamError(ParamError.ALREADY_SHUTDOWN, outstation::enable);
-    assertParamError(ParamError.ALREADY_SHUTDOWN, outstation::disable);
+    outstation.enable();
+    outstation.disable();
     assertParamError(
         ParamError.ALREADY_SHUTDOWN, () -> outstation.setDecodeLevel(DecodeLevel.nothing()));
     addBinaryInput(outstation);
 
     // a configuring server accepts an outstation that never runs, and can't bind
     Outstation dead = addOutstation(configuring, OUTSTATION_ADDRESS, AddressFilter.any());
-    assertParamError(ParamError.ALREADY_SHUTDOWN, dead::enable);
+    assertParamError(ParamError.ALREADY_SHUTDOWN, () -> dead.setDecodeLevel(DecodeLevel.nothing()));
     assertParamError(ParamError.SERVER_BIND_ERROR, configuring::bind);
 
     // nothing new can be created
@@ -365,7 +372,8 @@ class LifecycleTest {
       Thread.sleep(200);
 
       channel.shutdown();
-      assertParamError(ParamError.ALREADY_SHUTDOWN, channel::enable);
+      assertParamError(
+          ParamError.ALREADY_SHUTDOWN, () -> channel.setDecodeLevel(DecodeLevel.nothing()));
       channel.shutdown();
 
       release.countDown();
@@ -413,7 +421,8 @@ class LifecycleTest {
       server.bind();
 
       stopped.shutdown();
-      assertParamError(ParamError.ALREADY_SHUTDOWN, stopped::enable);
+      assertParamError(
+          ParamError.ALREADY_SHUTDOWN, () -> stopped.setDecodeLevel(DecodeLevel.nothing()));
 
       Connected listener = new Connected();
       MasterChannel channel = channel(runtime, endpoint(20116), listener);
@@ -421,7 +430,7 @@ class LifecycleTest {
       channel.enable();
       listener.await();
       channel.read(association, class0()).toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
-      running.enable();
+      running.setDecodeLevel(DecodeLevel.nothing());
 
       channel.shutdown();
       server.shutdown();
@@ -536,7 +545,7 @@ class LifecycleTest {
 
       server.shutdown();
 
-      awaitStopped(outstation::enable);
+      awaitStopped(() -> outstation.setDecodeLevel(DecodeLevel.nothing()));
     } finally {
       runtime.shutdown();
     }
@@ -606,16 +615,16 @@ class LifecycleTest {
       created.complete(channel);
 
       assertEquals(null, result.get(WAIT_SECONDS, TimeUnit.SECONDS));
-      assertParamError(ParamError.ALREADY_SHUTDOWN, channel::enable);
+      assertParamError(
+          ParamError.ALREADY_SHUTDOWN, () -> channel.setDecodeLevel(DecodeLevel.nothing()));
     } finally {
       runtime.shutdown();
     }
   }
 
-  // catches an outstation disable() that needs a worker thread: here the only worker waits for
-  // the database lock that the transaction holds, so such a disable() couldn't finish until the
-  // transaction ends. Waiting on disable() inside a transaction is only safe because the
-  // outstation's request queue has room; applications must not do it
+  // catches an outstation disable() that needs a worker thread, or the outstation's task: here
+  // the only worker waits for the database lock that the transaction holds, so such a disable()
+  // couldn't finish until the transaction ends
   @Test
   @Timeout(60)
   void disableDuringATransactionOnAOneWorkerRuntime() throws Exception {
@@ -643,6 +652,7 @@ class LifecycleTest {
                 }
               },
               new SmokeTest.TestControlHandler());
+      outstation.enable();
       addBinaryInput(outstation);
       server.bind();
 

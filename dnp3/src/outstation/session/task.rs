@@ -12,16 +12,15 @@ use dnp3_core::outstation::{Outstation, OutstationTransport};
 use tokio::sync::Notify;
 
 use super::driver::Driver;
+use crate::app::Timeout;
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
 use crate::outstation::database::{DatabaseHandle, SilentDatabase};
-use crate::outstation::messages::OutstationMessage;
 use crate::outstation::{OutstationApplication, OutstationConfig, OutstationHandle};
-use crate::phys::PhysLayer;
+use crate::phys::{PhysLayer, PhysSettings};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
-use crate::util::lifecycle::{Enabled, RunError, StopReason};
-use crate::util::shutdown::ShutdownListener;
+use crate::util::lifecycle::RunError;
 
 /// The core the driver runs, over the database its handles share
 pub(super) type Core<A> = Outstation<A, SilentDatabase>;
@@ -36,15 +35,17 @@ pub(crate) struct OutstationTask<A: OutstationApplication> {
 }
 
 /// What an outstation session is made from, apart from its transport and handlers: the user's
-/// configuration and database, the queue its handle sends to, and its decode level
+/// configuration and database, the queue its handle sends to, its decode level and its write
+/// timeout
 pub(crate) struct OutstationSetup {
     config: OutstationConfig,
     /// The session's access to the database the handles share
     database: SilentDatabase,
     /// Notified of the changes made through the outstation's database handles
     database_changes: Arc<Notify>,
-    messages: RequestReceiver<OutstationMessage>,
+    messages: RequestReceiver<DecodeLevel>,
     decode_level: DecodeLevel,
+    write_timeout: Timeout,
 }
 
 impl OutstationSetup {
@@ -53,6 +54,7 @@ impl OutstationSetup {
         config: OutstationConfig,
         database: Database,
         decode_level: DecodeLevel,
+        write_timeout: Timeout,
     ) -> (Self, OutstationHandle) {
         let handle = DatabaseHandle::new(database);
         let (database, database_changes) = handle.parts();
@@ -63,6 +65,7 @@ impl OutstationSetup {
             database_changes,
             messages,
             decode_level,
+            write_timeout,
         };
         (setup, handle)
     }
@@ -72,46 +75,40 @@ impl OutstationSetup {
         &self.config
     }
 
-    /// The task that runs the outstation with `application`, reaching its master over `transport`,
-    /// with communication `enabled` or not
+    /// The task that runs the outstation with `application`, reaching its master over `transport`
     pub(crate) fn into_task<A: OutstationApplication>(
         self,
-        enabled: Enabled,
         transport: OutstationTransport,
         application: A,
     ) -> OutstationTask<A> {
         let clock = TokioClock::new();
-        let core = Outstation::new(
+        let mut core = Outstation::new(
             &self.config,
             transport,
             self.database,
             application,
             clock.now(),
         );
-        let driver = Driver::new(
-            clock,
-            self.database_changes,
-            self.messages,
-            enabled,
-            self.decode_level,
-        );
+        core.manage().set_decode_level(self.decode_level.core());
+        let phys = PhysSettings {
+            level: self.decode_level.physical,
+            write_timeout: self.write_timeout,
+        };
+        let driver = Driver::new(clock, self.database_changes, self.messages, phys);
         OutstationTask { core, driver }
     }
 }
 
 impl<A: OutstationApplication> OutstationTask<A> {
-    pub(crate) fn enabled(&self) -> Enabled {
-        self.driver.enabled()
+    /// The channel's run state and the decode levels the handles set, for the waits between
+    /// sessions
+    pub(crate) fn messages(&mut self) -> &mut RequestReceiver<DecodeLevel> {
+        self.driver.messages()
     }
 
-    /// True once shutdown is requested, or every handle is dropped
-    pub(crate) fn is_shutdown(&self) -> bool {
-        self.driver.is_shutdown()
-    }
-
-    /// An observer of the shutdown signal, for waits outside the session
-    pub(crate) fn shutdown_listener(&self) -> ShutdownListener {
-        self.driver.shutdown_listener()
+    /// Apply a decode level received while there is no session
+    pub(crate) fn process_offline(&mut self, level: DecodeLevel) {
+        self.driver.set_decode_level(level, self.core.manage());
     }
 
     /// Close and drain the request queue once the task has stopped for good
@@ -138,8 +135,8 @@ impl<A: OutstationApplication> OutstationTask<A> {
     /// Run a communication session with `master`, or the configured master if `None`, until
     /// either a `RunError` occurs or `cancel` resolves while no input is being handled.
     ///
-    /// Writes and idle waits stay cancellable by `cancel` and stop messages, while input that is
-    /// being handled always finishes before the session switches connections or shuts down.
+    /// Writes and idle waits stay cancellable by `cancel`, a disable and a shutdown, while input
+    /// that is being handled always finishes before the session switches connections or stops.
     pub(crate) async fn run_until<R, C: Future<Output = R>>(
         &mut self,
         io: &mut PhysLayer,
@@ -151,10 +148,5 @@ impl<A: OutstationApplication> OutstationTask<A> {
         // run dropped
         let session = core.begin_session(master);
         driver.run(io, session, cancel).await
-    }
-
-    /// Process received outstation messages while idle without a session.
-    pub(crate) async fn process_next_message(&mut self) -> Result<(), StopReason> {
-        self.driver.next_message().await
     }
 }

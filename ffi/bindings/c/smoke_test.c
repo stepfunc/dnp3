@@ -279,6 +279,13 @@ static bool start_outstation(dnp3_runtime_t *runtime, state_t *state, dnp3_outst
     if (!check_param(err, "create the builder")) {
         return false;
     }
+    // a write timeout is from 1 millisecond to 1 hour
+    if (!check(dnp3_outstation_builder_set_write_timeout(builder, 0) == DNP3_PARAM_ERROR_INVALID_TIMEOUT,
+               "a write timeout of zero is refused") ||
+        !check_param(dnp3_outstation_builder_set_write_timeout(builder, 10000), "set the outstation's write timeout")) {
+        dnp3_outstation_builder_destroy(builder);
+        return false;
+    }
     dnp3_database_transaction_t transaction = {.execute = &add_points};
     dnp3_outstation_builder_database(builder, transaction);
 
@@ -298,6 +305,8 @@ static bool start_outstation(dnp3_runtime_t *runtime, state_t *state, dnp3_outst
     if (!check_param(err, "start the outstation") || !consumed) {
         return false;
     }
+    // an outstation starts disabled
+    dnp3_outstation_enable(*outstation);
 
     return check_param(dnp3_outstation_server_bind(*server), "bind the server");
 }
@@ -316,6 +325,14 @@ static bool start_master(dnp3_runtime_t *runtime, state_t *state, dnp3_master_ch
     dnp3_tcp_client_set_listener(client, listener);
     dnp3_master_channel_config_t *channel_config = NULL;
     err = dnp3_master_channel_config_create(MASTER_ADDRESS, &channel_config);
+    // a write timeout is from 1 millisecond to 1 hour
+    if (!err && !check(dnp3_master_channel_config_set_write_timeout(channel_config, 0) == DNP3_PARAM_ERROR_INVALID_TIMEOUT,
+                       "a write timeout of zero is refused")) {
+        err = DNP3_PARAM_ERROR_INVALID_TIMEOUT;
+    }
+    if (!err) {
+        err = dnp3_master_channel_config_set_write_timeout(channel_config, 10000);
+    }
     if (!err) {
         err = dnp3_master_channel_start_tcp_client(runtime, channel_config, client, channel);
     }
@@ -348,7 +365,9 @@ static bool start_master(dnp3_runtime_t *runtime, state_t *state, dnp3_master_ch
         return false;
     }
 
-    return check_param(dnp3_master_channel_enable(*channel), "enable the master");
+    // a master starts disabled
+    dnp3_master_channel_enable(*channel);
+    return true;
 }
 
 static bool read_class0(dnp3_master_channel_t *channel, dnp3_association_id_t association, state_t *state)

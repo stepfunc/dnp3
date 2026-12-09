@@ -126,6 +126,7 @@ pub struct ChannelSettings {
     master: MasterConfig,
     decode_level: Option<dnp3::decode::DecodeLevel>,
     request_queue_size: Option<NonZeroUsize>,
+    write_timeout: Option<Timeout>,
 }
 
 impl ChannelSettings {
@@ -135,8 +136,12 @@ impl ChannelSettings {
             Some(x) => config.decode_level(x),
             None => config,
         };
-        match self.request_queue_size {
+        let config = match self.request_queue_size {
             Some(x) => config.request_queue_size(x),
+            None => config,
+        };
+        match self.write_timeout {
+            Some(x) => config.write_timeout(x),
             None => config,
         }
     }
@@ -150,6 +155,7 @@ pub(crate) unsafe fn master_channel_config_create(
         master: MasterConfig::new(address),
         decode_level: None,
         request_queue_size: None,
+        write_timeout: None,
     }))
 }
 
@@ -197,6 +203,17 @@ pub(crate) unsafe fn master_channel_config_set_request_queue_size(
     let size = NonZeroUsize::new(value.into()).unwrap_or(NonZeroUsize::MIN);
     Config::update(instance, |x| ChannelSettings {
         request_queue_size: Some(size),
+        ..x
+    })
+}
+
+pub(crate) unsafe fn master_channel_config_set_write_timeout(
+    instance: *mut crate::MasterChannelConfig,
+    value: Duration,
+) -> Result<(), ParamError> {
+    let timeout = Timeout::from_duration(value)?;
+    Config::update(instance, |x| ChannelSettings {
+        write_timeout: Some(timeout),
         ..x
     })
 }
@@ -337,20 +354,16 @@ pub(crate) unsafe fn master_channel_shutdown(channel: *mut MasterChannel) {
     }
 }
 
-pub(crate) unsafe fn master_channel_enable(
-    channel: *mut crate::MasterChannel,
-) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    channel.runtime.block_on(channel.handle.enable())??;
-    Ok(())
+pub(crate) unsafe fn master_channel_enable(channel: *mut crate::MasterChannel) {
+    if let Some(channel) = channel.as_ref() {
+        channel.handle.enable();
+    }
 }
 
-pub(crate) unsafe fn master_channel_disable(
-    channel: *mut crate::MasterChannel,
-) -> Result<(), ffi::ParamError> {
-    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    channel.runtime.block_on(channel.handle.disable())??;
-    Ok(())
+pub(crate) unsafe fn master_channel_disable(channel: *mut crate::MasterChannel) {
+    if let Some(channel) = channel.as_ref() {
+        channel.handle.disable();
+    }
 }
 
 pub(crate) unsafe fn master_channel_add_association(

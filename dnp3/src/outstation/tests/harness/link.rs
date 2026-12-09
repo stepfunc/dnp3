@@ -22,8 +22,8 @@ use crate::link::{EndpointAddress, LinkErrorMode};
 use crate::outstation::database::{DatabaseConfig, EventBufferConfig};
 use crate::outstation::session::task::{OutstationSetup, OutstationTask};
 use crate::outstation::{OutstationConfig, OutstationHandle};
-use crate::phys::PhysLayer;
-use crate::util::lifecycle::{Enabled, RunError};
+use crate::phys::{PhysLayer, DEFAULT_WRITE_TIMEOUT};
+use crate::util::lifecycle::RunError;
 use crate::util::test_support::{
     segment_frame, transport_header, MASTER_USER_DATA, OUTSTATION_USER_DATA,
 };
@@ -92,9 +92,9 @@ impl LinkHarness {
     pub(crate) fn new(config: OutstationConfig, level: DecodeLevel) -> Self {
         let (application, control_delay, events) = RecordingApplication::create();
         let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(5)));
-        let (setup, handle) = OutstationSetup::new(config, database, level);
+        let (setup, handle) = OutstationSetup::new(config, database, level, DEFAULT_WRITE_TIMEOUT);
+        handle.enable();
         let task = setup.into_task(
-            Enabled::Yes,
             OutstationTransport::stream(LinkErrorMode::Close),
             application,
         );

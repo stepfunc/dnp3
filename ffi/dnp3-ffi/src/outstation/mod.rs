@@ -273,18 +273,16 @@ pub unsafe fn outstation_set_decode_level(
     Ok(())
 }
 
-pub unsafe fn outstation_enable(outstation: *mut crate::Outstation) -> Result<(), ffi::ParamError> {
-    let outstation = outstation.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    outstation.runtime.block_on(outstation.handle.enable())??;
-    Ok(())
+pub unsafe fn outstation_enable(outstation: *mut crate::Outstation) {
+    if let Some(outstation) = outstation.as_ref() {
+        outstation.handle.enable();
+    }
 }
 
-pub unsafe fn outstation_disable(
-    outstation: *mut crate::Outstation,
-) -> Result<(), ffi::ParamError> {
-    let outstation = outstation.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    outstation.runtime.block_on(outstation.handle.disable())??;
-    Ok(())
+pub unsafe fn outstation_disable(outstation: *mut crate::Outstation) {
+    if let Some(outstation) = outstation.as_ref() {
+        outstation.handle.disable();
+    }
 }
 
 fn spawn_outstation(
@@ -327,6 +325,14 @@ pub(crate) unsafe fn outstation_builder_set_decode_level(
 ) -> Result<(), ffi::ParamError> {
     let value = value.into();
     Slot::update(instance, |x| x.decode_level(value))
+}
+
+pub(crate) unsafe fn outstation_builder_set_write_timeout(
+    instance: *mut crate::OutstationBuilder,
+    value: Duration,
+) -> Result<(), ffi::ParamError> {
+    let timeout = Timeout::from_duration(value)?;
+    Slot::update(instance, |x| x.write_timeout(timeout))
 }
 
 pub(crate) unsafe fn outstation_builder_database(

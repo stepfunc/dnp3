@@ -16,7 +16,7 @@ use crate::phys::PhysLayer;
 use crate::serial::{PortState, SerialPort, SerialSettings};
 use crate::session::connection::{run_connection, Connection, OpenError};
 use crate::session::{RoleSession, SessionSettings};
-use crate::util::shutdown::ShutdownListener;
+use crate::util::run_state::RunObserver;
 use dnp3_core::driver::EndReason;
 
 pub(crate) struct SerialTask<S: RoleSession> {
@@ -73,20 +73,25 @@ impl SerialLink {
         delay
     }
 
-    async fn open(&mut self, shutdown: &ShutdownListener) -> Result<PhysLayer, OpenError> {
+    async fn open(&mut self, stop: &RunObserver) -> Result<PhysLayer, OpenError> {
         let result = match self.held.take() {
             Some(stream) => Ok(stream),
-            // opening is synchronous and can't be interrupted, so the flag is checked around it
+            // opening is synchronous and can't be interrupted, so a stop is looked for before it,
+            // by the caller, and after it
             None => crate::serial::open(self.path.as_str(), self.serial_settings),
         };
         match result {
-            // a shutdown requested during the open isn't a failure to report and retry
-            Err(_) if shutdown.is_shutdown() => Err(OpenError::Shutdown),
-            Err(err) => Err(OpenError::Retry(self.wait(err).await)),
+            Err(err) => {
+                // a stop requested during the open isn't a failure to report and retry
+                if let Some(reason) = stop.stop() {
+                    return Err(OpenError::Stop(reason));
+                }
+                Err(OpenError::Retry(self.wait(err).await))
+            }
             Ok(serial) => {
                 self.back_off.on_success();
                 tracing::info!("serial port open");
-                // a shutdown its callback requests is seen once the session runs
+                // a stop its callback requests is seen once the session runs
                 self.listener.update(PortState::Open).get().await;
                 Ok(PhysLayer::serial(serial))
             }
@@ -107,12 +112,8 @@ impl<S: RoleSession> Connection for SerialTask<S> {
     }
 
     async fn open(&mut self) -> Result<(PhysLayer, (), SessionSettings), OpenError> {
-        let shutdown = self.session.shutdown_listener();
-        Ok((
-            self.port.open(&shutdown).await?,
-            (),
-            SessionSettings::default(),
-        ))
+        let stop = &self.session.messages().run;
+        Ok((self.port.open(stop).await?, (), SessionSettings::default()))
     }
 
     async fn failed(&mut self, _: (), err: EndReason) -> Duration {

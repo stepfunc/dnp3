@@ -149,6 +149,9 @@ pub trait ClientConnectionHandler: Send {
     fn next(&mut self) -> Result<ConnectionInfo, Duration>;
 
     /// Notification that a connection attempt is being made
+    ///
+    /// Neither [`Self::connected`] nor [`Self::connect_failed`] follows for an attempt that is
+    /// cut short because the channel was disabled or shut down.
     #[expect(
         unused_variables,
         reason = "the default implementation ignores the notification"

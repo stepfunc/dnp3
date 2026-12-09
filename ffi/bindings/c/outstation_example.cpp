@@ -141,8 +141,6 @@ void run_tcp_client(Runtime &runtime, const std::string &endpoint)
     auto outstation = builder.start_tcp_client(runtime, client, create_outstation_application(), create_outstation_information(),
                                                create_control_handler());
 
-    // a TCP client outstation starts disabled: enable it to connect
-    outstation.enable();
     run_outstation(outstation);
 }
 
@@ -157,8 +155,6 @@ void run_tcp_client_with_connection_handler(Runtime &runtime)
                                                create_control_handler());
 
     std::cout << "Outstation started with a connection handler: it tries several endpoints with exponential backoff" << std::endl;
-    // a TCP client outstation starts disabled: enable it to connect
-    outstation.enable();
     run_outstation(outstation);
 }
 
@@ -280,6 +276,9 @@ void run_outstation(Outstation &outstation)
     bool binary_output_status = false;
     double analog_input = 0.0;
     double analog_output_status = 0.0;
+
+    // an outstation starts disabled, whatever it runs on: let it communicate
+    outstation.enable();
 
     print_help();
 

@@ -7,14 +7,15 @@
 use crate::app::Shutdown;
 use crate::decode::DecodeLevel;
 use crate::outstation::database::{Database, DatabaseHandle};
-use crate::outstation::messages::OutstationMessage;
-use crate::util::channel::{RequestReceiver, RequestSender};
+use crate::util::channel::{request_queue, RequestReceiver, RequestSender, DEFAULT_QUEUE_SIZE};
+use crate::util::run_state::RunObserver;
 
 /// Handle used to control a running outstation task
 #[derive(Clone)]
 pub struct OutstationHandle {
     database: DatabaseHandle,
-    sender: RequestSender<OutstationMessage>,
+    /// the queue carries the decode levels set through the handle
+    sender: RequestSender<DecodeLevel>,
 }
 
 impl std::fmt::Debug for OutstationHandle {
@@ -25,9 +26,8 @@ impl std::fmt::Debug for OutstationHandle {
 
 impl OutstationHandle {
     /// Create a handle and the queue its task receives from
-    pub(crate) fn create(database: DatabaseHandle) -> (Self, RequestReceiver<OutstationMessage>) {
-        let (sender, receiver) =
-            crate::util::channel::request_queue(crate::util::channel::DEFAULT_QUEUE_SIZE);
+    pub(crate) fn create(database: DatabaseHandle) -> (Self, RequestReceiver<DecodeLevel>) {
+        let (sender, receiver) = request_queue(DEFAULT_QUEUE_SIZE);
         (Self { database, sender }, receiver)
     }
 
@@ -39,9 +39,9 @@ impl OutstationHandle {
     /// Acquire a mutex on the underlying database and apply a set of changes as a transaction
     ///
     /// `func` runs with the database locked, so it must not wait for space in the outstation's
-    /// request queue, as [`OutstationHandle::enable`], [`OutstationHandle::disable`] and
-    /// [`OutstationHandle::set_decode_level`] can: if the queue is full while the outstation waits
-    /// for the lock, that wait never ends. [`OutstationHandle::shutdown`] never waits.
+    /// request queue, as [`OutstationHandle::set_decode_level`] can: if the queue is full while
+    /// the outstation waits for the lock, that wait never ends. [`OutstationHandle::enable`],
+    /// [`OutstationHandle::disable`] and [`OutstationHandle::shutdown`] never wait.
     pub fn transaction<F, R>(&self, func: F) -> R
     where
         F: FnMut(&mut Database) -> R,
@@ -51,22 +51,32 @@ impl OutstationHandle {
 
     /// Set the decode level of the outstation
     pub async fn set_decode_level(&self, decode_level: DecodeLevel) -> Result<(), Shutdown> {
-        self.sender
-            .send(OutstationMessage::SetDecodeLevel(decode_level))
-            .await?;
-        Ok(())
+        self.sender.send(decode_level).await
     }
 
     /// Enable communications
-    pub async fn enable(&self) -> Result<(), Shutdown> {
-        self.sender.send(OutstationMessage::Enable).await?;
-        Ok(())
+    ///
+    /// An outstation starts disabled. Once enabled, its task connects, opens its port or socket,
+    /// or serves the connections its server accepts for it, until it's disabled or shut down.
+    /// The call returns without waiting for the task, and does nothing if the outstation is
+    /// enabled already or was shut down.
+    pub fn enable(&self) {
+        self.sender.control().enable();
     }
 
     /// Disable communications
-    pub async fn disable(&self) -> Result<(), Shutdown> {
-        self.sender.send(OutstationMessage::Disable).await?;
-        Ok(())
+    ///
+    /// Ends whatever the outstation is doing when this is called: a session, a connection
+    /// attempt, or the wait before the next one. The task observes it at its next wait, after
+    /// any application callback that is running, and closes the connection. It then waits to be
+    /// enabled, so `disable()` followed by `enable()` always ends the session, while `enable()`
+    /// followed by `disable()` before the task has seen either starts nothing. An outstation on
+    /// a TCP server closes the connections it's handed while disabled.
+    ///
+    /// The call returns without waiting for the task, and does nothing if the outstation is
+    /// disabled already or was shut down.
+    pub fn disable(&self) {
+        self.sender.control().disable();
     }
 
     /// Shut down the outstation task
@@ -75,13 +85,14 @@ impl OutstationHandle {
     /// physical layer. A callback in progress completes first, and a request from the master that
     /// overlaps this call can still be answered. Later calls that send to the task fail with
     /// [`Shutdown`]; [`OutstationHandle::transaction`] still updates the database, but nothing
-    /// transmits the change. Calling it again, or after the task has ended, does
-    /// nothing.
+    /// transmits the change. Shutdown is final: [`OutstationHandle::enable`] and
+    /// [`OutstationHandle::disable`] do nothing afterwards. Calling it again, or after the task
+    /// has ended, does nothing.
     ///
     /// For an outstation not added to a server, dropping every clone of the handle has the same
-    /// effect. A Rust caller that holds a pending
-    /// `enable`, `disable` or `set_decode_level` future which has already been given a slot in the queue, and neither polls nor
-    /// drops it, delays the task's exit until it does.
+    /// effect. A Rust caller that holds a pending `set_decode_level` future which has already
+    /// been given a slot in the queue, and neither polls nor drops it, delays the task's exit
+    /// until it does.
     ///
     /// This covers protocol shutdown only. When the Tokio runtime itself shuts down, it drops the
     /// task at its next yield, including inside a user callback that is awaiting.
@@ -89,14 +100,15 @@ impl OutstationHandle {
     /// An outstation added to a TCP server stops while the server keeps running, and the server
     /// closes later connections for it.
     pub fn shutdown(&self) {
-        self.sender.shutdown();
+        self.sender.control().shutdown();
     }
 
     pub(crate) fn is_shutdown(&self) -> bool {
-        self.sender.is_shutdown()
+        self.sender.control().is_shutdown()
     }
 
-    pub(crate) fn shutdown_listener(&self) -> crate::util::shutdown::ShutdownListener {
-        self.sender.listener()
+    /// An observer of the outstation's run state, for a wait that isn't its task's
+    pub(crate) fn observer(&self) -> RunObserver {
+        self.sender.control().observer()
     }
 }

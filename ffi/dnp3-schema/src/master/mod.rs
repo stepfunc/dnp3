@@ -110,21 +110,28 @@ pub(crate) fn define(
         .define_method("shutdown", master_channel_class.clone())?
         .doc(
             doc("Shut down the channel")
-                .details("Requests still queued or waiting fail with a shutdown error, and later calls fail with {enum:param_error.already_shutdown}. Calling it again does nothing.")
+                .details("Requests still queued or waiting fail with a shutdown error, and later calls fail with {enum:param_error.already_shutdown}, except {class:master_channel.enable()} and {class:master_channel.disable()}, which do nothing. Calling it again does nothing.")
                 .details("Shutting down doesn't free the object."),
         )?
         .build()?;
 
     let enable_method = lib
         .define_method("enable", master_channel_class.clone())?
-        .fails_with(shared.error_type.clone())?
-        .doc("start communications")?
+        .doc(
+            doc("Enable communications")
+                .details("A master starts disabled. Once enabled, it connects, or opens its port or socket, and runs until it is disabled or shut down. The call never waits, and does nothing if the master is enabled already or was shut down.")
+                .details("A request that the master takes while its TCP or TLS client is still connecting fails for want of a connection instead of waiting for it, so one made right after this call can fail: to be sure a request runs, wait for the listener to report the connection. A serial port or a UDP socket opens at once, so there the same request runs, and a channel that a {class:master_server} started is connected already."),
+        )?
         .build()?;
 
     let disable_method = lib
         .define_method("disable", master_channel_class.clone())?
-        .fails_with(shared.error_type.clone())?
-        .doc("stop communications")?
+        .doc(
+            doc("Disable communications")
+                .details("Ends whatever the master is doing: a session, a connection attempt, or the wait before the next one. A callback that is running completes first, and requests in progress fail. The call never waits, and does nothing if the master is disabled already or was shut down.")
+                .details("Disabling and then enabling always reconnects. Enabling and then disabling before the master has started anything starts nothing.")
+                .details("A channel that a {class:master_server} started is the exception: it has one connection, so a disable that stops its session ends it for good, and its later calls fail with {enum:param_error.already_shutdown}."),
+        )?
         .build()?;
 
     let association_id = define_association_id(lib)?;
@@ -667,7 +674,7 @@ pub(crate) fn define(
         .doc(
             doc("Represents a communication channel for a master station")
                 .details("To communicate with a particular outstation, you need to add an association with {class:master_channel.add_association()}.")
-                .warning("Methods that wait for the master, such as {class:master_channel.enable()} or {class:master_channel.add_association()}, cannot be called from a callback running on the runtime's threads.")
+                .warning("Methods that wait for the master, such as {class:master_channel.add_association()} or {class:master_channel.get_decode_level()}, cannot be called from a callback running on the runtime's threads.")
         )?
         .build()?;
 
@@ -916,6 +923,17 @@ fn define_master_channel_config(
         .doc(doc("Set how many requests the channel's queue holds (default: 16)").details("While the queue is full, a request that completes through a callback or a future, {class:master_channel.set_decode_level()} and {class:master_channel.read_file()} fail with {enum:param_error.too_many_requests} without being made. Methods that wait for the master's answer wait for space instead."))?
         .build()?;
 
+    let set_write_timeout = lib
+        .define_method("set_write_timeout", config.clone())?
+        .param(
+            "value",
+            DurationType::Milliseconds,
+            "Timeout, from 1 millisecond to 1 hour",
+        )?
+        .fails_with(shared.error_type.clone())?
+        .doc(doc("Set how long the master waits for one write to its channel to complete (default: 30 seconds)").details("A write takes this long only when the peer has stopped reading, or a serial line has stalled. It then fails, which ends the session as any I/O failure does: a channel that reconnects retries as it does after one, and a channel that a {class:master_server} started ends for good."))?
+        .build()?;
+
     let set_parse_zero_length_strings = lib
         .define_method("set_parse_zero_length_strings", config.clone())?
         .param("value", Primitive::Bool, "Whether zero-length strings are parsed")?
@@ -931,6 +949,7 @@ fn define_master_channel_config(
         .method(set_tx_buffer_size)?
         .method(set_rx_buffer_size)?
         .method(set_request_queue_size)?
+        .method(set_write_timeout)?
         .method(set_parse_zero_length_strings)?
         .doc(doc("Configuration of a master, independent of its connection").details("Starting a master copies it, so it can be reused or destroyed afterwards. Not safe to use from more than one thread at a time."))?
         .build()?;

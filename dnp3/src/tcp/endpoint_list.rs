@@ -18,6 +18,10 @@ use crate::tcp::{ClientConnectionHandler, Endpoint};
 /// The main endpoint is always favoured. When a successful connection is established, it resets the next endpoint
 /// to try, meaning if the connection is lost, the main endpoint will be retried first, then the other endpoints
 /// in the order they were defined.
+///
+/// An attempt that is cut short because the channel was disabled still counts as one: once the channel is
+/// enabled again, the client goes on to the next endpoint, or waits the current retry delay first if it has
+/// tried them all.
 #[derive(Clone, Debug)]
 pub struct EndpointList {
     pub(crate) endpoints: Vec<String>,
