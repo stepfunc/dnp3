@@ -193,7 +193,7 @@ fn broadcast_requests_have_their_effect_without_a_response() {
 
 // ---------- broadcasts the outstation discards ----------
 
-/// like any other broadcast: catches a discard that returns before the selection ends
+/// like a broadcast request: catches a discard that returns before the selection ends
 #[test]
 fn broadcast_with_an_unknown_function_code_ends_the_selection() {
     let mut outstation = TestOutstation::new(get_default_config());
