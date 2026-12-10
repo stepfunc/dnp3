@@ -12,14 +12,16 @@
 //! and the last broadcast. From those it predicts every response the outstation sends after each
 //! input, and every information and confirm callback, in order:
 //! - an update creates an event with the next id, evicting the oldest event of its class, whatever
-//!   its type and state, when the class is full;
+//!   its type and state, when the class is full. In a class whose limit is 0 it creates none and
+//!   takes no id;
 //! - a response with events carries a non-empty prefix, oldest first, of the events selected for
 //!   it: by the READ's headers, or every event of the enabled classes. The outstation chooses how
 //!   many fit. A READ response has FIN once it carries the last of them, and CON if it carries
 //!   events or isn't the last;
 //! - IIN1.1-1.3 report the events that no response has carried since they were last returned to
 //!   the buffer (IEEE 1815-2012 4.5.2-4.5.4), IIN1.7 stays set until the master clears it, and
-//!   IIN2.3 is set by an eviction and cleared by a confirm that leaves room in every class (4.5.12);
+//!   IIN2.3 is set by an eviction and cleared by a confirm that leaves room in every class with a
+//!   nonzero limit (4.5.12);
 //! - only the confirm of a response, with its sequence number and UNS bit, before its timeout,
 //!   deletes the response's events, each reported by `Cleared`, followed by the events left in each
 //!   class. A timeout, a new request or a lost connection returns them to the buffer (Table 6-1);
@@ -69,8 +71,8 @@
 //! the last request's sequence number, exact repeats, confirms (the one awaited, another sequence
 //! number, the other kind), clock advances to, just before and just past the next deadline, and new
 //! connections. The setup varies the confirm timeout, the retry delay and limit, the limit of each
-//! class, the fragment sizes and whether broadcasts are processed. Besides single inputs, runs of them
-//! reach cases that single inputs rarely do:
+//! class (sometimes 0), the fragment sizes and whether broadcasts are processed. Besides single
+//! inputs, runs of them reach cases that single inputs rarely do:
 //! - a new request, a repeat or a broadcast in the solicited confirm wait, while an unsolicited
 //!   response is due (Table 6-1 rows 15 and 18), including a READ whose response asks for no
 //!   confirm, which the due response follows at once, and one whose confirm the due response waits
@@ -381,7 +383,8 @@ enum UnsolicitedState {
 enum Input {
     /// the session starts
     Start,
-    /// events for a point, one per id
+    /// updates of a point, one per id, each creating the event with that id unless the limit of
+    /// its class is 0
     Update {
         kind: Kind,
         index: u16,
@@ -621,7 +624,7 @@ impl Model {
         usize::from(self.setup.max_events[usize::from(class)])
     }
 
-    /// a class with no room is never full
+    /// a class whose limit is 0 is never full
     fn is_any_full(&self) -> bool {
         (0..3).any(|class| {
             let max = self.max(class);
@@ -631,6 +634,10 @@ impl Model {
 
     fn update(&mut self, kind: Kind, index: u16, ids: Range<u64>) -> Vec<UpdateInfo> {
         let class = kind.class(index);
+        if self.max(class) == 0 {
+            // no event, and the ids are left for the next ones
+            return ids.map(|_| UpdateInfo::NoEvent).collect();
+        }
         let mut updates = Vec::new();
         for id in ids {
             assert_eq!(id, self.next_id);
@@ -1630,8 +1637,17 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
 }
 
 fn setup() -> impl Strategy<Value = Setup> {
-    // small limits evict often, middle ones evict during a series of several fragments
-    let limit = || prop_oneof![1 => 1u16..5, 1 => 35u16..60, 1 => Just(100u16)];
+    // small limits evict often, middle ones evict during a series of several fragments, and 0
+    // takes no events. Each class's limit is 0 in one case in ten, so about three cases in four have
+    // room in all three classes
+    let limit = || {
+        prop_oneof![
+            1 => Just(0u16),
+            3 => 1u16..5,
+            3 => 35u16..60,
+            3 => Just(100u16),
+        ]
+    };
     let size = || prop_oneof![Just(BufferSize::<249, 2048>::MIN), Just(2048)];
     (
         prop::bool::weighted(0.75),
@@ -1708,7 +1724,7 @@ fn add_points(db: &mut Database) {
     }
 }
 
-/// update the point with the event `id`, whose value is `id + 1`
+/// update the point to `id + 1`, the value of the event `id` if the update creates one
 fn update(db: &mut Database, kind: Kind, index: u16, id: u64) -> UpdateInfo {
     let value = u32::try_from(id + 1).unwrap();
     let time = Time::synchronized(0);

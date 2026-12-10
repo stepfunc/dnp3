@@ -142,17 +142,15 @@ impl<T> VecList<T> {
     }
 
     /// remove every entry matching the predicate, passing each one to `removed` once it's removed
-    ///
-    pub(crate) fn remove_all<F, R>(&mut self, mut predicate: F, mut removed: R) -> usize
+    pub(crate) fn remove_all<F, R>(&mut self, mut predicate: F, mut removed: R)
     where
         F: FnMut(&T) -> bool,
         R: FnMut(&T),
     {
-        let mut count: usize = 0;
         let mut current = self.state.map(|x| x.head);
         while let Some(idx) = current {
             let Some(entry) = self.entry(idx) else {
-                break;
+                return;
             };
             current = entry.metadata.next;
 
@@ -160,12 +158,10 @@ impl<T> VecList<T> {
                 continue;
             }
             let Some(data) = self.unlink(idx) else {
-                break;
+                return;
             };
             removed(&data);
-            count = count.saturating_add(1);
         }
-        count
     }
 
     /// visit the entries in order, mutably, until the visitor breaks
@@ -414,7 +410,7 @@ mod tests {
                     log.push(call);
                     calls.set(log);
                 };
-                let count = list.remove_all(
+                list.remove_all(
                     |x| {
                         record(Call::Predicate(x.id));
                         selected.contains(&x.id)
@@ -423,7 +419,6 @@ mod tests {
                 );
 
                 assert_eq!(calls.into_inner(), expected);
-                assert_eq!(count, removed.len());
 
                 self.live.retain(|item| !removed.contains(&item.id));
             }

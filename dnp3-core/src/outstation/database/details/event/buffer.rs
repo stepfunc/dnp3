@@ -256,7 +256,7 @@ mod records {
         }
 
         /// remove every record matching the predicate, passing each one to `removed`
-        pub(super) fn remove_all<F, R>(&mut self, predicate: F, mut removed: R) -> usize
+        pub(super) fn remove_all<F, R>(&mut self, predicate: F, mut removed: R)
         where
             F: FnMut(&EventRecord) -> bool,
             R: FnMut(&EventRecord),
@@ -267,7 +267,7 @@ mod records {
             self.list.remove_all(predicate, |record| {
                 Self::uncount(total, types, written, record);
                 removed(record);
-            })
+            });
         }
 
         /// select unselected records the selector accepts, oldest first, up to the limit,
