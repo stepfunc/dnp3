@@ -28,8 +28,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     /// function ends any active control selection (except a retry of the SELECT).
     ///
     /// Returns `None` when there is nothing for the phase to process (link-layer message,
-    /// unauthorized master, invalid request, or discarded SELECT), leaving any staged transmission
-    /// intact.
+    /// unauthorized master, invalid request, broadcast that isn't a known request, or discarded
+    /// SELECT), leaving any staged transmission intact.
     pub(super) fn receive<'a>(
         &mut self,
         input: TransportData<'a>,
@@ -58,9 +58,19 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
         let parsed = match parse_fragment(self.parse_options, app_decode_level, fragment.data) {
             Ok(parsed) => parsed,
-            Err(HeaderParseError::UnknownFunction(seq, _)) => {
+            Err(HeaderParseError::UnknownFunction(seq, function)) => {
                 // Unknown function ends any active selection (TB2016-001).
                 self.state.selection = Selection::None;
+                if let Some(mode) = fragment.info.broadcast {
+                    // A broadcast is never answered. Setting IIN1.0 and leaving the phase alone
+                    // are this library's choices, not rules of the standard: IEEE 1815-2012 4.5.1
+                    // sets IIN1.0 for a broadcast request whether or not its function is
+                    // performed, and this branch applies that to any code `FunctionCode` doesn't
+                    // know, which includes codes the standard defines and response codes.
+                    warn!("ignoring broadcast with unknown function code: 0x{function:02X}");
+                    self.state.broadcast.received(mode);
+                    return None;
+                }
                 return Some(Intake::UnknownFunction(fragment.info.addr, seq));
             }
             Err(HeaderParseError::InsufficientBytes) => {
@@ -78,6 +88,13 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         };
 
         if request.header.function == FunctionCode::Confirm {
+            if fragment.info.broadcast.is_some() {
+                // IEEE 1815-2012 9.2.5.2.1, as replaced by TB2013-002: a master doesn't send a
+                // CONFIRM to a broadcast address. It isn't a request, so it doesn't set IIN1.0
+                // either (4.5.1).
+                warn!("ignoring CONFIRM sent to a broadcast address");
+                return None;
+            }
             return Some(Intake::Confirm(fragment.info.addr, request.header));
         }
 
@@ -165,8 +182,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                     None => Answer::Silent,
                 }
             }
-            FragmentType::Broadcast { mode, objects } => {
-                Answer::Broadcast(self.process_broadcast(mode, header, objects).await)
+            FragmentType::Broadcast(objects) => {
+                Answer::Broadcast(self.process_broadcast(header, objects).await)
             }
         }
     }
@@ -260,10 +277,8 @@ impl SessionState {
     ) -> Option<FragmentType<'a>> {
         if let Some(mode) = info.broadcast {
             self.selection = Selection::None;
-            return Some(FragmentType::Broadcast {
-                mode,
-                objects: request.objects,
-            });
+            self.broadcast.received(mode);
+            return Some(FragmentType::Broadcast(request.objects));
         }
 
         let this_hash = xxh64(request.raw_fragment, 0);

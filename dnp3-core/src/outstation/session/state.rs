@@ -312,10 +312,7 @@ pub(super) enum FragmentType<'a> {
         selection: Selection,
     },
     RepeatNonRead,
-    Broadcast {
-        mode: BroadcastConfirmMode,
-        objects: Result<HeaderCollection<'a>, ObjectParseError>,
-    },
+    Broadcast(Result<HeaderCollection<'a>, ObjectParseError>),
 }
 
 /// A fragment from the master, after filtering and classification.
