@@ -7,16 +7,24 @@
 //! What the crate logs with: the `debug!`, `info!`, `warn!`, `error!` and `info_span!`
 //! macros, in scope throughout the crate, and the [`Span`] and [`Instrument`] they go with.
 //!
-//! Each logging feature has a module here that defines all of them, and `none` defines them
-//! when no logging feature is enabled, so the rest of the crate logs the same way whatever
-//! receives it.
+//! One module here defines the four log macros: `tracing` or `log` if that feature is enabled,
+//! else `none`. Only `tracing` has spans, so it defines those too, and `no_span` defines them
+//! for the other two. The rest of the crate logs the same way whatever receives it.
 
 #[cfg(not(feature = "tracing"))]
-pub(crate) use self::none::*;
+pub(crate) use self::no_span::*;
 #[cfg(feature = "tracing")]
 pub(crate) use self::tracing::*;
+#[cfg(all(feature = "tracing", feature = "log"))]
+compile_error!("the `log` and `tracing` features of dnp3-core can't be enabled together");
 
+#[cfg(all(feature = "log", not(feature = "tracing")))]
+#[macro_use]
+mod log;
 #[cfg(not(feature = "tracing"))]
+#[macro_use]
+mod no_span;
+#[cfg(not(any(feature = "tracing", feature = "log")))]
 #[macro_use]
 mod none;
 #[cfg(feature = "tracing")]

@@ -8,9 +8,10 @@ machine with the link and transport layers beneath it, that does no I/O, reads n
 nothing, so you can run it on any runtime: Tokio, an embedded executor, or a blocking loop on bare
 metal. It's `no_std` with `alloc`; its `std` feature adds the I/O causes of `std::io` and wall time
 from `SystemTime`. It logs through the [`tracing`](https://crates.io/crates/tracing) crate when its
-`tracing` feature is on, and logs nothing otherwise. It builds for targets without atomic
-compare-and-swap, such as Cortex-M0 and M0+ (`thumbv6m`) and `riscv32imc`, with that feature off,
-since `tracing` needs them.
+`tracing` feature is on, through the [`log`](https://crates.io/crates/log) crate when its `log`
+feature is on, and logs nothing with neither. The two features can't be enabled together. It builds for targets without atomic
+compare-and-swap, such as Cortex-M0 and M0+ (`thumbv6m`) and `riscv32imc`, with the `tracing`
+feature off, since `tracing` needs them.
 
 When a connection is up, your I/O loop begins a session of the role and calls the session's `poll`
 with the time, and the role says the one thing to do next: write the bytes it offers, handle the
