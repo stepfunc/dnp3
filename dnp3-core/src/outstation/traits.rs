@@ -94,36 +94,22 @@ impl ClassCount {
     pub fn is_empty(&self) -> bool {
         self.num_class_1 == 0 && self.num_class_2 == 0 && self.num_class_3 == 0
     }
-}
 
-/// Information about the remaining number of events on a per-type basis
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct TypeCount {
-    /// number of binary input events remaining in the buffer
-    pub num_binary_input: usize,
-    /// number of double-bit binary input events remaining in the buffer
-    pub num_double_bit_binary_input: usize,
-    /// number of binary output status events remaining in the buffer
-    pub num_binary_output_status: usize,
-    /// number of counter events remaining in the buffer
-    pub num_counter: usize,
-    /// number of frozen counter events remaining in the buffer
-    pub num_frozen_counter: usize,
-    /// number of analog events remaining in the buffer
-    pub num_analog: usize,
-    /// number of analog output status events remaining in the buffer
-    pub num_analog_output_status: usize,
-    /// number octet string events remaining in the buffer
-    pub num_octet_string: usize,
-}
+    pub(crate) fn get(&self, class: EventClass) -> usize {
+        match class {
+            EventClass::Class1 => self.num_class_1,
+            EventClass::Class2 => self.num_class_2,
+            EventClass::Class3 => self.num_class_3,
+        }
+    }
 
-/// Information about the state of buffer after a CONFIRM has been processed
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct BufferState {
-    /// Remaining number of events in the buffer on a per-class basis
-    pub classes: ClassCount,
-    /// Remaining number of events in the buffer on a per-type basis
-    pub types: TypeCount,
+    pub(crate) fn get_mut(&mut self, class: EventClass) -> &mut usize {
+        match class {
+            EventClass::Class1 => &mut self.num_class_1,
+            EventClass::Class2 => &mut self.num_class_2,
+            EventClass::Class3 => &mut self.num_class_3,
+        }
+    }
 }
 
 /// The outstation's callbacks into the application
@@ -547,12 +533,12 @@ pub trait OutstationApplication {
 
     /// Called when all relevant events have been cleared due to confirmation
     ///
-    /// * state - number of events remaining in the buffer for Class 1, 2, and 3
+    /// * remaining - number of events remaining in the buffer for Class 1, 2, and 3
     #[expect(
         unused_variables,
         reason = "the default implementation ignores its arguments"
     )]
-    fn end_confirm(&mut self, state: BufferState) -> impl Future<Output = ()> {
+    fn end_confirm(&mut self, remaining: ClassCount) -> impl Future<Output = ()> {
         ready(())
     }
 

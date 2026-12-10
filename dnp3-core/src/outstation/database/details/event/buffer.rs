@@ -20,7 +20,7 @@ use super::writer::EventWriter;
 
 use crate::outstation::database::details::family::Family;
 use crate::outstation::database::details::{Visits, WriteProgress};
-use crate::outstation::{BufferState, ClassCount, TypeCount};
+use crate::outstation::ClassCount;
 use records::{EventRecord, EventState, Events};
 use scursor::WriteCursor;
 
@@ -72,14 +72,6 @@ impl Default for EventClasses {
     }
 }
 
-fn class_count_mut(count: &mut ClassCount, class: EventClass) -> &mut usize {
-    match class {
-        EventClass::Class1 => &mut count.num_class_1,
-        EventClass::Class2 => &mut count.num_class_2,
-        EventClass::Class3 => &mut count.num_class_3,
-    }
-}
-
 fn increment(count: &mut usize) {
     *count = count.saturating_add(1);
 }
@@ -100,49 +92,6 @@ pub(crate) enum EventType {
     OctetString,
 }
 
-impl EventType {
-    pub(crate) const ALL: [EventType; 8] = [
-        EventType::Binary,
-        EventType::DoubleBitBinary,
-        EventType::BinaryOutputStatus,
-        EventType::Counter,
-        EventType::FrozenCounter,
-        EventType::Analog,
-        EventType::AnalogOutputStatus,
-        EventType::OctetString,
-    ];
-
-    pub(crate) fn max(self, config: &EventBufferConfig) -> usize {
-        usize::from(match self {
-            EventType::Binary => config.max_binary,
-            EventType::DoubleBitBinary => config.max_double_binary,
-            EventType::BinaryOutputStatus => config.max_binary_output_status,
-            EventType::Counter => config.max_counter,
-            EventType::FrozenCounter => config.max_frozen_counter,
-            EventType::Analog => config.max_analog,
-            EventType::AnalogOutputStatus => config.max_analog_output_status,
-            EventType::OctetString => config.max_octet_string,
-        })
-    }
-
-    fn count_mut(self, count: &mut TypeCount) -> &mut usize {
-        match self {
-            EventType::Binary => &mut count.num_binary_input,
-            EventType::DoubleBitBinary => &mut count.num_double_bit_binary_input,
-            EventType::BinaryOutputStatus => &mut count.num_binary_output_status,
-            EventType::Counter => &mut count.num_counter,
-            EventType::FrozenCounter => &mut count.num_frozen_counter,
-            EventType::Analog => &mut count.num_analog,
-            EventType::AnalogOutputStatus => &mut count.num_analog_output_status,
-            EventType::OctetString => &mut count.num_octet_string,
-        }
-    }
-
-    fn count(self, mut count: TypeCount) -> usize {
-        *self.count_mut(&mut count)
-    }
-}
-
 /// The event records, and the counts that change with each of their insertions, removals and
 /// state changes. Nothing outside this module changes a record's state or a count.
 mod records {
@@ -152,11 +101,11 @@ mod records {
 
     use super::super::list::VecList;
     use super::super::writer::EventWriter;
-    use super::{class_count_mut, decrement, increment, Event, EventType};
+    use super::{decrement, increment, Event, EventType};
     use crate::app::EventClasses;
     use crate::outstation::database::details::{Visits, WriteProgress};
-    use crate::outstation::database::EventClass;
-    use crate::outstation::{BufferState, ClassCount, TypeCount};
+    use crate::outstation::database::{EventBufferConfig, EventClass};
+    use crate::outstation::ClassCount;
 
     #[derive(Copy, Clone, Debug, PartialEq)]
     pub(super) enum EventState {
@@ -198,44 +147,82 @@ mod records {
         }
     }
 
+    /// The number of buffered events of each type
+    #[derive(Copy, Clone, Default)]
+    struct TypeCount {
+        binary: usize,
+        double_bit_binary: usize,
+        binary_output_status: usize,
+        counter: usize,
+        frozen_counter: usize,
+        analog: usize,
+        analog_output_status: usize,
+        octet_string: usize,
+    }
+
+    impl TypeCount {
+        fn get_mut(&mut self, event_type: EventType) -> &mut usize {
+            match event_type {
+                EventType::Binary => &mut self.binary,
+                EventType::DoubleBitBinary => &mut self.double_bit_binary,
+                EventType::BinaryOutputStatus => &mut self.binary_output_status,
+                EventType::Counter => &mut self.counter,
+                EventType::FrozenCounter => &mut self.frozen_counter,
+                EventType::Analog => &mut self.analog,
+                EventType::AnalogOutputStatus => &mut self.analog_output_status,
+                EventType::OctetString => &mut self.octet_string,
+            }
+        }
+    }
+
     pub(super) struct Events {
         list: VecList<EventRecord>,
-        total: BufferState,
+        // the most records each class holds
+        config: EventBufferConfig,
+        total: ClassCount,
+        types: TypeCount,
         // records in the Written state
         written: ClassCount,
     }
 
     impl Events {
-        pub(super) fn new(capacity: usize) -> Self {
+        pub(super) fn new(config: EventBufferConfig) -> Self {
             Self {
-                list: VecList::new(capacity),
-                total: BufferState {
-                    classes: ClassCount::default(),
-                    types: TypeCount {
-                        num_binary_input: 0,
-                        num_double_bit_binary_input: 0,
-                        num_binary_output_status: 0,
-                        num_counter: 0,
-                        num_frozen_counter: 0,
-                        num_analog: 0,
-                        num_analog_output_status: 0,
-                        num_octet_string: 0,
-                    },
-                },
+                list: VecList::new(config.capacity()),
+                config,
+                total: ClassCount::default(),
+                types: TypeCount::default(),
                 written: ClassCount::default(),
             }
         }
 
-        pub(super) fn total(&self) -> BufferState {
+        pub(super) fn total(&self) -> ClassCount {
             self.total
         }
 
-        pub(super) fn type_count(&self, event_type: EventType) -> usize {
-            event_type.count(self.total.types)
+        pub(super) fn has_events(&self, event_type: EventType) -> bool {
+            let mut types = self.types;
+            *types.get_mut(event_type) > 0
+        }
+
+        /// the most records the class holds
+        pub(super) fn max(&self, class: EventClass) -> usize {
+            self.config.max(class)
+        }
+
+        /// the number of records the list holds, the sum of the class maxima
+        pub(super) fn capacity(&self) -> usize {
+            self.config.capacity()
+        }
+
+        /// true if the class holds its maximum, which a class with no room never does
+        pub(super) fn is_full(&self, class: EventClass) -> bool {
+            let max = self.max(class);
+            max > 0 && self.total.get(class) >= max
         }
 
         pub(super) fn unwritten_classes(&self) -> EventClasses {
-            let total = self.total.classes;
+            let total = self.total;
             let written = self.written;
             EventClasses::new(
                 total.num_class_1 > written.num_class_1,
@@ -246,27 +233,25 @@ mod records {
 
         /// append an unselected record
         ///
-        /// The list always has room for it. Its capacity is the sum of the type maxima, and
-        /// `EventBuffer::insert` pushes a record only when its type holds fewer than its maximum,
-        /// after evicting the type's oldest record if the type was full, so the other types
-        /// can't fill the list. If the list were full anyway, the record would be dropped and the
-        /// counts left as they are, still matching the list.
+        /// The list always has room for it. Its capacity is the sum of the class maxima, and
+        /// `EventBuffer::insert` pushes a record only when its class holds fewer than its
+        /// maximum, after evicting the class's oldest record if the class was full, so the other
+        /// classes can't fill the list. If the list were full anyway, the record would be dropped
+        /// and the counts left as they are, still matching the list.
         pub(super) fn push(&mut self, record: EventRecord) {
             let event_type = record.event.event_type();
             let class = record.class;
             if self.list.add(record) {
-                increment(event_type.count_mut(&mut self.total.types));
-                increment(class_count_mut(&mut self.total.classes, class));
+                increment(self.types.get_mut(event_type));
+                increment(self.total.get_mut(class));
             }
         }
 
-        /// remove the oldest record of a type, whatever its state, returning its id
+        /// remove the oldest record of a class, whatever its type and state, returning its id
         #[cold]
-        pub(super) fn remove_oldest(&mut self, event_type: EventType) -> Option<u64> {
-            let record = self
-                .list
-                .remove_first(|r| r.event.event_type() == event_type)?;
-            Self::uncount(&mut self.total, &mut self.written, &record);
+        pub(super) fn remove_oldest(&mut self, class: EventClass) -> Option<u64> {
+            let record = self.list.remove_first(|r| r.class == class)?;
+            Self::uncount(&mut self.total, &mut self.types, &mut self.written, &record);
             Some(record.id)
         }
 
@@ -277,9 +262,10 @@ mod records {
             R: FnMut(&EventRecord),
         {
             let total = &mut self.total;
+            let types = &mut self.types;
             let written = &mut self.written;
             self.list.remove_all(predicate, |record| {
-                Self::uncount(total, written, record);
+                Self::uncount(total, types, written, record);
                 removed(record);
             })
         }
@@ -346,7 +332,7 @@ mod records {
         }
 
         fn set_state(written: &mut ClassCount, record: &mut EventRecord, state: EventState) {
-            let count = class_count_mut(written, record.class);
+            let count = written.get_mut(record.class);
             if record.state == EventState::Written {
                 decrement(count);
             }
@@ -356,11 +342,16 @@ mod records {
             record.state = state;
         }
 
-        fn uncount(total: &mut BufferState, written: &mut ClassCount, record: &EventRecord) {
-            decrement(record.event.event_type().count_mut(&mut total.types));
-            decrement(class_count_mut(&mut total.classes, record.class));
+        fn uncount(
+            total: &mut ClassCount,
+            types: &mut TypeCount,
+            written: &mut ClassCount,
+            record: &EventRecord,
+        ) {
+            decrement(types.get_mut(record.event.event_type()));
+            decrement(total.get_mut(record.class));
             if record.state == EventState::Written {
-                decrement(class_count_mut(written, record.class));
+                decrement(written.get_mut(record.class));
             }
         }
     }
@@ -473,7 +464,6 @@ impl Event {
 }
 
 pub(crate) struct EventBuffer {
-    config: EventBufferConfig,
     events: Events,
     is_overflown: bool,
     next: u64,
@@ -481,16 +471,14 @@ pub(crate) struct EventBuffer {
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) enum InsertError {
-    TypeMaxIsZero,
+    ClassMaxIsZero,
     Overflow { created: u64, discarded: u64 },
 }
 
 impl EventBuffer {
     pub(crate) fn new(config: EventBufferConfig) -> Self {
-        let max_size = config.max_events();
         Self {
-            config,
-            events: Events::new(max_size),
+            events: Events::new(config),
             is_overflown: false,
             next: 0,
         }
@@ -511,31 +499,28 @@ impl EventBuffer {
         T: Family,
     {
         // before creating the event, which allocates for an octet string
-        if T::EVENT_TYPE.max(&self.config) == 0 {
-            return Err(InsertError::TypeMaxIsZero);
+        if self.events.max(class) == 0 {
+            return Err(InsertError::ClassMaxIsZero);
         }
         self.insert_event(index, class, event.create_event(default_variation))
     }
 
-    /// insert an event, evicting the oldest of its type if the type is full
+    /// insert an event, evicting the oldest of its class if the class is full
     pub(crate) fn insert_event(
         &mut self,
         index: u16,
         class: EventClass,
         event: Event,
     ) -> Result<u64, InsertError> {
-        let event_type = event.event_type();
-        let max = event_type.max(&self.config);
-
-        if max == 0 {
-            return Err(InsertError::TypeMaxIsZero);
+        if self.events.max(class) == 0 {
+            return Err(InsertError::ClassMaxIsZero);
         }
 
         let id = self.next;
         self.next = self.next.wrapping_add(1);
 
-        let discarded = if self.events.type_count(event_type) >= max {
-            self.events.remove_oldest(event_type)
+        let discarded = if self.events.is_full(class) {
+            self.events.remove_oldest(class)
         } else {
             None
         };
@@ -559,12 +544,12 @@ impl EventBuffer {
     where
         T: Family,
     {
-        self.events.type_count(T::EVENT_TYPE) > 0
+        self.events.has_events(T::EVENT_TYPE)
     }
 
-    /// the number of events the buffer can hold, of every type
+    /// the number of events the buffer can hold, in every class
     pub(crate) fn capacity(&self) -> usize {
-        self.config.max_events()
+        self.events.capacity()
     }
 
     /// select events of the classes, returning how many it selected and how many it visited
@@ -648,13 +633,14 @@ impl EventBuffer {
         let mut count = ClassCount::default();
         self.events.remove_all(
             |record| record.state() == EventState::Unselected && classes.matches(record.class()),
-            |record| increment(class_count_mut(&mut count, record.class())),
+            |record| increment(count.get_mut(record.class())),
         );
         self.update_overflow();
         count
     }
 
-    pub(crate) fn buffer_state(&self) -> BufferState {
+    /// the number of events in each class, whatever their state
+    pub(crate) fn class_count(&self) -> ClassCount {
         self.events.total()
     }
 
@@ -666,12 +652,11 @@ impl EventBuffer {
         self.is_overflown
     }
 
-    /// the overflow persists until no type is full
+    /// the overflow persists until no class is full
     fn update_overflow(&mut self) {
-        let is_any_full = EventType::ALL.into_iter().any(|event_type| {
-            let max = event_type.max(&self.config);
-            max > 0 && self.events.type_count(event_type) >= max
-        });
+        let is_any_full = [EventClass::Class1, EventClass::Class2, EventClass::Class3]
+            .into_iter()
+            .any(|class| self.events.is_full(class));
 
         if !is_any_full {
             self.is_overflown = false;

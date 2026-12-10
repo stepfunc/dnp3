@@ -265,7 +265,7 @@ mod tests {
     // through it; it also needs no runtime
     #[test]
     fn the_handle_reaches_the_points_added_through_the_builder() {
-        let database = DatabaseConfig::new(EventBufferConfig::all_types(0));
+        let database = DatabaseConfig::new(EventBufferConfig::all_classes(0));
         let (handle, _task) = OutstationBuilder::new(outstation_config(1024, 1), database)
             .database(|db| {
                 db.add(0, None, BinaryInputConfig::default());
@@ -284,7 +284,7 @@ mod tests {
     async fn the_write_timeout_set_on_the_builder_ends_a_write_that_outlasts_it() {
         watchdog(async {
             let limit = Duration::from_secs(2);
-            let database = DatabaseConfig::new(EventBufferConfig::all_types(0));
+            let database = DatabaseConfig::new(EventBufferConfig::all_classes(0));
             let (handle, task) = OutstationBuilder::new(outstation_config(1024, 1), database)
                 .write_timeout(Timeout::from_duration(limit).unwrap())
                 .udp(udp());

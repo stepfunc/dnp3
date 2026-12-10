@@ -415,14 +415,9 @@ OutstationConfig get_outstation_config()
 EventBufferConfig get_event_buffer_config()
 {
     return EventBufferConfig(
-        10, // binary
-        10, // double-bit binary
-        10, // binary output status
-        5,  // counter
-        5,  // frozen counter
-        5,  // analog
-        5,  // analog output status
-        3   // octet string
+        50, // class 1
+        20, // class 2
+        10  // class 3
     );
 }
 // ANCHOR_END: event_buffer_config

@@ -32,7 +32,7 @@ use crate::outstation::database::{
     DatabaseHandle, EventBufferConfig, EventClass, Update, UpdateOptions,
 };
 use crate::outstation::{
-    ApplicationIin, BroadcastAction, BufferState, FreezeType, OperateType, OutstationApplication,
+    ApplicationIin, BroadcastAction, ClassCount, FreezeType, OperateType, OutstationApplication,
     OutstationConfig, OutstationHandle, PointIndices, PointType, RequestError, RestartDelay,
 };
 use crate::phys::{PhysAddr, PhysLayer, DEFAULT_WRITE_TIMEOUT};
@@ -254,7 +254,7 @@ impl OutstationApplication for ReentrantCallbacks {
         self.called.lock().unwrap().insert("event_cleared");
     }
 
-    async fn end_confirm(&mut self, _state: BufferState) {
+    async fn end_confirm(&mut self, _state: ClassCount) {
         self.touch_db("end_confirm");
     }
 
@@ -358,7 +358,7 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
         .keep_alive(None)
         .confirm_timeout(Timeout::from_secs(2).unwrap());
 
-    let mut owner = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(10)));
+    let mut owner = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(10)));
     owner.with_database(|db| {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
         db.add(0, Some(EventClass::Class1), CounterConfig::default());
@@ -708,7 +708,7 @@ fn new_task<A: OutstationApplication>(
     let config = OutstationConfig::new(address(OUTSTATION), address(MASTER))
         .unsolicited(unsolicited)
         .keep_alive(None);
-    let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(5)));
+    let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(5)));
     let (setup, handle) = OutstationSetup::new(
         config,
         database,

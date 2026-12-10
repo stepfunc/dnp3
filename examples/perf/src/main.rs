@@ -287,10 +287,10 @@ impl Pair {
             LinkErrorMode::Close,
         );
 
-        // room for two whole batches of events of one type: the next batch can be written before the
+        // room for two whole batches of events in a class: the next batch can be written before the
         // master confirms the previous one
         let capacity = u16::try_from(config.num_values.saturating_mul(2)).unwrap_or(u16::MAX);
-        let database = DatabaseConfig::new(EventBufferConfig::all_types(capacity));
+        let database = DatabaseConfig::new(EventBufferConfig::all_classes(capacity));
         let builder = OutstationBuilder::new(Self::get_outstation_config(), database)
             .database(|db| {
                 for i in 0..=config.max_index {

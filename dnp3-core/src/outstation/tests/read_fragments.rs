@@ -20,7 +20,7 @@ use crate::app::measurement::*;
 use crate::app::BufferSize;
 use crate::outstation::database::*;
 use crate::outstation::tests::harness::*;
-use crate::outstation::{BufferState, PointType};
+use crate::outstation::ClassCount;
 use crate::util::test_support::named_case;
 
 /// g110v0 (all static octet strings)
@@ -29,13 +29,13 @@ const ALL_STATIC_OCTET_STRINGS: &[u8] = &[110, 0, 0x06];
 /// binary flags: ONLINE and state true
 const BINARY_TRUE: u8 = 0x81;
 
-/// an outstation whose solicited fragments are `size` bytes, buffering 100 events of each type
+/// an outstation whose solicited fragments are `size` bytes, buffering 100 events of each class
 fn outstation_with_buffer(size: usize) -> TestOutstation {
     let mut config = get_default_config();
     config.solicited_buffer_size = BufferSize::new(size).unwrap();
     TestOutstation::with_database(
         config,
-        DatabaseConfig::new(EventBufferConfig::all_types(100)),
+        DatabaseConfig::new(EventBufferConfig::all_classes(100)),
     )
 }
 
@@ -87,7 +87,7 @@ fn expect_first_and_confirm(
     harness: &mut CoreHarness,
     first: &[u8],
     cleared: Range<u64>,
-    remaining: BufferState,
+    remaining: ClassCount,
 ) {
     harness.expect_response(first);
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
@@ -181,7 +181,7 @@ fn events_that_exactly_fill_a_fragment_leave_what_follows_for_the_next() {
             harness.send_and_process(&read(&[header::CLASS_1, &following]));
             let first = response(FIR_CON, iin1::RESTART, &[&g2v1_events(0..count)]);
             assert_eq!(first.len(), <BufferSize>::MIN);
-            expect_first_and_confirm(&mut harness, &first, 0..count.into(), class_1_binaries(0));
+            expect_first_and_confirm(&mut harness, &first, 0..count.into(), class_1_events(0));
 
             harness.expect_response(&response(FIN | 1, iin1::RESTART, &[&objects]));
         });
@@ -237,7 +237,7 @@ fn event_one_byte_past_a_fragment_moves_to_the_next_ahead_of_what_follows() {
                 &mut harness,
                 &first,
                 0..binaries.into(),
-                buffer_state(1, EventClass::Class1, PointType::Counter),
+                buffer_state(1, EventClass::Class1),
             );
 
             harness.expect_response(&response(
@@ -245,7 +245,7 @@ fn event_one_byte_past_a_fragment_moves_to_the_next_ahead_of_what_follows() {
                 iin1::RESTART,
                 &[COUNTER_0_EVENT, &objects],
             ));
-            harness.confirm_solicited(1, counter_id..counter_id + 1, class_1_binaries(0));
+            harness.confirm_solicited(1, counter_id..counter_id + 1, class_1_events(0));
         });
     }
 }
@@ -279,7 +279,7 @@ fn an_event_and_static_data_that_exactly_fill_a_fragment_are_sent_in_one() {
     assert_eq!(expected.len(), <BufferSize>::MIN);
     harness.test_request_response(&read(&[header::CLASS_1, &g1v2(0, count - 1)]), &expected);
     harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
-    harness.confirm_solicited(0, 0..1, class_1_binaries(0));
+    harness.confirm_solicited(0, 0..1, class_1_events(0));
 }
 
 #[test]
@@ -300,7 +300,7 @@ fn static_value_one_byte_past_an_event_fragment_is_sent_in_the_next() {
         ],
     );
     assert_eq!(first.len(), <BufferSize>::MIN);
-    expect_first_and_confirm(&mut harness, &first, 0..1, class_1_binaries(0));
+    expect_first_and_confirm(&mut harness, &first, 0..1, class_1_events(0));
 
     // no events, so no confirm
     harness.expect_response(&response(
@@ -357,7 +357,7 @@ fn attribute_one_byte_past_a_static_fragment_is_sent_in_the_next() {
         iin1::RESTART,
         &[&g1v2_values(0, &vec![RESTART_FLAG; count.into()])],
     );
-    expect_first_and_confirm(&mut harness, &first, 0..0, class_1_binaries(0));
+    expect_first_and_confirm(&mut harness, &first, 0..0, class_1_events(0));
 
     harness.expect_response(&response(
         FIN | 1,
@@ -451,7 +451,7 @@ fn class_0_and_attributes_span_fragments_without_a_confirm_for_the_last() {
         iin1::RESTART,
         &[&g20v1_restart_values(0, COUNTERS_IN_MIN_FRAGMENT)],
     );
-    expect_first_and_confirm(&mut harness, &first, 0..0, class_1_binaries(0));
+    expect_first_and_confirm(&mut harness, &first, 0..0, class_1_events(0));
 
     harness.expect_response(&response(
         CON | 1,
@@ -461,7 +461,7 @@ fn class_0_and_attributes_span_fragments_without_a_confirm_for_the_last() {
             COUNTERS_IN_MIN_FRAGMENT,
         )],
     ));
-    harness.confirm_solicited(1, 0..0, class_1_binaries(0));
+    harness.confirm_solicited(1, 0..0, class_1_events(0));
 
     // no events, so no confirm
     harness.expect_response(&response(
@@ -550,7 +550,7 @@ fn unsynchronized_g2v2_events_continue_after_a_new_cto_in_the_next_fragment() {
         ],
     );
     assert_eq!(first.len(), <BufferSize>::MIN);
-    expect_first_and_confirm(&mut harness, &first, 0..count.into(), class_1_binaries(2));
+    expect_first_and_confirm(&mut harness, &first, 0..count.into(), class_1_events(2));
 
     harness.expect_response(&response(
         FIN_CON | 1,
@@ -561,7 +561,7 @@ fn unsynchronized_g2v2_events_continue_after_a_new_cto_in_the_next_fragment() {
         ],
     ));
     let next = u64::from(count);
-    harness.confirm_solicited(1, next..next + 2, class_1_binaries(0));
+    harness.confirm_solicited(1, next..next + 2, class_1_events(0));
 }
 
 /// double-bit flags: ONLINE and state determined on
@@ -572,10 +572,6 @@ const ABSOLUTE_EVENTS_BEFORE_CTO: u16 = 25;
 /// enough for a g51v2 CTO and a g4v3 header but one byte short of the first g4v3 event as well
 const CTO_EVENT_ONE_BYTE_SHORT: usize = 4 + 5 + 9 * 25 + 10 + 5 + 5 - 1;
 const SYNCHRONIZED_START: u64 = 2000;
-
-fn class_1_double_bits(count: usize) -> BufferState {
-    buffer_state(count, EventClass::Class1, PointType::DoubleBitBinaryInput)
-}
 
 #[test]
 fn unsynchronized_g4v2_event_whose_cto_does_not_fit_starts_the_next_fragment() {
@@ -618,12 +614,7 @@ fn unsynchronized_g4v2_event_whose_cto_does_not_fit_starts_the_next_fragment() {
         &[&absolute_time_events(4, &events)],
     );
     assert_eq!(first.len(), CTO_EVENT_ONE_BYTE_SHORT - 19);
-    expect_first_and_confirm(
-        &mut harness,
-        &first,
-        0..absolute.into(),
-        class_1_double_bits(3),
-    );
+    expect_first_and_confirm(&mut harness, &first, 0..absolute.into(), class_1_events(3));
 
     harness.expect_response(&response(
         FIN_CON | 1,
@@ -644,7 +635,7 @@ fn unsynchronized_g4v2_event_whose_cto_does_not_fit_starts_the_next_fragment() {
         ],
     ));
     let next = u64::from(absolute);
-    harness.confirm_solicited(1, next..next + 3, class_1_double_bits(0));
+    harness.confirm_solicited(1, next..next + 3, class_1_events(0));
 }
 
 // ---------- unsolicited responses ----------
@@ -656,7 +647,7 @@ fn unsolicited_outstation(size: usize) -> TestOutstation {
     config.unsolicited_buffer_size = BufferSize::new(size).unwrap();
     TestOutstation::with_database(
         config,
-        DatabaseConfig::new(EventBufferConfig::all_types(100)),
+        DatabaseConfig::new(EventBufferConfig::all_classes(100)),
     )
 }
 
@@ -671,7 +662,7 @@ fn unsolicited_events_that_exactly_fill_a_fragment_are_sent_in_one() {
     assert_eq!(expected.len(), <BufferSize>::MIN);
     harness.expect_response(&expected);
     harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
-    harness.confirm_unsolicited(1, 0..count.into(), class_1_binaries(0));
+    harness.confirm_unsolicited(1, 0..count.into(), class_1_events(0));
 }
 
 #[test]
@@ -687,7 +678,7 @@ fn unsolicited_event_one_byte_past_a_fragment_is_sent_in_the_next_series() {
         &g2v1_events(0..count - 1),
     ));
     harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
-    harness.confirm_unsolicited(1, 0..u64::from(count - 1), class_1_binaries(1));
+    harness.confirm_unsolicited(1, 0..u64::from(count - 1), class_1_events(1));
 
     harness.expect_response(&unsolicited(
         2,
@@ -695,5 +686,5 @@ fn unsolicited_event_one_byte_past_a_fragment_is_sent_in_the_next_series() {
         &g2v1_events(count - 1..count),
     ));
     harness.check_events(&[Event::EnterUnsolicitedConfirmWait(2)]);
-    harness.confirm_unsolicited(2, u64::from(count - 1)..count.into(), class_1_binaries(0));
+    harness.confirm_unsolicited(2, u64::from(count - 1)..count.into(), class_1_events(0));
 }

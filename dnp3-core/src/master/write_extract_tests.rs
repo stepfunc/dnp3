@@ -134,7 +134,7 @@ fn write_and_extract(points: &Points, (variation, event): Read) -> Vec<(HeaderIn
     let mut handle = Database::create(
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         ClassZeroConfig::default(),
-        EventBufferConfig::all_types(MAX_POINTS.try_into().unwrap()),
+        EventBufferConfig::all_classes(MAX_POINTS.try_into().unwrap()),
     );
     handle.with_database(|db| points.load(db, event));
 

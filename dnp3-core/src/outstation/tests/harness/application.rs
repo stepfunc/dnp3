@@ -22,7 +22,7 @@ use crate::outstation::tests::harness::{Control, Event, EventSender};
 use crate::outstation::traits::{
     ApplicationIin, BroadcastAction, OperateType, OutstationApplication, RequestError, RestartDelay,
 };
-use crate::outstation::{BufferState, FreezeType, PointIndices, PointType};
+use crate::outstation::{ClassCount, FreezeType, PointIndices, PointType};
 use crate::util::clock::MonotonicTime;
 
 /// The status the application returns to a control at each index, `Success` when absent
@@ -346,7 +346,7 @@ impl OutstationApplication for MockOutstationApplication {
         self.events.send(Event::Cleared(id));
     }
 
-    async fn end_confirm(&mut self, state: BufferState) {
+    async fn end_confirm(&mut self, state: ClassCount) {
         self.events.send(Event::EndConfirm(state));
     }
 

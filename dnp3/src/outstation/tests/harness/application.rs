@@ -20,7 +20,7 @@ use tokio::sync::mpsc;
 use crate::app::control::{CommandStatus, Group41Var2};
 use crate::app::{FunctionCode, Sequence};
 use crate::outstation::database::DatabaseAccess;
-use crate::outstation::{BroadcastAction, BufferState, OperateType, OutstationApplication};
+use crate::outstation::{BroadcastAction, ClassCount, OperateType, OutstationApplication};
 
 /// A callback, and what it was called with
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -42,7 +42,7 @@ pub(crate) enum Event {
     ClearRestartIin,
     BeginConfirm,
     Cleared(u64),
-    EndConfirm(BufferState),
+    EndConfirm(ClassCount),
 }
 
 /// the g41v2 control with value 513 at index 7 that the tests send
@@ -141,7 +141,7 @@ impl OutstationApplication for RecordingApplication {
         self.send(Event::Cleared(id));
     }
 
-    async fn end_confirm(&mut self, state: BufferState) {
+    async fn end_confirm(&mut self, state: ClassCount) {
         self.send(Event::EndConfirm(state));
     }
 

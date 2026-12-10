@@ -402,7 +402,7 @@ pub(crate) fn define_update_info(lib: &mut LibraryBuilder) -> BackTraced<Univers
         .doc("Defines what occurred during an update operation. Only certain id fields are valid depending on the value of the enumeration")?
         .add("result", update_result, "Defines what happened and which id fields are valid")?
         .add("created", Primitive::U64, "The id of the created event if the result is {enum:update_result.created} or {enum:update_result.overflow}")?
-        .add("discarded", Primitive::U64, "The id of the discarded event if the result is {enum:update_result.overflow}")?
+        .add("discarded", Primitive::U64, "The id of the discarded event, which may be of another type, if the result is {enum:update_result.overflow}")?
         .end_fields()?
         .build()?;
 

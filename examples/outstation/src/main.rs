@@ -573,14 +573,9 @@ fn get_outstation_config_from_cli(cli: &CliArgs) -> OutstationConfig {
 // ANCHOR: event_buffer_config
 fn get_event_buffer_config() -> EventBufferConfig {
     EventBufferConfig::no_events()
-        .max_binary(10)
-        .max_double_binary(10)
-        .max_binary_output_status(10)
-        .max_counter(5)
-        .max_frozen_counter(5)
-        .max_analog(5)
-        .max_analog_output_status(5)
-        .max_octet_string(3)
+        .max_class_1(50)
+        .max_class_2(20)
+        .max_class_3(10)
 }
 // ANCHOR_END: event_buffer_config
 

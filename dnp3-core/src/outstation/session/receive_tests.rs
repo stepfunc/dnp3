@@ -119,7 +119,7 @@ fn new_core(
     config: &OutstationConfig,
     transport: OutstationTransport,
 ) -> Outstation<NullApplication, Database> {
-    let mut db = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(10)));
+    let mut db = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(10)));
     db.with_database(|db| {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
     });

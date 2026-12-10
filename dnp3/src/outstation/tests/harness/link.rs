@@ -75,7 +75,7 @@ fn spawn_session(mut task: LinkTask) -> (sfio_tokio_mock_io::Handle, Session) {
 }
 
 /// An outstation running over mock I/O, with a recording application and a database that keeps 5
-/// events of each type
+/// events of each class
 pub(crate) struct LinkHarness {
     /// the connection the session runs over
     pub(crate) io: sfio_tokio_mock_io::Handle,
@@ -91,7 +91,7 @@ pub(crate) struct LinkHarness {
 impl LinkHarness {
     pub(crate) fn new(config: OutstationConfig, level: DecodeLevel) -> Self {
         let (application, control_delay, events) = RecordingApplication::create();
-        let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(5)));
+        let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(5)));
         let (setup, handle) = OutstationSetup::new(config, database, level, DEFAULT_WRITE_TIMEOUT);
         handle.enable();
         let task = setup.into_task(

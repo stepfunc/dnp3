@@ -50,7 +50,7 @@ fn returns_no_point_if_point_not_added() {
     let mut db = Database::create(
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         ClassZeroConfig::default(),
-        EventBufferConfig::all_types(10),
+        EventBufferConfig::all_classes(10),
     );
     assert_eq!(
         UpdateInfo::NoPoint,
@@ -59,13 +59,13 @@ fn returns_no_point_if_point_not_added() {
 }
 
 #[test]
-fn returns_no_event_if_buffer_space_zero() {
+fn returns_no_event_if_class_space_zero() {
     let mut db = Database::create(
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         ClassZeroConfig::default(),
-        EventBufferConfig::all_types(0),
+        EventBufferConfig::all_classes(1).max_class_2(0),
     );
-    db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
+    db.add(0, Some(EventClass::Class2), BinaryInputConfig::default());
     assert_eq!(
         UpdateInfo::NoEvent,
         db.update(0, &binary(true), UpdateOptions::default())
@@ -77,7 +77,7 @@ fn returns_created_if_event_detected() {
     let mut db = Database::create(
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         ClassZeroConfig::default(),
-        EventBufferConfig::all_types(3),
+        EventBufferConfig::all_classes(3),
     );
     db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
     assert_eq!(
@@ -99,26 +99,29 @@ fn returns_overflow_when_event_discarded() {
     let mut db = Database::create(
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         ClassZeroConfig::default(),
-        EventBufferConfig::all_types(1),
+        EventBufferConfig::all_classes(1),
     );
     db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
+    db.add(0, Some(EventClass::Class1), CounterConfig::default());
     assert_eq!(
         UpdateInfo::Created(0),
         db.update(0, &binary(true), UpdateOptions::default())
     );
+    // the class is full, so the counter event discards the binary event
+    let counter = Counter::new(1, Flags::ONLINE, Time::Synchronized(Timestamp::zero()));
     assert_eq!(
         UpdateInfo::Overflow {
             created: 1,
             discarded: 0
         },
-        db.update(0, &binary(false), UpdateOptions::default())
+        db.update(0, &counter, UpdateOptions::default())
     );
     assert_eq!(
         UpdateInfo::Overflow {
             created: 2,
             discarded: 1
         },
-        db.update(0, &binary(true), UpdateOptions::default())
+        db.update(0, &binary(false), UpdateOptions::default())
     );
 }
 
@@ -127,7 +130,7 @@ fn returns_overflow_no_event_if_no_change() {
     let mut db = Database::create(
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         ClassZeroConfig::default(),
-        EventBufferConfig::all_types(1),
+        EventBufferConfig::all_classes(1),
     );
     db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
     assert_eq!(
@@ -147,7 +150,7 @@ fn empty_db() -> Database {
     Database::create(
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         ClassZeroConfig::default(),
-        EventBufferConfig::all_types(1),
+        EventBufferConfig::all_classes(1),
     )
 }
 
@@ -187,7 +190,7 @@ fn infinite_analog_input_deadband_only_reports_flag_and_nan_changes() {
     let mut db = Database::create(
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         ClassZeroConfig::default(),
-        EventBufferConfig::all_types(10),
+        EventBufferConfig::all_classes(10),
     );
     let config = AnalogInputConfig {
         deadband: AnalogDeadband::new(f64::INFINITY).unwrap(),
@@ -235,7 +238,7 @@ fn infinite_analog_output_status_deadband_only_reports_flag_and_nan_changes() {
     let mut db = Database::create(
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         ClassZeroConfig::default(),
-        EventBufferConfig::all_types(10),
+        EventBufferConfig::all_classes(10),
     );
     let config = AnalogOutputStatusConfig {
         deadband: AnalogDeadband::new(f64::INFINITY).unwrap(),

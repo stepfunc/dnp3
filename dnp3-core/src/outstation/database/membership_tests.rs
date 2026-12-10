@@ -262,7 +262,7 @@ fn check(spec: &Spec) -> Result<(), TestCaseError> {
     let mut handle = Database::create(
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         handle_config,
-        EventBufferConfig::all_types(0),
+        EventBufferConfig::all_classes(0),
     );
     let mut model = Model::default();
     handle.with_database(|db| {

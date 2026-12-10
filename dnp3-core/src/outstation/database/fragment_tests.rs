@@ -343,7 +343,7 @@ impl Spec {
         let mut handle = Database::create(
             DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
             ClassZeroConfig::default(),
-            EventBufferConfig::all_types(64),
+            EventBufferConfig::all_classes(64),
         );
         handle.with_database(|db| {
             for point in &self.points {

@@ -272,8 +272,9 @@ class Dnp3IntegrationPlugin extends IntegrationPlugin {
   }
 
   override def generateMultiFragmentResponse(reporter: PluginReporter): Unit = {
-    generateExactInputEvents(reporter, PointKind.BinaryInput, 200)
-    generateExactInputEvents(reporter, PointKind.DoubleBitInput, 200)
+    // binary and double-bit inputs share class 1, so together they fit its 200 events
+    generateExactInputEvents(reporter, PointKind.BinaryInput, 100)
+    generateExactInputEvents(reporter, PointKind.DoubleBitInput, 100)
     generateExactInputEvents(reporter, PointKind.Counter, 200)
     generateExactInputEvents(reporter, PointKind.AnalogInput, 200)
   }
@@ -822,16 +823,7 @@ class Dnp3IntegrationPlugin extends IntegrationPlugin {
 
   private def eventBufferConfig : EventBufferConfig = {
     val count = ushort(200)
-    new EventBufferConfig(
-      count,
-      count,
-      count,
-      count,
-      count,
-      count,
-      count,
-      count
-    )
+    new EventBufferConfig(count, count, count)
   }
 
   private def startOutstation(): Unit = {

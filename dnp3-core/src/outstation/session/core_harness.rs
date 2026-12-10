@@ -64,7 +64,7 @@ use crate::outstation::tests::harness::{
     EventReceiver, MockOutstationApplication, ENABLE_UNSOLICITED_SEQ_0,
 };
 use crate::outstation::traits::OutstationApplication;
-use crate::outstation::BufferState;
+use crate::outstation::ClassCount;
 use crate::transport::sequence::Sequence;
 use crate::transport::writer::fragment_frames;
 use crate::transport::FragmentAddr;
@@ -559,7 +559,7 @@ impl CoreHarness<'_> {
         &mut self,
         seq: u8,
         cleared: Range<u64>,
-        remaining: BufferState,
+        remaining: ClassCount,
     ) {
         self.send_and_process(&confirm(seq));
         self.check_cleared(Event::SolicitedConfirmReceived(seq), cleared, remaining);
@@ -571,13 +571,13 @@ impl CoreHarness<'_> {
         &mut self,
         seq: u8,
         cleared: Range<u64>,
-        remaining: BufferState,
+        remaining: ClassCount,
     ) {
         self.send_and_process(&unsolicited_confirm(seq));
         self.check_cleared(Event::UnsolicitedConfirmReceived(seq), cleared, remaining);
     }
 
-    fn check_cleared(&mut self, received: Event, cleared: Range<u64>, remaining: BufferState) {
+    fn check_cleared(&mut self, received: Event, cleared: Range<u64>, remaining: ClassCount) {
         self.check_events(&[received, Event::BeginConfirm]);
         for id in cleared {
             self.check_events(&[Event::Cleared(id)]);

@@ -29,8 +29,8 @@
 //!   CTO, and the progress that decides whether a fragment continues
 //! - [`unsolicited`]: `select_unsolicited` and `write_events_only`
 //! - [`insert`]: `EventBuffer::insert` for every fixed-size type and `insert_event` for octet
-//!   strings, whose bytes are allocated outside the check: the per-type maximum, eviction of the
-//!   oldest event of a full type, and the event list's slots
+//!   strings, whose bytes are allocated outside the check: the per-class maximum, eviction of the
+//!   oldest event of a full class, and the event list's slots
 //! - [`confirm`]: `clear_written`, which removes the written events after a confirm and passes
 //!   each id on, and recomputes the overflow
 //! - [`discard`]: `remove_unselected_by_class`
@@ -650,14 +650,9 @@ fn fragment_info(source: &mut Source) -> FragmentInfo {
 
 fn event_buffer_config(source: &mut Source) -> EventBufferConfig {
     EventBufferConfig {
-        max_binary: source.u16(),
-        max_double_binary: source.u16(),
-        max_binary_output_status: source.u16(),
-        max_counter: source.u16(),
-        max_frozen_counter: source.u16(),
-        max_analog: source.u16(),
-        max_analog_output_status: source.u16(),
-        max_octet_string: source.u16(),
+        max_class_1: source.u16(),
+        max_class_2: source.u16(),
+        max_class_3: source.u16(),
     }
 }
 

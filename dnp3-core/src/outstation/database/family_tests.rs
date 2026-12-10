@@ -25,8 +25,7 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, Iin2};
 use crate::outstation::database::*;
-use crate::outstation::tests::harness::empty_buffer_state;
-use crate::outstation::{BufferState, ClassCount, TypeCount};
+use crate::outstation::ClassCount;
 
 /// the index of the point in most tests
 const INDEX: u16 = 3;
@@ -51,7 +50,10 @@ fn handle_with(class_zero: ClassZeroConfig, events: EventBufferConfig) -> Databa
 }
 
 fn new_handle() -> Database {
-    handle_with(ClassZeroConfig::default(), EventBufferConfig::all_types(10))
+    handle_with(
+        ClassZeroConfig::default(),
+        EventBufferConfig::all_classes(10),
+    )
 }
 
 /// select the object headers of a READ, then write everything selected into one fragment
@@ -985,7 +987,8 @@ fn analog_types_detect_changes_to_and_from_nan_and_infinity() {
         (f64::NAN, true),
     ];
 
-    let mut handle = new_handle();
+    // room for the 12 events
+    let mut handle = handle_with(ClassZeroConfig::default(), EventBufferConfig::all_classes(12));
     handle.with_database(|db| {
         // the f64 event variations report every value exactly
         db.add(INDEX, Some(EventClass::Class1), AnalogInputConfig {
@@ -1150,100 +1153,56 @@ fn octet_strings_detect_any_change_in_their_bytes() {
     });
 }
 
-// ---------- event buffer limits and counts ----------
+// ---------- event buffer limits ----------
 
-fn confirm(handle: &mut Database) -> (Vec<u64>, BufferState) {
+fn confirm(handle: &mut Database) -> (Vec<u64>, ClassCount) {
     let mut cleared = Vec::new();
-    let state =
+    let remaining =
         handle.with_database(|db| db.inner.clear_written_events(&mut |id| cleared.push(id)));
-    (cleared, state)
+    (cleared, remaining)
 }
 
+/// Pins the database's wiring of each family to the event buffer, which `details/event/tests.rs`
+/// checks: an event of any family takes a place in its point's class, and a full class discards
+/// its own oldest event
 #[test]
-fn each_type_has_its_own_event_limit() {
-    let mut handle = handle_with(
-        ClassZeroConfig::default(),
-        EventBufferConfig::no_events()
-            .max_binary(1)
-            .max_double_binary(2)
-            .max_binary_output_status(3)
-            .max_counter(4)
-            .max_frozen_counter(5)
-            .max_analog(6)
-            .max_analog_output_status(7)
-            .max_octet_string(8),
-    );
-    handle.with_database(|db| {
-        let mut id = 0;
-        for (max, family) in (1..).zip(FAMILIES.iter()) {
-            (family.add)(db, Some(EventClass::Class2));
-            for step in 1..=max {
-                assert_eq!(
-                    (family.update)(db, step, UpdateOptions::default()),
-                    UpdateInfo::Created(id)
-                );
-                id += 1;
+fn every_family_is_charged_to_its_class() {
+    for family in FAMILIES.iter() {
+        let mut handle = handle_with(
+            ClassZeroConfig::default(),
+            EventBufferConfig::no_events().max_class_2(8).max_class_3(1),
+        );
+        handle.with_database(|db| {
+            let options = UpdateOptions::default();
+            // a class 3 event of the family, the oldest event in the buffer
+            (family.add)(db, Some(EventClass::Class3));
+            assert_eq!((family.update)(db, 1, options), UpdateInfo::Created(0));
+            (family.remove)(db);
+
+            // one event of each family fills class 2
+            for (id, other) in (1..).zip(FAMILIES.iter()) {
+                (other.add)(db, Some(EventClass::Class2));
+                assert_eq!((other.update)(db, 1, options), UpdateInfo::Created(id));
             }
-            // one more discards the oldest of the type
+            // one more discards the oldest event of class 2, which is the first family's
             assert_eq!(
-                (family.update)(db, max + 1, UpdateOptions::default()),
+                (family.update)(db, 2, options),
                 UpdateInfo::Overflow {
-                    created: id,
-                    discarded: id - u64::from(max),
+                    created: 9,
+                    discarded: 1,
                 }
             );
-            id += 1;
-        }
-    });
+        });
 
-    // the survivors are the newest of each type
-    read(&mut handle, &[60, 3, 0x06]);
-    let (cleared, state) = confirm(&mut handle);
-    assert_eq!(
-        cleared,
-        vec![
-            1, 3, 4, 6, 7, 8, 10, 11, 12, 13, 15, 16, 17, 18, 19, 21, 22, 23, 24, 25, 26, 28, 29,
-            30, 31, 32, 33, 34, 36, 37, 38, 39, 40, 41, 42, 43
-        ]
-    );
-    assert_eq!(state, empty_buffer_state());
-}
-
-#[test]
-fn buffer_state_counts_each_type() {
-    let mut handle = new_handle();
-    handle.with_database(|db| {
-        for (count, family) in (1..).zip(FAMILIES.iter()) {
-            (family.add)(db, Some(EventClass::Class3));
-            for step in 1..=count {
-                (family.update)(db, step, UpdateOptions::default());
-            }
-        }
-    });
-    // nothing was written, so every event remains
-    assert_eq!(
-        confirm(&mut handle),
-        (
-            vec![],
-            BufferState {
-                classes: ClassCount {
-                    num_class_1: 0,
-                    num_class_2: 0,
-                    num_class_3: 36,
-                },
-                types: TypeCount {
-                    num_binary_input: 1,
-                    num_double_bit_binary_input: 2,
-                    num_binary_output_status: 3,
-                    num_counter: 4,
-                    num_frozen_counter: 5,
-                    num_analog: 6,
-                    num_analog_output_status: 7,
-                    num_octet_string: 8,
-                },
-            }
-        )
-    );
+        // the class 3 event is untouched
+        read(&mut handle, &[60, 4, 0x06]);
+        let remaining = ClassCount {
+            num_class_1: 0,
+            num_class_2: 8,
+            num_class_3: 0,
+        };
+        assert_eq!(confirm(&mut handle), (vec![0], remaining));
+    }
 }
 
 // ---------- class 0 ----------
@@ -1283,7 +1242,7 @@ fn class_zero_reports_each_enabled_type_in_order() {
             .octet_string(h)
     };
     for (n, expected) in CLASS_0_HEADERS.iter().enumerate() {
-        let mut handle = handle_with(only(n), EventBufferConfig::all_types(10));
+        let mut handle = handle_with(only(n), EventBufferConfig::all_classes(10));
         handle.with_database(all_types);
         assert_eq!(read(&mut handle, &CLASS_0), ok(expected));
     }
@@ -1297,7 +1256,7 @@ fn class_zero_reports_each_enabled_type_in_order() {
         .analog(true)
         .analog_output_status(true)
         .octet_string(true);
-    let mut handle = handle_with(all, EventBufferConfig::all_types(10));
+    let mut handle = handle_with(all, EventBufferConfig::all_classes(10));
     handle.with_database(all_types);
     assert_eq!(read(&mut handle, &CLASS_0), ok(&CLASS_0_HEADERS.concat()));
 
@@ -1310,7 +1269,7 @@ fn class_zero_reports_each_enabled_type_in_order() {
     );
 
     // types without points add nothing, and no error
-    let mut handle = handle_with(all, EventBufferConfig::all_types(10));
+    let mut handle = handle_with(all, EventBufferConfig::all_classes(10));
     assert_eq!(read(&mut handle, &CLASS_0), ok(&[]));
 }
 
@@ -1589,7 +1548,7 @@ fn packed_variations_ignore_the_state_bits_stored_in_the_flags() {
 fn binary_cto_events(times: &[Option<Time>]) -> (Iin2, Vec<u8>) {
     let mut handle = handle_with(
         ClassZeroConfig::default(),
-        EventBufferConfig::all_types(100),
+        EventBufferConfig::all_classes(100),
     );
     handle.with_database(|db| {
         let config = BinaryInputConfig {
@@ -2104,7 +2063,7 @@ fn the_most_events_of_a_type_fit_in_one_header() {
     let max = u16::MAX;
     let mut handle = handle_with(
         ClassZeroConfig::default(),
-        EventBufferConfig::no_events().max_binary(max),
+        EventBufferConfig::no_events().max_class_1(max),
     );
     handle.with_database(|db| {
         db.add(

@@ -55,7 +55,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         EndpointAddress::try_new(1)?,
     )
     .unsolicited(true);
-    let mut database = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(100)));
+    let mut database = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(100)));
     database.add(0, Some(EventClass::Class1), AnalogInputConfig::default());
 
     let clock = Clock::new();

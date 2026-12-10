@@ -38,79 +38,6 @@ impl OutstationTypes {
     }
 }
 
-pub(crate) fn define_buffer_state(
-    lib: &mut LibraryBuilder,
-    shared: &SharedDefinitions,
-) -> BackTraced<UniversalStructHandle> {
-    let class_count = shared.class_count.clone();
-
-    let type_count = lib.declare_universal_struct("type_count")?;
-    let type_count = lib
-        .define_universal_struct(type_count)?
-        .doc("Remaining number of events in the buffer after a confirm on a per-type basis")?
-        .add(
-            "num_binary_input",
-            Primitive::U32,
-            "Number of binary input events remaining in the buffer",
-        )?
-        .add(
-            "num_double_bit_binary_input",
-            Primitive::U32,
-            "Number of double-bit binary input events remaining in the buffer",
-        )?
-        .add(
-            "num_binary_output_status",
-            Primitive::U32,
-            "Number of binary output status events remaining in the buffer",
-        )?
-        .add(
-            "num_counter",
-            Primitive::U32,
-            "Number of counter events remaining in the buffer",
-        )?
-        .add(
-            "num_frozen_counter",
-            Primitive::U32,
-            "Number of frozen counter events remaining in the buffer",
-        )?
-        .add(
-            "num_analog",
-            Primitive::U32,
-            "Number of analog events remaining in the buffer",
-        )?
-        .add(
-            "num_analog_output_status",
-            Primitive::U32,
-            "Number of analog output status events remaining in the buffer",
-        )?
-        .add(
-            "num_octet_string",
-            Primitive::U32,
-            "Number octet string events remaining in the buffer",
-        )?
-        .end_fields()?
-        .build()?;
-
-    let buffer_state = lib.declare_universal_struct("buffer_state")?;
-    let buffer_state = lib
-        .define_universal_struct(buffer_state)?
-        .doc("Information about the state of buffer after a CONFIRM has been processed")?
-        .add(
-            "classes",
-            class_count,
-            "Remaining number of events in the buffer on a per-class basis",
-        )?
-        .add(
-            "types",
-            type_count,
-            "Remaining number of events in the buffer on a per-type basis",
-        )?
-        .end_fields()?
-        .build()?;
-
-    Ok(buffer_state)
-}
-
 pub(crate) fn define(
     lib: &mut LibraryBuilder,
     shared_def: &SharedDefinitions,
@@ -679,7 +606,7 @@ fn define_database_config(
         .param(
             "event_buffer_config",
             event_buffer_config,
-            "Number of events buffered for each type",
+            "Number of events buffered in each class",
         )?
         .doc("Create a database configuration")?
         .build()?;
@@ -717,61 +644,31 @@ fn define_database_config(
 }
 
 fn define_event_buffer_config(lib: &mut LibraryBuilder) -> BackTraced<FunctionArgStructHandle> {
-    let max_binary = Name::create("max_binary")?;
-    let max_double_bit_binary = Name::create("max_double_bit_binary")?;
-    let max_binary_output_status = Name::create("max_binary_output_status")?;
-    let max_counter = Name::create("max_counter")?;
-    let max_frozen_counter = Name::create("max_frozen_counter")?;
-    let max_analog = Name::create("max_analog")?;
-    let max_analog_output_status = Name::create("max_analog_output_status")?;
-    let max_octet_string = Name::create("max_octet_string")?;
+    let max_class_1 = Name::create("max_class_1")?;
+    let max_class_2 = Name::create("max_class_2")?;
+    let max_class_3 = Name::create("max_class_3")?;
 
     let event_buffer_config = lib.declare_function_argument_struct("event_buffer_config")?;
     let event_buffer_config = lib
         .define_function_argument_struct(event_buffer_config)?
         .add(
-            &max_binary,
+            &max_class_1,
             Primitive::U16,
-            "Maximum number of Binary Input events (g2)",
+            "Maximum number of class 1 events",
         )?
         .add(
-            &max_double_bit_binary,
+            &max_class_2,
             Primitive::U16,
-            "Maximum number of Double-Bit Binary Input events (g4)",
+            "Maximum number of class 2 events",
         )?
         .add(
-            &max_binary_output_status,
+            &max_class_3,
             Primitive::U16,
-            "Maximum number of Binary Output Status events (g11)",
-        )?
-        .add(
-            &max_counter,
-            Primitive::U16,
-            "Maximum number of Counter events (g22)",
-        )?
-        .add(
-            &max_frozen_counter,
-            Primitive::U16,
-            "Maximum number of Frozen Counter events (g23)",
-        )?
-        .add(
-            &max_analog,
-            Primitive::U16,
-            "Maximum number of Analog Input events (g32)",
-        )?
-        .add(
-            &max_analog_output_status,
-            Primitive::U16,
-            "Maximum number of Analog Output Status events (g42)",
-        )?
-        .add(
-            &max_octet_string,
-            Primitive::U16,
-            doc("Maximum number of Octet String events (g111)"),
+            "Maximum number of class 3 events",
         )?
         .doc(
-            doc("Maximum number of events for each type")
-                .details("A value of zero means that events will not be buffered for that type."),
+            doc("Maximum number of events buffered in each class")
+                .details("Events of every type share their class's space. Zero means the class buffers no events, also for points a master assigns to it. A full class discards its oldest event to make room for a new one."),
         )?
         .end_fields()?
         .add_full_initializer("init")?
@@ -780,14 +677,9 @@ fn define_event_buffer_config(lib: &mut LibraryBuilder) -> BackTraced<FunctionAr
             InitializerType::Static,
             "Create a configuration where no events are buffered.",
         )?
-        .default(&max_binary, NumberValue::U16(0))?
-        .default(&max_double_bit_binary, NumberValue::U16(0))?
-        .default(&max_binary_output_status, NumberValue::U16(0))?
-        .default(&max_counter, NumberValue::U16(0))?
-        .default(&max_frozen_counter, NumberValue::U16(0))?
-        .default(&max_analog, NumberValue::U16(0))?
-        .default(&max_analog_output_status, NumberValue::U16(0))?
-        .default(&max_octet_string, NumberValue::U16(0))?
+        .default(&max_class_1, NumberValue::U16(0))?
+        .default(&max_class_2, NumberValue::U16(0))?
+        .default(&max_class_3, NumberValue::U16(0))?
         .end_initializer()?
         .build()?;
 
@@ -950,8 +842,6 @@ fn define_outstation_application(
     let application_iin = define_application_iin(lib)?;
     let application_iin_init = application_iin.zero_parameter_initializer("init")?;
     let write_time_not_supported = write_time_result.value("not_supported")?;
-
-    let buffer_state = define_buffer_state(lib, shared)?;
 
     let freeze_not_supported = freeze_result.value("not_supported")?;
 
@@ -1168,7 +1058,7 @@ fn define_outstation_application(
         .end_callback()?
         // end CONFIRM
         .begin_callback("end_confirm", doc(" Called when all relevant events have been cleared"))?
-        .param("state", buffer_state, "information about the post-CONFIRM state of the buffer")?
+        .param("remaining", shared.class_count.clone(), "Number of events remaining in the buffer for each class")?
         .returns_nothing_by_default()?
         .end_callback()?
         .build_async()?;

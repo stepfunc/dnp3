@@ -183,7 +183,10 @@ pub(crate) const NULL_UNSOLICITED_HEADER: [u8; 10] =
 
 /// A builder of the outstation `config` describes, with an empty database that buffers no events
 pub(crate) fn outstation_builder(config: OutstationConfig) -> OutstationBuilder {
-    OutstationBuilder::new(config, DatabaseConfig::new(EventBufferConfig::all_types(0)))
+    OutstationBuilder::new(
+        config,
+        DatabaseConfig::new(EventBufferConfig::all_classes(0)),
+    )
 }
 
 /// Spawn `task` with handlers that do nothing
