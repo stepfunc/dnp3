@@ -7,7 +7,6 @@
 use super::context::SessionContext;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, ObjectParseError, RequestHeader};
-use crate::link::header::BroadcastConfirmMode;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
 use crate::outstation::traits::{BroadcastAction, FreezeType};
@@ -15,11 +14,9 @@ use crate::outstation::traits::{BroadcastAction, FreezeType};
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     pub(super) async fn process_broadcast(
         &mut self,
-        mode: BroadcastConfirmMode,
         header: RequestHeader,
         objects: Result<HeaderCollection<'_>, ObjectParseError>,
     ) -> BroadcastAction {
-        self.state.broadcast.received(mode);
         let action = self.process_broadcast_get_action(header, objects).await;
         self.application.on_broadcast(header.function, action);
         action

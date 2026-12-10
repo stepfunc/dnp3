@@ -373,15 +373,6 @@ mod header_processing {
             return (None, None);
         }
 
-        // IEEE 1815-2012 9.2.4.1.3.6 and 9.2.5.2.1 (as replaced by TB2013-002): a primary station
-        // sends only unconfirmed user data to a broadcast address, and a secondary station never
-        // replies to a broadcast. The IED certification procedures send confirmed user data to
-        // one (2.7, 8.6.5.2 and 8.6.5.4) and expect it processed without a reply, so it's taken
-        // as unconfirmed user data, which leaves the secondary state alone.
-        if info.broadcast.is_some() {
-            return (Some(info), None);
-        }
-
         let expected = match *state {
             SecondaryState::Reset {
                 source,
@@ -393,7 +384,11 @@ mod header_processing {
             }
         };
 
-        let reply = Some(Reply::new(info.source, Function::SecAck));
+        let reply = if info.broadcast.is_none() {
+            Some(Reply::new(info.source, Function::SecAck))
+        } else {
+            None
+        };
 
         if control.fcb != expected {
             ignore(Ignored::RepeatedFcb);
@@ -469,14 +464,6 @@ mod test {
         FrameInfo::new(source, None, FrameType::LinkStatusRequest, PhysAddr::NONE)
     }
 
-    /// the header of confirmed user data from the master, with its FCV bit set
-    fn confirmed(fcb: bool, destination: AnyAddress) -> Header {
-        let mut header = header(true, Function::PriConfirmedUserData, destination);
-        header.control.fcb = fcb;
-        header.control.fcv = true;
-        header
-    }
-
     #[test]
     fn outstation_replies_to_link_status_request() {
         let mut layer = outstation(false);
@@ -521,48 +508,6 @@ mod test {
         assert_eq!(processed.reply.as_deref(), Some(&ACK_FROM_MASTER[..]));
     }
 
-    /// IEEE 1815-2012 9.2.4.1.3.6 forbids confirmed user data to a broadcast address and any reply
-    /// to a broadcast, but the IED certification procedures send one (2.7, 8.6.5.2 and 8.6.5.4) and
-    /// expect its data to be processed, so the outstation takes it as unconfirmed user data.
-    /// Catches one dropped because the link was never reset, one that is acknowledged, and one
-    /// that resets the link
-    #[test]
-    fn outstation_delivers_confirmed_broadcast_before_the_link_is_reset() {
-        let mut layer = outstation(false);
-        let mode = BroadcastConfirmMode::Mandatory;
-
-        let processed = process(&mut layer, confirmed(true, AnyAddress::Broadcast(mode)));
-        assert_eq!(processed.info, Some(data_from(MASTER, Some(mode))));
-        assert_eq!(processed.reply, None);
-
-        let processed = process(&mut layer, confirmed(true, OUTSTATION.wrap()));
-        assert_eq!(processed.info, None);
-        assert_eq!(processed.reply, None);
-    }
-
-    /// After a reset the secondary station expects FCB = 1. A confirmed broadcast with either FCB
-    /// is delivered, and the frame to the outstation's own address that follows it is still the
-    /// one with FCB = 1. Catches a broadcast with FCB = 0 dropped as a repeat, and one with
-    /// FCB = 1 that toggles the expected FCB, so the next frame is dropped as a repeat
-    #[test]
-    fn outstation_keeps_the_expected_fcb_across_a_confirmed_broadcast() {
-        let mode = BroadcastConfirmMode::Mandatory;
-        for fcb in [true, false] {
-            let mut layer = outstation(false);
-            let reset = header(true, Function::PriResetLinkStates, OUTSTATION.wrap());
-            let processed = process(&mut layer, reset);
-            assert_eq!(processed.reply.as_deref(), Some(&ACK_FROM_OUTSTATION[..]));
-
-            let processed = process(&mut layer, confirmed(fcb, AnyAddress::Broadcast(mode)));
-            assert_eq!(processed.info, Some(data_from(MASTER, Some(mode))));
-            assert_eq!(processed.reply, None);
-
-            let processed = process(&mut layer, confirmed(true, OUTSTATION.wrap()));
-            assert_eq!(processed.info, Some(data_from(MASTER, None)));
-            assert_eq!(processed.reply.as_deref(), Some(&ACK_FROM_OUTSTATION[..]));
-        }
-    }
-
     /// the lowest and highest reserved addresses
     const RESERVED: [u16; 2] = [0xFFF0, 0xFFFB];
 
@@ -582,9 +527,7 @@ mod test {
     /// it asks for and the reason it ignores a frame follow a model in which the peer whose reset
     /// was last accepted owns the secondary state and its FCB, until the session ends. Frames that
     /// fail any check leave the state unchanged, and a reply's header carries the layer's DIR bit
-    /// and its own address. Confirmed user data sent to a broadcast address is delivered as
-    /// unconfirmed user data is: whatever the secondary state, without changing it, and without a
-    /// reply.
+    /// and its own address.
     ///
     /// The model is written from the rules and is independent of the layer. Where several
     /// reasons to ignore a frame apply, it accepts any one of them, so which one the layer
@@ -853,15 +796,13 @@ mod test {
                 };
                 let info = |frame_type| Some(FrameInfo::new(source, broadcast, frame_type, addr));
 
-                match (control.func, broadcast) {
-                    // confirmed user data sent to a broadcast address is taken as unconfirmed
-                    (Function::PriUnconfirmedUserData, _)
-                    | (Function::PriConfirmedUserData, Some(_)) => Expected {
+                match control.func {
+                    Function::PriUnconfirmedUserData => Expected {
                         info: info(FrameType::Data),
                         reply: None,
                         reasons,
                     },
-                    (Function::PriResetLinkStates, _) => {
+                    Function::PriResetLinkStates => {
                         *self = Model::Reset {
                             owner: source,
                             expected_fcb: true,
@@ -872,12 +813,15 @@ mod test {
                             reasons,
                         }
                     }
-                    (Function::PriConfirmedUserData, None) => match *self {
+                    Function::PriConfirmedUserData => match *self {
                         Model::Reset {
                             owner,
                             expected_fcb,
                         } if owner == source => {
-                            let reply = Some((source, Function::SecAck));
+                            let reply = match broadcast {
+                                None => Some((source, Function::SecAck)),
+                                Some(_) => None,
+                            };
                             if control.fcb == expected_fcb {
                                 *self = Model::Reset {
                                     owner,
@@ -900,24 +844,21 @@ mod test {
                             Expected::ignored(vec![Ignored::NotReset])
                         }
                     },
-                    (Function::PriRequestLinkStatus, _) => Expected {
+                    Function::PriRequestLinkStatus => Expected {
                         info: info(FrameType::LinkStatusRequest),
                         reply: Some((source, Function::SecLinkStatus)),
                         reasons,
                     },
-                    (Function::SecLinkStatus, _) => Expected {
+                    Function::SecLinkStatus => Expected {
                         info: info(FrameType::LinkStatusResponse),
                         reply: None,
                         reasons,
                     },
-                    (
-                        Function::PriTestLinkStates
-                        | Function::SecAck
-                        | Function::SecNack
-                        | Function::SecNotSupported
-                        | Function::Unknown(_),
-                        _,
-                    ) => Expected::ignored(reasons),
+                    Function::PriTestLinkStates
+                    | Function::SecAck
+                    | Function::SecNack
+                    | Function::SecNotSupported
+                    | Function::Unknown(_) => Expected::ignored(reasons),
                 }
             }
         }
@@ -1212,8 +1153,7 @@ mod test {
         }
 
         /// A master ignores broadcasts; an outstation passes up broadcast user data with its mode
-        /// and without a reply, and ignores other broadcast functions. Confirmed broadcasts with
-        /// either FCB leave the owner's expected FCB unchanged
+        /// and without a reply, even when confirmed, and ignores other broadcast functions
         #[test]
         fn broadcasts() {
             let [a, _, _] = PEERS;

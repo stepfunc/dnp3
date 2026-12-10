@@ -58,14 +58,16 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
         let parsed = match parse_fragment(self.parse_options, app_decode_level, fragment.data) {
             Ok(parsed) => parsed,
-            Err(HeaderParseError::UnknownFunction(seq, _)) => {
+            Err(HeaderParseError::UnknownFunction(seq, function)) => {
                 // Unknown function ends any active selection (TB2016-001).
                 self.state.selection = Selection::None;
                 if let Some(mode) = fragment.info.broadcast {
-                    // IEEE 1815-2012 4.5.1: a broadcast request sets IIN1.0 whether or not its
-                    // function is performed, and is never answered. It isn't a valid request
-                    // (6.1), so the phase stays as it is.
-                    warn!("ignoring broadcast with an unknown function code");
+                    // A broadcast is never answered. Setting IIN1.0 and leaving the phase alone
+                    // are this library's choices, not rules of the standard: IEEE 1815-2012 4.5.1
+                    // sets IIN1.0 for a broadcast request whether or not its function is
+                    // performed, and this branch applies that to any code `FunctionCode` doesn't
+                    // know, which includes codes the standard defines and response codes.
+                    warn!("ignoring broadcast with unknown function code: 0x{function:02X}");
                     self.state.broadcast.received(mode);
                     return None;
                 }
@@ -180,8 +182,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                     None => Answer::Silent,
                 }
             }
-            FragmentType::Broadcast { mode, objects } => {
-                Answer::Broadcast(self.process_broadcast(mode, header, objects).await)
+            FragmentType::Broadcast(objects) => {
+                Answer::Broadcast(self.process_broadcast(header, objects).await)
             }
         }
     }
@@ -275,10 +277,8 @@ impl SessionState {
     ) -> Option<FragmentType<'a>> {
         if let Some(mode) = info.broadcast {
             self.selection = Selection::None;
-            return Some(FragmentType::Broadcast {
-                mode,
-                objects: request.objects,
-            });
+            self.broadcast.received(mode);
+            return Some(FragmentType::Broadcast(request.objects));
         }
 
         let this_hash = xxh64(request.raw_fragment, 0);
