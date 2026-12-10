@@ -14,7 +14,8 @@
 //! (`Overflow { created, discarded }`) or `ClassMaxIsZero`; selection counts and the records
 //! each selection visits (all of them, or through the record after the one that reaches its
 //! limit, which READ budgets count); the written count, progress and bytes; the cleared ids in
-//! order; and discard counts. A final reset, select, write and clear must leave both empty.
+//! order and the class counts a clear returns; and discard counts. A final reset, select, write
+//! and clear must leave both empty.
 //!
 //! The oracle is independent: the model writes the bytes itself, a header for each run of one
 //! group and variation and then a 2-byte index and the data for each event, with a timestamp
@@ -258,8 +259,8 @@ fn write(buffer: &mut EventBuffer, size: usize) -> (usize, WriteProgress) {
 /// clear the written events, returning their ids in order
 fn clear(buffer: &mut EventBuffer) -> Vec<u64> {
     let mut ids = Vec::new();
-    let count = buffer.clear_written(|id| ids.push(id));
-    assert_eq!(count, ids.len());
+    let remaining = buffer.clear_written(|id| ids.push(id));
+    assert_eq!(remaining, buffer.class_count());
     ids
 }
 

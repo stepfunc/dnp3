@@ -619,14 +619,15 @@ impl EventBuffer {
         self.events.write(cursor)
     }
 
-    /// remove the written events, passing the id of each one to `cleared`
-    pub(crate) fn clear_written(&mut self, mut cleared: impl FnMut(u64)) -> usize {
-        let count = self.events.remove_all(
+    /// remove the written events, passing the id of each one to `cleared`, and return the number
+    /// of events that remain in each class
+    pub(crate) fn clear_written(&mut self, mut cleared: impl FnMut(u64)) -> ClassCount {
+        self.events.remove_all(
             |record| record.state() == EventState::Written,
             |record| cleared(record.id()),
         );
         self.update_overflow();
-        count
+        self.class_count()
     }
 
     pub(crate) fn remove_unselected_by_class(&mut self, classes: EventClasses) -> ClassCount {

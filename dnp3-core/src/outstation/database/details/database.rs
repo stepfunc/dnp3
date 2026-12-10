@@ -70,8 +70,7 @@ impl Database {
     /// Clear the events a confirmed response carried, calling `cleared` with each event's id, and
     /// return the number of events that remain in each class
     pub(crate) fn clear_written_events(&mut self, cleared: &mut dyn FnMut(u64)) -> ClassCount {
-        self.event_buffer.clear_written(cleared);
-        self.event_buffer.class_count()
+        self.event_buffer.clear_written(cleared)
     }
 
     pub(crate) fn unwritten_classes(&self) -> EventClasses {

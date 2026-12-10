@@ -32,7 +32,7 @@
 //!   strings, whose bytes are allocated outside the check: the per-class maximum, eviction of the
 //!   oldest event of a full class, and the event list's slots
 //! - [`confirm`]: `clear_written`, which removes the written events after a confirm and passes
-//!   each id on, and recomputes the overflow
+//!   each id on, recomputes the overflow and returns the counts that remain
 //! - [`discard`]: `remove_unselected_by_class`
 //! - [`static_points`]: `write_points` for every static type and `write_dead_bands`, with any
 //!   points, default and requested variations, and range: the choice and promotion of each
@@ -294,10 +294,10 @@ fn insert(db: &mut Database, index: u16, class: EventClass, event: NewEvent) {
 
 #[no_panic::no_panic]
 fn confirm(db: &mut Database) {
-    let count = db.inner.event_buffer().clear_written(|id| {
+    let remaining = db.inner.event_buffer().clear_written(|id| {
         black_box(id);
     });
-    black_box(count);
+    black_box(remaining);
 }
 
 #[no_panic::no_panic]

@@ -1162,47 +1162,48 @@ fn confirm(handle: &mut Database) -> (Vec<u64>, ClassCount) {
     (cleared, remaining)
 }
 
-/// Pins the database's wiring of each family to the event buffer, which `details/event/tests.rs`
-/// checks: an event of any family takes a place in its point's class, and a full class discards
-/// its own oldest event
+/// Through the database, an event takes a place in its point's class, and a full class discards
+/// its own oldest event, whatever its type. It catches a database that gives the buffer a class
+/// other than the point's, and a buffer that discards the oldest event of the new event's type or
+/// the oldest event it holds. `details/event/tests.rs` checks the buffer's rules in full
 #[test]
 fn every_family_is_charged_to_its_class() {
-    for family in FAMILIES.iter() {
-        let mut handle = handle_with(
-            ClassZeroConfig::default(),
-            EventBufferConfig::no_events().max_class_2(8).max_class_3(1),
-        );
-        handle.with_database(|db| {
-            let options = UpdateOptions::default();
-            // a class 3 event of the family, the oldest event in the buffer
-            (family.add)(db, Some(EventClass::Class3));
-            assert_eq!((family.update)(db, 1, options), UpdateInfo::Created(0));
-            (family.remove)(db);
+    // not the first family, so that the event its update discards is of another type
+    let family = &FAMILIES[7];
+    let mut handle = handle_with(
+        ClassZeroConfig::default(),
+        EventBufferConfig::no_events().max_class_2(8).max_class_3(1),
+    );
+    handle.with_database(|db| {
+        let options = UpdateOptions::default();
+        // a class 3 event of the family, the oldest event in the buffer
+        (family.add)(db, Some(EventClass::Class3));
+        assert_eq!((family.update)(db, 1, options), UpdateInfo::Created(0));
+        (family.remove)(db);
 
-            // one event of each family fills class 2
-            for (id, other) in (1..).zip(FAMILIES.iter()) {
-                (other.add)(db, Some(EventClass::Class2));
-                assert_eq!((other.update)(db, 1, options), UpdateInfo::Created(id));
+        // one event of each family fills class 2
+        for (id, other) in (1..).zip(FAMILIES.iter()) {
+            (other.add)(db, Some(EventClass::Class2));
+            assert_eq!((other.update)(db, 1, options), UpdateInfo::Created(id));
+        }
+        // one more discards the oldest event of class 2, which is the first family's
+        assert_eq!(
+            (family.update)(db, 2, options),
+            UpdateInfo::Overflow {
+                created: 9,
+                discarded: 1,
             }
-            // one more discards the oldest event of class 2, which is the first family's
-            assert_eq!(
-                (family.update)(db, 2, options),
-                UpdateInfo::Overflow {
-                    created: 9,
-                    discarded: 1,
-                }
-            );
-        });
+        );
+    });
 
-        // the class 3 event is untouched
-        read(&mut handle, &[60, 4, 0x06]);
-        let remaining = ClassCount {
-            num_class_1: 0,
-            num_class_2: 8,
-            num_class_3: 0,
-        };
-        assert_eq!(confirm(&mut handle), (vec![0], remaining));
-    }
+    // the class 3 event is untouched
+    read(&mut handle, &[60, 4, 0x06]);
+    let remaining = ClassCount {
+        num_class_1: 0,
+        num_class_2: 8,
+        num_class_3: 0,
+    };
+    assert_eq!(confirm(&mut handle), (vec![0], remaining));
 }
 
 // ---------- class 0 ----------
@@ -2058,12 +2059,18 @@ fn static_octet_string_headers_at_exact_fit_and_one_byte_short() {
     );
 }
 
+/// A class holds at most 65,535 events, which is also the largest count of one object header. A
+/// type with points in two classes can have more: an all-objects READ of its group returns every
+/// one, the event past the first header's count in a second header
 #[test]
-fn the_most_events_of_a_type_fit_in_one_header() {
+fn a_type_with_more_events_than_one_header_holds_is_read_in_two() {
     let max = u16::MAX;
+    let other = INDEX + 1;
     let mut handle = handle_with(
         ClassZeroConfig::default(),
-        EventBufferConfig::no_events().max_class_1(max),
+        EventBufferConfig::no_events()
+            .max_class_1(max)
+            .max_class_2(1),
     );
     handle.with_database(|db| {
         db.add(
@@ -2071,11 +2078,19 @@ fn the_most_events_of_a_type_fit_in_one_header() {
             Some(EventClass::Class1),
             BinaryInputConfig::default(),
         );
+        db.add(
+            other,
+            Some(EventClass::Class2),
+            BinaryInputConfig::default(),
+        );
         for step in 0..max {
             let value = BinaryInput::new(step % 2 == 0, Flags::ONLINE, time());
             db.update(INDEX, &value, UpdateOptions::default());
         }
+        db.update(other, &online_binary(true), UpdateOptions::default());
     });
+
+    // class 1 alone fills one header
     let size = 5 + 3 * usize::from(max);
     let fragments = read_fragments(&mut handle, &CLASS_1, size);
     assert_eq!(fragments.len(), 1);
@@ -2084,6 +2099,14 @@ fn the_most_events_of_a_type_fit_in_one_header() {
     assert_eq!(objects.len(), size);
     assert_eq!(objects[..5], [2, 1, 0x28, 0xFF, 0xFF]);
     assert_eq!(objects[size - 3..], [3, 0, 0x81]);
+
+    // every event of the type: the class 2 event, at index 4, is in a second header
+    let fragments = read_fragments(&mut handle, &[2, 0, 0x06], size + 8);
+    assert_eq!(fragments.len(), 1);
+    let (objects, complete) = &fragments[0];
+    assert!(complete);
+    assert_eq!(objects[..5], [2, 1, 0x28, 0xFF, 0xFF]);
+    assert_eq!(objects[size..], [2, 1, 0x28, 0x01, 0x00, 4, 0, 0x81]);
 }
 
 #[test]

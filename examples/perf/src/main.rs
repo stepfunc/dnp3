@@ -287,8 +287,9 @@ impl Pair {
             LinkErrorMode::Close,
         );
 
-        // room for two whole batches of events in a class: the next batch can be written before the
-        // master confirms the previous one
+        // each measurement type has its own class, with room for two whole batches of that type
+        // (up to the most a class can hold): the next batch can be written before the master
+        // confirms the previous one
         let capacity = u16::try_from(config.num_values.saturating_mul(2)).unwrap_or(u16::MAX);
         let database = DatabaseConfig::new(EventBufferConfig::all_classes(capacity));
         let builder = OutstationBuilder::new(Self::get_outstation_config(), database)
@@ -303,14 +304,14 @@ impl Pair {
                     );
                     db.add(
                         i,
-                        Some(EventClass::Class1),
+                        Some(EventClass::Class2),
                         CounterConfig::default()
                             .s_var(StaticCounterVariation::Group20Var2)
                             .e_var(EventCounterVariation::Group22Var5),
                     );
                     db.add(
                         i,
-                        Some(EventClass::Class1),
+                        Some(EventClass::Class3),
                         AnalogInputConfig::default()
                             .s_var(StaticAnalogInputVariation::Group30Var1)
                             .e_var(EventAnalogInputVariation::Group32Var3),

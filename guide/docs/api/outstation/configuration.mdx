@@ -148,7 +148,7 @@ Not all events are created equal. For example, it may be important to capture ev
 
 Each buffered event takes the same space, whatever its type. The exception is the data of an Octet String event, which is allocated when the event is buffered: in the worst case, a class holds up to 255 bytes more for each of its events.
 
-In a device profile, the maximum number of buffered events of a type is the capacity of the class its points are assigned to, which it shares with the other types in that class.
+In a device profile, the maximum number of buffered events of a type whose points are all assigned to one class is the capacity of that class, which it shares with the other types in that class. A type whose points are assigned to several classes can use the capacity of each of them, shared with the other types there, so its maximum is the sum of those capacities.
 
 <Tabs
 groupId="language"

@@ -621,8 +621,12 @@ impl Model {
         usize::from(self.setup.max_events[usize::from(class)])
     }
 
+    /// a class with no room is never full
     fn is_any_full(&self) -> bool {
-        (0..3).any(|class| self.class_count(class) >= self.max(class))
+        (0..3).any(|class| {
+            let max = self.max(class);
+            max > 0 && self.class_count(class) >= max
+        })
     }
 
     fn update(&mut self, kind: Kind, index: u16, ids: Range<u64>) -> Vec<UpdateInfo> {
