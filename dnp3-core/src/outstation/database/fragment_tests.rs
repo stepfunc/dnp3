@@ -465,7 +465,7 @@ fn write_fragments(spec: &Spec, size: usize, max_fragments: usize) -> Vec<(Heade
             return values;
         }
         // the master confirms the fragment
-        handle.with_database(|db| db.inner.clear_written_events(&mut |_| {}));
+        handle.with_database(|db| db.inner.clear_written_events(|_| {}));
     }
     panic!("the response is not complete after {max_fragments} fragments");
 }

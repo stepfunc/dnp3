@@ -69,7 +69,7 @@ impl Database {
 
     /// Clear the events a confirmed response carried, calling `cleared` with each event's id, and
     /// return the events that remain
-    pub(crate) fn clear_written_events(&mut self, cleared: &mut dyn FnMut(u64)) -> BufferState {
+    pub(crate) fn clear_written_events<F: FnMut(u64)>(&mut self, cleared: F) -> BufferState {
         self.event_buffer.clear_written(cleared)
     }
 

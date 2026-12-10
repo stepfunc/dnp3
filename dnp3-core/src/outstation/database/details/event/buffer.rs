@@ -584,7 +584,7 @@ impl EventBuffer {
 
     /// remove the written events, passing the id of each one to `cleared`, and return the events
     /// that remain
-    pub(crate) fn clear_written(&mut self, mut cleared: impl FnMut(u64)) -> BufferState {
+    pub(crate) fn clear_written<F: FnMut(u64)>(&mut self, mut cleared: F) -> BufferState {
         self.events.remove_all(
             |record| record.state() == EventState::Written,
             |record| cleared(record.id()),

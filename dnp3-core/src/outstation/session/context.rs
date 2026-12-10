@@ -104,7 +104,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         let application = &mut self.application;
         let remaining = self.db.with_database(|db| {
             db.inner
-                .clear_written_events(&mut |id| application.event_cleared(id))
+                .clear_written_events(|id| application.event_cleared(id))
         });
         self.application.end_confirm(remaining).await;
     }

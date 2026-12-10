@@ -25,7 +25,7 @@ use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, Iin2};
 use crate::outstation::database::*;
-use crate::outstation::ClassCount;
+use crate::outstation::{BufferState, ClassCount, PointType};
 
 /// the index of the point in most tests
 const INDEX: u16 = 3;
@@ -1155,11 +1155,10 @@ fn octet_strings_detect_any_change_in_their_bytes() {
 
 // ---------- event buffer limits ----------
 
-fn confirm(handle: &mut Database) -> (Vec<u64>, ClassCount) {
+fn confirm(handle: &mut Database) -> (Vec<u64>, BufferState) {
     let mut cleared = Vec::new();
-    let remaining =
-        handle.with_database(|db| db.inner.clear_written_events(&mut |id| cleared.push(id)));
-    (cleared, remaining.classes())
+    let remaining = handle.with_database(|db| db.inner.clear_written_events(|id| cleared.push(id)));
+    (cleared, remaining)
 }
 
 /// Through the database, an event takes a place in its point's class, and a full class discards
@@ -1198,12 +1197,18 @@ fn every_family_is_charged_to_its_class() {
 
     // the class 3 event is untouched
     read(&mut handle, &[60, 4, 0x06]);
-    let remaining = ClassCount {
+    let (cleared, remaining) = confirm(&mut handle);
+    assert_eq!(cleared, vec![0]);
+    let classes = ClassCount {
         num_class_1: 0,
         num_class_2: 8,
         num_class_3: 0,
     };
-    assert_eq!(confirm(&mut handle), (vec![0], remaining));
+    assert_eq!(remaining.classes(), classes);
+    // the family's two class 2 events, none of the first family's, one of each other family's
+    assert_eq!(remaining.events_of(PointType::OctetString), 2);
+    assert_eq!(remaining.events_of(PointType::BinaryInput), 0);
+    assert_eq!(remaining.events_of(PointType::Counter), 1);
 }
 
 // ---------- class 0 ----------
