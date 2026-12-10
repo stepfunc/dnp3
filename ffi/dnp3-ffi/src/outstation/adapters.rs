@@ -292,8 +292,7 @@ impl OutstationApplication for Application {
     }
 
     fn end_confirm(&mut self, remaining: BufferState) -> impl Future<Output = ()> {
-        let mut types = EventCountIterator::new(remaining);
-        ffi::OutstationApplication::end_confirm(&self.app, remaining.classes().into(), &mut types);
+        ffi::OutstationApplication::end_confirm(&self.app, remaining.into());
         ready(())
     }
 
@@ -806,66 +805,38 @@ fn event_class(class: Option<EventClass>) -> ffi::EventClass {
     }
 }
 
-/// The point types the bindings know, in order, with their binding values. The bindings add a
-/// type in the release that adds it to the library
-const POINT_TYPES: [(PointType, ffi::PointType); 8] = [
-    (PointType::BinaryInput, ffi::PointType::BinaryInput),
-    (
-        PointType::DoubleBitBinaryInput,
-        ffi::PointType::DoubleBitBinaryInput,
-    ),
-    (
-        PointType::BinaryOutputStatus,
-        ffi::PointType::BinaryOutputStatus,
-    ),
-    (PointType::Counter, ffi::PointType::Counter),
-    (PointType::FrozenCounter, ffi::PointType::FrozenCounter),
-    (PointType::AnalogInput, ffi::PointType::AnalogInput),
-    (
-        PointType::AnalogOutputStatus,
-        ffi::PointType::AnalogOutputStatus,
-    ),
-    (PointType::OctetString, ffi::PointType::OctetString),
-];
-
-/// The binding's point type, if the bindings know the type
+/// The binding's point type, if the bindings know the type: they add a type in the release that
+/// adds it to the library
 fn ffi_point_type(value: PointType) -> Option<ffi::PointType> {
-    POINT_TYPES
-        .iter()
-        .find(|(point_type, _)| *point_type == value)
-        .map(|(_, ffi_type)| *ffi_type)
+    let point_type = match value {
+        PointType::BinaryInput => ffi::PointType::BinaryInput,
+        PointType::DoubleBitBinaryInput => ffi::PointType::DoubleBitBinaryInput,
+        PointType::BinaryOutputStatus => ffi::PointType::BinaryOutputStatus,
+        PointType::Counter => ffi::PointType::Counter,
+        PointType::FrozenCounter => ffi::PointType::FrozenCounter,
+        PointType::AnalogInput => ffi::PointType::AnalogInput,
+        PointType::AnalogOutputStatus => ffi::PointType::AnalogOutputStatus,
+        PointType::OctetString => ffi::PointType::OctetString,
+        _ => return None,
+    };
+    Some(point_type)
 }
 
-/// The number of events of each type the bindings know, in [`end_confirm`]
-///
-/// [`end_confirm`]: OutstationApplication::end_confirm
-pub struct EventCountIterator {
-    state: BufferState,
-    types: std::slice::Iter<'static, (PointType, ffi::PointType)>,
-    current: Option<ffi::EventCount>,
-}
-
-impl EventCountIterator {
-    fn new(state: BufferState) -> Self {
+impl From<BufferState> for ffi::BufferState {
+    fn from(value: BufferState) -> Self {
+        let count = |point_type| u32::try_from(value.events_of(point_type)).unwrap_or(u32::MAX);
         Self {
-            state,
-            types: POINT_TYPES.iter(),
-            current: None,
+            classes: value.classes().into(),
+            types: ffi::TypeCount {
+                num_binary_input: count(PointType::BinaryInput),
+                num_double_bit_binary_input: count(PointType::DoubleBitBinaryInput),
+                num_binary_output_status: count(PointType::BinaryOutputStatus),
+                num_counter: count(PointType::Counter),
+                num_frozen_counter: count(PointType::FrozenCounter),
+                num_analog: count(PointType::AnalogInput),
+                num_analog_output_status: count(PointType::AnalogOutputStatus),
+                num_octet_string: count(PointType::OctetString),
+            },
         }
     }
-}
-
-pub(crate) unsafe fn event_count_iterator_next<'a>(
-    iter: *mut EventCountIterator,
-) -> Option<&'a ffi::EventCount> {
-    let iter = iter.as_mut()?;
-    let state = iter.state;
-    iter.current = iter.types.next().map(|&(point_type, ffi_type)| {
-        ffi::EventCountFields {
-            point_type: ffi_type,
-            count: u32::try_from(state.events_of(point_type)).unwrap_or(u32::MAX),
-        }
-        .into()
-    });
-    iter.current.as_ref()
 }
