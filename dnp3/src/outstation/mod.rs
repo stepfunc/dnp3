@@ -7,8 +7,8 @@
 pub use dnp3_core::app::FreezeInterval;
 #[doc(inline)]
 pub use dnp3_core::outstation::{
-    ApplicationIin, BroadcastAction, ClassCount, FreezeType, OperateType, OutstationApplication,
-    OutstationConfig, PointIndices, PointType, RequestError, RestartDelay,
+    ApplicationIin, BroadcastAction, BufferState, ClassCount, FreezeType, OperateType,
+    OutstationApplication, OutstationConfig, PointIndices, PointType, RequestError, RestartDelay,
 };
 
 pub use builder::*;

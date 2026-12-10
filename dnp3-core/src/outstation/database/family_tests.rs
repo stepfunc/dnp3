@@ -1159,7 +1159,7 @@ fn confirm(handle: &mut Database) -> (Vec<u64>, ClassCount) {
     let mut cleared = Vec::new();
     let remaining =
         handle.with_database(|db| db.inner.clear_written_events(&mut |id| cleared.push(id)));
-    (cleared, remaining)
+    (cleared, remaining.classes())
 }
 
 /// Through the database, an event takes a place in its point's class, and a full class discards

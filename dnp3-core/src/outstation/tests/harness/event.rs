@@ -7,7 +7,7 @@
 use crate::app::control::{Group12Var1, Group41Var1, Group41Var2, Group41Var3, Group41Var4};
 use crate::outstation::database::EventClass;
 use crate::outstation::traits::{BroadcastAction, OperateType, RestartDelay};
-use crate::outstation::{ClassCount, FreezeType, PointIndices, PointType};
+use crate::outstation::{BufferState, ClassCount, FreezeType, PointIndices, PointType};
 
 use crate::app::attr::AttrSet;
 use crate::app::{ControlField, FunctionCode, RequestHeader, Sequence, Timestamp};
@@ -68,6 +68,44 @@ pub(crate) fn operated(operate_type: OperateType) -> [Event; 3] {
     ]
 }
 
+/// every type of point that has events
+const POINT_TYPES: [PointType; 8] = [
+    PointType::BinaryInput,
+    PointType::DoubleBitBinaryInput,
+    PointType::BinaryOutputStatus,
+    PointType::Counter,
+    PointType::FrozenCounter,
+    PointType::AnalogInput,
+    PointType::AnalogOutputStatus,
+    PointType::OctetString,
+];
+
+/// The events left in the buffer, as `end_confirm` reports them through the methods of
+/// [`BufferState`], so that a test also checks what `events_of` returns for every type
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct Remaining {
+    classes: ClassCount,
+    types: [(PointType, usize); 8],
+}
+
+impl Remaining {
+    pub(crate) fn new<F>(classes: ClassCount, events_of: F) -> Self
+    where
+        F: Fn(PointType) -> usize,
+    {
+        Self {
+            classes,
+            types: POINT_TYPES.map(|point_type| (point_type, events_of(point_type))),
+        }
+    }
+}
+
+impl From<BufferState> for Remaining {
+    fn from(state: BufferState) -> Self {
+        Self::new(state.classes(), |point_type| state.events_of(point_type))
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) enum Event {
     BeginControls,
@@ -99,7 +137,7 @@ pub(crate) enum Event {
     WriteDeviceAttr(AttrSet, u8),
     BeginConfirm,
     Cleared(u64),
-    EndConfirm(ClassCount),
+    EndConfirm(Remaining),
     RequestFromIdle(RequestHeader),
 }
 

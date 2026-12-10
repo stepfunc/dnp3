@@ -260,7 +260,7 @@ fn write(buffer: &mut EventBuffer, size: usize) -> (usize, WriteProgress) {
 fn clear(buffer: &mut EventBuffer) -> Vec<u64> {
     let mut ids = Vec::new();
     let remaining = buffer.clear_written(|id| ids.push(id));
-    assert_eq!(remaining, buffer.class_count());
+    assert_eq!(remaining.classes(), buffer.class_count());
     ids
 }
 

@@ -554,7 +554,7 @@ class ExampleOutstation
         public bool WriteTimeAttr(byte set, byte variation, TimeAttr attrType, ulong value) { return false; }
         public void BeginConfirm() { }
         public void EventCleared(ulong id) { }
-        public void EndConfirm(ClassCount remaining) { }
+        public void EndConfirm(ClassCount remaining, ICollection<EventCount> types) { }
     }
 
     // ANCHOR: control_handler

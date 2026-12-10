@@ -812,8 +812,18 @@ fn define_outstation_application(
             "octet_string",
             "Octet strings (group 110), whose events are group 111",
         )?
-        .doc("A type of static point whose events an ASSIGN_CLASS request assigns to a class")?
+        .doc("A type of static point that has events")?
         .build()?;
+
+    let event_count = lib.declare_universal_struct("event_count")?;
+    let event_count = lib
+        .define_universal_struct(event_count)?
+        .doc("The number of events of a type of point")?
+        .add("point_type", point_type.clone(), "Type of the points")?
+        .add("count", Primitive::U32, "Number of events")?
+        .end_fields()?
+        .build()?;
+    let event_count_iterator = lib.define_iterator("event_count_iterator", event_count)?;
 
     let write_time_result = lib.define_enum("write_time_result")?
         .push("ok", "The write time operation succeeded.")?
@@ -1059,6 +1069,7 @@ fn define_outstation_application(
         // end CONFIRM
         .begin_callback("end_confirm", doc(" Called when all relevant events have been cleared"))?
         .param("remaining", shared.class_count.clone(), "Number of events remaining in the buffer for each class")?
+        .param("types", event_count_iterator, "Number of events remaining in the buffer of each type of point, zero counts included")?
         .returns_nothing_by_default()?
         .end_callback()?
         .build_async()?;

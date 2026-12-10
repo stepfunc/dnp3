@@ -24,7 +24,8 @@
 //!   nonzero limit (4.5.12);
 //! - only the confirm of a response, with its sequence number and UNS bit, before its timeout,
 //!   deletes the response's events, each reported by `Cleared`, followed by the events left in each
-//!   class. A timeout, a new request or a lost connection returns them to the buffer (Table 6-1);
+//!   class and of each type. A timeout, a new request or a lost connection returns them to the
+//!   buffer (Table 6-1);
 //! - an unsolicited response is sent again byte for byte on timeout, up to the retry limit, and a
 //!   new series waits for the retry delay. The null response is sent again with a new sequence
 //!   number until it's confirmed. A DISABLE_UNSOLICITED during the wait ends it on timeout without
@@ -125,7 +126,7 @@ use crate::outstation::database::{
 };
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::BroadcastAction;
-use crate::outstation::ClassCount;
+use crate::outstation::{ClassCount, PointType};
 use crate::util::test_support::remove_at;
 
 /// points of each kind, at indices 0 to 3
@@ -155,6 +156,13 @@ impl Kind {
         match self {
             Kind::Counter => 22,
             Kind::Analog => 32,
+        }
+    }
+
+    fn point_type(self) -> PointType {
+        match self {
+            Kind::Counter => PointType::Counter,
+            Kind::Analog => PointType::AnalogInput,
         }
     }
 }
@@ -692,11 +700,18 @@ impl Model {
         if !self.is_any_full() {
             self.overflow = false;
         }
-        self.callbacks.push(Event::EndConfirm(ClassCount {
+        let classes = ClassCount {
             num_class_1: self.class_count(0),
             num_class_2: self.class_count(1),
             num_class_3: self.class_count(2),
-        }));
+        };
+        let remaining = Remaining::new(classes, |point_type| {
+            self.events
+                .iter()
+                .filter(|event| event.kind.point_type() == point_type)
+                .count()
+        });
+        self.callbacks.push(Event::EndConfirm(remaining));
     }
 
     // ---- responses ----

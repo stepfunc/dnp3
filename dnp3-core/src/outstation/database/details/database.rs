@@ -25,7 +25,7 @@ use crate::outstation::database::details::attrs::map::SetMap;
 use crate::outstation::database::details::budget::{self, Pool, WorkBudget};
 use crate::outstation::database::details::{Visits, WriteProgress};
 use crate::outstation::read_log::ReadLog;
-use crate::outstation::ClassCount;
+use crate::outstation::{BufferState, ClassCount};
 use scursor::WriteCursor;
 
 pub(crate) struct Database {
@@ -68,8 +68,8 @@ impl Database {
     }
 
     /// Clear the events a confirmed response carried, calling `cleared` with each event's id, and
-    /// return the number of events that remain in each class
-    pub(crate) fn clear_written_events(&mut self, cleared: &mut dyn FnMut(u64)) -> ClassCount {
+    /// return the events that remain
+    pub(crate) fn clear_written_events(&mut self, cleared: &mut dyn FnMut(u64)) -> BufferState {
         self.event_buffer.clear_written(cleared)
     }
 

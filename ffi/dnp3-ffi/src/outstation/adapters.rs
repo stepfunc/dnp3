@@ -174,8 +174,10 @@ impl OutstationApplication for Application {
         indices: PointIndices,
         class: Option<EventClass>,
     ) {
+        let Some(point_type) = ffi_point_type(point_type) else {
+            return;
+        };
         let point_class = event_class(class);
-        let point_type = point_type.into();
         match indices {
             PointIndices::All => {
                 ffi::OutstationApplication::assign_class_all(&self.app, point_type, point_class)
@@ -289,8 +291,9 @@ impl OutstationApplication for Application {
         ffi::OutstationApplication::event_cleared(&self.app, id);
     }
 
-    fn end_confirm(&mut self, remaining: ClassCount) -> impl Future<Output = ()> {
-        ffi::OutstationApplication::end_confirm(&self.app, remaining.into());
+    fn end_confirm(&mut self, remaining: BufferState) -> impl Future<Output = ()> {
+        let mut types = EventCountIterator::new(remaining);
+        ffi::OutstationApplication::end_confirm(&self.app, remaining.classes().into(), &mut types);
         ready(())
     }
 
@@ -803,17 +806,65 @@ fn event_class(class: Option<EventClass>) -> ffi::EventClass {
     }
 }
 
-impl From<PointType> for ffi::PointType {
-    fn from(value: PointType) -> Self {
-        match value {
-            PointType::BinaryInput => Self::BinaryInput,
-            PointType::DoubleBitBinaryInput => Self::DoubleBitBinaryInput,
-            PointType::BinaryOutputStatus => Self::BinaryOutputStatus,
-            PointType::Counter => Self::Counter,
-            PointType::FrozenCounter => Self::FrozenCounter,
-            PointType::AnalogInput => Self::AnalogInput,
-            PointType::AnalogOutputStatus => Self::AnalogOutputStatus,
-            PointType::OctetString => Self::OctetString,
+/// The binding's point type, if the bindings know the type: they add a type in the release that
+/// adds it to the library
+fn ffi_point_type(value: PointType) -> Option<ffi::PointType> {
+    let point_type = match value {
+        PointType::BinaryInput => ffi::PointType::BinaryInput,
+        PointType::DoubleBitBinaryInput => ffi::PointType::DoubleBitBinaryInput,
+        PointType::BinaryOutputStatus => ffi::PointType::BinaryOutputStatus,
+        PointType::Counter => ffi::PointType::Counter,
+        PointType::FrozenCounter => ffi::PointType::FrozenCounter,
+        PointType::AnalogInput => ffi::PointType::AnalogInput,
+        PointType::AnalogOutputStatus => ffi::PointType::AnalogOutputStatus,
+        PointType::OctetString => ffi::PointType::OctetString,
+        _ => return None,
+    };
+    Some(point_type)
+}
+
+/// the point types the bindings know, in order
+const POINT_TYPES: [PointType; 8] = [
+    PointType::BinaryInput,
+    PointType::DoubleBitBinaryInput,
+    PointType::BinaryOutputStatus,
+    PointType::Counter,
+    PointType::FrozenCounter,
+    PointType::AnalogInput,
+    PointType::AnalogOutputStatus,
+    PointType::OctetString,
+];
+
+/// The number of events of each type the bindings know, in [`end_confirm`]
+///
+/// [`end_confirm`]: OutstationApplication::end_confirm
+pub struct EventCountIterator {
+    state: BufferState,
+    types: std::slice::Iter<'static, PointType>,
+    current: Option<ffi::EventCount>,
+}
+
+impl EventCountIterator {
+    fn new(state: BufferState) -> Self {
+        Self {
+            state,
+            types: POINT_TYPES.iter(),
+            current: None,
         }
     }
+}
+
+pub(crate) unsafe fn event_count_iterator_next<'a>(
+    iter: *mut EventCountIterator,
+) -> Option<&'a ffi::EventCount> {
+    let iter = iter.as_mut()?;
+    let state = iter.state;
+    iter.current = iter.types.find_map(|&point_type| {
+        let fields = ffi::EventCountFields {
+            point_type: ffi_point_type(point_type)?,
+            count: u32::try_from(state.events_of(point_type)).unwrap_or(u32::MAX),
+        };
+        Some(fields.into())
+    });
+    iter.current.as_ref()
 }

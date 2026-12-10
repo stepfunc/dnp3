@@ -19,6 +19,8 @@ use dnp3::tcp::tls::TlsServerConfig;
 use dnp3::tcp::{FilterError, ServerHandle};
 use dnp3::udp::{OutstationUdpConfig, UdpSocketMode};
 
+pub(crate) use adapters::event_count_iterator_next;
+pub use adapters::EventCountIterator;
 pub use database::*;
 pub use struct_constructors::*;
 

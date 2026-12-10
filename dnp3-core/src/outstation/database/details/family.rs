@@ -6,7 +6,7 @@
 
 use crate::app::measurement::*;
 use crate::outstation::database::config::*;
-use crate::outstation::database::details::event::buffer::{Event, EventType, Variation};
+use crate::outstation::database::details::event::buffer::{Event, Variation};
 use crate::outstation::database::details::range::static_db::{
     Deadband, EventDetector, FlagsDetector, OctetStringDetector, PointMap, SpecificVariation,
     StaticDatabase,
@@ -14,6 +14,7 @@ use crate::outstation::database::details::range::static_db::{
 use crate::outstation::database::details::range::traits::StaticVariation;
 use crate::outstation::database::variations::*;
 use crate::outstation::database::ClassZeroConfig;
+use crate::outstation::PointType;
 
 /// A measurement type, with everything the database associates with it: its event, its
 /// variations, how it detects events, its static points and whether class 0 reports them
@@ -22,7 +23,7 @@ pub(crate) trait Family: Clone + Default {
     type StaticVariation: StaticVariation<Self>;
     type Detector: EventDetector<Self>;
 
-    const EVENT_TYPE: EventType;
+    const POINT_TYPE: PointType;
 
     /// the event for the value, in its default variation
     fn create_event(&self, default_variation: Self::EventVariation) -> Event;
@@ -46,7 +47,7 @@ impl Family for BinaryInput {
     type StaticVariation = StaticBinaryInputVariation;
     type Detector = FlagsDetector;
 
-    const EVENT_TYPE: EventType = EventType::Binary;
+    const POINT_TYPE: PointType = PointType::BinaryInput;
 
     fn create_event(&self, default_variation: Self::EventVariation) -> Event {
         Event::Binary(*self, Variation::new(default_variation))
@@ -95,7 +96,7 @@ impl Family for DoubleBitBinaryInput {
     type StaticVariation = StaticDoubleBitBinaryInputVariation;
     type Detector = FlagsDetector;
 
-    const EVENT_TYPE: EventType = EventType::DoubleBitBinary;
+    const POINT_TYPE: PointType = PointType::DoubleBitBinaryInput;
 
     fn create_event(&self, default_variation: Self::EventVariation) -> Event {
         Event::DoubleBitBinary(*self, Variation::new(default_variation))
@@ -148,7 +149,7 @@ impl Family for BinaryOutputStatus {
     type StaticVariation = StaticBinaryOutputStatusVariation;
     type Detector = FlagsDetector;
 
-    const EVENT_TYPE: EventType = EventType::BinaryOutputStatus;
+    const POINT_TYPE: PointType = PointType::BinaryOutputStatus;
 
     fn create_event(&self, default_variation: Self::EventVariation) -> Event {
         Event::BinaryOutputStatus(*self, Variation::new(default_variation))
@@ -197,7 +198,7 @@ impl Family for Counter {
     type StaticVariation = StaticCounterVariation;
     type Detector = Deadband<u32>;
 
-    const EVENT_TYPE: EventType = EventType::Counter;
+    const POINT_TYPE: PointType = PointType::Counter;
 
     fn create_event(&self, default_variation: Self::EventVariation) -> Event {
         Event::Counter(*self, Variation::new(default_variation))
@@ -246,7 +247,7 @@ impl Family for FrozenCounter {
     type StaticVariation = StaticFrozenCounterVariation;
     type Detector = Deadband<u32>;
 
-    const EVENT_TYPE: EventType = EventType::FrozenCounter;
+    const POINT_TYPE: PointType = PointType::FrozenCounter;
 
     fn create_event(&self, default_variation: Self::EventVariation) -> Event {
         Event::FrozenCounter(*self, Variation::new(default_variation))
@@ -295,7 +296,7 @@ impl Family for AnalogInput {
     type StaticVariation = StaticAnalogInputVariation;
     type Detector = Deadband<f64>;
 
-    const EVENT_TYPE: EventType = EventType::Analog;
+    const POINT_TYPE: PointType = PointType::AnalogInput;
 
     fn create_event(&self, default_variation: Self::EventVariation) -> Event {
         Event::Analog(*self, Variation::new(default_variation))
@@ -344,7 +345,7 @@ impl Family for AnalogOutputStatus {
     type StaticVariation = StaticAnalogOutputStatusVariation;
     type Detector = Deadband<f64>;
 
-    const EVENT_TYPE: EventType = EventType::AnalogOutputStatus;
+    const POINT_TYPE: PointType = PointType::AnalogOutputStatus;
 
     fn create_event(&self, default_variation: Self::EventVariation) -> Event {
         Event::AnalogOutputStatus(*self, Variation::new(default_variation))
@@ -394,7 +395,7 @@ impl Family for OctetString {
     type StaticVariation = StaticOctetStringVariation;
     type Detector = OctetStringDetector;
 
-    const EVENT_TYPE: EventType = EventType::OctetString;
+    const POINT_TYPE: PointType = PointType::OctetString;
 
     fn create_event(&self, default_variation: Self::EventVariation) -> Event {
         Event::OctetString(self.as_boxed_slice(), Variation::new(default_variation))

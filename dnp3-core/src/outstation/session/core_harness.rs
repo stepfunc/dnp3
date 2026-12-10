@@ -61,10 +61,9 @@ use crate::outstation::database::{Database, DatabaseAccess, DatabaseConfig};
 use crate::outstation::tests::harness::{
     add_binary_event, confirm, default_database, empty_response, event_handlers, g2v1_events, iin1,
     null_unsolicited, unsolicited, unsolicited_confirm, ApplicationData, ControlStatuses, Event,
-    EventReceiver, MockOutstationApplication, ENABLE_UNSOLICITED_SEQ_0,
+    EventReceiver, MockOutstationApplication, Remaining, ENABLE_UNSOLICITED_SEQ_0,
 };
 use crate::outstation::traits::OutstationApplication;
-use crate::outstation::ClassCount;
 use crate::transport::sequence::Sequence;
 use crate::transport::writer::fragment_frames;
 use crate::transport::FragmentAddr;
@@ -555,12 +554,7 @@ impl CoreHarness<'_> {
 
     /// Confirm the solicited response with `seq`, expecting the confirm to clear the events with
     /// the `cleared` ids, in order, and leave `remaining`
-    pub(crate) fn confirm_solicited(
-        &mut self,
-        seq: u8,
-        cleared: Range<u64>,
-        remaining: ClassCount,
-    ) {
+    pub(crate) fn confirm_solicited(&mut self, seq: u8, cleared: Range<u64>, remaining: Remaining) {
         self.send_and_process(&confirm(seq));
         self.check_cleared(Event::SolicitedConfirmReceived(seq), cleared, remaining);
     }
@@ -571,13 +565,13 @@ impl CoreHarness<'_> {
         &mut self,
         seq: u8,
         cleared: Range<u64>,
-        remaining: ClassCount,
+        remaining: Remaining,
     ) {
         self.send_and_process(&unsolicited_confirm(seq));
         self.check_cleared(Event::UnsolicitedConfirmReceived(seq), cleared, remaining);
     }
 
-    fn check_cleared(&mut self, received: Event, cleared: Range<u64>, remaining: ClassCount) {
+    fn check_cleared(&mut self, received: Event, cleared: Range<u64>, remaining: Remaining) {
         self.check_events(&[received, Event::BeginConfirm]);
         for id in cleared {
             self.check_events(&[Event::Cleared(id)]);
