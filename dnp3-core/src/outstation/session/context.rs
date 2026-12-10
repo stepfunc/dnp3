@@ -102,11 +102,11 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     pub(super) async fn clear_written_events(&mut self) {
         self.application.begin_confirm();
         let application = &mut self.application;
-        let state = self.db.with_database(|db| {
+        let remaining = self.db.with_database(|db| {
             db.inner
                 .clear_written_events(&mut |id| application.event_cleared(id))
         });
-        self.application.end_confirm(state).await;
+        self.application.end_confirm(remaining).await;
     }
 }
 

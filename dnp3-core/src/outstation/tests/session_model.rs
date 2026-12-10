@@ -11,18 +11,20 @@
 //! waits with their deadlines, the unsolicited retry delay, the enabled classes, the restart IIN
 //! and the last broadcast. From those it predicts every response the outstation sends after each
 //! input, and every information and confirm callback, in order:
-//! - an update creates an event with the next id, evicting the oldest event of its type, whatever
-//!   its state, when the type is full;
+//! - an update creates an event with the next id, evicting the oldest event of its class, whatever
+//!   its type and state, when the class is full. In a class whose limit is 0 it creates none and
+//!   takes no id;
 //! - a response with events carries a non-empty prefix, oldest first, of the events selected for
 //!   it: by the READ's headers, or every event of the enabled classes. The outstation chooses how
 //!   many fit. A READ response has FIN once it carries the last of them, and CON if it carries
 //!   events or isn't the last;
 //! - IIN1.1-1.3 report the events that no response has carried since they were last returned to
 //!   the buffer (IEEE 1815-2012 4.5.2-4.5.4), IIN1.7 stays set until the master clears it, and
-//!   IIN2.3 is set by an eviction and cleared by a confirm that leaves room in every type (4.5.12);
+//!   IIN2.3 is set by an eviction and cleared by a confirm that leaves room in every class with a
+//!   nonzero limit (4.5.12);
 //! - only the confirm of a response, with its sequence number and UNS bit, before its timeout,
-//!   deletes the response's events, each reported by `Cleared`, followed by the buffer state that's
-//!   left. A timeout, a new request or a lost connection returns them to the buffer (Table 6-1);
+//!   deletes the response's events, each reported by `Cleared`, followed by the events left in each
+//!   class. A timeout, a new request or a lost connection returns them to the buffer (Table 6-1);
 //! - an unsolicited response is sent again byte for byte on timeout, up to the retry limit, and a
 //!   new series waits for the retry delay. The null response is sent again with a new sequence
 //!   number until it's confirmed. A DISABLE_UNSOLICITED during the wait ends it on timeout without
@@ -68,9 +70,9 @@
 //! DISABLE_UNSOLICITED, the same functions to each of the three broadcast addresses, requests with
 //! the last request's sequence number, exact repeats, confirms (the one awaited, another sequence
 //! number, the other kind), clock advances to, just before and just past the next deadline, and new
-//! connections. The setup varies the confirm timeout, the retry delay and limit, the buffer limits,
-//! the fragment sizes and whether broadcasts are processed. Besides single inputs, runs of them
-//! reach cases that single inputs rarely do:
+//! connections. The setup varies the confirm timeout, the retry delay and limit, the limit of each
+//! class (sometimes 0), the fragment sizes and whether broadcasts are processed. Besides single
+//! inputs, runs of them reach cases that single inputs rarely do:
 //! - a new request, a repeat or a broadcast in the solicited confirm wait, while an unsolicited
 //!   response is due (Table 6-1 rows 15 and 18), including a READ whose response asks for no
 //!   confirm, which the due response follows at once, and one whose confirm the due response waits
@@ -123,7 +125,7 @@ use crate::outstation::database::{
 };
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::BroadcastAction;
-use crate::outstation::{BufferState, ClassCount, TypeCount};
+use crate::outstation::ClassCount;
 use crate::util::test_support::remove_at;
 
 /// points of each kind, at indices 0 to 3
@@ -330,8 +332,8 @@ struct Setup {
     max_retries: Option<usize>,
     confirm_ms: u64,
     retry_ms: u64,
-    max_counter: u16,
-    max_analog: u16,
+    /// the most events of each class, which the counters and analogs of the class share
+    max_events: [u16; 3],
     solicited_size: usize,
     unsolicited_size: usize,
 }
@@ -381,7 +383,8 @@ enum UnsolicitedState {
 enum Input {
     /// the session starts
     Start,
-    /// events for a point, one per id
+    /// updates of a point, one per id, each creating the event with that id unless the limit of
+    /// its class is 0
     Update {
         kind: Kind,
         index: u16,
@@ -610,33 +613,37 @@ impl Model {
 
     // ---- the event buffer ----
 
-    fn type_count(&self, kind: Kind) -> usize {
+    fn class_count(&self, class: u8) -> usize {
         self.events
             .iter()
-            .filter(|event| event.kind == kind)
+            .filter(|event| event.class == class)
             .count()
     }
 
-    fn max(&self, kind: Kind) -> usize {
-        usize::from(match kind {
-            Kind::Counter => self.setup.max_counter,
-            Kind::Analog => self.setup.max_analog,
+    fn max(&self, class: u8) -> usize {
+        usize::from(self.setup.max_events[usize::from(class)])
+    }
+
+    /// a class whose limit is 0 is never full
+    fn is_any_full(&self) -> bool {
+        (0..3).any(|class| {
+            let max = self.max(class);
+            max > 0 && self.class_count(class) >= max
         })
     }
 
-    fn is_any_full(&self) -> bool {
-        [Kind::Counter, Kind::Analog]
-            .into_iter()
-            .any(|kind| self.type_count(kind) >= self.max(kind))
-    }
-
     fn update(&mut self, kind: Kind, index: u16, ids: Range<u64>) -> Vec<UpdateInfo> {
+        let class = kind.class(index);
+        if self.max(class) == 0 {
+            // no event, and the ids are left for the next ones
+            return ids.map(|_| UpdateInfo::NoEvent).collect();
+        }
         let mut updates = Vec::new();
         for id in ids {
             assert_eq!(id, self.next_id);
             self.next_id += 1;
-            let discarded = if self.type_count(kind) >= self.max(kind) {
-                let oldest = self.events.iter().position(|event| event.kind == kind);
+            let discarded = if self.class_count(class) >= self.max(class) {
+                let oldest = self.events.iter().position(|event| event.class == class);
                 oldest.map(|position| remove_at(&mut self.events, position).id)
             } else {
                 None
@@ -645,7 +652,7 @@ impl Model {
                 id,
                 kind,
                 index,
-                class: kind.class(index),
+                class,
                 state: EventState::Unselected,
             });
             updates.push(match discarded {
@@ -685,33 +692,11 @@ impl Model {
         if !self.is_any_full() {
             self.overflow = false;
         }
-        self.callbacks.push(Event::EndConfirm(self.buffer_state()));
-    }
-
-    fn buffer_state(&self) -> BufferState {
-        let classes = |class: u8| {
-            self.events
-                .iter()
-                .filter(|event| event.class == class)
-                .count()
-        };
-        BufferState {
-            classes: ClassCount {
-                num_class_1: classes(0),
-                num_class_2: classes(1),
-                num_class_3: classes(2),
-            },
-            types: TypeCount {
-                num_binary_input: 0,
-                num_double_bit_binary_input: 0,
-                num_binary_output_status: 0,
-                num_counter: self.type_count(Kind::Counter),
-                num_frozen_counter: 0,
-                num_analog: self.type_count(Kind::Analog),
-                num_analog_output_status: 0,
-                num_octet_string: 0,
-            },
-        }
+        self.callbacks.push(Event::EndConfirm(ClassCount {
+            num_class_1: self.class_count(0),
+            num_class_2: self.class_count(1),
+            num_class_3: self.class_count(2),
+        }));
     }
 
     // ---- responses ----
@@ -1652,8 +1637,17 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
 }
 
 fn setup() -> impl Strategy<Value = Setup> {
-    // small limits evict often, middle ones evict during a series of several fragments
-    let limit = || prop_oneof![1 => 1u16..5, 1 => 35u16..60, 1 => Just(100u16)];
+    // small limits evict often, middle ones evict during a series of several fragments, and 0
+    // takes no events. Each class's limit is 0 in one case in ten, so about three cases in four have
+    // room in all three classes
+    let limit = || {
+        prop_oneof![
+            1 => Just(0u16),
+            3 => 1u16..5,
+            3 => 35u16..60,
+            3 => Just(100u16),
+        ]
+    };
     let size = || prop_oneof![Just(BufferSize::<249, 2048>::MIN), Just(2048)];
     (
         prop::bool::weighted(0.75),
@@ -1662,8 +1656,7 @@ fn setup() -> impl Strategy<Value = Setup> {
         prop_oneof![Just(1u64), 2u64..3000],
         // a retry delay is a period, which is never shorter than 1 ms
         1u64..3000,
-        limit(),
-        limit(),
+        [limit(), limit(), limit()],
         size(),
         size(),
     )
@@ -1674,8 +1667,7 @@ fn setup() -> impl Strategy<Value = Setup> {
                 max_retries,
                 confirm_ms,
                 retry_ms,
-                max_counter,
-                max_analog,
+                max_events,
                 solicited_size,
                 unsolicited_size,
             )| Setup {
@@ -1689,8 +1681,7 @@ fn setup() -> impl Strategy<Value = Setup> {
                 } else {
                     retry_ms
                 },
-                max_counter,
-                max_analog,
+                max_events,
                 solicited_size,
                 unsolicited_size,
             },
@@ -1710,9 +1701,11 @@ fn config(setup: Setup) -> OutstationConfig {
 }
 
 fn database(setup: Setup) -> DatabaseConfig {
-    let events = EventBufferConfig::all_types(0)
-        .max_counter(setup.max_counter)
-        .max_analog(setup.max_analog);
+    let [max_class_1, max_class_2, max_class_3] = setup.max_events;
+    let events = EventBufferConfig::no_events()
+        .max_class_1(max_class_1)
+        .max_class_2(max_class_2)
+        .max_class_3(max_class_3);
     DatabaseConfig::new(events)
 }
 
@@ -1731,7 +1724,7 @@ fn add_points(db: &mut Database) {
     }
 }
 
-/// update the point with the event `id`, whose value is `id + 1`
+/// update the point to `id + 1`, the value of the event `id` if the update creates one
 fn update(db: &mut Database, kind: Kind, index: u16, id: u64) -> UpdateInfo {
     let value = u32::try_from(id + 1).unwrap();
     let time = Time::synchronized(0);
@@ -1846,8 +1839,7 @@ fn due_in_the_solicited_wait_case(request: Op) -> (Setup, Vec<Op>) {
         max_retries: Some(0),
         confirm_ms: 2047,
         retry_ms: 2,
-        max_counter: 1,
-        max_analog: 1,
+        max_events: [1, 1, 1],
         solicited_size: BufferSize::<249, 2048>::MIN,
         unsolicited_size: BufferSize::<249, 2048>::MIN,
     };
@@ -1892,7 +1884,7 @@ fn new_non_read_in_the_solicited_wait_comes_before_a_due_unsolicited_response() 
     check_model(setup, ops);
 }
 
-/// a case without unsolicited responses, with room for 100 counter events
+/// a case without unsolicited responses, with room for 100 class 1 events
 fn solicited_only() -> Setup {
     Setup {
         unsolicited: false,
@@ -1900,8 +1892,7 @@ fn solicited_only() -> Setup {
         max_retries: None,
         confirm_ms: 1000,
         retry_ms: 5000,
-        max_counter: 100,
-        max_analog: 1,
+        max_events: [100, 1, 1],
         solicited_size: BufferSize::<249, 2048>::MIN,
         unsolicited_size: BufferSize::<249, 2048>::MIN,
     }
@@ -1976,7 +1967,7 @@ fn repeated_read_restarts_the_solicited_confirm_timeout() {
     check_model(solicited_only(), ops);
 }
 
-/// A case with unsolicited responses and room for 100 counter events. The confirm timeout, the
+/// A case with unsolicited responses and room for 100 class 1 events. The confirm timeout, the
 /// retry delay and the 5 s select timeout all differ, so that none can stand in for another
 fn unsolicited_with_retries(max_retries: Option<usize>) -> Setup {
     Setup {
@@ -1985,8 +1976,7 @@ fn unsolicited_with_retries(max_retries: Option<usize>) -> Setup {
         max_retries,
         confirm_ms: 2000,
         retry_ms: 11000,
-        max_counter: 100,
-        max_analog: 1,
+        max_events: [100, 1, 1],
         solicited_size: BufferSize::<249, 2048>::MIN,
         unsolicited_size: BufferSize::<249, 2048>::MIN,
     }

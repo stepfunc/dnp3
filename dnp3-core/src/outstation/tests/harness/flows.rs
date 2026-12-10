@@ -16,7 +16,7 @@ use crate::outstation::database::{
     Add, BinaryInputConfig, Database, DatabaseConfig, EventBufferConfig, EventClass, Update,
     UpdateOptions,
 };
-use crate::outstation::{BufferState, ClassCount, PointType, TypeCount};
+use crate::outstation::ClassCount;
 
 /// The library's default configuration of the harness outstation
 pub(crate) fn get_library_default_config() -> OutstationConfig {
@@ -38,7 +38,7 @@ pub(crate) fn get_default_unsolicited_config() -> OutstationConfig {
 
 /// The database of the harness unless a test gives its own
 pub(crate) fn default_database() -> DatabaseConfig {
-    DatabaseConfig::new(EventBufferConfig::all_types(5))
+    DatabaseConfig::new(EventBufferConfig::all_classes(5))
 }
 
 /// `config` without link status requests, which would break silences and the model's timeline
@@ -82,50 +82,22 @@ pub(crate) fn add_binaries(db: &mut Database, count: u16, events: u16) {
 }
 
 /// a buffer with no events
-pub(crate) fn empty_buffer_state() -> BufferState {
-    BufferState {
-        classes: ClassCount {
-            num_class_1: 0,
-            num_class_2: 0,
-            num_class_3: 0,
-        },
-        types: TypeCount {
-            num_binary_input: 0,
-            num_double_bit_binary_input: 0,
-            num_binary_output_status: 0,
-            num_counter: 0,
-            num_frozen_counter: 0,
-            num_analog: 0,
-            num_analog_output_status: 0,
-            num_octet_string: 0,
-        },
-    }
+pub(crate) fn empty_buffer_state() -> ClassCount {
+    ClassCount::default()
 }
 
-/// a buffer with `count` events, each of `class` and of a point of type `point`
-pub(crate) fn buffer_state(count: usize, class: EventClass, point: PointType) -> BufferState {
-    let mut state = empty_buffer_state();
-    let classes = &mut state.classes;
+/// a buffer with `count` events of `class`
+pub(crate) fn buffer_state(count: usize, class: EventClass) -> ClassCount {
+    let mut state = ClassCount::default();
     *match class {
-        EventClass::Class1 => &mut classes.num_class_1,
-        EventClass::Class2 => &mut classes.num_class_2,
-        EventClass::Class3 => &mut classes.num_class_3,
-    } = count;
-    let types = &mut state.types;
-    *match point {
-        PointType::BinaryInput => &mut types.num_binary_input,
-        PointType::DoubleBitBinaryInput => &mut types.num_double_bit_binary_input,
-        PointType::BinaryOutputStatus => &mut types.num_binary_output_status,
-        PointType::Counter => &mut types.num_counter,
-        PointType::FrozenCounter => &mut types.num_frozen_counter,
-        PointType::AnalogInput => &mut types.num_analog,
-        PointType::AnalogOutputStatus => &mut types.num_analog_output_status,
-        PointType::OctetString => &mut types.num_octet_string,
+        EventClass::Class1 => &mut state.num_class_1,
+        EventClass::Class2 => &mut state.num_class_2,
+        EventClass::Class3 => &mut state.num_class_3,
     } = count;
     state
 }
 
-/// a buffer with `count` class 1 binary input events
-pub(crate) fn class_1_binaries(count: usize) -> BufferState {
-    buffer_state(count, EventClass::Class1, PointType::BinaryInput)
+/// a buffer with `count` class 1 events
+pub(crate) fn class_1_events(count: usize) -> ClassCount {
+    buffer_state(count, EventClass::Class1)
 }

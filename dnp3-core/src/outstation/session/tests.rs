@@ -105,7 +105,7 @@ fn base_config() -> OutstationConfig {
 }
 
 fn new_db() -> Database {
-    new_db_with(EventBufferConfig::all_types(10))
+    new_db_with(EventBufferConfig::all_classes(10))
 }
 
 fn new_db_with(events: EventBufferConfig) -> Database {
@@ -302,7 +302,7 @@ fn offered<A: OutstationApplication, D: DatabaseAccess>(
 
 /// A database whose class 1 events fill a response of three frames
 fn three_frames_of_events() -> Database {
-    let mut db = new_db_with(EventBufferConfig::all_types(200));
+    let mut db = new_db_with(EventBufferConfig::all_classes(200));
     db.with_database(|db| {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
         for value in [true, false].into_iter().cycle().take(200) {
@@ -494,7 +494,7 @@ fn multi_fragment_continuation_updates_confirm_wait() {
     let mut config = base_config();
     config.solicited_buffer_size = BufferSize::min();
 
-    let mut db = new_db_with(EventBufferConfig::all_types(40));
+    let mut db = new_db_with(EventBufferConfig::all_classes(40));
     db.with_database(|db| {
         db.add(
             0,
@@ -569,7 +569,7 @@ fn static_final_continuation_fragment_does_not_hold_confirm_wait() {
     let mut config = base_config();
     config.solicited_buffer_size = BufferSize::min();
 
-    let mut owner = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(10)));
+    let mut owner = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(10)));
     owner.with_database(|db| {
         for idx in 0..60u16 {
             db.add(idx, None, AnalogInputConfig::default());

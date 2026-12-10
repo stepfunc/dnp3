@@ -17,7 +17,6 @@ use crate::outstation::database::{
 };
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::{BroadcastAction, OperateType};
-use crate::outstation::PointType;
 use crate::util::test_support::named_case;
 
 const fn unknown_function(seq: u8) -> [u8; 2] {
@@ -1139,7 +1138,7 @@ fn new_request_in_the_solicited_confirm_wait_is_answered_before_a_due_unsolicite
             harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
 
             // which clears the class 2 event and leaves the class 1 event
-            harness.confirm_unsolicited(1, 1..2, class_1_binaries(1));
+            harness.confirm_unsolicited(1, 1..2, class_1_events(1));
             harness.expect_silence_for(SILENCE);
         });
     }
@@ -1188,11 +1187,7 @@ fn reads_in_the_solicited_confirm_wait_are_answered_before_a_due_unsolicited_res
         ]);
     }
 
-    harness.confirm_solicited(
-        3,
-        0..1,
-        buffer_state(1, EventClass::Class2, PointType::BinaryInput),
-    );
+    harness.confirm_solicited(3, 0..1, buffer_state(1, EventClass::Class2));
     harness.expect_response(&class_2_unsolicited(iin1::RESTART));
     harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
 
@@ -1248,7 +1243,7 @@ fn request_in_the_solicited_confirm_wait_of_a_deferred_read_is_answered_before_a
 
     harness.send_and_process(&read_class_1(1));
     harness.expect_nothing_sent();
-    harness.confirm_unsolicited(1, 1..2, class_1_binaries(1));
+    harness.confirm_unsolicited(1, 1..2, class_1_events(1));
     harness.expect_response(&g2v1_response(1, iin1::RESTART, 0, 0..1));
     harness.check_events(&[Event::EnterSolicitedConfirmWait(1)]);
 

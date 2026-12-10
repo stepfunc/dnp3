@@ -12,23 +12,6 @@ use dnp3::tcp::{BadIpv4Wildcard, WildcardIPv4};
 
 use crate::ffi;
 
-pub fn event_buffer_config_all_types(max: u16) -> ffi::EventBufferConfig {
-    ffi::EventBufferConfigFields {
-        max_binary: max,
-        max_double_bit_binary: max,
-        max_binary_output_status: max,
-        max_counter: max,
-        max_frozen_counter: max,
-        max_analog: max,
-        max_analog_output_status: max,
-        max_octet_string: max,
-    }
-}
-
-pub fn event_buffer_config_no_events() -> ffi::EventBufferConfig {
-    event_buffer_config_all_types(0)
-}
-
 pub fn restart_delay_not_supported() -> ffi::RestartDelay {
     None.into()
 }

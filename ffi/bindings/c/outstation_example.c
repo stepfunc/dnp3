@@ -497,14 +497,9 @@ dnp3_outstation_config_t *get_outstation_config(void)
 // ANCHOR: event_buffer_config
 dnp3_event_buffer_config_t get_event_buffer_config(void)
 {
-    return dnp3_event_buffer_config_init(10, // binary
-                                         10, // double-bit binary
-                                         10, // binary output status
-                                         5,  // counter
-                                         5,  // frozen counter
-                                         5,  // analog
-                                         5,  // analog output status
-                                         3   // octet string
+    return dnp3_event_buffer_config_init(50, // class 1
+                                         20, // class 2
+                                         10  // class 3
     );
 }
 // ANCHOR_END: event_buffer_config

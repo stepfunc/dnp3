@@ -216,14 +216,9 @@ class ExampleOutstation
     private static EventBufferConfig GetEventBufferConfig()
     {
         return new EventBufferConfig(
-            10, // binary
-            10, // double-bit binary
-            10, // binary output status
-            5,  // counter
-            5,  // frozen counter
-            5,  // analog
-            5,  // analog output status
-            3   // octet string
+            50, // class 1
+            20, // class 2
+            10  // class 3
         );
     }
     // ANCHOR_END: event_buffer_config
@@ -559,7 +554,7 @@ class ExampleOutstation
         public bool WriteTimeAttr(byte set, byte variation, TimeAttr attrType, ulong value) { return false; }
         public void BeginConfirm() { }
         public void EventCleared(ulong id) { }
-        public void EndConfirm(BufferState state) { }
+        public void EndConfirm(ClassCount remaining) { }
     }
 
     // ANCHOR: control_handler

@@ -135,16 +135,20 @@ returns, which takes the outstation's handlers:
 ### EventBufferConfig
 
 
-`EventBufferConfig` controls the number of events buffered for each type. Space is pre-allocated during initialization. When a buffer fills, the oldest event of that type is discarded and the master is told the buffer overflowed.
+`EventBufferConfig` sets the maximum number of events buffered in each of the three event classes. Events of every type share their class's space, in the order they occurred. The space for all three classes is allocated once, when the outstation is created. When a class is full, a new event discards the oldest event of that class, whatever its type, and the master is told that the buffer overflowed.
 
-There's a tradeoff between preserving events and memory/CPU usage. Consider these factors when sizing buffers:
+There's a tradeoff between preserving events and memory usage. Consider these factors when sizing each class:
 
-* How many measurements the outstation database contains
-* How often the measurements change
-* How often and for how long the master may be disconnected or otherwise unable to empty the event queues via READ or unsolicited reporting
-* How important it is to preserve events for a particular type. 
+* How many of the outstation's points are assigned to the class
+* How often their measurements change
+* How often and for how long the master may be disconnected or otherwise unable to empty the buffer via READ or unsolicited reporting
+* How important it is to preserve the events of the class
 
-Not all events are created equal. For example, it may be important to capture every binary state transition, while missing an analog or counter value might not matter at all.
+Not all events are created equal. For example, it may be important to capture every binary state transition, while missing an analog or counter value might not matter at all. Put the events you must keep in a class sized for them, apart from points that change often: a burst of events in a class can only discard events of the same class.
+
+Each buffered event takes the same space, whatever its type. The exception is the data of an Octet String event, which is allocated when the event is buffered: in the worst case, a class holds up to 255 bytes more for each of its events.
+
+In a device profile, the maximum number of buffered events of a type whose points are all assigned to one class is the capacity of that class, which it shares with the other types in that class. A type whose points are assigned to several classes can use the capacity of each of them, shared with the other types there, so its maximum is the sum of those capacities.
 
 <Tabs
 groupId="language"
@@ -194,6 +198,6 @@ values={[
 </Tabs>
 
 :::note
-Setting the event count to `0` for a type disables event recording and reporting for that type.
+Setting the maximum of a class to `0` disables event recording and reporting for that class: its points produce no events, including points that a master assigns to it.
 :::
 

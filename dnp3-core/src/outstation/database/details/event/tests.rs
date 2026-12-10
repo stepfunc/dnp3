@@ -6,32 +6,33 @@
 
 //! The event buffer against a model
 //!
-//! `behaves_like_a_list_with_per_type_limits` checks the buffer against a list of records in
+//! `behaves_like_a_list_with_per_class_limits` checks the buffer against a list of records in
 //! insertion order, each with its type, class and state (unselected, selected or written), and
-//! per-type limits that evict the oldest record of the type, whatever its state. After every
-//! generated op, the buffer's class and type counts, unwritten classes, overflow flag and
-//! per-type presence must match the model's, and so must the op's result: an insert's id, its
-//! eviction (`Overflow { created, discarded }`) or `TypeMaxIsZero`; selection counts and the
-//! records each selection visits (all of them, or through the record after the one that
-//! reaches its limit, which READ budgets count); the
-//! written count, progress and bytes; the cleared ids in order; and discard counts. A final
-//! reset, select, write and clear must leave both empty.
+//! per-class limits that evict the oldest record of the class, whatever its type and state. After
+//! every generated op, the buffer's class counts, unwritten classes, overflow flag and per-type
+//! presence must match the model's, and so must the op's result: an insert's id, its eviction
+//! (`Overflow { created, discarded }`) or `ClassMaxIsZero`; selection counts and the records
+//! each selection visits (all of them, or through the record after the one that reaches its
+//! limit, which READ budgets count); the written count, progress and bytes; the cleared ids in
+//! order and the class counts a clear returns; and discard counts. A final reset, select, write
+//! and clear must leave both empty.
 //!
 //! The oracle is independent: the model writes the bytes itself, a header for each run of one
 //! group and variation and then a 2-byte index and the data for each event, with a timestamp
 //! whose bytes all differ, and shares nothing with `EventWriter`.
 //!
-//! The generator uses per-type limits of 0..4, up to 96 ops over the 8 types, any index, class
-//! reads with a limit of 0..4 or none, type reads in the default or a specific variation, and
-//! cursors of 0..48 bytes or 4096. It is built to reach: eviction of an unselected, a selected
-//! and a written record (of the new record's class or another) for every type, and while
-//! overflown; a type with no room; selects cut by a limit, including 0; partial writes where
-//! nothing fits, in a header and at a new header, and writes resuming after them; clears and
-//! discards with other records in flight; overflow persisting and clearing after a clear or a
-//! discard; and a reset of selected or written records followed by a discard. Two cases come up
-//! in only some runs, so fixed traces through the model below cover them: a new header of the
-//! same group in another variation, and every type full at once (which fills the list holding the
-//! records) before an insert evicts.
+//! The generator uses per-class limits of 0..6, up to 96 ops over the 8 types (so the types
+//! compete for their class's space), any index, class reads with a limit of 0..4 or none, type
+//! reads in the default or a specific variation, and cursors of 0..48 bytes or 4096. It is built
+//! to reach: eviction of an unselected, a selected and a written record, of the new record's type
+//! or another, with the records of the other classes left alone, and while overflown; a class
+//! with no room; selects cut by a limit, including 0; partial writes where nothing fits, in a
+//! header and at a new header, and writes resuming after them; clears and discards with other
+//! records in flight; overflow persisting while another class is full and clearing after a clear
+//! or a discard; every class full at once (which fills the list holding the records) before an
+//! insert evicts; and a reset of selected or written records followed by a discard. A new header
+//! of the same group in another variation comes up in only some runs, so a fixed trace through
+//! the model below covers it. Another one pins the ids an insert returns when every class is full.
 //!
 //! Not generated: CTO variations (g2v3, g4v3), events without time, octet strings of other
 //! lengths (see `fragment_tests.rs`, `tests/event_time.rs` and `writer.rs`), and a header count
@@ -46,7 +47,7 @@ use crate::outstation::database::config::*;
 use crate::outstation::database::details::{Visits, WriteProgress};
 use crate::outstation::database::variations::*;
 use crate::outstation::database::{EventBufferConfig, EventClass};
-use crate::outstation::{BufferState, ClassCount, TypeCount};
+use crate::outstation::ClassCount;
 use crate::util::test_support::remove_at;
 
 use super::buffer::{EventBuffer, InsertError};
@@ -106,19 +107,6 @@ impl Kind {
         } else {
             (group, default, data)
         }
-    }
-
-    fn max(self, config: &EventBufferConfig) -> usize {
-        usize::from(match self {
-            Kind::Binary => config.max_binary,
-            Kind::DoubleBitBinary => config.max_double_binary,
-            Kind::BinaryOutputStatus => config.max_binary_output_status,
-            Kind::Counter => config.max_counter,
-            Kind::FrozenCounter => config.max_frozen_counter,
-            Kind::Analog => config.max_analog,
-            Kind::AnalogOutputStatus => config.max_analog_output_status,
-            Kind::OctetString => config.max_octet_string,
-        })
     }
 
     fn insert(
@@ -229,19 +217,14 @@ impl Kind {
             Kind::OctetString => buffer.has_events::<OctetString>(),
         }
     }
+}
 
-    fn count_mut(self, types: &mut TypeCount) -> &mut usize {
-        match self {
-            Kind::Binary => &mut types.num_binary_input,
-            Kind::DoubleBitBinary => &mut types.num_double_bit_binary_input,
-            Kind::BinaryOutputStatus => &mut types.num_binary_output_status,
-            Kind::Counter => &mut types.num_counter,
-            Kind::FrozenCounter => &mut types.num_frozen_counter,
-            Kind::Analog => &mut types.num_analog,
-            Kind::AnalogOutputStatus => &mut types.num_analog_output_status,
-            Kind::OctetString => &mut types.num_octet_string,
-        }
-    }
+fn max(config: &EventBufferConfig, class: EventClass) -> usize {
+    usize::from(match class {
+        EventClass::Class1 => config.max_class_1,
+        EventClass::Class2 => config.max_class_2,
+        EventClass::Class3 => config.max_class_3,
+    })
 }
 
 fn class_count_mut(count: &mut ClassCount, class: EventClass) -> &mut usize {
@@ -257,19 +240,6 @@ fn matches(classes: EventClasses, class: EventClass) -> bool {
         EventClass::Class1 => classes.class1,
         EventClass::Class2 => classes.class2,
         EventClass::Class3 => classes.class3,
-    }
-}
-
-fn no_types() -> TypeCount {
-    TypeCount {
-        num_binary_input: 0,
-        num_double_bit_binary_input: 0,
-        num_binary_output_status: 0,
-        num_counter: 0,
-        num_frozen_counter: 0,
-        num_analog: 0,
-        num_analog_output_status: 0,
-        num_octet_string: 0,
     }
 }
 
@@ -289,8 +259,8 @@ fn write(buffer: &mut EventBuffer, size: usize) -> (usize, WriteProgress) {
 /// clear the written events, returning their ids in order
 fn clear(buffer: &mut EventBuffer) -> Vec<u64> {
     let mut ids = Vec::new();
-    let count = buffer.clear_written(|id| ids.push(id));
-    assert_eq!(count, ids.len());
+    let remaining = buffer.clear_written(|id| ids.push(id));
+    assert_eq!(remaining, buffer.class_count());
     ids
 }
 
@@ -312,7 +282,7 @@ struct Record {
     specific: bool,
 }
 
-/// the buffer must behave like a list of records with per-type limits, in insertion order
+/// the buffer must behave like a list of records with per-class limits, in insertion order
 struct Model {
     config: EventBufferConfig,
     records: Vec<Record>,
@@ -330,28 +300,28 @@ impl Model {
         }
     }
 
-    fn count(&self, kind: Kind) -> usize {
-        self.records.iter().filter(|r| r.kind == kind).count()
+    fn count(&self, class: EventClass) -> usize {
+        self.records.iter().filter(|r| r.class == class).count()
     }
 
     fn is_any_full(&self) -> bool {
-        KINDS.iter().any(|kind| {
-            let max = kind.max(&self.config);
-            max > 0 && self.count(*kind) >= max
+        CLASSES.iter().any(|class| {
+            let max = max(&self.config, *class);
+            max > 0 && self.count(*class) >= max
         })
     }
 
     fn insert(&mut self, kind: Kind, index: u16, class: EventClass) -> Result<u64, InsertError> {
-        let max = kind.max(&self.config);
+        let max = max(&self.config, class);
         if max == 0 {
-            return Err(InsertError::TypeMaxIsZero);
+            return Err(InsertError::ClassMaxIsZero);
         }
 
         let id = self.next;
         self.next = self.next.wrapping_add(1);
 
-        let result = if self.count(kind) == max {
-            let position = self.records.iter().position(|r| r.kind == kind).unwrap();
+        let result = if self.count(class) == max {
+            let position = self.records.iter().position(|r| r.class == class).unwrap();
             let discarded = remove_at(&mut self.records, position);
             self.overflown = true;
             Err(InsertError::Overflow {
@@ -507,26 +477,21 @@ impl Model {
         )
     }
 
-    fn buffer_state(&self) -> BufferState {
-        let mut state = BufferState {
-            classes: ClassCount::default(),
-            types: no_types(),
-        };
-        for record in self.records.iter() {
-            let class = class_count_mut(&mut state.classes, record.class);
-            *class = class.saturating_add(1);
-            let kind = record.kind.count_mut(&mut state.types);
-            *kind = kind.saturating_add(1);
+    fn class_count(&self) -> ClassCount {
+        ClassCount {
+            num_class_1: self.count(EventClass::Class1),
+            num_class_2: self.count(EventClass::Class2),
+            num_class_3: self.count(EventClass::Class3),
         }
-        state
     }
 
     fn check(&self, buffer: &EventBuffer) {
-        assert_eq!(buffer.buffer_state(), self.buffer_state());
+        assert_eq!(buffer.class_count(), self.class_count());
         assert_eq!(buffer.unwritten_classes(), self.unwritten_classes());
         assert_eq!(buffer.is_overflown(), self.overflown);
         for kind in KINDS {
-            assert_eq!(kind.has_events(buffer), self.count(kind) > 0, "{kind:?}");
+            let has_events = self.records.iter().any(|r| r.kind == kind);
+            assert_eq!(kind.has_events(buffer), has_events, "{kind:?}");
         }
     }
 
@@ -619,15 +584,12 @@ fn op() -> impl Strategy<Value = Op> {
 }
 
 fn config() -> impl Strategy<Value = EventBufferConfig> {
-    prop::collection::vec(0u16..4, KINDS.len()).prop_map(|m| EventBufferConfig {
-        max_binary: m[0],
-        max_double_binary: m[1],
-        max_binary_output_status: m[2],
-        max_counter: m[3],
-        max_frozen_counter: m[4],
-        max_analog: m[5],
-        max_analog_output_status: m[6],
-        max_octet_string: m[7],
+    (0u16..6, 0u16..6, 0u16..6).prop_map(|(max_class_1, max_class_2, max_class_3)| {
+        EventBufferConfig {
+            max_class_1,
+            max_class_2,
+            max_class_3,
+        }
     })
 }
 
@@ -635,7 +597,7 @@ proptest! {
     #![proptest_config(crate::util::test_support::proptest_config(256))]
 
     #[test]
-    fn behaves_like_a_list_with_per_type_limits(
+    fn behaves_like_a_list_with_per_class_limits(
         config in config(),
         ops in prop::collection::vec(op(), 0..96),
     ) {
@@ -667,7 +629,7 @@ proptest! {
 /// within a group in only some runs.
 #[test]
 fn a_type_read_changes_the_variation_within_a_group() {
-    let config = EventBufferConfig::all_types(3);
+    let config = EventBufferConfig::all_classes(3);
     let mut buffer = EventBuffer::new(config);
     let mut model = Model::new(config);
     model.check(&buffer);
@@ -707,38 +669,51 @@ fn a_type_read_changes_the_variation_within_a_group() {
     model.check(&buffer);
 }
 
-/// Every type full at once, which fills the list that holds the records, then one more event of
-/// each type, which must evict the oldest event of that type to make room. The property fills
-/// every type at once in only some runs.
+/// Every class full at once, which fills the list that holds the records, then one more event in
+/// each class, which must evict the oldest event of that class, of another type, to make room
 #[test]
-fn each_type_holds_exactly_its_configured_maximum() {
+fn each_class_holds_exactly_its_configured_maximum() {
     let config = EventBufferConfig {
-        max_binary: 1,
-        max_double_binary: 2,
-        max_binary_output_status: 3,
-        max_counter: 0,
-        max_frozen_counter: 1,
-        max_analog: 2,
-        max_analog_output_status: 3,
-        max_octet_string: 2,
+        max_class_1: 1,
+        max_class_2: 2,
+        max_class_3: 3,
     };
     let mut buffer = EventBuffer::new(config);
     let mut model = Model::new(config);
     model.check(&buffer);
 
-    let fill = KINDS.into_iter().flat_map(|kind| {
-        core::iter::repeat_n(Op::Insert(kind, 0, EventClass::Class1), kind.max(&config))
-    });
-    let one_more = KINDS
-        .into_iter()
-        .map(|kind| Op::Insert(kind, 0, EventClass::Class2));
-    let drain = [
+    let fill = [
+        Op::Insert(Kind::DoubleBitBinary, 0, EventClass::Class3),
+        Op::Insert(Kind::Counter, 0, EventClass::Class2),
+        Op::Insert(Kind::Binary, 0, EventClass::Class1),
+        Op::Insert(Kind::OctetString, 0, EventClass::Class3),
+        Op::Insert(Kind::Analog, 0, EventClass::Class2),
+        Op::Insert(Kind::FrozenCounter, 0, EventClass::Class3),
+    ];
+    for op in fill {
+        model.apply(&mut buffer, op);
+        model.check(&buffer);
+    }
+
+    // each one evicts the oldest event of its class: for the first two, that's neither the oldest
+    // event of the list nor an event of the new one's type
+    for (kind, class, created, discarded) in [
+        (Kind::Analog, EventClass::Class1, 6, 2),
+        (Kind::Analog, EventClass::Class2, 7, 1),
+        (Kind::BinaryOutputStatus, EventClass::Class3, 8, 0),
+    ] {
+        let overflow = Err(InsertError::Overflow { created, discarded });
+        assert_eq!(kind.insert(&mut buffer, 0, class), overflow);
+        assert_eq!(model.insert(kind, 0, class), overflow);
+        model.check(&buffer);
+    }
+
+    for op in [
         Op::Reset,
         Op::SelectClasses(EventClasses::all()),
         Op::Write(4096),
         Op::ClearWritten,
-    ];
-    for op in fill.chain(one_more).chain(drain) {
+    ] {
         model.apply(&mut buffer, op);
         model.check(&buffer);
     }
@@ -768,7 +743,7 @@ fn event_classes_combine_and_class_counts_are_empty_only_at_zero() {
 /// property doesn't generate CTO variations
 #[test]
 fn can_select_events_by_class_and_write_some() {
-    let mut buffer = EventBuffer::new(EventBufferConfig::all_types(3));
+    let mut buffer = EventBuffer::new(EventBufferConfig::all_classes(3));
     let time = Time::synchronized(0);
     assert_eq!(
         buffer.insert(

@@ -223,7 +223,7 @@ mod tests {
     #[tokio::test]
     async fn a_connection_handed_over_takes_one_queued_decode_level_with_it() {
         watchdog(async {
-            let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_types(0)));
+            let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(0)));
             let (setup, handle) = OutstationSetup::new(
                 outstation_config(1024, 1),
                 database,

@@ -245,14 +245,9 @@ public class OutstationExample {
   // ANCHOR: event_buffer_config
   private static EventBufferConfig getEventBufferConfig() {
     return new EventBufferConfig(
-        ushort(10), // binary
-        ushort(10), // double-bit binary
-        ushort(10), // binary output status
-        ushort(5), // counter
-        ushort(5), // frozen counter
-        ushort(5), // analog
-        ushort(5), // analog output status
-        ushort(3) // octet string
+        ushort(50), // class 1
+        ushort(20), // class 2
+        ushort(10) // class 3
         );
   }
   // ANCHOR_END: event_buffer_config

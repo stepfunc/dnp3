@@ -4,7 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::outstation::database::details::event::buffer::EventType;
+use crate::outstation::database::EventClass;
 
 /// Controls which types are reported during a class 0 READ
 ///
@@ -173,118 +173,76 @@ impl DatabaseConfig {
     }
 }
 
-/// Maximum number of events for each type.
+/// Maximum number of events buffered in each class
 ///
-/// A value of zero means that events will not be buffered for that type. Start from
-/// [`EventBufferConfig::all_types`] or [`EventBufferConfig::no_events`] and change single types
-/// with the setters.
+/// Events of every type share their class's space. Zero means the class buffers no events, also
+/// for points a master assigns to it. A full class discards its oldest event to make room for a
+/// new one.
+///
+/// The buffer is allocated once, for the sum of the three maximums. Octet string events are the
+/// exception: the data of each one is allocated when it's buffered, so in the worst case a class
+/// holds a further 255 bytes for each of its events.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct EventBufferConfig {
-    pub(crate) max_binary: u16,
-    pub(crate) max_double_binary: u16,
-    pub(crate) max_binary_output_status: u16,
-    pub(crate) max_counter: u16,
-    pub(crate) max_frozen_counter: u16,
-    pub(crate) max_analog: u16,
-    pub(crate) max_analog_output_status: u16,
-    pub(crate) max_octet_string: u16,
+    pub(crate) max_class_1: u16,
+    pub(crate) max_class_2: u16,
+    pub(crate) max_class_3: u16,
 }
 
 impl EventBufferConfig {
-    /// initialize with the same maximum values for all types
-    pub fn all_types(max: u16) -> Self {
+    /// The same maximum for every class
+    pub const fn all_classes(max: u16) -> Self {
         Self {
-            max_binary: max,
-            max_double_binary: max,
-            max_binary_output_status: max,
-            max_counter: max,
-            max_frozen_counter: max,
-            max_analog: max,
-            max_analog_output_status: max,
-            max_octet_string: max,
+            max_class_1: max,
+            max_class_2: max,
+            max_class_3: max,
         }
     }
 
-    /// initialize the configuration to support no events
-    pub fn no_events() -> Self {
-        Self::all_types(0)
+    /// No events are buffered
+    pub const fn no_events() -> Self {
+        Self::all_classes(0)
     }
 
-    /// Maximum number of binary input events (g2)
+    /// Maximum number of class 1 events
     #[must_use]
-    pub fn max_binary(self, value: u16) -> Self {
+    pub const fn max_class_1(self, value: u16) -> Self {
         Self {
-            max_binary: value,
+            max_class_1: value,
             ..self
         }
     }
 
-    /// Maximum number of double bit binary input events (g4)
+    /// Maximum number of class 2 events
     #[must_use]
-    pub fn max_double_binary(self, value: u16) -> Self {
+    pub const fn max_class_2(self, value: u16) -> Self {
         Self {
-            max_double_binary: value,
+            max_class_2: value,
             ..self
         }
     }
 
-    /// Maximum number of binary output status events (g11)
+    /// Maximum number of class 3 events
     #[must_use]
-    pub fn max_binary_output_status(self, value: u16) -> Self {
+    pub const fn max_class_3(self, value: u16) -> Self {
         Self {
-            max_binary_output_status: value,
+            max_class_3: value,
             ..self
         }
     }
 
-    /// Maximum number of counter events (g22)
-    #[must_use]
-    pub fn max_counter(self, value: u16) -> Self {
-        Self {
-            max_counter: value,
-            ..self
-        }
+    pub(crate) fn max(&self, class: EventClass) -> usize {
+        usize::from(match class {
+            EventClass::Class1 => self.max_class_1,
+            EventClass::Class2 => self.max_class_2,
+            EventClass::Class3 => self.max_class_3,
+        })
     }
 
-    /// Maximum number of frozen counter events (g23)
-    #[must_use]
-    pub fn max_frozen_counter(self, value: u16) -> Self {
-        Self {
-            max_frozen_counter: value,
-            ..self
-        }
-    }
-
-    /// Maximum number of analog events (g32)
-    #[must_use]
-    pub fn max_analog(self, value: u16) -> Self {
-        Self {
-            max_analog: value,
-            ..self
-        }
-    }
-
-    /// Maximum number of analog output status events (g42)
-    #[must_use]
-    pub fn max_analog_output_status(self, value: u16) -> Self {
-        Self {
-            max_analog_output_status: value,
-            ..self
-        }
-    }
-
-    /// Maximum number of octet string events (g111)
-    #[must_use]
-    pub fn max_octet_string(self, value: u16) -> Self {
-        Self {
-            max_octet_string: value,
-            ..self
-        }
-    }
-
-    pub(super) fn max_events(&self) -> usize {
-        EventType::ALL
-            .into_iter()
-            .fold(0, |sum, t| sum.saturating_add(t.max(self)))
+    /// The events the buffer holds when every class is full
+    pub(crate) fn capacity(&self) -> usize {
+        usize::from(self.max_class_1)
+            .saturating_add(usize::from(self.max_class_2))
+            .saturating_add(usize::from(self.max_class_3))
     }
 }

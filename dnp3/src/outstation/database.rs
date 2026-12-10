@@ -128,7 +128,7 @@ mod tests {
         use crate::util::test_support::poll_once;
 
         let handle = DatabaseHandle::new(Database::new(DatabaseConfig::new(
-            EventBufferConfig::all_types(5),
+            EventBufferConfig::all_classes(5),
         )));
         let (_, changes) = handle.parts();
         let mut wait = pin!(changes.notified());
@@ -154,7 +154,7 @@ mod tests {
         use crate::util::test_support::poll_once;
 
         let mut handle = DatabaseHandle::new(Database::new(DatabaseConfig::new(
-            EventBufferConfig::all_types(5),
+            EventBufferConfig::all_classes(5),
         )));
         let (mut database, changes) = handle.parts();
         let mut wait = pin!(changes.notified());

@@ -43,7 +43,7 @@ fn min_fragment_config() -> OutstationConfig {
 
 /// room for the events of a two-fragment READ
 fn events_database() -> DatabaseConfig {
-    DatabaseConfig::new(EventBufferConfig::all_types(100))
+    DatabaseConfig::new(EventBufferConfig::all_classes(100))
 }
 
 /// a session of `outstation`, configured for minimum fragments, with one more event than fits in
@@ -93,7 +93,7 @@ fn partial_unsolicited_response_is_resent_byte_for_byte() {
     expect_unsolicited_retry(&mut harness, 1, &first);
     expect_unsolicited_retry(&mut harness, 1, &first);
 
-    harness.confirm_unsolicited(1, 0..u64::from(count - 1), class_1_binaries(1));
+    harness.confirm_unsolicited(1, 0..u64::from(count - 1), class_1_events(1));
 
     let second = unsolicited(2, iin1::RESTART, &g2v1_events(count - 1..count));
     harness.expect_response(&second);
@@ -157,7 +157,7 @@ fn fit_probe_in_the_unsolicited_confirm_wait_leaves_the_unsolicited_response() {
 
     expect_unsolicited_retry(&mut harness, 1, &unsolicited);
 
-    harness.confirm_unsolicited(1, 0..1, class_1_binaries(0));
+    harness.confirm_unsolicited(1, 0..1, class_1_events(0));
 
     // and the error is still the response to the SELECT from idle
     harness.test_request_response(&select, &error);
@@ -184,7 +184,7 @@ fn failed_control_in_the_unsolicited_confirm_wait_repeats_the_executed_echo() {
 
     expect_unsolicited_retry(&mut harness, 1, &unsolicited);
 
-    harness.confirm_unsolicited(1, 0..1, class_1_binaries(0));
+    harness.confirm_unsolicited(1, 0..1, class_1_events(0));
 
     // from idle, the repeat is still the executed echo
     harness.test_request_response(&direct_operate, &echo);
@@ -302,7 +302,7 @@ fn solicited_responses_in_the_unsolicited_confirm_wait_leave_the_unsolicited_res
 
     expect_unsolicited_retry(&mut harness, 1, &unsolicited);
 
-    harness.confirm_unsolicited(1, 0..1, class_1_binaries(0));
+    harness.confirm_unsolicited(1, 0..1, class_1_events(0));
 
     // from idle, the repeat is the stored echo
     harness.test_request_response(&direct_operate, &echo);
@@ -326,7 +326,7 @@ fn unsolicited_response_in_idle_leaves_the_solicited_response() {
     harness.test_request_response(&delay_measure(1), &delay);
     expect_unsolicited_retry(&mut harness, 1, &unsolicited);
 
-    harness.confirm_unsolicited(1, 0..1, class_1_binaries(0));
+    harness.confirm_unsolicited(1, 0..1, class_1_events(0));
 
     // and from idle
     harness.test_request_response(&delay_measure(1), &delay);

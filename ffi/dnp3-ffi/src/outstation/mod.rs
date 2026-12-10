@@ -653,14 +653,9 @@ impl From<ffi::ClassZeroConfig> for ClassZeroConfig {
 impl From<&ffi::EventBufferConfig> for EventBufferConfig {
     fn from(from: &ffi::EventBufferConfig) -> Self {
         EventBufferConfig::no_events()
-            .max_binary(from.max_binary())
-            .max_double_binary(from.max_double_bit_binary())
-            .max_binary_output_status(from.max_binary_output_status())
-            .max_counter(from.max_counter())
-            .max_frozen_counter(from.max_frozen_counter())
-            .max_analog(from.max_analog())
-            .max_analog_output_status(from.max_analog_output_status())
-            .max_octet_string(from.max_octet_string())
+            .max_class_1(from.max_class_1())
+            .max_class_2(from.max_class_2())
+            .max_class_3(from.max_class_3())
     }
 }
 

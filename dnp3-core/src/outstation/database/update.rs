@@ -99,11 +99,12 @@ pub enum UpdateInfo {
     NoEvent,
     /// An event was created with this id
     Created(u64),
-    /// An event was created with this id, but inserting it caused an overflow
+    /// An event was created with this id, but its class was full, so the oldest event of the class
+    /// was discarded
     Overflow {
         /// Id of the event that was created
         created: u64,
-        /// Id of the previously inserted event that was discarded
+        /// Id of the discarded event, which may be of another type
         discarded: u64,
     },
 }

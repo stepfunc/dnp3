@@ -129,7 +129,7 @@ fn read(objects: &[u8]) -> Outcome {
     let mut handle = Database::create(
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         ClassZeroConfig::default(),
-        EventBufferConfig::all_types(10),
+        EventBufferConfig::all_classes(10),
     );
     handle.with_database(setup);
     handle.with_database(|db| db.reset());
@@ -146,7 +146,7 @@ fn new_read_discards_attributes_left_by_an_unfinished_response() {
     let mut handle = Database::create(
         DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
         ClassZeroConfig::default(),
-        EventBufferConfig::all_types(10),
+        EventBufferConfig::all_classes(10),
     );
     handle.with_database(setup);
     let headers =

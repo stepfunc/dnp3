@@ -65,16 +65,7 @@ fn binary_inputs(indices: impl Iterator<Item = u16>) -> Database {
 
 /// a database of one binary input with `count` class 1 events, in a buffer of `count` slots
 fn binary_events(count: u16) -> Database {
-    let mut database = handle(EventBufferConfig {
-        max_binary: count,
-        max_double_binary: 0,
-        max_binary_output_status: 0,
-        max_counter: 0,
-        max_frozen_counter: 0,
-        max_analog: 0,
-        max_analog_output_status: 0,
-        max_octet_string: 0,
-    });
+    let mut database = handle(EventBufferConfig::no_events().max_class_1(count));
     database.with_database(|db| {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
         for value in 0..count {
@@ -255,7 +246,8 @@ fn assignments_of_ranges_are_charged_for_counting_and_changing_their_points() {
 
 #[test]
 fn an_assignment_over_the_allowance_changes_nothing() {
-    let mut db = binary_events(10);
+    let mut db = handle(EventBufferConfig::all_classes(1));
+    db.with_database(|db| db.add(0, Some(EventClass::Class1), BinaryInputConfig::default()));
     let request = [ASSIGN_CLASS_2, &repeat(ALL_BINARY, 2049)].concat();
     assert_eq!(assign(&mut db, &request), PE);
 

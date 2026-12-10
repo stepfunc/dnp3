@@ -25,7 +25,7 @@ use crate::outstation::database::details::attrs::map::SetMap;
 use crate::outstation::database::details::budget::{self, Pool, WorkBudget};
 use crate::outstation::database::details::{Visits, WriteProgress};
 use crate::outstation::read_log::ReadLog;
-use crate::outstation::{BufferState, ClassCount};
+use crate::outstation::ClassCount;
 use scursor::WriteCursor;
 
 pub(crate) struct Database {
@@ -67,10 +67,10 @@ impl Database {
         self.static_db.set_analog_deadband(index, deadband)
     }
 
-    /// Clear the events a confirmed response carried, calling `cleared` with each event's id
-    pub(crate) fn clear_written_events(&mut self, cleared: &mut dyn FnMut(u64)) -> BufferState {
-        self.event_buffer.clear_written(cleared);
-        self.event_buffer.buffer_state()
+    /// Clear the events a confirmed response carried, calling `cleared` with each event's id, and
+    /// return the number of events that remain in each class
+    pub(crate) fn clear_written_events(&mut self, cleared: &mut dyn FnMut(u64)) -> ClassCount {
+        self.event_buffer.clear_written(cleared)
     }
 
     pub(crate) fn unwritten_classes(&self) -> EventClasses {
@@ -295,7 +295,7 @@ impl Database {
             // Overflow is handled in the event buffer
             return match self.event_buffer.insert(index, class, value, variation) {
                 Ok(x) => UpdateInfo::Created(x),
-                Err(InsertError::TypeMaxIsZero) => UpdateInfo::NoEvent,
+                Err(InsertError::ClassMaxIsZero) => UpdateInfo::NoEvent,
                 Err(InsertError::Overflow { created, discarded }) => {
                     UpdateInfo::Overflow { created, discarded }
                 }
