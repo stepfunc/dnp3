@@ -28,8 +28,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     /// function ends any active control selection (except a retry of the SELECT).
     ///
     /// Returns `None` when there is nothing for the phase to process (link-layer message,
-    /// unauthorized master, invalid request, or discarded SELECT), leaving any staged transmission
-    /// intact.
+    /// unauthorized master, invalid request, broadcast that isn't a known request, or discarded
+    /// SELECT), leaving any staged transmission intact.
     pub(super) fn receive<'a>(
         &mut self,
         input: TransportData<'a>,
@@ -61,6 +61,14 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             Err(HeaderParseError::UnknownFunction(seq, _)) => {
                 // Unknown function ends any active selection (TB2016-001).
                 self.state.selection = Selection::None;
+                if let Some(mode) = fragment.info.broadcast {
+                    // IEEE 1815-2012 4.5.1: a broadcast request sets IIN1.0 whether or not its
+                    // function is performed, and is never answered. It isn't a valid request
+                    // (6.1), so the phase stays as it is.
+                    warn!("ignoring broadcast with an unknown function code");
+                    self.state.broadcast.received(mode);
+                    return None;
+                }
                 return Some(Intake::UnknownFunction(fragment.info.addr, seq));
             }
             Err(HeaderParseError::InsufficientBytes) => {
@@ -78,6 +86,13 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         };
 
         if request.header.function == FunctionCode::Confirm {
+            if fragment.info.broadcast.is_some() {
+                // IEEE 1815-2012 9.2.5.2.1, as replaced by TB2013-002: a master doesn't send a
+                // CONFIRM to a broadcast address. It isn't a request, so it doesn't set IIN1.0
+                // either (4.5.1).
+                warn!("ignoring CONFIRM sent to a broadcast address");
+                return None;
+            }
             return Some(Intake::Confirm(fragment.info.addr, request.header));
         }
 

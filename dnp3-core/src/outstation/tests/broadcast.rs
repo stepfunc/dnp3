@@ -4,10 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! What the functions an outstation accepts in a broadcast request do. A broadcast never gets a
-//! response, but sets IIN1.0 in the next one. When IIN1.0 ends, broadcasts in the confirm waits and
-//! broadcast ENABLE and DISABLE_UNSOLICITED are checked by the session property in
-//! `session_model.rs`.
+//! What the functions an outstation accepts in a broadcast request do, and the broadcasts it
+//! discards. A broadcast never gets a response, but a broadcast request sets IIN1.0 in the next
+//! one. When IIN1.0 ends, broadcasts in the confirm waits and broadcast ENABLE and
+//! DISABLE_UNSOLICITED are checked by the session property in `session_model.rs`.
 
 use crate::app::FreezeInterval;
 use crate::app::{FunctionCode, Timestamp};
@@ -176,4 +176,111 @@ fn broadcast_requests_have_their_effect_without_a_response() {
             }
         });
     }
+}
+
+// ---------- broadcasts the outstation discards ----------
+
+/// a function code the outstation doesn't know, with sequence 0
+const UNKNOWN_FUNCTION: &[u8] = &[0xC0, 0x70];
+
+/// IEEE 1815-2012 4.5.1: a broadcast request sets IIN1.0 whether or not its function is performed,
+/// and never gets a response. Catches the IIN2.0 response a request with an unknown function code
+/// gets when it's sent to the outstation's own address (#991), and a discard that leaves IIN1.0
+/// clear
+#[test]
+fn broadcast_with_an_unknown_function_code_gets_no_response_and_sets_iin1_0() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+
+    harness.send_broadcast(BroadcastConfirmMode::NotRequired, UNKNOWN_FUNCTION);
+    harness.expect_nothing_sent();
+    harness.check_no_events();
+
+    harness.test_request_response(
+        &record_current_time(1),
+        &solicited(1, false, iin1::BROADCAST | iin1::RESTART, 0),
+    );
+}
+
+/// like any other broadcast: catches a discard that returns before the selection ends
+#[test]
+fn broadcast_with_an_unknown_function_code_ends_the_selection() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    harness.test_request_response(
+        &g41v2_control(FunctionCode::Select, 0, 7),
+        &g41v2_response(0, status::SUCCESS),
+    );
+    harness.check_events(&selected());
+
+    harness.send_broadcast(BroadcastConfirmMode::NotRequired, UNKNOWN_FUNCTION);
+    harness.expect_nothing_sent();
+    harness.check_no_events();
+
+    harness.test_request_response(
+        &g41v2_control(FunctionCode::Operate, 1, 7),
+        &with_objects(
+            solicited(1, false, iin1::RESTART | iin1::BROADCAST, 0),
+            &g41v2_object(7, status::NO_SELECT),
+        ),
+    );
+}
+
+/// IEEE 1815-2012 6.1: it isn't a valid request, so the outstation stays in the solicited confirm
+/// wait, where a request would end it. Catches a broadcast discarded only after it was handled as
+/// a new request, which gives up on the confirm
+#[test]
+fn broadcast_with_an_unknown_function_code_in_the_solicited_confirm_wait_continues_the_wait() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    harness.transaction(add_binary_event);
+    harness.test_request_response(&read_class_1(0), &g2v1_response(0, iin1::RESTART, 0, 0..1));
+    harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
+
+    harness.send_broadcast(BroadcastConfirmMode::NotRequired, UNKNOWN_FUNCTION);
+    harness.expect_nothing_sent();
+    harness.check_no_events();
+
+    harness.confirm_solicited(0, 0..1, empty_buffer_state());
+}
+
+/// A master never sends a CONFIRM to a broadcast address (IEEE 1815-2012 9.2.5.2.1, as replaced by
+/// TB2013-002), so the null unsolicited response is still unconfirmed (#991). A CONFIRM isn't a
+/// request, so it doesn't set IIN1.0 either (4.5.1): catches IIN1.0 set for every fragment sent to
+/// a broadcast address
+#[test]
+fn broadcast_confirm_in_the_unsolicited_confirm_wait_is_discarded() {
+    let mut outstation = TestOutstation::new(get_default_unsolicited_config());
+    let mut harness = outstation.begin();
+    harness.expect_response(&null_unsolicited(0));
+    harness.check_events(&[Event::EnterUnsolicitedConfirmWait(0)]);
+
+    harness.send_broadcast(BroadcastConfirmMode::NotRequired, &unsolicited_confirm(0));
+    harness.expect_nothing_sent();
+    harness.check_no_events();
+
+    harness.test_request_response(
+        &record_current_time(0),
+        &solicited(0, false, iin1::RESTART, 0),
+    );
+
+    harness.send_and_process(&unsolicited_confirm(0));
+    harness.check_events(&[Event::UnsolicitedConfirmReceived(0)]);
+}
+
+/// catches a broadcast CONFIRM discarded in the unsolicited confirm wait only: here it would clear
+/// the event the response carried
+#[test]
+fn broadcast_confirm_in_the_solicited_confirm_wait_is_discarded() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    harness.transaction(add_binary_event);
+    harness.test_request_response(&read_class_1(0), &g2v1_response(0, iin1::RESTART, 0, 0..1));
+    harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
+
+    harness.send_broadcast(BroadcastConfirmMode::NotRequired, &confirm(0));
+    harness.expect_nothing_sent();
+    harness.check_no_events();
+
+    harness.confirm_solicited(0, 0..1, empty_buffer_state());
 }
