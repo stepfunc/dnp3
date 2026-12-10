@@ -42,8 +42,7 @@ proptest = { version = "1.12", default-features = false, features = ["std"] }
 std = ["tracing?/std"]
 # log with the tracing crate; without it or log, the crate logs nothing
 tracing = ["dep:tracing"]
-# log with the log crate, which has no spans. Cargo enables for a crate every feature that any of
-# its dependents asks for, so both may end up on: tracing then takes precedence, and log is unused
+# log with the log crate, which has no spans; it can't be enabled with tracing
 log = ["dep:log"]
 
 # reports the I/O error that ended a session, and reads the wall time
