@@ -112,6 +112,64 @@ impl ClassCount {
     }
 }
 
+/// The events in the buffer, counted by class and by type
+///
+/// [`OutstationApplication::end_confirm`] reports the events that remain after a confirm.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct BufferState {
+    classes: ClassCount,
+    types: TypeCount,
+}
+
+impl BufferState {
+    pub(crate) fn new(classes: ClassCount, types: TypeCount) -> Self {
+        Self { classes, types }
+    }
+
+    /// The number of events in each class
+    pub fn classes(&self) -> ClassCount {
+        self.classes
+    }
+
+    /// The number of events of a type of point
+    pub fn events_of(&self, point_type: PointType) -> usize {
+        self.types.get(point_type)
+    }
+}
+
+/// The number of events of each type
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TypeCount {
+    binary_input: usize,
+    double_bit_binary_input: usize,
+    binary_output_status: usize,
+    counter: usize,
+    frozen_counter: usize,
+    analog_input: usize,
+    analog_output_status: usize,
+    octet_string: usize,
+}
+
+impl TypeCount {
+    pub(crate) fn get(&self, point_type: PointType) -> usize {
+        let mut copy = *self;
+        *copy.get_mut(point_type)
+    }
+
+    pub(crate) fn get_mut(&mut self, point_type: PointType) -> &mut usize {
+        match point_type {
+            PointType::BinaryInput => &mut self.binary_input,
+            PointType::DoubleBitBinaryInput => &mut self.double_bit_binary_input,
+            PointType::BinaryOutputStatus => &mut self.binary_output_status,
+            PointType::Counter => &mut self.counter,
+            PointType::FrozenCounter => &mut self.frozen_counter,
+            PointType::AnalogInput => &mut self.analog_input,
+            PointType::AnalogOutputStatus => &mut self.analog_output_status,
+            PointType::OctetString => &mut self.octet_string,
+        }
+    }
+}
+
 /// The outstation's callbacks into the application
 ///
 /// Every method has a default, so an application implements only what it supports: a read-only
@@ -533,12 +591,12 @@ pub trait OutstationApplication {
 
     /// Called when all relevant events have been cleared due to confirmation
     ///
-    /// * remaining - number of events remaining in the buffer for Class 1, 2, and 3
+    /// * remaining - the events that remain in the buffer, by class and by type
     #[expect(
         unused_variables,
         reason = "the default implementation ignores its arguments"
     )]
-    fn end_confirm(&mut self, remaining: ClassCount) -> impl Future<Output = ()> {
+    fn end_confirm(&mut self, remaining: BufferState) -> impl Future<Output = ()> {
         ready(())
     }
 
@@ -644,7 +702,11 @@ pub enum OperateType {
     DirectOperateNoAck,
 }
 
-/// A type of static point whose events an ASSIGN_CLASS request assigns to a class
+/// A type of static point that has events
+///
+/// [`OutstationApplication::assign_class`] names the type of the points an ASSIGN_CLASS request
+/// assigns to a class, and [`BufferState::events_of`] counts the buffered events of a type.
+#[non_exhaustive]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum PointType {
     /// Binary inputs (g1), whose events are g2

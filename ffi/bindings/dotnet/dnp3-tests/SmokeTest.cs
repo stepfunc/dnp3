@@ -64,7 +64,7 @@ namespace dnp3_tests
             public bool WriteTimeAttr(byte set, byte variation, TimeAttr attrType, ulong value) => false;
             public void BeginConfirm() { }
             public void EventCleared(ulong id) { }
-            public void EndConfirm(ClassCount remaining) { }
+            public void EndConfirm(BufferState state) { }
         }
 
         internal class OutstationInformation : IOutstationInformation

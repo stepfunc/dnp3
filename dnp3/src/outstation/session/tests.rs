@@ -32,7 +32,7 @@ use crate::outstation::database::{
     DatabaseHandle, EventBufferConfig, EventClass, Update, UpdateOptions,
 };
 use crate::outstation::{
-    ApplicationIin, BroadcastAction, ClassCount, FreezeType, OperateType, OutstationApplication,
+    ApplicationIin, BroadcastAction, BufferState, FreezeType, OperateType, OutstationApplication,
     OutstationConfig, OutstationHandle, PointIndices, PointType, RequestError, RestartDelay,
 };
 use crate::phys::{PhysAddr, PhysLayer, DEFAULT_WRITE_TIMEOUT};
@@ -254,7 +254,7 @@ impl OutstationApplication for ReentrantCallbacks {
         self.called.lock().unwrap().insert("event_cleared");
     }
 
-    async fn end_confirm(&mut self, _state: ClassCount) {
+    async fn end_confirm(&mut self, _state: BufferState) {
         self.touch_db("end_confirm");
     }
 

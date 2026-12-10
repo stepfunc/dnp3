@@ -174,8 +174,10 @@ impl OutstationApplication for Application {
         indices: PointIndices,
         class: Option<EventClass>,
     ) {
+        let Some(point_type) = ffi_point_type(point_type) else {
+            return;
+        };
         let point_class = event_class(class);
-        let point_type = point_type.into();
         match indices {
             PointIndices::All => {
                 ffi::OutstationApplication::assign_class_all(&self.app, point_type, point_class)
@@ -289,7 +291,7 @@ impl OutstationApplication for Application {
         ffi::OutstationApplication::event_cleared(&self.app, id);
     }
 
-    fn end_confirm(&mut self, remaining: ClassCount) -> impl Future<Output = ()> {
+    fn end_confirm(&mut self, remaining: BufferState) -> impl Future<Output = ()> {
         ffi::OutstationApplication::end_confirm(&self.app, remaining.into());
         ready(())
     }
@@ -803,17 +805,38 @@ fn event_class(class: Option<EventClass>) -> ffi::EventClass {
     }
 }
 
-impl From<PointType> for ffi::PointType {
-    fn from(value: PointType) -> Self {
-        match value {
-            PointType::BinaryInput => Self::BinaryInput,
-            PointType::DoubleBitBinaryInput => Self::DoubleBitBinaryInput,
-            PointType::BinaryOutputStatus => Self::BinaryOutputStatus,
-            PointType::Counter => Self::Counter,
-            PointType::FrozenCounter => Self::FrozenCounter,
-            PointType::AnalogInput => Self::AnalogInput,
-            PointType::AnalogOutputStatus => Self::AnalogOutputStatus,
-            PointType::OctetString => Self::OctetString,
+/// The binding's point type, if the bindings know the type: they add a type in the release that
+/// adds it to the library
+fn ffi_point_type(value: PointType) -> Option<ffi::PointType> {
+    let point_type = match value {
+        PointType::BinaryInput => ffi::PointType::BinaryInput,
+        PointType::DoubleBitBinaryInput => ffi::PointType::DoubleBitBinaryInput,
+        PointType::BinaryOutputStatus => ffi::PointType::BinaryOutputStatus,
+        PointType::Counter => ffi::PointType::Counter,
+        PointType::FrozenCounter => ffi::PointType::FrozenCounter,
+        PointType::AnalogInput => ffi::PointType::AnalogInput,
+        PointType::AnalogOutputStatus => ffi::PointType::AnalogOutputStatus,
+        PointType::OctetString => ffi::PointType::OctetString,
+        _ => return None,
+    };
+    Some(point_type)
+}
+
+impl From<BufferState> for ffi::BufferState {
+    fn from(value: BufferState) -> Self {
+        let count = |point_type| u32::try_from(value.events_of(point_type)).unwrap_or(u32::MAX);
+        Self {
+            classes: value.classes().into(),
+            types: ffi::TypeCount {
+                num_binary_input: count(PointType::BinaryInput),
+                num_double_bit_binary_input: count(PointType::DoubleBitBinaryInput),
+                num_binary_output_status: count(PointType::BinaryOutputStatus),
+                num_counter: count(PointType::Counter),
+                num_frozen_counter: count(PointType::FrozenCounter),
+                num_analog: count(PointType::AnalogInput),
+                num_analog_output_status: count(PointType::AnalogOutputStatus),
+                num_octet_string: count(PointType::OctetString),
+            },
         }
     }
 }

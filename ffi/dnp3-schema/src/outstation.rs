@@ -773,6 +773,69 @@ fn define_restart_delay(lib: &mut LibraryBuilder) -> BackTraced<UniversalStructH
     Ok(restart_delay)
 }
 
+fn define_buffer_state(
+    lib: &mut LibraryBuilder,
+    shared: &SharedDefinitions,
+) -> BackTraced<UniversalStructHandle> {
+    let type_count = lib.declare_universal_struct("type_count")?;
+    let type_count = lib
+        .define_universal_struct(type_count)?
+        .doc(doc("Number of events remaining in the buffer after a confirm, by type").details("The library builds this value and may add a field when it adds a type of point, so don't construct it yourself."))?
+        .add(
+            "num_binary_input",
+            Primitive::U32,
+            "Number of binary input events",
+        )?
+        .add(
+            "num_double_bit_binary_input",
+            Primitive::U32,
+            "Number of double-bit binary input events",
+        )?
+        .add(
+            "num_binary_output_status",
+            Primitive::U32,
+            "Number of binary output status events",
+        )?
+        .add("num_counter", Primitive::U32, "Number of counter events")?
+        .add(
+            "num_frozen_counter",
+            Primitive::U32,
+            "Number of frozen counter events",
+        )?
+        .add(
+            "num_analog",
+            Primitive::U32,
+            "Number of analog input events",
+        )?
+        .add(
+            "num_analog_output_status",
+            Primitive::U32,
+            "Number of analog output status events",
+        )?
+        .add(
+            "num_octet_string",
+            Primitive::U32,
+            "Number of octet string events",
+        )?
+        .end_fields()?
+        .build()?;
+
+    let buffer_state = lib.declare_universal_struct("buffer_state")?;
+    let buffer_state = lib
+        .define_universal_struct(buffer_state)?
+        .doc(doc("Number of events remaining in the buffer after a confirm").details("The library builds this value and may add fields to it, so don't construct it yourself."))?
+        .add(
+            "classes",
+            shared.class_count.clone(),
+            "Number of events by class",
+        )?
+        .add("types", type_count, "Number of events by type")?
+        .end_fields()?
+        .build()?;
+
+    Ok(buffer_state)
+}
+
 fn define_outstation_application(
     lib: &mut LibraryBuilder,
     shared: &SharedDefinitions,
@@ -812,8 +875,10 @@ fn define_outstation_application(
             "octet_string",
             "Octet strings (group 110), whose events are group 111",
         )?
-        .doc("A type of static point whose events an ASSIGN_CLASS request assigns to a class")?
+        .doc("A type of static point that has events")?
         .build()?;
+
+    let buffer_state = define_buffer_state(lib, shared)?;
 
     let write_time_result = lib.define_enum("write_time_result")?
         .push("ok", "The write time operation succeeded.")?
@@ -1058,7 +1123,7 @@ fn define_outstation_application(
         .end_callback()?
         // end CONFIRM
         .begin_callback("end_confirm", doc(" Called when all relevant events have been cleared"))?
-        .param("remaining", shared.class_count.clone(), "Number of events remaining in the buffer for each class")?
+        .param("state", buffer_state, "Number of events remaining in the buffer, by class and by type")?
         .returns_nothing_by_default()?
         .end_callback()?
         .build_async()?;

@@ -19,6 +19,7 @@ use crate::link::header::BroadcastConfirmMode;
 use crate::outstation::database::*;
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::BroadcastAction;
+use crate::outstation::PointType;
 use crate::util::test_support::named_case;
 
 /// the default confirm timeout
@@ -155,7 +156,7 @@ fn events_of_one_update_are_sent_in_a_series_and_cleared_by_the_confirm_of_each_
         harness.confirm_unsolicited(
             seq,
             cleared..next,
-            buffer_state(remaining, EventClass::Class1),
+            buffer_state(remaining, EventClass::Class1, PointType::AnalogInput),
         );
 
         cleared = next;
@@ -210,7 +211,7 @@ fn overflow_in_the_unsolicited_confirm_wait_is_reported_until_a_confirm_leaves_r
 
     // the second overflow evicted the event the response carried, so its confirm clears nothing,
     // and a new response carries the event left
-    harness.confirm_unsolicited(1, 0..0, class_1_events(1));
+    harness.confirm_unsolicited(1, 0..0, class_1_binaries(1));
     harness.expect_response(&overflow_response(2));
     harness.check_events(&[Event::EnterUnsolicitedConfirmWait(2)]);
     harness.confirm_unsolicited(2, 3..4, empty_buffer_state());

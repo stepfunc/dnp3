@@ -16,7 +16,8 @@ use crate::outstation::database::{
     Add, BinaryInputConfig, Database, DatabaseConfig, EventBufferConfig, EventClass, Update,
     UpdateOptions,
 };
-use crate::outstation::ClassCount;
+use crate::outstation::tests::harness::Remaining;
+use crate::outstation::{ClassCount, PointType};
 
 /// The library's default configuration of the harness outstation
 pub(crate) fn get_library_default_config() -> OutstationConfig {
@@ -82,22 +83,18 @@ pub(crate) fn add_binaries(db: &mut Database, count: u16, events: u16) {
 }
 
 /// a buffer with no events
-pub(crate) fn empty_buffer_state() -> ClassCount {
-    ClassCount::default()
+pub(crate) fn empty_buffer_state() -> Remaining {
+    Remaining::new(ClassCount::default(), |_| 0)
 }
 
-/// a buffer with `count` events of `class`
-pub(crate) fn buffer_state(count: usize, class: EventClass) -> ClassCount {
-    let mut state = ClassCount::default();
-    *match class {
-        EventClass::Class1 => &mut state.num_class_1,
-        EventClass::Class2 => &mut state.num_class_2,
-        EventClass::Class3 => &mut state.num_class_3,
-    } = count;
-    state
+/// a buffer with `count` events of `point_type`, all in `class`
+pub(crate) fn buffer_state(count: usize, class: EventClass, point_type: PointType) -> Remaining {
+    let mut classes = ClassCount::default();
+    *classes.get_mut(class) = count;
+    Remaining::new(classes, |t| if t == point_type { count } else { 0 })
 }
 
-/// a buffer with `count` class 1 events
-pub(crate) fn class_1_events(count: usize) -> ClassCount {
-    buffer_state(count, EventClass::Class1)
+/// a buffer with `count` class 1 binary input events
+pub(crate) fn class_1_binaries(count: usize) -> Remaining {
+    buffer_state(count, EventClass::Class1, PointType::BinaryInput)
 }
