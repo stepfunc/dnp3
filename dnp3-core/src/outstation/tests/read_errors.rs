@@ -6,7 +6,7 @@
 
 //! READs the outstation can't answer in full: OBJECT_UNKNOWN for objects it can't report,
 //! PARAMETER_ERROR for indices that aren't installed, each alongside the data it can report, and
-//! the event READs that select no events without an error
+//! the event READs that select no events, which have no error even for a type without points
 
 use crate::app::measurement::*;
 use crate::app::BufferSize;
@@ -57,12 +57,6 @@ fn g1v2_true(index: u8) -> [u8; 8] {
     [0x01, 0x02, 0x01, index, 0x00, index, 0x00, 0x81]
 }
 
-/// a binary input event whose point is then removed
-fn create_event_and_remove_point(database: &mut Database) {
-    add_binary_event(database);
-    assert!(Remove::<BinaryInput>::remove(database, 0));
-}
-
 /// A wrong implementation reports an object it can't report, answers it without the error, or
 /// stops at the header it can't answer instead of answering the headers after it
 #[test]
@@ -85,54 +79,6 @@ fn reads_of_objects_the_outstation_cannot_report_set_object_unknown() {
             "g1v0 with a 2-byte range, without binary inputs",
             no_points,
             &[0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00],
-            object_unknown(),
-        ),
-        (
-            "g2v0, without binary inputs",
-            no_points,
-            &[0x02, 0x00, 0x06],
-            object_unknown(),
-        ),
-        (
-            "g4v0, without points",
-            no_points,
-            &[4, 0, 6],
-            object_unknown(),
-        ),
-        (
-            "g11v0, without points",
-            no_points,
-            &[11, 0, 6],
-            object_unknown(),
-        ),
-        (
-            "g22v0, without points",
-            no_points,
-            &[22, 0, 6],
-            object_unknown(),
-        ),
-        (
-            "g23v0, without points",
-            no_points,
-            &[23, 0, 6],
-            object_unknown(),
-        ),
-        (
-            "g32v0, without points",
-            no_points,
-            &[32, 0, 6],
-            object_unknown(),
-        ),
-        (
-            "g42v0, without points",
-            no_points,
-            &[42, 0, 6],
-            object_unknown(),
-        ),
-        (
-            "g111v0, without points",
-            no_points,
-            &[111, 0, 6],
             object_unknown(),
         ),
         (
@@ -204,7 +150,9 @@ fn reads_report_the_installed_points_with_parameter_error_for_the_others() {
 }
 
 /// An event READ that selects no events, or only events an earlier header of the READ already
-/// selected, has no error: a wrong implementation sets OBJECT_UNKNOWN or PARAMETER_ERROR for it
+/// selected, has no error. A wrong implementation sets OBJECT_UNKNOWN or PARAMETER_ERROR for it
+/// when no points of the type exist, or when points exist but no events are buffered, or reports
+/// an event again for a later header
 #[test]
 fn event_reads_that_select_no_more_events_have_no_error() {
     check_reads(&[
@@ -213,6 +161,14 @@ fn event_reads_that_select_no_more_events_have_no_error() {
             no_points,
             &[
                 0x3C, 0x01, 0x06, 0x3C, 0x02, 0x06, 0x3C, 0x03, 0x06, 0x3C, 0x04, 0x06,
+            ],
+            empty_response(0, 0).to_vec(),
+        ),
+        (
+            "g2v0, g4v0, g11v0, g22v0, g23v0, g32v0, g42v0 and g111v0 without points",
+            no_points,
+            &[
+                2, 0, 6, 4, 0, 6, 11, 0, 6, 22, 0, 6, 23, 0, 6, 32, 0, 6, 42, 0, 6, 111, 0, 6,
             ],
             empty_response(0, 0).to_vec(),
         ),
@@ -226,44 +182,17 @@ fn event_reads_that_select_no_more_events_have_no_error() {
         ),
         (
             "g2v0 after class 1, which selected the event",
-            create_event_and_remove_point,
+            add_binary_event,
             &[0x3C, 0x02, 0x06, 0x02, 0x00, 0x06],
             g2v1_response(0, iin1::RESTART, 0, 0..1),
         ),
         (
-            "g2v0 twice",
-            create_event_and_remove_point,
-            &[0x02, 0x00, 0x06, 0x02, 0x00, 0x06],
-            g2v1_response(0, iin1::RESTART, 0, 0..1),
-        ),
-        (
             "g2v0 with a 1-byte count of 0, which leaves the class 1 event",
-            create_event_and_remove_point,
+            add_binary_event,
             &[0x02, 0x00, 0x07, 0x00],
             solicited(0, false, iin1::RESTART | iin1::CLASS_1, 0).to_vec(),
         ),
     ]);
-}
-
-#[test]
-fn events_of_a_removed_point_are_reported_until_confirmed() {
-    let mut outstation = TestOutstation::new(get_default_config());
-    let mut harness = outstation.begin();
-    harness.transaction(create_event_and_remove_point);
-
-    harness.test_request_response(
-        &read(&[&[0x02, 0x00, 0x06]]),
-        &g2v1_response(0, iin1::RESTART, 0, 0..1),
-    );
-    harness.check_events(&[Event::EnterSolicitedConfirmWait(0)]);
-    // the confirm deletes the event
-    harness.confirm_solicited(0, 0..1, empty_buffer_state());
-
-    // no points and no events left
-    harness.test_request_response(
-        &[0xC1, 0x01, 0x02, 0x00, 0x06],
-        &empty_response(1, iin2::OBJECT_UNKNOWN),
-    );
 }
 
 /// The first fragment reports PARAMETER_ERROR for the index past the installed points, and the

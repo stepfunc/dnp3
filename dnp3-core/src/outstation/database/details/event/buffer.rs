@@ -101,7 +101,7 @@ mod records {
 
     use super::super::list::VecList;
     use super::super::writer::EventWriter;
-    use super::{decrement, increment, Event, EventType};
+    use super::{decrement, increment, Event};
     use crate::app::EventClasses;
     use crate::outstation::database::details::{Visits, WriteProgress};
     use crate::outstation::database::{EventBufferConfig, EventClass};
@@ -147,40 +147,11 @@ mod records {
         }
     }
 
-    /// The number of buffered events of each type
-    #[derive(Copy, Clone, Default)]
-    struct TypeCount {
-        binary: usize,
-        double_bit_binary: usize,
-        binary_output_status: usize,
-        counter: usize,
-        frozen_counter: usize,
-        analog: usize,
-        analog_output_status: usize,
-        octet_string: usize,
-    }
-
-    impl TypeCount {
-        fn get_mut(&mut self, event_type: EventType) -> &mut usize {
-            match event_type {
-                EventType::Binary => &mut self.binary,
-                EventType::DoubleBitBinary => &mut self.double_bit_binary,
-                EventType::BinaryOutputStatus => &mut self.binary_output_status,
-                EventType::Counter => &mut self.counter,
-                EventType::FrozenCounter => &mut self.frozen_counter,
-                EventType::Analog => &mut self.analog,
-                EventType::AnalogOutputStatus => &mut self.analog_output_status,
-                EventType::OctetString => &mut self.octet_string,
-            }
-        }
-    }
-
     pub(super) struct Events {
         list: VecList<EventRecord>,
         // the most records each class holds
         config: EventBufferConfig,
         total: ClassCount,
-        types: TypeCount,
         // records in the Written state
         written: ClassCount,
     }
@@ -191,18 +162,12 @@ mod records {
                 list: VecList::new(config.capacity()),
                 config,
                 total: ClassCount::default(),
-                types: TypeCount::default(),
                 written: ClassCount::default(),
             }
         }
 
         pub(super) fn total(&self) -> ClassCount {
             self.total
-        }
-
-        pub(super) fn has_events(&self, event_type: EventType) -> bool {
-            let mut types = self.types;
-            *types.get_mut(event_type) > 0
         }
 
         /// the most records the class holds
@@ -239,10 +204,8 @@ mod records {
         /// classes can't fill the list. If the list were full anyway, the record would be dropped
         /// and the counts left as they are, still matching the list.
         pub(super) fn push(&mut self, record: EventRecord) {
-            let event_type = record.event.event_type();
             let class = record.class;
             if self.list.add(record) {
-                increment(self.types.get_mut(event_type));
                 increment(self.total.get_mut(class));
             }
         }
@@ -251,7 +214,7 @@ mod records {
         #[cold]
         pub(super) fn remove_oldest(&mut self, class: EventClass) -> Option<u64> {
             let record = self.list.remove_first(|r| r.class == class)?;
-            Self::uncount(&mut self.total, &mut self.types, &mut self.written, &record);
+            Self::uncount(&mut self.total, &mut self.written, &record);
             Some(record.id)
         }
 
@@ -262,10 +225,9 @@ mod records {
             R: FnMut(&EventRecord),
         {
             let total = &mut self.total;
-            let types = &mut self.types;
             let written = &mut self.written;
             self.list.remove_all(predicate, |record| {
-                Self::uncount(total, types, written, record);
+                Self::uncount(total, written, record);
                 removed(record);
             });
         }
@@ -342,13 +304,7 @@ mod records {
             record.state = state;
         }
 
-        fn uncount(
-            total: &mut ClassCount,
-            types: &mut TypeCount,
-            written: &mut ClassCount,
-            record: &EventRecord,
-        ) {
-            decrement(types.get_mut(record.event.event_type()));
+        fn uncount(total: &mut ClassCount, written: &mut ClassCount, record: &EventRecord) {
             decrement(total.get_mut(record.class));
             if record.state == EventState::Written {
                 decrement(written.get_mut(record.class));
@@ -537,14 +493,6 @@ impl EventBuffer {
             }
             None => Ok(id),
         }
-    }
-
-    /// true if the buffer holds at least one event of the type, whatever its state
-    pub(crate) fn has_events<T>(&self) -> bool
-    where
-        T: Family,
-    {
-        self.events.has_events(T::EVENT_TYPE)
     }
 
     /// the number of events the buffer can hold, in every class

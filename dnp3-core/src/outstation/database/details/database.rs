@@ -188,11 +188,11 @@ impl Database {
         }
     }
 
-    /// Select the events of a type, with IIN2.1 if the type has no points (TB2016-001)
+    /// Select the events of a type
     ///
-    /// Events buffered for points that have since been removed are still reported,
-    /// without an error. This is independent of how many events the header selected,
-    /// because an earlier header in the same request may have selected them already.
+    /// Selecting nothing isn't an error, even when the type has no points: every event type is
+    /// supported, and IIN2.1's "no points installed" rule (TB2016-001) is for static objects,
+    /// while 3.1r1 8.14.2 and 8.17.2 expect a null response from a device without the inputs.
     fn select_events_by_type<T>(
         &mut self,
         variation: Option<T::EventVariation>,
@@ -202,12 +202,7 @@ impl Database {
         T: Family,
     {
         let (_count, visits) = self.event_buffer.select_by_type::<T>(variation, limit);
-        let iin2 = if !self.static_db.has_points::<T>() && !self.event_buffer.has_events::<T>() {
-            Iin2::OBJECT_UNKNOWN
-        } else {
-            Iin2::default()
-        };
-        (iin2, visits)
+        (Iin2::default(), visits)
     }
 
     pub(crate) fn discard_unselected_events(&mut self, classes: EventClasses) -> ClassCount {

@@ -699,7 +699,7 @@ impl StaticDatabase {
     }
 
     /// true if at least one point of the type is installed
-    pub(crate) fn has_points<T>(&self) -> bool
+    fn has_points<T>(&self) -> bool
     where
         T: Family,
     {

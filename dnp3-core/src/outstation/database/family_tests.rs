@@ -756,11 +756,14 @@ fn each_type_has_its_own_points() {
             }
         });
 
-        // READs of the other types have no points or events to report
+        // READs of the other types have no points or events to report: a static READ of a type
+        // without points is an error, an event READ selects nothing
         for (other, f) in FAMILIES.iter().enumerate() {
             let expected = unknown_unless(other == added);
             assert_eq!(read(&mut handle, &[f.static_group, 0, 0x06]).0, expected);
-            assert_eq!(read(&mut handle, &[f.event_group, 0, 0x06]).0, expected);
+            let (iin2, objects) = read(&mut handle, &[f.event_group, 0, 0x06]);
+            assert_eq!(iin2, NONE);
+            assert_eq!(objects.first(), (other == added).then_some(&f.event_group));
         }
 
         handle.with_database(|db| {

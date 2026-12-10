@@ -9,13 +9,13 @@
 //! `behaves_like_a_list_with_per_class_limits` checks the buffer against a list of records in
 //! insertion order, each with its type, class and state (unselected, selected or written), and
 //! per-class limits that evict the oldest record of the class, whatever its type and state. After
-//! every generated op, the buffer's class counts, unwritten classes, overflow flag and per-type
-//! presence must match the model's, and so must the op's result: an insert's id, its eviction
-//! (`Overflow { created, discarded }`) or `ClassMaxIsZero`; selection counts and the records
-//! each selection visits (all of them, or through the record after the one that reaches its
-//! limit, which READ budgets count); the written count, progress and bytes; the cleared ids in
-//! order and the class counts a clear returns; and discard counts. A final reset, select, write
-//! and clear must leave both empty.
+//! every generated op, the buffer's class counts, unwritten classes and overflow flag must match
+//! the model's, and so must the op's result: an insert's id, its eviction (`Overflow { created,
+//! discarded }`) or `ClassMaxIsZero`; selection counts and the records each selection visits (all
+//! of them, or through the record after the one that reaches its limit, which READ budgets
+//! count); the written count, progress and bytes; the cleared ids in order and the class counts a
+//! clear returns; and discard counts. A final reset, select, write and clear must leave both
+//! empty.
 //!
 //! The oracle is independent: the model writes the bytes itself, a header for each run of one
 //! group and variation and then a 2-byte index and the data for each event, with a timestamp
@@ -202,19 +202,6 @@ impl Kind {
                 limit,
             ),
             Kind::OctetString => buffer.select_by_type::<OctetString>(None, limit),
-        }
-    }
-
-    fn has_events(self, buffer: &EventBuffer) -> bool {
-        match self {
-            Kind::Binary => buffer.has_events::<BinaryInput>(),
-            Kind::DoubleBitBinary => buffer.has_events::<DoubleBitBinaryInput>(),
-            Kind::BinaryOutputStatus => buffer.has_events::<BinaryOutputStatus>(),
-            Kind::Counter => buffer.has_events::<Counter>(),
-            Kind::FrozenCounter => buffer.has_events::<FrozenCounter>(),
-            Kind::Analog => buffer.has_events::<AnalogInput>(),
-            Kind::AnalogOutputStatus => buffer.has_events::<AnalogOutputStatus>(),
-            Kind::OctetString => buffer.has_events::<OctetString>(),
         }
     }
 }
@@ -489,10 +476,6 @@ impl Model {
         assert_eq!(buffer.class_count(), self.class_count());
         assert_eq!(buffer.unwritten_classes(), self.unwritten_classes());
         assert_eq!(buffer.is_overflown(), self.overflown);
-        for kind in KINDS {
-            let has_events = self.records.iter().any(|r| r.kind == kind);
-            assert_eq!(kind.has_events(buffer), has_events, "{kind:?}");
-        }
     }
 
     fn apply(&mut self, buffer: &mut EventBuffer, op: Op) {
