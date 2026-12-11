@@ -259,6 +259,8 @@ pub unsafe fn outstation_server_start_outstation(
         .ok_or(ffi::ParamError::NullParameter)?
         .into();
     let builder = Slot::take_from(builder)?;
+    // refused while the callbacks are still parameters, which drop after `state` releases the lock
+    dnp3::ffi::check_filter(configuring, &filter)?;
     let (builder, channel, handle) =
         builder.into_builder(application, information, control_handler)?;
 
