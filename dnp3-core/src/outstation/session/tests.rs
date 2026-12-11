@@ -41,11 +41,12 @@ use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::{BufferSize, FunctionCode, RequestHeader, Sequence, Timeout};
 use crate::driver::token::{Action, Input, Transmit};
 use crate::link::{test_data, EndpointAddress};
-use crate::outstation::config::OutstationConfig;
+use crate::outstation::config::{ChannelConfig, OutstationConfig};
 use crate::outstation::session::core::{Management, Outstation, Session};
 use crate::outstation::session::core_harness::{read_input, request_frames};
 use crate::outstation::session::state::ConfirmWaitInfo;
 use crate::outstation::traits::{OperateType, OutstationApplication, RestartDelay};
+use crate::outstation::OutstationSetup;
 use crate::transport::header as transport;
 use crate::transport::sequence::Sequence as TransportSequence;
 use crate::transport::FragmentAddr;
@@ -99,9 +100,25 @@ fn input_fragment(data: &[u8]) -> Request<'_> {
 fn base_config() -> OutstationConfig {
     let mut config = OutstationConfig::new(OUTSTATION, MASTER);
     config.unsolicited = false;
-    config.keep_alive = None;
     config.confirm_timeout = Timeout::from_secs(5).unwrap();
     config
+}
+
+/// A channel of the one outstation `config` describes, with no keep-alive, over `database`, whose
+/// timers start at `now`
+fn single<A: OutstationApplication, D: DatabaseAccess>(
+    config: &OutstationConfig,
+    transport: OutstationTransport,
+    database: D,
+    application: A,
+    now: MonotonicTime,
+) -> Outstation<A, D> {
+    let mut setup = OutstationSetup::new();
+    setup
+        .add_outstation(*config, database, application)
+        .unwrap();
+    let channel = ChannelConfig::default().keep_alive(None);
+    Outstation::new(&channel, setup, transport, now)
 }
 
 fn new_db() -> Database {
@@ -229,7 +246,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
     let mut db = new_db();
     add_class_1_binary_event(&mut db);
 
-    let mut core = Outstation::new(
+    let mut core = single(
         &config,
         OutstationTransport::stream(LinkErrorMode::Close),
         db,
@@ -257,7 +274,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
     assert_eq!(&first[..4], &[0xE0, 0x81, 0x80, 0x00]);
 
     // Confirm wait was not entered, and the Class 1 event is still written into the response.
-    assert_eq!(session.confirm_wait_info(), None);
+    assert_eq!(session.confirm_wait_info(OUTSTATION), None);
     assert_eq!(
         info.take(),
         vec![InfoEvent::RequestFromIdle(FunctionCode::Read, 0)]
@@ -265,6 +282,8 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
     assert!(
         !session
             .manage()
+            .database(OUTSTATION)
+            .unwrap()
             .with_database(|db| db.get_events_info())
             .unwritten_classes
             .class1
@@ -281,7 +300,7 @@ fn dropping_transmit_keeps_the_response_staged_and_sent_arms_confirm_deadline() 
     commit(tx, clock.now());
 
     assert_eq!(
-        session.confirm_wait_info(),
+        session.confirm_wait_info(OUTSTATION),
         Some(ConfirmWaitInfo::Solicited(Sequence::new(0)))
     );
     assert_eq!(info.take(), vec![InfoEvent::EnterSolWait(0)]);
@@ -340,7 +359,7 @@ fn fragment_from(source: FragmentAddr, data: &[u8]) -> Request<'_> {
 fn a_dropped_middle_frame_is_offered_again_and_only_the_last_frame_starts_the_confirm_wait() {
     let clock = TestClock::new();
     let info = RecordingInfo::default();
-    let mut core = Outstation::new(
+    let mut core = single(
         &base_config(),
         OutstationTransport::stream(LinkErrorMode::Close),
         three_frames_of_events(),
@@ -408,7 +427,7 @@ fn every_frame_of_a_solicited_response_goes_to_the_master_that_asked() {
     let clock = TestClock::new();
     let mut config = base_config();
     config.respond_to_any_master = true;
-    let mut core = Outstation::new(
+    let mut core = single(
         &config,
         OutstationTransport::stream(LinkErrorMode::Close),
         three_frames_of_events(),
@@ -445,7 +464,7 @@ fn a_session_after_a_dropped_one_drops_its_half_written_transmission_and_has_the
     config.unsolicited = true;
     let remote = udp_peer(4);
     let socket = remote.socket_addr().unwrap();
-    let mut core = Outstation::new(
+    let mut core = single(
         &config,
         OutstationTransport::bound_udp(LinkReadMode::Stream, socket),
         three_frames_of_events(),
@@ -513,7 +532,7 @@ fn multi_fragment_continuation_updates_confirm_wait() {
         }
     });
 
-    let mut core = Outstation::new(
+    let mut core = single(
         &config,
         OutstationTransport::stream(LinkErrorMode::Close),
         db,
@@ -528,14 +547,14 @@ fn multi_fragment_continuation_updates_confirm_wait() {
     let frag0 = send_expect_fragment(&mut session, &clock);
     assert_eq!(&frag0[..4], &[0xA0, 0x81, 0x82, 0x00]); // FIR=1, FIN=0, CON=1, seq=0, CLASS_1
     assert_eq!(
-        session.confirm_wait_info(),
+        session.confirm_wait_info(OUTSTATION),
         Some(ConfirmWaitInfo::Solicited(Sequence::new(0)))
     );
 
     // Confirm fragment 0 -> stages continuation fragment 1 (seq 1, FIN=1, CON=1) with updated ecsn.
     run_sync_input(&mut session, &clock, input_fragment(&[0xC0, 0x00]));
     assert_eq!(
-        session.confirm_wait_info(),
+        session.confirm_wait_info(OUTSTATION),
         Some(ConfirmWaitInfo::Solicited(Sequence::new(1)))
     );
 
@@ -547,7 +566,7 @@ fn multi_fragment_continuation_updates_confirm_wait() {
     // A duplicate Confirm(0) must be ignored (ecsn is already 1), not double-confirming fragment 0.
     run_sync_input(&mut session, &clock, input_fragment(&[0xC0, 0x00]));
     assert_eq!(
-        session.confirm_wait_info(),
+        session.confirm_wait_info(OUTSTATION),
         Some(ConfirmWaitInfo::Solicited(Sequence::new(1)))
     );
 
@@ -556,7 +575,7 @@ fn multi_fragment_continuation_updates_confirm_wait() {
     let resent = send_expect_fragment(&mut session, &clock);
     assert_eq!(resent, frag1);
     assert_eq!(
-        session.confirm_wait_info(),
+        session.confirm_wait_info(OUTSTATION),
         Some(ConfirmWaitInfo::Solicited(Sequence::new(1)))
     );
 }
@@ -576,7 +595,7 @@ fn static_final_continuation_fragment_does_not_hold_confirm_wait() {
         }
     });
 
-    let mut core = Outstation::new(
+    let mut core = single(
         &config,
         OutstationTransport::stream(LinkErrorMode::Close),
         owner,
@@ -596,11 +615,11 @@ fn static_final_continuation_fragment_does_not_hold_confirm_wait() {
 
     // Confirm fragment 0 -> stages final static fragment (FIR=0, FIN=1, CON=0, seq=1) with no wait.
     run_sync_input(&mut session, &clock, input_fragment(&[0xC0, 0x00]));
-    assert_eq!(session.confirm_wait_info(), None);
+    assert_eq!(session.confirm_wait_info(OUTSTATION), None);
 
     let frag1 = send_expect_fragment(&mut session, &clock);
     assert_eq!(&frag1[..4], &[0x41, 0x81, 0x80, 0x00]); // FIR=0, FIN=1, CON=0, seq=1
-    assert_eq!(session.confirm_wait_info(), None);
+    assert_eq!(session.confirm_wait_info(OUTSTATION), None);
     assert!(matches!(
         session.poll(clock.now()),
         Action::Wait { deadline: None, .. }
@@ -635,7 +654,7 @@ fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {
         .unwrap();
     });
 
-    let mut core = Outstation::new(
+    let mut core = single(
         &config,
         OutstationTransport::stream(LinkErrorMode::Close),
         db,
@@ -663,12 +682,14 @@ fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {
     let event_unsol = send_expect_fragment(&mut session, &clock);
     assert_eq!(&event_unsol[..4], &[0xF1, 0x82, 0x80, 0x00]);
     assert_eq!(
-        session.confirm_wait_info(),
+        session.confirm_wait_info(OUTSTATION),
         Some(ConfirmWaitInfo::Unsolicited(Sequence::new(1)))
     );
     assert!(
         !session
             .manage()
+            .database(OUTSTATION)
+            .unwrap()
             .with_database(|db| db.get_events_info())
             .unwritten_classes
             .class1
@@ -688,11 +709,13 @@ fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {
     assert!(
         !session
             .manage()
+            .database(OUTSTATION)
+            .unwrap()
             .with_database(|db| db.get_events_info())
             .unwritten_classes
             .class1
     );
-    assert_eq!(session.confirm_wait_info(), None);
+    assert_eq!(session.confirm_wait_info(OUTSTATION), None);
 
     // `poll` recovers, resets DB (restoring the Class 1 event), and stages a fresh
     // unsolicited response carrying the restored event (seq 2).
@@ -720,7 +743,7 @@ fn a_request_read_with_one_whose_handler_was_dropped_is_handed_over_after_the_re
         )
         .unwrap();
     });
-    let mut core = Outstation::new(
+    let mut core = single(
         &base_config(),
         OutstationTransport::stream(LinkErrorMode::Close),
         db,
@@ -793,7 +816,7 @@ fn control_request(seq: u8, function: FunctionCode) -> Vec<u8> {
 fn input_dropped_during_an_operate_clears_the_repeat_history() {
     let clock = TestClock::new();
     let app = StuckOperate::default();
-    let mut core = Outstation::new(
+    let mut core = single(
         &base_config(),
         OutstationTransport::stream(LinkErrorMode::Close),
         new_db(),
@@ -830,7 +853,7 @@ fn dropping_a_session_re_arms_an_event_sent_but_not_confirmed() {
     let clock = TestClock::new();
     let mut db = new_db();
     add_class_1_binary_event(&mut db);
-    let mut core = Outstation::new(
+    let mut core = single(
         &base_config(),
         OutstationTransport::stream(LinkErrorMode::Close),
         db,
@@ -840,6 +863,8 @@ fn dropping_a_session_re_arms_an_event_sent_but_not_confirmed() {
     let mut session = core.begin_session(None);
     let unwritten = |manage: &mut Management<'_, NullApplication, Database>| {
         manage
+            .database(OUTSTATION)
+            .unwrap()
             .with_database(|db| db.get_events_info())
             .unwritten_classes
             .class1
@@ -852,7 +877,7 @@ fn dropping_a_session_re_arms_an_event_sent_but_not_confirmed() {
     );
     send_expect_fragment(&mut session, &clock);
     assert_eq!(
-        session.confirm_wait_info(),
+        session.confirm_wait_info(OUTSTATION),
         Some(ConfirmWaitInfo::Solicited(Sequence::new(0)))
     );
     assert!(!unwritten(&mut session.manage()));
@@ -868,7 +893,7 @@ fn dropping_a_session_re_arms_an_event_sent_but_not_confirmed() {
 #[test]
 fn a_session_end_right_after_a_select_ends_its_selection() {
     let clock = TestClock::new();
-    let mut core = Outstation::new(
+    let mut core = single(
         &base_config(),
         OutstationTransport::stream(LinkErrorMode::Close),
         new_db(),
@@ -923,7 +948,7 @@ fn core_runs_a_borrowed_application_that_is_not_send() {
             restarts: restarts.clone(),
             log: &mut log,
         };
-        let mut core = Outstation::new(
+        let mut core = single(
             &base_config(),
             OutstationTransport::stream(LinkErrorMode::Close),
             new_db(),
@@ -944,7 +969,7 @@ const HANDLE_INPUT_FUTURE_BUDGET: usize = 2048;
 #[test]
 fn input_future_fits_its_budget() {
     let clock = TestClock::new();
-    let mut core = Outstation::new(
+    let mut core = single(
         &base_config(),
         OutstationTransport::stream(LinkErrorMode::Close),
         new_db(),

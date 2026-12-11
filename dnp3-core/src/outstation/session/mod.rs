@@ -6,9 +6,9 @@
 
 //! The sans-I/O outstation.
 //!
-//! [`Outstation`] owns all application-layer protocol state, response buffers, handler callbacks,
-//! the access to its database, the frames it sends and the frames it receives; it has no clock,
-//! so your I/O code passes the time.
+//! [`Outstation`] owns the outstations of a channel, each with its application-layer protocol
+//! state, response buffers, handler callbacks and the access to its database, and the frames they
+//! send and receive; it has no clock, so your I/O code passes the time.
 
 mod broadcast;
 mod context;
@@ -24,6 +24,7 @@ mod receive_tests;
 mod request;
 mod response;
 mod state;
+mod station;
 #[cfg(test)]
 mod tests;
 mod unsolicited;

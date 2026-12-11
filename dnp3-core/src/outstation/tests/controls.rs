@@ -12,7 +12,7 @@ use crate::app::control::{
 };
 use crate::app::{BufferSize, FunctionCode};
 use crate::link::header::BroadcastConfirmMode;
-use crate::outstation::config::OutstationConfig;
+use crate::outstation::config::{ChannelConfig, OutstationConfig};
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::{BroadcastAction, OperateType};
 
@@ -286,14 +286,16 @@ fn control_limits_hold_past_65535_controls_in_a_request() {
         named_case(case.name, || {
             let responds = case.function != FunctionCode::DirectOperateNoResponse;
             let mut config = get_default_config();
-            config.rx_buffer_size = BufferSize::new(400_000).unwrap();
             // only a response echoes the controls; a no-ack keeps the default transmit buffers,
             // so its request is admitted by the receive buffer alone
             if responds {
                 config.solicited_buffer_size = BufferSize::new(400_000).unwrap();
             }
             config.max_controls_per_request = case.limit;
-            let mut outstation = TestOutstation::new(config);
+            let mut outstation = TestOutstation::new(ChannelOfOne {
+                channel: ChannelConfig::default().rx_buffer_size(BufferSize::new(400_000).unwrap()),
+                outstation: config,
+            });
             let mut harness = outstation.begin();
 
             harness.send_and_process(&request_with_65546_controls(0, case.function));

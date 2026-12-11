@@ -115,6 +115,7 @@ fn link_frame(header: LinkHeader, payload: Option<Payload>, buffer: &mut [u8]) {
 #[no_panic::no_panic]
 fn transport_frames(
     formatter: &mut FrameFormatter,
+    source: EndpointAddress,
     destination: FragmentAddr,
     fragment: &[u8],
     steps: &[u8],
@@ -125,7 +126,7 @@ fn transport_frames(
     };
     let mut tx = Transmission::START;
     for step in steps {
-        offer(formatter, &mut tx, fragment);
+        offer(formatter, &mut tx, source, fragment);
         match step % 4 {
             // a written last frame ends the transmission, and the fragment goes out again
             0 => tx = tx.written().unwrap_or(Transmission::START),
@@ -141,6 +142,7 @@ fn transport_frames(
     offer(
         formatter,
         &mut tx,
+        source,
         Outbound::LinkStatusRequest { destination },
     );
     used(tx.written());
@@ -148,8 +150,13 @@ fn transport_frames(
 
 /// have the next frame of `outbound` ready, and hand it and everything it logs to the optimizer
 /// as used
-fn offer(formatter: &mut FrameFormatter, tx: &mut Transmission, outbound: Outbound) {
-    let Ok((len, formatted)) = formatter.format(tx, outbound) else {
+fn offer(
+    formatter: &mut FrameFormatter,
+    tx: &mut Transmission,
+    source: EndpointAddress,
+    outbound: Outbound,
+) {
+    let Ok((len, formatted)) = formatter.format(tx, source, outbound) else {
         return;
     };
     match formatted {
@@ -251,12 +258,10 @@ fn link_header(source: &mut Source) -> LinkHeader {
 }
 
 fn link_role(source: &mut Source) -> LinkRole {
-    match source.u8() % 3 {
-        0 => LinkRole::Master,
-        1 => LinkRole::Outstation {
-            self_address: false,
-        },
-        _ => LinkRole::Outstation { self_address: true },
+    if source.bool() {
+        LinkRole::Master
+    } else {
+        LinkRole::Outstation
     }
 }
 
@@ -503,16 +508,17 @@ fn encoders(source: &mut Source) {
         .map(|(transport, data)| Payload::new(*transport, data));
     link_frame(header, payload, &mut source.buffer());
 
-    let mut formatter = FrameFormatter::new(link_role(source), EndpointAddress::raw(source.u16()));
+    let mut formatter = FrameFormatter::new(link_role(source));
     // enough fragments for the sequence number to wrap
     for _ in 0..source.u8() {
+        let local = EndpointAddress::raw(source.u16());
         let destination = FragmentAddr {
             link: EndpointAddress::raw(source.u16()),
             phys: phys_addr(source.u8()),
         };
         let fragment = source.bytes();
         let steps = source.bytes();
-        transport_frames(&mut formatter, destination, &fragment, &steps);
+        transport_frames(&mut formatter, local, destination, &fragment, &steps);
     }
 
     let control = AppControlField::from(source.u8());

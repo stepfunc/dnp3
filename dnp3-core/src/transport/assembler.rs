@@ -175,7 +175,7 @@ impl Assembler {
             self.state = State::Idle;
         }
 
-        if info.broadcast.is_some() {
+        if info.destination.broadcast().is_some() {
             if header.fir && header.fin {
                 self.append(0, info, header, data, &mut discard);
             } else {
@@ -272,7 +272,7 @@ impl Assembler {
                 phys: info.phys_addr,
             };
             State::Complete {
-                info: FragmentInfo::new(addr, info.broadcast),
+                info: FragmentInfo::new(addr, info.destination),
                 len,
             }
         };
@@ -294,15 +294,18 @@ impl Assembler {
 mod tests {
     use super::*;
     use crate::driver::PhysAddr;
-    use crate::link::header::{BroadcastConfirmMode, FrameType};
+    use crate::link::header::{BroadcastConfirmMode, Destination, FrameType};
     use crate::link::EndpointAddress;
 
     const MAX: usize = 8;
 
+    /// the station the segments go to, unless they're broadcast
+    const STATION: EndpointAddress = EndpointAddress::raw(1024);
+
     fn from(source: u16) -> FrameInfo {
         FrameInfo::new(
             EndpointAddress::raw(source),
-            None,
+            Destination::Station(STATION),
             FrameType::Data,
             PhysAddr::NONE,
         )
@@ -315,7 +318,7 @@ mod tests {
     fn broadcast() -> FrameInfo {
         FrameInfo::new(
             EndpointAddress::raw(1),
-            Some(BroadcastConfirmMode::Mandatory),
+            Destination::Broadcast(BroadcastConfirmMode::Mandatory),
             FrameType::Data,
             PhysAddr::NONE,
         )
@@ -672,8 +675,8 @@ mod tests {
     ///
     /// A case is 1-8 plans, each a valid series of 1-5 segments of up to 4 bytes (or a total forced
     /// to 0, the 8-byte maximum or one past it; the sequence number often wraps), one perturbation
-    /// (repeat, changed repeat, drop, skipped sequence number, other source or address, truncate,
-    /// insert, interrupt) and a peek, pop or reset tail. Changed repeats are weighted, and most
+    /// (repeat, changed repeat, drop, skipped sequence number, other source, station or address,
+    /// truncate, insert, interrupt) and a peek, pop or reset tail. Changed repeats are weighted, and most
     /// segments carry data, so that the row 9 cases a repeat must tell apart (the same header and
     /// length with other bytes, a shorter matching suffix) come up in most runs alongside the
     /// empty-segment cases. Known gap: a series conflicting only in broadcast mode is unreachable,
@@ -713,7 +716,7 @@ mod tests {
         struct Completed {
             source: EndpointAddress,
             phys: PhysAddr,
-            broadcast: Option<BroadcastConfirmMode>,
+            destination: Destination,
             data: Vec<u8>,
         }
 
@@ -722,7 +725,7 @@ mod tests {
                 Self {
                     source: fragment.info.addr.link,
                     phys: fragment.info.addr.phys,
-                    broadcast: fragment.info.broadcast,
+                    destination: fragment.info.destination,
                     data: fragment.data.to_vec(),
                 }
             }
@@ -807,7 +810,7 @@ mod tests {
                     }
                 }
 
-                let broadcast = segment.info.broadcast.is_some();
+                let broadcast = segment.info.destination.broadcast().is_some();
                 match series {
                     _ if broadcast && segment.fir && segment.fin => {
                         self.append(Vec::new(), segment, &mut discards)
@@ -884,7 +887,7 @@ mod tests {
                     State::Completed(Completed {
                         source: segment.info.source,
                         phys: segment.info.phys_addr,
-                        broadcast: segment.info.broadcast,
+                        destination: segment.info.destination,
                         data: bytes,
                     })
                 };
@@ -1073,8 +1076,15 @@ mod tests {
 
         fn infos() -> Vec<FrameInfo> {
             let mut optional = broadcast();
-            optional.broadcast = Some(BroadcastConfirmMode::Optional);
-            vec![info(), from(2), udp(), broadcast(), optional]
+            optional.destination = Destination::Broadcast(BroadcastConfirmMode::Optional);
+            vec![
+                info(),
+                from(2),
+                udp(),
+                other_station(),
+                broadcast(),
+                optional,
+            ]
         }
 
         fn frame_info() -> impl Strategy<Value = FrameInfo> {
@@ -1190,7 +1200,7 @@ mod tests {
             Some(Completed {
                 source: info.source,
                 phys: info.phys_addr,
-                broadcast: info.broadcast,
+                destination: info.destination,
                 data: data.to_vec(),
             })
         }
@@ -1339,6 +1349,13 @@ mod tests {
             udp
         }
 
+        /// from the same master to another station of the same channel
+        fn other_station() -> FrameInfo {
+            let mut other = info();
+            other.destination = Destination::Station(EndpointAddress::raw(1025));
+            other
+        }
+
         #[test]
         fn repeated_final_segment_after_the_fragment_is_taken_is_discarded() {
             follows(&[
@@ -1388,6 +1405,20 @@ mod tests {
             follows(&[
                 (first(0, &[1]), INCOMPLETE),
                 (seg(udp(), false, true, 1, &[2]), conflict(udp())),
+                (last(1, &[3]), no_series()),
+                (Op::Pop, POPPED_NOTHING),
+            ]);
+        }
+
+        // catches the requests of two stations merged into one fragment
+        #[test]
+        fn segment_to_another_station_abandons_the_series() {
+            follows(&[
+                (first(0, &[1]), INCOMPLETE),
+                (
+                    seg(other_station(), false, true, 1, &[2]),
+                    conflict(other_station()),
+                ),
                 (last(1, &[3]), no_series()),
                 (Op::Pop, POPPED_NOTHING),
             ]);

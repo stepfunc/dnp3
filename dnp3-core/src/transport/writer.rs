@@ -143,8 +143,8 @@ pub(crate) enum Formatted<'a> {
     HeaderOnly(LinkHeader),
 }
 
-/// Formats the spans of link frames that carry a fragment, or a link status request, into its
-/// buffer, one span at a time
+/// Formats the spans of link frames that carry a fragment, or a link status request, from the
+/// source each is given, into its buffer, one span at a time
 ///
 /// A span is formatted once, taking the next transport sequence number for each data frame it
 /// holds, and offered unchanged until it's written. So a write that is interrupted and repeated
@@ -154,36 +154,35 @@ pub(crate) enum Formatted<'a> {
 /// It keeps nothing about a transmission: [`Transmission`] says where one has got.
 pub(crate) struct FrameFormatter {
     role: LinkRole,
-    local: EndpointAddress,
     seq: Sequence,
     buffer: [u8; MAX_LINK_FRAME_LENGTH],
 }
 
 impl FrameFormatter {
-    pub(crate) fn new(role: LinkRole, local: EndpointAddress) -> Self {
+    pub(crate) fn new(role: LinkRole) -> Self {
         Self {
             role,
-            local,
             seq: Sequence::default(),
             buffer: [0; MAX_LINK_FRAME_LENGTH],
         }
     }
 
-    /// Have the next span of `outbound` ready to write, logging at `level` what that formats, and
-    /// return its length
+    /// Have the next span of `outbound` from `source` ready to write, logging at `level` what
+    /// that formats, and return its length
     ///
     /// The fragment is logged when its first span is formatted. A span offered again isn't logged
     /// again.
     pub(crate) fn prepare(
         &mut self,
         tx: &mut Transmission,
+        source: EndpointAddress,
         outbound: Outbound<'_>,
         level: DecodeLevel,
     ) -> Result<NonZeroU16, LinkFault> {
         if let (Transmission::START, Outbound::Fragment { bytes, .. }) = (*tx, outbound) {
             log_fragment(level.application, bytes);
         }
-        let (len, formatted) = self.format(tx, outbound)?;
+        let (len, formatted) = self.format(tx, source, outbound)?;
         match formatted {
             None => {}
             Some(Formatted::Segment {
@@ -204,11 +203,12 @@ impl FrameFormatter {
         Ok(len)
     }
 
-    /// Have the next span of `outbound` ready to write unless `tx` says one is, returning its
-    /// length and what was formatted, if anything
+    /// Have the next span of `outbound` from `source` ready to write unless `tx` says one is,
+    /// returning its length and what was formatted, if anything
     pub(crate) fn format<'a>(
         &mut self,
         tx: &mut Transmission,
+        source: EndpointAddress,
         outbound: Outbound<'a>,
     ) -> Result<(NonZeroU16, Option<Formatted<'a>>), LinkFault> {
         let offset = match *tx {
@@ -217,14 +217,11 @@ impl FrameFormatter {
         };
         let (len, next, formatted) = match outbound {
             Outbound::Fragment { destination, bytes } => {
-                self.format_segment(destination.link, bytes, offset)?
+                self.format_segment(source, destination.link, bytes, offset)?
             }
             Outbound::LinkStatusRequest { destination } => {
-                let header = LinkHeader::request_link_status(
-                    self.role.dir_bit(),
-                    destination.link,
-                    self.local,
-                );
+                let header =
+                    LinkHeader::request_link_status(self.role.dir_bit(), destination.link, source);
                 let mut writer = WriteCursor::new(&mut self.buffer);
                 let len = frame_len(format_header_only(header, &mut writer)?.frame)?;
                 (len, None, Formatted::HeaderOnly(header))
@@ -238,6 +235,7 @@ impl FrameFormatter {
     /// length and where the fragment continues
     fn format_segment<'a>(
         &mut self,
+        source: EndpointAddress,
         destination: EndpointAddress,
         fragment: &'a [u8],
         offset: usize,
@@ -255,7 +253,7 @@ impl FrameFormatter {
         let mut writer = WriteCursor::new(&mut self.buffer);
         let (header, data) = format_segment(
             self.role,
-            self.local,
+            source,
             destination,
             &mut self.seq,
             position,

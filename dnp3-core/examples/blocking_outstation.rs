@@ -33,7 +33,8 @@ use dnp3_core::outstation::database::{
     EventClass, Update, UpdateOptions,
 };
 use dnp3_core::outstation::{
-    Outstation, OutstationApplication, OutstationConfig, OutstationTransport, Session,
+    ChannelConfig, Outstation, OutstationApplication, OutstationConfig, OutstationSetup,
+    OutstationTransport, Session,
 };
 
 /// The application: every callback has a default, which suits this example
@@ -50,20 +51,20 @@ const UPDATE_PERIOD: Duration = Duration::from_secs(1);
 
 fn main() -> Result<(), Box<dyn Error>> {
     // unsolicited responses let the master enable them, so a change goes out without a poll
-    let config = OutstationConfig::new(
-        EndpointAddress::try_new(1024)?,
-        EndpointAddress::try_new(1)?,
-    )
-    .unsolicited(true);
+    let address = EndpointAddress::try_new(1024)?;
+    let config = OutstationConfig::new(address, EndpointAddress::try_new(1)?).unsolicited(true);
     let mut database = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(100)));
     database.add(0, Some(EventClass::Class1), AnalogInputConfig::default());
 
+    // a channel of this one outstation
+    let mut setup = OutstationSetup::new();
+    setup.add_outstation(config, database, Application)?;
+
     let clock = Clock::new();
     let mut outstation = Core::new(
-        &config,
+        &ChannelConfig::default(),
+        setup,
         OutstationTransport::stream(LinkErrorMode::Close),
-        database,
-        Application,
         clock.monotonic(),
     );
 
@@ -71,7 +72,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     loop {
         let (stream, peer) = listener.accept()?;
         println!("master connected from {peer}");
-        match run_session(&mut outstation, stream, &clock) {
+        match run_session(&mut outstation, address, stream, &clock) {
             Ok(()) => println!("master disconnected"),
             Err(err) => println!("session ended: {err}"),
         }
@@ -86,11 +87,12 @@ fn main() -> Result<(), Box<dyn Error>> {
 /// nothing between two polls.
 fn run_session(
     outstation: &mut Core,
+    address: EndpointAddress,
     mut stream: TcpStream,
     clock: &Clock,
 ) -> Result<(), Box<dyn Error>> {
     let mut session = outstation.begin_session(None);
-    let mut updates = Updates::new(clock.instant());
+    let mut updates = Updates::new(address, clock.instant());
     loop {
         // this loop applies what its application wants between polls: here, a change to the
         // database, which the next poll sees. A loop that can be asked to stop can look here too,
@@ -166,17 +168,19 @@ fn is_retry(kind: ErrorKind) -> bool {
     )
 }
 
-/// Analog input 0, which the example changes every second
+/// Analog input 0 of the outstation at `address`, which the example changes every second
 struct Updates {
+    address: EndpointAddress,
     value: f64,
     /// when it changes next
     next: Instant,
 }
 
 impl Updates {
-    /// Changes starting `now`
-    fn new(now: Instant) -> Self {
+    /// Changes to the outstation at `address` starting `now`
+    fn new(address: EndpointAddress, now: Instant) -> Self {
         Self {
+            address,
             value: 0.0,
             next: now,
         }
@@ -189,9 +193,11 @@ impl Updates {
         }
         self.value += 1.0;
         let measurement = AnalogInput::new(self.value, Flags::ONLINE, wall_time());
-        session.manage().with_database(|db| {
-            db.update(0, &measurement, UpdateOptions::default());
-        });
+        if let Some(database) = session.manage().database(self.address) {
+            database.with_database(|db| {
+                db.update(0, &measurement, UpdateOptions::default());
+            });
+        }
         self.next += UPDATE_PERIOD;
     }
 }

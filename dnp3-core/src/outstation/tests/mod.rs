@@ -21,6 +21,9 @@ mod event_time;
 mod freeze;
 /// various IIN bit tests
 mod iin;
+/// channels of several outstations: routing, the order of their output, broadcasts, the self
+/// address, the keep-alive and the session's end
+mod multi_drop;
 /// the answer of each non-READ function to every header the parser accepts
 mod non_read_headers;
 /// encoding tests for octet strings

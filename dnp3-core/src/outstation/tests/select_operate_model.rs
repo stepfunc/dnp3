@@ -56,7 +56,6 @@ use crate::app::control::{
     CommandStatus, ControlCode, Group12Var1, Group41Var2, OpType, TripCloseCode,
 };
 use crate::app::{FunctionCode, Timeout};
-use crate::outstation::config::OutstationConfig;
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::OperateType;
 
@@ -829,10 +828,10 @@ fn select_timeout_ms() -> impl Strategy<Value = u64> {
     prop_oneof![Just(1u64), Just(2), Just(50), Just(1000), Just(5000),]
 }
 
-fn config(select_timeout_ms: u64) -> OutstationConfig {
-    let mut config = without_keep_alive(get_default_config());
+fn config(select_timeout_ms: u64) -> ChannelOfOne {
+    let mut config = get_default_config();
     config.select_timeout = Timeout::from_millis(select_timeout_ms).unwrap();
-    config
+    without_keep_alive(config)
 }
 
 /// the outstation under test and the model it is checked against

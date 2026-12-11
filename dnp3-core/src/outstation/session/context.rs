@@ -7,7 +7,7 @@
 use crate::app::Period;
 use ::core::time::Duration;
 
-use super::state::{KeepAlive, SessionState};
+use super::state::SessionState;
 use crate::app::parse::options::ParseOptions;
 use crate::app::Timeout;
 use crate::driver::PhysAddr;
@@ -18,8 +18,8 @@ use crate::outstation::traits::OutstationApplication;
 use crate::transport::FragmentAddr;
 use crate::util::clock::MonotonicTime;
 
-/// Protocol state, database access, handlers, and the time of the current call, owned by
-/// [`super::core::Outstation`] separately from its active [`super::phase::Phase`] and response
+/// Protocol state, database access, handlers, and the time of the current call, owned by a
+/// [`super::station::Station`] separately from its active [`super::phase::Phase`] and response
 /// [`super::response::Slots`].
 pub(super) struct SessionContext<A: OutstationApplication, D: DatabaseAccess> {
     pub(super) config: SessionConfig,
@@ -30,7 +30,6 @@ pub(super) struct SessionContext<A: OutstationApplication, D: DatabaseAccess> {
     /// same place
     pub(super) destination: FragmentAddr,
     pub(super) state: SessionState,
-    pub(super) keep_alive: KeepAlive,
     pub(super) db: D,
     pub(super) application: A,
     /// The time passed to the call in progress
@@ -58,7 +57,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             parse_options: config.parse_options(),
             destination,
             state,
-            keep_alive: KeepAlive::new(config.keep_alive, now),
             db,
             application,
             now,
@@ -111,6 +109,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 }
 
 pub(super) struct SessionConfig {
+    /// the station's own link address, which its frames come from
+    pub(super) address: EndpointAddress,
     /// the master a session accepts requests from when `begin_session` names none
     pub(super) master_address: EndpointAddress,
     pub(super) confirm_timeout: Timeout,
@@ -125,6 +125,7 @@ pub(super) struct SessionConfig {
 impl From<&OutstationConfig> for SessionConfig {
     fn from(config: &OutstationConfig) -> Self {
         SessionConfig {
+            address: config.outstation_address,
             master_address: config.master_address,
             confirm_timeout: config.confirm_timeout,
             select_timeout: config.select_timeout,

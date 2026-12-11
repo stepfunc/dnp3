@@ -892,10 +892,7 @@ pub(crate) fn response_frames(
     seq: &mut TransportSequence,
     fragment: &[u8],
 ) -> Vec<u8> {
-    let role = LinkRole::Outstation {
-        self_address: false,
-    };
-    fragment_frames(role, source, MASTER, seq, fragment)
+    fragment_frames(LinkRole::Outstation, source, MASTER, seq, fragment)
 }
 
 /// A link status reply from the outstation at `source` to the master

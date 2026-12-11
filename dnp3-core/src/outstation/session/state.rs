@@ -11,6 +11,7 @@ use crate::app::parse::parser::HeaderCollection;
 use crate::app::EventClasses;
 use crate::app::{Iin1, ObjectParseError, Period, RequestHeader, ResponseHeader, Sequence};
 use crate::link::header::BroadcastConfirmMode;
+use crate::link::EndpointAddress;
 use crate::outstation::control::select::Selection;
 use crate::transport::{FragmentAddr, FragmentInfo};
 use crate::util::clock::MonotonicTime;
@@ -159,40 +160,55 @@ pub(super) enum ConfirmWaitInfo {
     Unsolicited(Sequence),
 }
 
-/// Keep-alive (REQUEST_LINK_STATUS) timer state.
+/// The channel's keep-alive (REQUEST_LINK_STATUS) timer, serviced by one station: any message
+/// from the master restarts it, and only that station sends the request
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum KeepAlive {
     Disabled,
-    Enabled { period: Period, next: MonotonicTime },
+    Enabled {
+        station: EndpointAddress,
+        period: Period,
+        next: MonotonicTime,
+    },
 }
 
 impl KeepAlive {
-    pub(super) fn new(period: Option<Period>, now: MonotonicTime) -> Self {
-        match period {
-            Some(period) => Self::Enabled {
+    /// A timer with `period` that `station` services, starting at `now`, or none if either is
+    /// missing
+    pub(super) fn new(
+        period: Option<Period>,
+        station: Option<EndpointAddress>,
+        now: MonotonicTime,
+    ) -> Self {
+        match (period, station) {
+            (Some(period), Some(station)) => Self::Enabled {
+                station,
                 period,
                 next: period.deadline(now),
             },
-            None => Self::Disabled,
+            (None, _) | (_, None) => Self::Disabled,
         }
     }
 
-    pub(super) fn next_deadline(&self) -> Option<MonotonicTime> {
+    /// When `station` sends the next request, if it services the timer
+    pub(super) fn next_deadline(&self, station: EndpointAddress) -> Option<MonotonicTime> {
         match *self {
-            Self::Disabled => None,
-            Self::Enabled { next, .. } => Some(next),
+            Self::Enabled {
+                station: serviced,
+                next,
+                ..
+            } if serviced == station => Some(next),
+            Self::Enabled { .. } | Self::Disabled => None,
         }
     }
 
-    pub(super) fn is_due(&self, now: MonotonicTime) -> bool {
-        match *self {
-            Self::Disabled => false,
-            Self::Enabled { next, .. } => now >= next,
-        }
+    /// Whether `station` sends a request at `now`
+    pub(super) fn is_due(&self, station: EndpointAddress, now: MonotonicTime) -> bool {
+        self.next_deadline(station).is_some_and(|next| now >= next)
     }
 
     pub(super) fn on_activity(&mut self, now: MonotonicTime) {
-        if let Self::Enabled { period, next } = self {
+        if let Self::Enabled { period, next, .. } = self {
             *next = period.deadline(now);
         }
     }
@@ -338,21 +354,24 @@ mod tests {
 
     use super::*;
 
+    const STATION: EndpointAddress = EndpointAddress::raw(10);
+    const OTHER: EndpointAddress = EndpointAddress::raw(20);
+
     #[test]
     fn keep_alive_disabled_never_becomes_due() {
         let t0 = MonotonicTime::from_elapsed(Duration::ZERO);
         let max = MonotonicTime::from_elapsed(Duration::MAX);
 
-        let mut ka = KeepAlive::new(None, t0);
+        let mut ka = KeepAlive::new(None, Some(STATION), t0);
         assert_eq!(ka, KeepAlive::Disabled);
-        assert_eq!(ka.next_deadline(), None);
-        assert!(!ka.is_due(t0));
-        assert!(!ka.is_due(max));
+        assert_eq!(ka.next_deadline(STATION), None);
+        assert!(!ka.is_due(STATION, t0));
+        assert!(!ka.is_due(STATION, max));
 
         ka.on_activity(MonotonicTime::from_elapsed(Duration::from_secs(10)));
         assert_eq!(ka, KeepAlive::Disabled);
-        assert_eq!(ka.next_deadline(), None);
-        assert!(!ka.is_due(max));
+        assert_eq!(ka.next_deadline(STATION), None);
+        assert!(!ka.is_due(STATION, max));
     }
 
     #[test]
@@ -360,24 +379,34 @@ mod tests {
         let t0 = MonotonicTime::from_elapsed(Duration::from_secs(5));
         let period = Period::saturating(Duration::from_secs(60));
 
-        let mut ka = KeepAlive::new(Some(period), t0);
+        let mut ka = KeepAlive::new(Some(period), Some(STATION), t0);
         let expected_first = MonotonicTime::from_elapsed(Duration::from_secs(65));
-        assert_eq!(ka.next_deadline(), Some(expected_first));
+        assert_eq!(ka.next_deadline(STATION), Some(expected_first));
 
         // not due before the deadline
-        assert!(!ka.is_due(t0));
-        assert!(!ka.is_due(MonotonicTime::from_elapsed(Duration::from_millis(64_999))));
+        assert!(!ka.is_due(STATION, t0));
+        assert!(!ka.is_due(
+            STATION,
+            MonotonicTime::from_elapsed(Duration::from_millis(64_999))
+        ));
 
         // due at and after the deadline
-        assert!(ka.is_due(expected_first));
-        assert!(ka.is_due(MonotonicTime::from_elapsed(Duration::from_secs(70))));
+        assert!(ka.is_due(STATION, expected_first));
+        assert!(ka.is_due(
+            STATION,
+            MonotonicTime::from_elapsed(Duration::from_secs(70))
+        ));
 
         // activity pushes the deadline forward by the period
         let activity_at = MonotonicTime::from_elapsed(Duration::from_secs(20));
         ka.on_activity(activity_at);
         let expected_second = MonotonicTime::from_elapsed(Duration::from_secs(80));
-        assert_eq!(ka.next_deadline(), Some(expected_second));
-        assert!(!ka.is_due(expected_first));
-        assert!(ka.is_due(expected_second));
+        assert_eq!(ka.next_deadline(STATION), Some(expected_second));
+        assert!(!ka.is_due(STATION, expected_first));
+        assert!(ka.is_due(STATION, expected_second));
+
+        // only the station it names services it
+        assert_eq!(ka.next_deadline(OTHER), None);
+        assert!(!ka.is_due(OTHER, expected_second));
     }
 }

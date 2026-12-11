@@ -28,9 +28,14 @@ use crate::util::clock::MonotonicTime;
 /// The status the application returns to a control at each index, `Success` when absent
 pub(crate) type ControlStatuses = Arc<Mutex<HashMap<u16, CommandStatus>>>;
 
+/// The clock of the synchronous core harness, which every outstation's application shares, and a
+/// control delay advances
+pub(crate) type TestClock = Arc<Mutex<MonotonicTime>>;
+
 /// Records every callback as an [`Event`], answering as its shared settings say
 pub(crate) struct MockOutstationApplication {
     events: EventSender,
+    clock: TestClock,
     data: Arc<Mutex<ApplicationData>>,
     statuses: ControlStatuses,
     /// whether to record `on_request_from_idle`, which most tests leave out
@@ -50,17 +55,15 @@ pub(crate) struct ApplicationData {
     pub(crate) defer_attr_writes: bool,
     /// whether the application supports ASSIGN_CLASS
     pub(crate) support_assign_class: bool,
-    /// how long each select, operate and `end_controls` takes before it answers
+    /// how long each select, operate and `end_controls` takes before it answers, which it takes
+    /// from the harness's clock
     pub(crate) control_delay: Option<Duration>,
-    /// the clock of the synchronous core harness, which a control delay advances; without one,
-    /// as in dnp3's Tokio I/O loop, a control delay sleeps
-    pub(crate) test_clock: Option<MonotonicTime>,
     /// the answers to the next freezes, in order; `Ok` once they run out
     pub(crate) freeze_results: VecDeque<Result<(), RequestError>>,
 }
 
 impl ApplicationData {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             processing_delay: 0,
             restart_delay: None,
@@ -70,7 +73,6 @@ impl ApplicationData {
             defer_attr_writes: false,
             support_assign_class: true,
             control_delay: None,
-            test_clock: None,
             freeze_results: VecDeque::new(),
         }
     }
@@ -88,7 +90,9 @@ impl MockOutstationApplication {
         self.data.lock().unwrap()
     }
 
-    pub(crate) fn create(events: EventSender) -> (ApplicationSettings, Self) {
+    /// An application that sends its callbacks to `events` and takes its control delays from
+    /// `clock`, and the settings that configure it
+    pub(crate) fn create(events: EventSender, clock: TestClock) -> (ApplicationSettings, Self) {
         let settings = ApplicationSettings {
             data: Arc::new(Mutex::new(ApplicationData::new())),
             statuses: ControlStatuses::default(),
@@ -96,6 +100,7 @@ impl MockOutstationApplication {
         };
         let app = Self {
             events,
+            clock,
             data: settings.data.clone(),
             statuses: settings.statuses.clone(),
             requests_from_idle: settings.requests_from_idle.clone(),
@@ -129,14 +134,10 @@ impl MockOutstationApplication {
     /// Take the control delay, if there is one, from the harness's clock: the callback uses up the
     /// time without suspending
     async fn control_delay(&self) {
-        let mut data = self.data();
-        let Some(delay) = data.control_delay else {
+        let Some(delay) = self.data().control_delay else {
             return;
         };
-        let now = data
-            .test_clock
-            .as_mut()
-            .expect("the core harness sets the test clock");
+        let mut now = self.clock.lock().unwrap();
         *now = now.saturating_add(delay);
     }
 }

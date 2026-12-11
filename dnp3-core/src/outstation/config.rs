@@ -12,6 +12,49 @@ use crate::driver::PhysAddr;
 use crate::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
 use crate::transport::reader::ReceiveConfig;
 
+/// The settings of a channel, which its outstations share
+///
+/// Built with [`ChannelConfig::default`] and consuming setters.
+#[derive(Copy, Clone, Debug)]
+pub struct ChannelConfig {
+    pub(crate) rx_buffer_size: BufferSize,
+    pub(crate) keep_alive: Option<Period>,
+}
+
+impl Default for ChannelConfig {
+    fn default() -> Self {
+        Self {
+            rx_buffer_size: BufferSize::default(),
+            keep_alive: Some(Period::saturating(core::time::Duration::from_secs(60))),
+        }
+    }
+}
+
+impl ChannelConfig {
+    /// Size of the buffer for received requests, i.e. the transport reassembly buffer
+    /// (default: [`BufferSize::default`])
+    #[must_use]
+    pub fn rx_buffer_size(self, value: BufferSize) -> Self {
+        Self {
+            rx_buffer_size: value,
+            ..self
+        }
+    }
+
+    /// Period without any message from the master before the channel sends REQUEST_LINK_STATUS;
+    /// `None` disables keep-alives (default: 60 seconds)
+    ///
+    /// The first outstation added to the channel sends it, from its address, when it has nothing
+    /// else to send.
+    #[must_use]
+    pub fn keep_alive(self, value: Option<Period>) -> Self {
+        Self {
+            keep_alive: value,
+            ..self
+        }
+    }
+}
+
 /// Outstation configuration parameters
 ///
 /// Built with [`OutstationConfig::new`] and consuming setters for everything that has a default.
@@ -21,7 +64,6 @@ pub struct OutstationConfig {
     pub(crate) master_address: EndpointAddress,
     pub(crate) solicited_buffer_size: BufferSize,
     pub(crate) unsolicited_buffer_size: BufferSize,
-    pub(crate) rx_buffer_size: BufferSize,
     pub(crate) confirm_timeout: Timeout,
     pub(crate) select_timeout: Timeout,
     pub(crate) self_address: bool,
@@ -30,16 +72,11 @@ pub struct OutstationConfig {
     pub(crate) respond_to_any_master: bool,
     pub(crate) max_unsolicited_retries: Option<usize>,
     pub(crate) unsolicited_retry_delay: Period,
-    pub(crate) keep_alive: Option<Period>,
     pub(crate) max_controls_per_request: Option<u16>,
     pub(crate) parse_zero_length_strings: bool,
 }
 
 impl OutstationConfig {
-    const fn default_keep_alive() -> Option<Period> {
-        Some(Period::saturating(core::time::Duration::from_secs(60)))
-    }
-
     /// Default unsolicited retry delay between series
     const DEFAULT_UNSOLICITED_RETRY_DELAY: Period =
         Period::saturating(core::time::Duration::from_secs(5));
@@ -59,7 +96,6 @@ impl OutstationConfig {
             master_address,
             solicited_buffer_size: BufferSize::default(),
             unsolicited_buffer_size: BufferSize::default(),
-            rx_buffer_size: BufferSize::default(),
             confirm_timeout: Timeout::default(),
             select_timeout: Timeout::default(),
             self_address: false,
@@ -68,7 +104,6 @@ impl OutstationConfig {
             respond_to_any_master: false,
             max_unsolicited_retries: None,
             unsolicited_retry_delay: Self::DEFAULT_UNSOLICITED_RETRY_DELAY,
-            keep_alive: Self::default_keep_alive(),
             max_controls_per_request: None,
             parse_zero_length_strings: false,
         }
@@ -88,16 +123,6 @@ impl OutstationConfig {
     pub fn unsolicited_buffer_size(self, value: BufferSize) -> Self {
         Self {
             unsolicited_buffer_size: value,
-            ..self
-        }
-    }
-
-    /// Size of the buffer for received requests, i.e. the transport reassembly buffer
-    /// (default: [`BufferSize::default`])
-    #[must_use]
-    pub fn rx_buffer_size(self, value: BufferSize) -> Self {
-        Self {
-            rx_buffer_size: value,
             ..self
         }
     }
@@ -123,6 +148,9 @@ impl OutstationConfig {
     }
 
     /// Respond to requests sent to the self address (default: `false`)
+    ///
+    /// On a channel of several outstations, only the first one added that enables it answers the
+    /// self address, from its own address; enabling it on the others has no effect.
     #[must_use]
     pub fn self_address(self, value: bool) -> Self {
         Self {
@@ -181,16 +209,6 @@ impl OutstationConfig {
     pub fn unsolicited_retry_delay(self, value: Period) -> Self {
         Self {
             unsolicited_retry_delay: value,
-            ..self
-        }
-    }
-
-    /// Period without any link activity before the outstation sends REQUEST_LINK_STATUS;
-    /// `None` disables keep-alives (default: 60 seconds)
-    #[must_use]
-    pub fn keep_alive(self, value: Option<Period>) -> Self {
-        Self {
-            keep_alive: value,
             ..self
         }
     }

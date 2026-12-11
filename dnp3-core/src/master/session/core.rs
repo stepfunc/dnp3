@@ -18,6 +18,7 @@ use crate::decode::DecodeLevel;
 use crate::driver::token::{self, Action, Core, CoreOps, Input, PollOutcome};
 use crate::driver::PhysAddr;
 use crate::fmt::Span;
+use crate::link::layer::Local;
 use crate::link::parser::LinkIdentity;
 use crate::link::{EndpointAddress, LinkRole};
 use crate::link::{LinkErrorMode, LinkReadMode};
@@ -80,6 +81,8 @@ pub struct Master<A: MasterApplication, S: Completions> {
     phase: Phase<A, S>,
     tx: Buffer,
     stack: Stack,
+    /// the master's link address, which its frames come from
+    address: EndpointAddress,
     /// how responses are parsed
     parse_options: ParseOptions,
     associations: AssociationMap<A, S>,
@@ -120,9 +123,10 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
             stack: Stack::new(
                 receive,
                 LinkRole::Master,
-                config.master_address,
+                &[Local::new(config.master_address)],
                 config.rx_buffer_size.value(),
             ),
+            address: config.master_address,
             parse_options: config.parse_options(),
             associations: setup.into_associations(),
         }
@@ -661,8 +665,12 @@ impl<A: MasterApplication, S: Completions> CoreOps for Master<A, S> {
     /// a time sync that failed to start, is due for another poll at once, which brings the time
     /// after the callbacks that reported it
     fn run(&mut self) -> PollOutcome {
-        self.phase
-            .poll(&mut self.tx, &mut self.stack, &mut self.associations)
+        self.phase.poll(
+            &mut self.tx,
+            &mut self.stack,
+            self.address,
+            &mut self.associations,
+        )
     }
 }
 

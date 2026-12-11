@@ -13,7 +13,7 @@ use crate::driver::PhysAddr;
 use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::error::{LinkFault, LogicError};
 use crate::link::header::{FrameInfo, FrameType};
-use crate::link::layer::{self, Layer};
+use crate::link::layer::{self, Layer, Local};
 use crate::link::parser::FramePayload;
 use crate::link::{EndpointAddress, LinkConfig, LinkRole};
 use crate::transport::assembler::{Assembler, Discard};
@@ -107,17 +107,18 @@ pub(crate) struct Stack {
 }
 
 impl Stack {
-    /// The stack of the endpoint at `local` in `role`, receiving as `config` says fragments of up to
-    /// `max_rx_fragment` bytes, logging nothing until [`Self::set_level`]
+    /// The stack of an endpoint in `role` that answers to the `locals` addresses, receiving as
+    /// `config` says fragments of up to `max_rx_fragment` bytes, logging nothing until
+    /// [`Self::set_level`]
     pub(crate) fn new(
         config: ReceiveConfig,
         role: LinkRole,
-        local: EndpointAddress,
+        locals: &[Local],
         max_rx_fragment: usize,
     ) -> Self {
         Self {
-            receiver: Receiver::new(config, role, local, max_rx_fragment),
-            formatter: FrameFormatter::new(role, local),
+            receiver: Receiver::new(config, role, locals, max_rx_fragment),
+            formatter: FrameFormatter::new(role),
             level: DecodeLevel::default(),
         }
     }
@@ -150,14 +151,18 @@ impl Stack {
         self.receiver.reply
     }
 
-    /// What a staged transmission offers next: the next frame of `outbound`, from where `frames`
-    /// says it got, formatted and logged. No reply is owed by then: a poll offers one first
+    /// What a staged transmission offers next: the next frame of `outbound` from `source`, from
+    /// where `frames` says it got, formatted and logged. No reply is owed by then: a poll offers
+    /// one first
     pub(crate) fn offer(
         &mut self,
         frames: &mut Transmission,
+        source: EndpointAddress,
         outbound: Outbound<'_>,
     ) -> Result<Frame, LinkFault> {
-        let len = self.formatter.prepare(frames, outbound, self.level)?;
+        let len = self
+            .formatter
+            .prepare(frames, source, outbound, self.level)?;
         Ok(Frame {
             len,
             destination: outbound.destination().phys,
@@ -234,11 +239,11 @@ impl Receiver {
     pub(crate) fn new(
         config: ReceiveConfig,
         role: LinkRole,
-        local: EndpointAddress,
+        locals: &[Local],
         max_rx_fragment: usize,
     ) -> Self {
         Self {
-            link: Layer::new(config.link(), max_rx_fragment, role, local),
+            link: Layer::new(config.link(), max_rx_fragment, role, locals),
             assembler: Assembler::new(max_rx_fragment),
             pending_link_layer_message: None,
             datagram_socket: config.datagram_socket(),
@@ -378,9 +383,12 @@ impl Receiver {
 mod tests {
 
     use crate::link::constant::{MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
-    use crate::link::{LinkReadMode, LinkRole};
+    use crate::link::header::Destination;
+    use crate::link::layer::Local;
+    use crate::link::{EndpointAddress, LinkReadMode, LinkRole};
     use crate::transport::reader::{ReceiveConfig, Receiver};
     use crate::transport::test_support::*;
+    use crate::transport::TransportData;
 
     #[test]
     fn returns_a_fragment_assembled_from_several_segments() {
@@ -504,6 +512,25 @@ mod tests {
         );
     }
 
+    // catches a reader that drops what follows a frame to an address it doesn't answer, losing a
+    // request to another station sent right after it, as frames on a TCP stream are
+    #[test]
+    fn a_frame_to_another_address_leaves_the_request_after_it() {
+        let station = EndpointAddress::raw(1025);
+        let locals = [Local::new(OUTSTATION), Local::new(station)];
+        let mut h = Harness::new(receiver_of(LinkRole::Outstation, &locals));
+        h.queue(&[
+            segment_to(EndpointAddress::raw(2), true, true, 0, &[1]),
+            segment_to(station, true, true, 1, &[2]),
+        ]);
+        assert!(h.read());
+        let Some(TransportData::Fragment(fragment)) = h.receiver.pop() else {
+            panic!("expected a fragment");
+        };
+        assert_eq!(fragment.info.destination, Destination::Station(station));
+        assert_eq!(fragment.data, [2]);
+    }
+
     /// A UDP socket reads into the space a datagram socket gets, whatever its parser. The second
     /// datagram here is a full-size one after part of a frame, which the space a stream gets
     /// would be a byte short of, truncating it.
@@ -512,10 +539,8 @@ mod tests {
         // the smallest fragment size, which one frame carries
         let mut h = Harness::new(Receiver::new(
             ReceiveConfig::udp(LinkReadMode::Stream),
-            LinkRole::Outstation {
-                self_address: false,
-            },
-            OUTSTATION,
+            LinkRole::Outstation,
+            &[Local::new(OUTSTATION)],
             MAX_APP_BYTES_PER_FRAME,
         ));
         let first_data = [0xAA; MAX_APP_BYTES_PER_FRAME];
