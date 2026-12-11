@@ -259,11 +259,12 @@ async fn run_tcp_server(
     endpoint: SocketAddr,
     cli: &CliArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut builder, channel) = OutstationBuilder::new(channel_config());
+    let outstation = add_outstation(&mut builder, cli.outstation_address, cli)?;
+
     // ANCHOR: create_tcp_server
     let server = Server::new(TcpServer::new(endpoint), LinkErrorMode::Close);
     // ANCHOR_END: create_tcp_server
-
-    let (builder, channel, outstation) = create_outstation(cli)?;
     run_server(server, builder, channel, vec![outstation]).await
 }
 
@@ -272,12 +273,14 @@ async fn run_tcp_server_multi_drop(
     second_address: EndpointAddress,
     cli: &CliArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let server = Server::new(TcpServer::new(endpoint), LinkErrorMode::Close);
-    let (mut builder, channel, first) = create_outstation(cli)?;
+    let (mut builder, channel) = OutstationBuilder::new(channel_config());
+    let first = add_outstation(&mut builder, cli.outstation_address, cli)?;
     // ANCHOR: add_second_outstation
     // a second outstation, with its own address and database, shares the channel's connection
     let second = add_outstation(&mut builder, second_address, cli)?;
     // ANCHOR_END: add_second_outstation
+
+    let server = Server::new(TcpServer::new(endpoint), LinkErrorMode::Close);
     run_server(server, builder, channel, vec![first, second]).await
 }
 
@@ -285,10 +288,17 @@ async fn run_tcp_client(
     endpoint: SocketAddr,
     cli: &CliArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    // ANCHOR: outstation_builder
+    // a channel, and the outstation on it
+    let (mut builder, channel) = OutstationBuilder::new(channel_config());
+    let outstation = add_outstation(&mut builder, cli.outstation_address, cli)?;
+    // ANCHOR_END: outstation_builder
+
     let client = TcpClient::new(EndpointList::new(endpoint.to_string()))
         .listener(LogListener::create("client"));
-    let (builder, channel, outstation) = create_outstation(cli)?;
-    spawn_channel(builder.tcp_client(client));
+    // ANCHOR: run_outstation_task
+    tokio::spawn(builder.tcp_client(client).run());
+    // ANCHOR_END: run_outstation_task
     run_outstation(channel, vec![outstation]).await
 }
 
@@ -297,10 +307,12 @@ async fn run_udp(
     remote_endpoint: SocketAddr,
     cli: &CliArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut builder, channel) = OutstationBuilder::new(channel_config());
+    let outstation = add_outstation(&mut builder, cli.outstation_address, cli)?;
+
     let udp_config = OutstationUdpConfig::new(local_endpoint, remote_endpoint)
         .socket_mode(UdpSocketMode::OneToOne);
-    let (builder, channel, outstation) = create_outstation(cli)?;
-    spawn_channel(builder.udp(udp_config));
+    tokio::spawn(builder.udp(udp_config).run());
     run_outstation(channel, vec![outstation]).await
 }
 
@@ -313,6 +325,9 @@ async fn run_serial(
     flow_control: FlowControlArg,
     cli: &CliArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut builder, channel) = OutstationBuilder::new(channel_config());
+    let outstation = add_outstation(&mut builder, cli.outstation_address, cli)?;
+
     // ANCHOR: create_serial_server
     // Setup serial settings with values from Clap
     let settings = SerialSettings::default()
@@ -328,10 +343,8 @@ async fn run_serial(
             Duration::from_secs(60),
         ))
         .listener(LogListener::create("port"));
-    let (builder, channel, outstation) = create_outstation(cli)?;
-    spawn_channel(builder.serial(port));
+    tokio::spawn(builder.serial(port).run());
     // ANCHOR_END: create_serial_server
-
     run_outstation(channel, vec![outstation]).await
 }
 
@@ -340,15 +353,18 @@ async fn run_tls_server(
     config: TlsServerConfig,
     cli: &CliArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut builder, channel) = OutstationBuilder::new(channel_config());
+    let outstation = add_outstation(&mut builder, cli.outstation_address, cli)?;
+
     // ANCHOR: create_tls_server
     let mut server = Server::new(TcpServer::new(endpoint), LinkErrorMode::Close);
     server.tls(config);
     // ANCHOR_END: create_tls_server
-
-    let (builder, channel, outstation) = create_outstation(cli)?;
     run_server(server, builder, channel, vec![outstation]).await
 }
 
+/// Add the channel `builder` builds to `server`, bind the server, and run the channel's
+/// `outstations`
 async fn run_server(
     mut server: Server,
     builder: OutstationBuilder<ExampleOutstationApplication>,
@@ -361,7 +377,7 @@ async fn run_server(
         AddressFilter::Any,
         LogListener::create("connection"),
     )?;
-    spawn_channel(task);
+    tokio::spawn(task.run());
     // ANCHOR_END: tcp_server_add_outstation
 
     // ANCHOR: tcp_server_bind
@@ -373,26 +389,12 @@ async fn run_server(
     run_outstation(channel, outstations).await
 }
 
-/// The builder of the example's channel with the outstation at the command line's address, the
-/// channel, and the outstation's handle
-fn create_outstation(
-    cli: &CliArgs,
-) -> Result<
-    (
-        OutstationBuilder<ExampleOutstationApplication>,
-        OutstationChannel,
-        OutstationHandle,
-    ),
-    OutstationError,
-> {
-    // ANCHOR: outstation_builder
-    // the channel's settings, here with more decoding than the default
-    let config =
-        OutstationChannelConfig::default().decode_level(AppDecodeLevel::ObjectValues.into());
-    let (mut builder, channel) = OutstationBuilder::new(config);
-    let outstation = add_outstation(&mut builder, cli.outstation_address, cli)?;
-    // ANCHOR_END: outstation_builder
-    Ok((builder, channel, outstation))
+/// The example's channel settings
+fn channel_config() -> OutstationChannelConfig {
+    // ANCHOR: channel_config
+    // more decoding than the default
+    OutstationChannelConfig::default().decode_level(AppDecodeLevel::ObjectValues.into())
+    // ANCHOR_END: channel_config
 }
 
 /// Add the example's outstation at `address` to `builder`, with a database holding its points
@@ -409,13 +411,6 @@ fn add_outstation(
     let application = ExampleOutstationApplication::new();
     builder.add_outstation(get_outstation_config(address, cli), database, application)
     // ANCHOR_END: add_outstation
-}
-
-/// Spawn the channel's task
-fn spawn_channel(task: OutstationTask<ExampleOutstationApplication>) {
-    // ANCHOR: run_outstation_task
-    tokio::spawn(task.run());
-    // ANCHOR_END: run_outstation_task
 }
 
 /// Add the example's points and attributes to the database

@@ -91,8 +91,14 @@ values={[
 <TabItem value="Rust">
 
 In Rust, the builder builds a channel that can carry several outstations. `OutstationBuilder::new` takes an
-`OutstationChannelConfig`, which holds the channel's decode level, write timeout, receive buffer size and keep-alive period, and returns the builder and the channel's
-`OutstationChannel`:
+`OutstationChannelConfig`, which holds the channel's decode level, write timeout, receive buffer size and keep-alive
+period:
+
+```rust
+{{#include ../examples/outstation/src/main.rs:channel_config}}
+```
+
+It returns the builder and the channel's `OutstationChannel`:
 
 ```rust
 {{#include ../examples/outstation/src/main.rs:outstation_builder}}
