@@ -90,12 +90,22 @@ values={[
 ]}>
 <TabItem value="Rust">
 
+In Rust, the builder builds a channel that can carry several outstations. `OutstationBuilder::new` takes an
+`OutstationChannelConfig`, which holds the decode level and the write timeout, and returns the builder and the channel's
+`OutstationChannel`:
+
 ```rust
 {{#include ../examples/outstation/src/main.rs:outstation_builder}}
 ```
 
-Each of the builder's connection methods returns the outstation's handle and an `OutstationTask`. Spawn the future its `run`
-returns, which takes the outstation's handlers:
+`add_outstation` takes the outstation's `OutstationConfig`, a `Database` with its points already added, and its
+`OutstationApplication`, and returns the outstation's `OutstationHandle`:
+
+```rust
+{{#include ../examples/outstation/src/main.rs:add_outstation}}
+```
+
+Each of the builder's connection methods returns the channel's `OutstationTask`. Spawn the future its `run` returns:
 
 ```rust
 {{#include ../examples/outstation/src/main.rs:run_outstation_task}}
