@@ -36,7 +36,7 @@ impl DatabaseHandle {
     /// Lock the database and apply `func` to it as a transaction, then tell the channel's task
     pub(crate) fn transaction<F, R>(&self, func: F) -> R
     where
-        F: FnMut(&mut Database) -> R,
+        F: FnOnce(&mut Database) -> R,
     {
         let ret = self.with_database_silent(func);
         self.notify.notify_one();
@@ -69,9 +69,7 @@ impl DatabaseHandle {
 /// Like [`DatabaseHandle::transaction`]: the channel's task is told the database changed
 impl DatabaseAccess for DatabaseHandle {
     fn with_database<R>(&mut self, func: impl FnOnce(&mut Database) -> R) -> R {
-        let ret = self.with_database_silent(func);
-        self.notify.notify_one();
-        ret
+        self.transaction(func)
     }
 }
 

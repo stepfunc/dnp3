@@ -25,7 +25,7 @@ impl DatabaseHandle {
     /// Lock the database and apply `func` to it as a transaction, then tell the channel's task
     pub fn transaction<F, R>(&self, func: F) -> R
     where
-        F: FnMut(&mut Database) -> R,
+        F: FnOnce(&mut Database) -> R,
     {
         self.0.transaction(func)
     }

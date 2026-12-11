@@ -205,7 +205,7 @@ impl OutstationHandle {
     /// [`OutstationChannel::disable`] and [`OutstationChannel::shutdown`] never wait.
     pub fn transaction<F, R>(&self, func: F) -> R
     where
-        F: FnMut(&mut Database) -> R,
+        F: FnOnce(&mut Database) -> R,
     {
         self.database.transaction(func)
     }
