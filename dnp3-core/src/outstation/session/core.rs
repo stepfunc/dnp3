@@ -356,16 +356,19 @@ impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, Outstation<A, D>
                 }
                 Some(TransportData::Fragment(fragment)) => fragment,
             };
-            // one place awaits a station's input, so its future is built once
-            let destination = fragment.info.destination;
-            for station in stations.iter_mut() {
-                let sent_to = match destination {
-                    Destination::Station(x) => x == station.address(),
-                    Destination::Broadcast(_) => true,
-                };
-                if sent_to {
-                    station.input(keep_alive, fragment, level).await;
+            let recipients = match fragment.info.destination {
+                Destination::Broadcast(_) => stations.as_mut_slice(),
+                Destination::Station(address) => {
+                    match stations.iter_mut().find(|x| x.address() == address) {
+                        Some(station) => core::slice::from_mut(station),
+                        // the link layer passes up only frames to a station of the channel
+                        None => &mut [],
+                    }
                 }
+            };
+            // one place awaits a station's input, so its future is built once
+            for station in recipients {
+                station.input(keep_alive, fragment, level).await;
             }
         }
     }

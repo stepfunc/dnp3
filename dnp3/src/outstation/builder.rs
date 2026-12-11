@@ -85,8 +85,8 @@ impl<A: OutstationApplication> OutstationBuilder<A> {
     ///
     /// Fails if the channel already has an outstation with the same link address. The outstations
     /// are fixed once the channel's task is built: to change them, build a new channel. The first
-    /// outstation added sends the channel's keep-alive, and the first that enables the self
-    /// address answers it.
+    /// outstation added sends the channel's keep-alive, the first that enables the self address
+    /// answers it, and broadcasts and timers go to the outstations in the order added.
     pub fn add_outstation(
         &mut self,
         config: OutstationConfig,

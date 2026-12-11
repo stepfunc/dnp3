@@ -72,13 +72,8 @@ impl Phase {
         stack: &mut Stack,
         ctx: &mut SessionContext<A, D>,
     ) -> Option<PollOutcome> {
-        match self.begin(slots, ctx) {
-            Active::Waiting(waiting) => {
-                self.state = State::Waiting(waiting);
-                None
-            }
-            Active::Staged(staged) => self.offer(staged, slots, stack, ctx),
-        }
+        let active = self.begin(slots, ctx);
+        self.offer(active, slots, stack, ctx)
     }
 
     /// Run the timers and idle work of a waiting phase, with the channel's `keep_alive`, and have
@@ -94,13 +89,8 @@ impl Phase {
         ctx: &mut SessionContext<A, D>,
         keep_alive: &KeepAlive,
     ) -> Option<PollOutcome> {
-        match self.begin(slots, ctx).on_poll(slots, ctx, keep_alive) {
-            Active::Waiting(waiting) => {
-                self.state = State::Waiting(waiting);
-                None
-            }
-            Active::Staged(staged) => self.offer(staged, slots, stack, ctx),
-        }
+        let active = self.begin(slots, ctx).on_poll(slots, ctx, keep_alive);
+        self.offer(active, slots, stack, ctx)
     }
 
     /// The next timer deadline of a waiting phase, with the channel's `keep_alive`
@@ -115,15 +105,22 @@ impl Phase {
         }
     }
 
-    /// Have `stack` offer the next span of `staged`, keeping it staged, or drop it and wait if it
-    /// can't be formatted
+    /// Put back the phase `active` if it's waiting; otherwise have `stack` offer the next span of
+    /// its transmission, keeping it staged, or drop it and wait if it can't be formatted
     fn offer<A: OutstationApplication, D: DatabaseAccess>(
         &mut self,
-        mut staged: Staged,
+        active: Active,
         slots: &Slots,
         stack: &mut Stack,
         ctx: &SessionContext<A, D>,
     ) -> Option<PollOutcome> {
+        let mut staged = match active {
+            Active::Waiting(waiting) => {
+                self.state = State::Waiting(waiting);
+                return None;
+            }
+            Active::Staged(staged) => staged,
+        };
         let offered = match staged.kind.outbound(slots, ctx.destination) {
             Some(outbound) => stack
                 .offer(&mut staged.frames, ctx.config.address, outbound)

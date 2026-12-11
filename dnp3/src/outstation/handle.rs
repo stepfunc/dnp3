@@ -48,8 +48,8 @@ impl OutstationChannelConfig {
     /// Period without any message from the master before the channel sends REQUEST_LINK_STATUS;
     /// `None` disables keep-alives (default: 60 seconds)
     ///
-    /// The first outstation added to the channel sends it, from its address, when it has nothing
-    /// else to send.
+    /// The first outstation added to the channel sends it, from its address, once that outstation
+    /// has no response or confirm wait in progress, ahead of its next unsolicited response.
     #[must_use]
     pub fn keep_alive(self, value: Option<Period>) -> Self {
         Self {

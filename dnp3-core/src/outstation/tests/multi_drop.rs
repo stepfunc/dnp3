@@ -523,10 +523,8 @@ fn a_dropped_broadcast_goes_no_further() {
     harness.check_events_of(C, &[LOCATION_WRITTEN, processed]);
     harness.check_events_of(B, &[LOCATION_WRITTEN]);
 
+    // the harness checks that no outstation reported anything more
     harness.poll_until_idle();
-    harness.check_events_of(C, &[]);
-    harness.check_events_of(B, &[]);
-    harness.check_events_of(A, &[]);
 }
 
 // catches a busy loop or a panic in a channel with no outstations

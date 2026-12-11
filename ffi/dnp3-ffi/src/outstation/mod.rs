@@ -265,6 +265,8 @@ pub unsafe fn outstation_server_start_outstation(
         builder.into_builder(application, information, control_handler)?;
 
     let task = configuring.add_channel(builder, filter, Box::new(listener))?;
+    // a runtime that can't take the task drops it, and the callbacks with it, outside the lock
+    drop(state);
     spawn_outstation(&server.runtime, channel, handle, task)
 }
 
