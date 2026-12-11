@@ -385,11 +385,9 @@ fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock()
     let database = db.clone();
     let called = Arc::new(Mutex::new(BTreeSet::new()));
     let callbacks = ReentrantCallbacks::new(db.clone(), called.clone());
-    let mut setup = CoreSetup::new();
-    setup.add_outstation(config, database, callbacks).unwrap();
     let mut core = Outstation::new(
         &ChannelConfig::default().keep_alive(None),
-        setup,
+        CoreSetup::single(config, database, callbacks),
         OutstationTransport::stream(LinkErrorMode::Close),
         clock.monotonic(),
     );

@@ -123,8 +123,7 @@ fn new_core(
     db.with_database(|db| {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
     });
-    let mut setup = OutstationSetup::new();
-    setup.add_outstation(*config, db, NullApplication).unwrap();
+    let setup = OutstationSetup::single(*config, db, NullApplication);
     let channel = ChannelConfig::default().keep_alive(None);
     Outstation::new(&channel, setup, transport, at(Duration::ZERO).monotonic)
 }

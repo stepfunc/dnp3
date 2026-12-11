@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::link::EndpointAddress;
@@ -29,6 +30,18 @@ impl<A: OutstationApplication, D: DatabaseAccess> OutstationSetup<A, D> {
     /// No outstations yet
     pub fn new() -> Self {
         Self(Vec::new())
+    }
+
+    /// Just the outstation `config` describes, with its `database` and `application`: the setup
+    /// of a channel of one outstation
+    ///
+    /// [`Self::add_outstation`] can still add more, after this one.
+    pub fn single(config: OutstationConfig, database: D, application: A) -> Self {
+        Self(vec![StationSetup {
+            config,
+            database,
+            application,
+        }])
     }
 
     /// Add the outstation `config` describes, with its `database` and `application`

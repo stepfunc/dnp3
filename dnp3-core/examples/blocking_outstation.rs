@@ -29,12 +29,12 @@ use dnp3_core::app::measurement::{AnalogInput, Flags, Time};
 use dnp3_core::driver::{Action, MonotonicTime, Now, PhysAddr, Read, Transmit};
 use dnp3_core::link::{EndpointAddress, LinkErrorMode};
 use dnp3_core::outstation::database::{
-    Add, AnalogInputConfig, Database, DatabaseAccess, DatabaseConfig, EventBufferConfig,
-    EventClass, Update, UpdateOptions,
+    Add, AnalogInputConfig, Database, DatabaseConfig, EventBufferConfig, EventClass, Update,
+    UpdateOptions,
 };
 use dnp3_core::outstation::{
     ChannelConfig, Outstation, OutstationApplication, OutstationConfig, OutstationSetup,
-    OutstationTransport, Session,
+    OutstationTransport,
 };
 
 /// The application: every callback has a default, which suits this example
@@ -56,14 +56,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut database = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(100)));
     database.add(0, Some(EventClass::Class1), AnalogInputConfig::default());
 
-    // a channel of this one outstation
-    let mut setup = OutstationSetup::new();
-    setup.add_outstation(config, database, Application)?;
-
     let clock = Clock::new();
     let mut outstation = Core::new(
         &ChannelConfig::default(),
-        setup,
+        OutstationSetup::single(config, database, Application),
         OutstationTransport::stream(LinkErrorMode::Close),
         clock.monotonic(),
     );
@@ -92,12 +88,14 @@ fn run_session(
     clock: &Clock,
 ) -> Result<(), Box<dyn Error>> {
     let mut session = outstation.begin_session(None);
-    let mut updates = Updates::new(address, clock.instant());
+    let mut updates = Updates::new(clock.instant());
     loop {
         // this loop applies what its application wants between polls: here, a change to the
         // database, which the next poll sees. A loop that can be asked to stop can look here too,
         // or where it writes and reads
-        updates.apply_due(&mut session, clock.instant());
+        if let Some(database) = session.manage().database(address) {
+            updates.apply_due(database, clock.instant());
+        }
         match session.poll(clock.now()) {
             // a link-layer reply, or the frames of a response. This loop lets a write take as
             // long as it takes: a write that fails ends the session
@@ -168,36 +166,30 @@ fn is_retry(kind: ErrorKind) -> bool {
     )
 }
 
-/// Analog input 0 of the outstation at `address`, which the example changes every second
+/// Analog input 0, which the example changes every second
 struct Updates {
-    address: EndpointAddress,
     value: f64,
     /// when it changes next
     next: Instant,
 }
 
 impl Updates {
-    /// Changes to the outstation at `address` starting `now`
-    fn new(address: EndpointAddress, now: Instant) -> Self {
+    /// Changes starting `now`
+    fn new(now: Instant) -> Self {
         Self {
-            address,
             value: 0.0,
             next: now,
         }
     }
 
-    /// Change the value through `session`'s access to the database, if it's due at `now`
-    fn apply_due(&mut self, session: &mut Session<'_, Application, Database>, now: Instant) {
+    /// Change the value in `database`, if it's due at `now`
+    fn apply_due(&mut self, database: &mut Database, now: Instant) {
         if now < self.next {
             return;
         }
         self.value += 1.0;
         let measurement = AnalogInput::new(self.value, Flags::ONLINE, wall_time());
-        if let Some(database) = session.manage().database(self.address) {
-            database.with_database(|db| {
-                db.update(0, &measurement, UpdateOptions::default());
-            });
-        }
+        database.update(0, &measurement, UpdateOptions::default());
         self.next += UPDATE_PERIOD;
     }
 }

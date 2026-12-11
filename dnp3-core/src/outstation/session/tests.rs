@@ -113,10 +113,7 @@ fn single<A: OutstationApplication, D: DatabaseAccess>(
     application: A,
     now: MonotonicTime,
 ) -> Outstation<A, D> {
-    let mut setup = OutstationSetup::new();
-    setup
-        .add_outstation(*config, database, application)
-        .unwrap();
+    let setup = OutstationSetup::single(*config, database, application);
     let channel = ChannelConfig::default().keep_alive(None);
     Outstation::new(&channel, setup, transport, now)
 }

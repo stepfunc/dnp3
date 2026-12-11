@@ -144,14 +144,11 @@ fn a_request_to_one_outstation_is_answered_by_it_while_another_awaits_a_confirm(
     );
 }
 
-// catches two outstations silently sharing an address
+// catches two outstations silently sharing an address, the one a setup starts with included
 #[test]
 fn a_channel_has_one_outstation_per_address() {
     let database = || Database::new(default_database());
-    let mut setup = OutstationSetup::new();
-    setup
-        .add_outstation(config(A), database(), NullApplication)
-        .unwrap();
+    let mut setup = OutstationSetup::single(config(A), database(), NullApplication);
     setup
         .add_outstation(config(B), database(), NullApplication)
         .unwrap();
