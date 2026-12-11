@@ -20,9 +20,9 @@ use super::application::{Event, EventReceiver, RecordingApplication};
 use crate::decode::DecodeLevel;
 use crate::link::{EndpointAddress, LinkErrorMode};
 use crate::outstation::database::{DatabaseConfig, EventBufferConfig};
-use crate::outstation::session::task::{OutstationSetup, OutstationTask};
-use crate::outstation::{OutstationConfig, OutstationHandle};
-use crate::phys::{PhysLayer, DEFAULT_WRITE_TIMEOUT};
+use crate::outstation::session::task::{ChannelSetup, OutstationTask};
+use crate::outstation::{OutstationChannelConfig, OutstationConfig, OutstationHandle};
+use crate::phys::PhysLayer;
 use crate::util::lifecycle::RunError;
 use crate::util::test_support::{
     segment_frame, transport_header, MASTER_USER_DATA, OUTSTATION_USER_DATA,
@@ -90,14 +90,23 @@ pub(crate) struct LinkHarness {
 
 impl LinkHarness {
     pub(crate) fn new(config: OutstationConfig, level: DecodeLevel) -> Self {
+        Self::with_channel(
+            OutstationChannelConfig::default().decode_level(level),
+            config,
+        )
+    }
+
+    /// The outstation `config` describes on a channel with `channel`'s settings
+    pub(crate) fn with_channel(channel: OutstationChannelConfig, config: OutstationConfig) -> Self {
         let (application, control_delay, events) = RecordingApplication::create();
         let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(5)));
-        let (setup, handle) = OutstationSetup::new(config, database, level, DEFAULT_WRITE_TIMEOUT);
-        handle.enable();
-        let task = setup.into_task(
-            OutstationTransport::stream(LinkErrorMode::Close),
-            application,
-        );
+        let (mut setup, channel) = ChannelSetup::new(channel);
+        let database = setup
+            .add_outstation(config, database, |_| application)
+            .unwrap();
+        channel.enable();
+        let handle = OutstationHandle::new(database, channel);
+        let task = setup.into_task(OutstationTransport::stream(LinkErrorMode::Close));
         let (io, session) = spawn_session(task);
         Self {
             io,

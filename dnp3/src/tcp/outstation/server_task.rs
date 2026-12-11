@@ -212,8 +212,8 @@ mod tests {
     use crate::app::NullListener;
     use crate::decode::DecodeLevel;
     use crate::outstation::database::{DatabaseConfig, EventBufferConfig};
-    use crate::outstation::session::task::OutstationSetup;
-    use crate::phys::DEFAULT_WRITE_TIMEOUT;
+    use crate::outstation::session::task::ChannelSetup;
+    use crate::outstation::OutstationChannelConfig;
     use crate::util::channel::DEFAULT_QUEUE_SIZE;
     use crate::util::test_support::{outstation_config, poll_once, watchdog, NullApplication};
 
@@ -224,14 +224,12 @@ mod tests {
     async fn a_connection_handed_over_takes_one_queued_decode_level_with_it() {
         watchdog(async {
             let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(0)));
-            let (setup, handle) = OutstationSetup::new(
-                outstation_config(1024, 1),
-                database,
-                DecodeLevel::nothing(),
-                DEFAULT_WRITE_TIMEOUT,
-            );
+            let (mut setup, handle) = ChannelSetup::new(OutstationChannelConfig::default());
+            setup
+                .add_outstation(outstation_config(1024, 1), database, |_| NullApplication)
+                .unwrap();
             let transport = OutstationTransport::stream(LinkErrorMode::Close);
-            let task = setup.into_task(transport, NullApplication);
+            let task = setup.into_task(transport);
             let (route, offer) =
                 ServerRoute::create(NullListener::create(), LinkErrorMode::Close, None);
             let mut adapter = route.into_adapter(task);

@@ -23,27 +23,18 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::Notify;
 
-/// Handle type that can be used to perform transactions on an underlying database
+/// The shared access to an outstation's database: a change made through it tells the channel's
+/// task, which then looks for events to report
 #[derive(Clone)]
-pub struct DatabaseHandle {
+pub(crate) struct DatabaseHandle {
     database: SilentDatabase,
+    /// what every database of the channel notifies, which the channel's task waits on
     notify: Arc<Notify>,
 }
 
-impl std::fmt::Debug for DatabaseHandle {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DatabaseHandle").finish_non_exhaustive()
-    }
-}
-
 impl DatabaseHandle {
-    /// Acquire a mutex on the underlying database and apply a set of changes as a transaction
-    ///
-    /// `func` runs with the database locked, so it must not wait for space in the outstation's
-    /// request queue, as [`OutstationHandle::enable`](crate::outstation::OutstationHandle::enable), [`OutstationHandle::disable`](crate::outstation::OutstationHandle::disable) and
-    /// [`OutstationHandle::set_decode_level`](crate::outstation::OutstationHandle::set_decode_level) can: if the queue is full while the outstation waits
-    /// for the lock, that wait never ends. [`OutstationHandle::shutdown`](crate::outstation::OutstationHandle::shutdown) never waits.
-    pub fn transaction<F, R>(&self, func: F) -> R
+    /// Lock the database and apply `func` to it as a transaction, then tell the channel's task
+    pub(crate) fn transaction<F, R>(&self, func: F) -> R
     where
         F: FnMut(&mut Database) -> R,
     {
@@ -52,7 +43,7 @@ impl DatabaseHandle {
         ret
     }
 
-    /// Run `func` with the database locked, without notifying the outstation task of a change
+    /// Run `func` with the database locked, without notifying the channel's task of a change
     pub(crate) fn with_database_silent<F, R>(&self, func: F) -> R
     where
         F: FnOnce(&mut Database) -> R,
@@ -60,23 +51,22 @@ impl DatabaseHandle {
         self.database.lock(func)
     }
 
-    /// A handle to `database`, which it shares from now on with the outstation's session
-    pub(crate) fn new(database: Database) -> Self {
+    /// A handle to `database`, which it shares from now on with the outstation's session, whose
+    /// changes notify `notify`
+    pub(crate) fn with_notify(database: Database, notify: Arc<Notify>) -> Self {
         Self {
             database: SilentDatabase(Arc::new(Mutex::new(database))),
-            notify: Arc::new(Notify::new()),
+            notify,
         }
     }
 
-    /// What the session takes from the handle: its access to the database, which doesn't notify,
-    /// and the notification of the changes made through a handle, which the session's driver
-    /// waits on
-    pub(crate) fn parts(&self) -> (SilentDatabase, Arc<Notify>) {
-        (self.database.clone(), self.notify.clone())
+    /// The session's access to the database, which doesn't notify
+    pub(crate) fn silent(&self) -> SilentDatabase {
+        self.database.clone()
     }
 }
 
-/// Like [`DatabaseHandle::transaction`]: the outstation is told the database changed
+/// Like [`DatabaseHandle::transaction`]: the channel's task is told the database changed
 impl DatabaseAccess for DatabaseHandle {
     fn with_database<R>(&mut self, func: impl FnOnce(&mut Database) -> R) -> R {
         let ret = self.with_database_silent(func);
@@ -85,9 +75,6 @@ impl DatabaseAccess for DatabaseHandle {
     }
 }
 
-/// The shared database, without the notification of its changes: the session's access and that
-/// of the callbacks it calls, so the session's own accesses never wake it, and the session looks
-/// for changes after every callback anyway
 #[derive(Clone)]
 pub(crate) struct SilentDatabase(Arc<Mutex<Database>>);
 
@@ -127,10 +114,11 @@ mod tests {
 
         use crate::util::test_support::poll_once;
 
-        let handle = DatabaseHandle::new(Database::new(DatabaseConfig::new(
-            EventBufferConfig::all_classes(5),
-        )));
-        let (_, changes) = handle.parts();
+        let changes = Arc::new(Notify::new());
+        let handle = DatabaseHandle::with_notify(
+            Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(5))),
+            changes.clone(),
+        );
         let mut wait = pin!(changes.notified());
         assert!(matches!(poll_once(wait.as_mut()), Poll::Pending));
 
@@ -153,10 +141,12 @@ mod tests {
 
         use crate::util::test_support::poll_once;
 
-        let mut handle = DatabaseHandle::new(Database::new(DatabaseConfig::new(
-            EventBufferConfig::all_classes(5),
-        )));
-        let (mut database, changes) = handle.parts();
+        let changes = Arc::new(Notify::new());
+        let mut handle = DatabaseHandle::with_notify(
+            Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(5))),
+            changes.clone(),
+        );
+        let mut database = handle.silent();
         let mut wait = pin!(changes.notified());
         assert!(matches!(poll_once(wait.as_mut()), Poll::Pending));
 

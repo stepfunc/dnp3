@@ -7,8 +7,8 @@
 use dnp3::app::attr::{AttrProp, AttrSet, FloatType, OwnedAttrValue, OwnedAttribute};
 use dnp3::app::measurement::*;
 use dnp3::app::Timestamp;
+pub use dnp3::ffi::DatabaseHandle;
 pub use dnp3::outstation::database::Database;
-pub use dnp3::outstation::database::DatabaseHandle;
 use dnp3::outstation::database::*;
 use std::ffi::CStr;
 

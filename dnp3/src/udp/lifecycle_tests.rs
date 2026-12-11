@@ -26,7 +26,7 @@ use crate::master::{
     AssociationHandle, Classes, MasterChannelConfig, MasterConfig, ReadRequest, UdpMasterBuilder,
     UdpMasterChannel,
 };
-use crate::outstation::{OutstationConfig, OutstationHandle};
+use crate::outstation::{OutstationChannel, OutstationConfig};
 use crate::udp::{OutstationUdpConfig, UdpEndpoint, UdpSocketMode};
 use crate::util::test_support::{null, NullHandler};
 use crate::util::test_support::{
@@ -183,7 +183,7 @@ async fn master_shutdown_during_a_retry_wait_ends_the_task_at_once() {
     .await;
 }
 
-fn spawn_outstation(local: SocketAddr, remote: SocketAddr) -> OutstationHandle {
+fn spawn_outstation(local: SocketAddr, remote: SocketAddr) -> OutstationChannel {
     spawn_outstation_with(
         UdpSocketMode::OneToMany,
         outstation_config(1024, 1),
@@ -197,11 +197,12 @@ fn spawn_outstation_with(
     config: OutstationConfig,
     local: SocketAddr,
     remote: SocketAddr,
-) -> OutstationHandle {
+) -> OutstationChannel {
     let udp_config = OutstationUdpConfig::new(local, remote)
         .socket_mode(socket_mode)
         .retry(RetryStrategy::new(secs(2), secs(3)));
-    let (handle, task) = outstation_builder(config).udp(udp_config);
+    let (builder, handle, _) = outstation_builder(config);
+    let task = builder.udp(udp_config);
     handle.enable();
     spawn_null_outstation(task);
     handle
@@ -215,7 +216,8 @@ async fn outstation_binds_only_once_enabled() {
         let (remote, _remote) = reserve();
         drop(reservation);
         let udp_config = OutstationUdpConfig::new(local, remote);
-        let (handle, task) = outstation_builder(outstation_config(1024, 1)).udp(udp_config);
+        let (builder, handle, _) = outstation_builder(outstation_config(1024, 1));
+        let task = builder.udp(udp_config);
         spawn_null_outstation(task);
         settle().await;
         assert!(!is_bound(local));
@@ -533,7 +535,7 @@ async fn master_udp_association_added_before_the_run_reads_from_its_destination(
 }
 
 /// Outstation 1024 at `local`, answering master 1 and sending no unsolicited responses
-fn spawn_quiet_outstation(local: SocketAddr, master: SocketAddr) -> OutstationHandle {
+fn spawn_quiet_outstation(local: SocketAddr, master: SocketAddr) -> OutstationChannel {
     let config = outstation_config(1024, 1).unsolicited(false);
     spawn_outstation_with(UdpSocketMode::OneToMany, config, local, master)
 }

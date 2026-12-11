@@ -18,7 +18,7 @@ use std::time::Duration;
 use crate::app::RetryStrategy;
 use crate::link::EndpointAddress;
 use crate::master::{MasterBuilder, MasterChannel, MasterChannelConfig, MasterConfig};
-use crate::outstation::OutstationHandle;
+use crate::outstation::OutstationChannel;
 use crate::serial::{PortState, SerialPort, SerialSettings};
 use crate::util::test_support::NullHandler;
 use crate::util::test_support::{
@@ -36,12 +36,13 @@ const fn secs(x: u64) -> Duration {
 async fn spawn_outstation(
     path: &str,
     retry: RetryStrategy,
-) -> (OutstationHandle, Timeline<PortState>) {
+) -> (OutstationChannel, Timeline<PortState>) {
     let (listener, mut timeline) = Timeline::new();
     let port = SerialPort::new(path, SerialSettings::default())
         .retry(retry)
         .listener(listener);
-    let (handle, task) = outstation_builder(outstation_config(1024, 1)).serial(port);
+    let (builder, handle, _) = outstation_builder(outstation_config(1024, 1));
+    let task = builder.serial(port);
     handle.enable();
     spawn_null_outstation(task);
     timeline.expect(secs(0), PortState::Disabled).await;
@@ -93,7 +94,8 @@ async fn outstation_starts_disabled_and_opens_its_port_only_once_enabled() {
         let port = SerialPort::new(MISSING_PORT, SerialSettings::default())
             .retry(RetryStrategy::new(secs(1), secs(1)))
             .listener(listener);
-        let (handle, task) = outstation_builder(outstation_config(1024, 1)).serial(port);
+        let (builder, handle, _) = outstation_builder(outstation_config(1024, 1));
+        let task = builder.serial(port);
         spawn_null_outstation(task);
         timeline.expect(secs(0), PortState::Disabled).await;
         tokio::time::sleep(secs(5)).await;
@@ -218,7 +220,8 @@ mod pty {
                 .unwrap();
             // only the descriptor already open reaches this pseudo-terminal now
             link.remove();
-            let (handle, task) = outstation_builder(session_config()).open_serial(port);
+            let (builder, handle, _) = outstation_builder(session_config());
+            let task = builder.open_serial(port);
             handle.enable();
             spawn_null_outstation(task);
             timeline.expect_state(PortState::Disabled).await;

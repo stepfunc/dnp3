@@ -55,11 +55,11 @@ pub mod ffi;
 pub type MasterChannelConfig = slot::Config<ChannelSettings>;
 pub type AssociationConfig = slot::Config<dnp3::master::AssociationConfig>;
 pub type LinkIdConfig = slot::Config<dnp3::tcp::LinkIdConfig>;
-pub type OutstationConfig = slot::Config<dnp3::outstation::OutstationConfig>;
+pub type OutstationConfig = slot::Config<outstation::OutstationSettings>;
 pub type DatabaseConfig = slot::Config<dnp3::outstation::database::DatabaseConfig>;
 pub type OutstationUdpConfig = slot::Slot<dnp3::udp::OutstationUdpConfig>;
 /// An outstation and its database, until it starts
-pub type OutstationBuilder = slot::Slot<dnp3::outstation::OutstationBuilder>;
+pub type OutstationBuilder = slot::Slot<outstation::ChannelOfOne>;
 
 /// The handle of `runtime`, or the error of a null or shut-down runtime
 pub(crate) unsafe fn runtime_handle(
