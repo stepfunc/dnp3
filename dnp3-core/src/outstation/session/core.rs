@@ -94,6 +94,13 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
             })
             .collect();
         let first = locals.first().map(|x| x.address);
+        // inserted one at a time: collecting would sort them, which the setup's unique addresses
+        // don't need
+        let mut map = BTreeMap::new();
+        for x in stations {
+            let station = Station::new(&x.config, remote, x.database, x.application, now);
+            map.insert(x.config.outstation_address, station);
+        }
         Self {
             stack: Stack::new(
                 receive,
@@ -101,13 +108,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
                 &locals,
                 channel.rx_buffer_size.value(),
             ),
-            stations: stations
-                .into_iter()
-                .map(|x| {
-                    let station = Station::new(&x.config, remote, x.database, x.application, now);
-                    (x.config.outstation_address, station)
-                })
-                .collect(),
+            stations: map,
             keep_alive: KeepAlive::new(channel.keep_alive, first, now),
             span: Span::none(),
         }
@@ -357,16 +358,15 @@ impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, Outstation<A, D>
                 }
                 Some(TransportData::Fragment(fragment)) => fragment,
             };
-            match fragment.info.destination {
-                Destination::Station(address) => {
-                    if let Some(station) = stations.get_mut(&address) {
-                        station.input(keep_alive, fragment, level).await;
-                    }
-                }
-                Destination::Broadcast(_) => {
-                    for station in stations.values_mut() {
-                        station.input(keep_alive, fragment, level).await;
-                    }
+            // one place awaits a station's input, so its future is built once
+            let destination = fragment.info.destination;
+            for (address, station) in stations.iter_mut() {
+                let sent_to = match destination {
+                    Destination::Station(x) => x == *address,
+                    Destination::Broadcast(_) => true,
+                };
+                if sent_to {
+                    station.input(keep_alive, fragment, level).await;
                 }
             }
         }
