@@ -51,6 +51,11 @@ impl<A: OutstationApplication, D: DatabaseAccess> Station<A, D> {
         }
     }
 
+    /// The station's link address
+    pub(super) fn address(&self) -> EndpointAddress {
+        self.ctx.config.address
+    }
+
     /// Begin a session with `master`, or the configured master if `None`, logging in a span of
     /// the station's address created in the caller's span
     pub(super) fn begin_session(&mut self, master: Option<EndpointAddress>) {
@@ -108,13 +113,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> Station<A, D> {
         self.phase.deadline(&self.ctx, keep_alive)
     }
 
-    /// Whether a transmission is staged
-    pub(super) fn is_staged(&self) -> bool {
-        self.phase.is_staged()
-    }
-
     /// The frame offered was written at `now`. Returns true while the transmission has frames
-    /// left; after its last frame, commits it
+    /// left; after its last frame, commits it. With nothing staged, does nothing
     pub(super) fn written(&mut self, keep_alive: &mut KeepAlive, now: MonotonicTime) -> bool {
         let Self {
             phase, ctx, span, ..

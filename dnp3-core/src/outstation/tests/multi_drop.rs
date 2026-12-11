@@ -214,18 +214,19 @@ fn a_response_goes_out_whole_before_the_next_request_is_taken() {
 }
 
 // catches a broadcast that reaches only the first outstation, stops at one that ignores it, or
-// bypasses an outstation's phase, so a waiting outstation keeps retrying, or that gets a response
+// bypasses an outstation's phase, so a waiting outstation keeps retrying, or that gets a response;
+// and timers run in the order of the addresses instead of the order added
 #[test]
 fn a_broadcast_reaches_every_outstation_in_turn() {
     let a = config(A).unsolicited(true);
     let b = config(B).unsolicited(true);
-    // the lowest address, added last
-    let c = OutstationConfig::new(address(5), address(MASTER));
-    let mut outstation = channel(&[a, b, c]);
+    // added first, and ignores broadcasts
+    let c = OutstationConfig::new(address(C), address(MASTER));
+    let mut outstation = channel(&[c, b, a]);
     let mut harness = outstation.begin();
 
-    // A and B confirm their startup and enable unsolicited responses
-    for station in [A, B] {
+    // B, added before A, starts first
+    for station in [B, A] {
         harness.expect_response_from(station, &null_unsolicited(0));
         harness.check_events_of(station, &[Event::EnterUnsolicitedConfirmWait(0)]);
     }
@@ -250,7 +251,7 @@ fn a_broadcast_reaches_every_outstation_in_turn() {
             action,
         )]
     };
-    harness.check_events_of(5, &received(BroadcastAction::IgnoredByConfiguration));
+    harness.check_events_of(C, &received(BroadcastAction::IgnoredByConfiguration));
     harness.check_events_of(A, &received(BroadcastAction::Processed));
     harness.check_events_of(B, &received(BroadcastAction::Processed));
 
@@ -374,18 +375,24 @@ fn the_first_outstation_added_sends_the_channels_keep_alive() {
 // it, which leaves the core polling at a deadline nobody services
 #[test]
 fn a_keep_alive_due_during_a_confirm_wait_goes_out_after_the_wait() {
-    let mut outstation =
-        keep_alive_channel(config(B).unsolicited(true).max_unsolicited_retries(Some(0)));
+    let b = config(B)
+        .unsolicited(true)
+        .max_unsolicited_retries(Some(0))
+        .confirm_timeout(Timeout::from_secs(6).unwrap());
+    let mut outstation = keep_alive_channel(b);
     let mut harness = outstation.begin();
     harness.expect_response_from(B, &null_unsolicited(0));
     harness.check_events_of(B, &[Event::EnterUnsolicitedConfirmWait(0)]);
 
-    // due at 10 seconds; the wait times out at 5, so make it outlast the period
-    harness.advance(secs(5));
+    // the second wait runs from 6 to 12 seconds, so the keep-alive falls due inside it, at 10
+    harness.advance(secs(6));
     harness.check_events_of(B, &[Event::UnsolicitedConfirmTimeout(0, false)]);
     harness.expect_response_from(B, &null_unsolicited(1));
     harness.check_events_of(B, &[Event::EnterUnsolicitedConfirmWait(1)]);
-    harness.advance(secs(5) - Duration::from_millis(1));
+    harness.advance(secs(4));
+    harness.expect_nothing_sent();
+    assert_eq!(harness.deadline(), Some(at(secs(12))));
+    harness.advance(secs(2) - Duration::from_millis(1));
     harness.expect_nothing_sent();
     harness.advance(Duration::from_millis(1));
     harness.check_events_of(B, &[Event::UnsolicitedConfirmTimeout(1, false)]);
@@ -416,10 +423,16 @@ fn the_end_of_a_session_re_arms_every_database_and_keeps_the_keep_alive() {
     let mut harness = outstation.begin();
     // a request at 1 second restarted it
     assert_eq!(harness.deadline(), Some(at(secs(11))));
+    // the events sent but not confirmed are unwritten again before a READ selects them
     for station in [A, B] {
-        harness.send_to(station, &read_class_1(0));
-        harness.expect_response_from(station, &g2v1_response(0, iin1::RESTART, 0, 0..1));
-        harness.check_events_of(station, &[Event::EnterSolicitedConfirmWait(0)]);
+        harness.send_to(station, &record_current_time(0));
+        harness.expect_response_from(
+            station,
+            &solicited(0, false, iin1::RESTART | iin1::CLASS_1, 0),
+        );
+        harness.send_to(station, &read_class_1(1));
+        harness.expect_response_from(station, &g2v1_response(1, iin1::RESTART, 0, 0..1));
+        harness.check_events_of(station, &[Event::EnterSolicitedConfirmWait(1)]);
     }
 }
 
@@ -451,7 +464,7 @@ fn write_location(seq: u8) -> Vec<u8> {
 
 const LOCATION_WRITTEN: Event = Event::WriteDeviceAttr(AttrSet::Default, 245);
 
-// catches a recovery that resets every outstation, or none
+// catches a recovery that resets every outstation
 #[test]
 fn a_dropped_input_recovers_only_the_outstation_whose_callback_was_cut_off() {
     let mut outstation = channel(&[config(A), config(B)]);
@@ -488,13 +501,14 @@ fn a_dropped_input_recovers_only_the_outstation_whose_callback_was_cut_off() {
     harness.expect_response_from(B, &empty_response(2, 0));
 }
 
-// catches a broadcast replayed from the start, or carried on to the outstations after the one
-// whose callback was cut off
+// catches a broadcast replayed from the start, carried on to the outstations after the one whose
+// callback was cut off, or sent to the outstations in the order of their addresses instead of the
+// order added
 #[test]
 fn a_dropped_broadcast_goes_no_further() {
-    let mut outstation = channel(&[config(A), config(B), config(C)]);
+    let mut outstation = channel(&[config(C), config(B), config(A)]);
     let mut harness = outstation.begin();
-    writable_location(&mut harness, &[(A, false), (B, true), (C, false)]);
+    writable_location(&mut harness, &[(C, false), (B, true), (A, false)]);
 
     let now = harness.now();
     let request = request_frames(
@@ -506,13 +520,13 @@ fn a_dropped_broadcast_goes_no_further() {
     let input = read_input(harness.session(), now, &request, PhysAddr::NONE).unwrap();
     assert!(poll_once(pin!(input.handle(now))).is_pending());
     let processed = Event::BroadcastReceived(FunctionCode::Write, BroadcastAction::Processed);
-    harness.check_events_of(A, &[LOCATION_WRITTEN, processed]);
+    harness.check_events_of(C, &[LOCATION_WRITTEN, processed]);
     harness.check_events_of(B, &[LOCATION_WRITTEN]);
 
     harness.poll_until_idle();
-    harness.check_events_of(A, &[]);
-    harness.check_events_of(B, &[]);
     harness.check_events_of(C, &[]);
+    harness.check_events_of(B, &[]);
+    harness.check_events_of(A, &[]);
 }
 
 // catches a busy loop or a panic in a channel with no outstations

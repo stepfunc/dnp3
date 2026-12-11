@@ -4,7 +4,6 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::future::Future;
 
@@ -35,10 +34,10 @@ use crate::util::clock::{MonotonicTime, Now};
 /// It has no clock: your I/O code passes the time into each call.
 ///
 /// The outstations are fixed when the channel is built: to change them, build a new channel. Each
-/// answers the requests sent to its address, a broadcast goes to every outstation in the order of
-/// their addresses, and the channel serves one master at a time, which sends one request at a time
+/// answers the requests sent to its address, a broadcast goes to every outstation in the order
+/// they were added, and the channel serves one master at a time, which sends one request at a time
 /// to one of them. The outstations take turns: a transmission one has started goes first, then
-/// the input read so far, then the timers of each outstation in the order of their addresses. The
+/// the input read so far, then the timers of each outstation in the order they were added. The
 /// application callbacks of all of them run one at a time, so while one runs, nothing is sent or
 /// read for any.
 ///
@@ -56,7 +55,7 @@ use crate::util::clock::{MonotonicTime, Now};
 /// The master's core drops its task in progress instead.
 pub struct Outstation<A: OutstationApplication, D: DatabaseAccess> {
     stack: Stack,
-    stations: BTreeMap<EndpointAddress, Station<A, D>>,
+    stations: Vec<Station<A, D>>,
     keep_alive: KeepAlive,
     /// the span reads and link processing log in: none of the core's own, since a frame's
     /// outstation is known only once it's processed
@@ -85,8 +84,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
         now: MonotonicTime,
     ) -> Self {
         let (receive, remote) = transport.into_parts();
-        let stations = setup.into_stations();
-        let locals: Vec<Local> = stations
+        let setups = setup.into_stations();
+        let locals: Vec<Local> = setups
             .iter()
             .map(|x| Local {
                 address: x.config.outstation_address,
@@ -94,13 +93,10 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
             })
             .collect();
         let first = locals.first().map(|x| x.address);
-        // inserted one at a time: collecting would sort them, which the setup's unique addresses
-        // don't need
-        let mut map = BTreeMap::new();
-        for x in stations {
-            let station = Station::new(&x.config, remote, x.database, x.application, now);
-            map.insert(x.config.outstation_address, station);
-        }
+        let stations = setups
+            .into_iter()
+            .map(|x| Station::new(&x.config, remote, x.database, x.application, now))
+            .collect();
         Self {
             stack: Stack::new(
                 receive,
@@ -108,7 +104,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
                 &locals,
                 channel.rx_buffer_size.value(),
             ),
-            stations: map,
+            stations,
             keep_alive: KeepAlive::new(channel.keep_alive, first, now),
             span: Span::none(),
         }
@@ -130,7 +126,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
     /// taking their locks here would make a session start wait behind an application's
     /// transaction.
     pub fn begin_session(&mut self, master: Option<EndpointAddress>) -> Session<'_, A, D> {
-        for station in self.stations.values_mut() {
+        for station in self.stations.iter_mut() {
             station.begin_session(master);
         }
         Session { outstation: self }
@@ -140,9 +136,12 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
     /// select and a deferred read, the transmission staged, even one whose bytes weren't all
     /// written, what was received and the reply to it, and the transport sequence, and re-arm
     /// every database, so events sent but not confirmed can be sent again in the next session
+    // out of line: it's a loop over the stations, which inlining copies into the drop of every
+    // driver future that holds a session
+    #[inline(never)]
     fn end_session(&mut self) {
         self.stack.reset(None);
-        for station in self.stations.values_mut() {
+        for station in self.stations.iter_mut() {
             station.end_session();
         }
     }
@@ -166,7 +165,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> Management<'_, A, D> {
     pub fn database(&mut self, address: EndpointAddress) -> Option<&mut D> {
         self.outstation
             .stations
-            .get_mut(&address)
+            .iter_mut()
+            .find(|x| x.address() == address)
             .map(|x| x.database())
     }
 }
@@ -207,7 +207,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Session<'_, A, D> {
     /// channel processes the frames read so far and hands over the input they complete before any
     /// timer runs. It judges that input against the time of the call that processes it: the core
     /// records no arrival time for what was read. Then it runs each outstation's timers, in the
-    /// order of their addresses, until one has something to send.
+    /// order they were added, until one has something to send.
     ///
     /// What an outstation does logs in the span of its address, or within it the span of the
     /// confirm it awaits, if any. The outstation keeps that span, and brings it in step with the
@@ -230,7 +230,8 @@ impl<A: OutstationApplication, D: DatabaseAccess> Session<'_, A, D> {
     pub(super) fn confirm_wait_info(&self, address: EndpointAddress) -> Option<ConfirmWaitInfo> {
         self.outstation
             .stations
-            .get(&address)
+            .iter()
+            .find(|x| x.address() == address)
             .and_then(|x| x.confirm_wait_info())
     }
 
@@ -240,7 +241,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Session<'_, A, D> {
         (
             self.outstation
                 .stations
-                .values()
+                .iter()
                 .find_map(|x| x.transmission()),
             self.outstation.stack.next_seq(),
         )
@@ -276,20 +277,20 @@ impl<A: OutstationApplication, D: DatabaseAccess> CoreOps for Outstation<A, D> {
             keep_alive,
             ..
         } = self;
+        // a station with nothing staged ignores it
         stations
-            .values_mut()
-            .find(|x| x.is_staged())
-            .is_some_and(|x| x.written(keep_alive, now.monotonic))
+            .iter_mut()
+            .any(|x| x.written(keep_alive, now.monotonic))
     }
 
     fn enter(&mut self, now: Now) {
-        for station in self.stations.values_mut() {
+        for station in self.stations.iter_mut() {
             station.enter(now.monotonic);
         }
     }
 
     /// The next frame of a transmission an outstation started; or have the receive side process
-    /// the frames read so far; or run each outstation's timers in the order of their addresses
+    /// the frames read so far; or run each outstation's timers in the order they were added
     /// until one stages something, offering its first frame; or wait until the earliest deadline
     fn run(&mut self) -> PollOutcome {
         let Self {
@@ -300,7 +301,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> CoreOps for Outstation<A, D> {
         } = self;
         // input is handed over, and the timers run, only while no transmission is staged, so at
         // most one station has one
-        for station in stations.values_mut() {
+        for station in stations.iter_mut() {
             if let Some(outcome) = station.offer_staged(stack) {
                 return outcome;
             }
@@ -308,15 +309,12 @@ impl<A: OutstationApplication, D: DatabaseAccess> CoreOps for Outstation<A, D> {
         if let Some(outcome) = PollOutcome::received(stack) {
             return outcome;
         }
-        for station in stations.values_mut() {
+        for station in stations.iter_mut() {
             if let Some(outcome) = station.run_timers(stack, keep_alive) {
                 return outcome;
             }
         }
-        let deadline = stations
-            .values()
-            .filter_map(|x| x.deadline(keep_alive))
-            .min();
+        let deadline = stations.iter().filter_map(|x| x.deadline(keep_alive)).min();
         PollOutcome::Wait(deadline)
     }
 }
@@ -329,7 +327,7 @@ impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, Outstation<A, D>
     /// session, once nothing is staged.
     ///
     /// A fragment goes to the outstation it was sent to, in that outstation's span, and a
-    /// broadcast to every outstation in turn, in the order of their addresses. A link-layer message
+    /// broadcast to every outstation in turn, in the order they were added. A link-layer message
     /// from the master only restarts the keep-alive timer.
     ///
     /// The input is taken when the future is first polled, so dropping the future before then
@@ -360,9 +358,9 @@ impl<'a, A: OutstationApplication, D: DatabaseAccess> Input<'a, Outstation<A, D>
             };
             // one place awaits a station's input, so its future is built once
             let destination = fragment.info.destination;
-            for (address, station) in stations.iter_mut() {
+            for station in stations.iter_mut() {
                 let sent_to = match destination {
-                    Destination::Station(x) => x == *address,
+                    Destination::Station(x) => x == station.address(),
                     Destination::Broadcast(_) => true,
                 };
                 if sent_to {

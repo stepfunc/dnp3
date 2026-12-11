@@ -115,11 +115,6 @@ impl Phase {
         }
     }
 
-    /// Whether a transmission is staged
-    pub(super) fn is_staged(&self) -> bool {
-        matches!(self.state, State::Staged(_))
-    }
-
     /// Have `stack` offer the next span of `staged`, keeping it staged, or drop it and wait if it
     /// can't be formatted
     fn offer<A: OutstationApplication, D: DatabaseAccess>(

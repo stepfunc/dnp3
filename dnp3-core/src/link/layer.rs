@@ -281,15 +281,15 @@ impl Layer {
 mod header_processing {
     use super::*;
 
-    /// Where a frame goes: the entry of the table at `index`, whose address is `address`, or a
-    /// broadcast address
-    #[derive(Copy, Clone)]
-    enum Target {
-        Entry {
-            index: usize,
-            address: EndpointAddress,
+    /// Where a frame goes: an entry of the table, or a broadcast address
+    enum Target<'a> {
+        Entry(&'a mut Entry),
+        /// with the only entry of a table that has one, whose secondary state a confirmed
+        /// broadcast uses
+        Broadcast {
+            mode: BroadcastConfirmMode,
+            only: Option<&'a mut Entry>,
         },
-        Broadcast(BroadcastConfirmMode),
     }
 
     impl Layer {
@@ -313,25 +313,14 @@ mod header_processing {
                     return (None, None);
                 }
             };
-            let destination = match target {
-                Target::Entry { address, .. } => Destination::Station(address),
-                Target::Broadcast(mode) => Destination::Broadcast(mode),
+            let destination = match &target {
+                Target::Entry(entry) => Destination::Station(entry.local.address),
+                Target::Broadcast { mode, .. } => Destination::Broadcast(*mode),
             };
 
-            // broadcasts may only accept user data
-            if matches!(target, Target::Broadcast(_))
-                && !matches!(
-                    header.control.func,
-                    Function::PriUnconfirmedUserData | Function::PriConfirmedUserData
-                )
-            {
-                ignore(Ignored::BroadcastFunction(header.control.func));
-                return (None, None);
-            }
-
             let info = |frame_type| FrameInfo::new(source, destination, frame_type, addr);
-            match header.control.func {
-                Function::PriUnconfirmedUserData => {
+            match (header.control.func, target) {
+                (Function::PriUnconfirmedUserData, _) => {
                     if header.control.fcv {
                         ignore(Ignored::UnconfirmedWithFcv(destination));
                         return (None, None);
@@ -339,15 +328,33 @@ mod header_processing {
 
                     (Some(info(FrameType::Data)), None)
                 }
-                Function::PriResetLinkStates => {
+                (Function::PriConfirmedUserData, target) => {
+                    if !header.control.fcv {
+                        ignore(Ignored::ConfirmedWithoutFcv(destination));
+                        return (None, None);
+                    }
+                    let entry = match target {
+                        Target::Entry(entry)
+                        | Target::Broadcast {
+                            only: Some(entry), ..
+                        } => entry,
+                        Target::Broadcast { only: None, .. } => {
+                            ignore(Ignored::ConfirmedBroadcast);
+                            return (None, None);
+                        }
+                    };
+                    entry.process_confirmed_data(header.control, info(FrameType::Data), &mut ignore)
+                }
+                // broadcasts may only carry user data
+                (function, Target::Broadcast { .. }) => {
+                    ignore(Ignored::BroadcastFunction(function));
+                    (None, None)
+                }
+                (Function::PriResetLinkStates, Target::Entry(entry)) => {
                     if header.control.fcv {
                         ignore(Ignored::ResetWithFcv(destination));
                         return (None, None);
                     }
-                    // a broadcast was ignored above, so the reset is to an entry
-                    let Some(entry) = self.target_entry(target) else {
-                        return (None, None);
-                    };
                     entry.state = SecondaryState::Reset {
                         source,
                         expected_fcb: true,
@@ -355,53 +362,35 @@ mod header_processing {
                     let reply = Reply::new(entry.local.address, source, Function::SecAck);
                     (None, Some(reply))
                 }
-                Function::PriConfirmedUserData => {
-                    if !header.control.fcv {
-                        ignore(Ignored::ConfirmedWithoutFcv(destination));
-                        return (None, None);
-                    }
-                    let Some(entry) = self.target_entry(target) else {
-                        ignore(Ignored::ConfirmedBroadcast);
-                        return (None, None);
-                    };
-                    entry.process_confirmed_data(header.control, info(FrameType::Data), &mut ignore)
-                }
-                Function::PriRequestLinkStatus => {
+                (Function::PriRequestLinkStatus, Target::Entry(entry)) => {
                     if header.control.fcv {
                         ignore(Ignored::LinkStatusWithFcv(destination));
                         return (None, None);
                     }
-                    let Some(entry) = self.target_entry(target) else {
-                        return (None, None);
-                    };
                     let reply = Reply::new(entry.local.address, source, Function::SecLinkStatus);
                     (Some(info(FrameType::LinkStatusRequest)), Some(reply))
                 }
-                Function::SecLinkStatus => (Some(info(FrameType::LinkStatusResponse)), None),
-                function @ (Function::PriTestLinkStates
-                | Function::SecAck
-                | Function::SecNack
-                | Function::SecNotSupported
-                | Function::Unknown(_)) => {
+                (Function::SecLinkStatus, Target::Entry(_)) => {
+                    (Some(info(FrameType::LinkStatusResponse)), None)
+                }
+                (
+                    function @ (Function::PriTestLinkStates
+                    | Function::SecAck
+                    | Function::SecNack
+                    | Function::SecNotSupported
+                    | Function::Unknown(_)),
+                    Target::Entry(_),
+                ) => {
                     ignore(Ignored::Function(function));
                     (None, None)
                 }
             }
         }
 
-        /// The entry whose secondary state a frame to `target` uses: the entry it was sent to, or
-        /// for a broadcast, the only entry of a table that has one, and otherwise none
-        fn target_entry(&mut self, target: Target) -> Option<&mut Entry> {
-            match target {
-                Target::Entry { index, .. } => self.table.get_mut(index),
-                Target::Broadcast(_) => match &mut *self.table {
-                    [only] => Some(only),
-                    _ => None,
-                },
-            }
-        }
-
-        fn validate_addresses(&self, header: Header) -> Result<(EndpointAddress, Target), Ignored> {
+        fn validate_addresses(
+            &mut self,
+            header: Header,
+        ) -> Result<(EndpointAddress, Target<'_>), Ignored> {
             let source = match header.source {
                 AnyAddress::Endpoint(source) => source,
                 AnyAddress::Reserved(_) | AnyAddress::Broadcast(_) | AnyAddress::SelfAddress => {
@@ -409,26 +398,31 @@ mod header_processing {
                 }
             };
 
-            let entry = |found: Option<(usize, &Entry)>| {
-                found.map(|(index, entry)| Target::Entry {
-                    index,
-                    address: entry.local.address,
-                })
-            };
-            let mut entries = self.table.iter().enumerate();
             let target = match header.destination {
-                AnyAddress::Endpoint(destination) => {
-                    entry(entries.find(|(_, x)| x.local.address == destination))
-                        .ok_or(Ignored::OtherDestination(destination))?
-                }
-                AnyAddress::SelfAddress => entry(entries.find(|(_, x)| x.local.self_address))
-                    .ok_or(Ignored::SelfAddress)?,
+                AnyAddress::Endpoint(destination) => Target::Entry(
+                    self.table
+                        .iter_mut()
+                        .find(|x| x.local.address == destination)
+                        .ok_or(Ignored::OtherDestination(destination))?,
+                ),
+                AnyAddress::SelfAddress => Target::Entry(
+                    self.table
+                        .iter_mut()
+                        .find(|x| x.local.self_address)
+                        .ok_or(Ignored::SelfAddress)?,
+                ),
                 AnyAddress::Reserved(destination) => {
                     return Err(Ignored::ReservedDestination(destination));
                 }
                 AnyAddress::Broadcast(mode) => match self.role {
                     LinkRole::Master => return Err(Ignored::BroadcastToMaster),
-                    LinkRole::Outstation => Target::Broadcast(mode),
+                    LinkRole::Outstation => Target::Broadcast {
+                        mode,
+                        only: match &mut *self.table {
+                            [only] => Some(only),
+                            _ => None,
+                        },
+                    },
                 },
             };
 

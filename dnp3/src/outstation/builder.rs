@@ -169,6 +169,7 @@ impl PhysLayerKind {
     )]
     fn run<A: OutstationApplication>(self, setup: ChannelSetup<A>) -> impl Future<Output = ()> {
         async move {
+            let session = setup.into_task(self.transport());
             match self {
                 Self::TcpClient(client) => {
                     let name = client.handler.endpoint_span_name();
@@ -178,8 +179,6 @@ impl PhysLayerKind {
                         tracing::info_span!("dnp3-outstation-tcp-client", "endpoint" = ?name)
                     };
 
-                    let session =
-                        setup.into_task(OutstationTransport::stream(client.link_error_mode));
                     ClientTask::new(session, client)
                         .run()
                         .instrument(span)
@@ -188,8 +187,6 @@ impl PhysLayerKind {
                 #[cfg(feature = "serial")]
                 Self::Serial(port, held) => {
                     let span = tracing::info_span!("dnp3-outstation-serial", "port" = ?port.path);
-                    let session = setup
-                        .into_task(OutstationTransport::stream(crate::serial::LINK_ERROR_MODE));
                     crate::serial::task::SerialTask::new(port, held, session)
                         .run()
                         .instrument(span)
@@ -198,23 +195,27 @@ impl PhysLayerKind {
                 Self::Udp(config) => {
                     let span =
                         tracing::info_span!("dnp3-outstation-udp", "endpoint" = ?config.local);
-                    let session = setup.into_task(config.transport());
                     UdpTask::new(session, config.factory(), config.retry)
                         .run()
                         .instrument(span)
                         .await
                 }
                 Self::Server(route) => {
-                    // a block keeps the borrowed session out of the future
-                    let (adapter, span) = {
-                        let session =
-                            setup.into_task(OutstationTransport::stream(route.link_error_mode));
-                        let span = route.span();
-                        (route.into_adapter(session), span)
-                    };
-                    adapter.run().instrument(span).await
+                    let span = route.span();
+                    route.into_adapter(session).run().instrument(span).await
                 }
             }
+        }
+    }
+
+    /// The transport of a channel on this physical layer
+    fn transport(&self) -> OutstationTransport {
+        match self {
+            Self::TcpClient(client) => OutstationTransport::stream(client.link_error_mode),
+            #[cfg(feature = "serial")]
+            Self::Serial(..) => OutstationTransport::stream(crate::serial::LINK_ERROR_MODE),
+            Self::Udp(config) => config.transport(),
+            Self::Server(route) => OutstationTransport::stream(route.link_error_mode),
         }
     }
 }

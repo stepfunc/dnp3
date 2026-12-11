@@ -75,6 +75,9 @@ impl DatabaseAccess for DatabaseHandle {
     }
 }
 
+/// The shared database, without the notification of its changes: the channel task's access and
+/// that of the callbacks it calls, so the task's own accesses never wake it, and it looks for
+/// changes after every callback anyway
 #[derive(Clone)]
 pub(crate) struct SilentDatabase(Arc<Mutex<Database>>);
 

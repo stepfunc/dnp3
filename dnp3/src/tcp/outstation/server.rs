@@ -50,7 +50,7 @@ impl OutstationInfo {
 /// A TCP server that routes each connection to one of its outstations by the peer's address
 ///
 /// Add outstation channels with [`Server::add_channel`], then [`Server::bind`] it and run the
-/// [`ServerTask`] it returns. Each outstation runs its own [`OutstationTask`].
+/// [`ServerTask`] it returns. Each channel runs its own [`OutstationTask`].
 pub struct Server {
     tcp: TcpServer,
     link_error_mode: LinkErrorMode,
