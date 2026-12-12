@@ -82,7 +82,8 @@ pub(crate) fn define(
     let read_handler_interface = lib
         .define_interface(
             "read_handler",
-            doc("Callback interface used to received measurement values received from the outstation.")
+            doc("Receives the measurement values from an outstation")
+                .details("The {interface:read_handler} an association is added with receives the responses to its polls, scans and reads, and its unsolicited responses, except the response to a read made with {class:master_channel.read_with_handler()}: all of its callbacks go to the handler of that read.")
                 .details("Methods are always invoked in the following order. {interface:read_handler.begin_fragment()} is called first, followed by one or more of the measurement handlers, and finally {interface:read_handler.end_fragment()} is called."),
         )?
         .begin_callback("begin_fragment", "Called when a valid response fragment is received, but before any measurements are processed")?

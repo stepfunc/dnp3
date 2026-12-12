@@ -54,21 +54,12 @@ impl From<AttrItem> for ffi::AttrItem {
 /// The application of an association: the binding interfaces it was added with
 pub struct Application {
     read: ffi::ReadHandler,
-    handler: ffi::AssociationHandler,
-    information: ffi::AssociationInformation,
+    app: ffi::MasterApplication,
 }
 
 impl Application {
-    pub(crate) fn new(
-        read: ffi::ReadHandler,
-        handler: ffi::AssociationHandler,
-        information: ffi::AssociationInformation,
-    ) -> Self {
-        Self {
-            read,
-            handler,
-            information,
-        }
+    pub(crate) fn new(read: ffi::ReadHandler, app: ffi::MasterApplication) -> Self {
+        Self { read, app }
     }
 }
 
@@ -81,46 +72,32 @@ impl MasterApplication for Application {
 
     fn current_time(&self, _clock_time: Option<Timestamp>) -> Option<Timestamp> {
         // the binding has its own time, and an invalid one is no time, whatever the clock says
-        ffi::AssociationHandler::get_current_time(&self.handler).and_then(Option::from)
+        ffi::MasterApplication::get_current_time(&self.app).and_then(Option::from)
     }
 
     fn on_task_start(&mut self, task_type: TaskType, function: FunctionCode, seq: Sequence) {
         let Some(task_type) = ffi_task_type(task_type) else {
             return;
         };
-        ffi::AssociationInformation::task_start(
-            &self.information,
-            task_type,
-            function.into(),
-            seq.value(),
-        );
+        ffi::MasterApplication::task_start(&self.app, task_type, function.into(), seq.value());
     }
 
     fn on_task_success(&mut self, task_type: TaskType, function: FunctionCode, seq: Sequence) {
         let Some(task_type) = ffi_task_type(task_type) else {
             return;
         };
-        ffi::AssociationInformation::task_success(
-            &self.information,
-            task_type,
-            function.into(),
-            seq.value(),
-        );
+        ffi::MasterApplication::task_success(&self.app, task_type, function.into(), seq.value());
     }
 
     fn on_task_fail(&mut self, task_type: TaskType, error: TaskError) {
         let Some(task_type) = ffi_task_type(task_type) else {
             return;
         };
-        ffi::AssociationInformation::task_fail(&self.information, task_type, error.into());
+        ffi::MasterApplication::task_fail(&self.app, task_type, error.into());
     }
 
     fn on_unsolicited_response(&mut self, is_duplicate: bool, seq: Sequence) {
-        ffi::AssociationInformation::unsolicited_response(
-            &self.information,
-            is_duplicate,
-            seq.value(),
-        );
+        ffi::MasterApplication::unsolicited_response(&self.app, is_duplicate, seq.value());
     }
 }
 

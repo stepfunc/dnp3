@@ -50,8 +50,7 @@ dnp3_tls_client_config_t get_tls_ca_config(void);
 dnp3_tls_client_config_t get_tls_self_signed_config(void);
 dnp3_logger_t get_logger(void);
 dnp3_read_handler_t get_read_handler(void);
-dnp3_association_handler_t get_association_handler(void);
-dnp3_association_information_t get_association_information(void);
+dnp3_master_application_t get_master_application(void);
 dnp3_client_state_listener_t get_client_state_listener(void);
 dnp3_port_state_listener_t get_port_state_listener(void);
 void on_read_complete(dnp3_nothing_t nothing, void *context);
@@ -270,8 +269,7 @@ dnp3_param_error_t add_association(dnp3_master_channel_t *channel, dnp3_associat
         OUTSTATION_ADDRESS,
         config,
         get_read_handler(),
-        get_association_handler(),
-        get_association_information(),
+        get_master_application(),
         association_id
     );
     dnp3_association_config_destroy(config);
@@ -289,8 +287,7 @@ dnp3_param_error_t add_udp_association(dnp3_master_channel_t *channel, const cha
         remote_endpoint,
         config,
         get_read_handler(),
-        get_association_handler(),
-        get_association_information(),
+        get_master_application(),
         association_id
     );
     dnp3_association_config_destroy(config);
@@ -1036,29 +1033,19 @@ void print_bytes(dnp3_byte_iterator_t *bytes)
 }
 // ANCHOR_END: read_handler
 
-// ANCHOR: association_handler
+// ANCHOR: master_application
 dnp3_utc_timestamp_t get_system_time(void *context) { return dnp3_utc_timestamp_valid(now_ms()); }
 
-dnp3_association_handler_t get_association_handler(void)
+dnp3_master_application_t get_master_application(void)
 {
-    return (dnp3_association_handler_t){
+    // the task callbacks are NULL, so they keep their default: do nothing
+    return (dnp3_master_application_t){
         .get_current_time = &get_system_time,
         .on_destroy = NULL,
         .ctx = NULL,
     };
 }
-// ANCHOR_END: association_handler
-
-// ANCHOR: association_information
-dnp3_association_information_t get_association_information(void)
-{
-    // NULL callbacks keep their default: do nothing
-    return (dnp3_association_information_t){
-        .on_destroy = NULL,
-        .ctx = NULL,
-    };
-}
-// ANCHOR_END: association_information
+// ANCHOR_END: master_application
 
 // listeners that print each state change of a client connection or serial port
 void on_client_state_change(dnp3_client_state_t state, void *context) { printf("client state: %s\n", dnp3_client_state_to_string(state)); }

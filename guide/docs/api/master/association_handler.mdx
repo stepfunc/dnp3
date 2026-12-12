@@ -5,21 +5,14 @@ sidebar_label: Time synchronization
 slug: /api/master/association_handler
 ---
 
-import Tabs from '@theme/Tabs';
-import TabItem from '@theme/TabItem';
-
 An outstation timestamps its events with its own clock, and many outstations rely on the master to set it. The master
 synchronizes the outstation's time automatically when the outstation asks for it, if you configure automatic time
 synchronization in the [AssociationConfig](./association_config.mdx). You can also synchronize it on demand with
 `synchronizeTime` on the `MasterChannel` (`synchronize_time` on the association in Rust), which reports whether it
 succeeded.
 
-Either way, the time comes from your [AssociationHandler](#associationhandler).
-
-:::note
-In Rust, the time comes from `MasterApplication::current_time`, which receives the system time and returns the time
-to send. The bindings keep the separate `AssociationHandler` interface this page describes.
-:::
+Either way, the time comes from the `getCurrentTime` callback of your [MasterApplication](./association_information.mdx)
+(`current_time` in Rust, which receives the system time and returns the time to send).
 
 ## Choosing a procedure
 
@@ -29,67 +22,17 @@ to send. The bindings keep the separate `AssociationHandler` interface this page
 | Non-LAN | Serial or other links whose latency is high or varies. The master measures the delay first and corrects for it |
 | Direct write | Only outstations that support neither of the others. It ignores latency, so the time can be off by the delay |
 
-## AssociationHandler
+## Supplying the time
 
-`AssociationHandler` supplies the time the master sends. Its only method, `getCurrentTime`,
-returns the current UTC time.
+`getCurrentTime` returns the current UTC time, which the master sends. It has no default in the bindings, so every
+`MasterApplication` implements it; in C, leaving it `NULL` supplies no time.
 
 Typically you return the system time, synchronized by NTP. You can use another clock, for example in a data concentrator
 that receives its time from an upstream DNP3 master.
 
 Return an invalid timestamp from `getCurrentTime` (`None` in Rust) when you don't have a trustworthy time. The sync then
-fails with "system time not available" instead of sending a wrong time.
+fails with "system time not available" instead of sending a wrong time: an automatic sync reports it to `taskFail`, and
+`synchronizeTime` fails with it.
 
-The examples return the system time:
-
-<Tabs
-groupId="language"
-defaultValue="Rust"
-values={[
-{label: 'Rust', value: 'Rust'},
-{label: 'C', value: 'C'},
-{label: 'C++', value: 'C++'},
-{label: 'Java', value: 'Java'},
-{label: 'C#', value: 'C#'},
-]}>
-<TabItem value="Rust">
-
-```rust
-{{#include ../examples/master/src/main.rs:master_application}}
-```
-
-:::note
-In Rust, `current_time` returns the system time it's given by default, so the example doesn't implement it. Override it
-to return another time, or `None` when you don't have a trustworthy one.
-:::
-
-</TabItem>
-<TabItem value="C">
-
-```c
-{{#include ../ffi/bindings/c/master_example.c:association_handler}}
-```
-
-</TabItem>
-<TabItem value="C++">
-
-```cpp
-{{#include ../ffi/bindings/c/master_example.cpp:association_handler}}
-```
-
-</TabItem>
-<TabItem value="Java">
-
-```java
-{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/dnp3/examples/MasterExample.java:association_handler}}
-```
-
-</TabItem>
-<TabItem value="C#">
-
-```csharp
-{{#include ../ffi/bindings/dotnet/examples/master/Program.cs:association_handler}}
-```
-
-</TabItem>
-</Tabs>
+The examples on the [MasterApplication](./association_information.mdx) page return the system time. In Rust,
+`current_time` returns the system time it's given by default, so the Rust example doesn't implement it.

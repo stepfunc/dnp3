@@ -107,15 +107,8 @@ private:
     }
 };
 
-class AssociationHandler : public dnp3::AssociationHandler {
+class MasterApplication : public dnp3::MasterApplication {
     dnp3::UtcTimestamp get_current_time() override { return dnp3::UtcTimestamp::invalid(); }
-};
-
-class AssociationInformation : public dnp3::AssociationInformation {
-    void task_start(dnp3::TaskType task_type, dnp3::FunctionCode function_code, uint8_t seq) override {}
-    void task_success(dnp3::TaskType task_type, dnp3::FunctionCode function_code, uint8_t seq) override {}
-    void task_fail(dnp3::TaskType task_type, dnp3::TaskError error) override {}
-    void unsolicited_response(bool is_duplicate, uint8_t seq) override {}
 };
 
 class ReadTaskCallback : public dnp3::ReadTaskCallback {
@@ -179,7 +172,7 @@ void run(State &state)
             config.set_enable_unsol_classes(dnp3::EventClasses::none());
             config.set_startup_integrity_classes(dnp3::Classes::none());
             auto association = channel.add_association(outstation_address, config, std::make_unique<ReadHandler>(state),
-                                                       std::make_unique<AssociationHandler>(), std::make_unique<AssociationInformation>());
+                                                       std::make_unique<MasterApplication>());
             channel.enable();
             dnp3::ReadRequest request;
             request.add_classes(true, false, false, false);

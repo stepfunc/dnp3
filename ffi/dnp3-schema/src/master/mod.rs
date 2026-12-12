@@ -139,9 +139,7 @@ pub(crate) fn define(
 
     let association_config = define_association_config(lib, shared)?;
 
-    let association_handler_interface = define_association_handler(lib)?;
-
-    let association_information_interface = define_association_information(lib, shared)?;
+    let master_application = define_master_application(lib, shared)?;
 
     let requests = crate::master::request::define(lib, shared)?;
 
@@ -160,17 +158,12 @@ pub(crate) fn define(
         .param(
             "read_handler",
             read_handler.clone(),
-            "Interface uses to load measurement data",
+            "Receives the association's measurements",
         )?
         .param(
-            "association_handler",
-            association_handler_interface.clone(),
-            "Association specific callbacks such as time synchronization",
-        )?
-        .param(
-            "association_information",
-            association_information_interface.clone(),
-            "Association information interface",
+            "master_application",
+            master_application.clone(),
+            "Supplies the time for time synchronization and receives the progress of the association's tasks",
         )?
         .returns(association_id.clone(), "Id of the association")?
         .fails_with(shared.error_type.clone())?
@@ -197,17 +190,12 @@ pub(crate) fn define(
         .param(
             "read_handler",
             read_handler.clone(),
-            "Interface uses to load measurement data",
+            "Receives the association's measurements",
         )?
         .param(
-            "association_handler",
-            association_handler_interface,
-            "Association specific callbacks such as time synchronization",
-        )?
-        .param(
-            "association_information",
-            association_information_interface,
-            "Association information interface",
+            "master_application",
+            master_application,
+            "Supplies the time for time synchronization and receives the progress of the association's tasks",
         )?
         .returns(association_id.clone(), "Id of the association")?
         .fails_with(shared.error_type.clone())?
@@ -236,12 +224,8 @@ pub(crate) fn define(
     let remove_poll_method = lib
         .define_method("remove_poll", master_channel_class.clone())?
         .param("poll_id", poll_id.clone(), "Id of the created poll")?
-
         .fails_with(shared.error_type.clone())?
-        .doc(
-            doc("Add a periodic poll to an association")
-                .details("Each result of the poll will be sent to the {interface:read_handler} of the association.")
-        )?
+        .doc("Remove a periodic poll from an association")?
         .build()?;
 
     let demand_poll_method = lib.define_method("demand_poll", master_channel_class.clone())?
@@ -348,6 +332,7 @@ pub(crate) fn define(
         .doc(
             doc("Perform a read on the association.")
                 .details("The callback will be called once the read is completely received, but the actual values will be sent to the {interface:read_handler} passed as a parameter.")
+                .details("The handler receives the whole response, from {interface:read_handler.begin_fragment()} to {interface:read_handler.end_fragment()}. The read's task callbacks still go to the {interface:master_application} of the association.")
         )?
         .build()?;
 
@@ -965,7 +950,7 @@ fn define_utc_timestamp(lib: &mut LibraryBuilder) -> BackTraced<UniversalStructH
     let timestamp_utc = lib.define_universal_struct(timestamp_utc)?
         .add(&value, Primitive::U64, doc("Count of milliseconds since UNIX epoch").warning("Only the lower 48-bits are used in DNP3 timestamps and time synchronization"))?
         .add(&is_valid, Primitive::Bool, "True if the timestamp is valid, false otherwise.")?
-        .doc(doc("Timestamp value returned by {interface:association_handler.get_current_time()}.").details("{struct:utc_timestamp.value} is only valid if {struct:utc_timestamp.is_valid} is true."))?
+        .doc(doc("Timestamp value returned by {interface:master_application.get_current_time()}.").details("{struct:utc_timestamp.value} is only valid if {struct:utc_timestamp.is_valid} is true."))?
         .end_fields()?
         .begin_initializer("valid", InitializerType::Static, "Construct a valid {struct:utc_timestamp}")?
         .default(&is_valid, true)?
@@ -979,35 +964,13 @@ fn define_utc_timestamp(lib: &mut LibraryBuilder) -> BackTraced<UniversalStructH
     Ok(timestamp_utc)
 }
 
-fn define_association_handler(lib: &mut LibraryBuilder) -> BackTraced<AsynchronousInterface> {
-    let timestamp_utc = define_utc_timestamp(lib)?;
-    let invalid_timestamp = timestamp_utc.zero_parameter_initializer("invalid")?;
-
-    let timestamp_utc = lib.define_interface(
-        "association_handler",
-        "Callbacks for a particular outstation association",
-    )?
-        .begin_callback(
-            "get_current_time",
-            doc("Returns the current time or an invalid time if none is available")
-                .details("This callback is used when the master performs time synchronization for a particular outstation.")
-                .details("This could return the system clock or some other clock's time"),
-        )?
-        .returns(
-            timestamp_utc,
-            "The current time",
-        )?
-        .fallback_on_failure(invalid_timestamp)?
-        .end_callback()?
-        .build_async()?;
-
-    Ok(timestamp_utc)
-}
-
-fn define_association_information(
+fn define_master_application(
     lib: &mut LibraryBuilder,
     shared: &SharedDefinitions,
 ) -> BackTraced<AsynchronousInterface> {
+    let timestamp_utc = define_utc_timestamp(lib)?;
+    let invalid_timestamp = timestamp_utc.zero_parameter_initializer("invalid")?;
+
     let task_type = lib
         .define_enum("task_type")?
         .push("user_read", "User-defined read request")?
@@ -1042,7 +1005,7 @@ fn define_association_information(
         .push("file_open", "Open a file on the outstation")?
         .push("file_write_block", "Write a file block to the outstation")?
         .push("file_close", "Close a file on the outstation")?
-        .doc("Task type used in {interface:association_information}")?
+        .doc("Task type used in {interface:master_application}")?
         .build()?;
 
     let task_error = lib
@@ -1050,16 +1013,29 @@ fn define_association_information(
         .add_task_errors()?
         .push(
             "system_time_not_available",
-            "the master had no system time to synchronize the outstation with, because {interface:association_handler.get_current_time()} returned an invalid timestamp",
+            "the master had no system time to synchronize the outstation with, because {interface:master_application.get_current_time()} returned an invalid timestamp",
         )?
-        .doc("Task error used in {interface:association_information}")?
+        .doc("Task error used in {interface:master_application}")?
         .build()?;
 
     let handle = lib
         .define_interface(
-            "association_information",
-            "Informational callbacks about the current state of an outstation association",
+            "master_application",
+            doc("The callbacks of one association: the time it synchronizes the outstation to, the progress of its tasks, and its unsolicited responses")
+                .details("The association's measurements go to the {interface:read_handler} it was added with, except those of a read made with {class:master_channel.read_with_handler()}: the handler of that read receives its whole response, from {interface:read_handler.begin_fragment()} to {interface:read_handler.end_fragment()}, while its task callbacks still come here.")
+                .details("The task callbacks report every task the master starts for the association. Keep-alives and link status checks aren't reported, and neither is a request that fails before it starts, for example because the channel isn't connected: only its caller sees that error.")
+                .details("{interface:master_application.get_current_time()} has no default. The other callbacks are for statistics or health monitoring: the master doesn't rely on them, and each does nothing by default. In C, a NULL callback does what its default does, and a NULL {interface:master_application.get_current_time()} supplies no time.")
+                .details("The callbacks are called synchronously and must return promptly: the master's fair turns between associations, and the times it sends to outstations, assume they don't block. The task callbacks can run while the master is shutting down, so they must not wait for another unfinished request on the same channel."),
         )?
+        .begin_callback(
+            "get_current_time",
+            doc("Returns the time to synchronize the outstation to")
+                .details("The master calls it whenever it synchronizes the outstation's time, automatically or with {class:master_channel.synchronize_time()}. Return the system clock or another clock's time, or an invalid {struct:utc_timestamp} when there's no trustworthy time, which fails the synchronization: an automatic one reports {interface:master_application.task_fail()} with {enum:task_error.system_time_not_available}, while {class:master_channel.synchronize_time()} fails with {enum:time_sync_error.system_time_not_available} and reports no task callbacks.")
+                .details("It has no default: an application that never synchronizes time can return an invalid time. In C, a NULL callback is the same as returning an invalid time."),
+        )?
+        .returns(timestamp_utc, "The current time")?
+        .fallback_on_failure(invalid_timestamp)?
+        .end_callback()?
         .begin_callback("task_start", "Called when a new task is started")?
         .param(
             "task_type",
@@ -1072,6 +1048,7 @@ fn define_association_information(
             "Function code used by the task",
         )?
         .param("seq", Primitive::U8, "Sequence number of the request")?
+        .returns_nothing_by_default()?
         .end_callback()?
         .begin_callback(
             "task_success",
@@ -1090,14 +1067,17 @@ fn define_association_information(
         )?
         .param("seq", Primitive::U8, "Sequence number of the response that completed the request. This will typically be the same as the seq number in the request, except for READ requests where the response is multi-fragmented."
         )?
+        .returns_nothing_by_default()?
         .end_callback()?
         .begin_callback("task_fail", "Called when a task fails")?
-        .param("task_type", task_type, "Type of task that was completed")?
-        .param("error", task_error, "Error that prevented ")?
+        .param("task_type", task_type, "Type of task that failed")?
+        .param("error", task_error, "Error that failed the task")?
+        .returns_nothing_by_default()?
         .end_callback()?
         .begin_callback(
             "unsolicited_response",
-            "Called when an unsolicited response is received",
+            doc("Called when an unsolicited response is processed, or when it duplicates the last one processed")
+                .details("For a response that isn't a duplicate, it's called after the response's measurements reach the {interface:read_handler}. An unsolicited response that the master discards without confirming, because it's invalid or arrives before the startup procedure completes, isn't reported."),
         )?
         .param(
             "is_duplicate",
@@ -1105,6 +1085,7 @@ fn define_association_information(
             "Is the unsolicited response a duplicate response",
         )?
         .param("seq", Primitive::U8, "Sequence number of the response")?
+        .returns_nothing_by_default()?
         .end_callback()?
         .build_async()?;
 
@@ -1166,7 +1147,7 @@ fn define_command_mode(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
     Ok(mode)
 }
 
-const DIRECTORY_RESULT_DETAILS: &str = "The result passed to the callback is the source of truth for the read. Entries that fail to parse after the transfer completes, or a name containing a NUL octet that a C string can't hold, give {enum:file_error.bad_response}, while the {interface:association_information} may still report {enum:task_type.file_read} as a success.";
+const DIRECTORY_RESULT_DETAILS: &str = "The result passed to the callback is the source of truth for the read. Entries that fail to parse after the transfer completes, or a name containing a NUL octet that a C string can't hold, give {enum:file_error.bad_response}, while the {interface:master_application} may still report {enum:task_type.file_read} as a success.";
 
 const TASK_ERRORS: &[(&str, &str)] = &[
     ("too_many_requests", "too many user requests queued"),
@@ -1528,7 +1509,7 @@ fn define_file_reader(
         .define_interface(
         "file_reader",
         doc("Callbacks for reading a file from the outstation asynchronously")
-            .details("These callbacks are the source of truth for the transfer. The {interface:association_information} may report {enum:task_type.file_read} as a success even though the transfer was aborted, for example when this reader aborts it or the file exceeds the configured maximum size.")
+            .details("These callbacks are the source of truth for the transfer. The {interface:master_application} may report {enum:task_type.file_read} as a success even though the transfer was aborted, for example when this reader aborts it or the file exceeds the configured maximum size.")
         )?
         // opened
         .begin_callback("opened",

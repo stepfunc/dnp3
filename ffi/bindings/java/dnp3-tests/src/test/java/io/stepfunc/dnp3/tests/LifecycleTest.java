@@ -128,12 +128,7 @@ class LifecycleTest {
   }
 
   static AssociationId addAssociation(MasterChannel channel, UShort address, ReadHandler handler) {
-    return channel.addAssociation(
-        address,
-        associationConfig(),
-        handler,
-        UtcTimestamp::invalid,
-        new SmokeTest.TestAssociationInformation());
+    return channel.addAssociation(address, associationConfig(), handler, UtcTimestamp::invalid);
   }
 
   static ReadRequest class0() {
@@ -271,8 +266,7 @@ class LifecycleTest {
                 endpoint(20113),
                 associationConfig(),
                 new ReadHandler() {},
-                UtcTimestamp::invalid,
-                new SmokeTest.TestAssociationInformation()));
+                UtcTimestamp::invalid));
     assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.removeAssociation(association));
     assertParamError(
         ParamError.ALREADY_SHUTDOWN, () -> channel.setDecodeLevel(DecodeLevel.nothing()));

@@ -8,7 +8,6 @@ package io.stepfunc.dnp3.examples;
 
 import io.stepfunc.dnp3.*;
 import io.stepfunc.dnp3.Runtime;
-import org.joou.UByte;
 import org.joou.UShort;
 
 import java.io.BufferedReader;
@@ -87,8 +86,8 @@ public class MasterTcpServerExample {
                     request.source,
                     new AssociationConfig(),
                     new NullReadHandler(),
-                    new NullAssocHandler(),
-                    new NullAssocInfo()
+                    // no time: the default config doesn't synchronize time
+                    UtcTimestamp::invalid
             );
             request.channel.enable();
         } catch (ParamException ex) {
@@ -157,31 +156,3 @@ class ConnectionHandler implements io.stepfunc.dnp3.ConnectionHandler {
 // ANCHOR_END: connection_handler
 
 class NullReadHandler implements ReadHandler {}
-class NullAssocHandler implements AssociationHandler {
-    @Override
-    public UtcTimestamp getCurrentTime() {
-        return UtcTimestamp.invalid();
-    }
-}
-class NullAssocInfo implements AssociationInformation {
-
-    @Override
-    public void taskStart(TaskType taskType, FunctionCode functionCode, UByte seq) {
-
-    }
-
-    @Override
-    public void taskSuccess(TaskType taskType, FunctionCode functionCode, UByte seq) {
-
-    }
-
-    @Override
-    public void taskFail(TaskType taskType, TaskError error) {
-
-    }
-
-    @Override
-    public void unsolicitedResponse(boolean isDuplicate, UByte seq) {
-
-    }
-}

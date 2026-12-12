@@ -72,8 +72,8 @@ module.exports = {
                     Associations: [
                         'api/master/assoc_create',
                         'api/master/assoc_config',
-                        'api/master/association_handler',
                         'api/master/association_information',
+                        'api/master/association_handler',
                     ]
                 },
                 {

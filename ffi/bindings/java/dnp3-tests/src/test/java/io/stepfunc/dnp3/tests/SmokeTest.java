@@ -17,7 +17,6 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import org.joou.UByte;
 import org.joou.UShort;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -89,20 +88,6 @@ class SmokeTest {
     }
   }
 
-  static class TestAssociationInformation implements AssociationInformation {
-    @Override
-    public void taskStart(TaskType taskType, FunctionCode functionCode, UByte seq) {}
-
-    @Override
-    public void taskSuccess(TaskType taskType, FunctionCode functionCode, UByte seq) {}
-
-    @Override
-    public void taskFail(TaskType taskType, TaskError error) {}
-
-    @Override
-    public void unsolicitedResponse(boolean isDuplicate, UByte seq) {}
-  }
-
   // no startup integrity poll or unsolicited setup, so only the test's own requests are made
   static AssociationConfig quietAssociation() {
     AssociationConfig config = new AssociationConfig();
@@ -164,11 +149,7 @@ class SmokeTest {
       TestReadHandler readHandler = new TestReadHandler();
       AssociationId association =
           channel.addAssociation(
-              OUTSTATION_ADDRESS,
-              quietAssociation(),
-              readHandler,
-              UtcTimestamp::invalid,
-              new TestAssociationInformation());
+              OUTSTATION_ADDRESS, quietAssociation(), readHandler, UtcTimestamp::invalid);
       channel.enable();
       connected.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
 
@@ -260,18 +241,10 @@ class SmokeTest {
       TestReadHandler secondReads = new TestReadHandler();
       AssociationId first =
           channel.addAssociation(
-              OUTSTATION_ADDRESS,
-              quietAssociation(),
-              firstReads,
-              UtcTimestamp::invalid,
-              new TestAssociationInformation());
+              OUTSTATION_ADDRESS, quietAssociation(), firstReads, UtcTimestamp::invalid);
       AssociationId second =
           channel.addAssociation(
-              secondAddress,
-              quietAssociation(),
-              secondReads,
-              UtcTimestamp::invalid,
-              new TestAssociationInformation());
+              secondAddress, quietAssociation(), secondReads, UtcTimestamp::invalid);
       channel.enable();
       connected.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
 
