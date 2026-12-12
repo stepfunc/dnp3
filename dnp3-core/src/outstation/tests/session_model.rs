@@ -128,7 +128,6 @@
 
 use crate::app::Period;
 use alloc::collections::VecDeque;
-use core::num::NonZeroU16;
 use core::ops::Range;
 use core::time::Duration;
 
@@ -137,7 +136,6 @@ use proptest::prelude::*;
 use crate::app::measurement::{AnalogInput, Counter, Flags, Time};
 use crate::app::{BufferSize, FunctionCode, Timeout};
 use crate::link::header::BroadcastConfirmMode;
-use crate::outstation::config::UnsolicitedHold;
 use crate::outstation::database::{
     Add, AnalogInputConfig, CounterConfig, Database, DatabaseConfig, EventBufferConfig, EventClass,
     Update, UpdateInfo, UpdateOptions,
@@ -349,11 +347,7 @@ impl Request {
             Function::DelayMeasure => delay_measure(self.seq).to_vec(),
             Function::ClearRestart => vec![control, 0x02, 80, 1, 0x00, 7, 7, 0x00],
             Function::EnableUnsolicited(named) => {
-                let mut bytes = vec![control, 0x14];
-                for (class, _) in (0u8..).zip(named).filter(|(_, named)| **named) {
-                    bytes.extend([60, class + 2, 0x06]);
-                }
-                bytes
+                super::harness::enable_unsolicited(self.seq, *named)
             }
             Function::DisableUnsolicited(named) => {
                 super::harness::disable_unsolicited(self.seq, *named)
@@ -489,6 +483,11 @@ struct Model {
     context: String,
 }
 
+/// whether `response` is an unsolicited response
+fn is_unsolicited(response: &[u8]) -> bool {
+    response.get(1) == Some(&0x82)
+}
+
 fn next_seq(seq: u8) -> u8 {
     (seq + 1) % 16
 }
@@ -592,9 +591,8 @@ impl Model {
             Wait::Idle => match self.unsolicited {
                 UnsolicitedState::RetryDelay(at) => Some(at).filter(|at| *at > self.now),
                 UnsolicitedState::Ready => self
-                    .held()
-                    .map(|due| due.latest)
-                    .min()
+                    .held_window()
+                    .map(|window| window.latest)
                     .filter(|latest| *latest > self.now),
                 UnsolicitedState::NullRequired => None,
             },
@@ -1214,19 +1212,17 @@ impl Model {
             UnsolicitedState::Ready if self.setup.hold_ms.is_none() => self.send_events(),
             UnsolicitedState::Ready => {
                 self.observe();
-                let held: Vec<Due> = self.held().collect();
-                let Some(latest) = held.iter().map(|due| due.latest).min() else {
+                let Some(window) = self.held_window() else {
                     return;
                 };
-                let earliest = held.iter().map(|due| due.earliest).min().unwrap_or(latest);
                 let count_reached = self
                     .setup
                     .count
-                    .is_some_and(|count| held.len() >= usize::from(count));
-                let must = self.now >= latest || count_reached;
+                    .is_some_and(|count| self.held().count() >= usize::from(count));
+                let must = self.now >= window.latest || count_reached;
                 // before then, the model accepts a series it can't predict only when the
                 // outstation sent one now
-                let may = self.now >= earliest && self.unsolicited_sent_now();
+                let may = self.now >= window.earliest && self.unsolicited_sent_now();
                 if must || may {
                     self.send_events();
                 }
@@ -1279,7 +1275,7 @@ impl Model {
     fn unsolicited_sent_now(&self) -> bool {
         self.writes
             .front()
-            .is_some_and(|(at, bytes)| *at == self.now && bytes.get(1) == Some(&0x82))
+            .is_some_and(|(at, bytes)| *at == self.now && is_unsolicited(bytes))
     }
 
     /// whether a READ of several fragments has selected `event` and not yet sent it
@@ -1308,6 +1304,14 @@ impl Model {
             .filter_map(|event| event.due)
     }
 
+    /// when a series of the held events may and must start: the earliest of their windows
+    fn held_window(&self) -> Option<Due> {
+        self.held().reduce(|a, b| Due {
+            earliest: a.earliest.min(b.earliest),
+            latest: a.latest.min(b.latest),
+        })
+    }
+
     /// The outstation looks at its events, as it does after every input and at every deadline.
     /// An event that has started to wait for a report since joins the events already waiting,
     /// and goes with them; the first starts a hold, so it must go one hold later. An event that
@@ -1334,12 +1338,8 @@ impl Model {
             if event.due.is_some() {
                 continue;
             }
-            let held: Vec<Due> = self.held().collect();
-            let due = match held.iter().map(|due| due.latest).min() {
-                Some(latest) => Due {
-                    earliest: held.iter().map(|due| due.earliest).min().unwrap_or(latest),
-                    latest,
-                },
+            let due = match self.held_window() {
+                Some(window) => window,
                 None => {
                     let latest = self.now + hold_ms;
                     Due {
@@ -1403,7 +1403,7 @@ impl Model {
         let sent = self
             .writes
             .front()
-            .filter(|(at, bytes)| early && *at > self.now && bytes.get(1) == Some(&0x82))
+            .filter(|(at, bytes)| early && *at > self.now && is_unsolicited(bytes))
             .map(|(at, _)| *at);
         match (deadline, sent) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -1924,13 +1924,9 @@ fn config(setup: Setup) -> ChannelOfOne {
     config.confirm_timeout = Timeout::from_millis(setup.confirm_ms).unwrap();
     config.unsolicited_retry_delay = Period::saturating(Duration::from_millis(setup.retry_ms));
     config.max_unsolicited_retries = setup.max_retries;
-    config.unsolicited_hold = setup.hold_ms.map(|hold_ms| {
-        let hold = UnsolicitedHold::new(Period::saturating(Duration::from_millis(hold_ms)));
-        match setup.count {
-            Some(count) => hold.or_count(NonZeroU16::new(count).unwrap()),
-            None => hold,
-        }
-    });
+    config.unsolicited_hold = setup
+        .hold_ms
+        .map(|hold_ms| unsolicited_hold(Duration::from_millis(hold_ms), setup.count));
     config.solicited_buffer_size = BufferSize::new(setup.solicited_size).unwrap();
     config.unsolicited_buffer_size = BufferSize::new(setup.unsolicited_size).unwrap();
     without_keep_alive(config)
@@ -2074,16 +2070,10 @@ proptest! {
 /// wait of a READ while an unsolicited response is due, then send `request`
 fn due_in_the_solicited_wait_case(request: Op) -> (Setup, Vec<Op>) {
     let setup = Setup {
-        unsolicited: true,
-        broadcast: true,
-        max_retries: Some(0),
         confirm_ms: 2047,
         retry_ms: 2,
-        hold_ms: None,
-        count: None,
         max_events: [1, 1, 1],
-        solicited_size: BufferSize::<249, 2048>::MIN,
-        unsolicited_size: BufferSize::<249, 2048>::MIN,
+        ..unsolicited_with_retries(Some(0))
     };
     let ops = vec![
         // the null unsolicited response

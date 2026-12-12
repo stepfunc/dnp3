@@ -713,10 +713,31 @@ impl CoreHarness<'_> {
     /// its confirm; returns that response
     pub(crate) fn send_unsolicited_event(&mut self) -> Vec<u8> {
         self.transaction(add_binary_event);
-        let response = unsolicited(1, iin1::RESTART, &g2v1_events(0..1));
+        self.expect_unsolicited(1, iin1::RESTART, &g2v1_events(0..1))
+    }
+
+    /// Expect the unsolicited response with `seq`, `iin1` and `objects`, which waits for its
+    /// confirm; returns that response
+    pub(crate) fn expect_unsolicited(&mut self, seq: u8, iin1: u8, objects: &[u8]) -> Vec<u8> {
+        let response = unsolicited(seq, iin1, objects);
         self.expect_response(&response);
-        self.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
+        self.check_events(&[Event::EnterUnsolicitedConfirmWait(seq)]);
         response
+    }
+
+    /// Expect the null unsolicited response of each outstation at the `stations` addresses, in
+    /// that order, then confirm each and enable its unsolicited responses for classes 1, 2 and 3
+    pub(crate) fn start_unsolicited_of(&mut self, stations: &[u16]) {
+        for station in stations {
+            self.expect_response_from(*station, &null_unsolicited(0));
+            self.check_events_of(*station, &[Event::EnterUnsolicitedConfirmWait(0)]);
+        }
+        for station in stations {
+            self.send_to(*station, &unsolicited_confirm(0));
+            self.check_events_of(*station, &[Event::UnsolicitedConfirmReceived(0)]);
+            self.send_to(*station, ENABLE_UNSOLICITED_SEQ_0);
+            self.expect_response_from(*station, &empty_response(0, 0));
+        }
     }
 
     /// Confirm the solicited response with `seq`, expecting the confirm to clear the events with

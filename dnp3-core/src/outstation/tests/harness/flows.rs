@@ -6,17 +6,20 @@
 
 //! Setup steps and expected values that tests in several files share
 
+use core::num::NonZeroU16;
 use core::time::Duration;
 
 use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::Period;
-use crate::link::EndpointAddress;
-use crate::outstation::config::{ChannelConfig, OutstationConfig};
+use crate::link::{EndpointAddress, LinkErrorMode};
+use crate::outstation::config::{
+    ChannelConfig, OutstationConfig, OutstationTransport, UnsolicitedHold,
+};
 use crate::outstation::database::{
     Add, BinaryInputConfig, Database, DatabaseConfig, EventBufferConfig, EventClass, Update,
     UpdateOptions,
 };
-use crate::outstation::tests::harness::{ChannelOfOne, Remaining};
+use crate::outstation::tests::harness::{ChannelOfOne, Remaining, TestOutstation};
 use crate::outstation::{ClassCount, PointType};
 
 /// The library's default configuration of the harness outstation
@@ -56,13 +59,47 @@ pub(crate) fn with_keep_alive(config: OutstationConfig, period: Duration) -> Cha
     }
 }
 
-pub(crate) fn add_binary_event(db: &mut Database) {
-    db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
+/// A channel without keep-alives, which would break silences, of `stations`, added in that order,
+/// each with the default database
+pub(crate) fn channel(stations: &[OutstationConfig]) -> TestOutstation {
+    channel_with(ChannelConfig::default().keep_alive(None), stations)
+}
+
+/// A channel with `channel`'s settings, on a stream, of `stations`, added in that order, each with
+/// the default database
+pub(crate) fn channel_with(
+    channel: ChannelConfig,
+    stations: &[OutstationConfig],
+) -> TestOutstation {
+    let stations: Vec<_> = stations.iter().map(|x| (*x, default_database())).collect();
+    TestOutstation::with_outstations(
+        channel,
+        OutstationTransport::stream(LinkErrorMode::Close),
+        &stations,
+    )
+}
+
+/// An unsolicited hold of `hold`, which `count` events, if any, end early
+pub(crate) fn unsolicited_hold(hold: Duration, count: Option<u16>) -> UnsolicitedHold {
+    let unsolicited = UnsolicitedHold::new(Period::saturating(hold));
+    match count {
+        Some(count) => unsolicited.or_count(NonZeroU16::new(count).unwrap()),
+        None => unsolicited,
+    }
+}
+
+/// binary input `index` changes to `value`, which makes an event in its class
+pub(crate) fn set_binary(db: &mut Database, index: u16, value: bool) {
     db.update(
-        0,
-        &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
+        index,
+        &BinaryInput::new(value, Flags::ONLINE, Time::synchronized(0)),
         UpdateOptions::default(),
     );
+}
+
+pub(crate) fn add_binary_event(db: &mut Database) {
+    db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
+    set_binary(db, 0, true);
 }
 
 /// class 1 binary inputs 0 to `count - 1`, the first `events` of them updated to true with an event
@@ -75,11 +112,7 @@ pub(crate) fn add_binaries(db: &mut Database, count: u16, events: u16) {
         );
     }
     for index in 0..events {
-        db.update(
-            index,
-            &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
-            UpdateOptions::default(),
-        );
+        set_binary(db, index, true);
     }
 }
 
