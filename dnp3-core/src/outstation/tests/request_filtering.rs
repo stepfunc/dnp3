@@ -137,7 +137,7 @@ fn request_to_the_self_address_is_dropped_unless_enabled() {
         harness.probe();
 
         let mut outstation =
-            TestOutstation::logging(get_default_config().self_address(true), level);
+            TestOutstation::logging(get_default_config().respond_to_self_address(true), level);
         let mut harness = outstation.begin();
         harness.send_from(MASTER, SELF_ADDRESS, &read_class_0(1));
         harness.expect_response_to(MASTER, &empty_response(1, 0));

@@ -52,7 +52,7 @@ const UPDATE_PERIOD: Duration = Duration::from_secs(1);
 fn main() -> Result<(), Box<dyn Error>> {
     // unsolicited responses let the master enable them, so a change goes out without a poll
     let address = EndpointAddress::try_new(1024)?;
-    let config = OutstationConfig::new(address, EndpointAddress::try_new(1)?).unsolicited(true);
+    let config = OutstationConfig::new(address).support_unsolicited(true);
     let mut database = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(100)));
     database.add(0, Some(EventClass::Class1), AnalogInputConfig::default());
 

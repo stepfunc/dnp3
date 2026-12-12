@@ -406,7 +406,7 @@ OutstationConfig get_outstation_config()
     // ANCHOR: outstation_config
     OutstationConfig config(OUTSTATION_ADDRESS, MASTER_ADDRESS);
     // unsolicited responses are off by default
-    config.set_unsolicited(true);
+    config.set_support_unsolicited(true);
     // ANCHOR_END: outstation_config
     return config;
 }

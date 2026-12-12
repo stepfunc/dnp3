@@ -30,7 +30,7 @@ async fn outstation_without_keep_alive_sends_an_unsolicited_response_after_a_lon
     watchdog(async {
         let mut harness = LinkHarness::with_channel(
             OutstationChannelConfig::default().keep_alive(None),
-            config().unsolicited(true),
+            config().support_unsolicited(true),
         );
         harness.expect_response(NULL_UNSOLICITED_SEQ_0).await;
         harness.check_events(&[Event::EnterUnsolicitedConfirmWait(0)]);

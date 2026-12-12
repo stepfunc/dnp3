@@ -489,7 +489,7 @@ dnp3_outstation_config_t *get_outstation_config(void)
         &config
     );
     // unsolicited responses are off by default
-    dnp3_outstation_config_set_unsolicited(config, true);
+    dnp3_outstation_config_set_support_unsolicited(config, true);
     // ANCHOR_END: outstation_config
     return config;
 }

@@ -171,11 +171,9 @@ impl OutstationApplication for NullApplication {}
 /// The configuration of outstation `outstation` answering master `master`, with unsolicited
 /// responses on: the null unsolicited response is the first thing a running session sends
 pub(crate) fn outstation_config(outstation: u16, master: u16) -> OutstationConfig {
-    OutstationConfig::new(
-        EndpointAddress::try_new(outstation).unwrap(),
-        EndpointAddress::try_new(master).unwrap(),
-    )
-    .unsolicited(true)
+    OutstationConfig::new(EndpointAddress::try_new(outstation).unwrap())
+        .master_address(EndpointAddress::try_new(master).unwrap())
+        .support_unsolicited(true)
 }
 
 /// the link header of unconfirmed user data from outstation 1024 to master 1 holding 5 bytes

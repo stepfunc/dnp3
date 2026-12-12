@@ -34,11 +34,9 @@ pub(crate) const MASTER: u16 = 1;
 
 /// The configuration of the tests' outstation, with broadcast processing on
 pub(crate) fn config() -> OutstationConfig {
-    OutstationConfig::new(
-        EndpointAddress::try_new(OUTSTATION).unwrap(),
-        EndpointAddress::try_new(MASTER).unwrap(),
-    )
-    .broadcast(true)
+    OutstationConfig::new(EndpointAddress::try_new(OUTSTATION).unwrap())
+        .master_address(EndpointAddress::try_new(MASTER).unwrap())
+        .process_broadcast(true)
 }
 
 /// A single-segment fragment in unconfirmed user data with link control `control`

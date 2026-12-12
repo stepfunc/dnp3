@@ -98,8 +98,8 @@ fn input_fragment(data: &[u8]) -> Request<'_> {
 }
 
 fn base_config() -> OutstationConfig {
-    let mut config = OutstationConfig::new(OUTSTATION, MASTER);
-    config.unsolicited = false;
+    let mut config = OutstationConfig::new(OUTSTATION).master_address(MASTER);
+    config.support_unsolicited = false;
     config.confirm_timeout = Timeout::from_secs(5).unwrap();
     config
 }
@@ -458,7 +458,7 @@ fn a_session_after_a_dropped_one_drops_its_half_written_transmission_and_has_the
     let _bound = WallClockBound::new();
     let clock = TestClock::new();
     let mut config = base_config();
-    config.unsolicited = true;
+    config.support_unsolicited = true;
     let remote = udp_peer(4);
     let socket = remote.socket_addr().unwrap();
     let mut core = single(
@@ -636,7 +636,7 @@ impl OutstationApplication for PendingAttrApp {
 fn dropped_in_flight_input_resets_core_and_db_on_next_poll() {
     let clock = TestClock::new();
     let mut config = base_config();
-    config.unsolicited = true;
+    config.support_unsolicited = true;
     let mut db = new_db();
     add_class_1_binary_event(&mut db);
     db.with_database(|db| {

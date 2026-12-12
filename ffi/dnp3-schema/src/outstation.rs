@@ -539,15 +539,15 @@ fn define_outstation_config(
     )?;
     let set_confirm_timeout = setter(lib, "set_confirm_timeout", DurationType::Milliseconds.into(), "Timeout", doc("Set the timeout for confirmations of solicited and unsolicited responses (default: 5 seconds)"))?;
     let set_select_timeout = setter(lib, "set_select_timeout", DurationType::Milliseconds.into(), "Timeout", doc("Set the time after which an OPERATE that matches a SELECT fails with a timeout (default: 5 seconds)"))?;
-    let set_self_address = setter(lib, "set_self_address", Primitive::Bool.into(), "Whether to respond", doc("Set whether the outstation responds to requests sent to the self address (default: false)"))?;
-    let set_broadcast = setter(
+    let set_respond_to_self_address = setter(lib, "set_respond_to_self_address", Primitive::Bool.into(), "Whether to respond", doc("Set whether the outstation responds to requests sent to the self address (default: false)"))?;
+    let set_process_broadcast = setter(
         lib,
-        "set_broadcast",
+        "set_process_broadcast",
         Primitive::Bool.into(),
         "Whether to process them",
         doc("Set whether the outstation processes valid broadcast requests (default: false)"),
     )?;
-    let set_unsolicited = setter(lib, "set_unsolicited", Primitive::Bool.into(), "Whether to support them", doc("Set whether the outstation processes ENABLE and DISABLE UNSOLICITED requests and produces unsolicited responses (default: false)").details("When false, it answers ENABLE and DISABLE UNSOLICITED requests with IIN2.0 (NO_FUNC_CODE_SUPPORT)."))?;
+    let set_support_unsolicited = setter(lib, "set_support_unsolicited", Primitive::Bool.into(), "Whether to support them", doc("Set whether the outstation processes ENABLE and DISABLE UNSOLICITED requests and produces unsolicited responses (default: false)").details("When true, the outstation sends a null unsolicited response when it starts, repeating it until the master confirms it, and reports events in unsolicited responses only for the classes the master enables. Both carry over from one connection to the next. When false, it answers ENABLE and DISABLE UNSOLICITED requests with IIN2.0 (NO_FUNC_CODE_SUPPORT)."))?;
     let set_respond_to_any_master = setter(lib, "set_respond_to_any_master", Primitive::Bool.into(), "Whether to do so", doc("Set whether the outstation processes every request as if it came from the configured master address (default: false)").details("This can make the configuration of some systems easier, but shouldn't be used when unsolicited reporting is also required."))?;
     let set_max_unsolicited_retries = setter(
         lib,
@@ -577,9 +577,9 @@ fn define_outstation_config(
         .method(set_rx_buffer_size)?
         .method(set_confirm_timeout)?
         .method(set_select_timeout)?
-        .method(set_self_address)?
-        .method(set_broadcast)?
-        .method(set_unsolicited)?
+        .method(set_respond_to_self_address)?
+        .method(set_process_broadcast)?
+        .method(set_support_unsolicited)?
         .method(set_respond_to_any_master)?
         .method(set_max_unsolicited_retries)?
         .method(set_unsolicited_retry_delay)?

@@ -21,20 +21,17 @@ use crate::outstation::{ClassCount, PointType};
 
 /// The library's default configuration of the harness outstation
 pub(crate) fn get_library_default_config() -> OutstationConfig {
-    OutstationConfig::new(
-        EndpointAddress::try_new(10).unwrap(),
-        EndpointAddress::try_new(1).unwrap(),
-    )
+    OutstationConfig::new(EndpointAddress::try_new(10).unwrap())
 }
 
 /// The harness configuration: the library's defaults with broadcast processing on
 pub(crate) fn get_default_config() -> OutstationConfig {
-    get_library_default_config().broadcast(true)
+    get_library_default_config().process_broadcast(true)
 }
 
 /// The harness configuration with unsolicited responses on
 pub(crate) fn get_default_unsolicited_config() -> OutstationConfig {
-    get_default_config().unsolicited(true)
+    get_default_config().support_unsolicited(true)
 }
 
 /// The database of the harness unless a test gives its own

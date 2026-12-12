@@ -536,7 +536,7 @@ async fn master_udp_association_added_before_the_run_reads_from_its_destination(
 
 /// Outstation 1024 at `local`, answering master 1 and sending no unsolicited responses
 fn spawn_quiet_outstation(local: SocketAddr, master: SocketAddr) -> OutstationChannel {
-    let config = outstation_config(1024, 1).unsolicited(false);
+    let config = outstation_config(1024, 1).support_unsolicited(false);
     spawn_outstation_with(UdpSocketMode::OneToMany, config, local, master)
 }
 

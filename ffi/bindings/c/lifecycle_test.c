@@ -282,7 +282,7 @@ static dnp3_outstation_builder_t *create_builder(bool unsolicited)
 {
     dnp3_outstation_config_t *config = NULL;
     dnp3_outstation_config_create(OUTSTATION_ADDRESS, MASTER_ADDRESS, &config);
-    dnp3_outstation_config_set_unsolicited(config, unsolicited);
+    dnp3_outstation_config_set_support_unsolicited(config, unsolicited);
     dnp3_database_config_t *database = dnp3_database_config_create(dnp3_event_buffer_config_no_events());
     dnp3_outstation_builder_t *builder = NULL;
     dnp3_outstation_builder_create(config, database, &builder);

@@ -510,7 +510,7 @@ pub(crate) unsafe fn outstation_config_create(
     let outstation = EndpointAddress::try_new(outstation_address)?;
     let master = EndpointAddress::try_new(master_address)?;
     Ok(Config::create(OutstationSettings {
-        outstation: OutstationConfig::new(outstation, master),
+        outstation: OutstationConfig::new(outstation).master_address(master),
         channel: OutstationChannelConfig::default(),
     }))
 }
@@ -581,25 +581,25 @@ pub(crate) unsafe fn outstation_config_set_select_timeout(
     update_outstation(instance, |x| x.select_timeout(timeout))
 }
 
-pub(crate) unsafe fn outstation_config_set_self_address(
+pub(crate) unsafe fn outstation_config_set_respond_to_self_address(
     instance: *mut crate::OutstationConfig,
     value: bool,
 ) -> Result<(), ffi::ParamError> {
-    update_outstation(instance, |x| x.self_address(value))
+    update_outstation(instance, |x| x.respond_to_self_address(value))
 }
 
-pub(crate) unsafe fn outstation_config_set_broadcast(
+pub(crate) unsafe fn outstation_config_set_process_broadcast(
     instance: *mut crate::OutstationConfig,
     value: bool,
 ) -> Result<(), ffi::ParamError> {
-    update_outstation(instance, |x| x.broadcast(value))
+    update_outstation(instance, |x| x.process_broadcast(value))
 }
 
-pub(crate) unsafe fn outstation_config_set_unsolicited(
+pub(crate) unsafe fn outstation_config_set_support_unsolicited(
     instance: *mut crate::OutstationConfig,
     value: bool,
 ) -> Result<(), ffi::ParamError> {
-    update_outstation(instance, |x| x.unsolicited(value))
+    update_outstation(instance, |x| x.support_unsolicited(value))
 }
 
 pub(crate) unsafe fn outstation_config_set_respond_to_any_master(

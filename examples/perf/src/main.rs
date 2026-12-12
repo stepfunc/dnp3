@@ -394,7 +394,9 @@ impl Pair {
 
     fn get_outstation_config() -> OutstationConfig {
         // the unsolicited test needs them, and the null response marks each session's start
-        OutstationConfig::new(Self::outstation_address(), Self::master_address()).unsolicited(true)
+        OutstationConfig::new(Self::outstation_address())
+            .master_address(Self::master_address())
+            .support_unsolicited(true)
     }
 }
 

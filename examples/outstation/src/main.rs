@@ -632,14 +632,10 @@ fn print_help() {
 fn get_outstation_config(address: EndpointAddress, cli: &CliArgs) -> OutstationConfig {
     // ANCHOR: outstation_config
     // create an outstation configuration with values from CLI
-    let config = OutstationConfig::new(
-        // outstation address
-        address,
-        // master address
-        cli.master_address,
-    )
-    // unsolicited responses are off by default
-    .unsolicited(true);
+    let config = OutstationConfig::new(address)
+        .master_address(cli.master_address)
+        // unsolicited responses are off by default
+        .support_unsolicited(true);
     // ANCHOR_END: outstation_config
     config
 }
