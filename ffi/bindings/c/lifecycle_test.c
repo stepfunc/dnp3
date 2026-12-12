@@ -303,9 +303,7 @@ static dnp3_outstation_builder_t *create_builder(bool unsolicited, dnp3_outstati
     dnp3_database_config_t *database = dnp3_database_config_create(dnp3_event_buffer_config_no_events());
     dnp3_outstation_builder_t *builder = dnp3_outstation_builder_create();
     dnp3_outstation_application_t application = {0};
-    dnp3_outstation_information_t information = {0};
-    dnp3_control_handler_t control_handler = {0};
-    dnp3_outstation_builder_add_outstation(builder, config, database, application, information, control_handler, outstation);
+    dnp3_outstation_builder_add_outstation(builder, config, database, application, outstation);
     dnp3_database_config_destroy(database);
     dnp3_outstation_config_destroy(config);
     dnp3_database_transaction_t transaction = {.execute = &add_points};

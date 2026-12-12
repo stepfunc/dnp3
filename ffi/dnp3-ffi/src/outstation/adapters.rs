@@ -16,29 +16,17 @@ use std::future::{ready, Future};
 
 use crate::ffi;
 
-/// The binding interfaces an outstation runs with, as one Rust application
+/// The binding interface an outstation runs with, as a Rust application
 pub(crate) struct Application {
     app: ffi::OutstationApplication,
-    info: ffi::OutstationInformation,
-    controls: ffi::ControlHandler,
     /// lent to the foreign freeze and control callbacks, which may run transactions on it; it's
     /// never locked while they run
     database: DatabaseHandle,
 }
 
 impl Application {
-    pub(crate) fn new(
-        app: ffi::OutstationApplication,
-        info: ffi::OutstationInformation,
-        controls: ffi::ControlHandler,
-        database: DatabaseHandle,
-    ) -> Self {
-        Self {
-            app,
-            info,
-            controls,
-            database,
-        }
+    pub(crate) fn new(app: ffi::OutstationApplication, database: DatabaseHandle) -> Self {
+        Self { app, database }
     }
 }
 
@@ -298,11 +286,11 @@ impl OutstationApplication for Application {
     }
 
     fn begin_controls(&mut self) {
-        ffi::ControlHandler::begin_fragment(&self.controls);
+        ffi::OutstationApplication::begin_controls(&self.app);
     }
 
     fn end_controls(&mut self, _database: &mut impl DatabaseAccess) -> impl Future<Output = ()> {
-        ffi::ControlHandler::end_fragment(&self.controls, &mut self.database as *mut _);
+        ffi::OutstationApplication::end_controls(&self.app, &mut self.database as *mut _);
         ready(())
     }
 
@@ -312,8 +300,8 @@ impl OutstationApplication for Application {
         index: u16,
         _database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        let status = ffi::ControlHandler::select_g12v1(
-            &self.controls,
+        let status = ffi::OutstationApplication::select_g12v1(
+            &self.app,
             control.into(),
             index,
             &mut self.database as *mut _,
@@ -332,8 +320,8 @@ impl OutstationApplication for Application {
         op_type: OperateType,
         _database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        let status = ffi::ControlHandler::operate_g12v1(
-            &self.controls,
+        let status = ffi::OutstationApplication::operate_g12v1(
+            &self.app,
             control.into(),
             index,
             op_type.into(),
@@ -352,8 +340,8 @@ impl OutstationApplication for Application {
         index: u16,
         _database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        let status = ffi::ControlHandler::select_g41v1(
-            &self.controls,
+        let status = ffi::OutstationApplication::select_g41v1(
+            &self.app,
             control.value,
             index,
             &mut self.database as *mut _,
@@ -372,8 +360,8 @@ impl OutstationApplication for Application {
         op_type: OperateType,
         _database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        let status = ffi::ControlHandler::operate_g41v1(
-            &self.controls,
+        let status = ffi::OutstationApplication::operate_g41v1(
+            &self.app,
             control.value,
             index,
             op_type.into(),
@@ -392,8 +380,8 @@ impl OutstationApplication for Application {
         index: u16,
         _database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        let status = ffi::ControlHandler::select_g41v2(
-            &self.controls,
+        let status = ffi::OutstationApplication::select_g41v2(
+            &self.app,
             control.value,
             index,
             &mut self.database as *mut _,
@@ -412,8 +400,8 @@ impl OutstationApplication for Application {
         op_type: OperateType,
         _database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        let status = ffi::ControlHandler::operate_g41v2(
-            &self.controls,
+        let status = ffi::OutstationApplication::operate_g41v2(
+            &self.app,
             control.value,
             index,
             op_type.into(),
@@ -432,8 +420,8 @@ impl OutstationApplication for Application {
         index: u16,
         _database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        let status = ffi::ControlHandler::select_g41v3(
-            &self.controls,
+        let status = ffi::OutstationApplication::select_g41v3(
+            &self.app,
             control.value,
             index,
             &mut self.database as *mut _,
@@ -452,8 +440,8 @@ impl OutstationApplication for Application {
         op_type: OperateType,
         _database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        let status = ffi::ControlHandler::operate_g41v3(
-            &self.controls,
+        let status = ffi::OutstationApplication::operate_g41v3(
+            &self.app,
             control.value,
             index,
             op_type.into(),
@@ -472,8 +460,8 @@ impl OutstationApplication for Application {
         index: u16,
         _database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        let status = ffi::ControlHandler::select_g41v4(
-            &self.controls,
+        let status = ffi::OutstationApplication::select_g41v4(
+            &self.app,
             control.value,
             index,
             &mut self.database as *mut _,
@@ -492,8 +480,8 @@ impl OutstationApplication for Application {
         op_type: OperateType,
         _database: &mut impl DatabaseAccess,
     ) -> impl Future<Output = CommandStatus> {
-        let status = ffi::ControlHandler::operate_g41v4(
-            &self.controls,
+        let status = ffi::OutstationApplication::operate_g41v4(
+            &self.app,
             control.value,
             index,
             op_type.into(),
@@ -507,55 +495,55 @@ impl OutstationApplication for Application {
     }
 
     fn on_request_from_idle(&mut self, header: RequestHeader) {
-        ffi::OutstationInformation::process_request_from_idle(&self.info, header.into());
+        ffi::OutstationApplication::process_request_from_idle(&self.app, header.into());
     }
 
     fn on_broadcast(&mut self, function: FunctionCode, action: BroadcastAction) {
-        ffi::OutstationInformation::broadcast_received(&self.info, function.into(), action.into());
+        ffi::OutstationApplication::broadcast_received(&self.app, function.into(), action.into());
     }
 
     fn on_solicited_confirm_wait(&mut self, ecsn: Sequence) {
-        ffi::OutstationInformation::enter_solicited_confirm_wait(&self.info, ecsn.value());
+        ffi::OutstationApplication::enter_solicited_confirm_wait(&self.app, ecsn.value());
     }
 
     fn on_solicited_confirm_timeout(&mut self, ecsn: Sequence) {
-        ffi::OutstationInformation::solicited_confirm_timeout(&self.info, ecsn.value());
+        ffi::OutstationApplication::solicited_confirm_timeout(&self.app, ecsn.value());
     }
 
     fn on_solicited_confirmed(&mut self, ecsn: Sequence) {
-        ffi::OutstationInformation::solicited_confirm_received(&self.info, ecsn.value());
+        ffi::OutstationApplication::solicited_confirm_received(&self.app, ecsn.value());
     }
 
     fn on_solicited_confirm_wait_new_request(&mut self) {
-        ffi::OutstationInformation::solicited_confirm_wait_new_request(&self.info);
+        ffi::OutstationApplication::solicited_confirm_wait_new_request(&self.app);
     }
 
     fn on_wrong_solicited_confirm_seq(&mut self, ecsn: Sequence, seq: Sequence) {
-        ffi::OutstationInformation::wrong_solicited_confirm_seq(
-            &self.info,
+        ffi::OutstationApplication::wrong_solicited_confirm_seq(
+            &self.app,
             ecsn.value(),
             seq.value(),
         );
     }
 
     fn on_unexpected_confirm(&mut self, unsolicited: bool, seq: Sequence) {
-        ffi::OutstationInformation::unexpected_confirm(&self.info, unsolicited, seq.value());
+        ffi::OutstationApplication::unexpected_confirm(&self.app, unsolicited, seq.value());
     }
 
     fn on_unsolicited_confirm_wait(&mut self, ecsn: Sequence) {
-        ffi::OutstationInformation::enter_unsolicited_confirm_wait(&self.info, ecsn.value());
+        ffi::OutstationApplication::enter_unsolicited_confirm_wait(&self.app, ecsn.value());
     }
 
     fn on_unsolicited_confirm_timeout(&mut self, ecsn: Sequence, retry: bool) {
-        ffi::OutstationInformation::unsolicited_confirm_timeout(&self.info, ecsn.value(), retry);
+        ffi::OutstationApplication::unsolicited_confirm_timeout(&self.app, ecsn.value(), retry);
     }
 
     fn on_unsolicited_confirmed(&mut self, ecsn: Sequence) {
-        ffi::OutstationInformation::unsolicited_confirmed(&self.info, ecsn.value());
+        ffi::OutstationApplication::unsolicited_confirmed(&self.app, ecsn.value());
     }
 
     fn on_restart_iin_cleared(&mut self) {
-        ffi::OutstationInformation::clear_restart_iin(&self.info);
+        ffi::OutstationApplication::clear_restart_iin(&self.app);
     }
 }
 

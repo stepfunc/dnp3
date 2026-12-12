@@ -15,7 +15,7 @@ namespace dnp3_tests
     // Smoke test of the .NET bindings: outstations and a master in one process, talking over TCP
     // loopback. It checks that the library loads and that calls, callbacks and async completions
     // cross the boundary: a class 0 read returns the outstation's values, and a direct operate
-    // reaches the outstation's control handler, on a channel of one outstation and of two.
+    // reaches the outstation's application, on a channel of one outstation and of two.
     [TestClass]
     public class SmokeTest
     {
@@ -35,79 +35,18 @@ namespace dnp3_tests
             public uint OffTime;
         }
 
+        // keeps every default but the CROB operate, which it records
         internal class OutstationApplication : IOutstationApplication
-        {
-            public ushort GetProcessingDelayMs() => 0;
-            public WriteTimeResult WriteAbsoluteTime(ulong time) => WriteTimeResult.NotSupported;
-            public ApplicationIin GetApplicationIin() => new ApplicationIin();
-            public RestartDelay ColdRestart() => RestartDelay.NotSupported();
-            public RestartDelay WarmRestart() => RestartDelay.NotSupported();
-            public FreezeResult FreezeCountersAll(FreezeType freezeType, DatabaseHandle databaseHandle) => FreezeResult.NotSupported;
-            public FreezeResult FreezeCountersAllAtTime(DatabaseHandle databaseHandle, ulong time, uint interval) => FreezeResult.NotSupported;
-            public FreezeResult FreezeCountersRange(ushort start, ushort stop, FreezeType freezeType, DatabaseHandle databaseHandle) => FreezeResult.NotSupported;
-            public FreezeResult FreezeCountersRangeAtTime(ushort start, ushort stop, DatabaseHandle databaseHandle, ulong time, uint interval) => FreezeResult.NotSupported;
-            public bool SupportWriteAnalogDeadBands() => false;
-            public void BeginWriteAnalogDeadBands() { }
-            public void WriteAnalogDeadBand(ushort index, double deadBand) { }
-            public void EndWriteAnalogDeadBands() { }
-            public bool SupportAssignClass() => true;
-            public void BeginAssignClass() { }
-            public void AssignClassAll(PointType pointType, EventClass pointClass) { }
-            public void AssignClassRange(PointType pointType, ushort start, ushort stop, EventClass pointClass) { }
-            public void EndAssignClass() { }
-            public bool WriteStringAttr(byte set, byte variation, StringAttr attrType, string value) => false;
-            public bool WriteFloatAttr(byte set, byte variation, FloatAttr attrType, float value) => false;
-            public bool WriteDoubleAttr(byte set, byte variation, FloatAttr attrType, double value) => false;
-            public bool WriteUintAttr(byte set, byte variation, UintAttr attrType, uint value) => false;
-            public bool WriteIntAttr(byte set, byte variation, IntAttr attrType, int value) => false;
-            public bool WriteOctetStringAttr(byte set, byte variation, OctetStringAttr attrType, ICollection<byte> value) => false;
-            public bool WriteBitStringAttr(byte set, byte variation, BitStringAttr attrType, ICollection<byte> value) => false;
-            public bool WriteTimeAttr(byte set, byte variation, TimeAttr attrType, ulong value) => false;
-            public void BeginConfirm() { }
-            public void EventCleared(ulong id) { }
-            public void EndConfirm(BufferState state) { }
-        }
-
-        internal class OutstationInformation : IOutstationInformation
-        {
-            public void ProcessRequestFromIdle(RequestHeader header) { }
-            public void BroadcastReceived(FunctionCode functionCode, BroadcastAction action) { }
-            public void EnterSolicitedConfirmWait(byte ecsn) { }
-            public void SolicitedConfirmTimeout(byte ecsn) { }
-            public void SolicitedConfirmReceived(byte ecsn) { }
-            public void SolicitedConfirmWaitNewRequest() { }
-            public void WrongSolicitedConfirmSeq(byte ecsn, byte seq) { }
-            public void UnexpectedConfirm(bool unsolicited, byte seq) { }
-            public void EnterUnsolicitedConfirmWait(byte ecsn) { }
-            public void UnsolicitedConfirmTimeout(byte ecsn, bool retry) { }
-            public void UnsolicitedConfirmed(byte ecsn) { }
-            public void ClearRestartIin() { }
-        }
-
-        internal class ControlHandler : IControlHandler
         {
             readonly TaskCompletionSource<Control> received = new TaskCompletionSource<Control>(TaskCreationOptions.RunContinuationsAsynchronously);
 
             public Task<Control> Received => received.Task;
-
-            public void BeginFragment() { }
-            public void EndFragment(DatabaseHandle database) { }
-            public CommandStatus SelectG12v1(Group12Var1 value, ushort index, DatabaseHandle databaseHandle) => CommandStatus.NotSupported;
 
             public CommandStatus OperateG12v1(Group12Var1 value, ushort index, OperateType opType, DatabaseHandle databaseHandle)
             {
                 received.TrySetResult(new Control { Index = index, OpType = value.Code.OpType, OperateType = opType, Count = value.Count, OnTime = value.OnTime, OffTime = value.OffTime });
                 return CommandStatus.Success;
             }
-
-            public CommandStatus SelectG41v1(int value, ushort index, DatabaseHandle databaseHandle) => CommandStatus.NotSupported;
-            public CommandStatus OperateG41v1(int value, ushort index, OperateType opType, DatabaseHandle databaseHandle) => CommandStatus.NotSupported;
-            public CommandStatus SelectG41v2(short value, ushort index, DatabaseHandle databaseHandle) => CommandStatus.NotSupported;
-            public CommandStatus OperateG41v2(short value, ushort index, OperateType opType, DatabaseHandle databaseHandle) => CommandStatus.NotSupported;
-            public CommandStatus SelectG41v3(float value, ushort index, DatabaseHandle databaseHandle) => CommandStatus.NotSupported;
-            public CommandStatus OperateG41v3(float value, ushort index, OperateType opType, DatabaseHandle databaseHandle) => CommandStatus.NotSupported;
-            public CommandStatus SelectG41v4(double value, ushort index, DatabaseHandle databaseHandle) => CommandStatus.NotSupported;
-            public CommandStatus OperateG41v4(double value, ushort index, OperateType opType, DatabaseHandle databaseHandle) => CommandStatus.NotSupported;
         }
 
         // records binary input 0 and analog input 0; the read completes after the handler runs
@@ -191,13 +130,13 @@ namespace dnp3_tests
             try
             {
                 var server = OutstationServer.Create(runtime, new TcpServer(Endpoint), LinkErrorMode.Close);
-                var controlHandler = new ControlHandler();
+                var application = new OutstationApplication();
                 var builder = new OutstationBuilder();
                 // a write timeout is from 1 millisecond to 1 hour
                 var refused = Assert.ThrowsException<ParamException>(() => builder.SetWriteTimeout(TimeSpan.Zero));
                 Assert.AreEqual(ParamError.InvalidTimeout, refused.error);
                 builder.SetWriteTimeout(TimeSpan.FromSeconds(10));
-                AddOutstation(builder, OutstationAddress, controlHandler, true, 42.0);
+                AddOutstation(builder, OutstationAddress, application, true, 42.0);
                 var outstationChannel = server.AddChannel(
                     builder,
                     AddressFilter.Any(),
@@ -239,9 +178,9 @@ namespace dnp3_tests
                 Assert.AreEqual(true, readHandler.BinaryValue);
                 Assert.AreEqual(42.0, readHandler.AnalogValue);
 
-                // a direct operate reaches the outstation's control handler
+                // a direct operate reaches the outstation's application
                 await channel.Operate(association, CommandMode.DirectOperate, LatchOn()).WaitAsync(WaitTimeout);
-                var control = await controlHandler.Received.WaitAsync(WaitTimeout);
+                var control = await application.Received.WaitAsync(WaitTimeout);
                 Assert.AreEqual((ushort)0, control.Index);
                 Assert.AreEqual(OpType.LatchOn, control.OpType);
                 Assert.AreEqual(OperateType.DirectOperate, control.OperateType);
@@ -268,8 +207,8 @@ namespace dnp3_tests
             try
             {
                 const ushort secondAddress = 1025;
-                var firstControls = new ControlHandler();
-                var secondControls = new ControlHandler();
+                var firstControls = new OutstationApplication();
+                var secondControls = new OutstationApplication();
                 var builder = new OutstationBuilder();
                 AddOutstation(builder, OutstationAddress, firstControls, true, 42.0);
                 AddOutstation(builder, secondAddress, secondControls, false, 7.0);
@@ -329,14 +268,12 @@ namespace dnp3_tests
         }
 
         // add an outstation at `address` whose binary and analog inputs 0 have the values given
-        static Outstation AddOutstation(OutstationBuilder builder, ushort address, ControlHandler controlHandler, bool binary, double analog)
+        static Outstation AddOutstation(OutstationBuilder builder, ushort address, OutstationApplication application, bool binary, double analog)
         {
             var outstation = builder.AddOutstation(
                 new OutstationConfig(address, MasterAddress),
                 new DatabaseConfig(EventBufferConfig.NoEvents()),
-                new OutstationApplication(),
-                new OutstationInformation(),
-                controlHandler
+                application
             );
             outstation.Transaction(db =>
             {

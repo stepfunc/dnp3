@@ -38,9 +38,9 @@ module.exports = {
                 'api/outstation/overview',
                 'api/outstation/configuration',
                 {
-                    Interfaces: [
-                        'api/outstation/controls',
+                    Application: [
                         'api/outstation/application',
+                        'api/outstation/controls',
                         'api/outstation/outstation_info',
                     ],
                     Connections: [

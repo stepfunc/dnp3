@@ -1,32 +1,31 @@
 ---
 id: controls
-title: ControlHandler interface
-sidebar_label: ControlHandler
+title: Controls
+sidebar_label: Controls
 slug: /api/outstation/controls
 ---
 
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-:::note
-In Rust, the control callbacks are methods of `OutstationApplication`: one `select_*` and one `operate_*` method per
-control object (`select_crob`, `operate_crob`, `select_analog_output_i32` and so on), with `begin_controls` and
-`end_controls` in place of `beginFragment` and `endFragment`. They can be `async`, and the outstation awaits each one
-before it answers. The bindings keep the separate `ControlHandler` interface this page describes.
-:::
+`OutstationApplication` receives the master's controls, with one `select` and one `operate` callback per control object.
+In the bindings they're named after the object (`selectG12v1`, `operateG41v1` and so on); in Rust, after what it controls
+(`select_crob`, `operate_analog_output_i32` and so on), and they can be `async`. A control you don't implement answers
+`NOT_SUPPORTED`.
 
-The `ControlHandler` interface receives control requests. When a request results in at least one `select` or `operate` callback, the callbacks are preceded by `beginFragment` and followed by `endFragment`, useful
-for handling operations atomically or in batches. These two methods are not called if no control callback runs.
+When a request results in at least one `select` or `operate` callback, the callbacks are preceded by `beginControls` and
+followed by `endControls`, useful for handling operations atomically or in batches. These two methods are not called if
+no control callback runs.
 
 Each `select` or `operate` callback returns a `CommandStatus` enum. The outstation response to a control message echoes the request data along with
 the status returned for each control. If an `OPERATE` doesn't match a
 prior `SELECT`, no callbacks are made and the same failure status is returned for every control in the message.
 
-Return `NOT_SUPPORTED` for an index that doesn't exist.
+Return `NOT_SUPPORTED` for an index that doesn't exist. A callback that throws an exception answers `HARDWARE_ERROR`.
 
 ## Handling SELECT
 
-The `select*` methods of `ControlHandler` are called when a properly formatted `SELECT` message is received from the master.  Selecting a control
+The `select` callbacks are called when a properly formatted `SELECT` message is received from the master.  Selecting a control
 point should never cause the point to operate.  Instead, think of this request from the master to mean, "Do you support this?"
 
 ```mermaid
@@ -41,7 +40,7 @@ DNP3 masters can also use a "select-before-operate" strategy. The library handle
 
 ## Handling OPERATE
 
-The `operate*` methods of `ControlHandler` are called when the outstation receives either:
+The `operate` callbacks are called when the outstation receives either:
 
 * `OPERATE` function code preceded by a matching `SELECT`.
 * `DIRECT_OPERATE` function code (single-pass control with response).
@@ -51,14 +50,13 @@ A `DatabaseHandle` reference (in Rust, a `DatabaseAccess` with a `with_database`
 
 :::tip
 Every call to `DatabaseHandle.transaction` locks and unlocks a mutex. Since DNP3 can carry multiple controls in a single message, the most
-efficient way to update feedback points is to do a single transaction in the `ControlHandler.end_fragment` method
-(`end_controls` in Rust).
+efficient way to update feedback points is to do a single transaction in `endControls`.
 :::
 
 The OperateType enum lets you identify which of the three operate function codes invoked the method. You can probably ignore this value. The specification
 requires all three control methodologies to be supported and result in the same action.
 
-The example below implements a `ControlHandler` in each language.
+The example below implements the controls in each language.
 
 <details>
 <summary>Show the full example</summary>

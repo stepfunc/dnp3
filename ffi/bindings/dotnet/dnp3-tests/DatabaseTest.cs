@@ -19,9 +19,7 @@ namespace dnp3_tests
             new OutstationBuilder().AddOutstation(
                 new OutstationConfig(1024, 1),
                 new DatabaseConfig(events),
-                new SmokeTest.OutstationApplication(),
-                new SmokeTest.OutstationInformation(),
-                new SmokeTest.ControlHandler());
+                new SmokeTest.OutstationApplication());
 
         // The bindings validate analog deadbands when converting the point config. A rejected add
         // must leave no point behind, so a valid add at the same index afterwards succeeds.

@@ -12,7 +12,7 @@ import org.joou.{UByte, ULong, UShort}
 
 import java.time.{Duration, Instant}
 
-class CustomOutstationApplication extends OutstationApplication {
+class CustomOutstationApplication(controls: QueuedControlHandler) extends OutstationApplication {
   @volatile var isLocalControl = false
   // called when the master writes a writable string attribute
   @volatile var onWriteStringAttribute: (Int, String) => Unit = (_, _) => ()
@@ -21,8 +21,6 @@ class CustomOutstationApplication extends OutstationApplication {
   private val refreshRate: Duration = Duration.ofSeconds(10)
   private var lastTimestamp = Instant.MIN
   private var lastUpdate = Instant.MIN
-
-  override def getProcessingDelayMs: UShort = ushort(0)
 
   override def writeAbsoluteTime(time: ULong): WriteTimeResult = {
     this.lastTimestamp = Instant.ofEpochMilli(time.longValue())
@@ -93,6 +91,36 @@ class CustomOutstationApplication extends OutstationApplication {
 
     FreezeResult.OK
   }
+
+  override def selectG12v1(control: Group12Var1, index: UShort, database: DatabaseHandle): CommandStatus =
+    controls.selectG12v1(control, index, database)
+
+  override def operateG12v1(control: Group12Var1, index: UShort, opType: OperateType, database: DatabaseHandle): CommandStatus =
+    controls.operateG12v1(control, index, opType, database)
+
+  override def selectG41v1(control: Int, index: UShort, database: DatabaseHandle): CommandStatus =
+    controls.selectG41v1(control, index, database)
+
+  override def operateG41v1(control: Int, index: UShort, opType: OperateType, database: DatabaseHandle): CommandStatus =
+    controls.operateG41v1(control, index, opType, database)
+
+  override def selectG41v2(control: Short, index: UShort, database: DatabaseHandle): CommandStatus =
+    controls.selectG41v2(control, index, database)
+
+  override def operateG41v2(control: Short, index: UShort, opType: OperateType, database: DatabaseHandle): CommandStatus =
+    controls.operateG41v2(control, index, opType, database)
+
+  override def selectG41v3(control: Float, index: UShort, database: DatabaseHandle): CommandStatus =
+    controls.selectG41v3(control, index, database)
+
+  override def operateG41v3(control: Float, index: UShort, opType: OperateType, database: DatabaseHandle): CommandStatus =
+    controls.operateG41v3(control, index, opType, database)
+
+  override def selectG41v4(control: Double, index: UShort, database: DatabaseHandle): CommandStatus =
+    controls.selectG41v4(control, index, database)
+
+  override def operateG41v4(control: Double, index: UShort, opType: OperateType, database: DatabaseHandle): CommandStatus =
+    controls.operateG41v4(control, index, opType, database)
 
   def now(): Timestamp = {
     val time = ulong(this.lastTimestamp.plus(Duration.between(this.lastUpdate, Instant.now)).toEpochMilli)

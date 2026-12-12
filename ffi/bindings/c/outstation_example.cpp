@@ -57,8 +57,6 @@ EventBufferConfig get_event_buffer_config();
 TlsServerConfig get_tls_ca_config();
 TlsServerConfig get_tls_self_signed_config();
 std::unique_ptr<OutstationApplication> create_outstation_application();
-std::unique_ptr<ControlHandler> create_control_handler();
-std::unique_ptr<OutstationInformation> create_outstation_information();
 std::unique_ptr<ClientConnectionHandler> create_connection_handler();
 Timestamp now();
 Flags online();
@@ -233,9 +231,7 @@ Outstation add_outstation(OutstationBuilder &builder)
     auto outstation = builder.add_outstation(
         config,
         database,
-        create_outstation_application(),
-        create_outstation_information(),
-        create_control_handler()
+        create_outstation_application()
     );
     // ANCHOR_END: outstation_builder
 
@@ -460,8 +456,6 @@ TlsServerConfig get_tls_self_signed_config()
 // the methods that aren't overridden keep their default behavior
 class ExampleOutstationApplication : public OutstationApplication {
 public:
-    uint16_t get_processing_delay_ms() override { return 0; }
-
     // ANCHOR: time_sync
     ApplicationIin get_application_iin() override
     {
@@ -478,10 +472,6 @@ public:
         return WriteTimeResult::ok;
     }
     // ANCHOR_END: time_sync
-
-    RestartDelay cold_restart() override { return RestartDelay::not_supported(); }
-
-    RestartDelay warm_restart() override { return RestartDelay::not_supported(); }
 
     // ANCHOR: freeze
     FreezeResult freeze_counters_all(FreezeType freeze_type, DatabaseHandle &database) override
@@ -560,23 +550,7 @@ public:
         return true;
     }
 
-private:
-    // ask the master for the time as soon as it connects
-    bool need_time = true;
-};
-
-std::unique_ptr<OutstationApplication> create_outstation_application()
-{
-    return std::make_unique<ExampleOutstationApplication>();
-}
-
-// ANCHOR: control_handler
-class ExampleControlHandler : public ControlHandler {
-public:
-    void begin_fragment() override {}
-
-    void end_fragment(DatabaseHandle &database) override {}
-
+    // ANCHOR: control_handler
     CommandStatus select_g12v1(const Group12Var1 &control, uint16_t index, DatabaseHandle &database) override
     {
         if (index < POINT_COUNT && (control.code.op_type == OpType::latch_on || control.code.op_type == OpType::latch_off)) {
@@ -647,33 +621,16 @@ private:
             return CommandStatus::not_supported;
         }
     }
-};
-// ANCHOR_END: control_handler
+    // ANCHOR_END: control_handler
 
-std::unique_ptr<ControlHandler> create_control_handler()
-{
-    return std::make_unique<ExampleControlHandler>();
-}
-
-// every method keeps the default behavior: do nothing
-class ExampleOutstationInformation : public OutstationInformation {
-    void process_request_from_idle(const RequestHeader &header) override {}
-    void broadcast_received(FunctionCode function_code, BroadcastAction action) override {}
-    void enter_solicited_confirm_wait(uint8_t ecsn) override {}
-    void solicited_confirm_timeout(uint8_t ecsn) override {}
-    void solicited_confirm_received(uint8_t ecsn) override {}
-    void solicited_confirm_wait_new_request() override {}
-    void wrong_solicited_confirm_seq(uint8_t ecsn, uint8_t seq) override {}
-    void unexpected_confirm(bool unsolicited, uint8_t seq) override {}
-    void enter_unsolicited_confirm_wait(uint8_t ecsn) override {}
-    void unsolicited_confirm_timeout(uint8_t ecsn, bool retry) override {}
-    void unsolicited_confirmed(uint8_t ecsn) override {}
-    void clear_restart_iin() override {}
+private:
+    // ask the master for the time as soon as it connects
+    bool need_time = true;
 };
 
-std::unique_ptr<OutstationInformation> create_outstation_information()
+std::unique_ptr<OutstationApplication> create_outstation_application()
 {
-    return std::make_unique<ExampleOutstationInformation>();
+    return std::make_unique<ExampleOutstationApplication>();
 }
 
 // cycles through several endpoints, each with its own master address, backing off after disconnects

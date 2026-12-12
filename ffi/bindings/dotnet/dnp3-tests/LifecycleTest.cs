@@ -41,9 +41,7 @@ namespace dnp3_tests
             var outstation = builder.AddOutstation(
                 new OutstationConfig(address, MasterAddress),
                 new DatabaseConfig(EventBufferConfig.NoEvents()),
-                new SmokeTest.OutstationApplication(),
-                new SmokeTest.OutstationInformation(),
-                new SmokeTest.ControlHandler());
+                new SmokeTest.OutstationApplication());
             return (builder, outstation);
         }
 

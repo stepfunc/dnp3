@@ -5,7 +5,6 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 using System;
-using System.Collections.Generic;
 using dnp3;
 
 class ExampleOutstation
@@ -175,12 +174,8 @@ class ExampleOutstation
         var outstation = builder.AddOutstation(
             GetOutstationConfig(),
             new DatabaseConfig(GetEventBufferConfig()),
-            // customizable interface that controls outstation behavior
-            new ExampleOutstationApplication(),
-            // customizable interface to receive events about what the outstation is doing
-            new ExampleOutstationInformation(),
-            // customizable interface to process control requests from the master
-            new ExampleControlHandler()
+            // customizable interface that controls outstation behavior and processes controls
+            new ExampleOutstationApplication()
         );
         // ANCHOR_END: outstation_builder
 
@@ -410,8 +405,7 @@ class ExampleOutstation
         }
     }
 
-    // C# interfaces have no default methods, so this class implements every callback;
-    // the ones after the attribute writes keep the default behavior
+    // the methods that aren't implemented keep their default behavior
     class ExampleOutstationApplication : IOutstationApplication
     {
         // ANCHOR: time_sync
@@ -443,16 +437,7 @@ class ExampleOutstation
             return FreezeCounters(start, Math.Min((int)stop, PointCount - 1), freezeType, database);
         }
 
-        // freezing at a time and interval isn't supported
-        public FreezeResult FreezeCountersAllAtTime(DatabaseHandle database, ulong time, uint interval)
-        {
-            return FreezeResult.NotSupported;
-        }
-
-        public FreezeResult FreezeCountersRangeAtTime(ushort start, ushort stop, DatabaseHandle database, ulong time, uint interval)
-        {
-            return FreezeResult.NotSupported;
-        }
+        // freezing at a time and interval isn't supported: the default implementations reject it
 
         private static FreezeResult FreezeCounters(int start, int stop, FreezeType freezeType, DatabaseHandle database)
         {
@@ -537,28 +522,7 @@ class ExampleOutstation
             return true;
         }
 
-        public ushort GetProcessingDelayMs() { return 0; }
-        public RestartDelay ColdRestart() { return RestartDelay.NotSupported(); }
-        public RestartDelay WarmRestart() { return RestartDelay.NotSupported(); }
-        public bool WriteFloatAttr(byte set, byte variation, FloatAttr attrType, float value) { return false; }
-        public bool WriteDoubleAttr(byte set, byte variation, FloatAttr attrType, double value) { return false; }
-        public bool WriteUintAttr(byte set, byte variation, UintAttr attrType, uint value) { return false; }
-        public bool WriteIntAttr(byte set, byte variation, IntAttr attrType, int value) { return false; }
-        public bool WriteOctetStringAttr(byte set, byte variation, OctetStringAttr attrType, ICollection<byte> value) { return false; }
-        public bool WriteBitStringAttr(byte set, byte variation, BitStringAttr attrType, ICollection<byte> value) { return false; }
-        public bool WriteTimeAttr(byte set, byte variation, TimeAttr attrType, ulong value) { return false; }
-        public void BeginConfirm() { }
-        public void EventCleared(ulong id) { }
-        public void EndConfirm(BufferState state) { }
-    }
-
-    // ANCHOR: control_handler
-    class ExampleControlHandler : IControlHandler
-    {
-        public void BeginFragment() { }
-
-        public void EndFragment(DatabaseHandle database) { }
-
+        // ANCHOR: control_handler
         public CommandStatus SelectG12v1(Group12Var1 control, ushort index, DatabaseHandle database)
         {
             if (index < PointCount && (control.Code.OpType == OpType.LatchOn || control.Code.OpType == OpType.LatchOff))
@@ -647,24 +611,7 @@ class ExampleOutstation
                 return CommandStatus.NotSupported;
             }
         }
-    }
-    // ANCHOR_END: control_handler
-
-    // C# interfaces have no default methods: these keep the default behavior (do nothing)
-    class ExampleOutstationInformation : IOutstationInformation
-    {
-        public void ProcessRequestFromIdle(RequestHeader header) { }
-        public void BroadcastReceived(FunctionCode functionCode, BroadcastAction action) { }
-        public void EnterSolicitedConfirmWait(byte ecsn) { }
-        public void SolicitedConfirmTimeout(byte ecsn) { }
-        public void SolicitedConfirmReceived(byte ecsn) { }
-        public void SolicitedConfirmWaitNewRequest() { }
-        public void WrongSolicitedConfirmSeq(byte ecsn, byte seq) { }
-        public void UnexpectedConfirm(bool unsolicited, byte seq) { }
-        public void EnterUnsolicitedConfirmWait(byte ecsn) { }
-        public void UnsolicitedConfirmTimeout(byte ecsn, bool retry) { }
-        public void UnsolicitedConfirmed(byte ecsn) { }
-        public void ClearRestartIin() { }
+        // ANCHOR_END: control_handler
     }
 
     // Logs each state change of a connection, client or serial port

@@ -837,11 +837,10 @@ class Dnp3IntegrationPlugin extends IntegrationPlugin {
     this.server = OutstationServer.create(runtime, new TcpServer(s"${config.tcpConfig.address}:${config.tcpConfig.port}"), LinkErrorMode.DISCARD)
 
     // Create config
-    val app = new CustomOutstationApplication
+    this.controlHandler = new QueuedControlHandler(config.commandHandlerConfig.disableBinaryOutput, config.commandHandlerConfig.disableAnalogOutput)
+    val app = new CustomOutstationApplication(controlHandler)
     app.coldRestartSupported = coldRestartSupported
     this.app = app
-    val information = new CustomOutstationInformation
-    this.controlHandler = new QueuedControlHandler(config.commandHandlerConfig.disableBinaryOutput, config.commandHandlerConfig.disableAnalogOutput)
     val listener = new CustomConnectionStateListener
 
     val dnp3Config = new io.stepfunc.dnp3.OutstationConfig(ushort(config.linkConfig.source), ushort(config.linkConfig.destination))
@@ -867,7 +866,7 @@ class Dnp3IntegrationPlugin extends IntegrationPlugin {
     // Create the outstation, on a channel of its own
     val builder = new OutstationBuilder()
     builder.setKeepAlive(Duration.ZERO)
-    this.outstation = builder.addOutstation(dnp3Config, databaseConfig, app, information, controlHandler)
+    this.outstation = builder.addOutstation(dnp3Config, databaseConfig, app)
     this.channel = server.addChannel(builder, AddressFilter.any(), listener)
 
     // Create the database

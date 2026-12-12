@@ -57,15 +57,11 @@ class LifecycleTest {
     }
   }
 
-  // add an outstation that calls `information` to `builder`
+  // add an outstation that calls `application` to `builder`
   static Outstation addOutstation(
-      OutstationBuilder builder, OutstationConfig config, OutstationInformation information) {
+      OutstationBuilder builder, OutstationConfig config, OutstationApplication application) {
     return builder.addOutstation(
-        config,
-        new DatabaseConfig(EventBufferConfig.noEvents()),
-        new SmokeTest.TestOutstationApplication(),
-        information,
-        new SmokeTest.TestControlHandler());
+        config, new DatabaseConfig(EventBufferConfig.noEvents()), application);
   }
 
   // a channel of one outstation on `server`, enabled: one starts disabled
@@ -73,17 +69,17 @@ class LifecycleTest {
     return addChannel(
         server,
         new OutstationConfig(address, MASTER_ADDRESS),
-        new SmokeTest.TestOutstationInformation(),
+        new SmokeTest.TestOutstationApplication(),
         filter);
   }
 
   static Station addChannel(
       OutstationServer server,
       OutstationConfig config,
-      OutstationInformation information,
+      OutstationApplication application,
       AddressFilter filter) {
     OutstationBuilder builder = new OutstationBuilder();
-    Outstation outstation = addOutstation(builder, config, information);
+    Outstation outstation = addOutstation(builder, config, application);
     OutstationChannel channel = server.addChannel(builder, filter, state -> {});
     channel.enable();
     return new Station(channel, outstation);
@@ -321,7 +317,7 @@ class LifecycleTest {
     addOutstation(
         builder,
         new OutstationConfig(OUTSTATION_ADDRESS, MASTER_ADDRESS),
-        new SmokeTest.TestOutstationInformation());
+        new SmokeTest.TestOutstationApplication());
     TcpClient client = new TcpClient(new EndpointList(UNUSED_ENDPOINT));
     assertParamError(ParamError.RUNTIME_DESTROYED, () -> builder.startTcpClient(runtime, client));
     builder.setDecodeLevel(DecodeLevel.nothing());
@@ -663,7 +659,7 @@ class LifecycleTest {
           addChannel(
               server,
               config,
-              new SmokeTest.TestOutstationInformation() {
+              new SmokeTest.TestOutstationApplication() {
                 @Override
                 public void processRequestFromIdle(RequestHeader header) {
                   requestStarted.countDown();

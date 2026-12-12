@@ -381,8 +381,6 @@ pub(crate) unsafe fn outstation_builder_add_outstation(
     config: *mut crate::OutstationConfig,
     database: *mut crate::DatabaseConfig,
     application: ffi::OutstationApplication,
-    information: ffi::OutstationInformation,
-    control_handler: ffi::ControlHandler,
 ) -> Result<*mut Outstation, ffi::ParamError> {
     // the builder is checked first, so a consumed one reports that before a bad argument does.
     // It is out of its class while the callbacks of a refused outstation drop, which runs foreign
@@ -391,7 +389,7 @@ pub(crate) unsafe fn outstation_builder_add_outstation(
         let config = Config::copy(config)?;
         let database = Database::new(Config::copy(database)?);
         let handle = dnp3::ffi::add_outstation(&mut x.builder, config, database, |database| {
-            adapters::Application::new(application, information, control_handler, database)
+            adapters::Application::new(application, database)
         })?;
         Ok::<_, ffi::ParamError>(handle)
     })??;
