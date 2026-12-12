@@ -761,27 +761,37 @@ fn every_task_fails_with_the_reason_its_session_ends() {
     }
 }
 
-// catches a session end that drops a task whose response was handled while what it leads to,
-// the confirm the response asked for or the task's next request, waits to be sent: its requester
-// would never hear how it ended. And one that fails it with another error than the reason
+// catches a session end that drops a task with more to request, whose response was handled while
+// its next request, or the confirm the response asked for before it, waits to be sent: its
+// requester would never hear how it ended. And one that fails it with another error than the
+// reason, or settles it as if its last response had arrived
 #[test]
-fn every_task_fails_with_the_reason_its_session_ends_before_its_next_transmission() {
+fn every_unfinished_task_fails_with_the_reason_its_session_ends_before_its_next_transmission() {
     // the kinds whose first response leads to another request
     const NEXT_REQUEST: [Kind; 3] = [
         Kind::SelectBeforeOperate,
         Kind::TimeSync,
         Kind::ReadDirectory,
     ];
-    let cases = KINDS
-        .map(|kind| (kind, true))
+    let cases = NEXT_REQUEST
         .into_iter()
-        .chain(NEXT_REQUEST.map(|kind| (kind, false)));
+        .flat_map(|kind| [(kind, false), (kind, true)])
+        .chain([(Kind::Read, true)]);
     for (kind, con) in cases {
         named_case(format!("{kind:?} con: {con}"), || {
             let mut owner = owner();
             let mut started = start(&mut owner, kind);
-            let response = kind.first_response(&started.request);
-            let response = if con { with_con(response) } else { response };
+            let response = if kind.is_read() {
+                // a first fragment that isn't the last
+                read_fragment(Sequence::new(0), true, false, con)
+            } else {
+                let response = kind.first_response(&started.request);
+                if con {
+                    with_con(response)
+                } else {
+                    response
+                }
+            };
             started.harness.process_response_without_running(&response);
 
             started.harness.end_session(EndReason::Disabled);
