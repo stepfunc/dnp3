@@ -58,7 +58,7 @@ use crate::util::test_support::Sent;
 use core::time::Duration;
 
 use crate::app::attr::{var, AttrSet, BadAttribute, OwnedAttrValue, OwnedAttribute};
-use crate::app::control::{Group12Var1, OpType};
+use crate::app::control::{CommandStatus, Group12Var1, OpType};
 use crate::app::{
     ControlField, FunctionCode, Iin, Iin1, Iin2, ObjectParseError, PermissionSet, Permissions,
     Sequence, Variation,
@@ -76,7 +76,7 @@ use crate::master::tests::file::{ReaderEvent, RecordingReader};
 use crate::master::tests::harness::requests::{
     analog_event, class_0, class_0_request, disable_unsol_request, empty_response,
     empty_response_custom_iin, integrity_poll_request, response, solicited_confirm, unsol_confirm,
-    unsol_with_data, with_con,
+    unsol_null, unsol_with_data, with_con,
 };
 use crate::util::end::EndReason;
 
@@ -417,7 +417,20 @@ impl Kind {
     /// Answer the first request, and any requests after it, until the task succeeds, with CON set
     /// in every response if `con`. Returns the sequence number of the last request.
     fn finish(self, harness: &mut MasterHarness, request: &[u8], con: bool) -> Sequence {
-        answer(harness, con, self.first_response(request));
+        let (response, last) = self.final_response(harness, request, con);
+        answer(harness, con, response);
+        last
+    }
+
+    /// Answer every request but the last that the task needs to succeed, with CON set in every
+    /// response if `con`. Returns the successful response to the last request, and its sequence
+    fn final_response(
+        self,
+        harness: &mut MasterHarness,
+        request: &[u8],
+        con: bool,
+    ) -> (Vec<u8>, Sequence) {
+        let first = self.first_response(request);
         match self {
             Kind::Read
             | Kind::DirectOperate
@@ -428,18 +441,19 @@ impl Kind {
             | Kind::OpenFile
             | Kind::CloseFile
             | Kind::WriteFileBlock
-            | Kind::GetFileInfo => Sequence::new(0),
+            | Kind::GetFileInfo => (first, Sequence::new(0)),
             Kind::SelectBeforeOperate => {
+                answer(harness, con, first);
                 let operate = next_request(harness, 1, FunctionCode::Operate);
-                answer(harness, con, echo(&operate));
-                Sequence::new(1)
+                (echo(&operate), Sequence::new(1))
             }
             Kind::TimeSync => {
+                answer(harness, con, first);
                 next_request(harness, 1, FunctionCode::Write);
-                answer(harness, con, empty_response(Sequence::new(1)));
-                Sequence::new(1)
+                (empty_response(Sequence::new(1)), Sequence::new(1))
             }
             Kind::ReadDirectory => {
+                answer(harness, con, first);
                 next_request(harness, 1, FunctionCode::Read);
                 answer(
                     harness,
@@ -447,12 +461,10 @@ impl Kind {
                     file_transport_response(1, HANDLE, last_block(0), &[]),
                 );
                 next_request(harness, 2, FunctionCode::CloseFile);
-                answer(
-                    harness,
-                    con,
+                (
                     file_status_response(2, HANDLE, 0, 0, FileStatus::Success),
-                );
-                Sequence::new(2)
+                    Sequence::new(2),
+                )
             }
         }
     }
@@ -761,37 +773,175 @@ fn every_task_fails_with_the_reason_its_session_ends() {
     }
 }
 
-// catches a session end that drops a task with more to request, whose response was handled while
-// its next request, or the confirm the response asked for before it, waits to be sent: its
-// requester would never hear how it ended. And one that fails it with another error than the
-// reason, or settles it as if its last response had arrived
+/// What leaves the confirm of a task's response unsent
+#[derive(Copy, Clone, Debug)]
+enum Unsent {
+    /// the session ends
+    SessionEnds,
+    /// the task's association is removed
+    Removed,
+}
+
+const UNSENT: [Unsent; 2] = [Unsent::SessionEnds, Unsent::Removed];
+
+impl Unsent {
+    /// The error a task with more to request fails with
+    fn error(self) -> TaskErrorDetail {
+        match self {
+            Unsent::SessionEnds => TaskErrorDetail::Disabled,
+            Unsent::Removed => TaskErrorDetail::NoSuchAssociation(OUTSTATION),
+        }
+    }
+
+    /// Leave the staged confirm unsent
+    fn apply(self, harness: &mut MasterHarness) {
+        match self {
+            Unsent::SessionEnds => harness.end_session(EndReason::Disabled),
+            Unsent::Removed => harness.remove_association(OUTSTATION),
+        }
+    }
+
+    /// What the application's diagnostics see of a task that ends with `end`: nothing once its
+    /// association was removed
+    fn events(self, end: AssocInfoEvent) -> Vec<AssocInfoEvent> {
+        match self {
+            Unsent::SessionEnds => vec![end],
+            Unsent::Removed => vec![],
+        }
+    }
+}
+
+/// Start a task of `kind` and process, without running the core, the response `respond` returns
+/// with CON set; then leave its confirm unsent with `unsent`. `respond` also returns, given the
+/// error `unsent` fails a task with more to request with, the reply the requester gets and the
+/// event that ends the task, which the application's diagnostics see unless the association was
+/// removed. Nothing is sent
+fn leave_confirm_unsent<F>(kind: Kind, unsent: Unsent, respond: F)
+where
+    F: FnOnce(&mut Started<'_>, TaskErrorDetail) -> (Vec<u8>, Reply, AssocInfoEvent),
+{
+    named_case(format!("{unsent:?} {kind:?}"), || {
+        let mut owner = owner();
+        let mut started = start(&mut owner, kind);
+        let (response, reply, end) = respond(&mut started, unsent.error());
+        started
+            .harness
+            .process_response_without_running(&with_con(response));
+
+        unsent.apply(&mut started.harness);
+        assert_eq!(started.reply.take(), Some(reply));
+        assert_eq!(started.harness.assoc_events.pop(), unsent.events(end));
+        started.harness.expect_nothing_sent();
+    });
+}
+
+// catches a session end or an association's removal that fails a task whose final response was
+// processed, with only the confirm that response asked for unsent, with its own error: the task's
+// requester would be led to retry what already ran, such as an OPERATE. And one that drops the
+// task, settles it with another outcome than the response established, success or the error the
+// response carried, or tells a removed association's application
 #[test]
-fn every_unfinished_task_fails_with_the_reason_its_session_ends_before_its_next_transmission() {
-    // the kinds whose first response leads to another request
-    const NEXT_REQUEST: [Kind; 3] = [
+fn every_task_settles_with_its_final_responses_outcome_when_its_confirm_is_left_unsent() {
+    for unsent in UNSENT {
+        for kind in KINDS {
+            leave_confirm_unsent(kind, unsent, |started, _| {
+                let (response, last) =
+                    kind.final_response(&mut started.harness, &started.request, true);
+                (response, kind.ok(), kind.success_event(last))
+            });
+            leave_confirm_unsent(kind, unsent, |_, _| {
+                let rejected = TaskErrorDetail::RejectedByIin2(REJECTED);
+                let response = empty_response_custom_iin(Sequence::new(0), REJECTED);
+                (
+                    response,
+                    kind.failed(rejected),
+                    kind.failure_event(rejected),
+                )
+            });
+        }
+        for kind in [Kind::DirectOperate, Kind::SelectBeforeOperate] {
+            leave_confirm_unsent(kind, unsent, |started, _| {
+                // the echo of the CROB, with the status, its last byte, NOT_SUPPORTED
+                let mut response = echo(&started.request);
+                *response.last_mut().unwrap() = CommandStatus::NotSupported.as_u8();
+                let status = CommandResponseError::BadStatus(CommandStatus::NotSupported);
+                let unexpected = TaskErrorDetail::UnexpectedResponseHeaders;
+                (
+                    response,
+                    Reply::Command(Err(status.into())),
+                    kind.failure_event(unexpected),
+                )
+            });
+        }
+    }
+}
+
+// catches a session end or an association's removal that settles a task with more to request,
+// whose response's confirm it leaves unsent, as if that response had finished it: a read given
+// only its first fragment would complete. And one that drops the task, or fails it with another
+// error than the session's reason or the removal
+#[test]
+fn every_task_with_more_to_request_fails_when_its_confirm_is_left_unsent() {
+    for unsent in UNSENT {
+        for kind in [
+            Kind::SelectBeforeOperate,
+            Kind::TimeSync,
+            Kind::ReadDirectory,
+        ] {
+            leave_confirm_unsent(kind, unsent, |started, err| {
+                let response = kind.first_response(&started.request);
+                (response, kind.failed(err), kind.failure_event(err))
+            });
+        }
+        leave_confirm_unsent(Kind::Read, unsent, |_, err| {
+            // a first fragment that isn't the last
+            let response = read_fragment(Sequence::new(0), true, false, true);
+            (
+                response,
+                Kind::Read.failed(err),
+                Kind::Read.failure_event(err),
+            )
+        });
+    }
+}
+
+// catches a link status check that an unsolicited response from its outstation already failed,
+// with only the confirm of that response unsent, failing with the session's reason or the removal
+// instead
+#[test]
+fn a_failed_link_check_keeps_its_outcome_when_its_confirm_is_left_unsent() {
+    for unsent in UNSENT {
+        named_case(format!("{unsent:?}"), || {
+            let mut owner = owner();
+            let mut harness = owner.begin();
+            let check = harness.check_link_status();
+            harness.expect_link_status_request();
+            harness.process_response_without_running(&unsol_null(Sequence::new(0), false));
+
+            unsent.apply(&mut harness);
+            let unexpected = TaskErrorDetail::UnexpectedResponseHeaders;
+            assert_eq!(check.take(), Some(Err(unexpected.into())));
+            harness.expect_nothing_sent();
+        });
+    }
+}
+
+// catches a session end that drops a task whose response, which asked for no confirm, was handled
+// while its next request waits to be sent: its requester would never hear how it ended. And one
+// that fails it with another error than the reason, or settles it as if that response had finished
+// it. A confirm left unsent ahead of the next request is
+// `every_task_with_more_to_request_fails_when_its_confirm_is_left_unsent`
+#[test]
+fn every_unfinished_task_fails_with_the_reason_its_session_ends_before_its_next_request() {
+    for kind in [
         Kind::SelectBeforeOperate,
         Kind::TimeSync,
         Kind::ReadDirectory,
-    ];
-    let cases = NEXT_REQUEST
-        .into_iter()
-        .flat_map(|kind| [(kind, false), (kind, true)])
-        .chain([(Kind::Read, true)]);
-    for (kind, con) in cases {
-        named_case(format!("{kind:?} con: {con}"), || {
+    ] {
+        named_case(format!("{kind:?}"), || {
             let mut owner = owner();
             let mut started = start(&mut owner, kind);
-            let response = if kind.is_read() {
-                // a first fragment that isn't the last
-                read_fragment(Sequence::new(0), true, false, con)
-            } else {
-                let response = kind.first_response(&started.request);
-                if con {
-                    with_con(response)
-                } else {
-                    response
-                }
-            };
+            let response = kind.first_response(&started.request);
             started.harness.process_response_without_running(&response);
 
             started.harness.end_session(EndReason::Disabled);

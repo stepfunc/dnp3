@@ -174,15 +174,16 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         self.end_session(EndReason::Shutdown);
     }
 
-    /// End the session for `reason`: fail the task in progress, then each association's queued
-    /// requests in the order they were queued, and start each association over for the next
-    /// session. The associations and their polls stay
+    /// End the session for `reason`: fail the task in progress, unless only the confirm of its
+    /// final response is unsent, then each association's queued requests in the order they were
+    /// queued, and start each association over for the next session. The associations and their
+    /// polls stay
     fn end_session(&mut self, reason: EndReason) {
         let reason = reason.into();
         {
             let span = self.phase.span().clone();
             let _span = span.enter();
-            self.phase.fail(&mut self.associations, reason);
+            self.phase.settle(&mut self.associations, reason);
         }
         self.associations.end_session(reason);
     }
@@ -224,7 +225,9 @@ impl<A: MasterApplication, S: Completions> Management<'_, A, S> {
 
     /// Remove the association with `address`, failing its queued requests, and return its
     /// application, or `None` if the master has no such association. Before it returns, its task
-    /// in progress, if any, fails, and a transmission for it that wasn't all written is dropped,
+    /// in progress, if any, fails, unless its final response was processed with only the confirm
+    /// of it unsent: then it completes with what that response established, telling only its
+    /// requester. A transmission for it that wasn't all written is dropped,
     /// so the next poll offers what comes next: bytes of it already partly written should be
     /// finished, or the stream ended, first. A request already written keeps its response window:
     /// the master starts no request until that outstation answers with a response or a link
@@ -283,8 +286,9 @@ impl<A: MasterApplication, S: Completions> Management<'_, A, S> {
 ///
 /// It runs the master: [`Self::poll`] returns the tokens for its reads and writes, the user
 /// requests go through it, and [`Self::manage`] manages the master meanwhile. It ends in one of
-/// two ways, each of which fails the task in progress and then the queued requests, first in
-/// first out within each association, the associations in the order of their addresses:
+/// two ways, each of which settles the task in progress, as [`Self::end`] says, and fails the
+/// queued requests, first in first out within each association, the associations in the order of
+/// their addresses:
 ///
 /// - [`Self::end`] with the reason the connection is gone, such as
 ///   [`EndReason::Disconnected`] for a peer that went away, handing the master back for the next
@@ -362,6 +366,10 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
     /// End the session for `reason`: fail the task in progress, then each association's queued
     /// requests in the order they were queued, and start each association over for the next
     /// session. Returns the master, whose associations and polls stay.
+    ///
+    /// A task whose final response was processed, with only the confirm that response asked for
+    /// unsent, isn't failed: it completes with what that response established, so its requester
+    /// isn't led to repeat what the outstation already did.
     ///
     /// The end takes no time: the work it settles is scheduled from the time of the session's last
     /// poll, written frame or handled input. A periodic poll whose read the end interrupts runs

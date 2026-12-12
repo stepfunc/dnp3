@@ -12,9 +12,7 @@ use crate::master::association::{Association, AssociationMap};
 use crate::master::completion::{Complete, Completions};
 use crate::master::error::{TaskError, TaskErrorDetail};
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
-use crate::master::tasks::{
-    NonReadDone, NonReadStep, NonReadTask, ReadTask, RequestError, SolicitedTask,
-};
+use crate::master::tasks::{NonReadDone, NonReadTask, ReadTask, RequestError, SolicitedTask};
 use crate::master::{MasterApplication, TaskType};
 use crate::transport::FragmentAddr;
 
@@ -119,7 +117,8 @@ impl<A: MasterApplication, S: Completions> Started<ReadTask<A, S>> {
     }
 
     /// End the read with `result`, the sequence of its last fragment or the error that failed it,
-    /// and schedule a periodic poll's next run
+    /// and schedule a periodic poll's next run. Without its association, which was removed, only
+    /// its requester is told
     fn end(
         self,
         associations: &mut AssociationMap<A, S>,
@@ -129,9 +128,8 @@ impl<A: MasterApplication, S: Completions> Started<ReadTask<A, S>> {
     ) {
         let Self { task, meta } = self;
         let now = associations.now();
-        let assoc = match associations.get_mut(meta.dest.link) {
-            Ok(assoc) => assoc,
-            Err(no) => return task.on_task_error(result.err().unwrap_or_else(|| no.into())),
+        let Ok(assoc) = associations.get_mut(meta.dest.link) else {
+            return task.report(result.map(|_| ()));
         };
         let run = match result {
             Ok(_) => assoc.complete_read(task, events_without_request_errors),
@@ -170,12 +168,13 @@ impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
 }
 
 impl<A: MasterApplication, S: Completions> Started<NonReadDone<A, S>> {
-    /// Complete a non-read task that is done, whose last request had this sequence
+    /// Complete a non-read task that is done, whose last request had this sequence. Without its
+    /// association, which was removed, only its requester is told
     pub(super) fn complete(self, associations: &mut AssociationMap<A, S>, seq: Sequence) {
         let now = associations.now();
-        let assoc = match associations.get_mut(self.meta.dest.link) {
-            Ok(assoc) => assoc,
-            Err(err) => return self.task.into_task().on_task_error(err.into()),
+        let Ok(assoc) = associations.get_mut(self.meta.dest.link) else {
+            let _: Result<(), TaskErrorDetail> = self.task.report();
+            return;
         };
         match self.task {
             // the response that failed it may have waited on the application's clock, so the
@@ -189,21 +188,6 @@ impl<A: MasterApplication, S: Completions> Started<NonReadDone<A, S>> {
                 self.meta.notify_end(assoc, result.map(|()| seq));
             }
         }
-    }
-}
-
-impl<A: MasterApplication, S: Completions> Started<NonReadStep<A, S>> {
-    /// Fail a task that has another request to send, or that is done, replacing its outcome
-    pub(super) fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
-        let task = match self.task {
-            NonReadStep::Next(task) => task,
-            NonReadStep::Done(done) => done.into_task(),
-        };
-        Started {
-            task,
-            meta: self.meta,
-        }
-        .fail(associations, err);
     }
 }
 

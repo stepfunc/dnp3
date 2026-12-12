@@ -128,7 +128,7 @@ pub(crate) fn define(
         .define_method("disable", master_channel_class.clone())?
         .doc(
             doc("Disable communications")
-                .details("Ends whatever the master is doing: a session, a connection attempt, or the wait before the next one. A callback that is running completes first, and requests in progress fail. The call never waits, and does nothing if the master is disabled already or was shut down.")
+                .details("Ends whatever the master is doing: a session, a connection attempt, or the wait before the next one. A callback that is running completes first, and requests in progress fail, except one whose final response arrived and only awaits its confirm, which keeps that response's outcome. The call never waits, and does nothing if the master is disabled already or was shut down.")
                 .details("Disabling and then enabling always reconnects. Enabling and then disabling before the master has started anything starts nothing.")
                 .details("A channel that a {class:master_server} started is the exception: it has one connection, so a disable that stops its session ends it for good, and its later calls fail with {enum:param_error.already_shutdown}."),
         )?

@@ -344,16 +344,18 @@ fn read_fragment(seq: u8, fir: bool, fin: bool, con: bool) -> Vec<u8> {
     response(control, [0, 0], &analog_event(0x01, 7))
 }
 
-// catches a task completed once its response is handled, before the confirm the response asks for
-// is written, so a failed confirm write leaves it reported as a success. On the Tokio driver, which
-// does the write. Also catches a handle or driver that drops an argument of any kind of request,
-// or replaces it with a constant: the request must be the one the core harness sends
+// catches a failed confirm write that leaves the session running, or that the driver doesn't end
+// the session with, which settles the task in progress: a DIRECT_OPERATE its response finished
+// succeeds, and a SELECT_BEFORE_OPERATE fails with the I/O error. On the Tokio driver, which does
+// the write; the core pins every kind's outcome. Also catches a handle or driver that drops an
+// argument of any kind of request, or replaces it with a constant: the request must be the one the
+// core harness sends
 #[tokio::test(start_paused = true)]
-async fn every_task_fails_with_an_io_error_when_its_confirm_write_fails() {
+async fn a_failed_confirm_write_ends_the_session_and_settles_the_task_in_progress() {
     watchdog(async {
         let err = IoFault::from(ErrorKind::BrokenPipe);
         for kind in KINDS {
-            let (mut harness, mut events) = link_harness_with_fixed_time().await;
+            let (mut harness, _) = link_harness_with_fixed_time().await;
             let reply = kind.spawn(harness.association.clone());
             let request = harness.pop_request_to(OUTSTATION).await;
             assert_eq!(request, kind.request(), "{kind:?}");
@@ -362,24 +364,19 @@ async fn every_task_fails_with_an_io_error_when_its_confirm_write_fails() {
             harness.io.read(&fragment(OUTSTATION, &response));
             harness.io.write_error(ErrorKind::BrokenPipe);
 
-            assert_eq!(
-                reply.await.unwrap(),
-                kind.failed(ended_by(EndReason::Io(err))),
-                "{kind:?}"
-            );
+            let reply = reply.await.unwrap();
             assert_eq!(
                 harness.session.await.unwrap().0,
                 RunError::Io(err),
                 "{kind:?}"
             );
-            assert_eq!(
-                events.pop(),
-                [
-                    kind.start_event(),
-                    kind.failure_event(ended_by(EndReason::Io(err)))
-                ],
-                "{kind:?}"
-            );
+            match kind {
+                Kind::DirectOperate => assert_eq!(reply, Reply::Command(Ok(()))),
+                Kind::SelectBeforeOperate => {
+                    assert_eq!(reply, kind.failed(ended_by(EndReason::Io(err))));
+                }
+                _ => {}
+            }
         }
     })
     .await;

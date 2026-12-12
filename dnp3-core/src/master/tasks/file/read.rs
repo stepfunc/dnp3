@@ -132,6 +132,10 @@ enum State {
 }
 
 /// A read of a file, or of a directory's listing, which reports to `D`
+///
+/// The reader learns how the transfer ended as soon as it does: after the last data block, before
+/// the CLOSE. So a directory read's requester has its listing then, and a session end or removal
+/// while the CLOSE waits leaves it that, though the task, whose outcome is the CLOSE's, fails
 pub(crate) struct FileReadTask<F: FileReader, D: Complete<DirectoryResult>> {
     /// settings that don't change
     settings: Settings<F, D>,
