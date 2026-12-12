@@ -246,7 +246,7 @@ fn define_outstation_builder(
 
     let destructor = lib.define_destructor(
         builder.clone(),
-        doc("Destroy the builder").details("Destroying a builder that was not started frees the databases and the callbacks of its outstations. Their {class:outstation} objects stay valid, but nothing serves them."),
+        doc("Destroy the builder").details("Destroying a builder that was not started releases the callbacks of its outstations and its reference to each of their databases. Their {class:outstation} objects stay valid and keep their databases, but nothing serves them."),
     )?;
 
     let set_decode_level = lib
