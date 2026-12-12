@@ -18,9 +18,9 @@ The following static configuration is required to create an outstation.
 
 ### OutstationConfig
 
-`OutstationConfig` contains parameters that modify outstation behavior. See the generated API documentation for its settings. All have defaults except the master and outstation link addresses. Defaults aren't optimized for every use case, so you may need to adjust timeouts for higher latency links.
+`OutstationConfig` contains parameters that modify outstation behavior. See the generated API documentation for its settings. All have defaults except the outstation's own link address, which identifies it on its channel. In Rust, the master's address defaults to 1; the bindings take both addresses when the configuration is created. Defaults aren't optimized for every use case, so you may need to adjust timeouts for higher latency links.
 
-Optional features are off until you turn them on: unsolicited responses, broadcast requests, the self address, and answering any master. The example outstations turn on unsolicited responses.
+Optional features are off until you turn them on: supporting unsolicited responses, processing broadcast requests, responding to the self address, and responding to any master. With unsolicited responses supported, the outstation sends a null unsolicited response when it starts, repeating it until the master confirms it, and reports events that way only for the classes the master enables. Both carry over from one connection to the next. The example outstations turn on unsolicited responses.
 
 <Tabs
 groupId="language"

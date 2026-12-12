@@ -1060,7 +1060,8 @@ mod tests {
             A: OutstationApplication,
             R: FnOnce(OutstationTask<A>) -> JoinHandle<()>,
         {
-            let config = crate::util::test_support::outstation_config(1024, 1).unsolicited(false);
+            let config =
+                crate::util::test_support::outstation_config(1024, 1).support_unsolicited(false);
             let mut server = Server::new(
                 TcpServer::new("127.0.0.1:0".parse().unwrap()),
                 LinkErrorMode::Close,
@@ -1546,7 +1547,7 @@ mod tests {
 
         /// outstation 1024, which sends nothing until it is asked
         fn quiet_outstation_1024() -> OutstationConfig {
-            test_support::outstation_config(1024, 1).unsolicited(false)
+            test_support::outstation_config(1024, 1).support_unsolicited(false)
         }
 
         // catches a server that drops the newest connection, or queues every one, while its

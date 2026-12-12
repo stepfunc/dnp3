@@ -222,7 +222,7 @@ public class OutstationExample {
             // master address
             ushort(MASTER_ADDRESS));
     // unsolicited responses are off by default
-    config.setUnsolicited(true);
+    config.setSupportUnsolicited(true);
     // ANCHOR_END: outstation_config
     return config;
   }

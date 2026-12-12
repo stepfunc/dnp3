@@ -47,7 +47,9 @@ fn address(address: u16) -> EndpointAddress {
 
 /// An outstation at `station` that accepts requests from `MASTER` and processes broadcasts
 fn config(station: u16) -> OutstationConfig {
-    OutstationConfig::new(address(station), address(MASTER)).broadcast(true)
+    OutstationConfig::new(address(station))
+        .master_address(address(MASTER))
+        .process_broadcast(true)
 }
 
 /// A channel with no keep-alive of `stations`, added in that order, each with the default
@@ -98,9 +100,9 @@ fn expect_link_status_request_from(harness: &mut CoreHarness, source: u16) {
 // confirm matched to the wrong outstation
 #[test]
 fn a_request_to_one_outstation_is_answered_by_it_while_another_awaits_a_confirm() {
-    let a = config(A).unsolicited(true);
+    let a = config(A).support_unsolicited(true);
     // B accepts requests only from another master, unless the session overrides it
-    let b = OutstationConfig::new(address(B), address(OTHER_MASTER));
+    let b = OutstationConfig::new(address(B)).master_address(address(OTHER_MASTER));
     let mut outstation = channel(&[a, b]);
     let mut harness = outstation.begin_with_master(MASTER);
 
@@ -215,10 +217,10 @@ fn a_response_goes_out_whole_before_the_next_request_is_taken() {
 // and timers run in the order of the addresses instead of the order added
 #[test]
 fn a_broadcast_reaches_every_outstation_in_turn() {
-    let a = config(A).unsolicited(true);
-    let b = config(B).unsolicited(true);
+    let a = config(A).support_unsolicited(true);
+    let b = config(B).support_unsolicited(true);
     // added first, and ignores broadcasts
-    let c = OutstationConfig::new(address(C), address(MASTER));
+    let c = OutstationConfig::new(address(C)).master_address(address(MASTER));
     let mut outstation = channel(&[c, b, a]);
     let mut harness = outstation.begin();
 
@@ -298,7 +300,10 @@ fn each_outstation_judges_a_broadcast_by_its_own_settings() {
 // the self address
 #[test]
 fn the_first_outstation_added_that_answers_the_self_address_does() {
-    let mut outstation = channel(&[config(B).self_address(true), config(A).self_address(true)]);
+    let mut outstation = channel(&[
+        config(B).respond_to_self_address(true),
+        config(A).respond_to_self_address(true),
+    ]);
     let mut harness = outstation.begin();
     let segment = |destination: u16, fir, fin, seq, data: &[u8]| {
         let header = Header::new(
@@ -373,7 +378,7 @@ fn the_first_outstation_added_sends_the_channels_keep_alive() {
 #[test]
 fn a_keep_alive_due_during_a_confirm_wait_goes_out_after_the_wait() {
     let b = config(B)
-        .unsolicited(true)
+        .support_unsolicited(true)
         .max_unsolicited_retries(Some(0))
         .confirm_timeout(Timeout::from_secs(6).unwrap());
     let mut outstation = keep_alive_channel(b);
@@ -575,7 +580,7 @@ fn every_outstation_sends_what_it_starts_to_the_remote_of_a_bound_udp_socket() {
     let transport = OutstationTransport::bound_udp(LinkReadMode::Datagram, remote);
     let stations = [
         (config(A), default_database()),
-        (config(B).unsolicited(true), default_database()),
+        (config(B).support_unsolicited(true), default_database()),
     ];
     let channel = ChannelConfig::default().keep_alive(None);
     let mut outstation = TestOutstation::with_outstations(channel, transport, &stations);

@@ -89,7 +89,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> Outstation<A, D> {
             .iter()
             .map(|x| Local {
                 address: x.config.outstation_address,
-                self_address: x.config.self_address,
+                self_address: x.config.respond_to_self_address,
             })
             .collect();
         let first = locals.first().map(|x| x.address);

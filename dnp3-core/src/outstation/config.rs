@@ -66,9 +66,9 @@ pub struct OutstationConfig {
     pub(crate) unsolicited_buffer_size: BufferSize,
     pub(crate) confirm_timeout: Timeout,
     pub(crate) select_timeout: Timeout,
-    pub(crate) self_address: bool,
-    pub(crate) broadcast: bool,
-    pub(crate) unsolicited: bool,
+    pub(crate) respond_to_self_address: bool,
+    pub(crate) process_broadcast: bool,
+    pub(crate) support_unsolicited: bool,
     pub(crate) respond_to_any_master: bool,
     pub(crate) max_unsolicited_retries: Option<usize>,
     pub(crate) unsolicited_retry_delay: Period,
@@ -88,24 +88,40 @@ impl OutstationConfig {
         }
     }
 
-    /// constructs an `OutstationConfig` with default settings, except for the
-    /// master and outstation link addresses which really don't have good defaults
-    pub fn new(outstation_address: EndpointAddress, master_address: EndpointAddress) -> Self {
+    /// Default address of the master the outstation answers
+    const DEFAULT_MASTER_ADDRESS: EndpointAddress = EndpointAddress::raw(1);
+
+    /// An outstation at `outstation_address`, with defaults for everything else
+    pub fn new(outstation_address: EndpointAddress) -> Self {
         Self {
             outstation_address,
-            master_address,
+            master_address: Self::DEFAULT_MASTER_ADDRESS,
             solicited_buffer_size: BufferSize::default(),
             unsolicited_buffer_size: BufferSize::default(),
             confirm_timeout: Timeout::default(),
             select_timeout: Timeout::default(),
-            self_address: false,
-            broadcast: false,
-            unsolicited: false,
+            respond_to_self_address: false,
+            process_broadcast: false,
+            support_unsolicited: false,
             respond_to_any_master: false,
             max_unsolicited_retries: None,
             unsolicited_retry_delay: Self::DEFAULT_UNSOLICITED_RETRY_DELAY,
             max_controls_per_request: None,
             parse_zero_length_strings: false,
+        }
+    }
+
+    /// Address of the master the outstation answers (default: 1)
+    ///
+    /// The outstation discards a request from any other master, unless
+    /// [`respond_to_any_master`](Self::respond_to_any_master) is on. A session begun with a master
+    /// address ([`Outstation::begin_session`](crate::outstation::Outstation::begin_session)) uses
+    /// that address instead.
+    #[must_use]
+    pub fn master_address(self, value: EndpointAddress) -> Self {
+        Self {
+            master_address: value,
+            ..self
         }
     }
 
@@ -152,18 +168,18 @@ impl OutstationConfig {
     /// On a channel of several outstations, only the first one added that enables it answers the
     /// self address, from its own address; enabling it on the others has no effect.
     #[must_use]
-    pub fn self_address(self, value: bool) -> Self {
+    pub fn respond_to_self_address(self, value: bool) -> Self {
         Self {
-            self_address: value,
+            respond_to_self_address: value,
             ..self
         }
     }
 
     /// Process valid broadcast requests (default: `false`)
     #[must_use]
-    pub fn broadcast(self, value: bool) -> Self {
+    pub fn process_broadcast(self, value: bool) -> Self {
         Self {
-            broadcast: value,
+            process_broadcast: value,
             ..self
         }
     }
@@ -171,12 +187,14 @@ impl OutstationConfig {
     /// Process ENABLE/DISABLE UNSOLICITED requests and produce unsolicited responses
     /// (default: `false`)
     ///
-    /// When disabled, the outstation answers ENABLE/DISABLE UNSOLICITED requests with IIN2.0
-    /// (NO_FUNC_CODE_SUPPORT).
+    /// When enabled, the outstation sends a null unsolicited response when it starts, repeating it
+    /// until the master confirms it, and reports events in unsolicited responses only for the
+    /// classes the master enables. Both carry over from one session to the next. When disabled, it
+    /// answers ENABLE/DISABLE UNSOLICITED requests with IIN2.0 (NO_FUNC_CODE_SUPPORT).
     #[must_use]
-    pub fn unsolicited(self, value: bool) -> Self {
+    pub fn support_unsolicited(self, value: bool) -> Self {
         Self {
-            unsolicited: value,
+            support_unsolicited: value,
             ..self
         }
     }

@@ -355,9 +355,10 @@ fn exchange_ok<A: OutstationApplication, D: DatabaseAccess>(
 #[test]
 fn outside_the_lock_callbacks_can_transact_on_database_handle_without_deadlock() {
     let clock = TestClock::new();
-    let config = OutstationConfig::new(address(OUTSTATION), address(MASTER))
-        .unsolicited(true)
-        .broadcast(true)
+    let config = OutstationConfig::new(address(OUTSTATION))
+        .master_address(address(MASTER))
+        .support_unsolicited(true)
+        .process_broadcast(true)
         .confirm_timeout(Timeout::from_secs(2).unwrap());
 
     let mut owner = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(10)));
@@ -724,8 +725,9 @@ fn new_task<A: OutstationApplication>(
     unsolicited: bool,
     application: A,
 ) -> (OutstationTask<A>, Handles) {
-    let config =
-        OutstationConfig::new(address(OUTSTATION), address(MASTER)).unsolicited(unsolicited);
+    let config = OutstationConfig::new(address(OUTSTATION))
+        .master_address(address(MASTER))
+        .support_unsolicited(unsolicited);
     let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(5)));
     let (mut setup, channel) =
         ChannelSetup::new(OutstationChannelConfig::default().keep_alive(None));
@@ -856,8 +858,10 @@ async fn a_change_to_any_outstations_database_wakes_the_channel() {
         let channel_config = OutstationChannelConfig::default().keep_alive(None);
         let (mut setup, channel) = ChannelSetup::new(channel_config);
         let database = || Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(5)));
-        let a = OutstationConfig::new(address(OUTSTATION), address(MASTER));
-        let b = OutstationConfig::new(address(B), address(MASTER)).unsolicited(true);
+        let a = OutstationConfig::new(address(OUTSTATION)).master_address(address(MASTER));
+        let b = OutstationConfig::new(address(B))
+            .master_address(address(MASTER))
+            .support_unsolicited(true);
         setup
             .add_outstation(a, database(), |_| NullApplication)
             .unwrap();

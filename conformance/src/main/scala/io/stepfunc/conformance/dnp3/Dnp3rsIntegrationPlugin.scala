@@ -846,7 +846,7 @@ class Dnp3IntegrationPlugin extends IntegrationPlugin {
     val dnp3Config = new io.stepfunc.dnp3.OutstationConfig(ushort(config.linkConfig.source), ushort(config.linkConfig.destination))
 
     // Outstation config
-    dnp3Config.setSelfAddress(config.linkConfig.selfAddressSupport)
+    dnp3Config.setRespondToSelfAddress(config.linkConfig.selfAddressSupport)
     dnp3Config.setKeepAlive(Duration.ZERO)
     dnp3Config.setConfirmTimeout(Duration.ofMillis(config.outstationConfig.confirmTimeoutMs))
     dnp3Config.setSelectTimeout(Duration.ofMillis(config.outstationConfig.selectTimeoutMs))
@@ -855,8 +855,8 @@ class Dnp3IntegrationPlugin extends IntegrationPlugin {
     dnp3Config.setMaxControlsPerRequest(ushort(4))
 
     // Unsolicited responses config
-    dnp3Config.setUnsolicited(config.unsolicitedResponseConfig.allowUnsolicited)
-    dnp3Config.setBroadcast(true)
+    dnp3Config.setSupportUnsolicited(config.unsolicitedResponseConfig.allowUnsolicited)
+    dnp3Config.setProcessBroadcast(true)
     dnp3Config.setUnsolicitedRetryDelay(Duration.ofMillis(config.unsolicitedResponseConfig.retryDelayMs))
     dnp3Config.setMaxUnsolicitedRetries(config.unsolicitedResponseConfig.maxNumRetries.map(x => uint(x)).getOrElse(UInteger.MAX))
 

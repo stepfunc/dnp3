@@ -36,7 +36,7 @@ const fn processed(function: FunctionCode) -> Event {
 
 /// The harness configuration with broadcast support disabled
 fn broadcast_disabled() -> OutstationConfig {
-    get_default_config().broadcast(false)
+    get_default_config().process_broadcast(false)
 }
 
 /// DIRECT_OPERATE_NO_ACK of g41v2 513 at index 7, with sequence 0

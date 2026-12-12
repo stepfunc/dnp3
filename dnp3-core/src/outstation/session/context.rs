@@ -47,7 +47,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         // only the limit is read in the access, which may be a critical section: the deferred
         // READ's queue is allocated after it
         let max_read_selection = db.with_database(|db| db.max_read_selection());
-        let state = SessionState::new(max_read_selection, config.unsolicited);
+        let state = SessionState::new(max_read_selection, config.support_unsolicited);
         let destination = FragmentAddr {
             link: config.master_address,
             phys: remote,
@@ -129,7 +129,7 @@ impl From<&OutstationConfig> for SessionConfig {
             master_address: config.master_address,
             confirm_timeout: config.confirm_timeout,
             select_timeout: config.select_timeout,
-            broadcast: config.broadcast,
+            broadcast: config.process_broadcast,
             respond_to_any_master: config.respond_to_any_master,
             max_unsolicited_retries: config.max_unsolicited_retries,
             unsolicited_retry_delay: config.unsolicited_retry_delay,

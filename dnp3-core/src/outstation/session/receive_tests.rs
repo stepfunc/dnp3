@@ -104,8 +104,8 @@ fn at(elapsed: Duration) -> Now {
 type TestSession<'a> = Session<'a, NullApplication, Database>;
 
 fn base_config() -> OutstationConfig {
-    let mut config = OutstationConfig::new(OUTSTATION, MASTER);
-    config.unsolicited = false;
+    let mut config = OutstationConfig::new(OUTSTATION).master_address(MASTER);
+    config.support_unsolicited = false;
     config.confirm_timeout = Timeout::from_secs(5).unwrap();
     config
 }
@@ -193,7 +193,7 @@ fn run_request(session: &mut TestSession<'_>, now: Now, source: PhysAddr, reques
 /// A core configured for unsolicited responses, receiving as `transport` says, with no session yet
 fn unsolicited_core(transport: OutstationTransport) -> Outstation<NullApplication, Database> {
     let mut config = base_config();
-    config.unsolicited = true;
+    config.support_unsolicited = true;
     new_core(&config, transport)
 }
 

@@ -1704,8 +1704,8 @@ fn setup() -> impl Strategy<Value = Setup> {
 
 fn config(setup: Setup) -> ChannelOfOne {
     let mut config = get_default_unsolicited_config();
-    config.unsolicited = setup.unsolicited;
-    config.broadcast = setup.broadcast;
+    config.support_unsolicited = setup.unsolicited;
+    config.process_broadcast = setup.broadcast;
     config.confirm_timeout = Timeout::from_millis(setup.confirm_ms).unwrap();
     config.unsolicited_retry_delay = Period::saturating(Duration::from_millis(setup.retry_ms));
     config.max_unsolicited_retries = setup.max_retries;

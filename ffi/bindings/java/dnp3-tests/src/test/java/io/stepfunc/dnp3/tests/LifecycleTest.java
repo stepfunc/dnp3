@@ -638,7 +638,7 @@ class LifecycleTest {
       // no startup unsolicited response, which could take the lock first, or defer the read
       // without this callback
       OutstationConfig config = new OutstationConfig(OUTSTATION_ADDRESS, MASTER_ADDRESS);
-      config.setUnsolicited(false);
+      config.setSupportUnsolicited(false);
       Outstation outstation =
           server.startOutstation(
               builder(config),

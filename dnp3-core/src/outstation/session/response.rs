@@ -34,7 +34,7 @@ impl Slots {
         Self {
             sol: ResponseSlot::new(config.solicited_buffer_size),
             unsol: config
-                .unsolicited
+                .support_unsolicited
                 .then(|| ResponseSlot::new(config.unsolicited_buffer_size)),
             transient: [0; ResponseHeader::LENGTH],
         }
@@ -275,9 +275,11 @@ mod tests {
     #[test]
     fn the_unsolicited_slot_has_space_only_when_unsolicited_responses_are_on() {
         let config = get_library_default_config();
-        assert!(Slots::new(&config.unsolicited(false)).unsol.is_none());
+        assert!(Slots::new(&config.support_unsolicited(false))
+            .unsol
+            .is_none());
         assert_eq!(
-            Slots::new(&config.unsolicited(true))
+            Slots::new(&config.support_unsolicited(true))
                 .unsol
                 .map(|slot| slot.bytes.len()),
             Some(config.unsolicited_buffer_size.value())
