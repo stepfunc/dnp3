@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::harness::requests::*;
 use super::harness::{AssocInfoEvent, TestTime};
-use crate::app::{FunctionCode, Iin, Iin1, Iin2, ObjectParseError, Sequence};
+use crate::app::{FunctionCode, Iin, Iin1, Iin2, ObjectParseError, Sequence, Timestamp};
 use crate::master::association::AssociationConfig;
 use crate::master::error::{TaskErrorDetail, TimeSyncErrorDetail};
 use crate::master::session::core_harness::{
@@ -271,6 +271,25 @@ fn non_lan_time_sync_fails_without_a_write_if_the_delay_is_not_one_g52v2() {
     let sync = harness.synchronize_time(TimeSyncProcedure::NonLan);
     complete_time_sync(&mut harness, TimeSyncProcedure::NonLan, &mut seq);
     assert_eq!(sync.take(), Some(Ok(())));
+}
+
+// catches a non-LAN time sync whose system time plus the propagation delay is past the largest
+// 48-bit time writing a wrapped, saturated or unadjusted time instead of failing
+#[test]
+fn non_lan_time_sync_fails_without_a_write_when_the_time_to_write_overflows() {
+    let time = TestTime::At(Timestamp::max());
+    let mut master = create_association_with_time(config(None), time);
+    let mut harness = master.begin();
+    let seq = Sequence::default();
+
+    let sync = harness.synchronize_time(TimeSyncProcedure::NonLan);
+    harness.expect_write(&delay_measure(seq));
+    // a 2 ms round trip with no outstation delay: a propagation delay of 1 ms
+    harness.advance(Duration::from_millis(2));
+    harness.process_response(&delay_measure_response(seq, 0));
+
+    assert_eq!(sync.take(), Some(Err(TimeSyncErrorDetail::Overflow.into())));
+    harness.expect_silence_for(QUIET);
 }
 
 // catches a requested time sync whose timeout isn't reported to its requester, or that the
