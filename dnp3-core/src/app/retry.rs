@@ -107,6 +107,19 @@ mod test {
         );
     }
 
+    /// Catches a success that doesn't reset the delay, so failures after a reconnect keep
+    /// growing from where the earlier failures left off
+    #[test]
+    fn success_restarts_from_min_delay() {
+        let strategy = RetryStrategy::new(Duration::from_secs(1), Duration::from_secs(10));
+        let mut backoff = ExponentialBackOff::new(strategy);
+        assert_eq!(backoff.on_failure(), Duration::from_secs(1));
+        assert_eq!(backoff.on_failure(), Duration::from_secs(2));
+        backoff.on_success();
+        assert_eq!(backoff.on_failure(), Duration::from_secs(1));
+        assert_eq!(backoff.on_failure(), Duration::from_secs(2));
+    }
+
     #[test]
     fn zero_delays_are_raised_to_one_millisecond() {
         let strategy = RetryStrategy::new(Duration::ZERO, Duration::ZERO);
