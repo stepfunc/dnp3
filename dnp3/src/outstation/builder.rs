@@ -151,7 +151,7 @@ impl<A: OutstationApplication> OutstationBuilder<A> {
         )
     )]
     pub(crate) fn config_mut(&mut self) -> &mut OutstationChannelConfig {
-        self.setup.config_mut()
+        &mut self.setup.config
     }
 }
 

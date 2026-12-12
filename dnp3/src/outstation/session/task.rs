@@ -39,7 +39,8 @@ pub(crate) struct OutstationTask<A: OutstationApplication> {
 /// What an outstation channel's task is built from: its settings, its outstations, the
 /// notification that every database of the channel shares, and the queue its handles send to
 pub(crate) struct ChannelSetup<A: OutstationApplication> {
-    config: OutstationChannelConfig,
+    /// read only when the task is built, so the builder can change it until then
+    pub(in crate::outstation) config: OutstationChannelConfig,
     outstations: OutstationSetup<A, SilentDatabase>,
     /// notified of the changes made through the handles of every database of the channel
     database_changes: Arc<Notify>,
@@ -63,18 +64,6 @@ impl<A: OutstationApplication> ChannelSetup<A> {
     /// The channel's settings
     pub(crate) fn config(&self) -> &OutstationChannelConfig {
         &self.config
-    }
-
-    /// The channel's settings, to change before the task is built, which is when they're read
-    #[cfg_attr(
-        not(feature = "ffi"),
-        expect(
-            dead_code,
-            reason = "only the FFI bridge changes the settings after the setup is made"
-        )
-    )]
-    pub(crate) fn config_mut(&mut self) -> &mut OutstationChannelConfig {
-        &mut self.config
     }
 
     /// Add the outstation `config` describes, over `database`, with the application that
