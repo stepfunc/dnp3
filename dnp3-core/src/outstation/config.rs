@@ -86,8 +86,13 @@ pub struct OutstationConfig {
 /// classes. With a count, it reports them as soon as that many are queued in the enabled classes
 /// together, without waiting for the hold to expire.
 ///
-/// The hold applies only to the start of a new series: the null unsolicited response at startup,
-/// retries, and the series after a failed one's retry delay aren't held.
+/// Events that don't fit one response go right after its confirm. The hold applies only to the
+/// start of a new series: the null unsolicited response at startup, retries, and the series after
+/// a failed one's retry delay aren't held.
+///
+/// An event never goes later than its hold, but it can go sooner when it arrives while a READ is
+/// still taking the events held before it, or a request that disables and enables their classes
+/// is processed: it may then go when their hold expires.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct UnsolicitedHold {
     hold: Period,
@@ -279,6 +284,8 @@ impl OutstationConfig {
 
     /// How long to gather events before starting an unsolicited response series; `None` sends as
     /// soon as an event is queued (default: `None`)
+    ///
+    /// An event never goes later than its hold, and can go sooner as [`UnsolicitedHold`] says.
     #[must_use]
     pub fn unsolicited_hold(self, value: Option<UnsolicitedHold>) -> Self {
         Self {

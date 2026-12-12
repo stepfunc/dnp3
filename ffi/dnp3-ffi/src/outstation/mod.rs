@@ -584,16 +584,15 @@ pub(crate) unsafe fn outstation_config_set_unsolicited_hold(
     hold: Duration,
     count: u16,
 ) -> Result<(), ffi::ParamError> {
-    let count = NonZeroU16::new(count);
-    // a hold shorter than a period's minimum is raised to it
-    let hold = match (hold.is_zero(), count) {
-        (true, None) => None,
-        (true, Some(_)) => return Err(ffi::ParamError::UnsolicitedCountWithoutHold),
-        (false, None) => Some(UnsolicitedHold::new(Period::saturating(hold))),
-        (false, Some(count)) => {
-            Some(UnsolicitedHold::new(Period::saturating(hold)).or_count(count))
+    // a hold of 0 sends at once and ignores the count; a hold shorter than a period's minimum is
+    // raised to it
+    let hold = (!hold.is_zero()).then(|| {
+        let hold = UnsolicitedHold::new(Period::saturating(hold));
+        match NonZeroU16::new(count) {
+            Some(count) => hold.or_count(count),
+            None => hold,
         }
-    };
+    });
     Config::update(instance, |x| x.unsolicited_hold(hold))
 }
 

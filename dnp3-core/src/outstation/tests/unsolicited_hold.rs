@@ -222,6 +222,37 @@ fn the_leftovers_of_a_batch_go_after_each_confirm_and_the_next_batch_waits_a_hol
     harness.confirm_unsolicited(4, id..id + 1, empty_buffer_state());
 }
 
+/// Catches the leftovers of a batch the count released waiting for the batch's hold to expire,
+/// instead of going right after the confirm
+#[test]
+fn the_leftovers_of_a_batch_the_count_released_go_after_the_confirm() {
+    const EVENTS: u16 = EVENTS_IN_MIN_FRAGMENT + 1;
+    let config =
+        holding(hold_of(HOLD).or_count(count(EVENTS))).unsolicited_buffer_size(BufferSize::min());
+    let events = EventBufferConfig::all_classes(5).max_class_1(EVENTS);
+    let mut outstation =
+        TestOutstation::with_database(without_keep_alive(config), DatabaseConfig::new(events));
+    let mut harness = outstation.begin_unsolicited();
+
+    // the count, reached at once, which the first response can't carry
+    harness.transaction(|db| add_binaries(db, EVENTS, EVENTS));
+    let first = EVENTS_IN_MIN_FRAGMENT;
+    harness.expect_response(&unsolicited(
+        1,
+        iin1::RESTART | iin1::CLASS_1,
+        &g2v1_events(0..first),
+    ));
+    harness.check_events(&[Event::EnterUnsolicitedConfirmWait(1)]);
+    assert_eq!(harness.elapsed(), Duration::ZERO);
+
+    // confirmed at 0.5 s, before the hold expires at 2 s
+    harness.advance(ms(500));
+    harness.confirm_unsolicited(1, 0..u64::from(first), class_1_binaries(1));
+    harness.expect_response(&unsolicited(2, iin1::RESTART, &g2v1_events(first..EVENTS)));
+    harness.check_events(&[Event::EnterUnsolicitedConfirmWait(2)]);
+    harness.confirm_unsolicited(2, u64::from(first)..u64::from(EVENTS), empty_buffer_state());
+}
+
 /// Catches a hold after a failed series' retry delay, which the first series, with fewer events
 /// than the count, would wait at the end of the delay, and the count ending a retry delay early,
 /// which the second series' events reach during it
@@ -267,10 +298,12 @@ fn the_series_after_a_retry_delay_goes_when_the_delay_ends() {
     harness.confirm_unsolicited(3, 0..3, empty_buffer_state());
 }
 
-/// Catches a stale deadline: after a READ takes the held events, one that arrives in its confirm
-/// wait goes one hold after it arrived, not at the deadline of the events read
+/// Catches a stale deadline: after a READ takes the held events in one response, one that arrives
+/// in its confirm wait goes one hold after it arrived, not at the deadline of the events read. One
+/// that arrives while a READ of several responses is still taking them may go at their deadline,
+/// which `UnsolicitedHold` allows
 #[test]
-fn an_event_after_a_read_took_the_held_ones_starts_a_new_hold() {
+fn an_event_after_a_read_took_the_held_ones_in_one_response_starts_a_new_hold() {
     let mut outstation = outstation(holding(hold_of(HOLD)));
     let mut harness = outstation.begin_unsolicited();
     harness.transaction(|db| add_binaries(db, 2, 0));

@@ -133,10 +133,6 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
             "outstation_duplicate_address",
             "The channel already has an outstation with this link address",
         )?
-        .add_error(
-            "unsolicited_count_without_hold",
-            "An unsolicited count was set without a hold, so it would never apply",
-        )?
         .doc("Error type used throughout the library")?
         .build()?;
 

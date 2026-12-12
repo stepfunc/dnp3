@@ -30,12 +30,18 @@
 //!   new series waits for the retry delay. The null response is sent again with a new sequence
 //!   number until it's confirmed. A DISABLE_UNSOLICITED during the wait ends it on timeout without
 //!   a retry (TB2015-002a);
-//! - with a hold, the events of the enabled classes that no response carries start it when the
-//!   outstation first sees them, after an input or at a deadline, in any phase, and later ones
-//!   don't restart it; when none are left (a READ took them, or a DISABLE removed their classes),
-//!   it ends. A series starts when the hold expires, or once the enabled classes together hold
-//!   the count, and the leftovers of a batch that doesn't fit one response go at the batch's
-//!   deadline, after each confirm. The series after a retry delay isn't held (4.6.2.2);
+//! - with a hold, an event of an enabled class that no response carries starts to wait for a
+//!   report when it arrives, its class is enabled, a timeout or a new connection returns it to
+//!   the buffer, or the null response is confirmed. It joins the events already waiting, or as
+//!   the first, starts a hold: it must go one hold later. Once the outstation is idle, a series
+//!   must start by the earliest of those times, or as soon as the events waiting reach the count,
+//!   and not before. The leftovers of a series that doesn't fit one response are due at once, so
+//!   they go right after its confirm, whatever released the series, and the series after a retry
+//!   delay isn't held (4.6.2.2). The outstation notices that no events wait only when it looks
+//!   after an input or at a deadline, and counts the events a READ of several fragments is still
+//!   taking, so new events that start to wait while such a READ takes events, or when the events
+//!   waiting before were replaced within one input, may keep the earlier hold: there the model
+//!   accepts a series any time from when they started to wait, and checks only the latest;
 //! - a repeated request other than a READ gets the stored response's bytes, and a
 //!   repeated READ in the solicited confirm wait gets the current fragment's bytes and restarts the
 //!   wait. Elsewhere a repeated READ is answered as a new one, a deliberate deviation. A request
@@ -64,11 +70,14 @@
 //! connection is the core's reset, as the I/O loop does it when a connection drops. Time only moves
 //! when the test advances the harness's clock, which polls the core at each deadline the core
 //! returned on the way, in order, as an I/O loop sleeping until each one would. After each input
-//! the test takes every response and callback, so the model accepts no more than it expects, and
-//! checks that the clock agrees with the model's.
+//! the test takes every response, with the time it was sent, and every callback, so the model
+//! accepts no more than it expects, and checks that the clock and each send time agree with the
+//! model's.
 //!
 //! The oracle is independent of the outstation: the model decodes the events in each response
-//! itself, and builds every header, IIN bit and callback it expects from its own state. It numbers
+//! itself, and builds every header, IIN bit and callback it expects from its own state. Its hold
+//! keeps a window for each event from when it starts to wait, not the outstation's single hold
+//! state, and where the outstation may send early, it checks only the upper bound. It numbers
 //! the broadcasts and records which one each response asked a confirm for. Some request bytes, the
 //! confirms and some response headers come from the harness builders, which are test code.
 //!
@@ -196,6 +205,19 @@ struct Buffered {
     index: u16,
     class: u8,
     state: EventState,
+    /// with a hold, while the event is waiting to be reported unsolicited, when it may and when
+    /// it must be
+    due: Option<Due>,
+}
+
+/// When a held event may and must be reported unsolicited, in ms
+#[derive(Copy, Clone, Debug)]
+struct Due {
+    /// the earliest a response may carry it: its latest, unless the outstation may take an
+    /// earlier deadline for it
+    earliest: u64,
+    /// the latest the series that carries it may start, once the outstation is idle
+    latest: u64,
 }
 
 /// an event object in a response
@@ -394,10 +416,8 @@ struct Awaited {
 #[derive(Copy, Clone, Debug, PartialEq)]
 enum UnsolicitedState {
     NullRequired,
-    /// ready to send, or with a hold, to start one when events arrive
+    /// the null response was confirmed and no retry delay is running
     Ready,
-    /// holding events until the time, or until the count is reached
-    Holding(u64),
     /// the next series starts at the time, with no hold
     RetryDelay(u64),
 }
@@ -458,8 +478,11 @@ struct Model {
     deferred: Option<(u8, Vec<ReadHeader>)>,
     /// the unsolicited response sent last
     last_unsolicited: Option<Vec<u8>>,
-    /// the responses that the input made, in the order sent
-    writes: VecDeque<Vec<u8>>,
+    /// the responses that the input made, in the order sent, each with the ms it was sent at
+    writes: VecDeque<(u64, Vec<u8>)>,
+    /// when the outstation last looked at its events, some waited for a report, or a READ of
+    /// several fragments was taking some
+    looked_busy: bool,
     callbacks: Vec<Event>,
     /// the input being checked, for failure messages
     context: String,
@@ -496,6 +519,7 @@ impl Model {
             deferred: None,
             last_unsolicited: None,
             writes: VecDeque::new(),
+            looked_busy: false,
             callbacks: Vec::new(),
             context: String::new(),
         }
@@ -563,13 +587,15 @@ impl Model {
     fn next_deadline(&self) -> Option<u64> {
         match self.wait {
             Wait::Solicited { deadline, .. } | Wait::Unsolicited { deadline, .. } => Some(deadline),
+            Wait::Idle if !self.setup.unsolicited => None,
             Wait::Idle => match self.unsolicited {
-                UnsolicitedState::Holding(at) | UnsolicitedState::RetryDelay(at)
-                    if self.setup.unsolicited && at > self.now =>
-                {
-                    Some(at)
-                }
-                _ => None,
+                UnsolicitedState::RetryDelay(at) => Some(at).filter(|at| *at > self.now),
+                UnsolicitedState::Ready => self
+                    .held()
+                    .map(|due| due.latest)
+                    .min()
+                    .filter(|latest| *latest > self.now),
+                UnsolicitedState::NullRequired => None,
             },
         }
     }
@@ -600,7 +626,7 @@ impl Model {
     }
 
     /// Apply an input to the model, checking the responses the outstation sent for it
-    fn apply(&mut self, input: &Input, writes: Vec<Vec<u8>>) -> Outcome {
+    fn apply(&mut self, input: &Input, writes: Vec<(u64, Vec<u8>)>) -> Outcome {
         self.context = format!("{input:?} at {} ms", self.now);
         self.writes = writes.into();
         self.callbacks.clear();
@@ -621,9 +647,9 @@ impl Model {
             Input::Advance(ms) => self.advance(*ms),
             Input::Reconnect => self.reconnect(),
         }
-        // the poll after the input, which an advance makes only at each deadline
+        // the outstation looks at its events after the input; an advance does at each deadline
         if !matches!(input, Input::Advance(_)) {
-            self.track_hold();
+            self.observe();
         }
 
         assert!(
@@ -671,7 +697,7 @@ impl Model {
             self.next_id += 1;
             let discarded = if self.class_count(class) >= self.max(class) {
                 let oldest = self.events.iter().position(|event| event.class == class);
-                oldest.map(|position| remove_at(&mut self.events, position).id)
+                oldest.map(|position| remove_at(&mut self.events, position))
             } else {
                 None
             };
@@ -681,8 +707,9 @@ impl Model {
                 index,
                 class,
                 state: EventState::Unselected,
+                due: None,
             });
-            updates.push(match discarded {
+            updates.push(match discarded.map(|discarded| discarded.id) {
                 Some(discarded) => {
                     self.overflow = true;
                     UpdateInfo::Overflow {
@@ -737,7 +764,14 @@ impl Model {
 
     fn write(&mut self, what: &str) -> Vec<u8> {
         match self.writes.pop_front() {
-            Some(bytes) => bytes,
+            Some((at, bytes)) => {
+                assert_eq!(
+                    at, self.now,
+                    "{}: {what} sent at {at} ms, expected at {} ms: {bytes:02X?}",
+                    self.context, self.now
+                );
+                bytes
+            }
             None => panic!("{}: expected {what}, but nothing was sent", self.context),
         }
     }
@@ -1168,97 +1202,154 @@ impl Model {
                 self.expect_write(&response, "null unsolicited response");
                 self.enter_unsolicited_wait(seq, true, Some(0), response, reported);
             }
-            UnsolicitedState::Ready
-            | UnsolicitedState::Holding(_)
-            | UnsolicitedState::RetryDelay(_) => {
-                let Some(batch_deadline) = self.due_batch() else {
+            UnsolicitedState::RetryDelay(at) => {
+                if self.now < at {
+                    return;
+                }
+                // the series after a failed one isn't held
+                self.unsolicited = UnsolicitedState::Ready;
+                self.send_events();
+            }
+            UnsolicitedState::Ready if self.setup.hold_ms.is_none() => self.send_events(),
+            UnsolicitedState::Ready => {
+                self.observe();
+                let held: Vec<Due> = self.held().collect();
+                let Some(latest) = held.iter().map(|due| due.latest).min() else {
                     return;
                 };
-                self.unsolicited = UnsolicitedState::Ready;
-                if !self.classes.contains(&true) {
-                    return;
-                }
-                // each series starts its selection from a reset
-                self.reset();
-                let classes = self.classes;
-                let mut selected = false;
-                for event in &mut self.events {
-                    if classes[usize::from(event.class)] {
-                        event.state = EventState::Selected;
-                        selected = true;
-                    }
-                }
-                if !selected {
-                    return;
-                }
-                let (bytes, _, complete) =
-                    self.event_response(self.setup.unsolicited_size, "unsolicited response");
-                // the leftovers of a held batch go at its deadline, after the confirm
-                if !complete && self.setup.hold_ms.is_some() {
-                    self.unsolicited = UnsolicitedState::Holding(batch_deadline);
-                }
-                let seq = self.take_unsolicited_seq();
-                let ([iin1, iin2], reported) = self.response_iin(0);
-                assert_eq!(
-                    bytes[..4],
-                    [0xF0 | seq, 0x82, iin1, iin2],
-                    "{}: unsolicited response header: {bytes:02X?}",
-                    self.context
-                );
-                self.enter_unsolicited_wait(seq, false, self.setup.max_retries, bytes, reported);
-            }
-        }
-    }
-
-    /// With unsolicited responses with events allowed, the deadline of the batch due now: at the
-    /// end of a retry delay, with no hold; with no hold, now; with one, the deadline of the hold
-    /// once it's reached, or once the enabled classes hold the count of unwritten events
-    fn due_batch(&mut self) -> Option<u64> {
-        match self.unsolicited {
-            UnsolicitedState::RetryDelay(at) => (self.now >= at).then_some(self.now),
-            _ if self.setup.hold_ms.is_none() => Some(self.now),
-            _ => {
-                self.track_hold();
-                let unwritten = self.unwritten_enabled();
+                let earliest = held.iter().map(|due| due.earliest).min().unwrap_or(latest);
                 let count_reached = self
                     .setup
                     .count
-                    .is_some_and(|count| unwritten >= usize::from(count));
-                match self.unsolicited {
-                    UnsolicitedState::Holding(at) if self.now >= at || count_reached => Some(at),
-                    _ => None,
+                    .is_some_and(|count| held.len() >= usize::from(count));
+                let must = self.now >= latest || count_reached;
+                // before then, the model accepts a series it can't predict only when the
+                // outstation sent one now
+                let may = self.now >= earliest && self.unsolicited_sent_now();
+                if must || may {
+                    self.send_events();
                 }
             }
         }
     }
 
-    /// the events of the enabled classes that no response awaiting a confirm carries
-    fn unwritten_enabled(&self) -> usize {
-        self.events
-            .iter()
-            .filter(|event| {
-                self.classes[usize::from(event.class)] && event.state != EventState::Written
-            })
-            .count()
+    /// Send a series with the events of the enabled classes, if there are any. With a hold, the
+    /// events it leaves over are due at once, so they go right after its confirm
+    fn send_events(&mut self) {
+        if !self.classes.contains(&true) {
+            return;
+        }
+        // each series starts its selection from a reset
+        self.reset();
+        let classes = self.classes;
+        let mut selected = false;
+        for event in &mut self.events {
+            if classes[usize::from(event.class)] {
+                event.state = EventState::Selected;
+                selected = true;
+            }
+        }
+        if !selected {
+            return;
+        }
+        let (bytes, _, _) =
+            self.event_response(self.setup.unsolicited_size, "unsolicited response");
+        let now = self.now;
+        for event in &mut self.events {
+            if event.state == EventState::Selected {
+                event.due = Some(Due {
+                    earliest: now,
+                    latest: now,
+                });
+            }
+        }
+        let seq = self.take_unsolicited_seq();
+        let ([iin1, iin2], reported) = self.response_iin(0);
+        assert_eq!(
+            bytes[..4],
+            [0xF0 | seq, 0x82, iin1, iin2],
+            "{}: unsolicited response header: {bytes:02X?}",
+            self.context
+        );
+        self.enter_unsolicited_wait(seq, false, self.setup.max_retries, bytes, reported);
     }
 
-    /// With a hold, which polls track in every phase, the first unwritten events of the enabled
-    /// classes start it and the end of them ends it; later events don't restart it
-    fn track_hold(&mut self) {
+    /// whether the next response the outstation sent is an unsolicited one, sent now
+    fn unsolicited_sent_now(&self) -> bool {
+        self.writes
+            .front()
+            .is_some_and(|(at, bytes)| *at == self.now && bytes.get(1) == Some(&0x82))
+    }
+
+    /// whether a READ of several fragments has selected `event` and not yet sent it
+    fn taken_by_read(&self, event: &Buffered) -> bool {
+        matches!(self.wait, Wait::Solicited { fin: false, .. })
+            && event.state == EventState::Selected
+    }
+
+    /// whether, with a hold, `event` waits to be reported unsolicited: in an enabled class, once
+    /// the null response is confirmed and outside a retry delay, and neither carried by a
+    /// response awaiting its confirm nor taken by a READ
+    fn waits_for_report(&self, event: &Buffered) -> bool {
+        self.setup.unsolicited
+            && self.setup.hold_ms.is_some()
+            && self.unsolicited == UnsolicitedState::Ready
+            && self.classes[usize::from(event.class)]
+            && event.state != EventState::Written
+            && !self.taken_by_read(event)
+    }
+
+    /// when the held events may and must be reported
+    fn held(&self) -> impl Iterator<Item = Due> + '_ {
+        self.events
+            .iter()
+            .filter(|event| self.waits_for_report(event))
+            .filter_map(|event| event.due)
+    }
+
+    /// The outstation looks at its events, as it does after every input and at every deadline.
+    /// An event that has started to wait for a report since joins the events already waiting,
+    /// and goes with them; the first starts a hold, so it must go one hold later. An event that
+    /// stops waiting (reported, read, or in a class no longer enabled) forgets when it was due.
+    ///
+    /// The outstation only notices that no events wait when it looks, and it counts the events a
+    /// READ of several fragments is still taking. So when the first new events start to wait
+    /// while such a READ takes events, or while the events waiting when it last looked are gone
+    /// (an input both took them and queued, returned or enabled others, or an event evicted
+    /// them), it may keep the hold of the events before them, and send up to one hold early:
+    /// the model then accepts them any time from when they started to wait
+    fn observe(&mut self) {
         let Some(hold_ms) = self.setup.hold_ms else {
             return;
         };
-        if !self.setup.unsolicited {
-            return;
-        }
-        let unwritten = self.unwritten_enabled();
-        self.unsolicited = match self.unsolicited {
-            UnsolicitedState::Ready | UnsolicitedState::Holding(_) if unwritten == 0 => {
-                UnsolicitedState::Ready
+        let read_taking = self.events.iter().any(|event| self.taken_by_read(event));
+        let early = read_taking || self.looked_busy;
+        for position in 0..self.events.len() {
+            let event = self.events[position];
+            if !self.waits_for_report(&event) {
+                self.events[position].due = None;
+                continue;
             }
-            UnsolicitedState::Ready => UnsolicitedState::Holding(self.now + hold_ms),
-            state => state,
-        };
+            if event.due.is_some() {
+                continue;
+            }
+            let held: Vec<Due> = self.held().collect();
+            let due = match held.iter().map(|due| due.latest).min() {
+                Some(latest) => Due {
+                    earliest: held.iter().map(|due| due.earliest).min().unwrap_or(latest),
+                    latest,
+                },
+                None => {
+                    let latest = self.now + hold_ms;
+                    Due {
+                        earliest: if early { self.now } else { latest },
+                        latest,
+                    }
+                }
+            };
+            self.events[position].due = Some(due);
+        }
+        self.looked_busy = read_taking || self.held().next().is_some();
     }
 
     fn take_unsolicited_seq(&mut self) -> u8 {
@@ -1288,15 +1379,35 @@ impl Model {
         };
     }
 
-    /// Move the clock, firing each deadline on the way in order
+    /// Move the clock, firing each deadline on the way in order, and stopping where the
+    /// outstation sent a series of held events early, if it may have
     fn advance(&mut self, ms: u64) {
         let target = self.now + ms;
-        while let Some(deadline) = self.next_deadline().filter(|deadline| *deadline <= target) {
-            self.now = deadline;
+        while let Some(at) = self.next_visit().filter(|at| *at <= target) {
+            self.now = at;
             self.timeout();
-            self.track_hold();
+            self.observe();
         }
         self.now = target;
+    }
+
+    /// The next deadline, or before it, the time of the next unsolicited response the outstation
+    /// sent while idle, if a held event may go before its latest. `run_idle` decides whether the
+    /// response may go then
+    fn next_visit(&self) -> Option<u64> {
+        let deadline = self.next_deadline();
+        let early = matches!(self.wait, Wait::Idle)
+            && self.unsolicited == UnsolicitedState::Ready
+            && self.held().any(|due| due.earliest < due.latest);
+        let sent = self
+            .writes
+            .front()
+            .filter(|(at, bytes)| early && *at > self.now && bytes.get(1) == Some(&0x82))
+            .map(|(at, _)| *at);
+        match (deadline, sent) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     fn timeout(&mut self) {
@@ -1886,7 +1997,11 @@ fn step(harness: &mut CoreHarness, model: &mut Model, input: Input) {
     }
 
     // every response and callback since the last input: the model accepts no more than it expects
-    let writes = harness.drain_responses();
+    let writes = harness
+        .drain_timed_responses()
+        .into_iter()
+        .map(|(at, bytes)| (u64::try_from(at.as_millis()).unwrap(), bytes))
+        .collect();
     let callbacks = harness.drain_events();
 
     let outcome = model.apply(&input, writes);

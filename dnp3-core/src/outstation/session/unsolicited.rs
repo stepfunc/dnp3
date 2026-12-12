@@ -8,7 +8,6 @@ use super::context::SessionContext;
 use super::response::ResponseSlot;
 use super::state::{RetryCounter, UnsolicitedState, UnsolicitedWaitKind};
 use crate::app::{ControlField, Iin, ResponseFunction, ResponseHeader, Sequence};
-use crate::outstation::config::UnsolicitedHold;
 use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
@@ -19,28 +18,26 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         self.config.unsolicited_retry_delay.deadline(self.now)
     }
 
-    /// With a hold configured, start it when events arrive in the enabled classes and end it
-    /// when none are left unwritten, while unsolicited responses with events may be sent.
+    /// With a hold configured, bring it in step with the unwritten events of the enabled classes,
+    /// and return how many there are; otherwise return 0. The first ones start it and none end
+    /// it (a READ took them, or a DISABLE removed their classes). Later ones don't restart it,
+    /// which gives the master a guaranteed update time (IEEE 1815-2012 4.6.2.2 a).
     ///
     /// Each poll that waits for a confirm calls this, and idle polls do it as they decide whether
     /// to send, so the hold starts when the events arrive, whatever the phase.
-    pub(super) fn track_unsolicited_hold(&mut self) {
+    pub(super) fn track_unsolicited_hold(&mut self) -> usize {
         let Some(hold) = self.config.unsolicited_hold else {
-            return;
+            return 0;
         };
-        if matches!(
+        // Not before the startup NULL response is confirmed, so events queued until then,
+        // including during the NULL's confirm wait, start their hold at that confirm; and not
+        // during a retry delay, since the series after it isn't held
+        if !matches!(
             self.state.unsolicited,
             UnsolicitedState::Ready | UnsolicitedState::Holding(_)
         ) {
-            self.hold_for_events(hold);
+            return 0;
         }
-    }
-
-    /// Bring the hold in step with the unwritten events of the enabled classes, returning how
-    /// many there are: none end it (a READ took them, or a DISABLE removed their classes), and
-    /// the first ones start it. Later ones don't restart it, which gives the master a guaranteed
-    /// update time (IEEE 1815-2012 4.6.2.2 a).
-    fn hold_for_events(&mut self, hold: UnsolicitedHold) -> usize {
         let classes = self.state.enabled_unsolicited_classes;
         let unwritten = if classes.any() {
             self.db.with_database(|db| db.unwritten_events(classes))
@@ -63,8 +60,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         &mut self,
         unsol: &mut ResponseSlot,
     ) -> Option<(Sequence, UnsolicitedWaitKind)> {
-        // when the leftovers of a batch that doesn't fit one response are due
-        let batch_deadline = match self.state.unsolicited {
+        match self.state.unsolicited {
             UnsolicitedState::Disabled => return None,
             UnsolicitedState::NullRequired => return Some(self.stage_null_unsolicited(unsol)),
             // the series after a failed one isn't held
@@ -72,27 +68,23 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 if !self.has_reached(deadline) {
                     return None;
                 }
-                self.now
             }
             UnsolicitedState::Ready | UnsolicitedState::Holding(_) => {
-                match self.config.unsolicited_hold {
-                    None => self.now,
-                    Some(hold) => {
-                        let unwritten = self.hold_for_events(hold);
-                        match self.state.unsolicited {
-                            UnsolicitedState::Holding(deadline)
-                                if self.has_reached(deadline)
-                                    || hold.is_count_reached(unwritten) =>
-                            {
-                                deadline
-                            }
-                            _ => return None,
+                if let Some(hold) = self.config.unsolicited_hold {
+                    let unwritten = self.track_unsolicited_hold();
+                    let due = match self.state.unsolicited {
+                        UnsolicitedState::Holding(deadline) => {
+                            self.has_reached(deadline) || hold.is_count_reached(unwritten)
                         }
+                        _ => false,
+                    };
+                    if !due {
+                        return None;
                     }
                 }
             }
-        };
-        self.stage_unsolicited_events(unsol, batch_deadline)
+        }
+        self.stage_unsolicited_events(unsol)
     }
 
     fn next_unsolicited_header(&mut self) -> ResponseHeader {
@@ -113,13 +105,12 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         (seq, UnsolicitedWaitKind::Null)
     }
 
-    /// Publish the events of the enabled classes, if any, into `unsol`. Events left over because
-    /// they don't fit go when `batch_deadline` is reached, with a hold configured, so no event
-    /// waits more than one hold; otherwise the next events start a new hold, if there is one.
+    /// Publish the events of the enabled classes, if any, into `unsol`. With a hold configured,
+    /// events left over because they don't fit are due at once, so they go right after the confirm,
+    /// whether the hold or the count released them; the next events start a new hold.
     fn stage_unsolicited_events(
         &mut self,
         unsol: &mut ResponseSlot,
-        batch_deadline: MonotonicTime,
     ) -> Option<(Sequence, UnsolicitedWaitKind)> {
         // also when nothing fits, so an expired deadline isn't left to report while idle
         self.state.unsolicited = UnsolicitedState::Ready;
@@ -140,7 +131,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             return None;
         }
         if progress == WriteProgress::Partial && self.config.unsolicited_hold.is_some() {
-            self.state.unsolicited = UnsolicitedState::Holding(batch_deadline);
+            self.state.unsolicited = UnsolicitedState::Holding(self.now);
         }
 
         let header = self.next_unsolicited_header();

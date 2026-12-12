@@ -601,8 +601,9 @@ fn define_outstation_config(
         .fails_with(shared.error_type.clone())?
         .doc(
             doc("Set how long to gather events before starting a series of unsolicited responses (default: no hold)")
-                .details("The first event queued in a class the master enabled starts the hold, and later events don't restart it. When the hold expires, the outstation reports every event queued in the enabled classes. With a count, it reports them as soon as that many are queued in the enabled classes together. The null unsolicited response at startup, retries, and the series after a failed one's retry delay aren't held.")
-                .details("Fails with {enum:param_error.unsolicited_count_without_hold} if the count isn't 0 when the hold is."),
+                .details("The first event queued in a class the master enabled starts the hold, and later events don't restart it. When the hold expires, the outstation reports every event queued in the enabled classes. With a count, it reports them as soon as that many are queued in the enabled classes together. Events that don't fit one response go right after its confirm. The null unsolicited response at startup, retries, and the series after a failed one's retry delay aren't held.")
+                .details("An event never goes later than its hold, but it can go sooner when it arrives while a READ is still taking the events held before it, or a request that disables and enables their classes is processed: it may then go when their hold expires.")
+                .details("A hold of 0 sends each event as soon as it is queued; the count applies only with a hold."),
         )?
         .build()?;
     let set_max_controls_per_request = setter(

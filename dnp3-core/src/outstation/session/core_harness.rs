@@ -286,6 +286,8 @@ pub(crate) struct Transmitted {
     pub(crate) sent: Sent,
     /// the frames
     pub(crate) frames: Vec<u8>,
+    /// how far the test clock had moved when its last frame was written
+    pub(crate) at: Duration,
 }
 
 impl Transmitted {
@@ -666,6 +668,7 @@ impl CoreHarness<'_> {
             phys: route.phys,
             sent,
             frames,
+            at: read_clock(self.clock).to_elapsed(),
         });
     }
 
@@ -864,6 +867,16 @@ impl CoreHarness<'_> {
     /// Every response the outstation sent that the test hasn't looked at
     pub(crate) fn drain_responses(&mut self) -> Vec<Vec<u8>> {
         core::iter::from_fn(|| self.pop_response()).collect()
+    }
+
+    /// Every response the outstation sent that the test hasn't looked at, each with how far the
+    /// test clock had moved when it was sent
+    pub(crate) fn drain_timed_responses(&mut self) -> Vec<(Duration, Vec<u8>)> {
+        core::iter::from_fn(|| {
+            let at = self.sent.front()?.at;
+            Some((at, self.pop_response()?))
+        })
+        .collect()
     }
 
     // ---------- callbacks ----------
