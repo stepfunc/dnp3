@@ -42,20 +42,15 @@ fn select_timeout_starts_when_a_slow_select_completes() {
 const MAX_CONTROLS_IN_RESPONSE: u8 = 61;
 const RESPONSE_BUFFER_SIZE: usize = 252;
 
-fn config_with_small_response_buffer() -> OutstationConfig {
+fn config_with_response_buffer(size: usize) -> OutstationConfig {
     let mut config = get_default_config();
-    config.solicited_buffer_size = BufferSize::new(RESPONSE_BUFFER_SIZE).unwrap();
+    config.solicited_buffer_size = BufferSize::new(size).unwrap();
     config
 }
 
-// g41v2 with a 1-byte count and index, value 513 at indices 0 to count - 1, status SUCCESS
-fn counted_g41v2_request(seq: u8, function: FunctionCode, count: u8) -> Vec<u8> {
-    let mut request = vec![0xC0 | seq, function.as_u8(), 41, 2, 0x17, count];
-    for index in 0..count {
-        request.extend_from_slice(&[index, 0x01, 0x02, 0x00]);
-    }
-    request
-}
+/// g41v2 headers without controls, with a 1-byte and a 2-byte count, which an echo leaves out
+const EMPTY_G41V2_COUNT8: &[u8] = &[41, 2, 0x17, 0];
+const EMPTY_G41V2_COUNT16: &[u8] = &[41, 2, 0x28, 0, 0];
 
 // response with restart IIN that echoes counted_g41v2_request with every status set to `status`
 fn counted_g41v2_response(seq: u8, count: u8, status: u8) -> Vec<u8> {
@@ -92,7 +87,7 @@ fn g41v2_operate_events(count: u8, operate_type: OperateType) -> Vec<Event> {
 
 #[test]
 fn direct_operate_whose_response_fits_exactly_operates() {
-    let mut outstation = TestOutstation::new(config_with_small_response_buffer());
+    let mut outstation = TestOutstation::new(config_with_response_buffer(RESPONSE_BUFFER_SIZE));
     let mut harness = outstation.begin();
 
     harness.test_request_response(
@@ -106,9 +101,30 @@ fn direct_operate_whose_response_fits_exactly_operates() {
     ));
 }
 
+// catches an echo that writes headers without controls, which doesn't fit then
+#[test]
+fn direct_operate_echo_leaves_out_headers_without_controls() {
+    let mut outstation = TestOutstation::new(config_with_response_buffer(RESPONSE_BUFFER_SIZE));
+    let mut harness = outstation.begin();
+
+    let mut request =
+        counted_g41v2_request(0, FunctionCode::DirectOperate, MAX_CONTROLS_IN_RESPONSE);
+    request.extend_from_slice(EMPTY_G41V2_COUNT8);
+    request.extend_from_slice(EMPTY_G41V2_COUNT16);
+    harness.test_request_response(
+        &request,
+        &counted_g41v2_response(0, MAX_CONTROLS_IN_RESPONSE, status::SUCCESS),
+    );
+
+    harness.check_events(&g41v2_operate_events(
+        MAX_CONTROLS_IN_RESPONSE,
+        OperateType::DirectOperate,
+    ));
+}
+
 #[test]
 fn select_and_operate_whose_responses_fit_exactly_operate() {
-    let mut outstation = TestOutstation::new(config_with_small_response_buffer());
+    let mut outstation = TestOutstation::new(config_with_response_buffer(RESPONSE_BUFFER_SIZE));
     let mut harness = outstation.begin();
 
     harness.test_request_response(
@@ -140,9 +156,23 @@ fn control_request_with_a_non_control_object_gets_object_unknown() {
     harness.test_request_response(&request, &empty_response(0, iin2::OBJECT_UNKNOWN));
 }
 
+// catches the echo checked before the header types, which answers PARAMETER_ERROR
+#[test]
+fn control_request_with_a_non_control_object_after_controls_too_long_to_echo_gets_object_unknown() {
+    let mut outstation = TestOutstation::new(config_with_response_buffer(RESPONSE_BUFFER_SIZE));
+    let mut harness = outstation.begin();
+
+    // g41v2 controls one too many to echo, then g2v1 at index 0 with flags ONLINE
+    let mut request =
+        counted_g41v2_request(0, FunctionCode::DirectOperate, MAX_CONTROLS_IN_RESPONSE + 1);
+    request.extend_from_slice(&[2, 1, 0x17, 0x01, 0x00, 0x01]);
+
+    harness.test_request_response(&request, &empty_response(0, iin2::OBJECT_UNKNOWN));
+}
+
 #[test]
 fn direct_operate_whose_headers_fit_alone_but_not_together_is_rejected_without_operating() {
-    let mut outstation = TestOutstation::new(config_with_small_response_buffer());
+    let mut outstation = TestOutstation::new(config_with_response_buffer(RESPONSE_BUFFER_SIZE));
     let mut harness = outstation.begin();
 
     // g41v2 with a 1-byte count and index, then g41v2 with a 2-byte count and index, 30
@@ -156,6 +186,8 @@ fn direct_operate_whose_headers_fit_alone_but_not_together_is_rejected_without_o
     harness.test_request_response(&request, &empty_response(0, iin2::PARAMETER_ERROR));
 }
 
+// with the exact fits above, catches an echo compared with the whole response buffer or with one
+// byte less than its objects can take; catches controls executed before the echo is checked
 #[test]
 fn control_whose_response_does_not_fit_is_rejected_without_a_callback() {
     // (case, whether a SELECT of a different control comes first, the request's function)
@@ -172,7 +204,9 @@ fn control_whose_response_does_not_fit_is_rejected_without_a_callback() {
 
     for (case, select_first, function) in cases {
         named_case(case, || {
-            let mut outstation = TestOutstation::new(config_with_small_response_buffer());
+            // the echo is one byte longer than the response's objects can be
+            let config = config_with_response_buffer(RESPONSE_BUFFER_SIZE - 1);
+            let mut outstation = TestOutstation::new(config);
             let mut harness = outstation.begin();
 
             let mut seq = 0;
@@ -186,28 +220,91 @@ fn control_whose_response_does_not_fit_is_rejected_without_a_callback() {
             }
 
             harness.test_request_response(
-                &counted_g41v2_request(seq, function, MAX_CONTROLS_IN_RESPONSE + 1),
+                &counted_g41v2_request(seq, function, MAX_CONTROLS_IN_RESPONSE),
                 &empty_response(seq, iin2::PARAMETER_ERROR),
             );
         });
     }
 }
 
+/// A DIRECT_OPERATE_NO_ACK of [`MAX_CONTROLS_IN_RESPONSE`] g41v2 controls, then `empty_header`,
+/// to a response buffer of `buffer_size`
+struct NoAckCase {
+    name: &'static str,
+    buffer_size: usize,
+    empty_header: &'static [u8],
+    operates: bool,
+}
+
+const NO_ACK_CASES: [NoAckCase; 6] = [
+    // catches an echo compared with one byte less than a response's objects can take
+    NoAckCase {
+        name: "echo fits exactly",
+        buffer_size: RESPONSE_BUFFER_SIZE,
+        empty_header: &[],
+        operates: true,
+    },
+    // catches a no-ack whose echo isn't checked, since it has no response
+    NoAckCase {
+        name: "echo one byte too long",
+        buffer_size: RESPONSE_BUFFER_SIZE - 1,
+        empty_header: &[],
+        operates: false,
+    },
+    // each of the next four catches an empty header of its width counted toward the echo, or
+    // discounted by the other width's length
+    NoAckCase {
+        name: "echo fits exactly, with an empty header with a 1-byte count",
+        buffer_size: RESPONSE_BUFFER_SIZE,
+        empty_header: EMPTY_G41V2_COUNT8,
+        operates: true,
+    },
+    NoAckCase {
+        name: "echo one byte too long, with an empty header with a 1-byte count",
+        buffer_size: RESPONSE_BUFFER_SIZE - 1,
+        empty_header: EMPTY_G41V2_COUNT8,
+        operates: false,
+    },
+    NoAckCase {
+        name: "echo fits exactly, with an empty header with a 2-byte count",
+        buffer_size: RESPONSE_BUFFER_SIZE,
+        empty_header: EMPTY_G41V2_COUNT16,
+        operates: true,
+    },
+    NoAckCase {
+        name: "echo one byte too long, with an empty header with a 2-byte count",
+        buffer_size: RESPONSE_BUFFER_SIZE - 1,
+        empty_header: EMPTY_G41V2_COUNT16,
+        operates: false,
+    },
+];
+
+/// DIRECT_OPERATE_NO_ACK is bound by the echo it would get if it had a response, and is silent
+/// either way
 #[test]
-fn direct_operate_no_ack_operates_without_a_response_even_if_it_would_not_fit() {
-    let mut outstation = TestOutstation::new(config_with_small_response_buffer());
-    let mut harness = outstation.begin();
+fn direct_operate_no_ack_operates_only_if_its_echo_would_fit_a_response() {
+    for case in NO_ACK_CASES {
+        named_case(case.name, || {
+            let mut outstation = TestOutstation::new(config_with_response_buffer(case.buffer_size));
+            let mut harness = outstation.begin();
 
-    harness.send_and_process(&counted_g41v2_request(
-        0,
-        FunctionCode::DirectOperateNoResponse,
-        MAX_CONTROLS_IN_RESPONSE + 1,
-    ));
+            let mut request = counted_g41v2_request(
+                0,
+                FunctionCode::DirectOperateNoResponse,
+                MAX_CONTROLS_IN_RESPONSE,
+            );
+            request.extend_from_slice(case.empty_header);
+            harness.send_and_process(&request);
 
-    harness.check_events(&g41v2_operate_events(
-        MAX_CONTROLS_IN_RESPONSE + 1,
-        OperateType::DirectOperateNoAck,
-    ));
+            harness.expect_nothing_sent();
+            if case.operates {
+                harness.check_events(&g41v2_operate_events(
+                    MAX_CONTROLS_IN_RESPONSE,
+                    OperateType::DirectOperateNoAck,
+                ));
+            }
+        });
+    }
 }
 
 // 65,535 g41v2 controls (2-byte count and index), then 11 more (1-byte count and index): more
@@ -285,12 +382,8 @@ fn control_limits_hold_past_65535_controls_in_a_request() {
     for case in LARGE_REQUESTS {
         named_case(case.name, || {
             let responds = case.function != FunctionCode::DirectOperateNoResponse;
-            let mut config = get_default_config();
-            // only a response echoes the controls; a no-ack keeps the default transmit buffers,
-            // so its request is admitted by the receive buffer alone
-            if responds {
-                config.solicited_buffer_size = BufferSize::new(400_000).unwrap();
-            }
+            // the echo of the controls fits a response, so only the limit stops them
+            let mut config = config_with_response_buffer(400_000);
             config.max_controls_per_request = case.limit;
             let mut outstation = TestOutstation::new(ChannelOfOne {
                 channel: ChannelConfig::default().rx_buffer_size(BufferSize::new(400_000).unwrap()),
@@ -317,6 +410,27 @@ fn control_limits_hold_past_65535_controls_in_a_request() {
 
 // Which requests end or keep a selection is in select_operate_model.rs, apart from a broadcast,
 // which that model doesn't send
+
+// catches a broadcast, which has no response, operating controls whose echo isn't checked. Like a
+// broadcast DIRECT_OPERATE_NO_ACK with an object that isn't a control, it reports it processed
+#[test]
+fn broadcast_direct_operate_no_ack_whose_echo_would_not_fit_operates_nothing() {
+    let mut outstation = TestOutstation::new(config_with_response_buffer(<BufferSize>::MIN));
+    let mut harness = outstation.begin();
+
+    // a broadcast is one frame, so its objects are at most 247 bytes: 58 g41v2 controls with a
+    // 1-byte count and index, then one with a 2-byte count and index, echo in 246 bytes, one more
+    // than the 245 bytes of objects the smallest response takes
+    let mut request = counted_g41v2_request(0, FunctionCode::DirectOperateNoResponse, 58);
+    request.extend_from_slice(&[41, 2, 0x28, 1, 0, 58, 0, 0x01, 0x02, 0x00]);
+    harness.send_broadcast(BroadcastConfirmMode::NotRequired, &request);
+
+    harness.expect_nothing_sent();
+    harness.check_events(&[Event::BroadcastReceived(
+        FunctionCode::DirectOperateNoResponse,
+        BroadcastAction::Processed,
+    )]);
+}
 
 #[test]
 fn broadcast_direct_operate_no_ack_ends_the_selection() {

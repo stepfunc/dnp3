@@ -11,7 +11,7 @@ use crate::app::control::CommandStatus;
 use crate::app::parse::parser::HeaderCollection;
 use crate::app::{Iin, Iin2, ResponseHeader, Sequence};
 use crate::outstation::control::collection::{
-    ControlCollection, ControlLimit, ControlMode, ControlTransaction,
+    ControlCollection, ControlLimit, ControlMode, ControlTransaction, NotControls,
 };
 use crate::outstation::control::select::{PendingSelect, Selection};
 use crate::outstation::database::DatabaseAccess;
@@ -25,17 +25,10 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         seq: Sequence,
         object_headers: HeaderCollection<'_>,
     ) -> Prepared<'a> {
-        let Some(controls) = controls(object_headers) else {
-            return sol.empty(ResponseHeader::solicited(
-                seq,
-                Iin::default() | Iin2::OBJECT_UNKNOWN,
-            ));
+        let controls = match self.controls(object_headers) {
+            Ok(controls) => controls,
+            Err(iin2) => return sol.empty(ResponseHeader::solicited(seq, Iin::default() | iin2)),
         };
-
-        if !control_response_fits(sol, &controls) {
-            warn!("ignoring control request whose response doesn't fit in the response buffer");
-            return sol.empty(ResponseHeader::parameter_error(seq));
-        }
 
         let (result, staged) = match request {
             ControlRequest::Select { request_hash } => {
@@ -89,13 +82,38 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         &mut self,
         object_headers: HeaderCollection<'_>,
     ) {
-        let Some(controls) = controls(object_headers) else {
+        let Ok(controls) = self.controls(object_headers) else {
             return;
         };
         let limit = ControlLimit::new(self.config.max_controls_per_request);
         let mut tx = ControlTransaction::new(&mut self.application, &mut self.db);
         controls.operate_no_ack(&mut tx, limit).await;
         tx.finish().await;
+    }
+
+    /// The controls of a request, or the bit refusing them, logged: a header that isn't a control
+    /// or an echo that doesn't fit a solicited response
+    fn controls<'h>(
+        &self,
+        object_headers: HeaderCollection<'h>,
+    ) -> Result<ControlCollection<'h>, Iin2> {
+        ControlCollection::new(object_headers, self.config.solicited_buffer_size.value())
+            .map_err(|err| match err {
+                NotControls::Header(header) => {
+                    warn!(
+                        "ignoring control request containing non-control object header {} - {}",
+                        header.variation, header.qualifier
+                    );
+                    Iin2::OBJECT_UNKNOWN
+                }
+                NotControls::EchoTooLong { echo, capacity } => {
+                    warn!(
+                        "ignoring control request whose echo of {} bytes is longer than the {} bytes of objects a response holds",
+                        echo, capacity
+                    );
+                    Iin2::PARAMETER_ERROR
+                }
+            })
     }
 
     /// Execute the controls and build the response that echoes them, returning their overall
@@ -118,29 +136,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         tx.finish().await;
         built
     }
-}
-
-/// The controls in a request, or `None` if it has an object that the control functions don't
-/// support. A control object with an unsupported qualifier fails to parse, so it's one of those.
-fn controls(object_headers: HeaderCollection<'_>) -> Option<ControlCollection<'_>> {
-    match ControlCollection::from(object_headers) {
-        Ok(controls) => Some(controls),
-        Err(err) => {
-            warn!(
-                "ignoring control request containing non-control object header {} - {}",
-                err.variation, err.qualifier
-            );
-            None
-        }
-    }
-}
-
-/// Echo the controls into an unpublished response, without executing them, to check that the
-/// real response fits. The echo is the same size whatever the status.
-fn control_response_fits(sol: &mut ResponseSlot, controls: &ControlCollection) -> bool {
-    let (result, _) =
-        sol.build(|cursor| controls.respond_with_status(cursor, CommandStatus::Success));
-    result.is_ok()
 }
 
 /// `result` is the overall status of the controls built into the response, or the error writing

@@ -523,6 +523,11 @@ impl<'a> HeaderCollection<'a> {
         self.data.is_empty()
     }
 
+    /// The number of bytes the headers take
+    pub(crate) fn len(&self) -> usize {
+        self.data.len()
+    }
+
     /// The function the headers were parsed for
     pub(crate) fn function(&self) -> FunctionCode {
         self.function

@@ -9,7 +9,7 @@ use ::core::time::Duration;
 
 use super::state::SessionState;
 use crate::app::parse::options::ParseOptions;
-use crate::app::Timeout;
+use crate::app::{BufferSize, Timeout};
 use crate::driver::PhysAddr;
 use crate::link::EndpointAddress;
 use crate::outstation::config::{OutstationConfig, UnsolicitedHold};
@@ -120,6 +120,8 @@ pub(super) struct SessionConfig {
     pub(super) max_unsolicited_retries: Option<usize>,
     pub(super) unsolicited_retry_delay: Period,
     pub(super) unsolicited_hold: Option<UnsolicitedHold>,
+    /// the size of a solicited response, which bounds the controls of a request by their echo
+    pub(super) solicited_buffer_size: BufferSize,
     pub(super) max_controls_per_request: Option<u16>,
     pub(super) max_non_read_headers: u16,
 }
@@ -136,6 +138,7 @@ impl From<&OutstationConfig> for SessionConfig {
             max_unsolicited_retries: config.max_unsolicited_retries,
             unsolicited_retry_delay: config.unsolicited_retry_delay,
             unsolicited_hold: config.unsolicited_hold,
+            solicited_buffer_size: config.solicited_buffer_size,
             max_controls_per_request: config.max_controls_per_request,
             max_non_read_headers: config.max_non_read_headers,
         }
