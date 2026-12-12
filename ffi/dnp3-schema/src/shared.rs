@@ -129,6 +129,10 @@ pub(crate) fn define(lib: &mut LibraryBuilder) -> BackTraced<SharedDefinitions> 
             "too_many_requests",
             "The channel's request queue is full, so the request wasn't made; retry once earlier requests complete",
         )?
+        .add_error(
+            "outstation_duplicate_address",
+            "The channel already has an outstation with this link address",
+        )?
         .doc("Error type used throughout the library")?
         .build()?;
 

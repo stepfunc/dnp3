@@ -39,7 +39,8 @@ pub(crate) struct OutstationTask<A: OutstationApplication> {
 /// What an outstation channel's task is built from: its settings, its outstations, the
 /// notification that every database of the channel shares, and the queue its handles send to
 pub(crate) struct ChannelSetup<A: OutstationApplication> {
-    config: OutstationChannelConfig,
+    /// read only when the task is built, so the builder can change it until then
+    pub(in crate::outstation) config: OutstationChannelConfig,
     outstations: OutstationSetup<A, SilentDatabase>,
     /// notified of the changes made through the handles of every database of the channel
     database_changes: Arc<Notify>,

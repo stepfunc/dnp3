@@ -72,11 +72,17 @@ values={[
 
 ### OutstationBuilder
 
-The event buffers, the class 0 contents and the READ selection limit are part of a `DatabaseConfig`. In the bindings, an
-`OutstationBuilder` takes the `OutstationConfig` and the `DatabaseConfig`, creates the outstation's database, and lets
-you add its points before the outstation starts. The initial decode level and the write timeout (default: 30 seconds),
-which is how long one write to the connection may take before it fails and ends the session, are set on the builder (in Rust, on the channel's config). Starting the
-outstation on a connection, or on an `OutstationServer`, consumes the builder.
+The event buffers, the class 0 contents and the READ selection limit are part of a `DatabaseConfig`. An
+`OutstationBuilder` builds a channel: one or more outstations that share one connection to their master, each with its
+own link address, database and callbacks. Its `add_outstation` takes an outstation's `OutstationConfig`, its
+`DatabaseConfig` and its callbacks, creates its database, and returns its `Outstation`, through which you add the points
+before the channel starts. The channel's settings are its initial decode level, its write timeout (default: 30 seconds),
+which is how long one write to the connection may take before it fails and ends the session, its receive buffer size and
+its keep-alive period, which the first outstation added sends. In the bindings they are set on the builder, at any time
+before it starts. Starting the channel on a connection, or adding it to an `OutstationServer`, consumes the builder.
+
+The outstations are fixed once the channel starts. The callbacks of all the outstations on a channel run one at a time,
+and a channel's `enable`, `disable` and `shutdown` act on all of its outstations.
 
 <Tabs
 groupId="language"
@@ -90,7 +96,7 @@ values={[
 ]}>
 <TabItem value="Rust">
 
-In Rust, the builder builds a channel that can carry several outstations. `OutstationBuilder::new` takes an
+In Rust, `OutstationBuilder::new` takes an
 `OutstationChannelConfig`, which holds the channel's decode level, write timeout, receive buffer size and keep-alive
 period:
 

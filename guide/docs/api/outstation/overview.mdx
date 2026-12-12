@@ -12,19 +12,21 @@ An outstation needs three things:
    `OutstationApplication` and `ControlHandler`. In Rust, one `OutstationApplication` holds all of them.
 3. **A connection**: a TCP or TLS server that hosts one or more outstations, a TCP or TLS client, a serial port, or UDP.
 
-Creating the outstation on its connection gives you an `Outstation`. That's the handle your application keeps for as long
-as the outstation runs: you update the points in its database through it, and enable, disable or adjust it while it runs.
+An `OutstationBuilder` builds a channel: one or more outstations sharing one connection. Adding an outstation to it gives
+you that outstation's `Outstation`, through which you update the points in its database. Starting the builder on its
+connection gives you the channel's `OutstationChannel`, which enables, disables or adjusts the channel while it runs.
 
 ```mermaid
 flowchart LR
-    config["Configuration"] --> create
-    interfaces(["Your interfaces"]):::user --> create
-    create["Connection"] --> handle["Outstation"]
+    config["Configuration"] --> builder
+    interfaces(["Your interfaces"]):::user --> builder
+    builder["OutstationBuilder"] -- "add outstation" --> handle["Outstation"]
+    builder -- "start on a connection" --> channel["OutstationChannel"]
     app(["Your application"]):::user -- "transactions" --> handle
     handle --> db[("Database")]
     classDef user fill:#ffffff,stroke:#888888,stroke-dasharray:4 4,color:#333333
 ```
 
 The pages in this section follow the same order: [configuration](./configuration.mdx), the
-[interfaces](./control_handler.mdx), the [connections](./tcp_server.mdx), and then the [Outstation](./outstation.mdx)
-and its [database](./database.mdx).
+[interfaces](./control_handler.mdx), the [connections](./tcp_server.mdx), and then the
+[Outstation and OutstationChannel](./outstation.mdx) and the [database](./database.mdx).

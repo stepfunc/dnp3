@@ -24,9 +24,9 @@ Protocol decoding is always logged at the Info level and is configured separatel
 :::
 
 :::warning
-The logging callback can run inside a call to the library, for example while an `OutstationServer` starts an outstation
+The logging callback can run inside a call to the library, for example while an `OutstationServer` adds a channel
 or binds. It must not call the library's channels, outstations or servers, and your code must not hold a lock that the
-logging callback needs while it calls `start_outstation`, `bind` or `shutdown` on an `OutstationServer`.
+logging callback needs while it calls `add_channel`, `bind` or `shutdown` on an `OutstationServer`.
 :::
 
 ## Configuration

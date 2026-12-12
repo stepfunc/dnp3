@@ -46,22 +46,47 @@ class LifecycleTest {
     return "127.0.0.1:" + port;
   }
 
-  static OutstationBuilder builder(OutstationConfig config) {
-    return new OutstationBuilder(config, new DatabaseConfig(EventBufferConfig.noEvents()));
+  // a channel of one outstation, and the outstation
+  static class Station {
+    final OutstationChannel channel;
+    final Outstation outstation;
+
+    Station(OutstationChannel channel, Outstation outstation) {
+      this.channel = channel;
+      this.outstation = outstation;
+    }
   }
 
-  // an outstation on `server`, enabled: one starts disabled
-  static Outstation addOutstation(OutstationServer server, UShort address, AddressFilter filter) {
-    Outstation outstation =
-        server.startOutstation(
-            builder(new OutstationConfig(address, MASTER_ADDRESS)),
-            filter,
-            state -> {},
-            new SmokeTest.TestOutstationApplication(),
-            new SmokeTest.TestOutstationInformation(),
-            new SmokeTest.TestControlHandler());
-    outstation.enable();
-    return outstation;
+  // add an outstation that calls `information` to `builder`
+  static Outstation addOutstation(
+      OutstationBuilder builder, OutstationConfig config, OutstationInformation information) {
+    return builder.addOutstation(
+        config,
+        new DatabaseConfig(EventBufferConfig.noEvents()),
+        new SmokeTest.TestOutstationApplication(),
+        information,
+        new SmokeTest.TestControlHandler());
+  }
+
+  // a channel of one outstation on `server`, enabled: one starts disabled
+  static Station addChannel(OutstationServer server, UShort address, AddressFilter filter) {
+    return addChannel(
+        server,
+        new OutstationConfig(address, MASTER_ADDRESS),
+        new SmokeTest.TestOutstationInformation(),
+        filter);
+  }
+
+  static Station addChannel(
+      OutstationServer server,
+      OutstationConfig config,
+      OutstationInformation information,
+      AddressFilter filter) {
+    OutstationBuilder builder = new OutstationBuilder();
+    Outstation outstation = addOutstation(builder, config, information);
+    OutstationChannel channel = server.addChannel(builder, filter, state -> {});
+    channel.enable();
+    return new Station(channel, outstation);
   }
 
   static void addBinaryInput(Outstation outstation) {
@@ -230,7 +255,7 @@ class LifecycleTest {
         OutstationServer.create(runtime, new TcpServer(endpoint(20111)), LinkErrorMode.CLOSE);
     OutstationServer running =
         OutstationServer.create(runtime, new TcpServer(endpoint(20112)), LinkErrorMode.CLOSE);
-    Outstation outstation = addOutstation(running, OUTSTATION_ADDRESS, AddressFilter.any());
+    Station station = addChannel(running, OUTSTATION_ADDRESS, AddressFilter.any());
     running.bind();
 
     runtime.shutdown();
@@ -273,16 +298,17 @@ class LifecycleTest {
     assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.read(association, class0()));
     assertParamError(ParamError.ALREADY_SHUTDOWN, () -> channel.checkLinkStatus(association));
 
-    // the outstation
-    outstation.enable();
-    outstation.disable();
+    // the outstation channel, and its outstation
+    station.channel.enable();
+    station.channel.disable();
     assertParamError(
-        ParamError.ALREADY_SHUTDOWN, () -> outstation.setDecodeLevel(DecodeLevel.nothing()));
-    addBinaryInput(outstation);
+        ParamError.ALREADY_SHUTDOWN, () -> station.channel.setDecodeLevel(DecodeLevel.nothing()));
+    addBinaryInput(station.outstation);
 
-    // a configuring server accepts an outstation that never runs, and can't bind
-    Outstation dead = addOutstation(configuring, OUTSTATION_ADDRESS, AddressFilter.any());
-    assertParamError(ParamError.ALREADY_SHUTDOWN, () -> dead.setDecodeLevel(DecodeLevel.nothing()));
+    // a configuring server accepts a channel that never runs, and can't bind
+    Station dead = addChannel(configuring, OUTSTATION_ADDRESS, AddressFilter.any());
+    assertParamError(
+        ParamError.ALREADY_SHUTDOWN, () -> dead.channel.setDecodeLevel(DecodeLevel.nothing()));
     assertParamError(ParamError.SERVER_BIND_ERROR, configuring::bind);
 
     // nothing new can be created
@@ -291,22 +317,18 @@ class LifecycleTest {
 
     // a start that fails takes nothing: catches a start that consumes its builder or connection
     // before it finds the runtime gone
-    OutstationBuilder builder = builder(new OutstationConfig(OUTSTATION_ADDRESS, MASTER_ADDRESS));
+    OutstationBuilder builder = new OutstationBuilder();
+    addOutstation(
+        builder,
+        new OutstationConfig(OUTSTATION_ADDRESS, MASTER_ADDRESS),
+        new SmokeTest.TestOutstationInformation());
     TcpClient client = new TcpClient(new EndpointList(UNUSED_ENDPOINT));
-    assertParamError(
-        ParamError.RUNTIME_DESTROYED,
-        () ->
-            builder.startTcpClient(
-                runtime,
-                client,
-                new SmokeTest.TestOutstationApplication(),
-                new SmokeTest.TestOutstationInformation(),
-                new SmokeTest.TestControlHandler()));
+    assertParamError(ParamError.RUNTIME_DESTROYED, () -> builder.startTcpClient(runtime, client));
     builder.setDecodeLevel(DecodeLevel.nothing());
     client.setNoDelay(false);
 
     channel.shutdown();
-    outstation.shutdown();
+    station.channel.shutdown();
     running.shutdown();
     runtime.setShutdownTimeout(Duration.ofSeconds(1));
     runtime.shutdown();
@@ -321,8 +343,7 @@ class LifecycleTest {
     try {
       OutstationServer server =
           OutstationServer.create(runtime, new TcpServer(endpoint(20114)), LinkErrorMode.CLOSE);
-      Outstation outstation = addOutstation(server, OUTSTATION_ADDRESS, AddressFilter.any());
-      addBinaryInput(outstation);
+      addBinaryInput(addChannel(server, OUTSTATION_ADDRESS, AddressFilter.any()).outstation);
       server.bind();
 
       CountDownLatch entered = new CountDownLatch(1);
@@ -386,7 +407,7 @@ class LifecycleTest {
     }
   }
 
-  // catches a transaction that is refused once the outstation is shut down
+  // catches a transaction that is refused once the channel is shut down
   @Test
   @Timeout(60)
   void transactionWorksAfterShutdown() throws Exception {
@@ -394,12 +415,12 @@ class LifecycleTest {
     try {
       OutstationServer server =
           OutstationServer.create(runtime, new TcpServer(endpoint(20115)), LinkErrorMode.CLOSE);
-      Outstation outstation = addOutstation(server, OUTSTATION_ADDRESS, AddressFilter.any());
-      outstation.shutdown();
+      Station station = addChannel(server, OUTSTATION_ADDRESS, AddressFilter.any());
+      station.channel.shutdown();
 
-      addBinaryInput(outstation);
+      addBinaryInput(station.outstation);
       CompletableFuture<Boolean> value = new CompletableFuture<>();
-      outstation.transaction(db -> value.complete(db.getBinaryInput(ushort(0)).value));
+      station.outstation.transaction(db -> value.complete(db.getBinaryInput(ushort(0)).value));
       assertEquals(Boolean.TRUE, value.getNow(null));
       server.shutdown();
     } finally {
@@ -407,22 +428,22 @@ class LifecycleTest {
     }
   }
 
-  // catches an Outstation.shutdown() that isn't wired, and one that stops the whole server
+  // catches an OutstationChannel.shutdown() that isn't wired, and one that stops the whole server
   @Test
   @Timeout(60)
-  void shuttingDownOneOutstationLeavesTheServerRunning() throws Exception {
+  void shuttingDownOneChannelLeavesTheServerRunning() throws Exception {
     Runtime runtime = runtime(2);
     try {
       OutstationServer server =
           OutstationServer.create(runtime, new TcpServer(endpoint(20116)), LinkErrorMode.CLOSE);
-      Outstation stopped = addOutstation(server, ushort(1024), new AddressFilter("127.0.0.2"));
-      Outstation running = addOutstation(server, ushort(1025), new AddressFilter("127.0.0.1"));
-      addBinaryInput(running);
+      Station stopped = addChannel(server, ushort(1024), new AddressFilter("127.0.0.2"));
+      Station running = addChannel(server, ushort(1025), new AddressFilter("127.0.0.1"));
+      addBinaryInput(running.outstation);
       server.bind();
 
-      stopped.shutdown();
+      stopped.channel.shutdown();
       assertParamError(
-          ParamError.ALREADY_SHUTDOWN, () -> stopped.setDecodeLevel(DecodeLevel.nothing()));
+          ParamError.ALREADY_SHUTDOWN, () -> stopped.channel.setDecodeLevel(DecodeLevel.nothing()));
 
       Connected listener = new Connected();
       MasterChannel channel = channel(runtime, endpoint(20116), listener);
@@ -430,7 +451,7 @@ class LifecycleTest {
       channel.enable();
       listener.await();
       channel.read(association, class0()).toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
-      running.setDecodeLevel(DecodeLevel.nothing());
+      running.channel.setDecodeLevel(DecodeLevel.nothing());
 
       channel.shutdown();
       server.shutdown();
@@ -448,14 +469,14 @@ class LifecycleTest {
     try {
       OutstationServer server =
           OutstationServer.create(runtime, new TcpServer(endpoint(20117)), LinkErrorMode.CLOSE);
-      addOutstation(server, OUTSTATION_ADDRESS, AddressFilter.any());
+      addChannel(server, OUTSTATION_ADDRESS, AddressFilter.any());
       server.bind();
 
       server.shutdown();
       server.shutdown();
 
       assertParamError(
-          ParamError.CONSUMED, () -> addOutstation(server, ushort(1025), AddressFilter.any()));
+          ParamError.CONSUMED, () -> addChannel(server, ushort(1025), AddressFilter.any()));
       assertParamError(ParamError.CONSUMED, server::bind);
       awaitPortReleased(20117);
     } finally {
@@ -463,19 +484,18 @@ class LifecycleTest {
     }
   }
 
-  // catches an addOutstation error path that consumes the server being configured
+  // catches an addChannel error path that consumes the server being configured
   @Test
   @Timeout(60)
-  void failedAddOutstationLeavesTheServerUsable() throws Exception {
+  void failedAddChannelLeavesTheServerUsable() throws Exception {
     Runtime runtime = runtime(2);
     try {
       OutstationServer server =
           OutstationServer.create(runtime, new TcpServer(endpoint(20118)), LinkErrorMode.CLOSE);
-      Outstation first = addOutstation(server, OUTSTATION_ADDRESS, AddressFilter.any());
-      addBinaryInput(first);
+      addBinaryInput(addChannel(server, OUTSTATION_ADDRESS, AddressFilter.any()).outstation);
       assertParamError(
           ParamError.ADDRESS_FILTER_CONFLICT,
-          () -> addOutstation(server, ushort(1025), AddressFilter.any()));
+          () -> addChannel(server, ushort(1025), AddressFilter.any()));
       server.bind();
 
       Connected listener = new Connected();
@@ -501,7 +521,7 @@ class LifecycleTest {
     try {
       OutstationServer server =
           OutstationServer.create(runtime, new TcpServer(endpoint(20120)), LinkErrorMode.CLOSE);
-      addOutstation(server, OUTSTATION_ADDRESS, AddressFilter.any());
+      addChannel(server, OUTSTATION_ADDRESS, AddressFilter.any());
 
       CompletableFuture<ParamError> fromCallback = new CompletableFuture<>();
       AtomicBoolean tried = new AtomicBoolean();
@@ -533,19 +553,19 @@ class LifecycleTest {
     }
   }
 
-  // catches a shutdown of a configuring server that leaves its outstations waiting forever
+  // catches a shutdown of a configuring server that leaves its channels waiting forever
   @Test
   @Timeout(60)
-  void shuttingDownAConfiguringServerStopsItsOutstations() throws Exception {
+  void shuttingDownAConfiguringServerStopsItsChannels() throws Exception {
     Runtime runtime = runtime(2);
     try {
       OutstationServer server =
           OutstationServer.create(runtime, new TcpServer(endpoint(20121)), LinkErrorMode.CLOSE);
-      Outstation outstation = addOutstation(server, OUTSTATION_ADDRESS, AddressFilter.any());
+      Station station = addChannel(server, OUTSTATION_ADDRESS, AddressFilter.any());
 
       server.shutdown();
 
-      awaitStopped(() -> outstation.setDecodeLevel(DecodeLevel.nothing()));
+      awaitStopped(() -> station.channel.setDecodeLevel(DecodeLevel.nothing()));
     } finally {
       runtime.shutdown();
     }
@@ -622,7 +642,7 @@ class LifecycleTest {
     }
   }
 
-  // catches an outstation disable() that needs a worker thread, or the outstation's task: here
+  // catches a channel disable() that needs a worker thread, or the channel's task: here
   // the only worker waits for the database lock that the transaction holds, so such a disable()
   // couldn't finish until the transaction ends
   @Test
@@ -639,21 +659,18 @@ class LifecycleTest {
       // without this callback
       OutstationConfig config = new OutstationConfig(OUTSTATION_ADDRESS, MASTER_ADDRESS);
       config.setSupportUnsolicited(false);
-      Outstation outstation =
-          server.startOutstation(
-              builder(config),
-              AddressFilter.any(),
-              state -> {},
-              new SmokeTest.TestOutstationApplication(),
+      Station station =
+          addChannel(
+              server,
+              config,
               new SmokeTest.TestOutstationInformation() {
                 @Override
                 public void processRequestFromIdle(RequestHeader header) {
                   requestStarted.countDown();
                 }
               },
-              new SmokeTest.TestControlHandler());
-      outstation.enable();
-      addBinaryInput(outstation);
+              AddressFilter.any());
+      addBinaryInput(station.outstation);
       server.bind();
 
       Connected listener = new Connected();
@@ -663,7 +680,7 @@ class LifecycleTest {
       listener.await();
 
       CompletableFuture<Boolean> returned = new CompletableFuture<>();
-      outstation.transaction(
+      station.outstation.transaction(
           db -> {
             // the read reaches the outstation, whose task then waits for the database lock
             channel.read(association, class0());
@@ -672,7 +689,8 @@ class LifecycleTest {
                 returned.complete(false);
                 return;
               }
-              CompletableFuture<Void> disable = CompletableFuture.runAsync(outstation::disable);
+              CompletableFuture<Void> disable =
+                  CompletableFuture.runAsync(station.channel::disable);
               disable.get(WAIT_SECONDS, TimeUnit.SECONDS);
               returned.complete(true);
             } catch (Exception e) {
@@ -698,7 +716,7 @@ class LifecycleTest {
     try {
       OutstationServer server =
           OutstationServer.create(runtime, new TcpServer(endpoint(20124)), LinkErrorMode.CLOSE);
-      addBinaryInput(addOutstation(server, OUTSTATION_ADDRESS, AddressFilter.any()));
+      addBinaryInput(addChannel(server, OUTSTATION_ADDRESS, AddressFilter.any()).outstation);
       server.bind();
 
       CountDownLatch entered = new CountDownLatch(1);

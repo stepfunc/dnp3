@@ -44,10 +44,18 @@ pub(crate) fn define(
     transport: &TransportDefinitions,
 ) -> BackTraced<()> {
     let types = OutstationTypes::define(lib, shared_def)?;
-    let outstation = define_outstation(lib, shared_def, &types)?;
+    let outstation = define_outstation(lib, &types)?;
+    let channel = define_outstation_channel(lib, shared_def)?;
     let udp_config = define_outstation_udp_config(lib, shared_def)?;
-    let builder =
-        define_outstation_builder(lib, shared_def, transport, &types, &outstation, udp_config)?;
+    let builder = define_outstation_builder(
+        lib,
+        shared_def,
+        transport,
+        &types,
+        &outstation,
+        &channel,
+        udp_config,
+    )?;
     let address_filter = define_address_filter(lib, shared_def)?;
     let tls_server_config = define_tls_server_config(lib, shared_def)?;
 
@@ -65,8 +73,8 @@ pub(crate) fn define(
         .returns(outstation_server.clone(), "The server")?
         .fails_with(shared_def.error_type.clone())?
         .doc(
-            doc("Create a TCP server for one or more outstations")
-                .details("Start its outstations with {class:outstation_server.start_outstation()}, then start accepting connections with {class:outstation_server.bind()}."),
+            doc("Create a TCP server for one or more outstation channels")
+                .details("Add its channels with {class:outstation_server.add_channel()}, then start accepting connections with {class:outstation_server.bind()}."),
         )?
         .build_static("create")?;
 
@@ -79,76 +87,59 @@ pub(crate) fn define(
         ))?
         .build()?;
 
-    let start_outstation = lib.define_method("start_outstation", outstation_server.clone())?
-        .param("builder", builder.declaration(), "The outstation; consumed")?
-        .param("filter", address_filter.declaration(), "The connections the outstation serves")?
+    let add_channel = lib.define_method("add_channel", outstation_server.clone())?
+        .param("builder", builder.declaration(), "The channel and its outstations; consumed")?
+        .param("filter", address_filter.declaration(), "The connections the channel serves; copied")?
         .param("listener", types.connection_state_listener.clone(), "Listener for the connection state")?
-        .param("application", types.outstation_application.clone(), "Outstation application callbacks")?
-        .param("information", types.outstation_information.clone(), "Outstation information callbacks")?
-        .param("control_handler", types.control_handler.clone(), "Outstation control handler")?
-        .returns(outstation.declaration(), "The running outstation")?
+        .returns(channel.declaration(), "The running channel")?
         .fails_with(shared_def.error_type.clone())?
-        .doc(doc("Start an outstation on the server")
-            .details("The outstation starts disabled. Once the server is bound with {class:outstation_server.bind()}, it serves the connections its filter matches from when {class:outstation.enable()} is called, and closes them until then.")
-            .details("Fails with {enum:param_error.address_filter_conflict} if the filter overlaps the filter of an outstation already on the server. The builder is consumed even then.")
+        .doc(doc("Start an outstation channel on the server")
+            .details("The channel starts disabled. Once the server is bound with {class:outstation_server.bind()}, it serves the connections its filter matches from when {class:outstation_channel.enable()} is called, and closes them until then. The server routes each connection by its filter alone, so the link addresses of the outstations need only be unique on their own channel.")
+            .details("Fails with {enum:param_error.address_filter_conflict} if the filter overlaps the filter of a channel already on the server. A call that fails for the filter, the server or the builder leaves the builder as it was, so it can be added again. If the server's runtime was already shut down, the call still succeeds and consumes the builder, releasing its callbacks, but the channel never runs.")
             .warning("Code that runs during this call, such as a logging callback, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
         .build()?;
 
     let bind = lib.define_method("bind", outstation_server.clone())?
         .fails_with(shared_def.error_type.clone())?
         .doc(doc("Bind the server and start accepting connections for its outstations")
-            .details("If binding fails, the server can't be used again: further calls to this method or {class:outstation_server.start_outstation()} fail with {enum:param_error.server_bind_error}. Create a new server to retry.")
+            .details("If binding fails, the server can't be used again: further calls to this method or {class:outstation_server.add_channel()} fail with {enum:param_error.server_bind_error}. Create a new server to retry.")
             .warning("Code that runs during this call, such as a logging callback, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
         .build()?;
 
     let shutdown = lib.define_method("shutdown", outstation_server.clone())?
-        .doc(doc("Shut down the server and its outstations")
-            .details("The server stops accepting connections, and each of its outstations stops once it observes the request. This method returns without waiting for them: a request in progress completes its callbacks first.")
-            .details("Afterwards, {class:outstation_server.start_outstation()} and {class:outstation_server.bind()} fail with {enum:param_error.consumed}. Calling it again does nothing.")
+        .doc(doc("Shut down the server and its channels")
+            .details("The server stops accepting connections, and each of its channels stops once it observes the request. This method returns without waiting for them: a request in progress completes its callbacks first.")
+            .details("Afterwards, {class:outstation_server.add_channel()} and {class:outstation_server.bind()} fail with {enum:param_error.consumed}. Calling it again does nothing.")
             .details("Shutting down doesn't free the object.")
             .warning("Code that runs during this call, such as a logging callback, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
         .build()?;
 
     let destructor = lib.define_destructor(
         outstation_server.clone(),
-        "Shut down the server and its outstations, then free it.",
+        "Shut down the server and its channels, then free it.",
     )?;
 
     lib.define_class(&outstation_server)?
         .static_method(create)?
         .destructor(destructor)?
         .method(set_tls)?
-        .method(start_outstation)?
+        .method(add_channel)?
         .method(bind)?
         .method(shutdown)?
-        .doc(doc("TCP server that accepts connections and routes each to an outstation by the peer's address")
-            .details("{class:outstation_server.shutdown()} stops the server and all of its outstations."))?
+        .doc(doc("TCP server that accepts connections and routes each to an outstation channel by the peer's address")
+            .details("The server keeps each of its channels running until the channel is shut down with {class:outstation_channel.shutdown()}, or the server is shut down. {class:outstation_server.shutdown()} stops the server and all of its channels."))?
         .build()?;
 
     Ok(())
 }
 
-fn define_outstation(
-    lib: &mut LibraryBuilder,
-    shared: &SharedDefinitions,
-    types: &OutstationTypes,
-) -> BackTraced<ClassHandle> {
+fn define_outstation(lib: &mut LibraryBuilder, types: &OutstationTypes) -> BackTraced<ClassHandle> {
     let outstation = lib.declare_class("outstation")?;
 
     let destructor = lib.define_destructor(
         outstation.clone(),
-        doc("Free the outstation.").warning("An outstation started on a TCP client, serial port or UDP socket stops when it is destroyed. An outstation started on an {class:outstation_server} keeps running until it is shut down with {class:outstation.shutdown()} or the server is shut down with {class:outstation_server.shutdown()}.")
+        doc("Free the outstation's handle").details("Its channel stops only if this was the last of the channel's objects, and no server holds the channel: see {class:outstation_channel}."),
     )?;
-
-    let shutdown = lib
-        .define_method("shutdown", outstation.clone())?
-        .doc(
-            doc("Shut down the outstation")
-                .details("A request in progress completes its callbacks, then the session ends. Later calls that need the outstation fail with a shutdown error, except {class:outstation.enable()} and {class:outstation.disable()}, which do nothing. Calling it again does nothing.")
-                .details("An outstation on an {class:outstation_server} stops while the server and its other outstations keep running.")
-                .details("Shutting down doesn't free the object."),
-        )?
-        .build()?;
 
     let execute_transaction = lib
         .define_method("transaction", outstation.clone())?
@@ -158,47 +149,83 @@ fn define_outstation(
             "Interface on which to execute the transaction",
         )?
         .doc(
-            doc("Acquire a mutex on the underlying database and apply a set of changes as a transaction")
+            doc("Acquire a mutex on the outstation's database and apply a set of changes as a transaction")
+                .details("Works before the channel starts, which is where the points are added so they exist before any master can read them, while it runs, and after it shuts down, when nothing transmits the changes.")
                 .warning("Do not shut down the {class:runtime} from inside the callback: the runtime's tasks may be waiting for the database lock that the transaction holds."),
-        )?
-        .build()?;
-
-    let set_decode_level = lib
-        .define_method("set_decode_level", outstation.clone())?
-        .param("level", shared.decode_level.clone(), "Decode log")?
-        .fails_with(shared.error_type.clone())?
-        .doc("Set decoding log level")?
-        .build()?;
-
-    let enable = lib
-        .define_method("enable", outstation.clone())?
-        .doc(
-            doc("Enable communications")
-                .details("An outstation starts disabled, whatever it runs on. Once enabled, it connects, opens its port or socket, or serves the connections its server accepts for it, until it is disabled or shut down. The call never waits, and does nothing if the outstation is enabled already or was shut down."),
-        )?
-        .build()?;
-
-    let disable = lib
-        .define_method("disable", outstation.clone())?
-        .doc(
-            doc("Disable communications")
-                .details("Ends whatever the outstation is doing: a session, a connection attempt, or the wait before the next one. A callback that is running completes first. An outstation on a server closes the connections it is handed while disabled. The call never waits, and does nothing if the outstation is disabled already or was shut down.")
-                .details("Disabling and then enabling always ends the session. Enabling and then disabling before the outstation has started anything starts nothing."),
         )?
         .build()?;
 
     let outstation = lib
         .define_class(&outstation)?
         .destructor(destructor)?
-        .method(shutdown)?
-        .method(enable)?
-        .method(disable)?
         .method(execute_transaction)?
-        .method(set_decode_level)?
-        .doc(doc("A running outstation").details("Start one with {class:outstation_builder} or {class:outstation_server.start_outstation()}. Use it to change the outstation's database and control it."))?
+        .doc(doc("One outstation of a channel: its database").details("{class:outstation_builder.add_outstation()} returns it. It keeps its channel running, as {class:outstation_channel} does."))?
         .build()?;
 
     Ok(outstation)
+}
+
+fn define_outstation_channel(
+    lib: &mut LibraryBuilder,
+    shared: &SharedDefinitions,
+) -> BackTraced<ClassHandle> {
+    let channel = lib.declare_class("outstation_channel")?;
+
+    let destructor = lib.define_destructor(
+        channel.clone(),
+        doc("Free the channel's handle").details("This doesn't shut the channel down: it stops only if this was the last of the channel's objects, and no server holds it."),
+    )?;
+
+    let shutdown = lib
+        .define_method("shutdown", channel.clone())?
+        .doc(
+            doc("Shut down the channel and all of its outstations")
+                .details("A request in progress completes its callbacks, then the session ends. Later calls to {class:outstation_channel.set_decode_level()} fail with {enum:param_error.already_shutdown}, {class:outstation_channel.enable()} and {class:outstation_channel.disable()} do nothing, and {class:outstation.transaction()} still changes a database, but nothing transmits the change. Calling it again does nothing.")
+                .details("A channel on an {class:outstation_server} stops while the server and its other channels keep running.")
+                .details("Shutting down doesn't free the object."),
+        )?
+        .build()?;
+
+    let set_decode_level = lib
+        .define_method("set_decode_level", channel.clone())?
+        .param("level", shared.decode_level.clone(), "Decode log")?
+        .fails_with(shared.error_type.clone())?
+        .doc("Set decoding log level")?
+        .build()?;
+
+    let enable = lib
+        .define_method("enable", channel.clone())?
+        .doc(
+            doc("Enable communications for all of the channel's outstations")
+                .details("A channel starts disabled, whatever it runs on. Once enabled, it connects, opens its port or socket, or serves the connections its server accepts for it, until it is disabled or shut down. The call never waits, and does nothing if the channel is enabled already or was shut down."),
+        )?
+        .build()?;
+
+    let disable = lib
+        .define_method("disable", channel.clone())?
+        .doc(
+            doc("Disable communications for all of the channel's outstations")
+                .details("Ends whatever the channel is doing: a session, a connection attempt, or the wait before the next one. A callback that is running completes first. A channel on a server closes the connections it is handed while disabled. The call never waits, and does nothing if the channel is disabled already or was shut down.")
+                .details("Disabling and then enabling always ends the session. Enabling and then disabling before the channel has started anything starts nothing."),
+        )?
+        .build()?;
+
+    let channel = lib
+        .define_class(&channel)?
+        .destructor(destructor)?
+        .method(shutdown)?
+        .method(enable)?
+        .method(disable)?
+        .method(set_decode_level)?
+        .doc(
+            doc("A running outstation channel: one connection, serial port or socket, shared by one or more outstations")
+                .details("Starting an {class:outstation_builder}, or adding it to an {class:outstation_server}, returns it. It controls the whole channel: enabling, disabling or shutting it down acts on all of its outstations.")
+                .details("A channel runs until it is shut down with {class:outstation_channel.shutdown()}, or until this object and every {class:outstation} of the channel are destroyed. A server also holds its channels, until it is shut down. Keep this object or one of the outstations for as long as the channel should run, and call {class:outstation_channel.shutdown()} to stop it at a known time.")
+                .details("Safe to use from any thread."),
+        )?
+        .build()?;
+
+    Ok(channel)
 }
 
 fn define_outstation_builder(
@@ -207,33 +234,26 @@ fn define_outstation_builder(
     transport: &TransportDefinitions,
     types: &OutstationTypes,
     outstation: &ClassHandle,
+    channel: &ClassHandle,
     udp_config: ClassHandle,
 ) -> BackTraced<ClassHandle> {
     let builder = lib.declare_class("outstation_builder")?;
 
     let constructor = lib
         .define_constructor(builder.clone())?
-        .param(
-            "config",
-            types.outstation_config.declaration(),
-            "Configuration of the outstation; copied",
-        )?
-        .param(
-            "database",
-            types.database_config.declaration(),
-            "Configuration of its database; copied",
-        )?
-        .fails_with(shared.error_type.clone())?
-        .doc("Create an outstation with an empty database, not yet started")?
+        .doc("Create a builder of a channel with default settings and no outstations")?
         .build()?;
 
-    let destructor = lib.define_destructor(builder.clone(), "Destroy the builder")?;
+    let destructor = lib.define_destructor(
+        builder.clone(),
+        doc("Destroy the builder").details("Destroying a builder that was not started releases the callbacks of its outstations and its reference to each of their databases. Their {class:outstation} objects stay valid and keep their databases, but nothing serves them."),
+    )?;
 
     let set_decode_level = lib
         .define_method("set_decode_level", builder.clone())?
         .param("value", shared.decode_level.clone(), "Decode level")?
         .fails_with(shared.error_type.clone())?
-        .doc("Set the initial decode level, which {class:outstation.set_decode_level()} changes later (default: nothing)")?
+        .doc("Set the initial decode level, which {class:outstation_channel.set_decode_level()} changes later (default: nothing)")?
         .build()?;
 
     let set_write_timeout = lib
@@ -244,21 +264,61 @@ fn define_outstation_builder(
             "Timeout, from 1 millisecond to 1 hour",
         )?
         .fails_with(shared.error_type.clone())?
-        .doc(doc("Set how long the outstation waits for one write to its channel to complete (default: 30 seconds)").details("A write takes this long only when the master has stopped reading, or a serial line has stalled. It then fails, which ends the session as any I/O failure does, and the outstation retries as it does after one."))?
+        .doc(doc("Set how long the channel waits for one write to complete (default: 30 seconds)").details("A write takes this long only when the master has stopped reading, or a serial line has stalled. It then fails, which ends the session as any I/O failure does, and the channel retries as it does after one."))?
         .build()?;
 
-    let database = lib
-        .define_method("database", builder.clone())?
+    let set_rx_buffer_size = lib
+        .define_method("set_rx_buffer_size", builder.clone())?
+        .param("value", Primitive::U16, "Size in bytes, at least 249")?
+        .fails_with(shared.error_type.clone())?
+        .doc("Set the size of the buffer of received requests, which the channel's outstations share (default: 2048)")?
+        .build()?;
+
+    let set_keep_alive = lib
+        .define_method("set_keep_alive", builder.clone())?
         .param(
-            "callback",
-            types.database_transaction.clone(),
-            "Changes the database, such as to add its points",
+            "value",
+            DurationType::Milliseconds,
+            "Period, zero turns keep-alives off",
         )?
         .fails_with(shared.error_type.clone())?
+        .doc(doc("Set the period of inactivity before a REQUEST_LINK_STATUS is sent to the master (default: 60 seconds)").details("The first outstation added to the channel sends it, from its address. There is no maximum."))?
+        .build()?;
+
+    let add_outstation = lib
+        .define_method("add_outstation", builder.clone())?
+        .param(
+            "config",
+            types.outstation_config.declaration(),
+            "Configuration of the outstation; copied",
+        )?
+        .param(
+            "database",
+            types.database_config.declaration(),
+            "Configuration of its database; copied",
+        )?
+        .param(
+            "application",
+            types.outstation_application.clone(),
+            "Outstation application callbacks",
+        )?
+        .param(
+            "information",
+            types.outstation_information.clone(),
+            "Outstation information callbacks",
+        )?
+        .param(
+            "control_handler",
+            types.control_handler.clone(),
+            "Outstation control handler",
+        )?
+        .returns(outstation.declaration(), "The outstation, whose database is empty")?
+        .fails_with(shared.error_type.clone())?
         .doc(
-            doc("Change the outstation's database before it starts")
-                .details("Add the points here, so they exist before any master can read them.")
-                .warning("The callback must not call or destroy this builder: a call fails with {enum:param_error.consumed} while the callback runs."),
+            doc("Add an outstation, with an empty database, to the channel")
+                .details("Add the outstation's points with {class:outstation.transaction()} before the channel starts, so they exist before any master can read them.")
+                .details("The outstations are fixed once the channel starts. The order they are added in matters: the first sends the channel's keep-alive, the first that responds to the self address answers it, and broadcasts go to the outstations in the order added. The callbacks of all the outstations on a channel run one at a time.")
+                .details("Fails with {enum:param_error.outstation_duplicate_address} if the channel already has an outstation with the same link address. The builder and the outstations already added are unchanged, and the callbacks passed are released."),
         )?
         .build()?;
 
@@ -272,39 +332,26 @@ fn define_outstation_builder(
             .param(
                 "runtime",
                 shared.runtime_class.clone(),
-                "Runtime on which to run the outstation",
+                "Runtime on which to run the channel",
             )?
             .param(param, ty, param_doc)?
-            .param(
-                "application",
-                types.outstation_application.clone(),
-                "Outstation application callbacks",
-            )?
-            .param(
-                "information",
-                types.outstation_information.clone(),
-                "Outstation information callbacks",
-            )?
-            .param(
-                "control_handler",
-                types.control_handler.clone(),
-                "Outstation control handler",
-            )?
-            .returns(outstation.declaration(), "The running outstation")?
+            .returns(channel.declaration(), "The running channel")?
             .fails_with(shared.error_type.clone())?
-            .doc(docs.details("The builder and the connection are consumed."))?
+            .doc(docs.details(
+                "The builder and the connection are consumed. A call that fails consumes neither.",
+            ))?
             .build()
     };
 
     let start_tcp_client = start(lib, "start_tcp_client", "client", transport.tcp_client.declaration(), "TCP or TLS client to connect with",
-        doc("Start an outstation that connects to a master over TCP, or TLS if the client is configured for it"))?;
+        doc("Start a channel that connects to a master over TCP, or TLS if the client is configured for it"))?;
     let start_serial = start(
         lib,
         "start_serial",
         "port",
         transport.serial_port.declaration(),
         "Serial port to open",
-        doc("Start an outstation on a serial port")
+        doc("Start a channel on a serial port")
             .details("The port is opened in the background, and reopened after it fails."),
     )?;
     let start_udp = start(
@@ -313,7 +360,7 @@ fn define_outstation_builder(
         "config",
         udp_config.declaration(),
         "UDP socket to bind",
-        doc("Start an outstation that communicates over UDP").details(
+        doc("Start a channel that communicates over UDP").details(
             "The socket is bound in the background, and binding is retried after a failure.",
         ),
     )?;
@@ -324,14 +371,17 @@ fn define_outstation_builder(
         .destructor(destructor)?
         .method(set_decode_level)?
         .method(set_write_timeout)?
-        .method(database)?
+        .method(set_rx_buffer_size)?
+        .method(set_keep_alive)?
+        .method(add_outstation)?
         .method(start_tcp_client)?
         .method(start_serial)?
         .method(start_udp)?
         .doc(
-            doc("An outstation and its database, not yet started")
-                .details("Starting it, with a start method or {class:outstation_server.start_outstation()}, consumes it: afterwards its methods fail with {enum:param_error.consumed}, and it must still be destroyed.")
-                .details("However it is started, the outstation starts disabled: call {class:outstation.enable()} to let it communicate.")
+            doc("An outstation channel being built: its settings and its outstations, each with its own link address, database and callbacks, sharing one connection to their master")
+                .details("The channel's settings can be set until it starts, before or after its outstations are added.")
+                .details("Starting it, with a start method or {class:outstation_server.add_channel()}, consumes it: afterwards its methods fail with {enum:param_error.consumed}, and it must still be destroyed.")
+                .details("However it is started, the channel starts disabled: call {class:outstation_channel.enable()} to let it communicate.")
                 .details("Not safe to use from more than one thread at a time."),
         )?
         .build()?;
@@ -397,7 +447,7 @@ fn define_outstation_udp_config(
         .method(set_retry)?
         .doc(
             doc("The UDP socket of an outstation")
-                .details("Starting an outstation on it consumes it: afterwards its methods fail with {enum:param_error.consumed}, and it must still be destroyed.")
+                .details("Starting a channel on it consumes it: afterwards its methods fail with {enum:param_error.consumed}, and it must still be destroyed.")
                 .details("Not safe to use from more than one thread at a time."),
         )?
         .build()?;
@@ -530,13 +580,6 @@ fn define_outstation_config(
         "Size in bytes, at least 249",
         doc("Set the size of the buffer of unsolicited responses (default: 2048)"),
     )?;
-    let set_rx_buffer_size = setter(
-        lib,
-        "set_rx_buffer_size",
-        Primitive::U16.into(),
-        "Size in bytes, at least 249",
-        doc("Set the size of the buffer of received requests (default: 2048)"),
-    )?;
     let set_confirm_timeout = setter(lib, "set_confirm_timeout", DurationType::Milliseconds.into(), "Timeout", doc("Set the timeout for confirmations of solicited and unsolicited responses (default: 5 seconds)"))?;
     let set_select_timeout = setter(lib, "set_select_timeout", DurationType::Milliseconds.into(), "Timeout", doc("Set the time after which an OPERATE that matches a SELECT fails with a timeout (default: 5 seconds)"))?;
     let set_respond_to_self_address = setter(lib, "set_respond_to_self_address", Primitive::Bool.into(), "Whether to respond", doc("Set whether the outstation responds to requests sent to the self address (default: false)"))?;
@@ -557,7 +600,6 @@ fn define_outstation_config(
         doc("Set the number of non-regenerated unsolicited retries (default: no limit)"),
     )?;
     let set_unsolicited_retry_delay = setter(lib, "set_unsolicited_retry_delay", DurationType::Milliseconds.into(), "Delay", doc("Set how long to wait after a failed series of unsolicited responses before starting another (default: 5 seconds)"))?;
-    let set_keep_alive = setter(lib, "set_keep_alive", DurationType::Milliseconds.into(), "Period, zero turns keep-alives off", doc("Set the period of inactivity before a REQUEST_LINK_STATUS is sent to the master (default: 60 seconds)").details("There is no maximum."))?;
     let set_max_controls_per_request = setter(
         lib,
         "set_max_controls_per_request",
@@ -574,7 +616,6 @@ fn define_outstation_config(
         .destructor(destructor)?
         .method(set_solicited_buffer_size)?
         .method(set_unsolicited_buffer_size)?
-        .method(set_rx_buffer_size)?
         .method(set_confirm_timeout)?
         .method(set_select_timeout)?
         .method(set_respond_to_self_address)?
@@ -583,10 +624,9 @@ fn define_outstation_config(
         .method(set_respond_to_any_master)?
         .method(set_max_unsolicited_retries)?
         .method(set_unsolicited_retry_delay)?
-        .method(set_keep_alive)?
         .method(set_max_controls_per_request)?
         .method(set_parse_zero_length_strings)?
-        .doc(doc("Configuration of an outstation, independent of its database and connection").details("Creating an {class:outstation_builder} copies it, so it can be reused or destroyed afterwards. Not safe to use from more than one thread at a time."))?
+        .doc(doc("Configuration of one outstation, independent of its database and of the channel it is on").details("{class:outstation_builder.add_outstation()} copies it, so it can be reused or destroyed afterwards. Not safe to use from more than one thread at a time."))?
         .build()?;
 
     Ok(config)
@@ -637,7 +677,7 @@ fn define_database_config(
         .destructor(destructor)?
         .method(set_class_zero)?
         .method(set_max_read_selection)?
-        .doc(doc("How an outstation's database buffers events, which points it reports in class 0, and how many headers a READ may select").details("Creating an {class:outstation_builder} copies it, so it can be reused or destroyed afterwards. Not safe to use from more than one thread at a time."))?
+        .doc(doc("How an outstation's database buffers events, which points it reports in class 0, and how many headers a READ may select").details("{class:outstation_builder.add_outstation()} copies it, so it can be reused or destroyed afterwards. Not safe to use from more than one thread at a time."))?
         .build()?;
 
     Ok(config)
@@ -1117,7 +1157,7 @@ fn define_outstation_application(
         .returns_nothing_by_default()?
         .end_callback()?
         // event cleared
-        .begin_callback("event_cleared", doc("Called when an event is cleared from the buffer due to master acknowledgement"))?
+        .begin_callback("event_cleared", doc("Called when an event is cleared from the buffer due to master acknowledgement").warning("This runs with the outstation's database locked: it must not call {class:outstation.transaction()} on the same outstation, which would block the channel and every outstation on it."))?
         .param("id", Primitive::U64, "Unique identifier previously assigned to the event by the database in an update method")?
         .returns_nothing_by_default()?
         .end_callback()?
@@ -1403,7 +1443,7 @@ fn define_connection_state_listener(lib: &mut LibraryBuilder) -> BackTraced<Asyn
         .define_enum("connection_state")?
         .push("connected", "Connected to the master")?
         .push("disconnected", "Disconnected from the master")?
-        .doc("Connection state of an outstation on a TCP or TLS server")?
+        .doc("Connection state of an outstation channel on a TCP or TLS server")?
         .build()?;
 
     let listener = lib
@@ -1458,8 +1498,8 @@ fn define_address_filter(
         .static_method(address_filter_any_fn)?
         .method(add)?
         .doc(
-            doc("Filters connecting client by their IP address to associate a connecting master with an outstation on the server")
-                .details("Address filters must be DISJOINT, i.e. two filters cannot accept the same IP address. The {class:outstation_server.start_outstation()} method will fail if the filter conflicts with the filter of an outstation already on the server.")
+            doc("Filters connecting clients by their IP address to associate a connecting master with an outstation channel on the server")
+                .details("Address filters must be DISJOINT, i.e. two filters cannot accept the same IP address. The {class:outstation_server.add_channel()} method will fail if the filter conflicts with the filter of a channel already on the server.")
                 .details("Not safe to use from more than one thread at a time.")
         )?
         .build()?;

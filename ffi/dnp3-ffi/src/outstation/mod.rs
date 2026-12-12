@@ -12,8 +12,8 @@ use dnp3::app::{BufferSize, BufferSizeError, Listener, MaybeAsync, Period, Timeo
 use dnp3::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
 use dnp3::outstation::database::{ClassZeroConfig, DatabaseConfig, EventBufferConfig};
 use dnp3::outstation::{
-    ConnectionState, OutstationBuilder, OutstationChannel, OutstationChannelConfig,
-    OutstationConfig, OutstationHandle, OutstationTask,
+    ConnectionState, OutstationBuilder, OutstationChannel as ChannelHandle,
+    OutstationChannelConfig, OutstationConfig, OutstationError, OutstationHandle, OutstationTask,
 };
 #[cfg(feature = "enable-tls")]
 use dnp3::tcp::tls::TlsServerConfig;
@@ -65,7 +65,7 @@ impl OutstationServerState {
     }
 }
 
-/// Calls on one server are serialized: `add_outstation` and `bind` hold the lock for their whole
+/// Calls on one server are serialized: `add_channel` and `bind` hold the lock for their whole
 /// call, `shutdown` only for its state transition
 pub struct OutstationServer {
     runtime: RuntimeHandle,
@@ -89,58 +89,34 @@ impl OutstationServer {
     }
 }
 
-/// What a binding's `outstation_config` holds: the outstation's settings, and those of the channel
-/// of one it runs on, which its receive buffer and keep-alive setters set, since a configuration
-/// can be copied into several builders
-#[derive(Copy, Clone)]
-pub struct OutstationSettings {
-    outstation: OutstationConfig,
-    channel: OutstationChannelConfig,
+/// What a binding's `outstation_builder` holds: the builder of a channel, and the handle that
+/// controls the channel, which starting the builder returns
+pub struct ChannelBuilder {
+    builder: OutstationBuilder<adapters::Application>,
+    channel: ChannelHandle,
 }
 
-/// What a binding's `outstation_builder` holds: copies of its configurations, and its database,
-/// which `database` changes at once. Starting it builds a channel of this one outstation
-pub struct ChannelOfOne {
-    settings: OutstationSettings,
-    database: Database,
-}
+impl ChannelBuilder {
+    fn new() -> Self {
+        let (builder, channel) = OutstationBuilder::new(OutstationChannelConfig::default());
+        Self { builder, channel }
+    }
 
-impl ChannelOfOne {
-    /// The builder of a channel of this one outstation, whose application adapter calls
-    /// `application`, `information` and `control_handler`, with the channel and the outstation's
-    /// handle
-    fn into_builder(
-        self,
-        application: ffi::OutstationApplication,
-        information: ffi::OutstationInformation,
-        control_handler: ffi::ControlHandler,
-    ) -> Result<
-        (
-            OutstationBuilder<adapters::Application>,
-            OutstationChannel,
-            OutstationHandle,
-        ),
-        ffi::ParamError,
-    > {
-        let (mut builder, channel) = OutstationBuilder::new(self.settings.channel);
-        let handle = dnp3::ffi::add_outstation(
-            &mut builder,
-            self.settings.outstation,
-            self.database,
-            |database| {
-                adapters::Application::new(application, information, control_handler, database)
-            },
-        )
-        // unreachable: the only error is a duplicate address, and the channel has no other
-        // outstation
-        .map_err(|_| ffi::ParamError::AssociationDuplicateAddress)?;
-        Ok((builder, channel, handle))
+    /// Replace the channel's settings with what `change` makes of them
+    fn update_config<F: FnOnce(OutstationChannelConfig) -> OutstationChannelConfig>(
+        &mut self,
+        change: F,
+    ) {
+        dnp3::ffi::update_channel_config(&mut self.builder, change)
     }
 }
 
-pub struct Outstation {
-    channel: OutstationChannel,
-    handle: OutstationHandle,
+/// One outstation of a channel: the handle to its database, which keeps the channel running
+pub type Outstation = OutstationHandle;
+
+/// Control of a running channel, and the runtime its decode level is set on
+pub struct OutstationChannel {
+    channel: ChannelHandle,
     runtime: RuntimeHandle,
 }
 
@@ -168,7 +144,7 @@ pub unsafe fn outstation_server_shutdown(server: *mut OutstationServer) {
     if let Some(server) = server.as_ref() {
         // the lock covers only the transition, so dropping what was taken happens outside it
         let taken = std::mem::replace(&mut *server.state(), OutstationServerState::Shutdown);
-        // dropping a configuring server or a running server's handle stops its outstations
+        // dropping a configuring server or a running server's handle stops its channels
         drop(taken);
     }
 }
@@ -242,15 +218,12 @@ fn tls_server_config(config: ffi::TlsServerConfig) -> Result<TlsServerConfig, ff
     Ok(config)
 }
 
-pub unsafe fn outstation_server_start_outstation(
+pub unsafe fn outstation_server_add_channel(
     server: *mut OutstationServer,
     builder: *mut crate::OutstationBuilder,
     filter: *mut AddressFilter,
     listener: ffi::ConnectionStateListener,
-    application: ffi::OutstationApplication,
-    information: ffi::OutstationInformation,
-    control_handler: ffi::ControlHandler,
-) -> Result<*mut Outstation, ffi::ParamError> {
+) -> Result<*mut OutstationChannel, ffi::ParamError> {
     let server = server.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let mut state = server.state();
     let configuring = state.configuring()?;
@@ -258,16 +231,17 @@ pub unsafe fn outstation_server_start_outstation(
         .as_ref()
         .ok_or(ffi::ParamError::NullParameter)?
         .into();
-    let builder = Slot::take_from(builder)?;
-    // refused while the callbacks are still parameters, which drop after `state` releases the lock
+    let builder = Slot::get(builder)?;
+    // refused before the builder is taken, so it can be added again, and while the listener is
+    // still a parameter, which drops after `state` releases the lock
     dnp3::ffi::check_filter(configuring, &filter)?;
-    let (builder, channel, handle) =
-        builder.into_builder(application, information, control_handler)?;
+    let ChannelBuilder { builder, channel } = builder.take()?;
 
+    // can't fail: the filter was checked under the same lock
     let task = configuring.add_channel(builder, filter, Box::new(listener))?;
     // a runtime that can't take the task drops it, and the callbacks with it, outside the lock
     drop(state);
-    spawn_outstation(&server.runtime, channel, handle, task)
+    spawn_channel(&server.runtime, channel, task)
 }
 
 pub unsafe fn outstation_server_bind(server: *mut OutstationServer) -> Result<(), ffi::ParamError> {
@@ -295,68 +269,67 @@ pub unsafe fn outstation_destroy(outstation: *mut Outstation) {
     }
 }
 
-pub unsafe fn outstation_shutdown(outstation: *mut Outstation) {
-    if let Some(outstation) = outstation.as_ref() {
-        outstation.channel.shutdown();
-    }
-}
-
 pub(crate) unsafe fn outstation_transaction(
     outstation: *mut Outstation,
     callback: ffi::DatabaseTransaction,
 ) {
     if let Some(outstation) = outstation.as_ref() {
-        outstation.handle.transaction(|database| {
+        outstation.transaction(|database| {
             callback.execute(database as *mut _);
         });
     }
 }
 
-pub unsafe fn outstation_set_decode_level(
-    outstation: *mut Outstation,
+pub unsafe fn outstation_channel_destroy(channel: *mut OutstationChannel) {
+    if !channel.is_null() {
+        drop(Box::from_raw(channel));
+    }
+}
+
+pub unsafe fn outstation_channel_shutdown(channel: *mut OutstationChannel) {
+    if let Some(channel) = channel.as_ref() {
+        channel.channel.shutdown();
+    }
+}
+
+pub unsafe fn outstation_channel_set_decode_level(
+    channel: *mut OutstationChannel,
     level: ffi::DecodeLevel,
 ) -> Result<(), ffi::ParamError> {
-    let outstation = outstation.as_ref().ok_or(ffi::ParamError::NullParameter)?;
-    outstation
+    let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
+    channel
         .runtime
-        .block_on(outstation.channel.set_decode_level(level.into()))??;
+        .block_on(channel.channel.set_decode_level(level.into()))??;
     Ok(())
 }
 
-pub unsafe fn outstation_enable(outstation: *mut crate::Outstation) {
-    if let Some(outstation) = outstation.as_ref() {
-        outstation.channel.enable();
+pub unsafe fn outstation_channel_enable(channel: *mut OutstationChannel) {
+    if let Some(channel) = channel.as_ref() {
+        channel.channel.enable();
     }
 }
 
-pub unsafe fn outstation_disable(outstation: *mut crate::Outstation) {
-    if let Some(outstation) = outstation.as_ref() {
-        outstation.channel.disable();
+pub unsafe fn outstation_channel_disable(channel: *mut OutstationChannel) {
+    if let Some(channel) = channel.as_ref() {
+        channel.channel.disable();
     }
 }
 
-/// Spawn the `task` of the channel of one outstation, whose handle is `handle`
-fn spawn_outstation(
+/// Spawn the `task` of the channel `channel` controls
+fn spawn_channel(
     runtime: &RuntimeHandle,
-    channel: OutstationChannel,
-    handle: OutstationHandle,
+    channel: ChannelHandle,
     task: OutstationTask<adapters::Application>,
-) -> Result<*mut Outstation, ffi::ParamError> {
+) -> Result<*mut OutstationChannel, ffi::ParamError> {
     runtime.spawn(task.run())?;
-    Ok(Box::into_raw(Box::new(Outstation {
+    Ok(Box::into_raw(Box::new(OutstationChannel {
         channel,
-        handle,
         runtime: runtime.clone(),
     })))
 }
 
-pub(crate) unsafe fn outstation_builder_create(
-    config: *mut crate::OutstationConfig,
-    database: *mut crate::DatabaseConfig,
-) -> Result<*mut crate::OutstationBuilder, ffi::ParamError> {
-    let settings = Config::copy(config)?;
-    let database = Database::new(Config::copy(database)?);
-    Ok(Slot::create(ChannelOfOne { settings, database }))
+pub(crate) unsafe fn outstation_builder_create() -> *mut crate::OutstationBuilder {
+    Slot::create(ChannelBuilder::new())
 }
 
 pub(crate) unsafe fn outstation_builder_destroy(instance: *mut crate::OutstationBuilder) {
@@ -368,37 +341,61 @@ pub(crate) unsafe fn outstation_builder_set_decode_level(
     value: ffi::DecodeLevel,
 ) -> Result<(), ffi::ParamError> {
     let value = value.into();
-    Slot::update(instance, |x| ChannelOfOne {
-        settings: OutstationSettings {
-            channel: x.settings.channel.decode_level(value),
-            ..x.settings
-        },
-        ..x
-    })
+    Slot::with(instance, |x| x.update_config(|c| c.decode_level(value)))
 }
 
 pub(crate) unsafe fn outstation_builder_set_write_timeout(
     instance: *mut crate::OutstationBuilder,
     value: Duration,
 ) -> Result<(), ffi::ParamError> {
-    let timeout = Timeout::from_duration(value)?;
-    Slot::update(instance, |x| ChannelOfOne {
-        settings: OutstationSettings {
-            channel: x.settings.channel.write_timeout(timeout),
-            ..x.settings
-        },
-        ..x
-    })
+    // a consumed builder reports that before a bad value does
+    Slot::with(instance, |x| {
+        let timeout = Timeout::from_duration(value)?;
+        x.update_config(|c| c.write_timeout(timeout));
+        Ok(())
+    })?
 }
 
-pub(crate) unsafe fn outstation_builder_database(
+pub(crate) unsafe fn outstation_builder_set_rx_buffer_size(
     instance: *mut crate::OutstationBuilder,
-    callback: ffi::DatabaseTransaction,
+    value: u16,
 ) -> Result<(), ffi::ParamError> {
-    Slot::update(instance, |mut x| {
-        callback.execute(&mut x.database as *mut _);
-        x
-    })
+    // a consumed builder reports that before a bad value does
+    Slot::with(instance, |x| {
+        let size = BufferSize::new(value.into())?;
+        x.update_config(|c| c.rx_buffer_size(size));
+        Ok(())
+    })?
+}
+
+pub(crate) unsafe fn outstation_builder_set_keep_alive(
+    instance: *mut crate::OutstationBuilder,
+    value: Duration,
+) -> Result<(), ffi::ParamError> {
+    let keep_alive = crate::keep_alive(value);
+    Slot::with(instance, |x| x.update_config(|c| c.keep_alive(keep_alive)))
+}
+
+pub(crate) unsafe fn outstation_builder_add_outstation(
+    instance: *mut crate::OutstationBuilder,
+    config: *mut crate::OutstationConfig,
+    database: *mut crate::DatabaseConfig,
+    application: ffi::OutstationApplication,
+    information: ffi::OutstationInformation,
+    control_handler: ffi::ControlHandler,
+) -> Result<*mut Outstation, ffi::ParamError> {
+    // the builder is checked first, so a consumed one reports that before a bad argument does.
+    // It is out of its class while the callbacks of a refused outstation drop, which runs foreign
+    // code
+    let handle = Slot::with(instance, |x| {
+        let config = Config::copy(config)?;
+        let database = Database::new(Config::copy(database)?);
+        let handle = dnp3::ffi::add_outstation(&mut x.builder, config, database, |database| {
+            adapters::Application::new(application, information, control_handler, database)
+        })?;
+        Ok::<_, ffi::ParamError>(handle)
+    })??;
+    Ok(Box::into_raw(Box::new(handle)))
 }
 
 /// The runtime, the builder and the transport, each checked before any is taken, so a call that
@@ -407,7 +404,7 @@ unsafe fn start_parts<T>(
     runtime: *mut Runtime,
     builder: *mut crate::OutstationBuilder,
     transport: *mut Slot<T>,
-) -> Result<(RuntimeHandle, ChannelOfOne, T), ffi::ParamError> {
+) -> Result<(RuntimeHandle, ChannelBuilder, T), ffi::ParamError> {
     let runtime = crate::runtime_handle(runtime)?;
     let builder = Slot::get(builder)?;
     let transport = Slot::get(transport)?;
@@ -418,14 +415,10 @@ pub(crate) unsafe fn outstation_builder_start_tcp_client(
     instance: *mut crate::OutstationBuilder,
     runtime: *mut Runtime,
     client: *mut crate::TcpClient,
-    application: ffi::OutstationApplication,
-    information: ffi::OutstationInformation,
-    control_handler: ffi::ControlHandler,
-) -> Result<*mut Outstation, ffi::ParamError> {
-    let (runtime, builder, client) = start_parts(runtime, instance, client)?;
-    let (builder, channel, handle) =
-        builder.into_builder(application, information, control_handler)?;
-    spawn_outstation(&runtime, channel, handle, builder.tcp_client(client))
+) -> Result<*mut OutstationChannel, ffi::ParamError> {
+    let (runtime, ChannelBuilder { builder, channel }, client) =
+        start_parts(runtime, instance, client)?;
+    spawn_channel(&runtime, channel, builder.tcp_client(client))
 }
 
 #[cfg(feature = "serial")]
@@ -433,14 +426,10 @@ pub(crate) unsafe fn outstation_builder_start_serial(
     instance: *mut crate::OutstationBuilder,
     runtime: *mut Runtime,
     port: *mut crate::SerialPort,
-    application: ffi::OutstationApplication,
-    information: ffi::OutstationInformation,
-    control_handler: ffi::ControlHandler,
-) -> Result<*mut Outstation, ffi::ParamError> {
-    let (runtime, builder, port) = start_parts(runtime, instance, port)?;
-    let (builder, channel, handle) =
-        builder.into_builder(application, information, control_handler)?;
-    spawn_outstation(&runtime, channel, handle, builder.serial(port))
+) -> Result<*mut OutstationChannel, ffi::ParamError> {
+    let (runtime, ChannelBuilder { builder, channel }, port) =
+        start_parts(runtime, instance, port)?;
+    spawn_channel(&runtime, channel, builder.serial(port))
 }
 
 #[cfg(not(feature = "serial"))]
@@ -448,10 +437,7 @@ pub(crate) unsafe fn outstation_builder_start_serial(
     _instance: *mut crate::OutstationBuilder,
     _runtime: *mut Runtime,
     _port: *mut crate::SerialPort,
-    _application: ffi::OutstationApplication,
-    _information: ffi::OutstationInformation,
-    _control_handler: ffi::ControlHandler,
-) -> Result<*mut Outstation, ffi::ParamError> {
+) -> Result<*mut OutstationChannel, ffi::ParamError> {
     Err(ffi::ParamError::NoSupport)
 }
 
@@ -459,14 +445,10 @@ pub(crate) unsafe fn outstation_builder_start_udp(
     instance: *mut crate::OutstationBuilder,
     runtime: *mut Runtime,
     config: *mut crate::OutstationUdpConfig,
-    application: ffi::OutstationApplication,
-    information: ffi::OutstationInformation,
-    control_handler: ffi::ControlHandler,
-) -> Result<*mut Outstation, ffi::ParamError> {
-    let (runtime, builder, config) = start_parts(runtime, instance, config)?;
-    let (builder, channel, handle) =
-        builder.into_builder(application, information, control_handler)?;
-    spawn_outstation(&runtime, channel, handle, builder.udp(config))
+) -> Result<*mut OutstationChannel, ffi::ParamError> {
+    let (runtime, ChannelBuilder { builder, channel }, config) =
+        start_parts(runtime, instance, config)?;
+    spawn_channel(&runtime, channel, builder.udp(config))
 }
 
 pub(crate) unsafe fn outstation_udp_config_create(
@@ -509,36 +491,13 @@ pub(crate) unsafe fn outstation_config_create(
 ) -> Result<*mut crate::OutstationConfig, ffi::ParamError> {
     let outstation = EndpointAddress::try_new(outstation_address)?;
     let master = EndpointAddress::try_new(master_address)?;
-    Ok(Config::create(OutstationSettings {
-        outstation: OutstationConfig::new(outstation).master_address(master),
-        channel: OutstationChannelConfig::default(),
-    }))
+    Ok(Config::create(
+        OutstationConfig::new(outstation).master_address(master),
+    ))
 }
 
 pub(crate) unsafe fn outstation_config_destroy(instance: *mut crate::OutstationConfig) {
     Config::destroy(instance)
-}
-
-/// Replace the outstation's settings in `instance` with what `change` makes of them
-unsafe fn update_outstation<F: FnOnce(OutstationConfig) -> OutstationConfig>(
-    instance: *mut crate::OutstationConfig,
-    change: F,
-) -> Result<(), ffi::ParamError> {
-    Config::update(instance, |x| OutstationSettings {
-        outstation: change(x.outstation),
-        ..x
-    })
-}
-
-/// Replace the channel's settings in `instance` with what `change` makes of them
-unsafe fn update_channel<F: FnOnce(OutstationChannelConfig) -> OutstationChannelConfig>(
-    instance: *mut crate::OutstationConfig,
-    change: F,
-) -> Result<(), ffi::ParamError> {
-    Config::update(instance, |x| OutstationSettings {
-        channel: change(x.channel),
-        ..x
-    })
 }
 
 pub(crate) unsafe fn outstation_config_set_solicited_buffer_size(
@@ -546,7 +505,7 @@ pub(crate) unsafe fn outstation_config_set_solicited_buffer_size(
     value: u16,
 ) -> Result<(), ffi::ParamError> {
     let size = BufferSize::new(value.into())?;
-    update_outstation(instance, |x| x.solicited_buffer_size(size))
+    Config::update(instance, |x| x.solicited_buffer_size(size))
 }
 
 pub(crate) unsafe fn outstation_config_set_unsolicited_buffer_size(
@@ -554,15 +513,7 @@ pub(crate) unsafe fn outstation_config_set_unsolicited_buffer_size(
     value: u16,
 ) -> Result<(), ffi::ParamError> {
     let size = BufferSize::new(value.into())?;
-    update_outstation(instance, |x| x.unsolicited_buffer_size(size))
-}
-
-pub(crate) unsafe fn outstation_config_set_rx_buffer_size(
-    instance: *mut crate::OutstationConfig,
-    value: u16,
-) -> Result<(), ffi::ParamError> {
-    let size = BufferSize::new(value.into())?;
-    update_channel(instance, |x| x.rx_buffer_size(size))
+    Config::update(instance, |x| x.unsolicited_buffer_size(size))
 }
 
 pub(crate) unsafe fn outstation_config_set_confirm_timeout(
@@ -570,7 +521,7 @@ pub(crate) unsafe fn outstation_config_set_confirm_timeout(
     value: Duration,
 ) -> Result<(), ffi::ParamError> {
     let timeout = Timeout::from_duration(value)?;
-    update_outstation(instance, |x| x.confirm_timeout(timeout))
+    Config::update(instance, |x| x.confirm_timeout(timeout))
 }
 
 pub(crate) unsafe fn outstation_config_set_select_timeout(
@@ -578,35 +529,35 @@ pub(crate) unsafe fn outstation_config_set_select_timeout(
     value: Duration,
 ) -> Result<(), ffi::ParamError> {
     let timeout = Timeout::from_duration(value)?;
-    update_outstation(instance, |x| x.select_timeout(timeout))
+    Config::update(instance, |x| x.select_timeout(timeout))
 }
 
 pub(crate) unsafe fn outstation_config_set_respond_to_self_address(
     instance: *mut crate::OutstationConfig,
     value: bool,
 ) -> Result<(), ffi::ParamError> {
-    update_outstation(instance, |x| x.respond_to_self_address(value))
+    Config::update(instance, |x| x.respond_to_self_address(value))
 }
 
 pub(crate) unsafe fn outstation_config_set_process_broadcast(
     instance: *mut crate::OutstationConfig,
     value: bool,
 ) -> Result<(), ffi::ParamError> {
-    update_outstation(instance, |x| x.process_broadcast(value))
+    Config::update(instance, |x| x.process_broadcast(value))
 }
 
 pub(crate) unsafe fn outstation_config_set_support_unsolicited(
     instance: *mut crate::OutstationConfig,
     value: bool,
 ) -> Result<(), ffi::ParamError> {
-    update_outstation(instance, |x| x.support_unsolicited(value))
+    Config::update(instance, |x| x.support_unsolicited(value))
 }
 
 pub(crate) unsafe fn outstation_config_set_respond_to_any_master(
     instance: *mut crate::OutstationConfig,
     value: bool,
 ) -> Result<(), ffi::ParamError> {
-    update_outstation(instance, |x| x.respond_to_any_master(value))
+    Config::update(instance, |x| x.respond_to_any_master(value))
 }
 
 pub(crate) unsafe fn outstation_config_set_max_unsolicited_retries(
@@ -615,7 +566,7 @@ pub(crate) unsafe fn outstation_config_set_max_unsolicited_retries(
 ) -> Result<(), ffi::ParamError> {
     // the maximum means no limit, as it did when this was a struct field
     let value = (value != u32::MAX).then(|| usize::try_from(value).unwrap_or(usize::MAX));
-    update_outstation(instance, |x| x.max_unsolicited_retries(value))
+    Config::update(instance, |x| x.max_unsolicited_retries(value))
 }
 
 pub(crate) unsafe fn outstation_config_set_unsolicited_retry_delay(
@@ -623,16 +574,9 @@ pub(crate) unsafe fn outstation_config_set_unsolicited_retry_delay(
     value: Duration,
 ) -> Result<(), ffi::ParamError> {
     // a delay shorter than a period's minimum is raised to it
-    update_outstation(instance, |x| {
+    Config::update(instance, |x| {
         x.unsolicited_retry_delay(Period::saturating(value))
     })
-}
-
-pub(crate) unsafe fn outstation_config_set_keep_alive(
-    instance: *mut crate::OutstationConfig,
-    value: Duration,
-) -> Result<(), ffi::ParamError> {
-    update_channel(instance, |x| x.keep_alive(crate::keep_alive(value)))
 }
 
 pub(crate) unsafe fn outstation_config_set_max_controls_per_request(
@@ -641,14 +585,14 @@ pub(crate) unsafe fn outstation_config_set_max_controls_per_request(
 ) -> Result<(), ffi::ParamError> {
     // the maximum means no limit, as it did when this was a struct field
     let value = (value != u16::MAX).then_some(value);
-    update_outstation(instance, |x| x.max_controls_per_request(value))
+    Config::update(instance, |x| x.max_controls_per_request(value))
 }
 
 pub(crate) unsafe fn outstation_config_set_parse_zero_length_strings(
     instance: *mut crate::OutstationConfig,
     value: bool,
 ) -> Result<(), ffi::ParamError> {
-    update_outstation(instance, |x| x.parse_zero_length_strings(value))
+    Config::update(instance, |x| x.parse_zero_length_strings(value))
 }
 
 pub(crate) unsafe fn database_config_create(
@@ -750,6 +694,13 @@ impl From<AddrParseError> for ffi::ParamError {
 impl From<BufferSizeError> for ffi::ParamError {
     fn from(_: BufferSizeError) -> Self {
         ffi::ParamError::InvalidBufferSize
+    }
+}
+
+impl From<OutstationError> for ffi::ParamError {
+    fn from(_: OutstationError) -> Self {
+        // a duplicate address is the only error of adding an outstation
+        ffi::ParamError::OutstationDuplicateAddress
     }
 }
 

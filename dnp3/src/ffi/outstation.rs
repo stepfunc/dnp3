@@ -6,7 +6,8 @@
 
 use crate::outstation::database::Database;
 use crate::outstation::{
-    OutstationApplication, OutstationBuilder, OutstationConfig, OutstationError, OutstationHandle,
+    OutstationApplication, OutstationBuilder, OutstationChannelConfig, OutstationConfig,
+    OutstationError, OutstationHandle,
 };
 use crate::tcp::{AddressFilter, FilterError, Server};
 
@@ -48,4 +49,15 @@ pub fn add_outstation<A: OutstationApplication, F: FnOnce(DatabaseHandle) -> A>(
     builder.add_outstation_with(config, database, |handle| {
         application(DatabaseHandle(handle.clone()))
     })
+}
+
+/// Replace the settings of the channel `builder` builds with what `change` makes of them, so the
+/// bindings' builder can take channel settings after its outstations
+pub fn update_channel_config<A, F>(builder: &mut OutstationBuilder<A>, change: F)
+where
+    A: OutstationApplication,
+    F: FnOnce(OutstationChannelConfig) -> OutstationChannelConfig,
+{
+    let config = builder.config_mut();
+    *config = change(*config);
 }

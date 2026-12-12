@@ -12,14 +12,15 @@ using dnp3;
 
 namespace dnp3_tests
 {
-    // Smoke test of the .NET bindings: an outstation and a master in one process, talking over TCP
+    // Smoke test of the .NET bindings: outstations and a master in one process, talking over TCP
     // loopback. It checks that the library loads and that calls, callbacks and async completions
     // cross the boundary: a class 0 read returns the outstation's values, and a direct operate
-    // reaches the outstation's control handler.
+    // reaches the outstation's control handler, on a channel of one outstation and of two.
     [TestClass]
     public class SmokeTest
     {
         const string Endpoint = "127.0.0.1:20103";
+        const string MultiDropEndpoint = "127.0.0.1:20106";
         const ushort OutstationAddress = 1024;
         const ushort MasterAddress = 1;
         static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(10);
@@ -191,36 +192,23 @@ namespace dnp3_tests
             {
                 var server = OutstationServer.Create(runtime, new TcpServer(Endpoint), LinkErrorMode.Close);
                 var controlHandler = new ControlHandler();
-                var builder = new OutstationBuilder(
-                    new OutstationConfig(OutstationAddress, MasterAddress),
-                    new DatabaseConfig(EventBufferConfig.NoEvents())
-                );
+                var builder = new OutstationBuilder();
                 // a write timeout is from 1 millisecond to 1 hour
                 var refused = Assert.ThrowsException<ParamException>(() => builder.SetWriteTimeout(TimeSpan.Zero));
                 Assert.AreEqual(ParamError.InvalidTimeout, refused.error);
                 builder.SetWriteTimeout(TimeSpan.FromSeconds(10));
-                builder.Database(db =>
-                {
-                    var online = new Flags(Flag.Online);
-                    db.AddBinaryInput(0, EventClass.None, new BinaryInputConfig());
-                    db.AddAnalogInput(0, EventClass.None, new AnalogInputConfig());
-                    db.UpdateBinaryInput(new BinaryInput(0, true, online, Timestamp.InvalidTimestamp()), UpdateOptions.DetectEvent());
-                    db.UpdateAnalogInput(new AnalogInput(0, 42.0, online, Timestamp.InvalidTimestamp()), UpdateOptions.DetectEvent());
-                });
-                var outstation = server.StartOutstation(
+                AddOutstation(builder, OutstationAddress, controlHandler, true, 42.0);
+                var outstationChannel = server.AddChannel(
                     builder,
                     AddressFilter.Any(),
-                    dnp3.functional.ConnectionStateListener.create(state => { }),
-                    new OutstationApplication(),
-                    new OutstationInformation(),
-                    controlHandler
+                    dnp3.functional.ConnectionStateListener.create(state => { })
                 );
-                // an outstation starts disabled
-                outstation.Enable();
-                // the started outstation took the builder: what's left only reports that it was consumed
-                var consumed = Assert.ThrowsException<ParamException>(() => builder.Database(db => { }));
+                // the started channel took the builder: what's left only reports that it was consumed
+                var consumed = Assert.ThrowsException<ParamException>(() => builder.SetWriteTimeout(TimeSpan.FromSeconds(10)));
                 Assert.AreEqual(ParamError.Consumed, consumed.error);
                 server.Bind();
+                // a channel starts disabled
+                outstationChannel.Enable();
 
                 var connected = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var client = new TcpClient(new EndpointList(Endpoint));
@@ -247,16 +235,12 @@ namespace dnp3_tests
                 await connected.Task.WaitAsync(WaitTimeout);
 
                 // a class 0 read returns the outstation's values
-                var request = new ReadRequest();
-                request.AddClasses(true, false, false, false);
-                await channel.Read(association, request).WaitAsync(WaitTimeout);
+                await channel.Read(association, Class0()).WaitAsync(WaitTimeout);
                 Assert.AreEqual(true, readHandler.BinaryValue);
                 Assert.AreEqual(42.0, readHandler.AnalogValue);
 
                 // a direct operate reaches the outstation's control handler
-                var commands = new CommandSet();
-                commands.AddG12V1U16(0, new Group12Var1(new ControlCode(TripCloseCode.Nul, false, OpType.LatchOn), 1, 1000, 2000));
-                await channel.Operate(association, CommandMode.DirectOperate, commands).WaitAsync(WaitTimeout);
+                await channel.Operate(association, CommandMode.DirectOperate, LatchOn()).WaitAsync(WaitTimeout);
                 var control = await controlHandler.Received.WaitAsync(WaitTimeout);
                 Assert.AreEqual((ushort)0, control.Index);
                 Assert.AreEqual(OpType.LatchOn, control.OpType);
@@ -272,6 +256,112 @@ namespace dnp3_tests
             {
                 runtime.Shutdown();
             }
+        }
+
+        // catches a channel that serves only its first outstation, one that answers an outstation
+        // from another's database, and one that calls the first outstation's callbacks for the second
+        [TestMethod]
+        [Timeout(60000)]
+        public async Task MasterReachesEachOutstationOfAChannel()
+        {
+            var runtime = new Runtime(new RuntimeConfig { NumCoreThreads = 2 });
+            try
+            {
+                const ushort secondAddress = 1025;
+                var firstControls = new ControlHandler();
+                var secondControls = new ControlHandler();
+                var builder = new OutstationBuilder();
+                AddOutstation(builder, OutstationAddress, firstControls, true, 42.0);
+                AddOutstation(builder, secondAddress, secondControls, false, 7.0);
+                var server = OutstationServer.Create(runtime, new TcpServer(MultiDropEndpoint), LinkErrorMode.Close);
+                var outstationChannel = server.AddChannel(
+                    builder,
+                    AddressFilter.Any(),
+                    dnp3.functional.ConnectionStateListener.create(state => { })
+                );
+                server.Bind();
+                outstationChannel.Enable();
+
+                var connected = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var client = new TcpClient(new EndpointList(MultiDropEndpoint));
+                client.SetListener(dnp3.functional.ClientStateListener.create(state =>
+                {
+                    if (state == ClientState.Connected) connected.TrySetResult(true);
+                }));
+                var channel = MasterChannel.StartTcpClient(runtime, new MasterChannelConfig(MasterAddress), client);
+                var firstReads = new ReadHandler();
+                var secondReads = new ReadHandler();
+                var first = channel.AddAssociation(
+                    OutstationAddress,
+                    QuietAssociation(),
+                    firstReads,
+                    dnp3.functional.AssociationHandler.create(() => UtcTimestamp.Invalid()),
+                    new AssociationInformation()
+                );
+                var second = channel.AddAssociation(
+                    secondAddress,
+                    QuietAssociation(),
+                    secondReads,
+                    dnp3.functional.AssociationHandler.create(() => UtcTimestamp.Invalid()),
+                    new AssociationInformation()
+                );
+                channel.Enable();
+                await connected.Task.WaitAsync(WaitTimeout);
+
+                await channel.Read(first, Class0()).WaitAsync(WaitTimeout);
+                await channel.Read(second, Class0()).WaitAsync(WaitTimeout);
+                Assert.AreEqual(true, firstReads.BinaryValue);
+                Assert.AreEqual(42.0, firstReads.AnalogValue);
+                Assert.AreEqual(false, secondReads.BinaryValue);
+                Assert.AreEqual(7.0, secondReads.AnalogValue);
+
+                await channel.Operate(second, CommandMode.DirectOperate, LatchOn()).WaitAsync(WaitTimeout);
+                Assert.AreEqual((ushort)0, (await secondControls.Received.WaitAsync(WaitTimeout)).Index);
+                Assert.IsFalse(firstControls.Received.IsCompleted);
+
+                channel.Shutdown();
+                server.Shutdown();
+            }
+            finally
+            {
+                runtime.Shutdown();
+            }
+        }
+
+        // add an outstation at `address` whose binary and analog inputs 0 have the values given
+        static Outstation AddOutstation(OutstationBuilder builder, ushort address, ControlHandler controlHandler, bool binary, double analog)
+        {
+            var outstation = builder.AddOutstation(
+                new OutstationConfig(address, MasterAddress),
+                new DatabaseConfig(EventBufferConfig.NoEvents()),
+                new OutstationApplication(),
+                new OutstationInformation(),
+                controlHandler
+            );
+            outstation.Transaction(db =>
+            {
+                var online = new Flags(Flag.Online);
+                db.AddBinaryInput(0, EventClass.None, new BinaryInputConfig());
+                db.AddAnalogInput(0, EventClass.None, new AnalogInputConfig());
+                db.UpdateBinaryInput(new BinaryInput(0, binary, online, Timestamp.InvalidTimestamp()), UpdateOptions.DetectEvent());
+                db.UpdateAnalogInput(new AnalogInput(0, analog, online, Timestamp.InvalidTimestamp()), UpdateOptions.DetectEvent());
+            });
+            return outstation;
+        }
+
+        static ReadRequest Class0()
+        {
+            var request = new ReadRequest();
+            request.AddClasses(true, false, false, false);
+            return request;
+        }
+
+        // a direct operate of a latch on at index 0
+        static CommandSet LatchOn()
+        {
+            var commands = new CommandSet();
+            commands.AddG12V1U16(0, new Group12Var1(new ControlCode(TripCloseCode.Nul, false, OpType.LatchOn), 1, 1000, 2000));
+            return commands;
         }
     }
 }

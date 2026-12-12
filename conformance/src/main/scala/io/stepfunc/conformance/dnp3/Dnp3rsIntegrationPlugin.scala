@@ -10,7 +10,7 @@ import io.stepfunc.dnp3c.dnp3.app._
 import io.stepfunc.dnp3c.dnp3.app.objects.AttributeValue
 import io.stepfunc.dnp3c.dnp3.{AbnormalFlag, ActionResult, ActionTiming, CheckReporter, DeferredCheck, EventExpectation, InputKind, IntegrationPlugin, OutputKind, PluginReporter, PointKind, TimeQuality}
 import io.stepfunc.dnp3c.protocol.parsing.UInt8
-import io.stepfunc.dnp3.{AddressFilter, AnalogInput, AnalogOutputStatus, BinaryInput, BinaryOutputStatus, ClassZeroConfig, Counter, DatabaseConfig, DoubleBit, DoubleBitBinaryInput, EventBufferConfig, FrozenCounter, LinkErrorMode, Outstation, OutstationBuilder, Runtime, RuntimeConfig, OutstationServer, TcpServer}
+import io.stepfunc.dnp3.{AddressFilter, AnalogInput, AnalogOutputStatus, BinaryInput, BinaryOutputStatus, ClassZeroConfig, Counter, DatabaseConfig, DoubleBit, DoubleBitBinaryInput, EventBufferConfig, FrozenCounter, LinkErrorMode, Outstation, OutstationBuilder, OutstationChannel, Runtime, RuntimeConfig, OutstationServer, TcpServer}
 import org.joou.UInteger
 import org.joou.Unsigned.{uint, ushort}
 
@@ -21,6 +21,7 @@ import scala.reflect.ClassTag
 class Dnp3IntegrationPlugin extends IntegrationPlugin {
   private var runtime: Runtime = _
   private var server: OutstationServer = _
+  private var channel: OutstationChannel = _
   private var outstation: Outstation = _
   private var trackingDatabase: TrackingDatabase = _
   private var controlHandler: QueuedControlHandler = _
@@ -847,7 +848,6 @@ class Dnp3IntegrationPlugin extends IntegrationPlugin {
 
     // Outstation config
     dnp3Config.setRespondToSelfAddress(config.linkConfig.selfAddressSupport)
-    dnp3Config.setKeepAlive(Duration.ZERO)
     dnp3Config.setConfirmTimeout(Duration.ofMillis(config.outstationConfig.confirmTimeoutMs))
     dnp3Config.setSelectTimeout(Duration.ofMillis(config.outstationConfig.selectTimeoutMs))
     dnp3Config.setSolicitedBufferSize(ushort(config.outstationConfig.fragmentSize))
@@ -864,16 +864,19 @@ class Dnp3IntegrationPlugin extends IntegrationPlugin {
     val databaseConfig = new DatabaseConfig(eventBufferConfig)
     databaseConfig.setClassZero(new ClassZeroConfig().withDoubleBitBinary(false).withOctetString(false))
 
-    // Create the outstation
-    this.outstation = server.startOutstation(new OutstationBuilder(dnp3Config, databaseConfig), AddressFilter.any(), listener, app, information, controlHandler)
+    // Create the outstation, on a channel of its own
+    val builder = new OutstationBuilder()
+    builder.setKeepAlive(Duration.ZERO)
+    this.outstation = builder.addOutstation(dnp3Config, databaseConfig, app, information, controlHandler)
+    this.channel = server.addChannel(builder, AddressFilter.any(), listener)
 
     // Create the database
     this.trackingDatabase = new TrackingDatabase(app, this.outstation, config.testDatabaseConfig, this.controlHandler)
     app.onWriteStringAttribute = trackingDatabase.writeStringAttribute
     app.onAssignClass = trackingDatabase.assignClass
 
-    // An outstation starts disabled
-    this.outstation.enable()
+    // A channel starts disabled
+    this.channel.enable()
 
     // Start the server
     this.server.bind()

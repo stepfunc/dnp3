@@ -21,8 +21,8 @@ Access the database in a transaction two ways:
 2. `ControlHandler` callbacks and `OutstationApplication` freeze operations provide a `DatabaseHandle` with an identical `transaction` method.
    In Rust, they provide a `DatabaseAccess`, whose `with_database` method works the same way.
 
-The database stays locked while a transaction runs, so the transaction must not wait for space in the outstation's
-request queue, as `set_decode_level` can; the outstation's own `enable`, `disable` and `shutdown` never wait. For the
+The database stays locked while a transaction runs, so the transaction must not wait for space in the channel's
+request queue, as `set_decode_level` can; the channel's own `enable`, `disable` and `shutdown` never wait. For the
 same reason, `OutstationApplication::event_cleared` and `OutstationApplication::write_analog_dead_band`, which run with
 the database locked, must not start a transaction on the same outstation.
 
@@ -32,7 +32,7 @@ Structure any common update code to operate on the `Database` type and not depen
 
 ## Adding points
 
-Initialize points before the outstation exposes measurement data: add them through the `OutstationBuilder`'s `database` method, before the outstation starts (in Rust, add them to the `Database` you pass to `add_outstation`). You can also add points to a running outstation in a `transaction`. Each measurement type has unique configuration:
+Initialize points before the outstation exposes measurement data: add them in a `transaction` on the `Outstation` that `add_outstation` returns, before the channel starts (in Rust, add them to the `Database` you pass to `add_outstation`). You can also add points to a running outstation in a `transaction`. Each measurement type has unique configuration:
 
 * An optional event class assignment for the point, which a master can change at runtime (see [saving what the master changes](./outstation_application.mdx#saving-what-the-master-changes))
 * Default static and event variations for the type
