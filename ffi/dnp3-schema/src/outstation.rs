@@ -95,7 +95,7 @@ pub(crate) fn define(
         .fails_with(shared_def.error_type.clone())?
         .doc(doc("Start an outstation channel on the server")
             .details("The channel starts disabled. Once the server is bound with {class:outstation_server.bind()}, it serves the connections its filter matches from when {class:outstation_channel.enable()} is called, and closes them until then. The server routes each connection by its filter alone, so the link addresses of the outstations need only be unique on their own channel.")
-            .details("Fails with {enum:param_error.address_filter_conflict} if the filter overlaps the filter of a channel already on the server. A call that fails for the filter, the server or the builder leaves the builder as it was, so it can be added again. One failure still consumes it: a runtime found shut down when the channel's task is spawned, which fails with {enum:param_error.runtime_destroyed}.")
+            .details("Fails with {enum:param_error.address_filter_conflict} if the filter overlaps the filter of a channel already on the server. A call that fails for the filter, the server or the builder leaves the builder as it was, so it can be added again. If the server's runtime was already shut down, the call still succeeds and consumes the builder, releasing its callbacks, but the channel never runs.")
             .warning("Code that runs during this call, such as a logging callback, must not call this server. Do not hold a lock that a logging callback needs while making this call."))?
         .build()?;
 
@@ -337,7 +337,7 @@ fn define_outstation_builder(
             .param(param, ty, param_doc)?
             .returns(channel.declaration(), "The running channel")?
             .fails_with(shared.error_type.clone())?
-            .doc(docs.details("The builder and the connection are consumed. A call that fails consumes neither, unless the runtime is found shut down when the channel's task is spawned."))?
+            .doc(docs.details("The builder and the connection are consumed. A call that fails consumes neither."))?
             .build()
     };
 
