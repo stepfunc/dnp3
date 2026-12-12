@@ -7,14 +7,16 @@
 /// Which remote endpoints a UDP outstation exchanges datagrams with
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum UdpSocketMode {
-    /// Read and write datagrams only from and to the configured remote endpoint, matching both
-    /// its address and its port
-    OneToOne,
-    /// Accept datagrams from any source address and port
+    /// Read from and answer only the remote endpoint, matching its address and port
     ///
-    /// The outstation answers each request at the address and port it came from, and uses the
-    /// configured remote endpoint only for unsolicited responses. A master that sends from a
-    /// different port than the one configured needs this mode. It also lets anyone who can send
-    /// datagrams to the outstation direct its responses to an address of their choosing.
+    /// Bind the local address the master sends to, not a wildcard address: the socket then
+    /// receives only on the local address that the route to the master uses.
+    OneToOne,
+    /// Accept requests from any UDP endpoint and reply to the source address and port of each
+    /// accepted request
+    ///
+    /// Unsolicited responses and link status requests go to the remote endpoint. A master whose
+    /// source address or port can vary needs this mode: one that sends from another port, through
+    /// NAT, or as one of a redundant pair.
     OneToMany,
 }

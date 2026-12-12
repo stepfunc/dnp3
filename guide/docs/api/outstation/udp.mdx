@@ -8,15 +8,26 @@ slug: /api/outstation/udp_outstation
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-Create an `OutstationUdpConfig` with the local address and port the socket binds and the master's address and port,
-where unsolicited responses go. Start the outstation channel on it with `OutstationBuilder::startUdp` in the bindings,
-or `OutstationBuilder::udp` in Rust. The channel starts disabled, like any other. Once [enabled](./outstation.mdx), it
-binds the socket in the background, retrying as needed.
+Create an `OutstationUdpConfig` with the local address and port the socket binds and the master's address and port.
+Start the outstation channel on it with `OutstationBuilder::startUdp` in the bindings, or `OutstationBuilder::udp` in
+Rust. The channel starts disabled, like any other. Once [enabled](./outstation.mdx), it opens the socket in the
+background, retrying as needed.
 
-By default the outstation exchanges datagrams only with the master's address and port. Choose the `OneToMany` socket
-mode when the master sends from a different port than the one configured: the outstation then answers each request at
-the address and port it came from. It also answers anyone who can send datagrams to the socket, at whatever source
-address the datagram carries, so keep the default when the master's address and port are fixed.
+The socket mode decides who the outstation talks to:
+
+| Mode | Reads from | Answers | Sends unsolicited to |
+| --- | --- | --- | --- |
+| `OneToOne` (default) | The master | The master | The master |
+| `OneToMany` | Any endpoint | Each request's source | The master |
+
+With `OneToOne`, the outstation reads from and answers only the master's address and port. Bind the local address the
+master sends to, not a wildcard address: the socket then receives only on the local address that the route to the
+master uses.
+
+`OneToMany` accepts requests from any UDP endpoint and replies to the source address and port of each accepted request.
+Unsolicited responses and link status requests still go to the master's configured address and port. Choose it when the
+master's source address or port can vary: a master that sends from another port, through NAT, or as one of a redundant
+pair.
 
 <Tabs
 groupId="language"

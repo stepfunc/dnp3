@@ -391,10 +391,10 @@ fn define_outstation_udp_config(
         .param(
             "remote",
             StringType,
-            "Address of the master, where unsolicited responses are sent, in 'address:port' format",
+            "Address of the master, in 'address:port' format",
         )?
         .fails_with(shared.error_type.clone())?
-        .doc("Create the UDP socket of an outstation")?
+        .doc(doc("Create the UDP socket of an outstation").details("With {enum:udp_socket_mode.one_to_one}, the default, the outstation reads from and answers only the remote address and port. With {enum:udp_socket_mode.one_to_many}, it answers each request at its source address and port, and sends unsolicited responses and link status requests to the remote address."))?
         .build()?;
 
     let destructor = lib.define_destructor(config.clone(), "Destroy the configuration")?;
@@ -419,9 +419,9 @@ fn define_outstation_udp_config(
 
     let set_retry = lib
         .define_method("set_retry", config.clone())?
-        .param("value", shared.retry_strategy.clone(), "Delays between attempts to bind the socket")?
+        .param("value", shared.retry_strategy.clone(), "Delays between attempts to open the socket")?
         .fails_with(shared.error_type.clone())?
-        .doc("Set how long to wait before binding again after it fails (default: 1 second, backing off to 10)")?
+        .doc("Set how long to wait before opening the socket again after binding or connecting it fails, or after its session fails (default: 1 second, backing off to 10)")?
         .build()?;
 
     let config = lib

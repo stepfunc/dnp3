@@ -529,8 +529,7 @@ async fn master_udp_association_added_before_the_run_reads_from_its_destination(
 /// Outstation 1024 at `local`, answering master 1 and sending no unsolicited responses
 fn spawn_quiet_outstation(local: SocketAddr, master: SocketAddr) -> OutstationChannel {
     let config = outstation_config(1024, 1).support_unsolicited(false);
-    let udp_config = OutstationUdpConfig::new(local, master).socket_mode(UdpSocketMode::OneToMany);
-    spawn_outstation_with(config, udp_config)
+    spawn_outstation_with(config, OutstationUdpConfig::new(local, master))
 }
 
 /// An enabled master at `local` with a quiet association to outstation 1024 at `destination`
@@ -582,7 +581,7 @@ async fn master_udp_association_accepts_a_response_from_another_port() {
         let destination = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let relay = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         drop((master_reservation, outstation_reservation));
-        let _outstation = spawn_quiet_outstation(outstation, master);
+        let _outstation = spawn_quiet_outstation(outstation, relay.local_addr().unwrap());
         let (_channel, association) =
             spawn_associated_master(master, destination.local_addr().unwrap()).await;
 

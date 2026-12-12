@@ -80,6 +80,12 @@ impl UdpType {
             UdpType::Scripted(s) => s.is_bound(),
         }
     }
+
+    /// Whether an error reports an ICMP error about an earlier datagram, rather than a failure of
+    /// this read or write
+    fn is_icmp_error(&self, err: &std::io::Error) -> bool {
+        is_icmp_error(err) || (!self.is_bound() && is_connected_icmp_error(err))
+    }
 }
 
 fn destination(addr: PhysAddr) -> Result<SocketAddr, std::io::Error> {
@@ -115,7 +121,7 @@ impl UdpLayer {
                     buffer.len()
                 ),
                 Err(err) => {
-                    if is_icmp_error(&err) {
+                    if self.inner.is_icmp_error(&err) {
                         tracing::warn!("Trapped ICMP error on UDP read: {}", err);
                     } else {
                         return Err(err);
@@ -132,7 +138,7 @@ impl UdpLayer {
     ) -> Result<(), std::io::Error> {
         let result = match self.inner.write(data, addr).await {
             // the error reports an earlier datagram, so this one wasn't sent yet
-            Err(err) if is_icmp_error(&err) => {
+            Err(err) if self.inner.is_icmp_error(&err) => {
                 tracing::warn!("Trapped ICMP error on UDP write: {}", err);
                 self.inner.write(data, addr).await
             }
@@ -145,7 +151,7 @@ impl UdpLayer {
                 }
             }
             // only the retry gets here, so this reports yet another earlier datagram
-            Err(err) if is_icmp_error(&err) => {
+            Err(err) if self.inner.is_icmp_error(&err) => {
                 tracing::warn!("UDP datagram not sent after a second ICMP error: {}", err);
             }
             Err(err) if self.inner.is_bound() && is_destination_error(&err) => {
@@ -169,6 +175,38 @@ fn is_icmp_error(err: &std::io::Error) -> bool {
         err.kind(),
         ErrorKind::ConnectionReset | ErrorKind::ConnectionRefused
     ) || (cfg!(windows) && err.raw_os_error() == Some(WSAENETRESET))
+}
+
+/// Linux's error for an ICMP protocol unreachable, which std leaves uncategorized. MIPS and SPARC
+/// number it differently.
+const ENOPROTOOPT: Option<i32> = if cfg!(all(
+    any(target_os = "linux", target_os = "android"),
+    not(any(
+        target_arch = "mips",
+        target_arch = "mips64",
+        target_arch = "mips32r6",
+        target_arch = "mips64r6",
+        target_arch = "sparc",
+        target_arch = "sparc64"
+    ))
+)) {
+    Some(92)
+} else {
+    None
+};
+
+/// The other ICMP errors a connected socket reports on its next read or write: an unreachable
+/// host or network, including one that a firewall prohibits, or protocol. A bound socket doesn't
+/// see these. On a write, an unreachable host or network can also mean there's no route to the
+/// remote, which is handled the same way: the datagram is retried once, then lost.
+///
+/// An ICMP "fragmentation needed" arrives as a message size error, which isn't included: on a
+/// write it can also be a local error.
+fn is_connected_icmp_error(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        ErrorKind::HostUnreachable | ErrorKind::NetworkUnreachable
+    ) || (ENOPROTOOPT.is_some() && err.raw_os_error() == ENOPROTOOPT)
 }
 
 /// The Windows error for a received datagram larger than the buffer, which it discards
@@ -212,7 +250,7 @@ mod scripted {
     pub(super) type Datagram = (Vec<u8>, SocketAddr);
 
     /// An error for a [`ScriptedSocket`] to return
-    #[derive(Copy, Clone, Debug)]
+    #[derive(Copy, Clone, Debug, PartialEq)]
     pub(super) enum Fault {
         Kind(ErrorKind),
         /// a platform error code
@@ -383,6 +421,20 @@ mod tests {
         kinds.iter().copied().map(Fault::Kind).collect()
     }
 
+    /// The ICMP errors that only a connected socket reports, on this platform
+    fn connected_icmp_faults() -> Vec<Fault> {
+        let mut faults = faults(&[ErrorKind::HostUnreachable, ErrorKind::NetworkUnreachable]);
+        faults.extend(ENOPROTOOPT.map(Fault::Os));
+        faults
+    }
+
+    /// The ICMP errors a connected socket reports, on this platform
+    fn all_connected_icmp_faults() -> Vec<Fault> {
+        let mut faults = vec![Fault::Kind(ErrorKind::ConnectionRefused)];
+        faults.extend(connected_icmp_faults());
+        faults
+    }
+
     fn ttl_expired() -> std::io::Error {
         std::io::Error::from_raw_os_error(WSAENETRESET)
     }
@@ -415,8 +467,8 @@ mod tests {
     }
 
     /// Write from a socket connected to the peer
-    async fn connected_write(send_errors: &[ErrorKind]) -> WriteOutcome {
-        write_with(Some(peer()), &faults(send_errors), PhysAddr::NONE).await
+    async fn connected_write(send_errors: &[Fault]) -> WriteOutcome {
+        write_with(Some(peer()), send_errors, PhysAddr::NONE).await
     }
 
     async fn write_with(
@@ -506,12 +558,19 @@ mod tests {
         );
     }
 
-    /// A connected socket only sends to its remote, so these errors apply to every datagram
+    /// A connected socket only sends to its remote, so these errors apply to every datagram. An
+    /// unreachable host or network is an ICMP error on a connected socket.
     #[tokio::test]
     async fn write_fails_on_a_destination_error_on_a_connected_socket() {
-        for kind in destination_errors() {
+        let kinds = destination_errors().into_iter().filter(|kind| {
+            !matches!(
+                kind,
+                ErrorKind::HostUnreachable | ErrorKind::NetworkUnreachable
+            )
+        });
+        for kind in kinds {
             assert_eq!(
-                (kind, connected_write(&[kind]).await),
+                (kind, connected_write(&[Fault::Kind(kind)]).await),
                 (kind, WriteOutcome::new(Err(kind), (1, 0), &[]))
             );
         }
@@ -519,18 +578,23 @@ mod tests {
 
     #[tokio::test]
     async fn write_retries_once_after_an_icmp_error_on_a_connected_socket() {
-        assert_eq!(
-            connected_write(&[ErrorKind::ConnectionRefused]).await,
-            WriteOutcome::new(Ok(()), (2, 0), &[1, 2, 3])
-        );
+        for fault in all_connected_icmp_faults() {
+            assert_eq!(
+                (fault, connected_write(&[fault]).await),
+                (fault, WriteOutcome::new(Ok(()), (2, 0), &[1, 2, 3]))
+            );
+        }
     }
 
+    /// Also how a connected socket with no route to its remote loses each datagram
     #[tokio::test]
     async fn write_loses_a_datagram_after_a_second_icmp_error_on_a_connected_socket() {
-        assert_eq!(
-            connected_write(&[ErrorKind::ConnectionRefused; 3]).await,
-            WriteOutcome::new(Ok(()), (2, 1), &[])
-        );
+        for fault in all_connected_icmp_faults() {
+            assert_eq!(
+                (fault, connected_write(&[fault; 3]).await),
+                (fault, WriteOutcome::new(Ok(()), (2, 1), &[]))
+            );
+        }
     }
 
     /// Windows reports an expired time to live as WSAENETRESET, which is otherwise uncategorized
@@ -564,8 +628,19 @@ mod tests {
     /// Read from a bound socket whose first read fails with the platform error `code`, and whose
     /// next read receives a datagram from the peer
     async fn read_after_os_error(code: i32) -> ReadOutcome {
-        let (mut layer, remote) = UdpLayer::scripted(None, &[]);
-        remote.received.send(Err(Fault::Os(code))).unwrap();
+        read_after(None, Fault::Os(code))
+            .await
+            .map_err(|err| err.raw_os_error())
+    }
+
+    /// Read from a socket, connected to `connected` if it's set and bound otherwise, whose first
+    /// read fails with `fault`, and whose next read receives a datagram from the peer
+    async fn read_after(
+        connected: Option<SocketAddr>,
+        fault: Fault,
+    ) -> std::io::Result<(Option<Vec<u8>>, PhysAddr)> {
+        let (mut layer, remote) = UdpLayer::scripted(connected, &[]);
+        remote.received.send(Err(fault)).unwrap();
         remote.received.send(Ok((vec![2], peer()))).unwrap();
 
         let mut buffer = [0; 16];
@@ -573,7 +648,6 @@ mod tests {
             .await
             .unwrap()
             .map(|(count, source)| (buffer.get(..count).map(<[u8]>::to_vec), source))
-            .map_err(|err| err.raw_os_error())
     }
 
     /// The datagram after the error on Windows, and the error elsewhere
@@ -718,6 +792,21 @@ mod tests {
         let result =
             tokio::time::timeout(Duration::from_millis(200), layer.read(&mut buffer)).await;
         assert!(result.is_err(), "read should wait for data, got {result:?}");
+    }
+
+    /// A connected socket reports an ICMP host, network or protocol unreachable on its next read,
+    /// as it does a refusal. Catches a read that returns these errors, which ends the session.
+    #[tokio::test]
+    async fn read_on_a_connected_socket_skips_an_unreachable_error() {
+        for fault in connected_icmp_faults() {
+            let outcome = read_after(Some(peer()), fault)
+                .await
+                .map_err(|err| err.kind());
+            assert_eq!(
+                (fault, outcome),
+                (fault, Ok((Some(vec![2]), PhysAddr::NONE)))
+            );
+        }
     }
 
     #[tokio::test]
