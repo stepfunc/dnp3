@@ -352,9 +352,10 @@ static bool start_outstations(dnp3_runtime_t *runtime, state_t *state, dnp3_outs
             err = dnp3_outstation_server_add_channel(*server, builder, filter, listener, channel);
         }
         dnp3_address_filter_destroy(filter);
-        // the started channel took the builder: what's left only reports that it was consumed
+        // the started channel took the builder: what's left only reports that it was consumed, even
+        // to a call whose value is also invalid
         ok = check_param(err, "add the channel") &&
-             check(dnp3_outstation_builder_set_write_timeout(builder, 10000) == DNP3_PARAM_ERROR_CONSUMED, "a started builder is consumed");
+             check(dnp3_outstation_builder_set_write_timeout(builder, 0) == DNP3_PARAM_ERROR_CONSUMED, "a started builder is consumed");
     }
     dnp3_outstation_builder_destroy(builder);
     dnp3_outstation_destroy(duplicate);

@@ -112,9 +112,7 @@ impl ChannelBuilder {
 }
 
 /// One outstation of a channel: the handle to its database, which keeps the channel running
-pub struct Outstation {
-    handle: OutstationHandle,
-}
+pub type Outstation = OutstationHandle;
 
 /// Control of a running channel, and the runtime its decode level is set on
 pub struct OutstationChannel {
@@ -276,7 +274,7 @@ pub(crate) unsafe fn outstation_transaction(
     callback: ffi::DatabaseTransaction,
 ) {
     if let Some(outstation) = outstation.as_ref() {
-        outstation.handle.transaction(|database| {
+        outstation.transaction(|database| {
             callback.execute(database as *mut _);
         });
     }
@@ -350,16 +348,24 @@ pub(crate) unsafe fn outstation_builder_set_write_timeout(
     instance: *mut crate::OutstationBuilder,
     value: Duration,
 ) -> Result<(), ffi::ParamError> {
-    let timeout = Timeout::from_duration(value)?;
-    Slot::with(instance, |x| x.update_config(|c| c.write_timeout(timeout)))
+    // a consumed builder reports that before a bad value does
+    Slot::with(instance, |x| {
+        let timeout = Timeout::from_duration(value)?;
+        x.update_config(|c| c.write_timeout(timeout));
+        Ok(())
+    })?
 }
 
 pub(crate) unsafe fn outstation_builder_set_rx_buffer_size(
     instance: *mut crate::OutstationBuilder,
     value: u16,
 ) -> Result<(), ffi::ParamError> {
-    let size = BufferSize::new(value.into())?;
-    Slot::with(instance, |x| x.update_config(|c| c.rx_buffer_size(size)))
+    // a consumed builder reports that before a bad value does
+    Slot::with(instance, |x| {
+        let size = BufferSize::new(value.into())?;
+        x.update_config(|c| c.rx_buffer_size(size));
+        Ok(())
+    })?
 }
 
 pub(crate) unsafe fn outstation_builder_set_keep_alive(
@@ -378,16 +384,18 @@ pub(crate) unsafe fn outstation_builder_add_outstation(
     information: ffi::OutstationInformation,
     control_handler: ffi::ControlHandler,
 ) -> Result<*mut Outstation, ffi::ParamError> {
-    let config = Config::copy(config)?;
-    let database = Database::new(Config::copy(database)?);
-    // the builder is out of its class while the callbacks of a refused outstation drop, which
-    // runs foreign code
+    // the builder is checked first, so a consumed one reports that before a bad argument does.
+    // It is out of its class while the callbacks of a refused outstation drop, which runs foreign
+    // code
     let handle = Slot::with(instance, |x| {
-        dnp3::ffi::add_outstation(&mut x.builder, config, database, |database| {
+        let config = Config::copy(config)?;
+        let database = Database::new(Config::copy(database)?);
+        let handle = dnp3::ffi::add_outstation(&mut x.builder, config, database, |database| {
             adapters::Application::new(application, information, control_handler, database)
-        })
+        })?;
+        Ok::<_, ffi::ParamError>(handle)
     })??;
-    Ok(Box::into_raw(Box::new(Outstation { handle })))
+    Ok(Box::into_raw(Box::new(handle)))
 }
 
 /// The runtime, the builder and the transport, each checked before any is taken, so a call that
