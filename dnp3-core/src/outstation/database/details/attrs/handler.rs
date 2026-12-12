@@ -8,7 +8,7 @@ use crate::app::attr::AttrSet;
 use crate::app::Iin2;
 use crate::outstation::database::details::attrs::map::SetMap;
 use crate::outstation::database::details::WriteProgress;
-use crate::outstation::database::read::AttrHeader;
+use crate::outstation::database::read::{AttrHeader, InEverySet};
 use crate::outstation::read_log::ReadLog;
 use crate::util::bounded::{BoundedQueue, Full};
 use scursor::WriteCursor;
@@ -62,14 +62,16 @@ impl Selected {
 
 struct Selection {
     selected: BoundedQueue<Selected>,
+    /// the selections refused since the last clear, because the queue was full
+    refused: usize,
 }
 
 impl Selection {
-    fn push<L: ReadLog>(&mut self, s: Selected) -> Iin2 {
+    fn push(&mut self, s: Selected) -> Iin2 {
         match self.selected.try_push(s) {
             Ok(()) => Iin2::default(),
             Err(Full) => {
-                L::attr_selection_full(self.selected.max());
+                self.refused = self.refused.saturating_add(1);
                 Iin2::PARAMETER_ERROR
             }
         }
@@ -109,6 +111,7 @@ impl Selection {
 
     fn clear(&mut self) {
         self.selected.clear();
+        self.refused = 0;
     }
 }
 
@@ -126,6 +129,7 @@ impl AttrHandler {
             map: SetMap::default(),
             selection: Selection {
                 selected: BoundedQueue::new(max_selected),
+                refused: 0,
             },
         }
     }
@@ -148,61 +152,44 @@ impl AttrHandler {
     }
 
     /// The attribute sets a header names, which admission counts: every set, or the one set it
-    /// names, and none if selecting it is an error
+    /// names
     pub(crate) fn sets_named(&self, header: AttrHeader) -> usize {
         match header {
-            AttrHeader::All(var) => match Self::in_every_set(var) {
-                Some(_) => self.set_count(),
-                None => 0,
-            },
-            AttrHeader::Specific(_, range) => usize::from(range.to_attr_set().is_some()),
+            AttrHeader::All(_) => self.set_count(),
+            AttrHeader::Specific(_, _) => 1,
         }
     }
 
-    /// What an all-objects header of the variation selects in each set, if a READ can ask for it
-    /// that way
-    fn in_every_set(var: u8) -> Option<fn(AttrSet) -> Selected> {
-        let selected: fn(AttrSet) -> Selected = match var {
-            // list of variations for every set
-            255 => |set| Selected::single(set, 255),
-            // all attributes in every set
-            254 => Selected::all,
-            _ => return None,
-        };
-        Some(selected)
-    }
-
     /// Select the attributes a header asks for
-    pub(crate) fn select<L: ReadLog>(&mut self, header: AttrHeader) -> Iin2 {
+    pub(crate) fn select(&mut self, header: AttrHeader) -> Iin2 {
         match header {
-            AttrHeader::All(var) => {
-                let Some(selected) = Self::in_every_set(var) else {
-                    L::attr_variation_with_all_objects(var);
-                    return Iin2::PARAMETER_ERROR;
+            AttrHeader::All(in_every_set) => {
+                let selected: fn(AttrSet) -> Selected = match in_every_set {
+                    InEverySet::AllAttributes => Selected::all,
+                    InEverySet::VariationList => |set| Selected::single(set, 255),
                 };
                 let mut iin2 = Iin2::default();
                 for set in self.map.sets() {
-                    iin2 |= self.selection.push::<L>(selected(set));
+                    iin2 |= self.selection.push(selected(set));
                 }
                 iin2
             }
-            AttrHeader::Specific(var, range) => {
-                let set = match range.to_attr_set() {
-                    Some(x) => x,
-                    None => {
-                        L::attr_range_unsupported(range);
-                        return Iin2::PARAMETER_ERROR;
-                    }
-                };
-                match var {
-                    254 => self.selection.push::<L>(Selected::all(set)),
-                    255 => self.selection.push::<L>(Selected::single(set, 255)),
-                    _ => match self.map.get(set, var) {
-                        Ok(_) => self.selection.push::<L>(Selected::single(set, var)),
-                        Err(err) => err.into(),
-                    },
-                }
-            }
+            AttrHeader::Specific(var, set) => match var {
+                254 => self.selection.push(Selected::all(set)),
+                255 => self.selection.push(Selected::single(set, 255)),
+                _ => match self.map.get(set, var) {
+                    Ok(_) => self.selection.push(Selected::single(set, var)),
+                    Err(err) => err.into(),
+                },
+            },
+        }
+    }
+
+    /// Log the selections refused since the selection was cleared, because it was full
+    pub(crate) fn log_refused<L: ReadLog>(&self) {
+        let refused = self.selection.refused;
+        if refused > 0 {
+            L::attr_selection_full(self.selection.selected.max(), refused);
         }
     }
 }

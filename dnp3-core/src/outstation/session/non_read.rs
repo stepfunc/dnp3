@@ -13,15 +13,14 @@ use crate::app::parse::parser::{HeaderCollection, ObjectHeader};
 use crate::app::parse::traits::FixedSizeVariation;
 use crate::app::variations::{Group52Var1, Group52Var2};
 use crate::app::FreezeInterval;
-use crate::app::{FunctionCode, Iin, Iin2, ResponseHeader, Sequence};
+use crate::app::{FunctionCode, Iin, Iin2, ResponseHeader, Sequence, Variation};
 use crate::outstation::control::select::Selection;
 use crate::outstation::database::assign::Assignments;
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::database::EventClass;
-use crate::outstation::target::{FreezeTarget, Selector};
+use crate::outstation::target::{FreezeTarget, Refusal, Selector};
 use crate::outstation::traits::OutstationApplication;
 use crate::outstation::traits::{FreezeType, RestartDelay};
-use crate::util::skipped::Skipped;
 
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     pub(super) async fn handle_non_read<'a>(
@@ -247,12 +246,13 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
         let mut timing: Option<FreezeInterval> = None;
         let mut selector = Selector::new(function);
-        let mut without_timing = Skipped::new();
 
         for header in object_headers.iter() {
             match header {
                 ObjectHeader::Count(_, _, CountVariation::Group50Var2(seq)) => match seq.single() {
-                    None => iin.iin2 |= Iin2::PARAMETER_ERROR,
+                    None => {
+                        iin.iin2 |= selector.refuse(Refusal::NotOneTime(Variation::Group50Var2));
+                    }
                     Some(x) => {
                         timing = Some(x.into());
                     }
@@ -267,8 +267,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                     // Other variations require that there be a preceding g50v2.
                     match timing {
                         None => {
-                            without_timing.add(header.variation());
-                            iin.iin2 |= Iin2::PARAMETER_ERROR;
+                            iin.iin2 |= selector.refuse(Refusal::NoFreezeTime(header.variation()));
                         }
                         Some(x) => {
                             iin |= self
@@ -285,9 +284,6 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         }
 
         selector.log();
-        if let Some((variation, count)) = without_timing.first() {
-            warn!("freeze-at-time on {variation} w/o preceding g50v2{count}");
-        }
 
         ResponseHeader::solicited(seq, iin)
     }

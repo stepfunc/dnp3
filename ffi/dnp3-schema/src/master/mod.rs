@@ -923,7 +923,7 @@ fn define_master_channel_config(
         .define_method("set_parse_zero_length_strings", config.clone())?
         .param("value", Primitive::Bool, "Whether zero-length strings are parsed")?
         .fails_with(shared.error_type.clone())?
-        .doc(doc("Parse zero-length octet strings, such as g110v0, instead of rejecting them (default: false)").details("Off by default because accepting them makes resource exhaustion easier."))?
+        .doc(doc("Parse zero-length octet strings, such as g110v0, instead of rejecting them (default: false)").details("Off by default: a g110v0 header with a range carries no value bytes, so a header of a few bytes can describe 65,536 values."))?
         .build()?;
 
     let config = lib

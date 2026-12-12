@@ -16,6 +16,7 @@ use crate::app::parse::range::RangedSequence;
 use crate::app::parse::traits::FixedSizeVariation;
 use crate::app::variations::{Group34Var1, Group34Var2, Group34Var3, Group50Var1, Group50Var3};
 use crate::app::{FunctionCode, Iin2, QualifierCode, Variation};
+use crate::outstation::database::details::attrs::map::AttrError;
 use crate::outstation::database::EventClass;
 use crate::outstation::{PointIndices, PointType};
 use crate::util::skipped::{Count, Skipped};
@@ -37,11 +38,12 @@ pub(crate) trait Target: Copy {
     fn with(self, header: ObjectHeader<'_>) -> Option<Self::Header<'_>>;
 }
 
-/// Selects the headers of one request, and logs the ones that its function doesn't support once
-/// for the request
+/// Selects the headers of one request, and logs the ones that its function doesn't support and
+/// the objects it refuses once each for the request
 pub(crate) struct Selector {
     function: FunctionCode,
     unsupported: Skipped<(Variation, QualifierCode)>,
+    refused: Skipped<Refusal>,
 }
 
 impl Selector {
@@ -49,6 +51,7 @@ impl Selector {
         Self {
             function,
             unsupported: Skipped::new(),
+            refused: Skipped::new(),
         }
     }
 
@@ -77,10 +80,70 @@ impl Selector {
         self.unsupported.first()
     }
 
-    /// Log the headers that the function doesn't support, if there were any
+    /// Refuse objects of a header that the function supports, giving the IIN2 bit that reports it
+    pub(crate) fn refuse(&mut self, refusal: Refusal) -> Iin2 {
+        self.refused.add(refusal);
+        refusal.iin2()
+    }
+
+    /// Log the headers that the function doesn't support and the objects it refused, one line
+    /// for each, if there were any
     pub(crate) fn log(&self) {
         if let Some((header, count)) = self.unsupported() {
             log_unsupported(self.function, header, count);
+        }
+        if let Some((refusal, count)) = self.refused.first() {
+            warn!("{:?} refused {refusal}{count}", self.function);
+        }
+    }
+}
+
+/// Why a function refuses objects of a header it supports
+#[derive(Copy, Clone)]
+pub(crate) enum Refusal {
+    /// an attribute that can't be written
+    Attribute(AttrError),
+    /// a WRITE of an IIN bit other than the restart bit, or of the restart bit to one
+    IinBit { index: u16, value: bool },
+    /// a time header without exactly one object
+    NotOneTime(Variation),
+    /// a WRITE of the last recorded time (g50v3) without a RECORD_CURRENT_TIME before it
+    NoRecordedTime,
+    /// a WRITE of the last recorded time after the clock went back past the time it was recorded
+    ClockRollback,
+    /// a WRITE of a last recorded time that overflows once the time since then is added
+    TimeOverflow,
+    /// a FREEZE_AT_TIME header without a time and interval (g50v2) before it
+    NoFreezeTime(Variation),
+}
+
+impl Refusal {
+    /// The IIN2 bit that reports the refusal
+    fn iin2(self) -> Iin2 {
+        match self {
+            Self::Attribute(err) => err.into(),
+            Self::IinBit { .. }
+            | Self::NotOneTime(_)
+            | Self::NoRecordedTime
+            | Self::ClockRollback
+            | Self::TimeOverflow
+            | Self::NoFreezeTime(_) => Iin2::PARAMETER_ERROR,
+        }
+    }
+}
+
+impl core::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Attribute(err) => write!(f, "an attribute: {err}"),
+            Self::IinBit { index, value } => write!(f, "a write of IIN index {index} to {value}"),
+            Self::NotOneTime(variation) => write!(f, "{variation} without exactly one object"),
+            Self::NoRecordedTime => f.write_str("g50v3 without a preceding RECORD_CURRENT_TIME"),
+            Self::ClockRollback => {
+                f.write_str("g50v3 after the clock went back since RECORD_CURRENT_TIME")
+            }
+            Self::TimeOverflow => f.write_str("g50v3 whose time overflows with the delay added"),
+            Self::NoFreezeTime(variation) => write!(f, "{variation} without a preceding g50v2"),
         }
     }
 }

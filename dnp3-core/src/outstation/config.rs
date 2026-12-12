@@ -322,7 +322,8 @@ impl OutstationConfig {
 
     /// Parse zero-length octet strings, such as g110v0, instead of rejecting them (default: false)
     ///
-    /// Off by default because accepting them makes resource exhaustion easier.
+    /// Off by default: a g110v0 header with a range carries no value bytes, so a header of a few
+    /// bytes can describe 65,536 values.
     #[must_use]
     pub fn parse_zero_length_strings(self, value: bool) -> Self {
         Self {

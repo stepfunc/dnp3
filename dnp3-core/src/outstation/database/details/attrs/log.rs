@@ -5,22 +5,9 @@
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
 use crate::app::attr::BadAttribute;
-use crate::app::QualifierCode;
-use crate::outstation::database::details::range::static_db::IndexRange;
 
-pub(crate) fn log_selection_full(max: usize) {
-    warn!("READ exceeds max attribute headers ({max}) per request");
-}
-
-pub(crate) fn log_variation_with_all_objects(var: u8) {
-    warn!(
-        "Attribute variation {var} may not be used with {}",
-        QualifierCode::AllObjects
-    );
-}
-
-pub(crate) fn log_range_unsupported(range: IndexRange) {
-    warn!("Attribute READ not supported with range: {range}");
+pub(crate) fn log_selection_full(max: usize, refused: usize) {
+    warn!("READ exceeds the maximum of {max} attribute selections per request: {refused} refused");
 }
 
 pub(crate) fn log_not_encodable(err: BadAttribute) {

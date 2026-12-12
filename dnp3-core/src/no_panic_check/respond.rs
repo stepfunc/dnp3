@@ -103,16 +103,8 @@ impl ReadLog for Quiet {
         black_box((header, count));
     }
 
-    fn attr_selection_full(max: usize) {
-        black_box(max);
-    }
-
-    fn attr_variation_with_all_objects(variation: u8) {
-        black_box(variation);
-    }
-
-    fn attr_range_unsupported(range: IndexRange) {
-        black_box(range);
+    fn attr_selection_full(max: usize, refused: usize) {
+        black_box((max, refused));
     }
 
     fn attr_not_encodable(err: BadAttribute) {

@@ -95,9 +95,11 @@ impl Database {
         headers: impl Iterator<Item = ReadHeader>,
     ) -> Iin2 {
         self.reset();
-        headers.fold(Iin2::default(), |iin2, header| {
-            iin2 | self.select_by_header::<L>(header)
-        })
+        let iin2 = headers.fold(Iin2::default(), |iin2, header| {
+            iin2 | self.select_by_header(header)
+        });
+        self.attrs.log_refused::<L>();
+        iin2
     }
 
     /// Admit the headers of a request whose records fit the budget of one request, scaled to the
@@ -139,8 +141,7 @@ impl Database {
     /// class 0, the points installed in a range, the event buffer's capacity for events, and the
     /// attribute sets, all of them or one
     ///
-    /// A header that selects nothing, such as one for frozen analogs or an attribute header that
-    /// selecting rejects, names nothing.
+    /// A header that selects nothing, such as one for frozen analogs, names nothing.
     fn count(&self, named: Named, limit: usize) -> usize {
         match named {
             Named::Read(ReadHeader::Class0) => self.static_db.class_zero_points(),
@@ -192,12 +193,12 @@ impl Database {
     }
 
     /// Select what a header asks for
-    fn select_by_header<L: ReadLog>(&mut self, header: ReadHeader) -> Iin2 {
+    fn select_by_header(&mut self, header: ReadHeader) -> Iin2 {
         match header {
             ReadHeader::Class0 => self.static_db.select_class_zero(),
             ReadHeader::Static(target, range) => self.static_db.select(target, range),
             ReadHeader::Event(target, limit) => self.select_events(target, limit),
-            ReadHeader::Attr(header) => self.attrs.select::<L>(header),
+            ReadHeader::Attr(header) => self.attrs.select(header),
         }
     }
 

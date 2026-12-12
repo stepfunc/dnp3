@@ -76,3 +76,19 @@ fn write_of_the_restart_iin_to_one_sets_parameter_error_and_keeps_it_set() {
     // IIN1.7 is still set in the next response
     harness.test_request_response(&read_class_0(1), &empty_response(1, 0));
 }
+
+/// Only the restart IIN can be written: the other indices of a g80v1 header set PARAMETER_ERROR
+/// whatever their value, and the restart IIN in the same header is still cleared. Catches a write
+/// of another index accepted without the error, or one that stops the header before index 7
+#[test]
+fn write_of_iin_indices_other_than_restart_sets_parameter_error() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+
+    // indices 4 to 7 with a 1-byte start and stop: 4 is set, 5 to 7 are clear
+    harness.test_request_response(
+        &[0xC0, 0x02, 80, 1, 0x00, 4, 7, 0x01],
+        &solicited(0, false, 0, iin2::PARAMETER_ERROR),
+    );
+    harness.check_events(&[Event::ClearRestartIIN]);
+}

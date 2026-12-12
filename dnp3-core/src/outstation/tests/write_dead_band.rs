@@ -285,3 +285,29 @@ fn ranged_write_of_g34_applies_the_valid_deadbands_around_rejected_ones() {
         }
     }
 }
+
+/// A g34 header with a count of zero writes no deadbands, so it makes no callbacks, and the header
+/// after it is written as usual
+#[test]
+fn g34_header_with_a_count_of_zero_makes_no_callbacks() {
+    // g34v3 at index 3 with a 1-byte count and index: 2.5
+    let one: &[u8] = &[0x22, 0x03, 0x17, 0x01, 0x03, 0x00, 0x00, 0x20, 0x40];
+    let empty: [(&str, &[u8]); 2] = [
+        ("1-byte count and prefix", &[0x22, 0x03, 0x17, 0x00]),
+        ("2-byte count and prefix", &[0x22, 0x03, 0x28, 0x00, 0x00]),
+    ];
+
+    for (qualifier, empty) in empty {
+        named_case(qualifier, || {
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = harness_with_analog_inputs(&mut outstation, &[3], 9.0);
+
+            harness.test_request_response(
+                &[&[0xC0, 0x02], empty, one].concat(),
+                &empty_response(0, 0),
+            );
+            harness.check_events(&dead_bands_written(&[(3, 2.5)]));
+            harness.check_no_events();
+        });
+    }
+}
