@@ -22,12 +22,13 @@ import org.joou.UShort;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
-// Smoke test of the Java bindings: an outstation and a master in one process, talking over TCP
+// Smoke test of the Java bindings: outstations and a master in one process, talking over TCP
 // loopback. It checks that the library loads and that calls, callbacks and async completions
 // cross the boundary: a class 0 read returns the outstation's values, and a direct operate
-// reaches the outstation's control handler.
+// reaches the outstation's control handler, on a channel of one outstation and of two.
 class SmokeTest {
   static final String ENDPOINT = "127.0.0.1:20104";
+  static final String MULTI_DROP_ENDPOINT = "127.0.0.1:20105";
   static final UShort OUTSTATION_ADDRESS = ushort(1024);
   static final UShort MASTER_ADDRESS = ushort(1);
   static final long WAIT_TIMEOUT_SECONDS = 10;
@@ -238,42 +239,22 @@ class SmokeTest {
       OutstationServer server =
           OutstationServer.create(runtime, new TcpServer(ENDPOINT), LinkErrorMode.CLOSE);
       TestControlHandler controlHandler = new TestControlHandler();
-      OutstationBuilder builder =
-          new OutstationBuilder(
-              new OutstationConfig(OUTSTATION_ADDRESS, MASTER_ADDRESS),
-              new DatabaseConfig(EventBufferConfig.noEvents()));
+      OutstationBuilder builder = new OutstationBuilder();
       // a write timeout is from 1 millisecond to 1 hour
       ParamException badTimeout =
           assertThrows(ParamException.class, () -> builder.setWriteTimeout(Duration.ZERO));
       assertEquals(ParamError.INVALID_TIMEOUT, badTimeout.error);
       builder.setWriteTimeout(Duration.ofSeconds(10));
-      builder.database(
-          db -> {
-            Flags online = new Flags(Flag.ONLINE);
-            db.addBinaryInput(ushort(0), EventClass.NONE, new BinaryInputConfig());
-            db.addAnalogInput(ushort(0), EventClass.NONE, new AnalogInputConfig());
-            db.updateBinaryInput(
-                new BinaryInput(ushort(0), true, online, Timestamp.invalidTimestamp()),
-                UpdateOptions.detectEvent());
-            db.updateAnalogInput(
-                new AnalogInput(ushort(0), 42.0, online, Timestamp.invalidTimestamp()),
-                UpdateOptions.detectEvent());
-          });
-      Outstation outstation =
-          server.startOutstation(
-              builder,
-              AddressFilter.any(),
-              state -> {},
-              new TestOutstationApplication(),
-              new TestOutstationInformation(),
-              controlHandler);
-      // the started outstation took the builder: what's left only reports that it was consumed
+      addOutstation(builder, OUTSTATION_ADDRESS, controlHandler, true, 42.0);
+      OutstationChannel outstationChannel =
+          server.addChannel(builder, AddressFilter.any(), state -> {});
+      // the started channel took the builder: what's left only reports that it was consumed
       ParamException consumed =
-          assertThrows(ParamException.class, () -> builder.database(db -> {}));
+          assertThrows(ParamException.class, () -> builder.setWriteTimeout(Duration.ofSeconds(10)));
       assertEquals(ParamError.CONSUMED, consumed.error);
-      // an outstation starts disabled
-      outstation.enable();
       server.bind();
+      // a channel starts disabled
+      outstationChannel.enable();
 
       CompletableFuture<Void> connected = new CompletableFuture<>();
       TcpClient client = new TcpClient(new EndpointList(ENDPOINT));
@@ -303,28 +284,12 @@ class SmokeTest {
       connected.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
 
       // a class 0 read returns the outstation's values
-      ReadRequest request = new ReadRequest();
-      request.addClasses(true, false, false, false);
-      channel
-          .read(association, request)
-          .toCompletableFuture()
-          .get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+      readClass0(channel, association);
       assertEquals(Boolean.TRUE, readHandler.getBinaryValue());
       assertEquals(Double.valueOf(42.0), readHandler.getAnalogValue());
 
       // a direct operate reaches the outstation's control handler
-      CommandSet commands = new CommandSet();
-      commands.addG12V1U16(
-          ushort(0),
-          new Group12Var1(
-              new ControlCode(TripCloseCode.NUL, false, OpType.LATCH_ON),
-              ubyte(1),
-              uint(1000),
-              uint(2000)));
-      channel
-          .operate(association, CommandMode.DIRECT_OPERATE, commands)
-          .toCompletableFuture()
-          .get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+      latchOn(channel, association);
       Control control = controlHandler.received.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
       assertEquals(ushort(0), control.index);
       assertEquals(OpType.LATCH_ON, control.value.code.opType);
@@ -354,5 +319,127 @@ class SmokeTest {
     } finally {
       runtime.shutdown();
     }
+  }
+
+  // catches a channel that serves only its first outstation, one that answers an outstation from
+  // another's database, and one that calls the first outstation's callbacks for the second
+  @Test
+  @Timeout(60)
+  void masterReachesEachOutstationOfAChannel() throws Exception {
+    Runtime runtime = new Runtime(new RuntimeConfig().withNumCoreThreads(ushort(2)));
+    try {
+      UShort secondAddress = ushort(1025);
+      TestControlHandler firstControls = new TestControlHandler();
+      TestControlHandler secondControls = new TestControlHandler();
+      OutstationBuilder builder = new OutstationBuilder();
+      addOutstation(builder, OUTSTATION_ADDRESS, firstControls, true, 42.0);
+      addOutstation(builder, secondAddress, secondControls, false, 7.0);
+      OutstationServer server =
+          OutstationServer.create(runtime, new TcpServer(MULTI_DROP_ENDPOINT), LinkErrorMode.CLOSE);
+      OutstationChannel outstationChannel =
+          server.addChannel(builder, AddressFilter.any(), state -> {});
+      server.bind();
+      outstationChannel.enable();
+
+      CompletableFuture<Void> connected = new CompletableFuture<>();
+      TcpClient client = new TcpClient(new EndpointList(MULTI_DROP_ENDPOINT));
+      client.setListener(
+          state -> {
+            if (state == ClientState.CONNECTED) {
+              connected.complete(null);
+            }
+          });
+      MasterChannel channel =
+          MasterChannel.startTcpClient(runtime, new MasterChannelConfig(MASTER_ADDRESS), client);
+      TestReadHandler firstReads = new TestReadHandler();
+      TestReadHandler secondReads = new TestReadHandler();
+      AssociationId first =
+          channel.addAssociation(
+              OUTSTATION_ADDRESS,
+              quietAssociation(),
+              firstReads,
+              UtcTimestamp::invalid,
+              new TestAssociationInformation());
+      AssociationId second =
+          channel.addAssociation(
+              secondAddress,
+              quietAssociation(),
+              secondReads,
+              UtcTimestamp::invalid,
+              new TestAssociationInformation());
+      channel.enable();
+      connected.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+
+      readClass0(channel, first);
+      readClass0(channel, second);
+      assertEquals(Boolean.TRUE, firstReads.getBinaryValue());
+      assertEquals(Double.valueOf(42.0), firstReads.getAnalogValue());
+      assertEquals(Boolean.FALSE, secondReads.getBinaryValue());
+      assertEquals(Double.valueOf(7.0), secondReads.getAnalogValue());
+
+      latchOn(channel, second);
+      assertEquals(
+          ushort(0), secondControls.received.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS).index);
+      assertEquals(false, firstControls.received.isDone());
+
+      channel.shutdown();
+      server.shutdown();
+    } finally {
+      runtime.shutdown();
+    }
+  }
+
+  // add an outstation at `address` whose binary and analog inputs 0 have the values given
+  static Outstation addOutstation(
+      OutstationBuilder builder,
+      UShort address,
+      ControlHandler controlHandler,
+      boolean binary,
+      double analog) {
+    Outstation outstation =
+        builder.addOutstation(
+            new OutstationConfig(address, MASTER_ADDRESS),
+            new DatabaseConfig(EventBufferConfig.noEvents()),
+            new TestOutstationApplication(),
+            new TestOutstationInformation(),
+            controlHandler);
+    outstation.transaction(
+        db -> {
+          Flags online = new Flags(Flag.ONLINE);
+          db.addBinaryInput(ushort(0), EventClass.NONE, new BinaryInputConfig());
+          db.addAnalogInput(ushort(0), EventClass.NONE, new AnalogInputConfig());
+          db.updateBinaryInput(
+              new BinaryInput(ushort(0), binary, online, Timestamp.invalidTimestamp()),
+              UpdateOptions.detectEvent());
+          db.updateAnalogInput(
+              new AnalogInput(ushort(0), analog, online, Timestamp.invalidTimestamp()),
+              UpdateOptions.detectEvent());
+        });
+    return outstation;
+  }
+
+  static void readClass0(MasterChannel channel, AssociationId association) throws Exception {
+    ReadRequest request = new ReadRequest();
+    request.addClasses(true, false, false, false);
+    channel
+        .read(association, request)
+        .toCompletableFuture()
+        .get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+  }
+
+  // a direct operate of a latch on at index 0
+  static void latchOn(MasterChannel channel, AssociationId association) throws Exception {
+    CommandSet commands = new CommandSet();
+    commands.addG12V1U16(
+        ushort(0),
+        new Group12Var1(
+            new ControlCode(TripCloseCode.NUL, false, OpType.LATCH_ON),
+            ubyte(1),
+            uint(1000),
+            uint(2000)));
+    channel
+        .operate(association, CommandMode.DIRECT_OPERATE, commands)
+        .toCompletableFuture()
+        .get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
   }
 }

@@ -106,15 +106,11 @@ public class OutstationExample {
     System.out.println("Starting TCP client to " + endpoint);
     TcpClient client = new TcpClient(new EndpointList(endpoint));
     client.setListener(state -> System.out.println("client state: " + state));
-    Outstation outstation = createOutstationBuilder().startTcpClient(
-            runtime,
-            client,
-            new ExampleOutstationApplication(),
-            new ExampleOutstationInformation(),
-            new ExampleControlHandler()
-    );
+    OutstationBuilder builder = new OutstationBuilder();
+    Outstation outstation = addOutstation(builder);
+    OutstationChannel channel = builder.startTcpClient(runtime, client);
 
-    runOutstation(outstation);
+    runOutstation(channel, outstation);
   }
 
   private static void runUdp(Runtime runtime, String remoteEndpoint) throws IOException {
@@ -122,16 +118,12 @@ public class OutstationExample {
     // ANCHOR: create_udp
     OutstationUdpConfig udpConfig = new OutstationUdpConfig(UDP_LOCAL_ENDPOINT, remoteEndpoint);
 
-    Outstation outstation = createOutstationBuilder().startUdp(
-            runtime,
-            udpConfig,
-            new ExampleOutstationApplication(),
-            new ExampleOutstationInformation(),
-            new ExampleControlHandler()
-    );
+    OutstationBuilder builder = new OutstationBuilder();
+    Outstation outstation = addOutstation(builder);
+    OutstationChannel channel = builder.startUdp(runtime, udpConfig);
     // ANCHOR_END: create_udp
 
-    runOutstation(outstation);
+    runOutstation(channel, outstation);
   }
 
   private static void runSerial(Runtime runtime, String path) throws IOException {
@@ -140,16 +132,12 @@ public class OutstationExample {
     // 9600 baud, 8 data bits, 1 stop bit, no parity, no flow control
     SerialPort port = new SerialPort(path, new SerialSettings());
     port.setListener(state -> System.out.println("port state: " + state));
-    Outstation outstation = createOutstationBuilder().startSerial(
-            runtime,
-            port,
-            new ExampleOutstationApplication(),
-            new ExampleOutstationInformation(),
-            new ExampleControlHandler()
-    );
+    OutstationBuilder builder = new OutstationBuilder();
+    Outstation outstation = addOutstation(builder);
+    OutstationChannel channel = builder.startSerial(runtime, port);
     // ANCHOR_END: create_serial_server
 
-    runOutstation(outstation);
+    runOutstation(channel, outstation);
   }
 
   private static void runTlsServer(Runtime runtime, String endpoint, TlsServerConfig config) throws IOException {
@@ -195,21 +183,20 @@ public class OutstationExample {
 
   private static void runServer(OutstationServer server) throws IOException {
     // ANCHOR: tcp_server_add_outstation
-    final Outstation outstation =
-            server.startOutstation(
-                    createOutstationBuilder(),
+    OutstationBuilder builder = new OutstationBuilder();
+    Outstation outstation = addOutstation(builder);
+    OutstationChannel channel =
+            server.addChannel(
+                    builder,
                     AddressFilter.any(),
-                    state -> System.out.println("connection state: " + state),
-                    new ExampleOutstationApplication(),
-                    new ExampleOutstationInformation(),
-                    new ExampleControlHandler());
+                    state -> System.out.println("connection state: " + state));
     // ANCHOR_END: tcp_server_add_outstation
 
     // ANCHOR: tcp_server_bind
     server.bind();
     // ANCHOR_END: tcp_server_bind
 
-    runOutstation(outstation);
+    runOutstation(channel, outstation);
   }
 
   private static OutstationConfig getOutstationConfig() {
@@ -227,19 +214,27 @@ public class OutstationExample {
     return config;
   }
 
-  // the example's outstation and its database, not yet started
-  private static OutstationBuilder createOutstationBuilder() {
+  // the example's one outstation, added to the channel the builder builds, with its points
+  private static Outstation addOutstation(OutstationBuilder builder) {
     // ANCHOR: outstation_builder
-    OutstationBuilder builder = new OutstationBuilder(getOutstationConfig(), new DatabaseConfig(getEventBufferConfig()));
-    // override the default application decoding level
+    // override the default application decoding level of the channel
     builder.setDecodeLevel(new DecodeLevel().withApplication(AppDecodeLevel.OBJECT_VALUES));
+
+    // fails only if the channel already has an outstation with this address
+    Outstation outstation =
+            builder.addOutstation(
+                    getOutstationConfig(),
+                    new DatabaseConfig(getEventBufferConfig()),
+                    new ExampleOutstationApplication(),
+                    new ExampleOutstationInformation(),
+                    new ExampleControlHandler());
     // ANCHOR_END: outstation_builder
 
     // ANCHOR: database_init
-    // add the points before the outstation starts
-    builder.database(db -> initializeDatabase(db));
+    // add the points before the channel starts
+    outstation.transaction(db -> initializeDatabase(db));
     // ANCHOR_END: database_init
-    return builder;
+    return outstation;
   }
 
   // ANCHOR: event_buffer_config
@@ -275,9 +270,9 @@ public class OutstationExample {
   // ANCHOR_END: database_init_transaction
 
   // run the same logic regardless of the connection type
-  private static void runOutstation(Outstation outstation) throws IOException {
-    // an outstation starts disabled, whatever it runs on: let it communicate
-    outstation.enable();
+  private static void runOutstation(OutstationChannel channel, Outstation outstation) throws IOException {
+    // a channel starts disabled, whatever it runs on: let it communicate
+    channel.enable();
 
     boolean binaryValue = false;
     DoubleBit doubleBitBinaryValue = DoubleBit.DETERMINED_OFF;
@@ -301,9 +296,9 @@ public class OutstationExample {
       } else if (line.equals("help")) {
         printHelp();
       } else if (line.equals("enable")) {
-        outstation.enable();
+        channel.enable();
       } else if (line.equals("disable")) {
-        outstation.disable();
+        channel.disable();
       } else if (line.equals("bi")) {
         binaryValue = !binaryValue;
         final BinaryInput value = new BinaryInput(index, binaryValue, onlineFlags, now());
@@ -357,8 +352,8 @@ public class OutstationExample {
     System.out.println("Commands (each updates the point at index 7):");
     System.out.println("  help - print this list");
     System.out.println("  x - exit");
-    System.out.println("  enable - enable the outstation");
-    System.out.println("  disable - disable the outstation");
+    System.out.println("  enable - enable the channel");
+    System.out.println("  disable - disable the channel");
     System.out.println("  bi - toggle binary input");
     System.out.println("  dbbi - toggle double bit binary input");
     System.out.println("  bos - toggle binary output status");
