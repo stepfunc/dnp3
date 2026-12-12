@@ -113,6 +113,138 @@ fn points_assigned_to_no_class_generate_no_events() {
     harness.test_request_response(&read_class_3(1), &empty_response(1, 0));
 }
 
+/// a point type's group in ASSIGN_CLASS, how to add its point 0 in class 1, and how to change it
+type PointCase = (u8, PointType, fn(&mut Database), fn(&mut Database));
+
+/// every point type ASSIGN_CLASS accepts except binary inputs, which the other tests use
+const OTHER_POINT_TYPES: [PointCase; 7] = [
+    (
+        3,
+        PointType::DoubleBitBinaryInput,
+        |db| {
+            db.add(
+                0,
+                Some(EventClass::Class1),
+                DoubleBitBinaryInputConfig::default(),
+            );
+        },
+        |db| {
+            let value = DoubleBitBinaryInput::new(
+                DoubleBit::DeterminedOn,
+                Flags::ONLINE,
+                Time::synchronized(0),
+            );
+            db.update(0, &value, UpdateOptions::default());
+        },
+    ),
+    (
+        10,
+        PointType::BinaryOutputStatus,
+        |db| {
+            db.add(
+                0,
+                Some(EventClass::Class1),
+                BinaryOutputStatusConfig::default(),
+            );
+        },
+        |db| {
+            let value = BinaryOutputStatus::new(true, Flags::ONLINE, Time::synchronized(0));
+            db.update(0, &value, UpdateOptions::default());
+        },
+    ),
+    (
+        20,
+        PointType::Counter,
+        |db| {
+            db.add(0, Some(EventClass::Class1), CounterConfig::default());
+        },
+        |db| {
+            db.update(
+                0,
+                &Counter::new(1, Flags::ONLINE, Time::synchronized(0)),
+                UpdateOptions::default(),
+            );
+        },
+    ),
+    (
+        21,
+        PointType::FrozenCounter,
+        |db| {
+            db.add(0, Some(EventClass::Class1), FrozenCounterConfig::default());
+        },
+        |db| {
+            let value = FrozenCounter::new(1, Flags::ONLINE, Time::synchronized(0));
+            db.update(0, &value, UpdateOptions::default());
+        },
+    ),
+    (
+        30,
+        PointType::AnalogInput,
+        |db| {
+            db.add(0, Some(EventClass::Class1), AnalogInputConfig::default());
+        },
+        |db| {
+            let value = AnalogInput::new(1.0, Flags::ONLINE, Time::synchronized(0));
+            db.update(0, &value, UpdateOptions::default());
+        },
+    ),
+    (
+        40,
+        PointType::AnalogOutputStatus,
+        |db| {
+            db.add(
+                0,
+                Some(EventClass::Class1),
+                AnalogOutputStatusConfig::default(),
+            );
+        },
+        |db| {
+            let value = AnalogOutputStatus::new(1.0, Flags::ONLINE, Time::synchronized(0));
+            db.update(0, &value, UpdateOptions::default());
+        },
+    ),
+    (
+        110,
+        PointType::OctetString,
+        |db| {
+            db.add(0, Some(EventClass::Class1), OctetStringConfig::default());
+        },
+        |db| {
+            let value = OctetString::new(&[1]).unwrap();
+            db.update(0, &value, UpdateOptions::default());
+        },
+    ),
+];
+
+/// Each point type's assignment applies to that type's points: with only that type installed, an
+/// assignment checked against another type's points fails, and one applied to another type's
+/// points leaves the event in class 1. Catches a crossed or copy-pasted arm in the dispatch by
+/// point type
+#[test]
+fn each_point_type_is_assigned_in_its_own_points() {
+    for (group, point_type, add, change) in OTHER_POINT_TYPES {
+        named_case(group, || {
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
+            harness.transaction(add);
+
+            let request = assign_class(0, &[header::CLASS_2, &[group, 0, 6]]);
+            harness.test_request_response(&request, &empty_response(0, 0));
+            harness.check_events(&[
+                Event::BeginAssignClass,
+                Event::AssignClass(point_type, PointIndices::All, Some(EventClass::Class2)),
+                Event::EndAssignClass,
+            ]);
+
+            harness.transaction(change);
+            harness.test_request_response(
+                &read_class_3(1),
+                &solicited(1, false, iin1::RESTART | iin1::CLASS_2, 0),
+            );
+        });
+    }
+}
+
 #[test]
 fn a_rejected_request_changes_nothing_and_is_not_reported() {
     let mut outstation = TestOutstation::new(get_default_config());

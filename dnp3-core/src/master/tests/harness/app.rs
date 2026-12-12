@@ -53,6 +53,8 @@ pub(crate) enum TestTime {
     Clock,
     /// always [`SYSTEM_TIME`]
     Fixed,
+    /// always this time
+    At(Timestamp),
     /// never, counting how often it's asked
     None(Arc<AtomicUsize>),
 }
@@ -159,6 +161,7 @@ impl MasterApplication for TestApp {
         match &self.time {
             TestTime::Clock => clock_time,
             TestTime::Fixed => Some(SYSTEM_TIME),
+            TestTime::At(time) => Some(*time),
             TestTime::None(count) => {
                 count.fetch_add(1, Ordering::SeqCst);
                 None
