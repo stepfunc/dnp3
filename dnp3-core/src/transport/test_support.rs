@@ -208,39 +208,43 @@ impl Harness {
     /// queued, returning true then, or false once it needs bytes none of which are queued
     pub(super) fn read(&mut self) -> bool {
         loop {
-            match self.receiver.step_logged(DecodeLevel::default()) {
+            match self.step() {
                 ReceiveStep::Reply(reply) => {
                     self.writes.push(reply.to_vec());
                     self.receiver.reply_written();
                 }
                 ReceiveStep::Input => return true,
-                ReceiveStep::Read if self.unread.is_empty() => {
-                    let Some(datagram) = self.datagrams.pop_front() else {
-                        return false;
-                    };
-                    let count = self
-                        .receiver
-                        .space()
-                        .iter_mut()
-                        .zip(&datagram)
-                        .map(|(dest, src)| *dest = *src)
-                        .count();
-                    self.receiver.received(count, PhysAddr::NONE).unwrap();
-                }
-                ReceiveStep::Read => {
-                    let count = self
-                        .receiver
-                        .space()
-                        .iter_mut()
-                        .zip(&self.unread)
-                        .map(|(dest, src)| *dest = *src)
-                        .count();
-                    self.unread = self.unread[count..].to_vec();
-                    self.receiver.received(count, PhysAddr::NONE).unwrap();
-                }
+                ReceiveStep::Read => return false,
                 ReceiveStep::Close(fault) => panic!("the receiver closed the session: {fault}"),
             }
         }
+    }
+
+    /// Step the receiver, reading what was queued, until it returns anything but a read with bytes
+    /// queued: a reply it returns isn't written
+    pub(super) fn step(&mut self) -> ReceiveStep {
+        loop {
+            let step = self.receiver.step_logged(DecodeLevel::default());
+            if step != ReceiveStep::Read || !self.fill() {
+                return step;
+            }
+        }
+    }
+
+    /// Read what was queued into the receiver's space, returning false if nothing was
+    fn fill(&mut self) -> bool {
+        if self.unread.is_empty() {
+            let Some(datagram) = self.datagrams.pop_front() else {
+                return false;
+            };
+            let count = copy(self.receiver.space(), &datagram);
+            self.receiver.received(count, PhysAddr::NONE).unwrap();
+        } else {
+            let count = copy(self.receiver.space(), &self.unread);
+            self.unread = self.unread[count..].to_vec();
+            self.receiver.received(count, PhysAddr::NONE).unwrap();
+        }
+        true
     }
 
     pub(super) fn pop(&mut self) -> Option<Item> {
@@ -265,4 +269,12 @@ impl Harness {
     pub(super) fn writes(&mut self) -> Vec<Vec<u8>> {
         core::mem::take(&mut self.writes)
     }
+}
+
+/// Copy as many of `src` into `dest` as fit, returning how many
+fn copy(dest: &mut [u8], src: &[u8]) -> usize {
+    dest.iter_mut()
+        .zip(src)
+        .map(|(dest, src)| *dest = *src)
+        .count()
 }

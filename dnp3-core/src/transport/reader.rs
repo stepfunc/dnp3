@@ -385,8 +385,9 @@ mod tests {
     use crate::link::constant::{MAX_APP_BYTES_PER_FRAME, MAX_LINK_FRAME_LENGTH};
     use crate::link::header::Destination;
     use crate::link::layer::Local;
+    use crate::link::test_data;
     use crate::link::{EndpointAddress, LinkReadMode, LinkRole};
-    use crate::transport::reader::{ReceiveConfig, Receiver};
+    use crate::transport::reader::{ReceiveConfig, ReceiveStep, Receiver};
     use crate::transport::test_support::*;
     use crate::transport::TransportData;
 
@@ -487,6 +488,32 @@ mod tests {
         assert_eq!(h.deliver(&frames), Some(Item::Fragment(vec![1, 2])));
         let ack = header_only(false, ACK, MASTER.wrap(), OUTSTATION);
         assert_eq!(h.writes(), [ack.clone(), ack]);
+    }
+
+    // catches a reply that is forgotten once it's returned, or returned before its frame is passed
+    // up and the frame lost with it: a caller interrupted while it writes the reply, which steps
+    // again without reporting it written, would never write it, or never get the fragment
+    #[test]
+    fn a_reply_not_yet_written_is_returned_again_and_its_frame_passed_up_once() {
+        let mut h = Harness::new(outstation(false));
+        let reset = header_only(true, RESET_LINK_STATES, OUTSTATION.wrap(), MASTER);
+        let header = link_header(true, CONFIRMED_USER_DATA_FCB, OUTSTATION.wrap(), MASTER);
+        let data = test_data::data_frame(header, test_data::segment(true, true, 0), &[1, 2]);
+        h.queue(&[reset, data]);
+        let ack = header_only(false, ACK, MASTER.wrap(), OUTSTATION);
+        let ack = ReceiveStep::Reply(ack.try_into().unwrap());
+        assert_eq!(h.step(), ack);
+        h.receiver.reply_written();
+
+        // interrupted twice
+        assert_eq!(h.step(), ack);
+        assert_eq!(h.step(), ack);
+        assert_eq!(h.step(), ack);
+        h.receiver.reply_written();
+        assert_eq!(h.step(), ReceiveStep::Input);
+        assert_eq!(h.pop(), Some(Item::Fragment(vec![1, 2])));
+        assert_eq!(h.step(), ReceiveStep::Read);
+        assert_eq!(h.pop(), None);
     }
 
     // catches a header the session starts with that is lost, delivered as if read twice, or that
