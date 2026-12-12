@@ -10,8 +10,9 @@ import TabItem from '@theme/TabItem';
 
 `OutstationApplication` is how the outstation asks your application for what only it knows, hands it the master's
 controls, and tells it about changes worth saving. It's one interface per outstation, and every callback has a default,
-so you implement only the ones your device needs: an application that implements none refuses controls, restarts,
-freezes, time writes and every change the master requests. In C, a callback left `NULL` keeps its default.
+so you implement only the ones your device needs: an application that implements none refuses time writes, restarts,
+counter freezes, controls, and writes of analog deadbands, event classes and device attributes. In C, a callback left
+`NULL` keeps its default.
 
 The outstation calls them one at a time, for all the outstations on a channel, and waits for each one before it goes on,
 so keep them quick. Each callback covers one job:
