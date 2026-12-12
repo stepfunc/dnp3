@@ -14,8 +14,6 @@ struct OutstationTypes {
     outstation_config: ClassHandle,
     database_config: ClassHandle,
     outstation_application: AsynchronousInterface,
-    outstation_information: AsynchronousInterface,
-    control_handler: AsynchronousInterface,
     connection_state_listener: AsynchronousInterface,
 }
 
@@ -31,8 +29,6 @@ impl OutstationTypes {
             outstation_config: define_outstation_config(lib, shared)?,
             database_config: define_database_config(lib, shared)?,
             outstation_application: define_outstation_application(lib, shared, &database_handle)?,
-            outstation_information: define_outstation_information(lib, shared)?,
-            control_handler: define_control_handler(lib, &database_handle, shared)?,
             connection_state_listener: define_connection_state_listener(lib)?,
         })
     }
@@ -300,17 +296,7 @@ fn define_outstation_builder(
         .param(
             "application",
             types.outstation_application.clone(),
-            "Outstation application callbacks",
-        )?
-        .param(
-            "information",
-            types.outstation_information.clone(),
-            "Outstation information callbacks",
-        )?
-        .param(
-            "control_handler",
-            types.control_handler.clone(),
-            "Outstation control handler",
+            "The outstation's callbacks into the application",
         )?
         .returns(outstation.declaration(), "The outstation, whose database is empty")?
         .fails_with(shared.error_type.clone())?
@@ -944,42 +930,63 @@ fn define_outstation_application(
         .doc("Result of a freeze operation")?
         .build()?;
 
+    let operate_type = define_operate_type(lib)?;
+    let request_header = define_request_header(lib, shared)?;
+    let broadcast_action = define_broadcast_action(lib)?;
+
     let application_iin = define_application_iin(lib)?;
     let application_iin_init = application_iin.zero_parameter_initializer("init")?;
     let write_time_not_supported = write_time_result.value("not_supported")?;
 
     let freeze_not_supported = freeze_result.value("not_supported")?;
 
+    // what an omitted select or operate answers, and what one answers when the user's
+    // implementation fails
+    let command_not_supported = shared.command_status.value("not_supported")?;
+    let command_failed = shared.command_status.value("hardware_error")?;
+
     let set_doc = "Set to which the attribute belongs";
     let var_doc = "Variation of the attribute";
     let attr_return_doc = "If true, the value will be modified in the in memory database and the outstation will return a successful response. If false, no change will be made and the outstation will return PARAM_ERROR";
     let attr_enum_doc = "Enumeration describing which attribute it is, possibly unknown";
 
-    let application = lib.define_interface("outstation_application", "Dynamic information required by the outstation from the user application")?
+    let select_details_1 = "Implementors can think of this function as asking the question \"is this control supported\"?";
+    let select_details_2 = "Most implementations should not alter the database in this method. It is only provided in the event that some event counters reflected via the API get updated on SELECT, but this would be highly abnormal.";
+    let select_g12_doc = doc("Select a CROB, but do not operate")
+        .details(select_details_1)
+        .details(select_details_2);
+    let select_g40_doc = doc("Select an analog output, but do not operate")
+        .details(select_details_1)
+        .details(select_details_2);
+
+    let locked_warning = "This runs with the outstation's database locked: it must not call {class:outstation.transaction()} on the same outstation, which would block the channel and every outstation on it.";
+
+    let application = lib.define_interface("outstation_application", doc("The outstation's callbacks into the application")
+            .details("Every callback has a default, so an application implements only what it supports: one that implements none refuses time writes, restarts, counter freezes, controls, and writes of analog dead-bands, event classes and device attributes. In C, a NULL callback does what its default does.")
+            .details("The callbacks are called synchronously, and the whole channel waits for each one: while a callback runs, the outstation doesn't read from the link, so link status requests and confirms go unanswered, and its confirm, unsolicited retry and keep-alive timers are only checked afterwards. The callbacks of all the outstations on a channel run one at a time, so keep them quick.")
+            .details("The callbacks serve five purposes. Application decisions: the processing delay, the application IIN bits, time writes, restarts and counter freezes. Changes the master writes: the device attribute callbacks approve a write before the outstation applies it to its database, while the analog dead-band and event class callbacks report a change the outstation has already applied, so the application can save it. Controls: one select and one operate callback per control object. Event confirmation. And diagnostics, which report what the outstation does, for statistics or health monitoring, and which the outstation doesn't rely on.")
+            .details("The controls of a request are called in request order, between one call to {interface:outstation_application.begin_controls()} and one to {interface:outstation_application.end_controls()}; a request where no control reaches the application calls neither. A select or operate callback returns {enum:command_status.not_supported} for an index that doesn't exist: when it's the first control in the request that fails, the response also sets IIN2.2 (parameter error). The outstation answers a g41v3 or g41v4 control whose value is NaN or infinite with {enum:command_status.not_supported} itself, without calling the application. A select or operate callback that fails, for example by throwing an exception, answers {enum:command_status.hardware_error}.")
+            .details("The freeze callbacks and the controls receive a {class:database_handle} to change the outstation's database. A callback may also call {class:outstation.transaction()}, except {interface:outstation_application.write_analog_dead_band()} and {interface:outstation_application.event_cleared()}, which run with the database locked."))?
+        // application decisions
         .begin_callback("get_processing_delay_ms", doc("Returns the DELAY_MEASUREMENT delay")
             .details("The value returned by this method is used in conjunction with the DELAY_MEASUREMENT function code and returned in a g52v2 time delay object as part of a non-LAN time synchronization procedure.")
             .details("It represents the processing delay from receiving the request to sending the response. This parameter should almost always use the default value of zero as only an RTOS or bare metal system would have access to this level of timing. Modern hardware can almost always respond in less than 1 millisecond anyway."))?
-            .returns(Primitive::U16, "Processing delay, in milliseconds")?
-            .fallback_on_failure(PrimitiveValue::U16(0))?
+            .returns_with_default(PrimitiveValue::U16(0), "Processing delay, in milliseconds")?
+            .end_callback()?
+        .begin_callback("get_application_iin", "Returns the application-controlled IIN bits")?
+            .returns_with_default(application_iin_init, "Application IIN bits")?
             .end_callback()?
         .begin_callback("write_absolute_time", "Handle a write of the absolute time during time synchronization procedures.")?
             .param("time", Primitive::U64, "Received time in milliseconds since EPOCH (only 48 bits are used)")?
-            .returns(write_time_result, "Result of the write time operation")?
-            .fallback_on_failure(write_time_not_supported)?
-            .end_callback()?
-        .begin_callback("get_application_iin", "Returns the application-controlled IIN bits")?
-            .returns(application_iin, "Application IIN bits")?
-            .fallback_on_failure(application_iin_init)?
+            .returns_with_default(write_time_not_supported, "Result of the write time operation")?
             .end_callback()?
         .begin_callback("cold_restart", doc("Request that the outstation perform a cold restart")
             .details("The outstation will not automatically restart. It is the responsibility of the user application to handle this request and take the appropriate action."))?
-            .returns(restart_delay.clone(), "The restart delay")?
-            .fallback_on_failure(restart_not_supported.clone())?
+            .returns_with_default(restart_not_supported.clone(), "The restart delay")?
             .end_callback()?
         .begin_callback("warm_restart", doc("Request that the outstation perform a warm restart")
             .details("The outstation will not automatically restart. It is the responsibility of the user application to handle this request and take the appropriate action."))?
-            .returns(restart_delay, "The restart delay")?
-            .fallback_on_failure(restart_not_supported)?
+            .returns_with_default(restart_not_supported, "The restart delay")?
             .end_callback()?
         .begin_callback("freeze_counters_all", "Freeze all the counters")?
             .param("freeze_type", freeze_type.clone(), "Type of freeze operation")?
@@ -1013,6 +1020,7 @@ fn define_outstation_application(
             .param("interval", Primitive::U32, "Count of milliseconds representing the interval between freezes relative to the timestamp")?
             .returns_with_default(freeze_not_supported, "Result of the freeze operation")?
         .end_callback()?
+        // saving what the master changes
         .begin_callback("support_write_analog_dead_bands",
                         doc("Controls outstation support for writing group 34, analog input dead-bands")
                             .details("Returning false, indicates that the writes to group34 should not be processed and requests to do so should be rejected with IIN2.1 OBJECT_UNKNOWN")
@@ -1031,6 +1039,7 @@ fn define_outstation_application(
                             .details("Called for each analog dead-band in the write request where an analog input is defined at the specified index.")
                             .details("The dead-band is automatically updated in the database. This callback allows application code to persist the modified value to non-volatile memory if desired")
                             .details("A negative dead-band written by the master is stored, and reported here, as 0")
+                            .warning(locked_warning)
             )?
             .param("index", Primitive::U16, "Index of the analog input")?
             .param("dead_band", Primitive::Double, "New dead-band value")?
@@ -1151,47 +1160,220 @@ fn define_outstation_application(
         .param("value", Primitive::U64, "48-bit DNP3 timestamp value")?
         .returns_with_default(PrimitiveValue::Bool(false), attr_return_doc)?
         .end_callback()?
-        // event CONFIRM handling
-        // begin CONFIRM
+        // controls
+        .begin_callback("begin_controls", doc("Called before the first control of a request reaches the application")
+            .details("The controls of a request are called in request order, between one call to this method and one to {interface:outstation_application.end_controls()}; a request where no control reaches the application calls neither. See {interface:outstation_application} for how the controls are answered."))?
+        .returns_nothing_by_default()?
+        .end_callback()?
+        .begin_callback("select_g12v1", select_g12_doc)?
+        .param("value", shared.g12v1_struct.clone(), "Received CROB")?
+        .param("index", Primitive::U16, "Index of the point")?
+        .param(
+            "database_handle",
+            database_handle.declaration(),
+            "Database handle",
+        )?
+        .returns_with_default(command_not_supported.clone(), "Command status")?
+        .fallback_on_failure(command_failed.clone())?
+        .end_callback()?
+        .begin_callback("operate_g12v1", "Operate a control point")?
+        .param("value", shared.g12v1_struct.clone(), "Received CROB")?
+        .param("index", Primitive::U16, "Index of the point")?
+        .param("op_type", operate_type.clone(), "Operate type")?
+        .param(
+            "database_handle",
+            database_handle.declaration(),
+            "Database handle",
+        )?
+        .returns_with_default(command_not_supported.clone(), "Command status")?
+        .fallback_on_failure(command_failed.clone())?
+        .end_callback()?
+        .begin_callback("select_g41v1", select_g40_doc.clone())?
+        .param("value", Primitive::S32, "Received analog output value")?
+        .param("index", Primitive::U16, "Index of the point")?
+        .param(
+            "database_handle",
+            database_handle.declaration(),
+            "Database handle",
+        )?
+        .returns_with_default(command_not_supported.clone(), "Command status")?
+        .fallback_on_failure(command_failed.clone())?
+        .end_callback()?
+        .begin_callback("operate_g41v1", "Operate a control point")?
+        .param("value", Primitive::S32, "Received analog output value")?
+        .param("index", Primitive::U16, "Index of the point")?
+        .param("op_type", operate_type.clone(), "Operate type")?
+        .param(
+            "database_handle",
+            database_handle.declaration(),
+            "Database handle",
+        )?
+        .returns_with_default(command_not_supported.clone(), "Command status")?
+        .fallback_on_failure(command_failed.clone())?
+        .end_callback()?
+        .begin_callback("select_g41v2", select_g40_doc.clone())?
+        .param("value", Primitive::S16, "Received analog output value")?
+        .param("index", Primitive::U16, "Index of the point")?
+        .param(
+            "database_handle",
+            database_handle.declaration(),
+            "Database handle",
+        )?
+        .returns_with_default(command_not_supported.clone(), "Command status")?
+        .fallback_on_failure(command_failed.clone())?
+        .end_callback()?
+        .begin_callback("operate_g41v2", "Operate a control point")?
+        .param("value", Primitive::S16, "Received analog output value")?
+        .param("index", Primitive::U16, "Index of the point")?
+        .param("op_type", operate_type.clone(), "Operate type")?
+        .param(
+            "database_handle",
+            database_handle.declaration(),
+            "Database handle",
+        )?
+        .returns_with_default(command_not_supported.clone(), "Command status")?
+        .fallback_on_failure(command_failed.clone())?
+        .end_callback()?
+        .begin_callback("select_g41v3", select_g40_doc.clone())?
+        .param("value", Primitive::Float, "Received analog output value")?
+        .param("index", Primitive::U16, "Index of the point")?
+        .param(
+            "database_handle",
+            database_handle.declaration(),
+            "Database handle",
+        )?
+        .returns_with_default(command_not_supported.clone(), "Command status")?
+        .fallback_on_failure(command_failed.clone())?
+        .end_callback()?
+        .begin_callback("operate_g41v3", "Operate a control point")?
+        .param("value", Primitive::Float, "Received analog output value")?
+        .param("index", Primitive::U16, "Index of the point")?
+        .param("op_type", operate_type.clone(), "Operate type")?
+        .param(
+            "database_handle",
+            database_handle.declaration(),
+            "Database handle",
+        )?
+        .returns_with_default(command_not_supported.clone(), "Command status")?
+        .fallback_on_failure(command_failed.clone())?
+        .end_callback()?
+        .begin_callback("select_g41v4", select_g40_doc)?
+        .param("value", Primitive::Double, "Received analog output value")?
+        .param("index", Primitive::U16, "Index of the point")?
+        .param(
+            "database_handle",
+            database_handle.declaration(),
+            "Database handle",
+        )?
+        .returns_with_default(command_not_supported.clone(), "Command status")?
+        .fallback_on_failure(command_failed.clone())?
+        .end_callback()?
+        .begin_callback("operate_g41v4", "Operate a control point")?
+        .param("value", Primitive::Double, "Received analog output value")?
+        .param("index", Primitive::U16, "Index of the point")?
+        .param("op_type", operate_type, "Operate type")?
+        .param(
+            "database_handle",
+            database_handle.declaration(),
+            "Database handle",
+        )?
+        .returns_with_default(command_not_supported, "Command status")?
+        .fallback_on_failure(command_failed)?
+        .end_callback()?
+        .begin_callback("end_controls", doc("Called after the last control of a request that reached the application")
+            .details("Changes accumulated in the control callbacks can be applied to the database here in one transaction, instead of one per control."))?
+        .param("database", database_handle.declaration(), "Database handle")?
+        .returns_nothing_by_default()?
+        .end_callback()?
+        // event confirmation
         .begin_callback("begin_confirm", doc("Called when a CONFIRM is received to a response or unsolicited response, but before any previously transmitted events are cleared from the buffer"))?
         .returns_nothing_by_default()?
         .end_callback()?
-        // event cleared
-        .begin_callback("event_cleared", doc("Called when an event is cleared from the buffer due to master acknowledgement").warning("This runs with the outstation's database locked: it must not call {class:outstation.transaction()} on the same outstation, which would block the channel and every outstation on it."))?
+        .begin_callback("event_cleared", doc("Called when an event is cleared from the buffer due to master acknowledgement").warning(locked_warning))?
         .param("id", Primitive::U64, "Unique identifier previously assigned to the event by the database in an update method")?
         .returns_nothing_by_default()?
         .end_callback()?
-        // end CONFIRM
-        .begin_callback("end_confirm", doc(" Called when all relevant events have been cleared"))?
+        .begin_callback("end_confirm", doc("Called when all relevant events have been cleared"))?
         .param("state", buffer_state, "Number of events remaining in the buffer, by class and by type")?
         .returns_nothing_by_default()?
         .end_callback()?
+        // diagnostics
+        .begin_callback("process_request_from_idle", "Called when a request is processed from the IDLE state")?
+            .param("header", request_header, "Request header")?
+            .returns_nothing_by_default()?
+            .end_callback()?
+        .begin_callback("broadcast_received", "Called when a broadcast request is received by the outstation")?
+            .param("function_code", shared.function_code.clone(), "Function code received")?
+            .param("action", broadcast_action, "Broadcast action")?
+            .returns_nothing_by_default()?
+            .end_callback()?
+        .begin_callback("enter_solicited_confirm_wait", "Outstation has begun waiting for a solicited confirm")?
+            .param("ecsn", Primitive::U8, "Expected sequence number")?
+            .returns_nothing_by_default()?
+            .end_callback()?
+        .begin_callback("solicited_confirm_timeout", "Failed to receive a solicited confirm before the timeout occurred")?
+            .param("ecsn", Primitive::U8, "Expected sequence number")?
+            .returns_nothing_by_default()?
+            .end_callback()?
+        .begin_callback("solicited_confirm_received", "Received the expected confirm")?
+            .param("ecsn", Primitive::U8, "Expected sequence number")?
+            .returns_nothing_by_default()?
+            .end_callback()?
+        .begin_callback("solicited_confirm_wait_new_request", "Received a new request while waiting for a solicited confirm, aborting the response series")?
+            .returns_nothing_by_default()?
+            .end_callback()?
+        .begin_callback("wrong_solicited_confirm_seq", "Received a solicited confirm with the wrong sequence number")?
+            .param("ecsn", Primitive::U8, "Expected sequence number")?
+            .param("seq", Primitive::U8, "Received sequence number")?
+            .returns_nothing_by_default()?
+            .end_callback()?
+        .begin_callback("unexpected_confirm", "Received a confirm when not expecting one")?
+            .param("unsolicited", Primitive::Bool, "True if it's an unsolicited response confirm, false if it's a solicited response confirm")?
+            .param("seq", Primitive::U8, "Received sequence number")?
+            .returns_nothing_by_default()?
+            .end_callback()?
+        .begin_callback("enter_unsolicited_confirm_wait", "Outstation has begun waiting for an unsolicited confirm")?
+            .param("ecsn", Primitive::U8, "Expected sequence number")?
+            .returns_nothing_by_default()?
+            .end_callback()?
+        .begin_callback("unsolicited_confirm_timeout", "Failed to receive an unsolicited confirm before the timeout occurred")?
+            .param("ecsn", Primitive::U8, "Expected sequence number")?
+            .param("retry", Primitive::Bool, "Is it a retry")?
+            .returns_nothing_by_default()?
+            .end_callback()?
+        .begin_callback("unsolicited_confirmed", "Master confirmed an unsolicited message")?
+            .param("ecsn", Primitive::U8, "Expected sequence number")?
+            .returns_nothing_by_default()?
+            .end_callback()?
+        .begin_callback("clear_restart_iin", "Master cleared the restart IIN bit")?
+            .returns_nothing_by_default()?
+            .end_callback()?
         .build_async()?;
 
     Ok(application)
 }
 
-fn define_outstation_information(
+fn define_request_header(
     lib: &mut LibraryBuilder,
-    shared_def: &SharedDefinitions,
-) -> BackTraced<AsynchronousInterface> {
+    shared: &SharedDefinitions,
+) -> BackTraced<CallbackArgStructHandle> {
     let request_header = lib.declare_callback_argument_struct("request_header")?;
     let request_header = lib
         .define_callback_argument_struct(request_header)?
         .add(
             "control_field",
-            shared_def.control_field_struct.clone(),
+            shared.control_field_struct.clone(),
             "Control field",
         )?
-        .add(
-            "function",
-            shared_def.function_code.clone(),
-            "Function code",
-        )?
+        .add("function", shared.function_code.clone(), "Function code")?
         .doc("Application-layer header for requests")?
         .end_fields()?
         .build()?;
 
+    Ok(request_header)
+}
+
+fn define_broadcast_action(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
     let broadcast_action = lib.define_enum("broadcast_action")?
         .push("processed", "Outstation processed the broadcast")?
         .push("ignored_by_configuration", "Outstation ignored the broadcast message b/c it is disabled by configuration")?
@@ -1200,67 +1382,10 @@ fn define_outstation_information(
         .doc("Enumeration describing how the outstation processed a broadcast request")?
         .build()?;
 
-    let information = lib.define_interface("outstation_information", doc("Informational callbacks that the outstation doesn't rely on to function").details("It may be useful to certain applications to assess the health of the communication or to count statistics"))?
-        .begin_callback("process_request_from_idle", "Called when a request is processed from the IDLE state")?
-            .param("header", request_header, "Request header")?
-
-            .end_callback()?
-        .begin_callback("broadcast_received", "Called when a broadcast request is received by the outstation")?
-            .param("function_code", shared_def.function_code.clone(), "Function code received")?
-            .param("action", broadcast_action, "Broadcast action")?
-
-            .end_callback()?
-        .begin_callback("enter_solicited_confirm_wait", "Outstation has begun waiting for a solicited confirm")?
-            .param("ecsn", Primitive::U8, "Expected sequence number")?
-
-            .end_callback()?
-        .begin_callback("solicited_confirm_timeout", "Failed to receive a solicited confirm before the timeout occurred")?
-            .param("ecsn", Primitive::U8, "Expected sequence number")?
-
-            .end_callback()?
-        .begin_callback("solicited_confirm_received", "Received the expected confirm")?
-            .param("ecsn", Primitive::U8, "Expected sequence number")?
-
-            .end_callback()?
-        .begin_callback("solicited_confirm_wait_new_request", "Received a new request while waiting for a solicited confirm, aborting the response series")?
-
-            .end_callback()?
-        .begin_callback("wrong_solicited_confirm_seq", "Received a solicited confirm with the wrong sequence number")?
-            .param("ecsn", Primitive::U8, "Expected sequence number")?
-            .param("seq", Primitive::U8, "Received sequence number")?
-
-            .end_callback()?
-        .begin_callback("unexpected_confirm", "Received a confirm when not expecting one")?
-            .param("unsolicited", Primitive::Bool, "True if it's an unsolicited response confirm, false if it's a solicited response confirm")?
-            .param("seq", Primitive::U8, "Received sequence number")?
-
-            .end_callback()?
-        .begin_callback("enter_unsolicited_confirm_wait", "Outstation has begun waiting for an unsolicited confirm")?
-            .param("ecsn", Primitive::U8, "Expected sequence number")?
-
-            .end_callback()?
-        .begin_callback("unsolicited_confirm_timeout", "Failed to receive an unsolicited confirm before the timeout occurred")?
-            .param("ecsn", Primitive::U8, "Expected sequence number")?
-            .param("retry", Primitive::Bool, "Is it a retry")?
-
-            .end_callback()?
-        .begin_callback("unsolicited_confirmed", "Master confirmed an unsolicited message")?
-            .param("ecsn", Primitive::U8, "Expected sequence number")?
-
-            .end_callback()?
-        .begin_callback("clear_restart_iin", "Master cleared the restart IIN bit")?
-
-            .end_callback()?
-        .build_async()?;
-
-    Ok(information)
+    Ok(broadcast_action)
 }
 
-fn define_control_handler(
-    lib: &mut LibraryBuilder,
-    database_handle: &ClassHandle,
-    shared_def: &SharedDefinitions,
-) -> BackTraced<AsynchronousInterface> {
+fn define_operate_type(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
     let operate_type = lib
         .define_enum("operate_type")?
         .push(
@@ -1278,164 +1403,7 @@ fn define_control_handler(
         .doc("Enumeration describing how the master requested the control operation")?
         .build()?;
 
-    let select_details_1 = "Implementors can think of this function as asking the question \"is this control supported\"?";
-    let select_details_2 = "Most implementations should not alter the database in this method. It is only provided in the event that some event counters reflected via the API get updated on SELECT, but this would be highly abnormal.";
-    let select_g12_doc = doc("Select a CROB, but do not operate")
-        .details(select_details_1)
-        .details(select_details_2);
-    let select_g40_doc = doc("Select an analog output, but do not operate")
-        .details(select_details_1)
-        .details(select_details_2);
-
-    // what a select or operate returns when the user's implementation fails
-    let command_failed = shared_def.command_status.value("hardware_error")?;
-
-    let control_handler = lib
-        .define_interface(
-            "control_handler",
-            doc("Callbacks for handling controls")
-                .details(
-                    "Return {enum:command_status.not_supported} for an index that doesn't exist. When it's the first control in the request that fails, the response also sets IIN2.2 (parameter error).",
-                )
-                .details(
-                    "The outstation answers a g41v3 or g41v4 control whose value is NaN or infinite with {enum:command_status.not_supported} itself, without calling this interface.",
-                ),
-        )?
-        //------
-        .begin_callback("begin_fragment", "Notifies the start of a command fragment")?
-        .end_callback()?
-        .begin_callback("end_fragment", "Notifies the end of a command fragment")?
-        .param("database", database_handle.declaration(), "Database handle")?
-        .end_callback()?
-        //------
-        .begin_callback("select_g12v1", select_g12_doc)?
-        .param("value", shared_def.g12v1_struct.clone(), "Received CROB")?
-        .param("index", Primitive::U16, "Index of the point")?
-        .param(
-            "database_handle",
-            database_handle.declaration(),
-            "Database handle",
-        )?
-        .returns(shared_def.command_status.clone(), "Command status")?
-        .fallback_on_failure(command_failed.clone())?
-        .end_callback()?
-        //------
-        .begin_callback("operate_g12v1", "Operate a control point")?
-        .param("value", shared_def.g12v1_struct.clone(), "Received CROB")?
-        .param("index", Primitive::U16, "Index of the point")?
-        .param("op_type", operate_type.clone(), "Operate type")?
-        .param(
-            "database_handle",
-            database_handle.declaration(),
-            "Database handle",
-        )?
-        .returns(shared_def.command_status.clone(), "Command status")?
-        .fallback_on_failure(command_failed.clone())?
-        .end_callback()?
-        //------
-        .begin_callback("select_g41v1", select_g40_doc.clone())?
-        .param("value", Primitive::S32, "Received analog output value")?
-        .param("index", Primitive::U16, "Index of the point")?
-        .param(
-            "database_handle",
-            database_handle.declaration(),
-            "Database handle",
-        )?
-        .returns(shared_def.command_status.clone(), "Command status")?
-        .fallback_on_failure(command_failed.clone())?
-        .end_callback()?
-        //------
-        .begin_callback("operate_g41v1", "Operate a control point")?
-        .param("value", Primitive::S32, "Received analog output value")?
-        .param("index", Primitive::U16, "Index of the point")?
-        .param("op_type", operate_type.clone(), "Operate type")?
-        .param(
-            "database_handle",
-            database_handle.declaration(),
-            "Database handle",
-        )?
-        .returns(shared_def.command_status.clone(), "Command status")?
-        .fallback_on_failure(command_failed.clone())?
-        .end_callback()?
-        //------
-        .begin_callback("select_g41v2", select_g40_doc.clone())?
-        .param("value", Primitive::S16, "Received analog output value")?
-        .param("index", Primitive::U16, "Index of the point")?
-        .param(
-            "database_handle",
-            database_handle.declaration(),
-            "Database handle",
-        )?
-        .returns(shared_def.command_status.clone(), "Command status")?
-        .fallback_on_failure(command_failed.clone())?
-        .end_callback()?
-        //------
-        .begin_callback("operate_g41v2", "Operate a control point")?
-        .param("value", Primitive::S16, "Received analog output value")?
-        .param("index", Primitive::U16, "Index of the point")?
-        .param("op_type", operate_type.clone(), "Operate type")?
-        .param(
-            "database_handle",
-            database_handle.declaration(),
-            "Database handle",
-        )?
-        .returns(shared_def.command_status.clone(), "Command status")?
-        .fallback_on_failure(command_failed.clone())?
-        .end_callback()?
-        //------
-        .begin_callback("select_g41v3", select_g40_doc.clone())?
-        .param("value", Primitive::Float, "Received analog output value")?
-        .param("index", Primitive::U16, "Index of the point")?
-        .param(
-            "database_handle",
-            database_handle.declaration(),
-            "Database handle",
-        )?
-        .returns(shared_def.command_status.clone(), "Command status")?
-        .fallback_on_failure(command_failed.clone())?
-        .end_callback()?
-        //------
-        .begin_callback("operate_g41v3", "Operate a control point")?
-        .param("value", Primitive::Float, "Received analog output value")?
-        .param("index", Primitive::U16, "Index of the point")?
-        .param("op_type", operate_type.clone(), "Operate type")?
-        .param(
-            "database_handle",
-            database_handle.declaration(),
-            "Database handle",
-        )?
-        .returns(shared_def.command_status.clone(), "Command status")?
-        .fallback_on_failure(command_failed.clone())?
-        .end_callback()?
-        //------
-        .begin_callback("select_g41v4", select_g40_doc)?
-        .param("value", Primitive::Double, "Received analog output value")?
-        .param("index", Primitive::U16, "Index of the point")?
-        .param(
-            "database_handle",
-            database_handle.declaration(),
-            "Database handle",
-        )?
-        .returns(shared_def.command_status.clone(), "Command status")?
-        .fallback_on_failure(command_failed.clone())?
-        .end_callback()?
-        //------
-        .begin_callback("operate_g41v4", "Operate a control point")?
-        .param("value", Primitive::Double, "Received analog output value")?
-        .param("index", Primitive::U16, "Index of the point")?
-        .param("op_type", operate_type, "Operate type")?
-        .param(
-            "database_handle",
-            database_handle.declaration(),
-            "Database handle",
-        )?
-        .returns(shared_def.command_status.clone(), "Command status")?
-        .fallback_on_failure(command_failed.clone())?
-        .end_callback()?
-        //------
-        .build_async()?;
-
-    Ok(control_handler)
+    Ok(operate_type)
 }
 
 fn define_connection_state_listener(lib: &mut LibraryBuilder) -> BackTraced<AsynchronousInterface> {

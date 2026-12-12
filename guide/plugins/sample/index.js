@@ -16,7 +16,7 @@ function findSample(filename, anchor) {
     if(anchor) {
         let found = false;
         let lines = [];
-        let min_num_whitespaces = null;
+        let min_num_whitespaces = undefined;
         for (const line of file.split(/\r?\n/)) {
             if(!found) {
                 const match = line.match(start_regex)
@@ -31,10 +31,12 @@ function findSample(filename, anchor) {
                     break;
                 }
                 else {
-                    // Check whitespaces
-                    const num_whitespaces = line.match(/([ ]*).*/)[1].length;
-                    if(!min_num_whitespaces || num_whitespaces < min_num_whitespaces) {
-                        min_num_whitespaces = num_whitespaces;
+                    // the least indentation of a line that isn't blank, which a column-0 line makes 0
+                    if(line.trim() !== '') {
+                        const num_whitespaces = line.match(/([ ]*).*/)[1].length;
+                        if(min_num_whitespaces === undefined || num_whitespaces < min_num_whitespaces) {
+                            min_num_whitespaces = num_whitespaces;
+                        }
                     }
 
                     // Push the line
@@ -49,7 +51,7 @@ function findSample(filename, anchor) {
 
         let result = '';
         lines.flatMap((line, index) => {
-            result += line.substring(min_num_whitespaces);
+            result += line.substring(min_num_whitespaces ?? 0);
             if(index + 1 != lines.length) {
                 result += "\n";
             }

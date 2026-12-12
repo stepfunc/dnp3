@@ -89,75 +89,6 @@ private:
     void start_with_link_id(const char *remote_addr, uint16_t source, uint16_t destination, dnp3::MasterChannel &channel) override {}
 };
 
-class OutstationApplication : public dnp3::OutstationApplication {
-    uint16_t get_processing_delay_ms() override { return 0; }
-    dnp3::WriteTimeResult write_absolute_time(uint64_t time) override { return dnp3::WriteTimeResult::not_supported; }
-    dnp3::ApplicationIin get_application_iin() override { return dnp3::ApplicationIin(); }
-    dnp3::RestartDelay cold_restart() override { return dnp3::RestartDelay::not_supported(); }
-    dnp3::RestartDelay warm_restart() override { return dnp3::RestartDelay::not_supported(); }
-};
-
-class OutstationInformation : public dnp3::OutstationInformation {
-    void process_request_from_idle(const dnp3::RequestHeader &header) override {}
-    void broadcast_received(dnp3::FunctionCode function_code, dnp3::BroadcastAction action) override {}
-    void enter_solicited_confirm_wait(uint8_t ecsn) override {}
-    void solicited_confirm_timeout(uint8_t ecsn) override {}
-    void solicited_confirm_received(uint8_t ecsn) override {}
-    void solicited_confirm_wait_new_request() override {}
-    void wrong_solicited_confirm_seq(uint8_t ecsn, uint8_t seq) override {}
-    void unexpected_confirm(bool unsolicited, uint8_t seq) override {}
-    void enter_unsolicited_confirm_wait(uint8_t ecsn) override {}
-    void unsolicited_confirm_timeout(uint8_t ecsn, bool retry) override {}
-    void unsolicited_confirmed(uint8_t ecsn) override {}
-    void clear_restart_iin() override {}
-};
-
-class ControlHandler : public dnp3::ControlHandler {
-    void begin_fragment() override {}
-    void end_fragment(dnp3::DatabaseHandle &database) override {}
-    dnp3::CommandStatus select_g12v1(const dnp3::Group12Var1 &control, uint16_t index, dnp3::DatabaseHandle &database) override
-    {
-        return dnp3::CommandStatus::not_supported;
-    }
-    dnp3::CommandStatus operate_g12v1(const dnp3::Group12Var1 &control, uint16_t index, dnp3::OperateType op_type,
-                                      dnp3::DatabaseHandle &database) override
-    {
-        return dnp3::CommandStatus::not_supported;
-    }
-    dnp3::CommandStatus select_g41v1(int32_t value, uint16_t index, dnp3::DatabaseHandle &database) override
-    {
-        return dnp3::CommandStatus::not_supported;
-    }
-    dnp3::CommandStatus operate_g41v1(int32_t value, uint16_t index, dnp3::OperateType op_type, dnp3::DatabaseHandle &database) override
-    {
-        return dnp3::CommandStatus::not_supported;
-    }
-    dnp3::CommandStatus select_g41v2(int16_t value, uint16_t index, dnp3::DatabaseHandle &database) override
-    {
-        return dnp3::CommandStatus::not_supported;
-    }
-    dnp3::CommandStatus operate_g41v2(int16_t value, uint16_t index, dnp3::OperateType op_type, dnp3::DatabaseHandle &database) override
-    {
-        return dnp3::CommandStatus::not_supported;
-    }
-    dnp3::CommandStatus select_g41v3(float value, uint16_t index, dnp3::DatabaseHandle &database) override
-    {
-        return dnp3::CommandStatus::not_supported;
-    }
-    dnp3::CommandStatus operate_g41v3(float value, uint16_t index, dnp3::OperateType op_type, dnp3::DatabaseHandle &database) override
-    {
-        return dnp3::CommandStatus::not_supported;
-    }
-    dnp3::CommandStatus select_g41v4(double value, uint16_t index, dnp3::DatabaseHandle &database) override
-    {
-        return dnp3::CommandStatus::not_supported;
-    }
-    dnp3::CommandStatus operate_g41v4(double value, uint16_t index, dnp3::OperateType op_type, dnp3::DatabaseHandle &database) override
-    {
-        return dnp3::CommandStatus::not_supported;
-    }
-};
-
 class ReadHandler : public dnp3::ReadHandler {
 public:
     explicit ReadHandler(State &state) : state(state) {}
@@ -226,8 +157,7 @@ void run(State &state)
     dnp3::OutstationConfig outstation_config(outstation_address, master_address);
     dnp3::DatabaseConfig database_config(dnp3::EventBufferConfig::no_events());
     dnp3::OutstationBuilder builder;
-    auto outstation = builder.add_outstation(outstation_config, database_config, std::make_unique<OutstationApplication>(),
-                                             std::make_unique<OutstationInformation>(), std::make_unique<ControlHandler>());
+    auto outstation = builder.add_outstation(outstation_config, database_config, std::make_unique<dnp3::OutstationApplication>());
     auto add_points = dnp3::functional::database_transaction([](dnp3::Database &db) {
         db.add_binary_input(0, dnp3::EventClass::none, dnp3::BinaryInputConfig());
         db.update_binary_input(dnp3::BinaryInput(0, true, dnp3::Flags(dnp3::flag::online), dnp3::Timestamp::invalid_timestamp()),

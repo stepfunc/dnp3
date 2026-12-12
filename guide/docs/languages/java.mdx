@@ -76,7 +76,7 @@ Java is an object-oriented language that supports all the abstract patterns mode
 C API errors are transformed into exceptions containing the error enum. The exception class inherits from `RuntimeException`.
 
 :::warning
-If an exception escapes a callback, the binding prints it to stderr and returns the callback's fallback value to the library, such as `HARDWARE_ERROR` from a control handler. Catch exceptions in your callbacks when your application needs to choose the outcome.
+If an exception escapes a callback, the binding prints it to stderr and returns the callback's fallback value to the library, such as `HARDWARE_ERROR` from a select or operate callback. Catch exceptions in your callbacks when your application needs to choose the outcome.
 :::
 
 ### Iterators

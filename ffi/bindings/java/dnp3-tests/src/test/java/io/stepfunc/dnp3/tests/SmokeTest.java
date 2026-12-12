@@ -25,7 +25,7 @@ import org.junit.jupiter.api.Timeout;
 // Smoke test of the Java bindings: outstations and a master in one process, talking over TCP
 // loopback. It checks that the library loads and that calls, callbacks and async completions
 // cross the boundary: a class 0 read returns the outstation's values, and a direct operate
-// reaches the outstation's control handler, on a channel of one outstation and of two.
+// reaches the outstation's application, on a channel of one outstation and of two.
 class SmokeTest {
   static final String ENDPOINT = "127.0.0.1:20104";
   static final String MULTI_DROP_ENDPOINT = "127.0.0.1:20105";
@@ -45,134 +45,15 @@ class SmokeTest {
     }
   }
 
+  // keeps every default but the CROB operate, which it records
   static class TestOutstationApplication implements OutstationApplication {
-    @Override
-    public UShort getProcessingDelayMs() {
-      return ushort(0);
-    }
-
-    @Override
-    public WriteTimeResult writeAbsoluteTime(org.joou.ULong time) {
-      return WriteTimeResult.NOT_SUPPORTED;
-    }
-
-    @Override
-    public ApplicationIin getApplicationIin() {
-      return new ApplicationIin();
-    }
-
-    @Override
-    public RestartDelay coldRestart() {
-      return RestartDelay.notSupported();
-    }
-
-    @Override
-    public RestartDelay warmRestart() {
-      return RestartDelay.notSupported();
-    }
-  }
-
-  static class TestOutstationInformation implements OutstationInformation {
-    @Override
-    public void processRequestFromIdle(RequestHeader header) {}
-
-    @Override
-    public void broadcastReceived(FunctionCode functionCode, BroadcastAction action) {}
-
-    @Override
-    public void enterSolicitedConfirmWait(UByte ecsn) {}
-
-    @Override
-    public void solicitedConfirmTimeout(UByte ecsn) {}
-
-    @Override
-    public void solicitedConfirmReceived(UByte ecsn) {}
-
-    @Override
-    public void solicitedConfirmWaitNewRequest() {}
-
-    @Override
-    public void wrongSolicitedConfirmSeq(UByte ecsn, UByte seq) {}
-
-    @Override
-    public void unexpectedConfirm(boolean unsolicited, UByte seq) {}
-
-    @Override
-    public void enterUnsolicitedConfirmWait(UByte ecsn) {}
-
-    @Override
-    public void unsolicitedConfirmTimeout(UByte ecsn, boolean retry) {}
-
-    @Override
-    public void unsolicitedConfirmed(UByte ecsn) {}
-
-    @Override
-    public void clearRestartIin() {}
-  }
-
-  static class TestControlHandler implements ControlHandler {
     final CompletableFuture<Control> received = new CompletableFuture<>();
-
-    @Override
-    public void beginFragment() {}
-
-    @Override
-    public void endFragment(DatabaseHandle database) {}
-
-    @Override
-    public CommandStatus selectG12v1(Group12Var1 value, UShort index, DatabaseHandle database) {
-      return CommandStatus.NOT_SUPPORTED;
-    }
 
     @Override
     public CommandStatus operateG12v1(
         Group12Var1 value, UShort index, OperateType opType, DatabaseHandle database) {
       received.complete(new Control(index, value, opType));
       return CommandStatus.SUCCESS;
-    }
-
-    @Override
-    public CommandStatus selectG41v1(int value, UShort index, DatabaseHandle database) {
-      return CommandStatus.NOT_SUPPORTED;
-    }
-
-    @Override
-    public CommandStatus operateG41v1(
-        int value, UShort index, OperateType opType, DatabaseHandle database) {
-      return CommandStatus.NOT_SUPPORTED;
-    }
-
-    @Override
-    public CommandStatus selectG41v2(short value, UShort index, DatabaseHandle database) {
-      return CommandStatus.NOT_SUPPORTED;
-    }
-
-    @Override
-    public CommandStatus operateG41v2(
-        short value, UShort index, OperateType opType, DatabaseHandle database) {
-      return CommandStatus.NOT_SUPPORTED;
-    }
-
-    @Override
-    public CommandStatus selectG41v3(float value, UShort index, DatabaseHandle database) {
-      return CommandStatus.NOT_SUPPORTED;
-    }
-
-    @Override
-    public CommandStatus operateG41v3(
-        float value, UShort index, OperateType opType, DatabaseHandle database) {
-      return CommandStatus.NOT_SUPPORTED;
-    }
-
-    @Override
-    public CommandStatus selectG41v4(double value, UShort index, DatabaseHandle database) {
-      return CommandStatus.NOT_SUPPORTED;
-    }
-
-    @Override
-    public CommandStatus operateG41v4(
-        double value, UShort index, OperateType opType, DatabaseHandle database) {
-      return CommandStatus.NOT_SUPPORTED;
     }
   }
 
@@ -238,14 +119,22 @@ class SmokeTest {
     try {
       OutstationServer server =
           OutstationServer.create(runtime, new TcpServer(ENDPOINT), LinkErrorMode.CLOSE);
-      TestControlHandler controlHandler = new TestControlHandler();
+      // the CROB select throws
+      TestOutstationApplication application =
+          new TestOutstationApplication() {
+            @Override
+            public CommandStatus selectG12v1(
+                Group12Var1 value, UShort index, DatabaseHandle database) {
+              throw new IllegalStateException("the select fails");
+            }
+          };
       OutstationBuilder builder = new OutstationBuilder();
       // a write timeout is from 1 millisecond to 1 hour
       ParamException badTimeout =
           assertThrows(ParamException.class, () -> builder.setWriteTimeout(Duration.ZERO));
       assertEquals(ParamError.INVALID_TIMEOUT, badTimeout.error);
       builder.setWriteTimeout(Duration.ofSeconds(10));
-      addOutstation(builder, OUTSTATION_ADDRESS, controlHandler, true, 42.0);
+      addOutstation(builder, OUTSTATION_ADDRESS, application, true, 42.0);
       OutstationChannel outstationChannel =
           server.addChannel(builder, AddressFilter.any(), state -> {});
       // the started channel took the builder: what's left only reports that it was consumed
@@ -288,15 +177,31 @@ class SmokeTest {
       assertEquals(Boolean.TRUE, readHandler.getBinaryValue());
       assertEquals(Double.valueOf(42.0), readHandler.getAnalogValue());
 
-      // a direct operate reaches the outstation's control handler
+      // a direct operate reaches the outstation's application
       latchOn(channel, association);
-      Control control = controlHandler.received.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+      Control control = application.received.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
       assertEquals(ushort(0), control.index);
       assertEquals(OpType.LATCH_ON, control.value.code.opType);
       assertEquals(OperateType.DIRECT_OPERATE, control.operateType);
       assertEquals(ubyte(1), control.value.count);
       assertEquals(uint(1000), control.value.onTime);
       assertEquals(uint(2000), control.value.offTime);
+
+      // a control the application doesn't implement answers NOT_SUPPORTED, the only status that
+      // also sets IIN2.2, which the master reports as an IIN error: catches a default of any other
+      // status
+      CommandSet analogOutput = new CommandSet();
+      analogOutput.addG41V2U16(ushort(0), (short) 5);
+      assertCommandFails(
+          CommandError.IIN_ERROR, channel, association, CommandMode.DIRECT_OPERATE, analogOutput);
+      // one that throws answers a failure without IIN2.2 (HARDWARE_ERROR), and the session goes
+      // on: catches a throw that answers the default, or SUCCESS
+      assertCommandFails(
+          CommandError.BAD_STATUS,
+          channel,
+          association,
+          CommandMode.SELECT_BEFORE_OPERATE,
+          latchOnCommand());
 
       // the outstation application doesn't override supportAssignClass, so ASSIGN_CLASS is refused
       Request assignClass = new Request();
@@ -329,8 +234,8 @@ class SmokeTest {
     Runtime runtime = new Runtime(new RuntimeConfig().withNumCoreThreads(ushort(2)));
     try {
       UShort secondAddress = ushort(1025);
-      TestControlHandler firstControls = new TestControlHandler();
-      TestControlHandler secondControls = new TestControlHandler();
+      TestOutstationApplication firstControls = new TestOutstationApplication();
+      TestOutstationApplication secondControls = new TestOutstationApplication();
       OutstationBuilder builder = new OutstationBuilder();
       addOutstation(builder, OUTSTATION_ADDRESS, firstControls, true, 42.0);
       addOutstation(builder, secondAddress, secondControls, false, 7.0);
@@ -393,16 +298,14 @@ class SmokeTest {
   static Outstation addOutstation(
       OutstationBuilder builder,
       UShort address,
-      ControlHandler controlHandler,
+      OutstationApplication application,
       boolean binary,
       double analog) {
     Outstation outstation =
         builder.addOutstation(
             new OutstationConfig(address, MASTER_ADDRESS),
             new DatabaseConfig(EventBufferConfig.noEvents()),
-            new TestOutstationApplication(),
-            new TestOutstationInformation(),
-            controlHandler);
+            application);
     outstation.transaction(
         db -> {
           Flags online = new Flags(Flag.ONLINE);
@@ -429,6 +332,14 @@ class SmokeTest {
 
   // a direct operate of a latch on at index 0
   static void latchOn(MasterChannel channel, AssociationId association) throws Exception {
+    channel
+        .operate(association, CommandMode.DIRECT_OPERATE, latchOnCommand())
+        .toCompletableFuture()
+        .get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+  }
+
+  // a latch on at index 0
+  static CommandSet latchOnCommand() {
     CommandSet commands = new CommandSet();
     commands.addG12V1U16(
         ushort(0),
@@ -437,9 +348,25 @@ class SmokeTest {
             ubyte(1),
             uint(1000),
             uint(2000)));
-    channel
-        .operate(association, CommandMode.DIRECT_OPERATE, commands)
-        .toCompletableFuture()
-        .get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+    return commands;
+  }
+
+  // the outstation answers the commands with a status other than SUCCESS, which the master reports
+  // as `expected`
+  static void assertCommandFails(
+      CommandError expected,
+      MasterChannel channel,
+      AssociationId association,
+      CommandMode mode,
+      CommandSet commands) {
+    ExecutionException failed =
+        assertThrows(
+            ExecutionException.class,
+            () ->
+                channel
+                    .operate(association, mode, commands)
+                    .toCompletableFuture()
+                    .get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS));
+    assertEquals(expected, ((CommandException) failed.getCause()).error);
   }
 }

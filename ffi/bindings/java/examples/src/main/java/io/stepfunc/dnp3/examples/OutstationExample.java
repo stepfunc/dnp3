@@ -225,9 +225,7 @@ public class OutstationExample {
             builder.addOutstation(
                     getOutstationConfig(),
                     new DatabaseConfig(getEventBufferConfig()),
-                    new ExampleOutstationApplication(),
-                    new ExampleOutstationInformation(),
-                    new ExampleControlHandler());
+                    new ExampleOutstationApplication());
     // ANCHOR_END: outstation_builder
 
     // ANCHOR: database_init
@@ -380,15 +378,11 @@ public class OutstationExample {
   }
 }
 
+// the methods that aren't overridden keep their default behavior
 class ExampleOutstationApplication implements OutstationApplication {
 
   // ask the master for the time as soon as it connects
   private boolean needTime = true;
-
-  @Override
-  public UShort getProcessingDelayMs() {
-    return ushort(0);
-  }
 
   // ANCHOR: time_sync
   @Override
@@ -404,16 +398,6 @@ class ExampleOutstationApplication implements OutstationApplication {
     return WriteTimeResult.OK;
   }
   // ANCHOR_END: time_sync
-
-  @Override
-  public RestartDelay coldRestart() {
-    return RestartDelay.notSupported();
-  }
-
-  @Override
-  public RestartDelay warmRestart() {
-    return RestartDelay.notSupported();
-  }
 
   // ANCHOR: freeze
   @Override
@@ -505,17 +489,8 @@ class ExampleOutstationApplication implements OutstationApplication {
     // allow writing any string attribute that has been defined as writable
     return true;
   }
-}
 
-// ANCHOR: control_handler
-class ExampleControlHandler implements ControlHandler {
-
-  @Override
-  public void beginFragment() {}
-
-  @Override
-  public void endFragment(DatabaseHandle database) {}
-
+  // ANCHOR: control_handler
   @Override
   public CommandStatus selectG12v1(Group12Var1 control, UShort index, DatabaseHandle database) {
     if (index.intValue() < OutstationExample.POINT_COUNT && (control.code.opType == OpType.LATCH_ON || control.code.opType == OpType.LATCH_OFF)) {
@@ -593,46 +568,7 @@ class ExampleControlHandler implements ControlHandler {
       return CommandStatus.NOT_SUPPORTED;
     }
   }
-}
-// ANCHOR_END: control_handler
-
-class ExampleOutstationInformation implements OutstationInformation {
-
-  @Override
-  public void processRequestFromIdle(RequestHeader header) {}
-
-  @Override
-  public void broadcastReceived(FunctionCode functionCode, BroadcastAction action) {}
-
-  @Override
-  public void enterSolicitedConfirmWait(UByte ecsn) {}
-
-  @Override
-  public void solicitedConfirmTimeout(UByte ecsn) {}
-
-  @Override
-  public void solicitedConfirmReceived(UByte ecsn) {}
-
-  @Override
-  public void solicitedConfirmWaitNewRequest() {}
-
-  @Override
-  public void wrongSolicitedConfirmSeq(UByte ecsn, UByte seq) {}
-
-  @Override
-  public void unexpectedConfirm(boolean unsolicited, UByte seq) {}
-
-  @Override
-  public void enterUnsolicitedConfirmWait(UByte ecsn) {}
-
-  @Override
-  public void unsolicitedConfirmTimeout(UByte ecsn, boolean retry) {}
-
-  @Override
-  public void unsolicitedConfirmed(UByte ecsn) {}
-
-  @Override
-  public void clearRestartIin() {}
+  // ANCHOR_END: control_handler
 }
 
 class TestLogger implements Logger {

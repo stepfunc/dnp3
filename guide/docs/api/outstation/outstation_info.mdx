@@ -1,18 +1,14 @@
 ---
 id: outstation_info
-title: OutstationInformation interface
-sidebar_label: OutstationInformation
+title: Diagnostics
+sidebar_label: Diagnostics
 slug: /api/outstation/information
 ---
 
-:::note
-In Rust, these callbacks are the `on_` methods of `OutstationApplication`, such as `on_request_from_idle` and
-`on_unsolicited_confirmed`. The bindings keep the separate `OutstationInformation` interface.
-:::
-
-`OutstationInformation` tells your application what the outstation's session with the master is doing. The outstation
-doesn't need anything back from it, and every callback does nothing by default, so implement only the ones you want. In .NET, implement them all
-and leave the ones you don't need empty.
+The diagnostic callbacks of `OutstationApplication` tell your application what the outstation's session with the
+master is doing. The outstation doesn't need anything back from them, and each does nothing by default, so implement
+only the ones you want. In Rust, they're the `on_` methods, such as `on_request_from_idle` and
+`on_unsolicited_confirmed`.
 
 It's how a device can see its own communications: whether a master is talking to it, and whether that master confirms
 what it's sent. That's useful for a "master active" indicator on a front panel or HMI, for communication statistics, and

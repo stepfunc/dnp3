@@ -66,7 +66,7 @@ All C API errors are transformed into C++ exceptions containing the error enum. 
 Other validations (e.g. checking that a moved class isn't used after the move) also throw `std::logic_error`.
 
 :::warning
-If an exception escapes a callback, the binding prints it to stderr and returns the callback's fallback value to the library, such as `HARDWARE_ERROR` from a control handler. Catch exceptions in your callbacks when your application needs to choose the outcome.
+If an exception escapes a callback, the binding prints it to stderr and returns the callback's fallback value to the library, such as `HARDWARE_ERROR` from a select or operate callback. Catch exceptions in your callbacks when your application needs to choose the outcome.
 :::
 
 ### Iterators

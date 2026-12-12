@@ -8,8 +8,14 @@ slug: /api/outstation/application
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-`OutstationApplication` is how the outstation asks your application for what only it knows, and tells it about changes
-worth saving. Each callback covers one job:
+`OutstationApplication` is how the outstation asks your application for what only it knows, hands it the master's
+controls, and tells it about changes worth saving. It's one interface per outstation, and every callback has a default,
+so you implement only the ones your device needs: an application that implements none refuses time writes, restarts,
+counter freezes, controls, and writes of analog deadbands, event classes and device attributes. In C, a callback left
+`NULL` keeps its default.
+
+The outstation calls them one at a time, for all the outstations on a channel, and waits for each one before it goes on,
+so keep them quick. Each callback covers one job:
 
 | Job | Called when | What your code does |
 |-----|-------------|---------------------|
@@ -18,7 +24,9 @@ worth saving. Each callback covers one job:
 | [Restarts](#restarts) | The master asks for a cold or warm restart | Usually reports that restarts aren't supported |
 | [Counter freezes](#counter-freezes) | The master freezes counters | Copies counters to frozen counters |
 | [Saving changes](#saving-what-the-master-changes) | The master writes deadbands, event classes or device attributes | Saves them so they survive a restart |
+| [Controls](./control_handler.mdx) | The master selects or operates an output | Checks the control, and operates the output |
 | [Event confirmations](#event-confirmations) | The master confirms events | Tracks which events were delivered, if it needs to |
+| [Diagnostics](./outstation_info.mdx) | The session does something | Counts or displays it, if it wants to |
 
 ## IIN bits
 

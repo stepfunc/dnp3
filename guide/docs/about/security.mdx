@@ -109,7 +109,7 @@ flowchart TB
         sapp["Application layer: writing events, static values and device attributes"]:::proven
     end
     session["Session: processing requests, and walking the stored static points and attributes"]:::outside
-    handlers(["Your OutstationApplication, ControlHandler and other callbacks"]):::user
+    handlers(["Your OutstationApplication and other callbacks"]):::user
     rx --> rlink --> rtransport --> rapp --> session
     tx <--> slink
     slink <--> stransport
@@ -154,7 +154,7 @@ every pull request and release tag.
 :::note What the proof doesn't cover
 The asynchronous session code that schedules the master's tasks and processes the outstation's requests, the
 outstation's walks and searches of its stored static points and attributes, I/O and logging, and code you supply, such
-as a `ReadHandler`, an `OutstationApplication` or a `ControlHandler`.
+as a `ReadHandler` or an `OutstationApplication`.
 :::
 
 ## Bounded resources

@@ -268,7 +268,7 @@ static void on_assign_failure(dnp3_empty_response_error_t error, void *ctx)
 
 // add an outstation at `address` whose points have the values of `points`
 static dnp3_param_error_t add_outstation(dnp3_outstation_builder_t *builder, uint16_t address, const points_t *points,
-                                         dnp3_control_handler_t control_handler, dnp3_outstation_t **outstation)
+                                         dnp3_outstation_application_t application, dnp3_outstation_t **outstation)
 {
     dnp3_outstation_config_t *config = NULL;
     dnp3_param_error_t err = dnp3_outstation_config_create(address, MASTER_ADDRESS, &config);
@@ -276,9 +276,7 @@ static dnp3_param_error_t add_outstation(dnp3_outstation_builder_t *builder, uin
         return err;
     }
     dnp3_database_config_t *database = dnp3_database_config_create(dnp3_event_buffer_config_no_events());
-    dnp3_outstation_application_t application = {0};
-    dnp3_outstation_information_t information = {0};
-    err = dnp3_outstation_builder_add_outstation(builder, config, database, application, information, control_handler, outstation);
+    err = dnp3_outstation_builder_add_outstation(builder, config, database, application, outstation);
     dnp3_database_config_destroy(database);
     dnp3_outstation_config_destroy(config);
     if (!err) {
@@ -322,11 +320,11 @@ static bool start_outstations(dnp3_runtime_t *runtime, state_t *state, dnp3_outs
     }
 
     dnp3_outstation_builder_t *builder = dnp3_outstation_builder_create();
-    dnp3_control_handler_t control_handler = {.operate_g12v1 = &operate_g12v1, .ctx = state};
-    dnp3_control_handler_t no_controls = {0};
+    dnp3_outstation_application_t controls = {.operate_g12v1 = &operate_g12v1, .ctx = state};
+    dnp3_outstation_application_t no_controls = {0};
     dnp3_outstation_t *duplicate = NULL;
     // catches a refused outstation that consumes the builder: the channel would then fail to start
-    bool ok = check_param(add_outstation(builder, OUTSTATION_ADDRESS, &first_points, control_handler, first), "add the first outstation") &&
+    bool ok = check_param(add_outstation(builder, OUTSTATION_ADDRESS, &first_points, controls, first), "add the first outstation") &&
               check(add_outstation(builder, OUTSTATION_ADDRESS, &second_points, no_controls, &duplicate) ==
                         DNP3_PARAM_ERROR_OUTSTATION_DUPLICATE_ADDRESS,
                     "a second outstation at the same address is refused") &&

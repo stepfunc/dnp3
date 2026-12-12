@@ -68,8 +68,6 @@ dnp3_tls_server_config_t get_tls_ca_config(void);
 dnp3_tls_server_config_t get_tls_self_signed_config(void);
 dnp3_logger_t get_logger(void);
 dnp3_outstation_application_t get_outstation_application(void);
-dnp3_control_handler_t get_control_handler(void);
-dnp3_outstation_information_t get_outstation_information(void);
 dnp3_connection_state_listener_t get_connection_state_listener(void);
 dnp3_client_state_listener_t get_client_state_listener(void);
 dnp3_port_state_listener_t get_port_state_listener(void);
@@ -341,8 +339,6 @@ dnp3_outstation_builder_t *create_outstation_builder(dnp3_outstation_t **outstat
         config,
         database,
         get_outstation_application(),
-        get_outstation_information(),
-        get_control_handler(),
         outstation
     );
     // the builder copied both configurations
@@ -649,38 +645,7 @@ bool write_string_attr(uint8_t set, uint8_t variation, dnp3_string_attr_t attr, 
     return true;
 }
 
-// OutstationApplication interface: callbacks left NULL keep their default behavior
-dnp3_outstation_application_t get_outstation_application(void)
-{
-    outstation_application_t *application = malloc(sizeof(outstation_application_t));
-    if (application == NULL) {
-        printf("unable to allocate the outstation application\n");
-        exit(EXIT_FAILURE);
-    }
-    // ask the master for the time as soon as it connects
-    application->need_time = true;
-
-    return (dnp3_outstation_application_t){
-        .get_application_iin = &get_application_iin,
-        .write_absolute_time = &write_absolute_time,
-        .freeze_counters_all = &freeze_counters_all,
-        .freeze_counters_range = &freeze_counters_range,
-        .support_write_analog_dead_bands = &support_write_analog_dead_bands,
-        .begin_write_analog_dead_bands = &begin_write_analog_dead_bands,
-        .write_analog_dead_band = &write_analog_dead_band,
-        .end_write_analog_dead_bands = &end_write_analog_dead_bands,
-        .support_assign_class = &support_assign_class,
-        .begin_assign_class = &begin_assign_class,
-        .assign_class_all = &assign_class_all,
-        .assign_class_range = &assign_class_range,
-        .end_assign_class = &end_assign_class,
-        .write_string_attr = &write_string_attr,
-        .on_destroy = &free,
-        .ctx = application,
-    };
-}
-
-// ControlHandler interface
+// controls
 // ANCHOR: control_handler
 void update_binary_output_status_from_control(dnp3_database_t *database, void *context)
 {
@@ -783,10 +748,35 @@ dnp3_command_status_t operate_g41v4(double value, uint16_t index, dnp3_operate_t
 {
     return operate_analog_output(value, index, database);
 }
+// ANCHOR_END: control_handler
 
-dnp3_control_handler_t get_control_handler(void)
+// the OutstationApplication: callbacks left NULL keep their default behavior
+dnp3_outstation_application_t get_outstation_application(void)
 {
-    return (dnp3_control_handler_t){
+    outstation_application_t *application = malloc(sizeof(outstation_application_t));
+    if (application == NULL) {
+        printf("unable to allocate the outstation application\n");
+        exit(EXIT_FAILURE);
+    }
+    // ask the master for the time as soon as it connects
+    application->need_time = true;
+
+    return (dnp3_outstation_application_t){
+        .get_application_iin = &get_application_iin,
+        .write_absolute_time = &write_absolute_time,
+        .freeze_counters_all = &freeze_counters_all,
+        .freeze_counters_range = &freeze_counters_range,
+        .support_write_analog_dead_bands = &support_write_analog_dead_bands,
+        .begin_write_analog_dead_bands = &begin_write_analog_dead_bands,
+        .write_analog_dead_band = &write_analog_dead_band,
+        .end_write_analog_dead_bands = &end_write_analog_dead_bands,
+        .support_assign_class = &support_assign_class,
+        .begin_assign_class = &begin_assign_class,
+        .assign_class_all = &assign_class_all,
+        .assign_class_range = &assign_class_range,
+        .end_assign_class = &end_assign_class,
+        .write_string_attr = &write_string_attr,
+        // ANCHOR: control_registration
         .select_g12v1 = &select_g12v1,
         .operate_g12v1 = &operate_g12v1,
         .select_g41v1 = &select_g41v1,
@@ -797,18 +787,9 @@ dnp3_control_handler_t get_control_handler(void)
         .operate_g41v3 = &operate_g41v3,
         .select_g41v4 = &select_g41v4,
         .operate_g41v4 = &operate_g41v4,
-        .on_destroy = NULL,
-        .ctx = NULL,
-    };
-}
-// ANCHOR_END: control_handler
-
-// OutstationInformation interface: every callback keeps its default (does nothing)
-dnp3_outstation_information_t get_outstation_information(void)
-{
-    return (dnp3_outstation_information_t){
-        .on_destroy = NULL,
-        .ctx = NULL,
+        // ANCHOR_END: control_registration
+        .on_destroy = &free,
+        .ctx = application,
     };
 }
 
