@@ -4,10 +4,10 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-// Smoke test of the C bindings: an outstation and a master in one process, talking over TCP
-// loopback. It checks that the library loads and that calls, callbacks and async completions
-// cross the boundary: a class 0 read returns the outstation's values, and a direct operate
-// reaches the outstation's control handler.
+// Smoke test of the C bindings: two outstations on one channel and a master in one process,
+// talking over TCP loopback. It checks that the library loads and that calls, callbacks and async
+// completions cross the boundary: a class 0 read of each outstation returns that outstation's
+// values, and a direct operate reaches the outstation's control handler.
 
 #include "dnp3.h"
 
@@ -24,6 +24,7 @@
 
 #define ENDPOINT "127.0.0.1:20101"
 #define OUTSTATION_ADDRESS 1024
+#define SECOND_OUTSTATION_ADDRESS 1025
 #define MASTER_ADDRESS 1
 #define WAIT_TIMEOUT_MS 10000
 
@@ -134,16 +135,27 @@ static bool check_param(dnp3_param_error_t err, const char *what)
     return true;
 }
 
+// the values of an outstation's points
+typedef struct points_t {
+    bool binary;
+    double analog;
+} points_t;
+
+static const points_t first_points = {.binary = true, .analog = 42.0};
+static const points_t second_points = {.binary = false, .analog = 7.0};
+
 // ---- outstation callbacks ----
 
+// adds the points, with the values of the points_t the context points to
 static void add_points(dnp3_database_t *db, void *ctx)
 {
+    const points_t *points = (const points_t *)ctx;
     dnp3_flags_t online = dnp3_flags_init(DNP3_FLAG_ONLINE);
     dnp3_database_add_binary_input(db, 0, DNP3_EVENT_CLASS_NONE, dnp3_binary_input_config_init());
     dnp3_database_add_analog_input(db, 0, DNP3_EVENT_CLASS_NONE, dnp3_analog_input_config_init());
-    dnp3_database_update_binary_input(db, dnp3_binary_input_init(0, true, online, dnp3_timestamp_invalid_timestamp()),
+    dnp3_database_update_binary_input(db, dnp3_binary_input_init(0, points->binary, online, dnp3_timestamp_invalid_timestamp()),
                                       dnp3_update_options_detect_event());
-    dnp3_database_update_analog_input(db, dnp3_analog_input_init(0, 42.0, online, dnp3_timestamp_invalid_timestamp()),
+    dnp3_database_update_analog_input(db, dnp3_analog_input_init(0, points->analog, online, dnp3_timestamp_invalid_timestamp()),
                                       dnp3_update_options_detect_event());
 }
 
@@ -254,8 +266,50 @@ static void on_assign_failure(dnp3_empty_response_error_t error, void *ctx)
 
 // ---- test ----
 
-static bool start_outstation(dnp3_runtime_t *runtime, state_t *state, dnp3_outstation_server_t **server,
-                             dnp3_outstation_t **outstation)
+// add an outstation at `address` whose points have the values of `points`
+static dnp3_param_error_t add_outstation(dnp3_outstation_builder_t *builder, uint16_t address, const points_t *points,
+                                         dnp3_control_handler_t control_handler, dnp3_outstation_t **outstation)
+{
+    dnp3_outstation_config_t *config = NULL;
+    dnp3_param_error_t err = dnp3_outstation_config_create(address, MASTER_ADDRESS, &config);
+    if (err) {
+        return err;
+    }
+    dnp3_database_config_t *database = dnp3_database_config_create(dnp3_event_buffer_config_no_events());
+    dnp3_outstation_application_t application = {0};
+    dnp3_outstation_information_t information = {0};
+    err = dnp3_outstation_builder_add_outstation(builder, config, database, application, information, control_handler, outstation);
+    dnp3_database_config_destroy(database);
+    dnp3_outstation_config_destroy(config);
+    if (!err) {
+        dnp3_database_transaction_t transaction = {.execute = &add_points, .ctx = (void *)points};
+        dnp3_outstation_transaction(*outstation, transaction);
+    }
+    return err;
+}
+
+// a channel the server serves for 127.0.0.2, which the master never connects from
+static bool add_other_channel(dnp3_outstation_server_t *server)
+{
+    dnp3_address_filter_t *filter = NULL;
+    if (!check_param(dnp3_address_filter_create("127.0.0.2", &filter), "create the other channel's filter")) {
+        return false;
+    }
+    dnp3_outstation_builder_t *builder = dnp3_outstation_builder_create();
+    dnp3_connection_state_listener_t listener = {0};
+    dnp3_outstation_channel_t *channel = NULL;
+    dnp3_param_error_t err = dnp3_outstation_server_add_channel(server, builder, filter, listener, &channel);
+    dnp3_address_filter_destroy(filter);
+    dnp3_outstation_builder_destroy(builder);
+    // the server holds the channel
+    dnp3_outstation_channel_destroy(channel);
+    return check_param(err, "add the other channel");
+}
+
+// two outstations on one channel: the first answers at OUTSTATION_ADDRESS, the second at
+// SECOND_OUTSTATION_ADDRESS
+static bool start_outstations(dnp3_runtime_t *runtime, state_t *state, dnp3_outstation_server_t **server,
+                              dnp3_outstation_channel_t **channel, dnp3_outstation_t **first, dnp3_outstation_t **second)
 {
     dnp3_tcp_server_t *tcp = NULL;
     if (!check_param(dnp3_tcp_server_create(ENDPOINT, &tcp), "create the TCP server")) {
@@ -263,56 +317,61 @@ static bool start_outstation(dnp3_runtime_t *runtime, state_t *state, dnp3_outst
     }
     dnp3_param_error_t err = dnp3_outstation_server_create(runtime, tcp, DNP3_LINK_ERROR_MODE_CLOSE, server);
     dnp3_tcp_server_destroy(tcp);
-    if (!check_param(err, "create the outstation server")) {
+    if (!check_param(err, "create the outstation server") || !add_other_channel(*server)) {
         return false;
     }
 
-    dnp3_outstation_config_t *config = NULL;
-    if (!check_param(dnp3_outstation_config_create(OUTSTATION_ADDRESS, MASTER_ADDRESS, &config), "create the config")) {
-        return false;
-    }
-    dnp3_database_config_t *database = dnp3_database_config_create(dnp3_event_buffer_config_no_events());
-    dnp3_outstation_builder_t *builder = NULL;
-    err = dnp3_outstation_builder_create(config, database, &builder);
-    dnp3_database_config_destroy(database);
-    dnp3_outstation_config_destroy(config);
-    if (!check_param(err, "create the builder")) {
-        return false;
-    }
-    // a write timeout is from 1 millisecond to 1 hour
-    if (!check(dnp3_outstation_builder_set_write_timeout(builder, 0) == DNP3_PARAM_ERROR_INVALID_TIMEOUT,
-               "a write timeout of zero is refused") ||
-        !check_param(dnp3_outstation_builder_set_write_timeout(builder, 10000), "set the outstation's write timeout")) {
-        dnp3_outstation_builder_destroy(builder);
-        return false;
-    }
-    dnp3_database_transaction_t transaction = {.execute = &add_points};
-    dnp3_outstation_builder_database(builder, transaction);
-
-    dnp3_outstation_application_t application = {0};
-    dnp3_outstation_information_t information = {0};
+    dnp3_outstation_builder_t *builder = dnp3_outstation_builder_create();
     dnp3_control_handler_t control_handler = {.operate_g12v1 = &operate_g12v1, .ctx = state};
-    dnp3_connection_state_listener_t listener = {0};
-    dnp3_address_filter_t *filter = dnp3_address_filter_any();
-    err = dnp3_outstation_server_start_outstation(*server, builder, filter, listener, application, information,
-                                                  control_handler, outstation);
-    // the started outstation took the builder: what's left only reports that it was consumed
-    bool consumed = err == DNP3_PARAM_ERROR_OK &&
-                    check(dnp3_outstation_builder_database(builder, transaction) == DNP3_PARAM_ERROR_CONSUMED,
-                          "a started builder is consumed");
-    dnp3_address_filter_destroy(filter);
+    dnp3_control_handler_t no_controls = {0};
+    dnp3_outstation_t *duplicate = NULL;
+    // catches a refused outstation that consumes the builder: the channel would then fail to start
+    bool ok = check_param(add_outstation(builder, OUTSTATION_ADDRESS, &first_points, control_handler, first), "add the first outstation") &&
+              check(add_outstation(builder, OUTSTATION_ADDRESS, &second_points, no_controls, &duplicate) ==
+                        DNP3_PARAM_ERROR_OUTSTATION_DUPLICATE_ADDRESS,
+                    "a second outstation at the same address is refused") &&
+              check_param(add_outstation(builder, SECOND_OUTSTATION_ADDRESS, &second_points, no_controls, second),
+                          "add the second outstation") &&
+              // a write timeout is from 1 millisecond to 1 hour
+              check(dnp3_outstation_builder_set_write_timeout(builder, 0) == DNP3_PARAM_ERROR_INVALID_TIMEOUT,
+                    "a write timeout of zero is refused") &&
+              check_param(dnp3_outstation_builder_set_write_timeout(builder, 10000), "set the channel's write timeout");
+    if (ok) {
+        dnp3_connection_state_listener_t listener = {0};
+        dnp3_address_filter_t *any = dnp3_address_filter_any();
+        // catches a refusal that consumes the builder: the next call would fail with consumed
+        ok = check(dnp3_outstation_server_add_channel(*server, builder, any, listener, channel) == DNP3_PARAM_ERROR_ADDRESS_FILTER_CONFLICT,
+                   "a filter that overlaps the other channel's is refused");
+        dnp3_address_filter_destroy(any);
+    }
+    if (ok) {
+        dnp3_connection_state_listener_t listener = {0};
+        dnp3_address_filter_t *filter = NULL;
+        err = dnp3_address_filter_create("127.0.0.1", &filter);
+        if (!err) {
+            err = dnp3_outstation_server_add_channel(*server, builder, filter, listener, channel);
+        }
+        dnp3_address_filter_destroy(filter);
+        // the started channel took the builder: what's left only reports that it was consumed
+        ok = check_param(err, "add the channel") &&
+             check(dnp3_outstation_builder_set_write_timeout(builder, 10000) == DNP3_PARAM_ERROR_CONSUMED, "a started builder is consumed");
+    }
     dnp3_outstation_builder_destroy(builder);
-    if (!check_param(err, "start the outstation") || !consumed) {
+    dnp3_outstation_destroy(duplicate);
+    if (!ok) {
         return false;
     }
-    // an outstation starts disabled
-    dnp3_outstation_enable(*outstation);
 
-    return check_param(dnp3_outstation_server_bind(*server), "bind the server");
+    if (!check_param(dnp3_outstation_server_bind(*server), "bind the server")) {
+        return false;
+    }
+    // a channel starts disabled
+    dnp3_outstation_channel_enable(*channel);
+    return true;
 }
 
-static bool start_master(dnp3_runtime_t *runtime, state_t *state, dnp3_master_channel_t **channel,
-                         dnp3_association_id_t *association)
+static bool start_master(dnp3_runtime_t *runtime, state_t *state, dnp3_master_channel_t **channel, dnp3_association_id_t *first,
+                         dnp3_association_id_t *second)
 {
     dnp3_client_state_listener_t listener = {.on_change = &on_client_state, .ctx = state};
     dnp3_endpoint_list_t *endpoints = dnp3_endpoint_list_create(ENDPOINT);
@@ -359,9 +418,13 @@ static bool start_master(dnp3_runtime_t *runtime, state_t *state, dnp3_master_ch
     dnp3_association_handler_t association_handler = {0};
     dnp3_association_information_t association_information = {0};
     err = dnp3_master_channel_add_association(*channel, OUTSTATION_ADDRESS, config, read_handler, association_handler,
-                                              association_information, association);
+                                              association_information, first);
+    if (!err) {
+        err = dnp3_master_channel_add_association(*channel, SECOND_OUTSTATION_ADDRESS, config, read_handler, association_handler,
+                                                  association_information, second);
+    }
     dnp3_association_config_destroy(config);
-    if (!check_param(err, "add the association")) {
+    if (!check_param(err, "add the associations")) {
         return false;
     }
 
@@ -370,8 +433,15 @@ static bool start_master(dnp3_runtime_t *runtime, state_t *state, dnp3_master_ch
     return true;
 }
 
-static bool read_class0(dnp3_master_channel_t *channel, dnp3_association_id_t association, state_t *state)
+// a class 0 read of `association` returns `expected`
+static bool read_class0(dnp3_master_channel_t *channel, dnp3_association_id_t association, state_t *state, const points_t *expected)
 {
+    lock(state);
+    state->read_result = RESULT_PENDING;
+    state->binary_received = false;
+    state->analog_received = false;
+    unlock(state);
+
     dnp3_read_task_callback_t callback = {
         .on_complete = &on_read_complete,
         .on_failure = &on_read_failure,
@@ -387,8 +457,8 @@ static bool read_class0(dnp3_master_channel_t *channel, dnp3_association_id_t as
 
     lock(state);
     bool ok = check(state->read_result == RESULT_SUCCESS, "the read succeeds") &&
-              check(state->binary_received && state->binary_value, "binary input 0 is read as true") &&
-              check(state->analog_received && state->analog_value == 42.0, "analog input 0 is read as 42.0");
+              check(state->binary_received && state->binary_value == expected->binary, "binary input 0 has the outstation's value") &&
+              check(state->analog_received && state->analog_value == expected->analog, "analog input 0 has the outstation's value");
     unlock(state);
     return ok;
 }
@@ -464,17 +534,26 @@ int main(void)
     }
 
     dnp3_outstation_server_t *server = NULL;
-    dnp3_outstation_t *outstation = NULL;
+    dnp3_outstation_channel_t *outstation_channel = NULL;
+    dnp3_outstation_t *first = NULL;
+    dnp3_outstation_t *second = NULL;
     dnp3_master_channel_t *channel = NULL;
     dnp3_association_id_t association;
+    dnp3_association_id_t second_association;
 
-    bool ok = start_outstation(runtime, &state, &server, &outstation) && start_master(runtime, &state, &channel, &association) &&
-              wait_for(&state, &is_connected, "the master to connect") && read_class0(channel, association, &state) &&
-              direct_operate(channel, association, &state) && assign_class_is_refused(channel, association, &state);
+    // the read of the second outstation catches a channel that serves only its first outstation,
+    // or that answers it from the first one's database
+    bool ok = start_outstations(runtime, &state, &server, &outstation_channel, &first, &second) &&
+              start_master(runtime, &state, &channel, &association, &second_association) &&
+              wait_for(&state, &is_connected, "the master to connect") && read_class0(channel, association, &state, &first_points) &&
+              read_class0(channel, second_association, &state, &second_points) && direct_operate(channel, association, &state) &&
+              assign_class_is_refused(channel, association, &state);
 
     // the destroy functions accept NULL
     dnp3_master_channel_destroy(channel);
-    dnp3_outstation_destroy(outstation);
+    dnp3_outstation_destroy(second);
+    dnp3_outstation_destroy(first);
+    dnp3_outstation_channel_destroy(outstation_channel);
     dnp3_outstation_server_destroy(server);
     dnp3_runtime_destroy(runtime);
 

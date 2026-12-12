@@ -259,7 +259,7 @@ void run(State &state)
     auto server = dnp3::OutstationServer::create(runtime, tcp, dnp3::LinkErrorMode::close);
     dnp3::OutstationConfig outstation_config(outstation_address, master_address);
     dnp3::DatabaseConfig database_config(dnp3::EventBufferConfig::no_events());
-    dnp3::OutstationBuilder builder(outstation_config, database_config);
+    dnp3::OutstationBuilder builder;
     // a write timeout is from 1 millisecond to 1 hour
     try {
         builder.set_write_timeout(std::chrono::milliseconds(0));
@@ -276,22 +276,22 @@ void run(State &state)
         db.update_binary_input(dnp3::BinaryInput(0, true, online, dnp3::Timestamp::invalid_timestamp()), dnp3::UpdateOptions::detect_event());
         db.update_analog_input(dnp3::AnalogInput(0, 42.0, online, dnp3::Timestamp::invalid_timestamp()), dnp3::UpdateOptions::detect_event());
     });
-    builder.database(add_points);
+    auto outstation = builder.add_outstation(outstation_config, database_config, std::make_unique<OutstationApplication>(),
+                                             std::make_unique<OutstationInformation>(), std::make_unique<ControlHandler>(state));
+    outstation.transaction(add_points);
     auto filter = dnp3::AddressFilter::any();
-    auto outstation = server.start_outstation(builder, filter, dnp3::functional::connection_state_listener([](dnp3::ConnectionState) {}),
-                                              std::make_unique<OutstationApplication>(), std::make_unique<OutstationInformation>(),
-                                              std::make_unique<ControlHandler>(state));
-    // the started outstation took the builder: what's left only reports that it was consumed
+    auto outstation_channel = server.add_channel(builder, filter, dnp3::functional::connection_state_listener([](dnp3::ConnectionState) {}));
+    // the started channel took the builder: what's left only reports that it was consumed
     try {
-        builder.database(add_points);
+        builder.set_write_timeout(std::chrono::seconds(10));
         check(false, "a started builder is consumed");
     }
     catch (const dnp3::ParamException &ex) {
         check(ex.error == dnp3::ParamError::consumed, "a started builder is consumed");
     }
-    // an outstation starts disabled
-    outstation.enable();
     server.bind();
+    // a channel starts disabled
+    outstation_channel.enable();
 
     dnp3::EndpointList endpoints{std::string(endpoint)};
     dnp3::TcpClient client(endpoints);

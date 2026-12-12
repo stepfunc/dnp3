@@ -58,9 +58,9 @@ int run_serial(dnp3_runtime_t *runtime, const char *port_path);
 int run_tls_server(dnp3_runtime_t *runtime, const char *endpoint, dnp3_tls_server_config_t config);
 dnp3_outstation_server_t *create_server(dnp3_runtime_t *runtime, const char *endpoint);
 int run_server(dnp3_outstation_server_t *server);
-dnp3_outstation_builder_t *create_outstation_builder(void);
+dnp3_outstation_builder_t *create_outstation_builder(dnp3_outstation_t **outstation);
 void outstation_transaction_startup(dnp3_database_t *db, void *context);
-int run_outstation(dnp3_outstation_t *outstation);
+int run_outstation(dnp3_outstation_channel_t *channel, dnp3_outstation_t *outstation);
 void print_help(void);
 dnp3_outstation_config_t *get_outstation_config(void);
 dnp3_event_buffer_config_t get_event_buffer_config(void);
@@ -174,32 +174,28 @@ int run_tcp_client(dnp3_runtime_t *runtime, const char *endpoint)
 {
     printf("Starting TCP client to %s\n", endpoint);
     dnp3_outstation_t *outstation = NULL;
-    dnp3_outstation_builder_t *builder = create_outstation_builder();
+    dnp3_outstation_builder_t *builder = create_outstation_builder(&outstation);
+    dnp3_outstation_channel_t *channel = NULL;
     dnp3_endpoint_list_t *endpoints = dnp3_endpoint_list_create(endpoint);
     dnp3_tcp_client_t *client = NULL;
     dnp3_param_error_t err = dnp3_tcp_client_create(endpoints, &client);
     if (!err) {
         dnp3_tcp_client_set_listener(client, get_client_state_listener());
-        err = dnp3_outstation_builder_start_tcp_client(
-            builder,
-            runtime,
-            client,
-            get_outstation_application(),
-            get_outstation_information(),
-            get_control_handler(),
-            &outstation
-        );
+        err = dnp3_outstation_builder_start_tcp_client(builder, runtime, client, &channel);
     }
     dnp3_tcp_client_destroy(client);
     dnp3_endpoint_list_destroy(endpoints);
     dnp3_outstation_builder_destroy(builder);
 
+    int ret = EXIT_FAILURE;
     if (err) {
         printf("unable to start TCP client: %s\n", dnp3_param_error_to_string(err));
-        return EXIT_FAILURE;
     }
-
-    int ret = run_outstation(outstation);
+    else {
+        ret = run_outstation(channel, outstation);
+    }
+    // the channel stops once both are destroyed
+    dnp3_outstation_channel_destroy(channel);
     dnp3_outstation_destroy(outstation);
     return ret;
 }
@@ -209,31 +205,26 @@ int run_udp(dnp3_runtime_t *runtime, const char *remote_endpoint)
     printf("Starting UDP transport from %s to %s\n", UDP_LOCAL_ENDPOINT, remote_endpoint);
     // ANCHOR: create_udp
     dnp3_outstation_t *outstation = NULL;
-    dnp3_outstation_builder_t *builder = create_outstation_builder();
+    dnp3_outstation_builder_t *builder = create_outstation_builder(&outstation);
+    dnp3_outstation_channel_t *channel = NULL;
     dnp3_outstation_udp_config_t *udp = NULL;
     dnp3_param_error_t err = dnp3_outstation_udp_config_create(UDP_LOCAL_ENDPOINT, remote_endpoint, &udp);
     if (!err) {
-        err = dnp3_outstation_builder_start_udp(
-            builder,
-            runtime,
-            udp,
-            get_outstation_application(),
-            get_outstation_information(),
-            get_control_handler(),
-            &outstation
-        );
+        err = dnp3_outstation_builder_start_udp(builder, runtime, udp, &channel);
     }
-    // starting the outstation took the builder and the socket, so both can be freed
+    // starting the channel took the builder and the socket, so both can be freed
     dnp3_outstation_udp_config_destroy(udp);
     dnp3_outstation_builder_destroy(builder);
     // ANCHOR_END: create_udp
 
+    int ret = EXIT_FAILURE;
     if (err) {
         printf("unable to start UDP outstation: %s\n", dnp3_param_error_to_string(err));
-        return EXIT_FAILURE;
     }
-
-    int ret = run_outstation(outstation);
+    else {
+        ret = run_outstation(channel, outstation);
+    }
+    dnp3_outstation_channel_destroy(channel);
     dnp3_outstation_destroy(outstation);
     return ret;
 }
@@ -243,32 +234,27 @@ int run_serial(dnp3_runtime_t *runtime, const char *port_path)
     printf("Starting serial transport on %s\n", port_path);
     // ANCHOR: create_serial_server
     dnp3_outstation_t *outstation = NULL;
-    dnp3_outstation_builder_t *builder = create_outstation_builder();
+    dnp3_outstation_builder_t *builder = create_outstation_builder(&outstation);
+    dnp3_outstation_channel_t *channel = NULL;
     dnp3_serial_port_t *port = NULL;
     // 9600 8N1, no flow control
     dnp3_param_error_t err = dnp3_serial_port_create(port_path, dnp3_serial_settings_init(), &port);
     if (!err) {
         dnp3_serial_port_set_listener(port, get_port_state_listener());
-        err = dnp3_outstation_builder_start_serial(
-            builder,
-            runtime,
-            port,
-            get_outstation_application(),
-            get_outstation_information(),
-            get_control_handler(),
-            &outstation
-        );
+        err = dnp3_outstation_builder_start_serial(builder, runtime, port, &channel);
     }
     dnp3_serial_port_destroy(port);
     dnp3_outstation_builder_destroy(builder);
     // ANCHOR_END: create_serial_server
 
+    int ret = EXIT_FAILURE;
     if (err) {
         printf("unable to start serial outstation: %s\n", dnp3_param_error_to_string(err));
-        return EXIT_FAILURE;
     }
-
-    int ret = run_outstation(outstation);
+    else {
+        ret = run_outstation(channel, outstation);
+    }
+    dnp3_outstation_channel_destroy(channel);
     dnp3_outstation_destroy(outstation);
     return ret;
 }
@@ -299,24 +285,23 @@ int run_server(dnp3_outstation_server_t *server)
 {
     dnp3_outstation_t *outstation = NULL;
     // ANCHOR: tcp_server_add_outstation
-    dnp3_outstation_builder_t *builder = create_outstation_builder();
+    dnp3_outstation_builder_t *builder = create_outstation_builder(&outstation);
     dnp3_address_filter_t *address_filter = dnp3_address_filter_any();
-    dnp3_param_error_t err = dnp3_outstation_server_start_outstation(
+    dnp3_outstation_channel_t *channel = NULL;
+    dnp3_param_error_t err = dnp3_outstation_server_add_channel(
         server,
         builder,
         address_filter,
         get_connection_state_listener(),
-        get_outstation_application(),
-        get_outstation_information(),
-        get_control_handler(),
-        &outstation
+        &channel
     );
     dnp3_address_filter_destroy(address_filter);
     dnp3_outstation_builder_destroy(builder);
     // ANCHOR_END: tcp_server_add_outstation
 
     if (err) {
-        printf("unable to start outstation: %s\n", dnp3_param_error_to_string(err));
+        printf("unable to add the channel: %s\n", dnp3_param_error_to_string(err));
+        dnp3_outstation_destroy(outstation);
         return EXIT_FAILURE;
     }
 
@@ -329,38 +314,45 @@ int run_server(dnp3_outstation_server_t *server)
         printf("unable to bind server: %s\n", dnp3_param_error_to_string(err));
     }
     else {
-        ret = run_outstation(outstation);
+        ret = run_outstation(channel, outstation);
     }
+    // the server holds the channel until it is destroyed
+    dnp3_outstation_channel_destroy(channel);
     dnp3_outstation_destroy(outstation);
     return ret;
 }
 
-// the example's outstation and its database, which the caller destroys
-dnp3_outstation_builder_t *create_outstation_builder(void)
+// the builder of the example's channel and its one outstation, whose handle it writes to
+// `outstation`; the caller destroys both
+dnp3_outstation_builder_t *create_outstation_builder(dnp3_outstation_t **outstation)
 {
     // ANCHOR: outstation_builder
-    dnp3_outstation_config_t *config = get_outstation_config();
-    dnp3_database_config_t *database = dnp3_database_config_create(get_event_buffer_config());
-    dnp3_outstation_builder_t *builder = NULL;
-    dnp3_outstation_builder_create(config, database, &builder);
-    // the builder copied both configurations
-    dnp3_database_config_destroy(database);
-    dnp3_outstation_config_destroy(config);
-
-    // override the default application decoding level
+    dnp3_outstation_builder_t *builder = dnp3_outstation_builder_create();
+    // override the default application decoding level of the channel
     dnp3_decode_level_t level = dnp3_decode_level_init();
     level.application = DNP3_APP_DECODE_LEVEL_OBJECT_VALUES;
     dnp3_outstation_builder_set_decode_level(builder, level);
+
+    dnp3_outstation_config_t *config = get_outstation_config();
+    dnp3_database_config_t *database = dnp3_database_config_create(get_event_buffer_config());
+    // fails only if the channel already has an outstation with this address
+    dnp3_outstation_builder_add_outstation(
+        builder,
+        config,
+        database,
+        get_outstation_application(),
+        get_outstation_information(),
+        get_control_handler(),
+        outstation
+    );
+    // the builder copied both configurations
+    dnp3_database_config_destroy(database);
+    dnp3_outstation_config_destroy(config);
     // ANCHOR_END: outstation_builder
 
     // ANCHOR: database_init
-    // add the points before the outstation starts
-    dnp3_database_transaction_t startup_transaction = {
-        .execute = &outstation_transaction_startup,
-        .on_destroy = NULL,
-        .ctx = NULL,
-    };
-    dnp3_outstation_builder_database(builder, startup_transaction);
+    // add the points before the channel starts
+    run_transaction(*outstation, &outstation_transaction_startup, NULL);
     // ANCHOR_END: database_init
     return builder;
 }
@@ -393,7 +385,7 @@ void outstation_transaction_startup(dnp3_database_t *db, void *context)
 // ANCHOR_END: database_init_transaction
 
 // run the same console loop regardless of the connection type
-int run_outstation(dnp3_outstation_t *outstation)
+int run_outstation(dnp3_outstation_channel_t *channel, dnp3_outstation_t *outstation)
 {
     console_state_t state = {
         .binary_input = false,
@@ -403,8 +395,8 @@ int run_outstation(dnp3_outstation_t *outstation)
         .analog_output_status = 0.0,
     };
 
-    // an outstation starts disabled, whatever it runs on: let it communicate
-    dnp3_outstation_enable(outstation);
+    // a channel starts disabled, whatever it runs on: let it communicate
+    dnp3_outstation_channel_enable(channel);
 
     print_help();
 
@@ -418,10 +410,10 @@ int run_outstation(dnp3_outstation_t *outstation)
             print_help();
         }
         else if (strcmp(line, "enable") == 0) {
-            dnp3_outstation_enable(outstation);
+            dnp3_outstation_channel_enable(channel);
         }
         else if (strcmp(line, "disable") == 0) {
-            dnp3_outstation_disable(outstation);
+            dnp3_outstation_channel_disable(channel);
         }
         else if (strcmp(line, "bi") == 0) {
             run_transaction(outstation, &binary_input_transaction, &state);
@@ -462,8 +454,8 @@ void print_help(void)
     printf("Commands (each updates the point at index 7):\n");
     printf("  help - print this list\n");
     printf("  x - exit\n");
-    printf("  enable - enable the outstation\n");
-    printf("  disable - disable the outstation\n");
+    printf("  enable - enable the channel\n");
+    printf("  disable - disable the channel\n");
     printf("  bi - toggle binary input\n");
     printf("  dbbi - toggle double bit binary input\n");
     printf("  bos - toggle binary output status\n");
