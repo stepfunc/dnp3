@@ -226,6 +226,49 @@ fn writes_attribute_with_one_and_two_byte_ranges() {
     );
 }
 
+/// A READ of an attribute variation with all objects, which only g0v254 and g0v255 may use, or with
+/// a range of more than one set, sets PARAMETER_ERROR and the header after it is still answered.
+/// Catches a variation read in every set, a range read as its first set, and a READ that stops at
+/// the header
+#[test]
+fn attribute_read_of_all_objects_or_of_more_than_one_set_sets_parameter_error() {
+    let cases: [(&str, &[u8]); 2] = [
+        (
+            "config version, all objects",
+            &[0x00, var::CONFIG_VERSION, 0x06],
+        ),
+        (
+            "config version, sets 0 to 1",
+            &[0x00, var::CONFIG_VERSION, 0x00, 0x00, 0x01],
+        ),
+    ];
+
+    for (case, header) in cases {
+        named_case(case, || {
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
+            define_default_set(&mut harness);
+
+            // the case's header, then the location in set 0
+            let request = [
+                &[0xC0, 0x01][..],
+                header,
+                &attr_header(0, var::USER_ASSIGNED_LOCATION),
+            ]
+            .concat();
+            let location = [
+                attr_header(0, var::USER_ASSIGNED_LOCATION).to_vec(),
+                attr_value(VSTR, b"old"),
+            ]
+            .concat();
+            harness.test_request_response(
+                &request,
+                &with_objects(empty_response(0, iin2::PARAMETER_ERROR), &location),
+            );
+        });
+    }
+}
+
 /// an attribute with a 1-byte start/stop of `set`: its group, variation, qualifier and range
 fn attr_header(set: u8, variation: u8) -> [u8; 5] {
     [0x00, variation, 0x00, set, set]

@@ -7,9 +7,8 @@
 use crate::app::attr::BadAttribute;
 use crate::app::{QualifierCode, Variation};
 use crate::outstation::database::details::attrs;
-use crate::outstation::database::details::range::static_db::IndexRange;
 use crate::outstation::session::deferred;
-use crate::outstation::target;
+use crate::outstation::target::{self, Unsupported};
 use crate::util::skipped::Count;
 
 /// The diagnostics that selecting and writing the response to a READ can log
@@ -19,13 +18,9 @@ use crate::util::skipped::Count;
 /// [`Tracing`] logs each one from the module that raises it.
 pub(crate) trait ReadLog {
     /// The first header of the request that READ doesn't support, and how many
-    fn unsupported_headers(header: (Variation, QualifierCode), count: Count);
-    /// An attribute selection that exceeds the maximum per request
-    fn attr_selection_full(max: usize);
-    /// An attribute variation that can't be read with the all objects qualifier
-    fn attr_variation_with_all_objects(variation: u8);
-    /// An attribute READ with a range that isn't one attribute set
-    fn attr_range_unsupported(range: IndexRange);
+    fn unsupported_headers(header: Unsupported, count: Count);
+    /// The attribute selections of a READ refused because they exceed the maximum per request
+    fn attr_selection_full(max: usize, refused: usize);
     /// An attribute that can't be encoded, which the response skips
     fn attr_not_encodable(err: BadAttribute);
     /// The first header of a deferred READ that doesn't fit its queue, and how many
@@ -36,20 +31,12 @@ pub(crate) trait ReadLog {
 pub(crate) struct Tracing;
 
 impl ReadLog for Tracing {
-    fn unsupported_headers(header: (Variation, QualifierCode), count: Count) {
+    fn unsupported_headers(header: Unsupported, count: Count) {
         target::log_unsupported(crate::app::FunctionCode::Read, header, count);
     }
 
-    fn attr_selection_full(max: usize) {
-        attrs::log_selection_full(max);
-    }
-
-    fn attr_variation_with_all_objects(variation: u8) {
-        attrs::log_variation_with_all_objects(variation);
-    }
-
-    fn attr_range_unsupported(range: IndexRange) {
-        attrs::log_range_unsupported(range);
+    fn attr_selection_full(max: usize, refused: usize) {
+        attrs::log_selection_full(max, refused);
     }
 
     fn attr_not_encodable(err: BadAttribute) {

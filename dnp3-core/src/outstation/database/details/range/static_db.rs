@@ -24,7 +24,6 @@ use crate::outstation::database::DatabaseConfig;
 use crate::outstation::database::{ClassZeroConfig, EventClass, EventMode, UpdateOptions};
 use crate::outstation::{PointIndices, PointType};
 
-use crate::app::attr::AttrSet;
 use crate::util::bounded::{BoundedQueue, Full};
 use scursor::WriteCursor;
 
@@ -69,14 +68,6 @@ impl IndexRange {
     /// The rest of the range from `index`, or `None` if `index` is past its end
     fn resume_at(self, index: u16) -> Option<Self> {
         Self::new(index, self.stop)
-    }
-
-    pub(crate) fn to_attr_set(self) -> Option<AttrSet> {
-        if self.start != self.stop {
-            return None;
-        }
-
-        self.start.try_into().ok().map(AttrSet::new)
     }
 
     /// The entries of `map` in this range

@@ -9,7 +9,7 @@ use crate::app::attr::{var, AttrProp, AttrValue, StringAttr};
 use crate::app::attr::{AttrItem, AttrSet};
 use crate::app::Iin2;
 use crate::outstation::database::details::WriteProgress;
-use crate::outstation::database::read::AttrHeader;
+use crate::outstation::database::read::{AttrHeader, InEverySet};
 use crate::outstation::read_log::Tracing;
 use scursor::ReadCursor;
 use scursor::WriteCursor;
@@ -76,7 +76,7 @@ fn attribute_that_cannot_be_encoded_is_skipped_without_a_partial_header() {
 
     // every attribute is in set 0
     assert_eq!(
-        handler.select::<Tracing>(AttrHeader::All(254)),
+        handler.select(AttrHeader::All(InEverySet::AllAttributes)),
         Iin2::default()
     );
 

@@ -13,9 +13,9 @@ use crate::app::parse::prefix::Prefix;
 use crate::app::parse::range::RangedSequence;
 use crate::app::parse::traits::{FixedSizeVariation, Index};
 use crate::app::variations::{Group34Var1, Group34Var2, Group34Var3, Group50Var1, Group50Var3};
-use crate::app::{FunctionCode, Iin, Iin2, ResponseHeader, Sequence};
+use crate::app::{FunctionCode, Iin, Iin2, ResponseHeader, Sequence, Variation};
 use crate::outstation::database::DatabaseAccess;
-use crate::outstation::target::{DeadBands, Selector, WriteHeader, WriteTarget};
+use crate::outstation::target::{DeadBands, Refusal, Selector, WriteHeader, WriteTarget};
 use crate::outstation::traits::OutstationApplication;
 
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
@@ -31,7 +31,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         for header in object_headers.iter() {
             empty = false;
             iin2 |= match selector.select::<WriteTarget>(header) {
-                Ok(header) => self.handle_single_write_header(header).await,
+                Ok(header) => self.handle_single_write_header(&mut selector, header).await,
                 Err(iin2) => iin2,
             };
         }
@@ -44,41 +44,50 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         ResponseHeader::solicited(seq, Iin::default() | iin2)
     }
 
-    async fn handle_single_write_header(&mut self, header: WriteHeader<'_>) -> Iin2 {
-        let deadband_iin = match header {
-            WriteHeader::Attr(attr) => return self.handle_write_attr(attr).await,
-            WriteHeader::Iin(bits) => return self.handle_write_iin(bits),
-            WriteHeader::AbsoluteTime(seq) => return self.handle_write_abs_time(seq).await,
+    async fn handle_single_write_header(
+        &mut self,
+        selector: &mut Selector,
+        header: WriteHeader<'_>,
+    ) -> Iin2 {
+        let dead_bands = match header {
+            WriteHeader::Attr(attr) => return self.handle_write_attr(selector, attr).await,
+            WriteHeader::Iin(bits) => return self.handle_write_iin(selector, bits),
+            WriteHeader::AbsoluteTime(seq) => {
+                return self.handle_write_abs_time(selector, seq).await;
+            }
             WriteHeader::LastRecordedTime(seq) => {
-                return self.handle_write_at_last_recorded_time(seq).await;
+                return self.handle_write_at_last_recorded_time(selector, seq).await;
             }
             WriteHeader::DeadBands16(items) => self.apply_write_dead_bands(items),
             WriteHeader::DeadBands32(items) => self.apply_write_dead_bands(items),
             WriteHeader::DeadBandsFloat(items) => self.apply_write_dead_bands(items),
         };
 
-        match deadband_iin {
-            Some(iin2) => {
+        match dead_bands {
+            DeadBandsWritten::Unsupported => Iin2::OBJECT_UNKNOWN,
+            DeadBandsWritten::Empty => Iin2::default(),
+            DeadBandsWritten::Written(iin2) => {
                 self.application.end_write_analog_dead_bands().await;
                 iin2
             }
-            None => Iin2::OBJECT_UNKNOWN,
         }
     }
 
-    async fn handle_write_attr(&mut self, attr: Attribute<'_>) -> Iin2 {
+    async fn handle_write_attr(&mut self, selector: &mut Selector, attr: Attribute<'_>) -> Iin2 {
         // First validate that attribute can be written.
         if let Err(err) = self
             .db
             .with_database(|db| db.inner.get_attr_map().can_write(attr))
         {
-            warn!("Unable to WRITE attribute: {err}");
-            return err.into();
+            return selector.refuse(Refusal::Attribute(err));
         }
 
         // Next, ask the application to validate and persist the value (outside DB lock).
         if !self.application.write_device_attr(attr).await {
-            return Iin2::PARAMETER_ERROR;
+            return selector.refuse(Refusal::AttributeRejected {
+                set: attr.set,
+                variation: attr.variation,
+            });
         }
 
         // This can't fail today: nothing removes an attribute or changes its type once defined.
@@ -92,71 +101,53 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         Iin2::default()
     }
 
-    fn handle_write_iin(&mut self, bits: BitSequence) -> Iin2 {
+    fn handle_write_iin(&mut self, selector: &mut Selector, bits: BitSequence) -> Iin2 {
         let mut iin2 = Iin2::default();
         for (value, index) in bits.iter() {
-            if index == 7 {
-                // Restart IIN
-                if value {
-                    warn!("ignoring request to write IIN 1.7 to TRUE");
-                    iin2 |= Iin2::PARAMETER_ERROR;
-                } else {
-                    self.state.restart_iin_asserted = false;
-                    self.application.on_restart_iin_cleared();
-                }
+            // only the restart IIN can be written, and only cleared
+            if index == 7 && !value {
+                self.state.restart_iin_asserted = false;
+                self.application.on_restart_iin_cleared();
             } else {
-                warn!("ignoring write of IIN index {} to value {}", index, value);
-                iin2 |= Iin2::PARAMETER_ERROR;
+                iin2 |= selector.refuse(Refusal::IinBit { index, value });
             }
         }
         iin2
     }
 
-    async fn handle_write_abs_time(&mut self, seq: CountSequence<'_, Group50Var1>) -> Iin2 {
-        if let Some(value) = seq.single() {
-            match self.application.write_absolute_time(value.time).await {
-                Err(err) => err.iin2(),
-                Ok(()) => Iin2::default(),
-            }
-        } else {
-            warn!("request lacks a single g50v1");
-            Iin2::PARAMETER_ERROR
+    async fn handle_write_abs_time(
+        &mut self,
+        selector: &mut Selector,
+        seq: CountSequence<'_, Group50Var1>,
+    ) -> Iin2 {
+        let Some(value) = seq.single() else {
+            return selector.refuse(Refusal::NotOneTime(Variation::Group50Var1));
+        };
+        match self.application.write_absolute_time(value.time).await {
+            Err(err) => err.iin2(),
+            Ok(()) => Iin2::default(),
         }
     }
 
     async fn handle_write_at_last_recorded_time(
         &mut self,
+        selector: &mut Selector,
         seq: CountSequence<'_, Group50Var3>,
     ) -> Iin2 {
         // the time the request arrived: an earlier header of the same WRITE may have awaited a
         // callback since, which this time doesn't include
         let now = self.now;
-        let value = if let Some(value) = seq.single() {
-            value
-        } else {
-            warn!("request didn't have a single g50v3");
-            return Iin2::PARAMETER_ERROR;
+        let Some(value) = seq.single() else {
+            return selector.refuse(Refusal::NotOneTime(Variation::Group50Var3));
         };
-
-        let last_recorded_time = if let Some(last_recorded_time) = self.state.last_recorded_time {
-            last_recorded_time
-        } else {
-            warn!("no previous RECORD_CURRENT_TIME");
-            return Iin2::PARAMETER_ERROR;
+        let Some(last_recorded_time) = self.state.last_recorded_time else {
+            return selector.refuse(Refusal::NoRecordedTime);
         };
-
-        let delay = if let Some(delay) = now.checked_duration_since(last_recorded_time) {
-            delay
-        } else {
-            warn!("clock rollback detected");
-            return Iin2::PARAMETER_ERROR;
+        let Some(delay) = now.checked_duration_since(last_recorded_time) else {
+            return selector.refuse(Refusal::ClockRollback);
         };
-
-        let timestamp = if let Some(timestamp) = value.time.checked_add(delay) {
-            timestamp
-        } else {
-            warn!("calculating current time overflown");
-            return Iin2::PARAMETER_ERROR;
+        let Some(timestamp) = value.time.checked_add(delay) else {
+            return selector.refuse(Refusal::TimeOverflow);
         };
 
         self.state.last_recorded_time = None;
@@ -166,12 +157,16 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         }
     }
 
-    fn apply_write_analog_deadbands<I>(&mut self, mut items: I) -> Option<Iin2>
+    fn apply_write_analog_deadbands<I>(&mut self, items: I) -> DeadBandsWritten
     where
         I: Iterator<Item = (u16, f64)>,
     {
         if !self.application.support_write_analog_dead_bands() {
-            return None;
+            return DeadBandsWritten::Unsupported;
+        }
+        let mut items = items.peekable();
+        if items.peek().is_none() {
+            return DeadBandsWritten::Empty;
         }
 
         self.application.begin_write_analog_dead_bands();
@@ -187,13 +182,13 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             iin2
         });
 
-        Some(iin)
+        DeadBandsWritten::Written(iin)
     }
 
     fn apply_write_ranged_analog_deadbands<V>(
         &mut self,
         items: RangedSequence<'_, V>,
-    ) -> Option<Iin2>
+    ) -> DeadBandsWritten
     where
         V: FixedSizeVariation + Into<f64>,
     {
@@ -203,7 +198,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     fn apply_write_prefixed_analog_deadbands<I, V>(
         &mut self,
         items: CountSequence<'_, Prefix<I, V>>,
-    ) -> Option<Iin2>
+    ) -> DeadBandsWritten
     where
         I: Index,
         V: FixedSizeVariation + Into<f64>,
@@ -215,7 +210,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         )
     }
 
-    fn apply_write_dead_bands<V>(&mut self, items: DeadBands<'_, V>) -> Option<Iin2>
+    fn apply_write_dead_bands<V>(&mut self, items: DeadBands<'_, V>) -> DeadBandsWritten
     where
         V: FixedSizeVariation + Into<f64>,
     {
@@ -225,6 +220,16 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             DeadBands::TwoBytePrefix(seq) => self.apply_write_prefixed_analog_deadbands(seq),
         }
     }
+}
+
+/// What a header of analog input dead-bands wrote
+enum DeadBandsWritten {
+    /// nothing, since the application doesn't support writing dead-bands
+    Unsupported,
+    /// nothing, since the header has no objects, so the application isn't called
+    Empty,
+    /// the dead-bands, with the IIN2 bits of those that couldn't be written
+    Written(Iin2),
 }
 
 impl From<Group34Var1> for f64 {

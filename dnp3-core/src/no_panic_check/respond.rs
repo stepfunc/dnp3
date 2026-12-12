@@ -90,6 +90,7 @@ use crate::outstation::database::read::{ReadHeader, ReadHeaders};
 use crate::outstation::database::*;
 use crate::outstation::read_log::ReadLog;
 use crate::outstation::session::deferred::DeferredRead;
+use crate::outstation::target::Unsupported;
 use crate::transport::{FragmentAddr, FragmentInfo};
 use crate::util::skipped::Count;
 
@@ -99,20 +100,12 @@ use super::Source;
 struct Quiet;
 
 impl ReadLog for Quiet {
-    fn unsupported_headers(header: (Variation, QualifierCode), count: Count) {
+    fn unsupported_headers(header: Unsupported, count: Count) {
         black_box((header, count));
     }
 
-    fn attr_selection_full(max: usize) {
-        black_box(max);
-    }
-
-    fn attr_variation_with_all_objects(variation: u8) {
-        black_box(variation);
-    }
-
-    fn attr_range_unsupported(range: IndexRange) {
-        black_box(range);
+    fn attr_selection_full(max: usize, refused: usize) {
+        black_box((max, refused));
     }
 
     fn attr_not_encodable(err: BadAttribute) {

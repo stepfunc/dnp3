@@ -622,7 +622,7 @@ fn define_outstation_config(
         doc("Set the most object headers a request other than a READ may carry (default: 128)")
             .details("A request with more is rejected whole: none of it is processed. It's answered with IIN2.2 (PARAMETER_ERROR), unless it's a broadcast or its function has no response."),
     )?;
-    let set_parse_zero_length_strings = setter(lib, "set_parse_zero_length_strings", Primitive::Bool.into(), "Whether zero-length strings are parsed", doc("Parse zero-length octet strings, such as g110v0, instead of rejecting them (default: false)").details("Off by default because accepting them makes resource exhaustion easier."))?;
+    let set_parse_zero_length_strings = setter(lib, "set_parse_zero_length_strings", Primitive::Bool.into(), "Whether zero-length strings are parsed", doc("Parse zero-length octet strings, such as g110v0, instead of rejecting them (default: false)").details("Off by default: a g110v0 header with a range carries no value bytes, so a header of a few bytes can describe 65,536 values."))?;
 
     let config = lib
         .define_class(&config)?

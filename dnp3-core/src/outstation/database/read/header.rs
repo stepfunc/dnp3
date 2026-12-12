@@ -4,6 +4,7 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use crate::app::attr::{var, AttrSet};
 use crate::app::parse::parser::{HeaderCollection, HeaderIterator, ObjectHeader, ReadQualifier};
 use crate::app::{FunctionCode, Iin2, QualifierCode, Variation};
 use crate::outstation::database::details::range::static_db::IndexRange;
@@ -55,12 +56,33 @@ pub(crate) enum EventTarget {
     OctetString,
 }
 
+/// What an attribute header of a READ selects
 #[derive(Copy, Clone)]
 pub(crate) enum AttrHeader {
-    /// read a variation for all sets
-    All(u8),
-    /// read a variation for specific set(s)
-    Specific(u8, IndexRange),
+    /// what an all-objects header reads in every set
+    All(InEverySet),
+    /// a variation of one set, named by a range of that set alone
+    Specific(u8, AttrSet),
+}
+
+/// What an all-objects attribute header reads in every set: a READ can ask only for these that
+/// way
+#[derive(Copy, Clone)]
+pub(crate) enum InEverySet {
+    /// every attribute (g0v254)
+    AllAttributes,
+    /// the list of attribute variations (g0v255)
+    VariationList,
+}
+
+impl InEverySet {
+    fn get(variation: u8) -> Option<Self> {
+        match variation {
+            var::ALL_ATTRIBUTES_REQUEST => Some(Self::AllAttributes),
+            var::LIST_OF_ATTRIBUTE_VARIATIONS => Some(Self::VariationList),
+            _ => None,
+        }
+    }
 }
 
 /// What a header in a READ request selects
@@ -169,11 +191,11 @@ impl Target for ReadTarget {
                 Some(ReadHeader::Event(target, Some(count.into())))
             }
             (Self::Attr(var), ReadQualifier::AllObjects) => {
-                Some(ReadHeader::Attr(AttrHeader::All(var)))
+                InEverySet::get(var).map(|x| ReadHeader::Attr(AttrHeader::All(x)))
             }
-            (Self::Attr(var), ReadQualifier::Range(_, range)) => {
-                Some(ReadHeader::Attr(AttrHeader::Specific(var, range.into())))
-            }
+            (Self::Attr(var), ReadQualifier::Range(_, range)) => AttrSet::from_range(range)
+                .ok()
+                .map(|set| ReadHeader::Attr(AttrHeader::Specific(var, set))),
             (Self::Class0, ReadQualifier::Range(_, _) | ReadQualifier::Count(_, _))
             | (Self::Static(_), ReadQualifier::Count(_, _))
             | (Self::Event(_), ReadQualifier::Range(_, _))
