@@ -34,18 +34,26 @@ namespace dnp3_tests
             // no startup integrity poll or unsolicited setup, so only the test's own requests are made
             SmokeTest.QuietAssociation();
 
-        // an outstation on `server`, enabled: one starts disabled
-        static Outstation AddOutstation(OutstationServer server, ushort address)
+        // a builder with one outstation at `address`, and the outstation
+        static (OutstationBuilder Builder, Outstation Outstation) CreateBuilder(ushort address)
         {
-            var outstation = server.StartOutstation(
-                new OutstationBuilder(new OutstationConfig(address, MasterAddress), new DatabaseConfig(EventBufferConfig.NoEvents())),
-                AddressFilter.Any(),
-                dnp3.functional.ConnectionStateListener.create(state => { }),
+            var builder = new OutstationBuilder();
+            var outstation = builder.AddOutstation(
+                new OutstationConfig(address, MasterAddress),
+                new DatabaseConfig(EventBufferConfig.NoEvents()),
                 new SmokeTest.OutstationApplication(),
                 new SmokeTest.OutstationInformation(),
                 new SmokeTest.ControlHandler());
-            outstation.Enable();
-            return outstation;
+            return (builder, outstation);
+        }
+
+        // a channel of one outstation on `server`, enabled: one starts disabled
+        static (OutstationChannel Channel, Outstation Outstation) AddChannel(OutstationServer server, ushort address)
+        {
+            var (builder, outstation) = CreateBuilder(address);
+            var channel = server.AddChannel(builder, AddressFilter.Any(), dnp3.functional.ConnectionStateListener.create(state => { }));
+            channel.Enable();
+            return (channel, outstation);
         }
 
         static void AddBinaryInput(Outstation outstation) =>
@@ -167,7 +175,7 @@ namespace dnp3_tests
             var poll = channel.AddPoll(association, Class0(), TimeSpan.FromSeconds(60));
             var udpChannel = MasterChannel.StartUdp(runtime, new MasterChannelConfig(MasterAddress), new UdpEndpoint("127.0.0.1:0"));
             var server = OutstationServer.Create(runtime, new TcpServer(Endpoint(20131)), LinkErrorMode.Close);
-            var outstation = AddOutstation(server, OutstationAddress);
+            var station = AddChannel(server, OutstationAddress);
             server.Bind();
 
             runtime.Shutdown();
@@ -199,25 +207,25 @@ namespace dnp3_tests
             // async requests are refused synchronously too
             AssertParamError(ParamError.AlreadyShutdown, () => channel.Read(association, Class0()));
 
-            // the outstation
-            outstation.Enable();
-            outstation.Disable();
-            AssertParamError(ParamError.AlreadyShutdown, () => outstation.SetDecodeLevel(DecodeLevel.Nothing()));
-            AddBinaryInput(outstation);
+            // the outstation channel, and its outstation
+            station.Channel.Enable();
+            station.Channel.Disable();
+            AssertParamError(ParamError.AlreadyShutdown, () => station.Channel.SetDecodeLevel(DecodeLevel.Nothing()));
+            AddBinaryInput(station.Outstation);
 
             // nothing new can be created
             AssertParamError(ParamError.RuntimeDestroyed, () => CreateChannel(runtime, UnusedEndpoint, state => { }));
 
             // a start that fails takes nothing: catches a start that consumes its builder or
             // connection before it finds the runtime gone
-            var builder = new OutstationBuilder(new OutstationConfig(OutstationAddress, MasterAddress), new DatabaseConfig(EventBufferConfig.NoEvents()));
+            var (builder, _) = CreateBuilder(OutstationAddress);
             var client = new dnp3.TcpClient(new EndpointList(UnusedEndpoint));
-            AssertParamError(ParamError.RuntimeDestroyed, () => builder.StartTcpClient(runtime, client, new SmokeTest.OutstationApplication(), new SmokeTest.OutstationInformation(), new SmokeTest.ControlHandler()));
+            AssertParamError(ParamError.RuntimeDestroyed, () => builder.StartTcpClient(runtime, client));
             builder.SetDecodeLevel(DecodeLevel.Nothing());
             client.SetNoDelay(false);
 
             channel.Shutdown();
-            outstation.Shutdown();
+            station.Channel.Shutdown();
             server.Shutdown();
             runtime.SetShutdownTimeout(TimeSpan.FromSeconds(1));
             runtime.Shutdown();
@@ -233,7 +241,7 @@ namespace dnp3_tests
             try
             {
                 var server = OutstationServer.Create(runtime, new TcpServer(Endpoint(20133)), LinkErrorMode.Close);
-                AddBinaryInput(AddOutstation(server, OutstationAddress));
+                AddBinaryInput(AddChannel(server, OutstationAddress).Outstation);
                 server.Bind();
 
                 var entered = new ManualResetEventSlim();
@@ -308,18 +316,18 @@ namespace dnp3_tests
             try
             {
                 var outstationServer = OutstationServer.Create(runtime, new TcpServer(Endpoint(20134)), LinkErrorMode.Close);
-                var outstation = AddOutstation(outstationServer, OutstationAddress);
+                var station = AddChannel(outstationServer, OutstationAddress);
                 outstationServer.Bind();
                 var masterServer = MasterServer.Start(runtime, new TcpServer(Endpoint(20135)), new LinkIdConfig(), new ConnectionHandler());
 
-                outstation.Shutdown();
-                outstation.Shutdown();
+                station.Channel.Shutdown();
+                station.Channel.Shutdown();
                 outstationServer.Shutdown();
                 outstationServer.Shutdown();
                 masterServer.Shutdown();
                 masterServer.Shutdown();
 
-                AssertParamError(ParamError.Consumed, () => AddOutstation(outstationServer, 1025));
+                AssertParamError(ParamError.Consumed, () => AddChannel(outstationServer, 1025));
                 AssertParamError(ParamError.Consumed, () => outstationServer.Bind());
                 await AwaitPortReleased(20134);
                 await AwaitPortReleased(20135);

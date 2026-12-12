@@ -94,15 +94,11 @@ class ExampleOutstation
     {
         var client = new TcpClient(new EndpointList(endpoint));
         client.SetListener(new LogListener("client"));
-        var outstation = CreateOutstationBuilder().StartTcpClient(
-            runtime,
-            client,
-            new ExampleOutstationApplication(),
-            new ExampleOutstationInformation(),
-            new ExampleControlHandler()
-        );
+        var builder = new OutstationBuilder();
+        var outstation = AddOutstation(builder);
+        var channel = builder.StartTcpClient(runtime, client);
 
-        RunOutstation(outstation);
+        RunOutstation(channel, outstation);
     }
 
     private static void RunUdp(Runtime runtime, string remoteEndpoint)
@@ -110,16 +106,12 @@ class ExampleOutstation
         // ANCHOR: create_udp
         var config = new OutstationUdpConfig(UdpLocalEndpoint, remoteEndpoint);
 
-        var outstation = CreateOutstationBuilder().StartUdp(
-            runtime,
-            config,
-            new ExampleOutstationApplication(),
-            new ExampleOutstationInformation(),
-            new ExampleControlHandler()
-        );
+        var builder = new OutstationBuilder();
+        var outstation = AddOutstation(builder);
+        var channel = builder.StartUdp(runtime, config);
         // ANCHOR_END: create_udp
 
-        RunOutstation(outstation);
+        RunOutstation(channel, outstation);
     }
 
     private static void RunSerial(Runtime runtime, string path)
@@ -127,19 +119,12 @@ class ExampleOutstation
         // ANCHOR: create_serial_server
         var port = new SerialPort(path, new SerialSettings()); // 9600 8N1, no flow control
         port.SetListener(new LogListener("port"));
-        var outstation = CreateOutstationBuilder().StartSerial(
-            runtime,
-            port,
-            // customizable interface that controls outstation behavior
-            new ExampleOutstationApplication(),
-            // customizable interface to receive events about what the outstation is doing
-            new ExampleOutstationInformation(),
-            // customizable interface to process control requests from the master
-            new ExampleControlHandler()
-        );
+        var builder = new OutstationBuilder();
+        var outstation = AddOutstation(builder);
+        var channel = builder.StartSerial(runtime, port);
         // ANCHOR_END: create_serial_server
 
-        RunOutstation(outstation);
+        RunOutstation(channel, outstation);
     }
 
     private static void RunTlsServer(Runtime runtime, string endpoint, TlsServerConfig config)
@@ -163,13 +148,12 @@ class ExampleOutstation
     private static void RunServer(OutstationServer server)
     {
         // ANCHOR: tcp_server_add_outstation
-        var outstation = server.StartOutstation(
-            CreateOutstationBuilder(),
+        var builder = new OutstationBuilder();
+        var outstation = AddOutstation(builder);
+        var channel = server.AddChannel(
+            builder,
             AddressFilter.Any(),
-            new LogListener("connection"),
-            new ExampleOutstationApplication(),
-            new ExampleOutstationInformation(),
-            new ExampleControlHandler()
+            new LogListener("connection")
         );
         // ANCHOR_END: tcp_server_add_outstation
 
@@ -177,23 +161,34 @@ class ExampleOutstation
         server.Bind();
         // ANCHOR_END: tcp_server_bind
 
-        RunOutstation(outstation);
+        RunOutstation(channel, outstation);
     }
 
-    // the example's outstation and its database, not yet started
-    private static OutstationBuilder CreateOutstationBuilder()
+    // the example's one outstation, added to the channel the builder builds, with its points
+    private static Outstation AddOutstation(OutstationBuilder builder)
     {
         // ANCHOR: outstation_builder
-        var builder = new OutstationBuilder(GetOutstationConfig(), new DatabaseConfig(GetEventBufferConfig()));
-        // override the default application decoding level
+        // override the default application decoding level of the channel
         builder.SetDecodeLevel(DecodeLevel.Nothing().WithApplication(AppDecodeLevel.ObjectValues));
+
+        // fails only if the channel already has an outstation with this address
+        var outstation = builder.AddOutstation(
+            GetOutstationConfig(),
+            new DatabaseConfig(GetEventBufferConfig()),
+            // customizable interface that controls outstation behavior
+            new ExampleOutstationApplication(),
+            // customizable interface to receive events about what the outstation is doing
+            new ExampleOutstationInformation(),
+            // customizable interface to process control requests from the master
+            new ExampleControlHandler()
+        );
         // ANCHOR_END: outstation_builder
 
         // ANCHOR: database_init
-        // add the points before the outstation starts
-        builder.Database(InitializeDatabase);
+        // add the points before the channel starts
+        outstation.Transaction(InitializeDatabase);
         // ANCHOR_END: database_init
-        return builder;
+        return outstation;
     }
 
     private static OutstationConfig GetOutstationConfig()
@@ -281,10 +276,10 @@ class ExampleOutstation
     }
 
     // run the same logic regardless of the connection type
-    private static void RunOutstation(Outstation outstation)
+    private static void RunOutstation(OutstationChannel channel, Outstation outstation)
     {
-        // an outstation starts disabled, whatever it runs on: let it communicate
-        outstation.Enable();
+        // a channel starts disabled, whatever it runs on: let it communicate
+        channel.Enable();
 
         var binaryInputValue = false;
         var doubleBitBinaryInputValue = DoubleBit.DeterminedOff;
@@ -311,11 +306,11 @@ class ExampleOutstation
             }
             else if (line == "enable")
             {
-                outstation.Enable();
+                channel.Enable();
             }
             else if (line == "disable")
             {
-                outstation.Disable();
+                channel.Disable();
             }
             else if (line == "bi")
             {
@@ -394,8 +389,8 @@ class ExampleOutstation
         Console.WriteLine("Commands (each updates the point at index 7):");
         Console.WriteLine("  help - print this list");
         Console.WriteLine("  x - exit");
-        Console.WriteLine("  enable - enable the outstation");
-        Console.WriteLine("  disable - disable the outstation");
+        Console.WriteLine("  enable - enable the channel");
+        Console.WriteLine("  disable - disable the channel");
         Console.WriteLine("  bi - toggle binary input");
         Console.WriteLine("  dbbi - toggle double bit binary input");
         Console.WriteLine("  bos - toggle binary output status");
