@@ -134,6 +134,33 @@ fn class_0_read_uses_a_static_selection_per_installed_type() {
     }
 }
 
+/// g34v1 (analog input dead bands), all objects
+const READ_DEAD_BANDS: &[u8] = &[34, 1, 0x06];
+
+/// A dead band header past a full static selection gets PARAMETER_ERROR, as every other static
+/// type does. Catches the dead band selection, which checks the limit apart from the other types,
+/// passing over a full selection without the error
+#[test]
+fn dead_band_read_past_a_full_selection_is_a_parameter_error() {
+    // two installed types, so 32 class 0 headers use all 64 static selections
+    for (class_0, iin2) in [(31, 0), (32, iin2::PARAMETER_ERROR)] {
+        named_case(class_0, || {
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
+            harness.transaction(|db| {
+                add_binary_0(db);
+                db.add(0, Some(EventClass::Class1), AnalogInputConfig::default());
+            });
+
+            let mut headers = vec![header::CLASS_0; class_0];
+            headers.push(READ_DEAD_BANDS);
+            harness.send_and_process(&read(&headers));
+            let response = harness.next_response();
+            assert_eq!(response[..4], empty_response(0, iin2));
+        });
+    }
+}
+
 #[test]
 fn read_of_event_classes_past_the_header_limit_has_no_error() {
     let max = default_max();
