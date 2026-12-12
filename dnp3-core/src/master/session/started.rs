@@ -193,7 +193,24 @@ impl<A: MasterApplication, S: Completions> Started<NonReadDone<A, S>> {
 }
 
 impl<A: MasterApplication, S: Completions> Started<NonReadStep<A, S>> {
-    /// Fail a task that has another request to send, or that is done, replacing its outcome
+    /// Settle a task whose last response, which had `seq`, won't be confirmed: one that is done
+    /// completes with the outcome that response established, and one with another request to
+    /// send fails with `err`
+    pub(super) fn settle(
+        self,
+        associations: &mut AssociationMap<A, S>,
+        seq: Sequence,
+        err: TaskErrorDetail,
+    ) {
+        let meta = self.meta;
+        match self.task {
+            NonReadStep::Next(task) => Started { task, meta }.fail(associations, err),
+            NonReadStep::Done(task) => Started { task, meta }.complete(associations, seq),
+        }
+    }
+
+    /// Fail a task that has another request to send, or that is done, replacing its outcome, as
+    /// removing its association does
     pub(super) fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         let task = match self.task {
             NonReadStep::Next(task) => task,

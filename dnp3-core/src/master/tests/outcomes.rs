@@ -76,7 +76,7 @@ use crate::master::tests::file::{ReaderEvent, RecordingReader};
 use crate::master::tests::harness::requests::{
     analog_event, class_0, class_0_request, disable_unsol_request, empty_response,
     empty_response_custom_iin, integrity_poll_request, response, solicited_confirm, unsol_confirm,
-    unsol_with_data, with_con,
+    unsol_null, unsol_with_data, with_con,
 };
 use crate::util::end::EndReason;
 
@@ -417,7 +417,20 @@ impl Kind {
     /// Answer the first request, and any requests after it, until the task succeeds, with CON set
     /// in every response if `con`. Returns the sequence number of the last request.
     fn finish(self, harness: &mut MasterHarness, request: &[u8], con: bool) -> Sequence {
-        answer(harness, con, self.first_response(request));
+        let (response, last) = self.final_response(harness, request, con);
+        answer(harness, con, response);
+        last
+    }
+
+    /// Answer every request but the last that the task needs to succeed, with CON set in every
+    /// response if `con`. Returns the successful response to the last request, and its sequence
+    fn final_response(
+        self,
+        harness: &mut MasterHarness,
+        request: &[u8],
+        con: bool,
+    ) -> (Vec<u8>, Sequence) {
+        let first = self.first_response(request);
         match self {
             Kind::Read
             | Kind::DirectOperate
@@ -428,18 +441,19 @@ impl Kind {
             | Kind::OpenFile
             | Kind::CloseFile
             | Kind::WriteFileBlock
-            | Kind::GetFileInfo => Sequence::new(0),
+            | Kind::GetFileInfo => (first, Sequence::new(0)),
             Kind::SelectBeforeOperate => {
+                answer(harness, con, first);
                 let operate = next_request(harness, 1, FunctionCode::Operate);
-                answer(harness, con, echo(&operate));
-                Sequence::new(1)
+                (echo(&operate), Sequence::new(1))
             }
             Kind::TimeSync => {
+                answer(harness, con, first);
                 next_request(harness, 1, FunctionCode::Write);
-                answer(harness, con, empty_response(Sequence::new(1)));
-                Sequence::new(1)
+                (empty_response(Sequence::new(1)), Sequence::new(1))
             }
             Kind::ReadDirectory => {
+                answer(harness, con, first);
                 next_request(harness, 1, FunctionCode::Read);
                 answer(
                     harness,
@@ -447,12 +461,10 @@ impl Kind {
                     file_transport_response(1, HANDLE, last_block(0), &[]),
                 );
                 next_request(harness, 2, FunctionCode::CloseFile);
-                answer(
-                    harness,
-                    con,
+                (
                     file_status_response(2, HANDLE, 0, 0, FileStatus::Success),
-                );
-                Sequence::new(2)
+                    Sequence::new(2),
+                )
             }
         }
     }
@@ -799,6 +811,61 @@ fn every_unfinished_task_fails_with_the_reason_its_session_ends_before_its_next_
             started.harness.expect_nothing_sent();
         });
     }
+}
+
+// catches a session end that fails a task whose final response was processed, with only the
+// confirm that response asked for unsent, with the session's reason: its requester would be led to
+// retry what already ran, such as an OPERATE. And one that drops the task, or settles it with
+// another outcome than the response established: success, or the error the response carried
+#[test]
+fn every_task_settles_with_its_final_responses_outcome_when_its_session_ends_before_the_confirm() {
+    for kind in KINDS {
+        named_case(format!("{kind:?} succeeds"), || {
+            let mut owner = owner();
+            let mut started = start(&mut owner, kind);
+            let (response, last) =
+                kind.final_response(&mut started.harness, &started.request, true);
+            started
+                .harness
+                .process_response_without_running(&with_con(response));
+
+            started.harness.end_session(EndReason::Disabled);
+            assert_eq!(started.reply.take(), Some(kind.ok()));
+            assert_eq!(
+                started.harness.assoc_events.pop(),
+                [kind.success_event(last)]
+            );
+            started.harness.expect_nothing_sent();
+        });
+        named_case(format!("{kind:?} rejected"), || {
+            let mut owner = owner();
+            let mut started = start(&mut owner, kind);
+            let response = empty_response_custom_iin(Sequence::new(0), REJECTED);
+            started
+                .harness
+                .process_response_without_running(&with_con(response));
+
+            started.harness.end_session(EndReason::Disabled);
+            started.expect_failure(TaskErrorDetail::RejectedByIin2(REJECTED));
+            started.harness.expect_nothing_sent();
+        });
+    }
+}
+
+// catches a link status check that an unsolicited response from its outstation already failed,
+// with only the confirm of that response unsent, failing with the session's reason instead
+#[test]
+fn a_failed_link_check_keeps_its_outcome_when_its_session_ends_before_the_confirm() {
+    let mut owner = owner();
+    let mut harness = owner.begin();
+    let check = harness.check_link_status();
+    harness.expect_link_status_request();
+    harness.process_response_without_running(&unsol_null(Sequence::new(0), false));
+
+    harness.end_session(EndReason::Disabled);
+    let unexpected = TaskErrorDetail::UnexpectedResponseHeaders;
+    assert_eq!(check.take(), Some(Err(unexpected.into())));
+    harness.expect_nothing_sent();
 }
 
 // catches an automatic task, the DISABLE_UNSOLICITED that starts up the association or the

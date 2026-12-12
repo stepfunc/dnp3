@@ -174,9 +174,10 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         self.end_session(EndReason::Shutdown);
     }
 
-    /// End the session for `reason`: fail the task in progress, then each association's queued
-    /// requests in the order they were queued, and start each association over for the next
-    /// session. The associations and their polls stay
+    /// End the session for `reason`: fail the task in progress, unless only the confirm of its
+    /// final response is unsent, then each association's queued requests in the order they were
+    /// queued, and start each association over for the next session. The associations and their
+    /// polls stay
     fn end_session(&mut self, reason: EndReason) {
         let reason = reason.into();
         {
@@ -362,6 +363,10 @@ impl<'a, A: MasterApplication, S: Completions> Session<'a, A, S> {
     /// End the session for `reason`: fail the task in progress, then each association's queued
     /// requests in the order they were queued, and start each association over for the next
     /// session. Returns the master, whose associations and polls stay.
+    ///
+    /// A task whose final response was processed, with only the confirm that response asked for
+    /// unsent, isn't failed: it completes with what that response established, so its requester
+    /// isn't led to repeat what the outstation already did.
     ///
     /// The end takes no time: the work it settles is scheduled from the time of the session's last
     /// poll, written frame or handled input. A periodic poll whose read the end interrupts runs

@@ -65,7 +65,9 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         }
     }
 
-    /// Fail the task with `err`, wherever the phase holds it, ending its span with it
+    /// Fail the task with `err`, wherever the phase holds it, ending its span with it. A task whose
+    /// final response was processed, with only the confirm of it unsent, settles with the outcome
+    /// that response established instead
     pub(super) fn fail(&mut self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self.take() {
             State::Idle | State::Sent => {}
@@ -971,11 +973,13 @@ impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
         }
     }
 
+    /// Fail the task with `err`. A confirm that won't be sent leaves a task that the response it
+    /// confirms finished to settle with that response's outcome
     fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self {
             Self::Request { task, .. } => task.fail(associations, err),
             Self::NoResponse { task, .. } => task.fail(associations, err),
-            Self::Confirm { then, .. } => then.fail(associations, err),
+            Self::Confirm { then, .. } => then.settle(associations, err),
         }
     }
 }
@@ -1065,6 +1069,8 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
         Self::Idle
     }
 
+    /// Fail the task it goes on with, if any, replacing the outcome of one that is finished, as
+    /// removing its association does
     fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self {
             Self::Idle => {}
@@ -1072,6 +1078,25 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
             Self::Assemble(read) | Self::FinishRead(read) => read.read.fail(associations, err),
             Self::NonRead(task, _) => task.fail(associations, err),
             Self::FailLinkCheck(check) => check.fail(err),
+        }
+    }
+
+    /// Settle what goes on after a confirm that won't be sent. A task the confirmed response
+    /// finished settles with the outcome that response established, so its requester isn't led to
+    /// retry what already ran, such as an OPERATE. One with more to do fails with `err`
+    fn settle(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
+        match self {
+            // the settling takes no time, so a periodic poll runs next one period after the
+            // response arrived
+            Self::FinishRead(read) => {
+                read.read
+                    .complete(associations, &read.outcome, read.seq, NextRun::FromEntry);
+            }
+            Self::NonRead(step, seq) => step.settle(associations, seq, err),
+            Self::FailLinkCheck(check) => check.fail(TaskErrorDetail::UnexpectedResponseHeaders),
+            unfinished @ (Self::Idle | Self::Wait(_) | Self::Assemble(_)) => {
+                unfinished.fail(associations, err);
+            }
         }
     }
 }

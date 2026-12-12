@@ -295,6 +295,31 @@ impl Kind {
     fn failure_event(self, err: TaskError) -> AssocInfoEvent {
         AssocInfoEvent::TaskFailure(self.task_type(), err)
     }
+
+    /// What the requester and the application's diagnostics see when the session ends with `err`
+    /// before the confirm of the first response is written: success if that response finished the
+    /// task, and `err` if the task has more to request
+    fn ended_before_confirm(self, err: TaskError) -> (Reply, AssocInfoEvent) {
+        let ok = match self {
+            Kind::Read => Reply::Read(Ok(())),
+            Kind::DirectOperate => Reply::Command(Ok(())),
+            Kind::ColdRestart => Reply::Restart(Ok(Duration::from_secs(2))),
+            Kind::EmptyResponse | Kind::DeadBands => Reply::Write(Ok(())),
+            Kind::AuthFile => Reply::AuthKey(Ok(42)),
+            Kind::OpenFile => Reply::Open(Ok(OpenFile {
+                file_handle: FileHandle::new(HANDLE),
+                file_size: 8,
+                max_block_size: 512,
+            })),
+            Kind::CloseFile | Kind::WriteFileBlock => Reply::File(Ok(())),
+            Kind::GetFileInfo => Reply::Info(Ok(("f.txt".to_string(), 1234))),
+            Kind::SelectBeforeOperate | Kind::TimeSync | Kind::ReadDirectory => {
+                return (self.failed(err), self.failure_event(err));
+            }
+        };
+        let success = AssocInfoEvent::TaskSuccess(self.task_type(), self.function(), 0);
+        (ok, success)
+    }
 }
 
 /// The request of [`Kind::EmptyResponse`]
@@ -344,12 +369,13 @@ fn read_fragment(seq: u8, fir: bool, fin: bool, con: bool) -> Vec<u8> {
     response(control, [0, 0], &analog_event(0x01, 7))
 }
 
-// catches a task completed once its response is handled, before the confirm the response asks for
-// is written, so a failed confirm write leaves it reported as a success. On the Tokio driver, which
-// does the write. Also catches a handle or driver that drops an argument of any kind of request,
-// or replaces it with a constant: the request must be the one the core harness sends
+// catches a failed confirm write that leaves the session running, or that fails a task its response
+// finished, leading its requester to repeat what the outstation already did, or reports a task
+// with more to request as a success. On the Tokio driver, which does the write. Also catches a
+// handle or driver that drops an argument of any kind of request, or replaces it with a constant:
+// the request must be the one the core harness sends
 #[tokio::test(start_paused = true)]
-async fn every_task_fails_with_an_io_error_when_its_confirm_write_fails() {
+async fn a_failed_confirm_write_ends_the_session_and_fails_only_tasks_with_more_to_request() {
     watchdog(async {
         let err = IoFault::from(ErrorKind::BrokenPipe);
         for kind in KINDS {
@@ -362,24 +388,14 @@ async fn every_task_fails_with_an_io_error_when_its_confirm_write_fails() {
             harness.io.read(&fragment(OUTSTATION, &response));
             harness.io.write_error(ErrorKind::BrokenPipe);
 
-            assert_eq!(
-                reply.await.unwrap(),
-                kind.failed(ended_by(EndReason::Io(err))),
-                "{kind:?}"
-            );
+            let (expected, end) = kind.ended_before_confirm(ended_by(EndReason::Io(err)));
+            assert_eq!(reply.await.unwrap(), expected, "{kind:?}");
             assert_eq!(
                 harness.session.await.unwrap().0,
                 RunError::Io(err),
                 "{kind:?}"
             );
-            assert_eq!(
-                events.pop(),
-                [
-                    kind.start_event(),
-                    kind.failure_event(ended_by(EndReason::Io(err)))
-                ],
-                "{kind:?}"
-            );
+            assert_eq!(events.pop(), [kind.start_event(), end], "{kind:?}");
         }
     })
     .await;
