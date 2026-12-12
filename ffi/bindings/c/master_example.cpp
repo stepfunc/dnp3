@@ -49,8 +49,7 @@ dnp3::TlsClientConfig get_tls_ca_config();
 dnp3::TlsClientConfig get_tls_self_signed_config();
 std::unique_ptr<dnp3::Logger> create_logger();
 std::unique_ptr<dnp3::ReadHandler> create_read_handler();
-std::unique_ptr<dnp3::AssociationHandler> create_association_handler();
-std::unique_ptr<dnp3::AssociationInformation> create_association_information();
+std::unique_ptr<dnp3::MasterApplication> create_master_application();
 std::unique_ptr<dnp3::ClientStateListener> create_client_state_listener();
 std::unique_ptr<dnp3::PortStateListener> create_port_state_listener();
 std::unique_ptr<dnp3::ReadTaskCallback> create_read_callback(const char *cmd);
@@ -187,8 +186,7 @@ dnp3::AssociationId add_association(dnp3::MasterChannel &channel)
         OUTSTATION_ADDRESS,
         config,
         create_read_handler(),
-        create_association_handler(),
-        create_association_information()
+        create_master_application()
     );
     // ANCHOR_END: association_create
     return assoc;
@@ -203,8 +201,7 @@ dnp3::AssociationId add_udp_association(dnp3::MasterChannel &channel, const std:
         remote_endpoint,
         config,
         create_read_handler(),
-        create_association_handler(),
-        create_association_information()
+        create_master_application()
     );
     // ANCHOR_END: association_create_udp
     return assoc;
@@ -765,8 +762,9 @@ void print_attribute_start(const dnp3::HeaderInfo &info, uint8_t set, uint8_t va
 }
 // ANCHOR_END: read_handler
 
-// ANCHOR: association_handler
-class AssociationHandler : public dnp3::AssociationHandler {
+// ANCHOR: master_application
+// the task callbacks keep their default: do nothing
+class MasterApplication : public dnp3::MasterApplication {
     dnp3::UtcTimestamp get_current_time() override
     {
         const auto time_since_epoch = std::chrono::system_clock::now().time_since_epoch();
@@ -774,26 +772,11 @@ class AssociationHandler : public dnp3::AssociationHandler {
     }
 };
 
-std::unique_ptr<dnp3::AssociationHandler> create_association_handler()
+std::unique_ptr<dnp3::MasterApplication> create_master_application()
 {
-    return std::make_unique<AssociationHandler>();
+    return std::make_unique<MasterApplication>();
 }
-// ANCHOR_END: association_handler
-
-// ANCHOR: association_information
-// every method keeps the default behavior: do nothing
-class AssociationInformation : public dnp3::AssociationInformation {
-    void task_start(dnp3::TaskType task_type, dnp3::FunctionCode function_code, uint8_t seq) override {}
-    void task_success(dnp3::TaskType task_type, dnp3::FunctionCode function_code, uint8_t seq) override {}
-    void task_fail(dnp3::TaskType task_type, dnp3::TaskError error) override {}
-    void unsolicited_response(bool is_duplicate, uint8_t seq) override {}
-};
-
-std::unique_ptr<dnp3::AssociationInformation> create_association_information()
-{
-    return std::make_unique<AssociationInformation>();
-}
-// ANCHOR_END: association_information
+// ANCHOR_END: master_application
 
 // listeners that print each state change of a client connection or serial port
 std::unique_ptr<dnp3::ClientStateListener> create_client_state_listener()

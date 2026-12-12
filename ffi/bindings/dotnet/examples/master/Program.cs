@@ -170,8 +170,7 @@ class ExampleMaster
             OutstationAddress,
             GetAssociationConfig(),
             new ExampleReadHandler(),
-            new ExampleAssociationHandler(),
-            new ExampleAssociationInformation()
+            new ExampleMasterApplication()
         );
         // ANCHOR_END: association_create
         return (channel, association);
@@ -185,8 +184,7 @@ class ExampleMaster
             remoteEndpoint,
             GetAssociationConfig(),
             new ExampleReadHandler(),
-            new ExampleAssociationHandler(),
-            new ExampleAssociationInformation()
+            new ExampleMasterApplication()
         );
         // ANCHOR_END: association_create_udp
         return (channel, association);
@@ -731,8 +729,9 @@ class ExampleMaster
     }
     // ANCHOR_END: read_handler
 
-    // ANCHOR: association_handler
-    class ExampleAssociationHandler : IAssociationHandler
+    // ANCHOR: master_application
+    // the task callbacks keep their default: do nothing
+    class ExampleMasterApplication : IMasterApplication
     {
         // the system time in milliseconds since the epoch, used to synchronize the outstation's clock
         public UtcTimestamp GetCurrentTime()
@@ -740,18 +739,7 @@ class ExampleMaster
             return UtcTimestamp.Valid((ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         }
     }
-    // ANCHOR_END: association_handler
-
-    // ANCHOR: association_information
-    // C# interfaces have no default methods: these keep the default behavior (do nothing)
-    class ExampleAssociationInformation : IAssociationInformation
-    {
-        public void TaskStart(TaskType taskType, FunctionCode functionCode, byte seq) { }
-        public void TaskSuccess(TaskType taskType, FunctionCode functionCode, byte seq) { }
-        public void TaskFail(TaskType taskType, TaskError error) { }
-        public void UnsolicitedResponse(bool isDuplicate, byte seq) { }
-    }
-    // ANCHOR_END: association_information
+    // ANCHOR_END: master_application
 
     // ANCHOR: file_logger
     class FileLogger : IFileReader

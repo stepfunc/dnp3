@@ -70,7 +70,7 @@ flowchart LR
 | Automatic tasks | Retried after a delay that grows with each failure, within the retry strategy's bounds, unless the outstation rejects it. While one waits, the association's polls wait too. A failed time synchronization doesn't hold anything up. |
 | Keep-alive | Sent again until the outstation answers. It doesn't close the connection. |
 
-The [AssociationInformation](./association_information.mdx) callbacks report the start and outcome of each task except
+The task callbacks of [MasterApplication](./association_information.mdx) report the start and outcome of each task except
 keep-alives and link status checks, which shows which automatic task is failing.
 
 ## Tips

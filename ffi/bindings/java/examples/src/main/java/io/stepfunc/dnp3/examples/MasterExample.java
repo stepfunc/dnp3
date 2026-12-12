@@ -197,8 +197,7 @@ public class MasterExample {
             ushort(OUTSTATION_ADDRESS),
             getAssociationConfig(),
             new ExampleReadHandler(),
-            new ExampleAssociationHandler(),
-            new ExampleAssociationInformation());
+            new ExampleMasterApplication());
     // ANCHOR_END: association_create
     return association;
   }
@@ -211,8 +210,7 @@ public class MasterExample {
             remoteEndpoint,
             getAssociationConfig(),
             new ExampleReadHandler(),
-            new ExampleAssociationHandler(),
-            new ExampleAssociationInformation());
+            new ExampleMasterApplication());
     // ANCHOR_END: association_create_udp
     return association;
   }
@@ -710,30 +708,15 @@ class ExampleReadHandler implements ReadHandler {
 }
 // ANCHOR_END: read_handler
 
-// ANCHOR: association_handler
-class ExampleAssociationHandler implements AssociationHandler {
+// ANCHOR: master_application
+// the task callbacks keep their default: do nothing
+class ExampleMasterApplication implements MasterApplication {
   @Override
   public UtcTimestamp getCurrentTime() {
     return UtcTimestamp.valid(ulong(System.currentTimeMillis()));
   }
 }
-// ANCHOR_END: association_handler
-
-// ANCHOR: association_information
-class ExampleAssociationInformation implements AssociationInformation {
-  @Override
-  public void taskStart(TaskType taskType, FunctionCode fc, UByte seq) {}
-
-  @Override
-  public void taskSuccess(TaskType taskType, FunctionCode fc, UByte seq) {}
-
-  @Override
-  public void taskFail(TaskType taskType, TaskError error) {}
-
-  @Override
-  public void unsolicitedResponse(boolean isDuplicate, UByte seq) {}
-}
-// ANCHOR_END: association_information
+// ANCHOR_END: master_application
 
 // ANCHOR: file_logger
 class FileLogger implements FileReader {

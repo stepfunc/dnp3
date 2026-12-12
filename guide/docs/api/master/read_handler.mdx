@@ -9,7 +9,7 @@ import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
 The `ReadHandler` interface receives measurement values from the outstation. Each association has one, which you supply
-when you create it.
+when you create it, beside its [MasterApplication](./association_information.mdx).
 
 :::note
 In Rust, the association's application is its `ReadHandler`, and a read with its own handler takes a value of the
@@ -32,6 +32,9 @@ flowchart LR
         custom_read[readWithHandler] --> custom[The ReadHandler you pass]
     end
 ```
+
+Only the values go to the handler you pass. The read is still a task of the association, so its `MasterApplication`
+reports its start and outcome.
 
 The `begin_fragment` and `end_fragment` callbacks receive a read type that tells you which of these the values came from:
 

@@ -414,13 +414,11 @@ static bool start_master(dnp3_runtime_t *runtime, state_t *state, dnp3_master_ch
         .handle_analog_input = &handle_analog_input,
         .ctx = state,
     };
-    dnp3_association_handler_t association_handler = {0};
-    dnp3_association_information_t association_information = {0};
-    err = dnp3_master_channel_add_association(*channel, OUTSTATION_ADDRESS, config, read_handler, association_handler,
-                                              association_information, first);
+    dnp3_master_application_t master_application = {0};
+    err = dnp3_master_channel_add_association(*channel, OUTSTATION_ADDRESS, config, read_handler, master_application, first);
     if (!err) {
-        err = dnp3_master_channel_add_association(*channel, SECOND_OUTSTATION_ADDRESS, config, read_handler, association_handler,
-                                                  association_information, second);
+        err = dnp3_master_channel_add_association(*channel, SECOND_OUTSTATION_ADDRESS, config, read_handler,
+                                                  master_application, second);
     }
     dnp3_association_config_destroy(config);
     if (!check_param(err, "add the associations")) {

@@ -371,8 +371,7 @@ pub(crate) unsafe fn master_channel_add_association(
     address: u16,
     config: *mut crate::AssociationConfig,
     read_handler: ffi::ReadHandler,
-    assoc_handler: ffi::AssociationHandler,
-    assoc_info: ffi::AssociationInformation,
+    master_application: ffi::MasterApplication,
 ) -> Result<ffi::AssociationId, ffi::ParamError> {
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(address)?;
@@ -381,7 +380,7 @@ pub(crate) unsafe fn master_channel_add_association(
     let Channel::Stream(stream) = &channel.channel else {
         return Err(ffi::ParamError::WrongChannelType);
     };
-    let app = Application::new(read_handler, assoc_handler, assoc_info);
+    let app = Application::new(read_handler, master_application);
     let future = stream.add_association(address, config, app);
 
     channel.runtime.block_on(future)??;
@@ -396,8 +395,7 @@ pub(crate) unsafe fn master_channel_add_udp_association(
     destination: &CStr,
     config: *mut crate::AssociationConfig,
     read_handler: ffi::ReadHandler,
-    assoc_handler: ffi::AssociationHandler,
-    assoc_info: ffi::AssociationInformation,
+    master_application: ffi::MasterApplication,
 ) -> Result<ffi::AssociationId, ffi::ParamError> {
     let channel = channel.as_ref().ok_or(ffi::ParamError::NullParameter)?;
     let address = EndpointAddress::try_new(address)?;
@@ -407,7 +405,7 @@ pub(crate) unsafe fn master_channel_add_udp_association(
     let Channel::Udp(udp) = &channel.channel else {
         return Err(ffi::ParamError::WrongChannelType);
     };
-    let app = Application::new(read_handler, assoc_handler, assoc_info);
+    let app = Application::new(read_handler, master_application);
     let future = udp.add_association(address, destination, config, app);
 
     channel.runtime.block_on(future)??;

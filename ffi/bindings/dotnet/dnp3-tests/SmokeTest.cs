@@ -6,6 +6,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using dnp3;
@@ -14,8 +15,9 @@ namespace dnp3_tests
 {
     // Smoke test of the .NET bindings: outstations and a master in one process, talking over TCP
     // loopback. It checks that the library loads and that calls, callbacks and async completions
-    // cross the boundary: a class 0 read returns the outstation's values, and a direct operate
-    // reaches the outstation's application, on a channel of one outstation and of two.
+    // cross the boundary: a class 0 read returns the outstation's values, to the association's
+    // read handler or to a read's own, and a direct operate reaches the outstation's application,
+    // on a channel of one outstation and of two.
     [TestClass]
     public class SmokeTest
     {
@@ -104,12 +106,28 @@ namespace dnp3_tests
             public void HandleBitStringAttr(HeaderInfo info, BitStringAttr attr, byte set, byte variation, ICollection<byte> value) { }
         }
 
-        internal class AssociationInformation : IAssociationInformation
+        // supplies no time, and records the reads the association's tasks report; the other
+        // callbacks keep their default
+        internal class MasterApplication : IMasterApplication
         {
-            public void TaskStart(TaskType taskType, FunctionCode functionCode, byte seq) { }
-            public void TaskSuccess(TaskType taskType, FunctionCode functionCode, byte seq) { }
-            public void TaskFail(TaskType taskType, TaskError error) { }
-            public void UnsolicitedResponse(bool isDuplicate, byte seq) { }
+            int readsStarted;
+            readonly TaskCompletionSource<FunctionCode> readSucceeded = new TaskCompletionSource<FunctionCode>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public int ReadsStarted => Volatile.Read(ref readsStarted);
+            // the function code of the first read that succeeded
+            public Task<FunctionCode> ReadSucceeded => readSucceeded.Task;
+
+            public UtcTimestamp GetCurrentTime() => UtcTimestamp.Invalid();
+
+            public void TaskStart(TaskType taskType, FunctionCode functionCode, byte seq)
+            {
+                if (taskType == TaskType.UserRead) Interlocked.Increment(ref readsStarted);
+            }
+
+            public void TaskSuccess(TaskType taskType, FunctionCode functionCode, byte seq)
+            {
+                if (taskType == TaskType.UserRead) readSucceeded.TrySetResult(functionCode);
+            }
         }
 
         // no startup integrity poll or unsolicited setup, so only the test's own requests are made
@@ -163,17 +181,30 @@ namespace dnp3_tests
                 Assert.AreEqual(ParamError.Consumed, clientConsumed.error);
                 // no startup integrity poll or unsolicited setup, so only the test's own requests are made
                 var readHandler = new ReadHandler();
+                var masterApplication = new MasterApplication();
                 var association = channel.AddAssociation(
                     OutstationAddress,
                     QuietAssociation(),
                     readHandler,
-                    dnp3.functional.AssociationHandler.create(() => UtcTimestamp.Invalid()),
-                    new AssociationInformation()
+                    masterApplication
                 );
                 channel.Enable();
                 await connected.Task.WaitAsync(WaitTimeout);
 
-                // a class 0 read returns the outstation's values
+                // a read with a handler of its own returns the values to that handler only: catches
+                // values sent to the association's handler instead, or to both. Its task is still the
+                // association's: catches task callbacks that don't reach the association's application
+                var ownReads = new ReadHandler();
+                await channel.ReadWithHandler(association, Class0(), ownReads).WaitAsync(WaitTimeout);
+                Assert.AreEqual(true, ownReads.BinaryValue);
+                Assert.AreEqual(42.0, ownReads.AnalogValue);
+                Assert.IsNull(readHandler.BinaryValue);
+                Assert.IsNull(readHandler.AnalogValue);
+                Assert.AreEqual(FunctionCode.Read, await masterApplication.ReadSucceeded.WaitAsync(WaitTimeout));
+                Assert.AreEqual(1, masterApplication.ReadsStarted);
+
+                // a class 0 read returns the outstation's values to the association's handler: catches
+                // a read's own handler that replaces the association's for later reads
                 await channel.Read(association, Class0()).WaitAsync(WaitTimeout);
                 Assert.AreEqual(true, readHandler.BinaryValue);
                 Assert.AreEqual(42.0, readHandler.AnalogValue);
@@ -234,15 +265,13 @@ namespace dnp3_tests
                     OutstationAddress,
                     QuietAssociation(),
                     firstReads,
-                    dnp3.functional.AssociationHandler.create(() => UtcTimestamp.Invalid()),
-                    new AssociationInformation()
+                    new MasterApplication()
                 );
                 var second = channel.AddAssociation(
                     secondAddress,
                     QuietAssociation(),
                     secondReads,
-                    dnp3.functional.AssociationHandler.create(() => UtcTimestamp.Invalid()),
-                    new AssociationInformation()
+                    new MasterApplication()
                 );
                 channel.Enable();
                 await connected.Task.WaitAsync(WaitTimeout);

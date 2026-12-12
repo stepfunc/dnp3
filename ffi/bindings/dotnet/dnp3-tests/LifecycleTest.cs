@@ -73,8 +73,7 @@ namespace dnp3_tests
                 address,
                 AssociationConfig(),
                 handler,
-                dnp3.functional.AssociationHandler.create(() => UtcTimestamp.Invalid()),
-                new SmokeTest.AssociationInformation());
+                new SmokeTest.MasterApplication());
 
         static ReadRequest Class0()
         {
@@ -188,8 +187,7 @@ namespace dnp3_tests
                 Endpoint(20132),
                 AssociationConfig(),
                 new SmokeTest.ReadHandler(),
-                dnp3.functional.AssociationHandler.create(() => UtcTimestamp.Invalid()),
-                new SmokeTest.AssociationInformation()));
+                new SmokeTest.MasterApplication()));
             AssertParamError(ParamError.AlreadyShutdown, () => channel.RemoveAssociation(association));
             AssertParamError(ParamError.AlreadyShutdown, () => channel.SetDecodeLevel(DecodeLevel.Nothing()));
             AssertParamError(ParamError.AlreadyShutdown, () => channel.GetDecodeLevel());
