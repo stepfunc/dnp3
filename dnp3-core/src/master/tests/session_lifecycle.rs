@@ -12,12 +12,13 @@
 use core::time::Duration;
 
 use crate::app::control::{Group12Var1, OpType};
-use crate::app::{Period, Sequence};
+use crate::app::{ControlField, Iin, Period, Sequence};
+use crate::driver::PhysAddr;
 use crate::master::association::AssociationConfig;
 use crate::master::error::TaskErrorDetail;
 use crate::master::request::CommandSupport;
 use crate::master::session::core_harness::{
-    create_association, MasterHarness, TestMaster, Transmission,
+    create_association, link_status_request_from, MasterHarness, TestMaster, Transmission,
 };
 use crate::master::test_fixtures::Slot;
 use crate::master::tests::harness::requests::*;
@@ -225,6 +226,29 @@ fn removing_an_association_withdraws_its_unsolicited_confirm_and_leaves_anothers
     assert_eq!(read.take(), Some(Ok(())));
 }
 
+// catches a removal that fails the task behind a staged confirm whatever association was removed:
+// removing another association would fail the read whose first fragment the confirm answers, which
+// goes on to wait for its next fragment once the confirm is written
+#[test]
+fn removing_another_association_leaves_a_read_whose_confirm_is_staged() {
+    let mut master = quiet();
+    let mut harness = with_other(&mut master);
+    let read = harness.read(class_0());
+    let mut seq = Sequence::default();
+    let first = seq.increment();
+    harness.expect_write(&class_0_request(first));
+    // FIR and CON without FIN: more fragments follow, and the outstation asks for a confirm
+    let control = ControlField::response(first, true, false, true);
+    harness.process_response_without_running(&response(control, Iin::default(), &[]));
+    harness.remove_association(OTHER);
+
+    harness.expect_write(&solicited_confirm(first));
+    assert_eq!(read.take(), None);
+    let last = ControlField::response(seq, false, true, false);
+    harness.process_response(&response(last, Iin::default(), &[]));
+    assert_eq!(read.take(), Some(Ok(())));
+}
+
 // catches a removal that keeps a task's confirm staged for the removed association: the confirm of
 // its response would still go out. The read, which that response finished, completes
 #[test]
@@ -394,6 +418,37 @@ fn a_removed_tasks_response_window_ends_on_its_answer() {
         harness.process_response(&[0xC0, 0x81]);
         harness.expect_write_to(OTHER, &class_0_request(Sequence::default()));
     });
+}
+
+// catches a removed task's response window that a link-layer message other than the removed
+// outstation's LINK_STATUS ends: a LINK_STATUS from another outstation, or the removed outstation's
+// own REQUEST_LINK_STATUS. Another association's queued read would go out before the removed read's
+// deadline, while the removed outstation may still answer
+#[test]
+fn a_removed_tasks_response_window_lasts_past_link_messages_that_are_not_its_answer() {
+    for from_other in [true, false] {
+        named_case(format!("from other: {from_other}"), || {
+            let mut master = quiet();
+            let mut harness = with_other(&mut master);
+            let _read = harness.read(class_0());
+            harness.expect_write(&class_0_request(Sequence::default()));
+            let queued = harness.association(OTHER).read(class_0());
+            harness.remove_association(OUTSTATION);
+
+            if from_other {
+                harness.process_link_status_from(OTHER);
+            } else {
+                // which the link layer answers
+                let request = link_status_request_from(OUTSTATION);
+                assert_eq!(harness.receive_raw(&request, PhysAddr::NONE).len(), 1);
+            }
+            // the harness's response timeout of 1 s from the removed read's request
+            harness.expect_silence_for(Duration::from_millis(999));
+            harness.advance(Duration::from_millis(1));
+            harness.expect_write_to(OTHER, &class_0_request(Sequence::default()));
+            assert_eq!(queued.take(), None);
+        });
+    }
 }
 
 /// A session of `master`, from [`quiet`], with a second association at [`OTHER`]

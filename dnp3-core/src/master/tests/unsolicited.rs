@@ -9,14 +9,20 @@
 //! processing or confirming it
 
 use crate::app::{ControlField, Iin, Sequence};
+use crate::driver::PhysAddr;
 use crate::master::association::AssociationConfig;
-use crate::master::session::core_harness::{create_association, MasterHarness, TestMaster};
+use crate::master::session::core_harness::{
+    create_association, response_frames, MasterHarness, TestMaster,
+};
 use crate::master::test_objects::{RELATIVE_TIME_EVENT, SYNCHRONIZED_CTO, TRUNCATED_ANALOG_EVENT};
 use crate::master::tests::harness::requests::{
-    analog_event, response, unsol_confirm, unsol_with_data,
+    analog_event, class_0, class_0_request, empty_response, response, unsol_confirm, unsol_null,
+    unsol_with_data,
 };
 use crate::master::tests::harness::{AssocInfoEvent, ReadEvent};
+use crate::master::tests::outcomes::OUTSTATION;
 use crate::master::ReadType;
+use crate::transport::sequence::Sequence as TransportSequence;
 use crate::util::test_support::named_case;
 
 fn unsol_with_objects(seq: Sequence, objects: &[&[u8]]) -> Vec<u8> {
@@ -296,4 +302,26 @@ fn unsolicited_response_without_con_is_processed_without_confirm() {
             AssocInfoEvent::Unsolicited(false, next)
         ]
     );
+}
+
+// catches input taken while a confirm is staged: the read's response, which arrived in the same
+// read as an unsolicited response that asks to be confirmed, would be taken before the confirm is
+// written, while no task waits for it, and dropped, and the read would time out
+#[test]
+fn a_response_read_with_an_unsolicited_response_answers_the_read_after_the_confirm() {
+    let mut master = create_association(AssociationConfig::quiet());
+    let mut harness = master.begin();
+    let read = harness.read(class_0());
+    harness.expect_write(&class_0_request(Sequence::default()));
+    let unsolicited = Sequence::default();
+    let mut seq = TransportSequence::default();
+    let bytes = [
+        response_frames(OUTSTATION, &mut seq, &unsol_null(unsolicited, false)),
+        response_frames(OUTSTATION, &mut seq, &empty_response(Sequence::default())),
+    ]
+    .concat();
+
+    assert_eq!(harness.receive_raw(&bytes, PhysAddr::NONE), []);
+    harness.expect_write(&unsol_confirm(unsolicited));
+    assert_eq!(read.take(), Some(Ok(())));
 }

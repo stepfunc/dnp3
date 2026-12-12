@@ -1649,6 +1649,59 @@ fn dropping_a_session_fails_its_work_as_shut_down() {
     }
 }
 
+/// A file reader that never finishes taking a block, and records how its read ended
+struct HoldsBlock(Log);
+
+impl FileReader for HoldsBlock {
+    fn opened(&mut self, _size: u32) -> FileAction {
+        FileAction::Continue
+    }
+
+    async fn block_received(&mut self, _block_num: u32, _data: &[u8]) -> FileAction {
+        core::future::pending().await
+    }
+
+    fn aborted(&mut self, err: FileError) {
+        self.0.push(Event::Aborted("file", err));
+    }
+
+    fn completed(&mut self) {
+        self.0.push(Event::Completed("file", true));
+    }
+}
+
+// catches a file read dropped with the input future that holds it, as an I/O loop that stops while
+// the reader takes a block drops it, without telling its reader: the reader would never learn how
+// its read ended
+#[test]
+fn a_file_read_dropped_while_its_reader_takes_a_block_tells_the_reader_it_was_shut_down() {
+    let _bound = WallClockBound::new();
+    let log = Log::default();
+    let mut master = core(Logged::<HoldsBlock>(log.clone(), PhantomData));
+    let mut session = master.begin_session(None);
+    let reader = Box::new(HoldsBlock(log.clone()));
+    let config = FileReadConfig::default();
+    session
+        .read_file(OUTSTATION, "f".to_string(), config, None, reader)
+        .unwrap();
+    send(&mut session, START);
+    receive(&mut session, &open_response(0), START);
+    send(&mut session, START);
+    log.take();
+    {
+        let frames = response_frames(
+            OUTSTATION,
+            &mut TransportSequence::default(),
+            &last_block_response(1),
+        );
+        let input = read_input(&mut session, START, &frames).unwrap();
+        assert!(poll_once(pin!(input.handle(START))).is_pending());
+    }
+
+    let shutdown = FileError::from(TaskErrorDetail::Shutdown);
+    assert_eq!(log.take(), [Event::Aborted("file", shutdown)]);
+}
+
 // catches a refusal between sessions that tells a request to an association the master doesn't
 // have, or no longer has, that there is no connection, as if it would be sent once there is one,
 // or that refuses one to an association the master has as if it were gone
