@@ -58,5 +58,7 @@ mod time;
 mod timeouts;
 /// unsolicited responses
 mod unsolicited;
+/// the hold and count that gather events before an unsolicited response series
+mod unsolicited_hold;
 /// writing g34
 mod write_dead_band;

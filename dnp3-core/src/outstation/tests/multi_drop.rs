@@ -52,17 +52,6 @@ fn config(station: u16) -> OutstationConfig {
         .process_broadcast(true)
 }
 
-/// A channel with no keep-alive of `stations`, added in that order, each with the default
-/// database
-fn channel(stations: &[OutstationConfig]) -> TestOutstation {
-    channel_with(ChannelConfig::default().keep_alive(None), stations)
-}
-
-fn channel_with(channel: ChannelConfig, stations: &[OutstationConfig]) -> TestOutstation {
-    let stations: Vec<_> = stations.iter().map(|x| (*x, default_database())).collect();
-    TestOutstation::with_outstations(channel, STREAM, &stations)
-}
-
 /// Add binary input `index` with a class 1 event
 fn add_event_at(db: &mut Database, index: u16) {
     db.add(
@@ -107,12 +96,7 @@ fn a_request_to_one_outstation_is_answered_by_it_while_another_awaits_a_confirm(
     let mut harness = outstation.begin_with_master(MASTER);
 
     // A confirms its startup, enables unsolicited responses, and reports an event
-    harness.expect_response_from(A, &null_unsolicited(0));
-    harness.check_events_of(A, &[Event::EnterUnsolicitedConfirmWait(0)]);
-    harness.send_to(A, &unsolicited_confirm(0));
-    harness.check_events_of(A, &[Event::UnsolicitedConfirmReceived(0)]);
-    harness.send_to(A, ENABLE_UNSOLICITED_SEQ_0);
-    harness.expect_response_from(A, &empty_response(0, 0));
+    harness.start_unsolicited_of(&[A]);
     harness.transaction_on(A, add_binary_event);
     harness.expect_response_from(A, &unsolicited(1, iin1::RESTART, &g2v1_events(0..1)));
     harness.check_events_of(A, &[Event::EnterUnsolicitedConfirmWait(1)]);
@@ -225,16 +209,7 @@ fn a_broadcast_reaches_every_outstation_in_turn() {
     let mut harness = outstation.begin();
 
     // B, added before A, starts first
-    for station in [B, A] {
-        harness.expect_response_from(station, &null_unsolicited(0));
-        harness.check_events_of(station, &[Event::EnterUnsolicitedConfirmWait(0)]);
-    }
-    for station in [A, B] {
-        harness.send_to(station, &unsolicited_confirm(0));
-        harness.check_events_of(station, &[Event::UnsolicitedConfirmReceived(0)]);
-        harness.send_to(station, ENABLE_UNSOLICITED_SEQ_0);
-        harness.expect_response_from(station, &empty_response(0, 0));
-    }
+    harness.start_unsolicited_of(&[B, A]);
     // B reports an event and waits for its confirm, with retries left
     harness.transaction_on(B, add_binary_event);
     harness.expect_response_from(B, &unsolicited(1, iin1::RESTART, &g2v1_events(0..1)));

@@ -9,7 +9,7 @@ pub use dnp3_core::app::FreezeInterval;
 pub use dnp3_core::outstation::{
     ApplicationIin, BroadcastAction, BufferState, ClassCount, FreezeType, OperateType,
     OutstationApplication, OutstationConfig, OutstationError, OutstationErrorKind, PointIndices,
-    PointType, RequestError, RestartDelay,
+    PointType, RequestError, RestartDelay, UnsolicitedHold,
 };
 
 pub use builder::*;

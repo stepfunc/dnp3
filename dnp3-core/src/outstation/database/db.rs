@@ -19,6 +19,7 @@ use crate::outstation::ClassCount;
 use scursor::WriteCursor;
 
 use super::details;
+use super::details::WriteProgress;
 use super::{
     Add, AnalogInputConfig, AnalogOutputStatusConfig, AttrDefError, BinaryInputConfig,
     BinaryOutputStatusConfig, ClassZeroConfig, CounterConfig, DatabaseConfig,
@@ -90,17 +91,23 @@ impl Database {
         self.inner.write_response_headers::<Tracing>(cursor)
     }
 
-    /// Select the unsolicited events of `classes` and write them, returning how many it wrote
+    /// Select the unsolicited events of `classes` and write them, returning how many it wrote and
+    /// whether they all fit
     pub(crate) fn write_unsolicited(
         &mut self,
         classes: EventClasses,
         cursor: &mut WriteCursor,
-    ) -> usize {
+    ) -> (usize, WriteProgress) {
         let count = self.inner.select_unsolicited(classes);
         if count == 0 {
-            return 0;
+            return (0, WriteProgress::Complete);
         }
-        self.inner.write_events_only(cursor)
+        self.inner.write_events(cursor)
+    }
+
+    /// The number of events in `classes` that no response awaiting a confirm carries
+    pub(crate) fn unwritten_events(&self, classes: EventClasses) -> usize {
+        self.inner.unwritten_events(classes)
     }
 
     pub(crate) fn reset(&mut self) {
