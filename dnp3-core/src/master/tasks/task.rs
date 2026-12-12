@@ -345,22 +345,29 @@ pub(crate) enum NonReadDone<A: MasterApplication, S: Completions> {
 }
 
 impl<A: MasterApplication, S: Completions> NonReadDone<A, S> {
-    /// The task, without its outcome
-    pub(crate) fn into_task(self) -> NonReadTask<A, S> {
+    /// Report the outcome to the requester, without the association, which was removed, returning
+    /// it as the session sees it. An automatic task has no requester
+    pub(crate) fn report(self) -> Result<(), TaskErrorDetail> {
         match self {
-            Self::Auto(task, _) => NonReadTask::Auto(task),
-            Self::Command(done) => NonReadTask::Command(done.task),
-            Self::TimeSync(task, _) => NonReadTask::TimeSync(task),
-            Self::Restart(done) => NonReadTask::Restart(done.task),
-            Self::DeadBands(done) => NonReadTask::DeadBands(done.task),
-            Self::EmptyResponseTask(done) => NonReadTask::EmptyResponseTask(done.task),
-            Self::FileRead(done) => NonReadTask::FileRead(done.task),
-            Self::AuthFile(done) => NonReadTask::AuthFile(done.task),
-            Self::OpenFile(done) => NonReadTask::OpenFile(done.task),
-            Self::CloseFile(done) => NonReadTask::CloseFile(done.task),
-            Self::WriteFileBlock(done) => NonReadTask::WriteFileBlock(done.task),
-            Self::GetFileInfo(done) => NonReadTask::GetFileInfo(done.task),
-            Self::Failed(task, _) => task,
+            Self::Auto(_, result) => result,
+            Self::TimeSync(task, result) => {
+                task.report(result);
+                result.map_err(RequestError::task_error)
+            }
+            Self::Command(done) => done.complete(),
+            Self::Restart(done) => done.complete(),
+            Self::DeadBands(done) => done.complete(),
+            Self::EmptyResponseTask(done) => done.complete(),
+            Self::FileRead(done) => done.complete(),
+            Self::AuthFile(done) => done.complete(),
+            Self::OpenFile(done) => done.complete(),
+            Self::CloseFile(done) => done.complete(),
+            Self::WriteFileBlock(done) => done.complete(),
+            Self::GetFileInfo(done) => done.complete(),
+            Self::Failed(task, err) => {
+                task.on_task_error(err);
+                Err(err)
+            }
         }
     }
 }
@@ -591,6 +598,19 @@ impl<A: MasterApplication, S: Completions> ReadTask<A, S> {
         }
     }
 
+    /// Report how the read ended to its requester, without its association, which was removed. An
+    /// automatic read has none, so a failure is only logged
+    pub(crate) fn report(self, result: Result<(), TaskErrorDetail>) {
+        match (self, result) {
+            (ReadTask::SingleRead(task), Ok(())) => task.on_complete(),
+            (task, Err(err)) => task.on_task_error(err),
+            (
+                ReadTask::StartupIntegrity(_) | ReadTask::PeriodicPoll(_) | ReadTask::EventScan(_),
+                Ok(()),
+            ) => {}
+        }
+    }
+
     /// Fail the read, reporting to its requester. An automatic read has none, so it's only logged
     pub(crate) fn on_task_error(self, err: TaskErrorDetail) {
         self.log_failure(err);
@@ -707,20 +727,21 @@ impl<A: MasterApplication, S: Completions> Association<A, S> {
                 self.complete_time_sync(now, task, result);
                 result.map_err(RequestError::task_error)
             }
-            NonReadDone::Command(done) => done.complete(),
-            NonReadDone::Restart(done) => done.complete(),
-            NonReadDone::DeadBands(done) => done.complete(),
-            NonReadDone::EmptyResponseTask(done) => done.complete(),
-            NonReadDone::FileRead(done) => done.complete(),
-            NonReadDone::AuthFile(done) => done.complete(),
-            NonReadDone::OpenFile(done) => done.complete(),
-            NonReadDone::CloseFile(done) => done.complete(),
-            NonReadDone::WriteFileBlock(done) => done.complete(),
-            NonReadDone::GetFileInfo(done) => done.complete(),
             NonReadDone::Failed(task, err) => {
                 self.fail_non_read(now, task, err);
                 Err(err)
             }
+            // only the requester is told
+            done @ (NonReadDone::Command(_)
+            | NonReadDone::Restart(_)
+            | NonReadDone::DeadBands(_)
+            | NonReadDone::EmptyResponseTask(_)
+            | NonReadDone::FileRead(_)
+            | NonReadDone::AuthFile(_)
+            | NonReadDone::OpenFile(_)
+            | NonReadDone::CloseFile(_)
+            | NonReadDone::WriteFileBlock(_)
+            | NonReadDone::GetFileInfo(_)) => done.report(),
         }
     }
 }

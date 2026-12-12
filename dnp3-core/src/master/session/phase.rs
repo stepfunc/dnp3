@@ -78,7 +78,8 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
     }
 
     /// Settle what the phase holds for the association with `address`, which was removed: its task
-    /// fails, and a transmission for it is dropped, even partly written, so the peer drops a
+    /// fails, or completes if only the confirm of its final response is unsent, and a transmission
+    /// for it is dropped, even partly written, so the peer drops a
     /// fragment it got part of. A request already written keeps its response window, without its
     /// task. Dropping the confirm of an unsolicited response leaves what the master was doing as
     /// it was, and another association's confirm is kept, though the task behind it fails. What
@@ -864,7 +865,7 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
 
     /// Settle the transmission as the association with `address` is removed. One for another
     /// association is kept, though a confirm no longer goes on with a task of the removed one.
-    /// One for it is dropped, failing its task, and what follows goes on, which after the confirm
+    /// One for it is dropped, settling its task as [`Then::settle`] does, and what follows goes on, which after the confirm
     /// of an unsolicited response is whatever the master was doing
     fn remove(
         self,
@@ -1052,8 +1053,8 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
         }
     }
 
-    /// Fail the task it goes on with, if it's of the association with `address`, which was
-    /// removed, leaving none
+    /// Settle the task it goes on with, as [`Self::settle`] does, if it's of the association with
+    /// `address`, which was removed, leaving none
     fn remove(self, address: EndpointAddress, associations: &mut AssociationMap<A, S>) -> Self {
         let link = match self {
             Self::Idle => return self,
@@ -1065,27 +1066,19 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
         if link != address {
             return self;
         }
-        self.fail(associations, TaskErrorDetail::NoSuchAssociation(address));
+        self.settle(associations, TaskErrorDetail::NoSuchAssociation(address));
         Self::Idle
     }
 
-    /// Fail the task it goes on with, if any, replacing the outcome of one that is finished, as
-    /// removing its association does
-    fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
+    /// Settle what goes on after a confirm that won't be sent, because the session ended or the
+    /// association was removed. A task the confirmed response finished settles with the outcome
+    /// that response established, so its requester isn't led to retry what already ran, such as an
+    /// OPERATE. One with more to do fails with `err`
+    fn settle(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self {
             Self::Idle => {}
             Self::Wait(waiting) => waiting.fail(associations, err),
-            Self::Assemble(read) | Self::FinishRead(read) => read.read.fail(associations, err),
-            Self::NonRead(task, _) => task.fail(associations, err),
-            Self::FailLinkCheck(check) => check.fail(err),
-        }
-    }
-
-    /// Settle what goes on after a confirm that won't be sent. A task the confirmed response
-    /// finished settles with the outcome that response established, so its requester isn't led to
-    /// retry what already ran, such as an OPERATE. One with more to do fails with `err`
-    fn settle(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
-        match self {
+            Self::Assemble(read) => read.read.fail(associations, err),
             // the settling takes no time, so a periodic poll runs next one period after the
             // response arrived
             Self::FinishRead(read) => {
@@ -1094,9 +1087,6 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
             }
             Self::NonRead(step, seq) => step.settle(associations, seq, err),
             Self::FailLinkCheck(check) => check.fail(TaskErrorDetail::UnexpectedResponseHeaders),
-            unfinished @ (Self::Idle | Self::Wait(_) | Self::Assemble(_)) => {
-                unfinished.fail(associations, err);
-            }
         }
     }
 }

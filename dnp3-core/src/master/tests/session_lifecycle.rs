@@ -226,7 +226,7 @@ fn removing_an_association_withdraws_its_unsolicited_confirm_and_leaves_anothers
 }
 
 // catches a removal that keeps a task's confirm staged for the removed association: the confirm of
-// its response would still go out
+// its response would still go out. The read, which that response finished, completes
 #[test]
 fn an_unwritten_confirm_of_a_removed_associations_response_is_never_written() {
     let mut master = create_association(AssociationConfig::default());
@@ -240,8 +240,7 @@ fn an_unwritten_confirm_of_a_removed_associations_response_is_never_written() {
     replaced(&mut harness, AssociationConfig::quiet());
 
     harness.expect_nothing_sent();
-    let removed = TaskErrorDetail::NoSuchAssociation(OUTSTATION);
-    assert_eq!(read.take(), Some(Err(removed.into())));
+    assert_eq!(read.take(), Some(Ok(())));
 }
 
 // catches a removal that leaves the task in progress as it was, rather than failing it before the

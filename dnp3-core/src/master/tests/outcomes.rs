@@ -773,6 +773,133 @@ fn every_task_fails_with_the_reason_its_session_ends() {
     }
 }
 
+/// What leaves the confirm of a task's response unsent
+#[derive(Copy, Clone, Debug)]
+enum Unsent {
+    /// the session ends
+    SessionEnds,
+    /// the task's association is removed
+    Removed,
+}
+
+const UNSENT: [Unsent; 2] = [Unsent::SessionEnds, Unsent::Removed];
+
+impl Unsent {
+    /// Leave the staged confirm unsent, returning the error a task with more to request fails with
+    fn apply(self, harness: &mut MasterHarness) -> TaskErrorDetail {
+        match self {
+            Unsent::SessionEnds => {
+                harness.end_session(EndReason::Disabled);
+                TaskErrorDetail::Disabled
+            }
+            Unsent::Removed => {
+                harness.remove_association(OUTSTATION);
+                TaskErrorDetail::NoSuchAssociation(OUTSTATION)
+            }
+        }
+    }
+
+    /// What the application's diagnostics see of a task that ends with `end`: nothing once its
+    /// association was removed
+    fn events(self, end: AssocInfoEvent) -> Vec<AssocInfoEvent> {
+        match self {
+            Unsent::SessionEnds => vec![end],
+            Unsent::Removed => vec![],
+        }
+    }
+}
+
+// catches a session end or an association's removal that fails a task whose final response was
+// processed, with only the confirm that response asked for unsent, with its own error: the task's
+// requester would be led to retry what already ran, such as an OPERATE. And one that drops the
+// task, settles it with another outcome than the response established, success or the error the
+// response carried, or tells a removed association's application
+#[test]
+fn every_task_settles_with_its_final_responses_outcome_when_its_confirm_is_left_unsent() {
+    for unsent in UNSENT {
+        for kind in KINDS {
+            named_case(format!("{unsent:?} {kind:?} succeeds"), || {
+                let mut owner = owner();
+                let mut started = start(&mut owner, kind);
+                let (response, last) =
+                    kind.final_response(&mut started.harness, &started.request, true);
+                started
+                    .harness
+                    .process_response_without_running(&with_con(response));
+
+                unsent.apply(&mut started.harness);
+                assert_eq!(started.reply.take(), Some(kind.ok()));
+                assert_eq!(
+                    started.harness.assoc_events.pop(),
+                    unsent.events(kind.success_event(last))
+                );
+                started.harness.expect_nothing_sent();
+            });
+            named_case(format!("{unsent:?} {kind:?} rejected"), || {
+                let mut owner = owner();
+                let mut started = start(&mut owner, kind);
+                let response = empty_response_custom_iin(Sequence::new(0), REJECTED);
+                started
+                    .harness
+                    .process_response_without_running(&with_con(response));
+
+                unsent.apply(&mut started.harness);
+                let rejected = TaskErrorDetail::RejectedByIin2(REJECTED);
+                assert_eq!(started.reply.take(), Some(kind.failed(rejected)));
+                assert_eq!(
+                    started.harness.assoc_events.pop(),
+                    unsent.events(kind.failure_event(rejected))
+                );
+                started.harness.expect_nothing_sent();
+            });
+        }
+    }
+}
+
+// catches a removal that settles a task with more to request, whose response's confirm it leaves
+// unsent, as if that response had finished it, or fails it with another error than the removal
+#[test]
+fn removal_fails_a_task_with_more_to_request_whose_confirm_it_leaves_unsent() {
+    for kind in [
+        Kind::SelectBeforeOperate,
+        Kind::TimeSync,
+        Kind::ReadDirectory,
+    ] {
+        named_case(format!("{kind:?}"), || {
+            let mut owner = owner();
+            let mut started = start(&mut owner, kind);
+            let response = with_con(kind.first_response(&started.request));
+            started.harness.process_response_without_running(&response);
+
+            let err = Unsent::Removed.apply(&mut started.harness);
+            assert_eq!(started.reply.take(), Some(kind.failed(err)));
+            assert_eq!(started.harness.assoc_events.pop(), []);
+            started.harness.expect_nothing_sent();
+        });
+    }
+}
+
+// catches a link status check that an unsolicited response from its outstation already failed,
+// with only the confirm of that response unsent, failing with the session's reason or the removal
+// instead
+#[test]
+fn a_failed_link_check_keeps_its_outcome_when_its_confirm_is_left_unsent() {
+    for unsent in UNSENT {
+        named_case(format!("{unsent:?}"), || {
+            let mut owner = owner();
+            let mut harness = owner.begin();
+            let check = harness.check_link_status();
+            harness.expect_link_status_request();
+            harness.process_response_without_running(&unsol_null(Sequence::new(0), false));
+
+            unsent.apply(&mut harness);
+            let unexpected = TaskErrorDetail::UnexpectedResponseHeaders;
+            assert_eq!(check.take(), Some(Err(unexpected.into())));
+            harness.expect_nothing_sent();
+        });
+    }
+}
+
 // catches a session end that drops a task with more to request, whose response was handled while
 // its next request, or the confirm the response asked for before it, waits to be sent: its
 // requester would never hear how it ended. And one that fails it with another error than the
@@ -811,61 +938,6 @@ fn every_unfinished_task_fails_with_the_reason_its_session_ends_before_its_next_
             started.harness.expect_nothing_sent();
         });
     }
-}
-
-// catches a session end that fails a task whose final response was processed, with only the
-// confirm that response asked for unsent, with the session's reason: its requester would be led to
-// retry what already ran, such as an OPERATE. And one that drops the task, or settles it with
-// another outcome than the response established: success, or the error the response carried
-#[test]
-fn every_task_settles_with_its_final_responses_outcome_when_its_session_ends_before_the_confirm() {
-    for kind in KINDS {
-        named_case(format!("{kind:?} succeeds"), || {
-            let mut owner = owner();
-            let mut started = start(&mut owner, kind);
-            let (response, last) =
-                kind.final_response(&mut started.harness, &started.request, true);
-            started
-                .harness
-                .process_response_without_running(&with_con(response));
-
-            started.harness.end_session(EndReason::Disabled);
-            assert_eq!(started.reply.take(), Some(kind.ok()));
-            assert_eq!(
-                started.harness.assoc_events.pop(),
-                [kind.success_event(last)]
-            );
-            started.harness.expect_nothing_sent();
-        });
-        named_case(format!("{kind:?} rejected"), || {
-            let mut owner = owner();
-            let mut started = start(&mut owner, kind);
-            let response = empty_response_custom_iin(Sequence::new(0), REJECTED);
-            started
-                .harness
-                .process_response_without_running(&with_con(response));
-
-            started.harness.end_session(EndReason::Disabled);
-            started.expect_failure(TaskErrorDetail::RejectedByIin2(REJECTED));
-            started.harness.expect_nothing_sent();
-        });
-    }
-}
-
-// catches a link status check that an unsolicited response from its outstation already failed,
-// with only the confirm of that response unsent, failing with the session's reason instead
-#[test]
-fn a_failed_link_check_keeps_its_outcome_when_its_session_ends_before_the_confirm() {
-    let mut owner = owner();
-    let mut harness = owner.begin();
-    let check = harness.check_link_status();
-    harness.expect_link_status_request();
-    harness.process_response_without_running(&unsol_null(Sequence::new(0), false));
-
-    harness.end_session(EndReason::Disabled);
-    let unexpected = TaskErrorDetail::UnexpectedResponseHeaders;
-    assert_eq!(check.take(), Some(Err(unexpected.into())));
-    harness.expect_nothing_sent();
 }
 
 // catches an automatic task, the DISABLE_UNSOLICITED that starts up the association or the

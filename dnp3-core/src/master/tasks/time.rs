@@ -36,8 +36,14 @@ enum Requester<D> {
 impl<D: Complete<Result<(), TimeSyncError>>> Requester<D> {
     /// Fail a time synchronization without an association. An automatic one has no one to tell
     fn fail(self, err: TaskErrorDetail) {
+        self.report(Err(TimeSyncErrorDetail::from(err)));
+    }
+
+    /// Report how a time synchronization ended without an association. An automatic one has no
+    /// one to tell
+    fn report(self, result: Result<(), TimeSyncErrorDetail>) {
         match self {
-            Self::User(done) => done.complete(Err(TimeSyncErrorDetail::from(err).into())),
+            Self::User(done) => done.complete(result.map_err(Into::into)),
             Self::Auto => {}
         }
     }
@@ -176,6 +182,12 @@ impl<D: Complete<Result<(), TimeSyncError>>> TimeSyncTask<D> {
     /// Fail the time synchronization, reporting to its requester if it has one
     pub(crate) fn on_task_error(self, err: TaskErrorDetail) {
         self.requester.fail(err)
+    }
+
+    /// Report how the time synchronization ended to its requester, if it has one, without its
+    /// association, which was removed
+    pub(crate) fn report(self, result: Result<(), TimeSyncErrorDetail>) {
+        self.requester.report(result)
     }
 }
 

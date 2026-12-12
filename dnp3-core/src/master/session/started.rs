@@ -119,7 +119,8 @@ impl<A: MasterApplication, S: Completions> Started<ReadTask<A, S>> {
     }
 
     /// End the read with `result`, the sequence of its last fragment or the error that failed it,
-    /// and schedule a periodic poll's next run
+    /// and schedule a periodic poll's next run. Without its association, which was removed, only
+    /// its requester is told
     fn end(
         self,
         associations: &mut AssociationMap<A, S>,
@@ -129,9 +130,8 @@ impl<A: MasterApplication, S: Completions> Started<ReadTask<A, S>> {
     ) {
         let Self { task, meta } = self;
         let now = associations.now();
-        let assoc = match associations.get_mut(meta.dest.link) {
-            Ok(assoc) => assoc,
-            Err(no) => return task.on_task_error(result.err().unwrap_or_else(|| no.into())),
+        let Ok(assoc) = associations.get_mut(meta.dest.link) else {
+            return task.report(result.map(|_| ()));
         };
         let run = match result {
             Ok(_) => assoc.complete_read(task, events_without_request_errors),
@@ -170,12 +170,13 @@ impl<A: MasterApplication, S: Completions> Started<NonReadTask<A, S>> {
 }
 
 impl<A: MasterApplication, S: Completions> Started<NonReadDone<A, S>> {
-    /// Complete a non-read task that is done, whose last request had this sequence
+    /// Complete a non-read task that is done, whose last request had this sequence. Without its
+    /// association, which was removed, only its requester is told
     pub(super) fn complete(self, associations: &mut AssociationMap<A, S>, seq: Sequence) {
         let now = associations.now();
-        let assoc = match associations.get_mut(self.meta.dest.link) {
-            Ok(assoc) => assoc,
-            Err(err) => return self.task.into_task().on_task_error(err.into()),
+        let Ok(assoc) = associations.get_mut(self.meta.dest.link) else {
+            let _: Result<(), TaskErrorDetail> = self.task.report();
+            return;
         };
         match self.task {
             // the response that failed it may have waited on the application's clock, so the
@@ -207,20 +208,6 @@ impl<A: MasterApplication, S: Completions> Started<NonReadStep<A, S>> {
             NonReadStep::Next(task) => Started { task, meta }.fail(associations, err),
             NonReadStep::Done(task) => Started { task, meta }.complete(associations, seq),
         }
-    }
-
-    /// Fail a task that has another request to send, or that is done, replacing its outcome, as
-    /// removing its association does
-    pub(super) fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
-        let task = match self.task {
-            NonReadStep::Next(task) => task,
-            NonReadStep::Done(done) => done.into_task(),
-        };
-        Started {
-            task,
-            meta: self.meta,
-        }
-        .fail(associations, err);
     }
 }
 
