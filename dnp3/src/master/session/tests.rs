@@ -475,6 +475,11 @@ fn connection(capacity: usize) -> (PhysLayer, DuplexStream) {
 
 /// Run `task` on `io`, starting with the header of `identity` if there is one, until `other`
 /// finishes, and return what it returns. The run ending first fails the test
+///
+/// `other` is polled first. Both share one Tokio task and so one coop budget, which the run can
+/// spend in a single poll while it answers queued messages. Polled second, `other` could find
+/// the budget spent and stay pending on something already done, and with a random order it would
+/// see that only after a random number of the run's polls: a count it took then would be random
 async fn run_beside<F: Future>(
     task: &mut MasterTask<NullHandler>,
     io: &mut PhysLayer,
@@ -482,8 +487,9 @@ async fn run_beside<F: Future>(
     other: F,
 ) -> F::Output {
     tokio::select! {
-        err = task.run(io, identity) => panic!("the run ended: {err:?}"),
+        biased;
         output = other => output,
+        err = task.run(io, identity) => panic!("the run ended: {err:?}"),
     }
 }
 
