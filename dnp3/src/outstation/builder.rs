@@ -143,7 +143,13 @@ impl<A: OutstationApplication> OutstationBuilder<A> {
     }
 
     /// The settings of the channel, which apply when its task is built
-    #[cfg_attr(not(feature = "ffi"), expect(dead_code))]
+    #[cfg_attr(
+        not(feature = "ffi"),
+        expect(
+            dead_code,
+            reason = "only the FFI bridge changes the settings after the builder is made"
+        )
+    )]
     pub(crate) fn config_mut(&mut self) -> &mut OutstationChannelConfig {
         self.setup.config_mut()
     }
