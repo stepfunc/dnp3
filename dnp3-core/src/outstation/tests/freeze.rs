@@ -9,12 +9,10 @@
 
 use crate::app::FreezeInterval;
 use crate::app::{FunctionCode, Timestamp};
+use crate::outstation::tests::harness::header::ALL_COUNTERS;
 use crate::outstation::tests::harness::*;
 use crate::outstation::{FreezeType, PointIndices, RequestError};
 use crate::util::test_support::named_case;
-
-/// g20v0 (counters), all objects
-const ALL_COUNTERS: &[u8] = &[20, 0, 0x06];
 
 /// g20v0 (counters) with a 1-byte start and stop
 const fn counters(start: u8, stop: u8) -> [u8; 5] {

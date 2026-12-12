@@ -139,7 +139,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 // response carries current values, and events that were never confirmed are still
                 // buffered, so they are reported again.
                 let Ok(iin2) = self.select_read(objects) else {
-                    return self.reject_over_budget(sol, info.addr, header, hash);
+                    return Answer::Rejected(self.reject_over_budget(sol, info.addr, header, hash));
                 };
                 let tx = self.publish_read_response(sol, info.addr, true, seq, iin2);
                 self.state.last_valid_request = Some(LastValidRequest::new(seq, hash));
@@ -153,14 +153,13 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
                 self.state.last_valid_request = Some(LastValidRequest::new(seq, hash));
                 Answer::Respond(tx)
             }
-            FragmentType::OverBudget(hash) => self.reject_over_budget(sol, info.addr, header, hash),
             FragmentType::NewNonRead {
                 hash,
                 objects,
                 selection,
             } => {
                 let Ok(objects) = self.admit(objects) else {
-                    return self.reject_over_budget(sol, info.addr, header, hash);
+                    return Answer::Rejected(self.reject_over_budget(sol, info.addr, header, hash));
                 };
                 let last = LastValidRequest::new(seq, hash);
                 let result = self
@@ -191,22 +190,24 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
     /// Answer a request rejected over budget by its function's normal response rule, with nothing
     /// in it run: a null response with IIN2.2, or silence from a function that's never answered.
-    /// It becomes the last request, so a repeat of it is answered the same way.
-    fn reject_over_budget(
+    /// Like any request answered now, it discards a deferred READ and becomes the last request, so
+    /// a repeat of a request other than a READ is answered the same way.
+    pub(super) fn reject_over_budget(
         &mut self,
         sol: &mut ResponseSlot,
         to: FragmentAddr,
         header: RequestHeader,
         hash: u64,
-    ) -> Answer {
+    ) -> Option<SolTx> {
         let seq = header.control.seq;
-        self.state.last_valid_request = Some(LastValidRequest::over_budget(seq, hash));
+        self.state.deferred_read.clear();
+        self.state.last_valid_request = Some(LastValidRequest::new(seq, hash));
         if header.function.is_no_response() {
             sol.clear();
-            return Answer::Rejected(None);
+            return None;
         }
         let header = ResponseHeader::solicited(seq, Iin::default() | Iin2::PARAMETER_ERROR);
-        Answer::Rejected(Some(self.publish_solicited(to, sol.empty(header))))
+        Some(self.publish_solicited(to, sol.empty(header)))
     }
 
     /// Build an IIN2.0 answer to a request with an unknown function code in `transient`.
@@ -312,14 +313,11 @@ impl SessionState {
             }
         };
 
-        let repeats = self.last_valid_request.filter(|last| {
+        let is_repeat = self.last_valid_request.is_some_and(|last| {
             last.seq == request.header.control.seq && last.request_hash == this_hash
         });
-        let is_repeat = repeats.is_some();
 
-        // a repeat of a request rejected over budget, READ or not, gets the same answer
-        if request.header.function == FunctionCode::Read && !repeats.is_some_and(|x| x.over_budget)
-        {
+        if request.header.function == FunctionCode::Read {
             self.selection = Selection::None;
             return Some(if is_repeat {
                 FragmentType::RepeatRead(this_hash, object_headers)

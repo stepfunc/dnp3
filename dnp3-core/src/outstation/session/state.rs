@@ -79,25 +79,11 @@ impl RetryCounter {
 pub(super) struct LastValidRequest {
     pub(super) seq: Sequence,
     pub(super) request_hash: u64,
-    /// The request was rejected over budget, so a repeat of it is answered as it was.
-    pub(super) over_budget: bool,
 }
 
 impl LastValidRequest {
     pub(super) fn new(seq: Sequence, request_hash: u64) -> Self {
-        LastValidRequest {
-            seq,
-            request_hash,
-            over_budget: false,
-        }
-    }
-
-    pub(super) fn over_budget(seq: Sequence, request_hash: u64) -> Self {
-        LastValidRequest {
-            seq,
-            request_hash,
-            over_budget: true,
-        }
+        LastValidRequest { seq, request_hash }
     }
 }
 
@@ -349,9 +335,6 @@ impl SessionState {
 #[derive(Copy, Clone)]
 pub(super) enum FragmentType<'a> {
     MalformedRequest(u64, ObjectParseError),
-    /// A request rejected over budget, answered by its function's normal response rule with
-    /// nothing in it run.
-    OverBudget(u64),
     NewRead(u64, Priced<'a>),
     RepeatRead(u64, Priced<'a>),
     NewNonRead {
@@ -359,8 +342,7 @@ pub(super) enum FragmentType<'a> {
         objects: Priced<'a>,
         selection: Selection,
     },
-    /// A repeat answered from the stored response: of a request other than a READ, or of any
-    /// request rejected over budget.
+    /// A repeat of a request other than a READ, answered from the stored response.
     Resend,
     Broadcast(Result<Priced<'a>, ObjectParseError>),
 }

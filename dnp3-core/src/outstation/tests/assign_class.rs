@@ -13,12 +13,10 @@ use core::time::Duration;
 use crate::app::measurement::*;
 use crate::app::FunctionCode;
 use crate::outstation::database::*;
+use crate::outstation::tests::harness::header::ALL_BINARY;
 use crate::outstation::tests::harness::*;
 use crate::outstation::{PointIndices, PointType};
 use crate::util::test_support::named_case;
-
-/// g1v0, all objects
-const ALL_BINARY: &[u8] = &[1, 0, 6];
 
 /// g1v0, 8-bit start/stop
 fn binary_range(start: u8, stop: u8) -> Vec<u8> {

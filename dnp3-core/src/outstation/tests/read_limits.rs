@@ -33,9 +33,6 @@ fn default_max() -> usize {
     usize::from(DatabaseConfig::DEFAULT_MAX_READ_SELECTION)
 }
 
-/// what a test adds to the database
-type Points = fn(&mut Database);
-
 /// the harness's database, selecting up to `max` headers per READ if given
 fn database_with_max_read_selection(max: Option<u16>) -> DatabaseConfig {
     match max {
@@ -158,16 +155,15 @@ fn add_binary_inputs_from(db: &mut Database, start: u16, count: u16) {
 }
 
 /// Confirm the null unsolicited response, enable unsolicited responses, and leave a binary input
-/// event unconfirmed in an unsolicited response; then add `points`, send `request`, which the
-/// unsolicited confirm wait defers, and expect `response` once the wait times out
-fn check_deferred_read(limit: Option<u16>, points: Points, request: &[u8], response: &[u8]) {
+/// event unconfirmed in an unsolicited response; then send `request`, which the unsolicited
+/// confirm wait defers, and expect `response` once the wait times out
+fn check_deferred_read(limit: Option<u16>, request: &[u8], response: &[u8]) {
     let mut outstation = TestOutstation::with_database(
         get_default_unsolicited_config(),
         database_with_max_read_selection(limit),
     );
     let mut harness = outstation.begin_unsolicited();
     harness.send_unsolicited_event();
-    harness.transaction(points);
 
     harness.send_and_process(request);
     harness.expect_nothing_sent();
@@ -244,7 +240,7 @@ fn deferred_read_is_held_to_the_header_limit() {
 
     for (case, limit, header, count, response) in cases {
         named_case(case, || {
-            check_deferred_read(limit, |_| {}, &read_request(header, count), &response);
+            check_deferred_read(limit, &read_request(header, count), &response);
         });
     }
 }
@@ -254,32 +250,32 @@ fn deferred_read_is_held_to_the_header_limit() {
 /// another
 #[test]
 fn deferred_read_that_selects_nothing_is_answered_with_its_error() {
-    // (case, the points added, the request and the IIN2 of the response)
-    let cases: [(&str, Points, Vec<u8>, u8); 2] = [
+    // (case, the request and the IIN2 of the response)
+    let cases = [
         (
             "g13v1 only, which isn't supported",
-            |_| {},
             read_request(&[0x0D, 0x01, 0x06], 1),
             iin2::OBJECT_UNKNOWN,
         ),
         (
             "g3v0 with no double-bit inputs",
-            |_| {},
             read_request(&[0x03, 0x00, 0x06], 1),
             iin2::OBJECT_UNKNOWN,
         ),
     ];
 
-    for (case, points, request, iin2) in cases {
+    for (case, request, iin2) in cases {
         named_case(case, || {
-            check_deferred_read(None, points, &request, &solicited(0, false, PENDING, iin2));
+            check_deferred_read(None, &request, &solicited(0, false, PENDING, iin2));
         });
     }
 }
 
-/// A READ over budget during the unsolicited confirm wait is answered at once with IIN2.2, and
-/// isn't deferred, so the unsolicited response is retried when the wait times out: catches
-/// deferring a READ that admission rejects, which is then answered only once the wait ends
+/// A READ over budget during the unsolicited confirm wait is answered at once with IIN2.2, isn't
+/// deferred, and discards the READ deferred before it, as any request answered now does, so the
+/// unsolicited response is retried when the wait times out: catches deferring a READ that
+/// admission rejects, which is then answered only once the wait ends, and a rejection that keeps
+/// the earlier deferred READ
 #[test]
 fn read_over_budget_in_the_unsolicited_confirm_wait_is_answered_at_once() {
     let mut outstation = TestOutstation::new(get_default_unsolicited_config());
@@ -288,6 +284,8 @@ fn read_over_budget_in_the_unsolicited_confirm_wait_is_answered_at_once() {
     // 1001 binary inputs allow 8008 records: 9 g1v0 headers name 9009
     harness.transaction(|db| add_binary_inputs_from(db, 1, 1000));
 
+    harness.send_and_process(&read_class_0(0));
+    harness.expect_nothing_sent();
     harness.test_request_response(
         &read_request(&[0x01, 0x00, 0x06], 9),
         &solicited(0, false, iin1::RESTART, iin2::PARAMETER_ERROR),

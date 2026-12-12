@@ -653,7 +653,7 @@ impl Active {
                 }
                 Self::unsol_wait(wait)
             }
-            Intake::Request(mut received) => {
+            Intake::Request(received) => {
                 let function = received.header.function;
                 let direct = matches!(received.fragment, FragmentType::NewNonRead { .. });
 
@@ -665,14 +665,17 @@ impl Active {
                 if let FragmentType::NewRead(hash, objects)
                 | FragmentType::RepeatRead(hash, objects) = received.fragment
                 {
-                    match ctx.admit(objects) {
+                    let (to, header) = (received.info.addr, received.header);
+                    return match ctx.admit(objects) {
                         Ok(objects) => {
-                            let seq = received.header.control.seq;
-                            ctx.defer_read(hash, seq, received.info, objects);
-                            return Self::unsol_wait(wait);
+                            ctx.defer_read(hash, header.control.seq, received.info, objects);
+                            Self::unsol_wait(wait)
                         }
-                        Err(_) => received.fragment = FragmentType::OverBudget(hash),
-                    }
+                        Err(_) => match ctx.reject_over_budget(&mut slots.sol, to, header, hash) {
+                            Some(sol) => Self::stage_unsol(wait, UnsolTx::Solicited(sol)),
+                            None => Self::unsol_wait(wait),
+                        },
+                    };
                 }
 
                 let answer = ctx.accept_request(&mut slots.sol, received).await;

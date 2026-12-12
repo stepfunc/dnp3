@@ -6,9 +6,10 @@
 
 //! Admission of whole requests: one with more object headers outside a READ than
 //! `max_non_read_headers`, or naming more records than the work budget allows, is rejected before
-//! anything in it runs. A function that responds answers it with IIN2.2, a function without a
-//! response and a broadcast stay silent, and a repeat gets the same answer. A replay is never
-//! priced again. What a header names, and the budget, are pinned in `database/budget_tests.rs`,
+//! anything in it runs. A function that responds answers it with IIN2.2, and a function without a
+//! response and a broadcast stay silent. A repeat of a request other than a READ gets the same
+//! answer, and a repeated READ is priced again, as any repeated READ is answered afresh. A READ
+//! resent in the solicited confirm wait is never priced again. What a header names, and the budget, are pinned in `database/budget_tests.rs`,
 //! and a READ with more headers than the cap in `read_limits.rs`.
 
 use crate::app::measurement::{BinaryInput, Counter};
@@ -17,15 +18,11 @@ use crate::link::header::BroadcastConfirmMode;
 use crate::outstation::database::{
     Add, BinaryInputConfig, CounterConfig, Database, EventClass, Remove,
 };
+use crate::outstation::tests::harness::header::{ALL_BINARY, ALL_COUNTERS};
 use crate::outstation::tests::harness::*;
 use crate::outstation::traits::BroadcastAction;
 use crate::outstation::{FreezeType, PointIndices};
 use crate::util::test_support::named_case;
-
-/// g20v0 (counters), all objects
-const ALL_COUNTERS: &[u8] = &[20, 0, 0x06];
-/// g1v0 (binary inputs), all objects
-const ALL_BINARY: &[u8] = &[1, 0, 0x06];
 
 /// a request of `function` with sequence `seq` that freezes all counters `count` times
 fn freezes(function: FunctionCode, seq: u8, count: usize) -> Vec<u8> {
@@ -77,60 +74,64 @@ fn a_request_with_more_headers_than_the_maximum_is_rejected() {
 }
 
 /// Catches answering an over-budget request of a function without a response, which stays
-/// silent as it does when it's admitted, and running any of its headers
+/// silent as it does when it's admitted, running any of its headers, and a rejection that leaves
+/// the earlier request's response for its repeat to send
 #[test]
 fn a_request_without_a_response_over_the_maximum_is_silent() {
     let mut outstation = TestOutstation::new(get_default_config());
     let mut harness = outstation.begin();
+    harness.test_request_response(&record_current_time(0), &empty_response(0, 0));
 
-    harness.send_and_process(&freezes(FunctionCode::ImmediateFreezeNoResponse, 0, 129));
-    harness.expect_nothing_sent();
+    let rejected = freezes(FunctionCode::ImmediateFreezeNoResponse, 1, 129);
+    for _ in 0..2 {
+        harness.send_and_process(&rejected);
+        harness.expect_nothing_sent();
+        harness.check_no_events();
+    }
+}
+
+/// Catches pricing or running the repeat of a rejected request other than a READ again, which,
+/// once the database shrinks enough to admit it, runs the freezes, and a rejected request that
+/// doesn't become the last request
+#[test]
+fn a_repeat_of_a_rejected_non_read_gets_the_same_answer() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    // 1000 counters allow 8000 records, and 9 freezes of all of them name 9000; once 600 are
+    // removed, the 3600 they name would fit the minimum of 4096
+    harness.transaction(|db| add_counters(db, 1000));
+
+    let request = freezes(FunctionCode::ImmediateFreeze, 0, 9);
+    let rejected = empty_response(0, iin2::PARAMETER_ERROR);
+    harness.test_request_response(&request, &rejected);
+    harness.transaction(|db| {
+        for index in 400..1000 {
+            Remove::<Counter>::remove(db, index);
+        }
+    });
+    harness.test_request_response(&request, &rejected);
     harness.check_no_events();
 }
 
-/// Catches pricing or running the repeat of a rejected request again, which, once the database
-/// shrinks enough to admit it, answers a READ with data or runs a freeze, and a rejected request
-/// that doesn't become the last request
+/// Catches answering the repeat of a rejected READ with the stored rejection: a repeated READ is
+/// answered afresh, so once the database shrinks enough to admit it, it gets the data
 #[test]
-fn a_repeat_of_a_rejected_request_gets_the_same_answer() {
-    // 1000 points allow 8000 records, and 9 headers of all of them name 9000; once 600 are
-    // removed, the 3600 they name would fit the minimum of 4096
-    type Case = (&'static str, fn(&mut Database), fn(&mut Database), Vec<u8>);
-    let cases: [Case; 2] = [
-        (
-            "READ",
-            |db| add_binaries(db, 1000, 0),
-            |db| {
-                for index in 400..1000 {
-                    Remove::<BinaryInput>::remove(db, index);
-                }
-            },
-            read(&[ALL_BINARY; 9]),
-        ),
-        (
-            "IMMEDIATE_FREEZE",
-            |db| add_counters(db, 1000),
-            |db| {
-                for index in 400..1000 {
-                    Remove::<Counter>::remove(db, index);
-                }
-            },
-            freezes(FunctionCode::ImmediateFreeze, 0, 9),
-        ),
-    ];
-    for (case, add, shrink, request) in cases {
-        named_case(case, || {
-            let mut outstation = TestOutstation::new(get_default_config());
-            let mut harness = outstation.begin();
-            harness.transaction(add);
+fn a_repeat_of_a_rejected_read_is_priced_again() {
+    let mut outstation = TestOutstation::new(get_default_config());
+    let mut harness = outstation.begin();
+    // 1000 binary inputs allow 8000 records, and 9 headers of all of them name 9000; 10 points
+    // name 90
+    harness.transaction(|db| add_binaries(db, 1000, 0));
 
-            let rejected = empty_response(0, iin2::PARAMETER_ERROR);
-            harness.test_request_response(&request, &rejected);
-            harness.transaction(shrink);
-            harness.test_request_response(&request, &rejected);
-            harness.check_no_events();
-        });
-    }
+    let request = read(&[ALL_BINARY; 9]);
+    harness.test_request_response(&request, &empty_response(0, iin2::PARAMETER_ERROR));
+    harness.transaction(|db| {
+        for index in 10..1000 {
+            Remove::<BinaryInput>::remove(db, index);
+        }
+    });
+    let objects = g1v2_values(0, &[RESTART_FLAG; 10]).repeat(9);
+    harness.test_request_response(&request, &with_objects(empty_response(0, 0), &objects));
 }
 
 /// Catches pricing a READ retransmitted during the solicited confirm wait, which is resent
