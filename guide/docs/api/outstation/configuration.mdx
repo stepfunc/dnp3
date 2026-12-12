@@ -72,10 +72,10 @@ values={[
 
 ### OutstationBuilder
 
-The event buffers, the class 0 contents and the READ selection limit are part of a `DatabaseConfig`. An
+The event buffers, the class 0 contents and the READ selection limit are part of a `DatabaseConfig`. In the bindings, an
 `OutstationBuilder` takes the `OutstationConfig` and the `DatabaseConfig`, creates the outstation's database, and lets
 you add its points before the outstation starts. The initial decode level and the write timeout (default: 30 seconds),
-which is how long one write to the connection may take before it fails and ends the session, are set on the builder. Starting the
+which is how long one write to the connection may take before it fails and ends the session, are set on the builder (in Rust, on the channel's config). Starting the
 outstation on a connection, or on an `OutstationServer`, consumes the builder.
 
 <Tabs
@@ -90,12 +90,28 @@ values={[
 ]}>
 <TabItem value="Rust">
 
+In Rust, the builder builds a channel that can carry several outstations. `OutstationBuilder::new` takes an
+`OutstationChannelConfig`, which holds the channel's decode level, write timeout, receive buffer size and keep-alive
+period:
+
+```rust
+{{#include ../examples/outstation/src/main.rs:channel_config}}
+```
+
+It returns the builder and the channel's `OutstationChannel`:
+
 ```rust
 {{#include ../examples/outstation/src/main.rs:outstation_builder}}
 ```
 
-Each of the builder's connection methods returns the outstation's handle and an `OutstationTask`. Spawn the future its `run`
-returns, which takes the outstation's handlers:
+`add_outstation` takes the outstation's `OutstationConfig`, a `Database` with its points already added, and its
+`OutstationApplication`, and returns the outstation's `OutstationHandle`:
+
+```rust
+{{#include ../examples/outstation/src/main.rs:add_outstation}}
+```
+
+Each of the builder's connection methods returns the channel's `OutstationTask`. Spawn the future its `run` returns:
 
 ```rust
 {{#include ../examples/outstation/src/main.rs:run_outstation_task}}

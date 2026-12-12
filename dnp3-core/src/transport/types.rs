@@ -7,7 +7,7 @@
 use crate::app::parse::parser::Response;
 use crate::app::{HeaderParseError, ResponseValidationError};
 use crate::driver::PhysAddr;
-use crate::link::header::BroadcastConfirmMode;
+use crate::link::header::Destination;
 use crate::link::EndpointAddress;
 
 /// What a sans-I/O core wants its I/O loop to transmit
@@ -43,16 +43,19 @@ pub(crate) struct FragmentAddr {
 
 #[derive(Debug, Copy, Clone)]
 pub(crate) struct FragmentInfo {
+    /// where it came from
     pub(crate) addr: FragmentAddr,
-    pub(crate) broadcast: Option<BroadcastConfirmMode>,
+    /// where it was sent
+    pub(crate) destination: Destination,
 }
 
 impl FragmentInfo {
-    pub(crate) fn new(addr: FragmentAddr, broadcast: Option<BroadcastConfirmMode>) -> Self {
-        FragmentInfo { addr, broadcast }
+    pub(crate) fn new(addr: FragmentAddr, destination: Destination) -> Self {
+        FragmentInfo { addr, destination }
     }
 }
 
+#[derive(Copy, Clone)]
 pub(crate) struct Fragment<'a> {
     pub(crate) info: FragmentInfo,
     pub(crate) data: &'a [u8],

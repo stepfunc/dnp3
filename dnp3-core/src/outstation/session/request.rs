@@ -9,7 +9,7 @@ use xxhash_rust::xxh64::xxh64;
 use super::context::SessionContext;
 use super::phase::{Answer, SolTx};
 use super::response::ResponseSlot;
-use super::state::{FragmentType, Intake, LastValidRequest, Received, SessionState};
+use super::state::{FragmentType, Intake, KeepAlive, LastValidRequest, Received, SessionState};
 use crate::app::parse::parser::{parse_fragment, HeaderCollection, Request};
 use crate::app::{
     ControlField, FunctionCode, HeaderParseError, Iin, Iin2, ObjectParseError, ResponseFunction,
@@ -20,29 +20,22 @@ use crate::outstation::control::select::Selection;
 use crate::outstation::database::{select_read, DatabaseAccess};
 use crate::outstation::read_log::Tracing;
 use crate::outstation::traits::OutstationApplication;
-use crate::transport::{FragmentAddr, FragmentInfo, TransportData};
+use crate::transport::{Fragment, FragmentAddr, FragmentInfo};
 
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
-    /// Filter and classify one incoming fragment or link-layer message. Every accepted fragment or
-    /// link-layer message counts as link activity for keep-alive, and every request or unknown
-    /// function ends any active control selection (except a retry of the SELECT).
+    /// Filter and classify one incoming fragment. Every fragment from an accepted master counts
+    /// as link activity for the channel's `keep_alive`, and every request or unknown function
+    /// ends any active control selection (except a retry of the SELECT).
     ///
-    /// Returns `None` when there is nothing for the phase to process (link-layer message,
-    /// unauthorized master, invalid request, broadcast that isn't a known request, or discarded
-    /// SELECT), leaving any staged transmission intact.
+    /// Returns `None` when there is nothing for the phase to process (unauthorized master, invalid
+    /// request, broadcast that isn't a known request, or discarded SELECT), leaving any staged
+    /// transmission intact.
     pub(super) fn receive<'a>(
         &mut self,
-        input: TransportData<'a>,
+        fragment: Fragment<'a>,
+        keep_alive: &mut KeepAlive,
         app_decode_level: AppDecodeLevel,
     ) -> Option<Intake<'a>> {
-        let fragment = match input {
-            TransportData::LinkLayerMessage(_) => {
-                self.keep_alive.on_activity(self.now);
-                return None;
-            }
-            TransportData::Fragment(fragment) => fragment,
-        };
-
         if let Some(required_master_addr) = self.required_master_address() {
             if fragment.info.addr.link != required_master_addr {
                 warn!(
@@ -54,14 +47,14 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             }
         }
 
-        self.keep_alive.on_activity(self.now);
+        keep_alive.on_activity(self.now);
 
         let parsed = match parse_fragment(self.parse_options, app_decode_level, fragment.data) {
             Ok(parsed) => parsed,
             Err(HeaderParseError::UnknownFunction(seq, function)) => {
                 // Unknown function ends any active selection (TB2016-001).
                 self.state.selection = Selection::None;
-                if let Some(mode) = fragment.info.broadcast {
+                if let Some(mode) = fragment.info.destination.broadcast() {
                     // A broadcast is never answered. Setting IIN1.0 and leaving the phase alone
                     // are this library's choices, not rules of the standard: IEEE 1815-2012 4.5.1
                     // sets IIN1.0 for a broadcast request whether or not its function is
@@ -88,7 +81,7 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         };
 
         if request.header.function == FunctionCode::Confirm {
-            if fragment.info.broadcast.is_some() {
+            if fragment.info.destination.broadcast().is_some() {
                 // IEEE 1815-2012 9.2.5.2.1, as replaced by TB2013-002: a master doesn't send a
                 // CONFIRM to a broadcast address. It isn't a request, so it doesn't set IIN1.0
                 // either (4.5.1).
@@ -275,7 +268,7 @@ impl SessionState {
         info: FragmentInfo,
         request: Request<'a>,
     ) -> Option<FragmentType<'a>> {
-        if let Some(mode) = info.broadcast {
+        if let Some(mode) = info.destination.broadcast() {
             self.selection = Selection::None;
             self.broadcast.received(mode);
             return Some(FragmentType::Broadcast(request.objects));

@@ -49,7 +49,7 @@ pub(crate) const ACK_FROM_OUTSTATION: [u8; 10] =
 
 /// What a synchronous core harness recorded its core transmitting: an application fragment, or a
 /// link status request
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Sent {
     Fragment(Vec<u8>),
     LinkStatusRequest,
@@ -287,7 +287,7 @@ impl FrameCollector {
         // DIR is set on the frames of a master, and PRM on both of these
         let dir = match role {
             LinkRole::Master => 0x80,
-            LinkRole::Outstation { .. } => 0x00,
+            LinkRole::Outstation => 0x00,
         };
         Self {
             user_data: dir | 0x44,
@@ -412,12 +412,7 @@ mod tests {
     // writing an ACK where it should request link status would pass
     #[test]
     fn only_the_role_s_link_status_request_is_one() {
-        let outstation = FrameCollector::new(
-            LinkRole::Outstation {
-                self_address: false,
-            },
-            1,
-        );
+        let outstation = FrameCollector::new(LinkRole::Outstation, 1);
         let master = FrameCollector::new(LinkRole::Master, 1);
 
         assert_eq!(outstation.kind(&ACK_FROM_OUTSTATION), None);

@@ -16,7 +16,7 @@ use crate::outstation::database::Update;
 use crate::outstation::database::UpdateOptions;
 use crate::outstation::session::core_harness::read_input;
 use crate::outstation::session::core_harness::request_frames;
-use crate::outstation::OutstationTransport;
+use crate::outstation::{OutstationSetup, OutstationTransport};
 use crate::transport::header as transport;
 use crate::transport::sequence::Sequence;
 use crate::util::test_support::fill;
@@ -31,7 +31,7 @@ use crate::app::Timeout;
 use crate::driver::token::Action;
 use crate::link::header::{ControlField, Header};
 use crate::link::{test_data, EndpointAddress, LinkReadMode};
-use crate::outstation::config::OutstationConfig;
+use crate::outstation::config::{ChannelConfig, OutstationConfig};
 use crate::outstation::database::{
     Add, BinaryInputConfig, Database, DatabaseConfig, EventBufferConfig, EventClass,
 };
@@ -106,7 +106,6 @@ type TestSession<'a> = Session<'a, NullApplication, Database>;
 fn base_config() -> OutstationConfig {
     let mut config = OutstationConfig::new(OUTSTATION, MASTER);
     config.unsolicited = false;
-    config.keep_alive = None;
     config.confirm_timeout = Timeout::from_secs(5).unwrap();
     config
 }
@@ -114,7 +113,8 @@ fn base_config() -> OutstationConfig {
 /// A stream that closes on a malformed frame
 const STREAM: OutstationTransport = OutstationTransport::stream(LinkErrorMode::Close);
 
-/// A core whose binary input 0 has class 1 events, with no session yet
+/// A channel of one outstation with no keep-alive, whose binary input 0 has class 1 events, with no
+/// session yet
 fn new_core(
     config: &OutstationConfig,
     transport: OutstationTransport,
@@ -123,13 +123,9 @@ fn new_core(
     db.with_database(|db| {
         db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
     });
-    Outstation::new(
-        config,
-        transport,
-        db,
-        NullApplication,
-        at(Duration::ZERO).monotonic,
-    )
+    let setup = OutstationSetup::single(*config, db, NullApplication);
+    let channel = ChannelConfig::default().keep_alive(None);
+    Outstation::new(&channel, setup, transport, at(Duration::ZERO).monotonic)
 }
 
 /// The transport header and data of every frame of the transmission the session offers at `now`,
@@ -217,13 +213,17 @@ fn awaiting_unsolicited_confirm(
     // ENABLE_UNSOLICITED for class 1
     run_request(&mut session, now, master, &[0xC0, 0x14, 60, 2, 0x06]);
     assert_eq!(response(&mut session, now), [0xC0, 0x81, 0x80, 0x00]);
-    session.manage().with_database(|db| {
-        db.update(
-            0,
-            &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
-            UpdateOptions::default(),
-        );
-    });
+    session
+        .manage()
+        .database(OUTSTATION)
+        .unwrap()
+        .with_database(|db| {
+            db.update(
+                0,
+                &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
+                UpdateOptions::default(),
+            );
+        });
     let frames = transmission(&mut session, now);
     assert_eq!(frames.len(), 1);
     assert_eq!(frames[0].1, remote);
@@ -348,13 +348,17 @@ fn a_confirm_held_behind_its_ack_is_accepted_though_its_timeout_passed() {
     let start = at(Duration::ZERO);
     let mut core = new_core(&base_config(), STREAM);
     let mut session = core.begin_session(None);
-    session.manage().with_database(|db| {
-        db.update(
-            0,
-            &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
-            UpdateOptions::default(),
-        );
-    });
+    session
+        .manage()
+        .database(OUTSTATION)
+        .unwrap()
+        .with_database(|db| {
+            db.update(
+                0,
+                &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
+                UpdateOptions::default(),
+            );
+        });
     run_request(&mut session, start, PhysAddr::NONE, &read_class_1(0));
     // FIR, FIN and CON, with the event
     let sent = response(&mut session, start);
@@ -399,13 +403,17 @@ fn a_confirm_read_before_its_timeout_is_accepted_by_a_poll_that_comes_after_it()
     let start = at(Duration::ZERO);
     let mut core = new_core(&base_config(), STREAM);
     let mut session = core.begin_session(None);
-    session.manage().with_database(|db| {
-        db.update(
-            0,
-            &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
-            UpdateOptions::default(),
-        );
-    });
+    session
+        .manage()
+        .database(OUTSTATION)
+        .unwrap()
+        .with_database(|db| {
+            db.update(
+                0,
+                &BinaryInput::new(true, Flags::ONLINE, Time::synchronized(0)),
+                UpdateOptions::default(),
+            );
+        });
     run_request(&mut session, start, PhysAddr::NONE, &read_class_1(0));
     // FIR, FIN and CON, with the event, whose confirm times out at 5 s
     assert_eq!(response(&mut session, start)[0], 0xE0);

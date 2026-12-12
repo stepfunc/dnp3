@@ -12,7 +12,9 @@ use tracing::Instrument;
 use crate::app::{Listener, Shutdown};
 use crate::link::LinkErrorMode;
 use crate::outstation::builder::PhysLayerKind;
-use crate::outstation::{ConnectionState, OutstationBuilder, OutstationHandle, OutstationTask};
+use crate::outstation::{
+    ConnectionState, OutstationApplication, OutstationBuilder, OutstationChannel, OutstationTask,
+};
 use crate::phys::{PhysLayer, Socket};
 use crate::tcp::accept::{Acceptor, Listen};
 use crate::tcp::no_delay::configure_no_delay;
@@ -23,7 +25,7 @@ use crate::util::shutdown::ShutdownListener;
 
 struct OutstationInfo {
     filter: AddressFilter,
-    handle: OutstationHandle,
+    channel: OutstationChannel,
     /// hands the outstation's adapter each connection for it
     sender: SessionOffer,
 }
@@ -31,13 +33,13 @@ struct OutstationInfo {
 impl OutstationInfo {
     /// False once the outstation was shut down, or its adapter is gone
     fn is_available(&self) -> bool {
-        !self.handle.is_shutdown() && !self.sender.is_closed()
+        !self.channel.is_shutdown() && !self.sender.is_closed()
     }
 
     /// Wait until the route is no longer available. Only a shutdown of the outstation ends this
     /// wait: a disabled one still takes its connections, to close them
     async fn unavailable(&self) {
-        let mut outstation = self.handle.observer();
+        let mut outstation = self.channel.observer();
         tokio::select! {
             () = outstation.shut_down() => {}
             _ = self.sender.closed() => {}
@@ -47,8 +49,8 @@ impl OutstationInfo {
 
 /// A TCP server that routes each connection to one of its outstations by the peer's address
 ///
-/// Add outstations with [`Server::add_outstation`], then [`Server::bind`] it and run the
-/// [`ServerTask`] it returns. Each outstation runs its own [`OutstationTask`].
+/// Add outstation channels with [`Server::add_channel`], then [`Server::bind`] it and run the
+/// [`ServerTask`] it returns. Each channel runs its own [`OutstationTask`].
 pub struct Server {
     tcp: TcpServer,
     link_error_mode: LinkErrorMode,
@@ -133,18 +135,36 @@ impl Server {
         self.router.connection_handler = ServerConnectionHandler::Tls(config);
     }
 
-    /// Add an outstation that serves the connections `filter` matches
+    /// Add an outstation channel, of one or more outstations, that serves the connections `filter`
+    /// matches, and return the task that runs it
     ///
-    /// Fails if `filter` overlaps the filter of an outstation already added. The outstation starts
-    /// disabled, and closes the connections it's handed until [`OutstationHandle::enable`] is
-    /// called; `listener` hears when it gains and loses a connection.
-    pub fn add_outstation(
+    /// Fails if `filter` overlaps the filter of a channel already added, consuming `builder`. The
+    /// server routes each connection by its filter alone, so the addresses of the outstations
+    /// need only be unique on their own channel. The channel starts disabled, and closes the
+    /// connections it's handed until [`OutstationChannel::enable`] is called; `listener` hears
+    /// when it gains and loses a connection.
+    pub fn add_channel<A: OutstationApplication>(
         &mut self,
-        builder: OutstationBuilder,
+        builder: OutstationBuilder<A>,
         filter: AddressFilter,
         listener: Box<dyn Listener<ConnectionState>>,
-    ) -> Result<(OutstationHandle, OutstationTask), FilterError> {
-        // an outstation shut down, or whose task was dropped, no longer holds its filter
+    ) -> Result<OutstationTask<A>, FilterError> {
+        self.check_filter(&filter)?;
+        let (route, sender) =
+            ServerRoute::create(listener, self.link_error_mode, self.tcp.address());
+        let channel = builder.channel().clone();
+        let task = builder.into_task(PhysLayerKind::Server(route));
+        self.router.outstations.push(OutstationInfo {
+            filter,
+            channel,
+            sender,
+        });
+        Ok(task)
+    }
+
+    /// Fails if `filter` overlaps the filter of a channel already added
+    pub(crate) fn check_filter(&mut self, filter: &AddressFilter) -> Result<(), FilterError> {
+        // a channel shut down, or whose task was dropped, no longer holds its filter
         self.router.outstations.retain(OutstationInfo::is_available);
         if self
             .router
@@ -154,15 +174,7 @@ impl Server {
         {
             return Err(FilterError);
         }
-        let (route, sender) =
-            ServerRoute::create(listener, self.link_error_mode, self.tcp.address());
-        let (handle, task) = builder.into_task(PhysLayerKind::Server(route));
-        self.router.outstations.push(OutstationInfo {
-            filter,
-            handle: handle.clone(),
-            sender,
-        });
-        Ok((handle, task))
+        Ok(())
     }
 
     /// Bind the server, returning its handle and the task that accepts connections
@@ -225,7 +237,7 @@ impl Router {
         tracing::info!("shutting down outstations");
 
         for x in self.outstations.iter() {
-            x.handle.shutdown();
+            x.channel.shutdown();
         }
 
         tracing::info!("shutdown");
@@ -322,13 +334,16 @@ mod tests {
     use super::*;
     use crate::app::{MaybeAsync, NullListener};
     use crate::outstation::{
-        OutstationApplication, OutstationConfig, OutstationHandle, OutstationTask,
+        OutstationApplication, OutstationChannel, OutstationConfig, OutstationHandle,
+        OutstationTask,
     };
     use crate::tcp::accept::test_util::{
         expect_attempt_gaps, Fault, FaultyListener, Peers, LOOPBACK, RESET, UNKNOWN,
     };
     use crate::tcp::accept::ACCEPT_ERROR_DELAY;
-    use crate::util::test_support::{self, outstation_builder, watchdog, NullApplication};
+    use crate::util::test_support::{
+        self, outstation_builder, single_outstation, watchdog, NullApplication,
+    };
     use std::time::Duration;
     use tokio::sync::mpsc;
 
@@ -336,18 +351,19 @@ mod tests {
         test_support::outstation_config(10, 1)
     }
 
-    /// Add the outstation `config` describes to `server`, enabled, returning its handle and the
-    /// future that runs it with `application`
+    /// Add a channel of the outstation `config` describes to `server`, enabled, returning the
+    /// channel and the future that runs it with `application`
     fn add_outstation_no_spawn<A: OutstationApplication>(
         server: &mut Server,
         config: OutstationConfig,
         application: A,
         listener: Box<dyn Listener<ConnectionState>>,
         filter: AddressFilter,
-    ) -> Result<(OutstationHandle, impl Future<Output = ()>), FilterError> {
-        let (handle, task) = server.add_outstation(outstation_builder(config), filter, listener)?;
-        handle.enable();
-        Ok((handle, task.run(application)))
+    ) -> Result<(OutstationChannel, impl Future<Output = ()>), FilterError> {
+        let (builder, channel, _) = single_outstation(config, application);
+        let task = server.add_channel(builder, filter, listener)?;
+        channel.enable();
+        Ok((channel, task.run()))
     }
 
     struct ConnectionListener(mpsc::UnboundedSender<ConnectionState>);
@@ -936,18 +952,21 @@ mod tests {
         );
         let builder = || outstation_builder(outstation_config());
 
-        let (handle, task) = server
-            .add_outstation(builder(), AddressFilter::Any, NullListener::create())
+        let (first, channel, _) = builder();
+        let task = server
+            .add_channel(first, AddressFilter::Any, NullListener::create())
             .unwrap();
         drop(task);
-        drop(handle);
-        let (handle, _task) = server
-            .add_outstation(builder(), AddressFilter::Any, NullListener::create())
+        drop(channel);
+        let (second, channel, _) = builder();
+        let _task = server
+            .add_channel(second, AddressFilter::Any, NullListener::create())
             .unwrap();
 
-        handle.shutdown();
+        channel.shutdown();
+        let (third, _channel, _) = builder();
         let _third = server
-            .add_outstation(builder(), AddressFilter::Any, NullListener::create())
+            .add_channel(third, AddressFilter::Any, NullListener::create())
             .unwrap();
     }
 
@@ -995,6 +1014,7 @@ mod tests {
         struct Fixture {
             server: ServerHandle,
             server_task: JoinHandle<Shutdown>,
+            channel: OutstationChannel,
             outstation: OutstationHandle,
             outstation_task: JoinHandle<()>,
             states: Timeline<ConnectionState>,
@@ -1004,40 +1024,50 @@ mod tests {
         /// a server in `LinkErrorMode::Close` with outstation 1024, enabled, which sends nothing
         /// until it is asked, running on an in-memory listener
         fn spawn() -> Fixture {
-            spawn_with_app(|task| tokio::spawn(task.run(NullApplication)))
+            spawn_with_app(NullApplication, |task| tokio::spawn(task.run()))
         }
 
-        /// [`spawn`] with an outstation that `run` spawns, so the application's type is concrete
-        /// where it's spawned
-        fn spawn_with_app(
-            run: impl FnOnce(OutstationTask) -> tokio::task::JoinHandle<()>,
-        ) -> Fixture {
-            let fixture = spawn_disabled(run);
-            fixture.outstation.enable();
+        /// [`spawn`] with an outstation whose application is `application`, which `run` spawns,
+        /// so the application's type is concrete where it's spawned
+        fn spawn_with_app<A, R>(application: A, run: R) -> Fixture
+        where
+            A: OutstationApplication,
+            R: FnOnce(OutstationTask<A>) -> JoinHandle<()>,
+        {
+            let fixture = spawn_disabled(application, run);
+            fixture.channel.enable();
             fixture
         }
 
         /// [`spawn_with_app`] with the outstation as its server starts it: disabled
-        fn spawn_disabled(
-            run: impl FnOnce(OutstationTask) -> tokio::task::JoinHandle<()>,
-        ) -> Fixture {
+        fn spawn_disabled<A, R>(application: A, run: R) -> Fixture
+        where
+            A: OutstationApplication,
+            R: FnOnce(OutstationTask<A>) -> JoinHandle<()>,
+        {
             let (listener, states) = Timeline::new();
-            spawn_listening(listener, states, run)
+            spawn_listening(listener, states, application, run)
         }
 
         /// [`spawn_disabled`] with an outstation that reports its connections to `listener`
-        fn spawn_listening(
+        fn spawn_listening<A, R>(
             listener: Box<dyn Listener<ConnectionState>>,
             states: Timeline<ConnectionState>,
-            run: impl FnOnce(OutstationTask) -> tokio::task::JoinHandle<()>,
-        ) -> Fixture {
+            application: A,
+            run: R,
+        ) -> Fixture
+        where
+            A: OutstationApplication,
+            R: FnOnce(OutstationTask<A>) -> JoinHandle<()>,
+        {
             let config = crate::util::test_support::outstation_config(1024, 1).unsolicited(false);
             let mut server = Server::new(
                 TcpServer::new("127.0.0.1:0".parse().unwrap()),
                 LinkErrorMode::Close,
             );
-            let (outstation, task) = server
-                .add_outstation(outstation_builder(config), AddressFilter::Any, listener)
+            let (builder, channel, outstation) = single_outstation(config, application);
+            let task = server
+                .add_channel(builder, AddressFilter::Any, listener)
                 .unwrap();
             let outstation_task = run(task);
             let (accept, peers) = FaultyListener::new(&[]);
@@ -1045,6 +1075,7 @@ mod tests {
             Fixture {
                 server,
                 server_task: tokio::spawn(task.run()),
+                channel,
                 outstation,
                 outstation_task,
                 states,
@@ -1133,7 +1164,7 @@ mod tests {
                     .expect(START, ConnectionState::Connected)
                     .await;
 
-                fixture.outstation.disable();
+                fixture.channel.disable();
                 assert_closed(&mut first).await;
                 fixture
                     .states
@@ -1146,7 +1177,7 @@ mod tests {
                 fixture.states.assert_quiet();
                 assert_closed(&mut second).await;
 
-                fixture.outstation.enable();
+                fixture.channel.enable();
                 settle().await;
                 let (mut third, _) = fixture.peers.connect(LOOPBACK);
                 answers(&mut third).await;
@@ -1184,13 +1215,13 @@ mod tests {
                 let (release, released) = oneshot::channel();
                 let listener = Box::new(HoldsDisconnected(Some(released)));
                 let (_unused, states) = Timeline::new();
-                let run = |task: OutstationTask| tokio::spawn(task.run(NullApplication));
-                let mut fixture = spawn_listening(listener, states, run);
-                fixture.outstation.enable();
+                let run = |task: OutstationTask<_>| tokio::spawn(task.run());
+                let mut fixture = spawn_listening(listener, states, NullApplication, run);
+                fixture.channel.enable();
                 let (mut peer, _) = fixture.peers.connect(LOOPBACK);
                 answers(&mut peer).await;
 
-                fixture.outstation.disable();
+                fixture.channel.disable();
                 // closed while the listener still holds the report
                 let closed = tokio::time::timeout(SETTLE, assert_closed(&mut peer)).await;
                 assert_eq!(closed, Ok(()));
@@ -1208,7 +1239,7 @@ mod tests {
                 let set_levels = async {
                     for _ in 0..64 {
                         let level = DecodeLevel::nothing();
-                        fixture.outstation.set_decode_level(level).await.unwrap();
+                        fixture.channel.set_decode_level(level).await.unwrap();
                     }
                 };
                 // far more than the queue holds
@@ -1222,12 +1253,12 @@ mod tests {
         #[tokio::test(start_paused = true)]
         async fn an_outstation_closes_its_connections_until_it_is_enabled() {
             watchdog(async {
-                let mut fixture = spawn_disabled(|task| tokio::spawn(task.run(NullApplication)));
+                let mut fixture = spawn_disabled(NullApplication, |task| tokio::spawn(task.run()));
                 let (mut first, _) = fixture.peers.connect(LOOPBACK);
                 assert_closed(&mut first).await;
                 fixture.states.assert_quiet();
 
-                fixture.outstation.enable();
+                fixture.channel.enable();
                 let (mut second, _) = fixture.peers.connect(LOOPBACK);
                 answers(&mut second).await;
                 fixture
@@ -1246,8 +1277,8 @@ mod tests {
             watchdog(async {
                 let mut fixture = spawn();
                 settle().await;
-                fixture.outstation.disable();
-                fixture.outstation.enable();
+                fixture.channel.disable();
+                fixture.channel.enable();
 
                 let (mut peer, _) = fixture.peers.connect(LOOPBACK);
                 answers(&mut peer).await;
@@ -1266,7 +1297,7 @@ mod tests {
         async fn shutting_down_an_idle_outstation_ends_its_task_and_closes_later_connections() {
             watchdog(async {
                 let mut fixture = spawn();
-                fixture.outstation.shutdown();
+                fixture.channel.shutdown();
                 fixture.outstation_task.await.unwrap();
 
                 let (mut peer, _) = fixture.peers.connect(LOOPBACK);
@@ -1354,7 +1385,7 @@ mod tests {
                 started: Some(started_tx),
                 gate: Some(gate_rx),
             };
-            let fixture = spawn_with_app(|task| tokio::spawn(task.run(app)));
+            let fixture = spawn_with_app(app, |task| tokio::spawn(task.run()));
             fixture.outstation.transaction(|db| {
                 db.define_attr(
                     AttrProp::writable(),
@@ -1427,7 +1458,7 @@ mod tests {
                 started.await.unwrap();
 
                 // Request shutdown while the input is being handled.
-                fixture.outstation.shutdown();
+                fixture.channel.shutdown();
                 settle().await;
                 assert!(!fixture.outstation_task.is_finished());
 

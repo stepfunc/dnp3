@@ -13,6 +13,7 @@ use crate::decode::DecodeLevel;
 use crate::driver::PhysAddr;
 use crate::link::constant::MAX_APP_BYTES_PER_FRAME;
 use crate::link::header::{AnyAddress, ControlField, Header};
+use crate::link::layer::Local;
 use crate::link::test_data;
 use crate::link::LinkErrorMode;
 use crate::link::{EndpointAddress, LinkRole};
@@ -38,15 +39,24 @@ pub(super) fn master() -> Receiver {
 }
 
 pub(super) fn outstation(self_address: bool) -> Receiver {
-    receiver(LinkRole::Outstation { self_address }, OUTSTATION)
+    let local = Local {
+        address: OUTSTATION,
+        self_address,
+    };
+    receiver_of(LinkRole::Outstation, &[local])
 }
 
 /// a receiver of a stream in `role` at `local`, of fragments of up to 2048 bytes
 pub(super) fn receiver(role: LinkRole, local: EndpointAddress) -> Receiver {
+    receiver_of(role, &[Local::new(local)])
+}
+
+/// a receiver of a stream in `role` that answers to `locals`, of fragments of up to 2048 bytes
+pub(super) fn receiver_of(role: LinkRole, locals: &[Local]) -> Receiver {
     Receiver::new(
         ReceiveConfig::stream(LinkErrorMode::Close),
         role,
-        local,
+        locals,
         2048,
     )
 }
@@ -75,7 +85,18 @@ pub(super) fn header_only(
 
 /// a data frame from the master to the outstation carrying one segment of a fragment
 pub(super) fn segment(fir: bool, fin: bool, seq: u8, data: &[u8]) -> Vec<u8> {
-    let header = link_header(true, UNCONFIRMED_USER_DATA, OUTSTATION.wrap(), MASTER);
+    segment_to(OUTSTATION, fir, fin, seq, data)
+}
+
+/// a data frame from the master to `destination` carrying one segment of a fragment
+pub(super) fn segment_to(
+    destination: EndpointAddress,
+    fir: bool,
+    fin: bool,
+    seq: u8,
+    data: &[u8],
+) -> Vec<u8> {
+    let header = link_header(true, UNCONFIRMED_USER_DATA, destination.wrap(), MASTER);
     test_data::data_frame(header, test_data::segment(fir, fin, seq), data)
 }
 
@@ -107,7 +128,11 @@ pub(super) fn link_status_request_to(link: EndpointAddress) -> Outbound<'static>
 
 /// the frames `formatter` has ready, one after the other, for `outbound`, as an I/O loop writes
 /// them, failing once there are more than its bytes can occupy
-pub(super) fn frames(formatter: &mut FrameFormatter, outbound: Outbound<'_>) -> Vec<Vec<u8>> {
+pub(super) fn frames(
+    formatter: &mut FrameFormatter,
+    source: EndpointAddress,
+    outbound: Outbound<'_>,
+) -> Vec<Vec<u8>> {
     let most = match outbound {
         Outbound::Fragment { bytes, .. } => div_ceil::<MAX_APP_BYTES_PER_FRAME>(bytes.len()).max(1),
         Outbound::LinkStatusRequest { .. } => 1,
@@ -116,7 +141,7 @@ pub(super) fn frames(formatter: &mut FrameFormatter, outbound: Outbound<'_>) -> 
     let mut frames = Vec::new();
     for _ in 0..most {
         let len = formatter
-            .prepare(&mut tx, outbound, DecodeLevel::default())
+            .prepare(&mut tx, source, outbound, DecodeLevel::default())
             .unwrap();
         frames.push(formatter.bytes(len).to_vec());
         match tx.written() {

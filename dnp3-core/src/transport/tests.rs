@@ -27,9 +27,9 @@ fn fragment_frame(
 // frames carry
 #[test]
 fn master_formats_frames_from_the_master() {
-    let mut formatter = FrameFormatter::new(LinkRole::Master, MASTER);
+    let mut formatter = FrameFormatter::new(LinkRole::Master);
     assert_eq!(
-        frames(&mut formatter, fragment(OUTSTATION, &[1, 2, 3])),
+        frames(&mut formatter, MASTER, fragment(OUTSTATION, &[1, 2, 3])),
         [fragment_frame(
             true,
             OUTSTATION.wrap(),
@@ -39,7 +39,7 @@ fn master_formats_frames_from_the_master() {
         )]
     );
     assert_eq!(
-        frames(&mut formatter, link_status_request_to(OUTSTATION)),
+        frames(&mut formatter, MASTER, link_status_request_to(OUTSTATION)),
         [header_only(
             true,
             REQUEST_LINK_STATUS,
@@ -48,35 +48,33 @@ fn master_formats_frames_from_the_master() {
         )]
     );
     assert_eq!(
-        frames(&mut formatter, fragment(OUTSTATION, &[4])),
+        frames(&mut formatter, MASTER, fragment(OUTSTATION, &[4])),
         [fragment_frame(true, OUTSTATION.wrap(), MASTER, 1, &[4])]
     );
 }
 
 #[test]
 fn outstation_formats_frames_from_the_outstation() {
-    for self_address in [false, true] {
-        let mut formatter = FrameFormatter::new(LinkRole::Outstation { self_address }, OUTSTATION);
-        assert_eq!(
-            frames(&mut formatter, fragment(MASTER, &[1, 2, 3])),
-            [fragment_frame(
-                false,
-                MASTER.wrap(),
-                OUTSTATION,
-                0,
-                &[1, 2, 3]
-            )]
-        );
-        assert_eq!(
-            frames(&mut formatter, link_status_request_to(MASTER)),
-            [header_only(
-                false,
-                REQUEST_LINK_STATUS,
-                MASTER.wrap(),
-                OUTSTATION
-            )]
-        );
-    }
+    let mut formatter = FrameFormatter::new(LinkRole::Outstation);
+    assert_eq!(
+        frames(&mut formatter, OUTSTATION, fragment(MASTER, &[1, 2, 3])),
+        [fragment_frame(
+            false,
+            MASTER.wrap(),
+            OUTSTATION,
+            0,
+            &[1, 2, 3]
+        )]
+    );
+    assert_eq!(
+        frames(&mut formatter, OUTSTATION, link_status_request_to(MASTER)),
+        [header_only(
+            false,
+            REQUEST_LINK_STATUS,
+            MASTER.wrap(),
+            OUTSTATION
+        )]
+    );
 }
 
 #[test]
@@ -370,9 +368,7 @@ mod properties {
         if master_writes {
             LinkRole::Master
         } else {
-            LinkRole::Outstation {
-                self_address: false,
-            }
+            LinkRole::Outstation
         }
     }
 
@@ -383,10 +379,10 @@ mod properties {
         remote: EndpointAddress,
         fragments: &[&[u8]],
     ) -> Vec<Vec<Vec<u8>>> {
-        let mut formatter = FrameFormatter::new(role, local);
+        let mut formatter = FrameFormatter::new(role);
         fragments
             .iter()
-            .map(|data| frames(&mut formatter, fragment(remote, data)))
+            .map(|data| frames(&mut formatter, local, fragment(remote, data)))
             .collect()
     }
 
@@ -453,7 +449,7 @@ mod properties {
                     TransportData::Fragment(x) => Item::Fragment {
                         source: x.info.addr.link,
                         phys: x.info.addr.phys,
-                        broadcast: x.info.broadcast,
+                        broadcast: x.info.destination.broadcast(),
                         data: x.data.to_vec(),
                     },
                     TransportData::LinkLayerMessage(_) => Item::LinkLayerMessage,

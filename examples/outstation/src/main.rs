@@ -52,6 +52,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tracing::info!("Starting TCP server on {}", endpoint);
             run_tcp_server(*endpoint, &args).await
         }
+        TransportCommand::TcpServerMultiDrop {
+            endpoint,
+            second_address,
+        } => {
+            tracing::info!(
+                "Starting TCP server on {} with outstations {} and {}",
+                endpoint,
+                args.outstation_address,
+                second_address
+            );
+            run_tcp_server_multi_drop(*endpoint, *second_address, &args).await
+        }
         TransportCommand::TcpClient { endpoint } => {
             tracing::info!("Starting TCP client to {}", endpoint);
             run_tcp_client(*endpoint, &args).await
@@ -145,6 +157,17 @@ enum TransportCommand {
         #[arg(short, long, default_value = "127.0.0.1:20000")]
         endpoint: SocketAddr,
     },
+    /// Use a TCP server connection shared by two outstations, at the outstation address and at a
+    /// second address
+    TcpServerMultiDrop {
+        /// IP address and port to bind to
+        #[arg(short, long, default_value = "127.0.0.1:20000")]
+        endpoint: SocketAddr,
+
+        /// Address of the second outstation
+        #[arg(short, long, default_value = "1025")]
+        second_address: EndpointAddress,
+    },
     /// Use a TCP client connection
     TcpClient {
         /// IP address and port to connect to
@@ -236,22 +259,47 @@ async fn run_tcp_server(
     endpoint: SocketAddr,
     cli: &CliArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut builder, channel) = OutstationBuilder::new(channel_config());
+    let outstation = add_outstation(&mut builder, cli.outstation_address, cli)?;
+
     // ANCHOR: create_tcp_server
     let server = Server::new(TcpServer::new(endpoint), LinkErrorMode::Close);
     // ANCHOR_END: create_tcp_server
+    run_server(server, builder, channel, vec![outstation]).await
+}
 
-    run_server(server, cli).await
+async fn run_tcp_server_multi_drop(
+    endpoint: SocketAddr,
+    second_address: EndpointAddress,
+    cli: &CliArgs,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut builder, channel) = OutstationBuilder::new(channel_config());
+    let first = add_outstation(&mut builder, cli.outstation_address, cli)?;
+    // ANCHOR: add_second_outstation
+    // a second outstation, with its own address and database, shares the channel's connection
+    let second = add_outstation(&mut builder, second_address, cli)?;
+    // ANCHOR_END: add_second_outstation
+
+    let server = Server::new(TcpServer::new(endpoint), LinkErrorMode::Close);
+    run_server(server, builder, channel, vec![first, second]).await
 }
 
 async fn run_tcp_client(
     endpoint: SocketAddr,
     cli: &CliArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    // ANCHOR: outstation_builder
+    // a channel, and the outstation on it
+    let (mut builder, channel) = OutstationBuilder::new(channel_config());
+    let outstation = add_outstation(&mut builder, cli.outstation_address, cli)?;
+    // ANCHOR_END: outstation_builder
+
     let client = TcpClient::new(EndpointList::new(endpoint.to_string()))
         .listener(LogListener::create("client"));
-    let (outstation, task) = create_outstation(cli).tcp_client(client);
-    spawn_outstation(task);
-    run_outstation(outstation).await
+    // ANCHOR: run_outstation_task
+    tokio::spawn(builder.tcp_client(client).run());
+    // ANCHOR_END: run_outstation_task
+    run_outstation(channel, vec![outstation]).await
 }
 
 async fn run_udp(
@@ -259,11 +307,13 @@ async fn run_udp(
     remote_endpoint: SocketAddr,
     cli: &CliArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut builder, channel) = OutstationBuilder::new(channel_config());
+    let outstation = add_outstation(&mut builder, cli.outstation_address, cli)?;
+
     let udp_config = OutstationUdpConfig::new(local_endpoint, remote_endpoint)
         .socket_mode(UdpSocketMode::OneToOne);
-    let (outstation, task) = create_outstation(cli).udp(udp_config);
-    spawn_outstation(task);
-    run_outstation(outstation).await
+    tokio::spawn(builder.udp(udp_config).run());
+    run_outstation(channel, vec![outstation]).await
 }
 
 async fn run_serial(
@@ -275,6 +325,9 @@ async fn run_serial(
     flow_control: FlowControlArg,
     cli: &CliArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut builder, channel) = OutstationBuilder::new(channel_config());
+    let outstation = add_outstation(&mut builder, cli.outstation_address, cli)?;
+
     // ANCHOR: create_serial_server
     // Setup serial settings with values from Clap
     let settings = SerialSettings::default()
@@ -290,11 +343,9 @@ async fn run_serial(
             Duration::from_secs(60),
         ))
         .listener(LogListener::create("port"));
-    let (outstation, task) = create_outstation(cli).serial(port);
-    spawn_outstation(task);
+    tokio::spawn(builder.serial(port).run());
     // ANCHOR_END: create_serial_server
-
-    run_outstation(outstation).await
+    run_outstation(channel, vec![outstation]).await
 }
 
 async fn run_tls_server(
@@ -302,22 +353,31 @@ async fn run_tls_server(
     config: TlsServerConfig,
     cli: &CliArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut builder, channel) = OutstationBuilder::new(channel_config());
+    let outstation = add_outstation(&mut builder, cli.outstation_address, cli)?;
+
     // ANCHOR: create_tls_server
     let mut server = Server::new(TcpServer::new(endpoint), LinkErrorMode::Close);
     server.tls(config);
     // ANCHOR_END: create_tls_server
-
-    run_server(server, cli).await
+    run_server(server, builder, channel, vec![outstation]).await
 }
 
-async fn run_server(mut server: Server, cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
+/// Add the channel `builder` builds to `server`, bind the server, and run the channel's
+/// `outstations`
+async fn run_server(
+    mut server: Server,
+    builder: OutstationBuilder<ExampleOutstationApplication>,
+    channel: OutstationChannel,
+    outstations: Vec<OutstationHandle>,
+) -> Result<(), Box<dyn std::error::Error>> {
     // ANCHOR: tcp_server_add_outstation
-    let (outstation, task) = server.add_outstation(
-        create_outstation(cli),
+    let task = server.add_channel(
+        builder,
         AddressFilter::Any,
         LogListener::create("connection"),
     )?;
-    spawn_outstation(task);
+    tokio::spawn(task.run());
     // ANCHOR_END: tcp_server_add_outstation
 
     // ANCHOR: tcp_server_bind
@@ -326,27 +386,31 @@ async fn run_server(mut server: Server, cli: &CliArgs) -> Result<(), Box<dyn std
     tokio::spawn(task.run());
     // ANCHOR_END: tcp_server_bind
 
-    run_outstation(outstation).await
+    run_outstation(channel, outstations).await
 }
 
-/// The builder of the example's outstation, with a database holding its points
-fn create_outstation(cli: &CliArgs) -> OutstationBuilder {
-    // ANCHOR: outstation_builder
-    let database = DatabaseConfig::new(get_event_buffer_config());
-    OutstationBuilder::new(get_outstation_config_from_cli(cli), database)
-        // add the points before the outstation exists
-        .database(initialize_database)
-        // override the default decoding
-        .decode_level(AppDecodeLevel::ObjectValues.into())
-    // ANCHOR_END: outstation_builder
+/// The example's channel settings
+fn channel_config() -> OutstationChannelConfig {
+    // ANCHOR: channel_config
+    // more decoding than the default
+    OutstationChannelConfig::default().decode_level(AppDecodeLevel::ObjectValues.into())
+    // ANCHOR_END: channel_config
 }
 
-/// Spawn the outstation's task with the example's application
-fn spawn_outstation(task: OutstationTask) {
-    // ANCHOR: run_outstation_task
+/// Add the example's outstation at `address` to `builder`, with a database holding its points
+fn add_outstation(
+    builder: &mut OutstationBuilder<ExampleOutstationApplication>,
+    address: EndpointAddress,
+    cli: &CliArgs,
+) -> Result<OutstationHandle, OutstationError> {
+    // ANCHOR: add_outstation
+    let mut database = Database::new(DatabaseConfig::new(get_event_buffer_config()));
+    // add the points before the outstation exists
+    initialize_database(&mut database);
     // the application's callbacks decide what the outstation does with requests
-    tokio::spawn(task.run(ExampleOutstationApplication::new()));
-    // ANCHOR_END: run_outstation_task
+    let application = ExampleOutstationApplication::new();
+    builder.add_outstation(get_outstation_config(address, cli), database, application)
+    // ANCHOR_END: add_outstation
 }
 
 /// Add the example's points and attributes to the database
@@ -403,10 +467,13 @@ fn initialize_database(db: &mut Database) {
     // ANCHOR_END: database_init
 }
 
-// run the same logic regardless of the connection type
-async fn run_outstation(outstation: OutstationHandle) -> Result<(), Box<dyn std::error::Error>> {
-    // an outstation starts disabled, whatever it runs on: let it communicate
-    outstation.enable();
+// run the same logic regardless of the connection type, updating every outstation's points
+async fn run_outstation(
+    channel: OutstationChannel,
+    outstations: Vec<OutstationHandle>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // a channel starts disabled, whatever it runs on: let it communicate
+    channel.enable();
 
     let mut binary_input_value = false;
     let mut double_bit_binary_input_value = DoubleBit::DeterminedOff;
@@ -424,14 +491,14 @@ async fn run_outstation(outstation: OutstationHandle) -> Result<(), Box<dyn std:
             "x" => return Ok(()),
             "help" => print_help(),
             "enable" => {
-                outstation.enable();
+                channel.enable();
             }
             "disable" => {
-                outstation.disable();
+                channel.disable();
             }
             "bi" => {
                 binary_input_value = !binary_input_value;
-                outstation.transaction(|db| {
+                update_all(&outstations, |db| {
                     db.update(
                         7,
                         &BinaryInput::new(binary_input_value, Flags::ONLINE, get_current_time()),
@@ -446,7 +513,7 @@ async fn run_outstation(outstation: OutstationHandle) -> Result<(), Box<dyn std:
                     } else {
                         DoubleBit::DeterminedOff
                     };
-                outstation.transaction(|db| {
+                update_all(&outstations, |db| {
                     db.update(
                         7,
                         &DoubleBitBinaryInput::new(
@@ -460,7 +527,7 @@ async fn run_outstation(outstation: OutstationHandle) -> Result<(), Box<dyn std:
             }
             "bos" => {
                 binary_output_status_value = !binary_output_status_value;
-                outstation.transaction(|db| {
+                update_all(&outstations, |db| {
                     db.update(
                         7,
                         &BinaryOutputStatus::new(
@@ -473,7 +540,7 @@ async fn run_outstation(outstation: OutstationHandle) -> Result<(), Box<dyn std:
                 })
             }
             "co" => {
-                outstation.transaction(|db| {
+                update_all(&outstations, |db| {
                     // read the counter, which a freeze may have cleared
                     let value = Get::<Counter>::get(db, 7).map_or(0, |c| c.value);
                     db.update(
@@ -483,7 +550,7 @@ async fn run_outstation(outstation: OutstationHandle) -> Result<(), Box<dyn std:
                     );
                 })
             }
-            "fco" => outstation.transaction(|db| {
+            "fco" => update_all(&outstations, |db| {
                 // read the frozen counter, which a freeze may have changed
                 let value = Get::<FrozenCounter>::get(db, 7).map_or(0, |c| c.value);
                 db.update(
@@ -494,7 +561,7 @@ async fn run_outstation(outstation: OutstationHandle) -> Result<(), Box<dyn std:
             }),
             "ai" => {
                 analog_input_value += 1.0;
-                outstation.transaction(|db| {
+                update_all(&outstations, |db| {
                     db.update(
                         7,
                         &AnalogInput::new(analog_input_value, Flags::ONLINE, get_current_time()),
@@ -502,7 +569,7 @@ async fn run_outstation(outstation: OutstationHandle) -> Result<(), Box<dyn std:
                     );
                 })
             }
-            "aif" => outstation.transaction(|db| {
+            "aif" => update_all(&outstations, |db| {
                 db.update_flags(
                     7,
                     UpdateFlagsType::AnalogInput,
@@ -513,7 +580,7 @@ async fn run_outstation(outstation: OutstationHandle) -> Result<(), Box<dyn std:
             }),
             "aos" => {
                 analog_output_status_value += 1.0;
-                outstation.transaction(|db| {
+                update_all(&outstations, |db| {
                     db.update(
                         7,
                         &AnalogOutputStatus::new(
@@ -525,7 +592,7 @@ async fn run_outstation(outstation: OutstationHandle) -> Result<(), Box<dyn std:
                     );
                 })
             }
-            "os" => outstation.transaction(|db| {
+            "os" => update_all(&outstations, |db| {
                 db.update(
                     7,
                     &OctetString::new("Hello".as_bytes()).unwrap(),
@@ -536,6 +603,13 @@ async fn run_outstation(outstation: OutstationHandle) -> Result<(), Box<dyn std:
         }
     }
     Ok(())
+}
+
+/// Apply `update` to the database of each of `outstations`
+fn update_all<F: FnMut(&mut Database)>(outstations: &[OutstationHandle], mut update: F) {
+    for outstation in outstations {
+        outstation.transaction(&mut update);
+    }
 }
 
 fn print_help() {
@@ -555,12 +629,12 @@ fn print_help() {
     println!("  os - set octet string to 'Hello'");
 }
 
-fn get_outstation_config_from_cli(cli: &CliArgs) -> OutstationConfig {
+fn get_outstation_config(address: EndpointAddress, cli: &CliArgs) -> OutstationConfig {
     // ANCHOR: outstation_config
     // create an outstation configuration with values from CLI
     let config = OutstationConfig::new(
         // outstation address
-        cli.outstation_address,
+        address,
         // master address
         cli.master_address,
     )

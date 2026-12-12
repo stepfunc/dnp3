@@ -291,39 +291,43 @@ impl Pair {
         // (up to the most a class can hold): the next batch can be written before the master
         // confirms the previous one
         let capacity = u16::try_from(config.num_values.saturating_mul(2)).unwrap_or(u16::MAX);
-        let database = DatabaseConfig::new(EventBufferConfig::all_classes(capacity));
-        let builder = OutstationBuilder::new(Self::get_outstation_config(), database)
-            .database(|db| {
-                for i in 0..=config.max_index {
-                    db.add(
-                        i,
-                        Some(EventClass::Class1),
-                        BinaryInputConfig::default()
-                            .s_var(StaticBinaryInputVariation::Group1Var2)
-                            .e_var(EventBinaryInputVariation::Group2Var2),
-                    );
-                    db.add(
-                        i,
-                        Some(EventClass::Class2),
-                        CounterConfig::default()
-                            .s_var(StaticCounterVariation::Group20Var2)
-                            .e_var(EventCounterVariation::Group22Var5),
-                    );
-                    db.add(
-                        i,
-                        Some(EventClass::Class3),
-                        AnalogInputConfig::default()
-                            .s_var(StaticAnalogInputVariation::Group30Var1)
-                            .e_var(EventAnalogInputVariation::Group32Var3),
-                    );
-                }
-            })
-            .decode_level(config.outstation_level);
-        let (outstation, task) = server
-            .add_outstation(builder, AddressFilter::Any, NullListener::create())
+        let mut db = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(
+            capacity,
+        )));
+        for i in 0..=config.max_index {
+            db.add(
+                i,
+                Some(EventClass::Class1),
+                BinaryInputConfig::default()
+                    .s_var(StaticBinaryInputVariation::Group1Var2)
+                    .e_var(EventBinaryInputVariation::Group2Var2),
+            );
+            db.add(
+                i,
+                Some(EventClass::Class2),
+                CounterConfig::default()
+                    .s_var(StaticCounterVariation::Group20Var2)
+                    .e_var(EventCounterVariation::Group22Var5),
+            );
+            db.add(
+                i,
+                Some(EventClass::Class3),
+                AnalogInputConfig::default()
+                    .s_var(StaticAnalogInputVariation::Group30Var1)
+                    .e_var(EventAnalogInputVariation::Group32Var3),
+            );
+        }
+        let channel_config =
+            OutstationChannelConfig::default().decode_level(config.outstation_level);
+        let (mut builder, channel) = OutstationBuilder::new(channel_config);
+        let outstation = builder
+            .add_outstation(Self::get_outstation_config(), db, PerfOutstationApplication)
             .unwrap();
-        tokio::spawn(task.run(PerfOutstationApplication));
-        outstation.enable();
+        let task = server
+            .add_channel(builder, AddressFilter::Any, NullListener::create())
+            .unwrap();
+        tokio::spawn(task.run());
+        channel.enable();
 
         let (server_handle, task) = server.bind().await.unwrap();
         tokio::spawn(task.run());

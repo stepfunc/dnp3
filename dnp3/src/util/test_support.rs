@@ -29,9 +29,10 @@ use crate::link::EndpointAddress;
 use crate::master::{
     AssociationConfig, Classes, EventClasses, MasterApplication, NoReader, ReadHandler,
 };
-use crate::outstation::database::{DatabaseConfig, EventBufferConfig};
+use crate::outstation::database::{Database, DatabaseConfig, EventBufferConfig};
 use crate::outstation::{
-    OutstationApplication, OutstationBuilder, OutstationConfig, OutstationTask,
+    OutstationApplication, OutstationBuilder, OutstationChannel, OutstationChannelConfig,
+    OutstationConfig, OutstationHandle, OutstationTask,
 };
 
 /// request link status from outstation 1024 to master 1, and the master's reply
@@ -181,17 +182,35 @@ pub(crate) fn outstation_config(outstation: u16, master: u16) -> OutstationConfi
 pub(crate) const NULL_UNSOLICITED_HEADER: [u8; 10] =
     [0x05, 0x64, 0x0A, 0x44, 0x01, 0x00, 0x00, 0x04, 0x67, 0x88];
 
-/// A builder of the outstation `config` describes, with an empty database that buffers no events
-pub(crate) fn outstation_builder(config: OutstationConfig) -> OutstationBuilder {
-    OutstationBuilder::new(
-        config,
-        DatabaseConfig::new(EventBufferConfig::all_classes(0)),
-    )
+/// A channel of the one outstation `config` describes, with an empty database that buffers no
+/// events and handlers that do nothing: its builder, the channel and the outstation's handle
+pub(crate) fn outstation_builder(
+    config: OutstationConfig,
+) -> (
+    OutstationBuilder<NullApplication>,
+    OutstationChannel,
+    OutstationHandle,
+) {
+    single_outstation(config, NullApplication)
 }
 
-/// Spawn `task` with handlers that do nothing
-pub(crate) fn spawn_null_outstation(task: OutstationTask) {
-    tokio::spawn(task.run(NullApplication));
+/// A channel of the one outstation `config` describes, with an empty database that buffers no
+/// events and `application`: its builder, the channel and the outstation's handle
+pub(crate) fn single_outstation<A: OutstationApplication>(
+    config: OutstationConfig,
+    application: A,
+) -> (OutstationBuilder<A>, OutstationChannel, OutstationHandle) {
+    let (mut builder, channel) = OutstationBuilder::new(OutstationChannelConfig::default());
+    let database = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(0)));
+    let handle = builder
+        .add_outstation(config, database, application)
+        .unwrap();
+    (builder, channel, handle)
+}
+
+/// Spawn `task`, whose handlers do nothing
+pub(crate) fn spawn_null_outstation(task: OutstationTask<NullApplication>) {
+    tokio::spawn(task.run());
 }
 
 /// The self-signed certificates in `certs/self_signed`: the client (master, or outstation client)

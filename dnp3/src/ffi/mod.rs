@@ -13,10 +13,12 @@
 //! `dead_code` with `cfg_attr(not(feature = "ffi"), ...)`.
 
 pub use master::*;
+pub use outstation::*;
 #[cfg(feature = "enable-tls")]
 pub use tls::*;
 
 mod master;
+mod outstation;
 pub mod requests;
 #[cfg(feature = "enable-tls")]
 mod tls;

@@ -19,6 +19,11 @@ outstation runs and uses it to:
 | Change how much of the protocol traffic is logged, for example to debug a site | `set_decode_level` |
 | Stop the outstation for good | `shutdown` |
 
+In Rust, the handle is split in two. `OutstationChannel`, from `OutstationBuilder::new`, has `enable`, `disable`,
+`set_decode_level` and `shutdown`, which act on every outstation of the channel. Each outstation's `OutstationHandle`,
+from `add_outstation`, has its `transaction`. Either keeps the channel's task running, which stops on `shutdown` or once
+every one of them is dropped. A server also keeps the channels added to it running, as described below.
+
 The Outstation class has the same interface regardless of the connection you created it on. This allows you to treat an Outstation operating
 over TCP or serial identically.
 

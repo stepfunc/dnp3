@@ -8,10 +8,7 @@
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) enum LinkRole {
     Master,
-    /// an outstation, which also accepts frames sent to the self address when `self_address` is enabled
-    Outstation {
-        self_address: bool,
-    },
+    Outstation,
 }
 
 impl LinkRole {

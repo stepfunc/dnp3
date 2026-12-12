@@ -129,10 +129,37 @@ impl ControlField {
     }
 }
 
+/// Where a frame the link layer accepted was sent: one of its stations, with the self address
+/// resolved to the station that answers it, or a broadcast address
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub(crate) enum Destination {
+    Station(EndpointAddress),
+    Broadcast(BroadcastConfirmMode),
+}
+
+impl Destination {
+    /// The broadcast mode, if the frame was broadcast
+    pub(crate) fn broadcast(self) -> Option<BroadcastConfirmMode> {
+        match self {
+            Self::Station(_) => None,
+            Self::Broadcast(mode) => Some(mode),
+        }
+    }
+}
+
+impl core::fmt::Display for Destination {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Station(address) => write!(f, "{address}"),
+            Self::Broadcast(mode) => write!(f, "broadcast address {}", mode.address()),
+        }
+    }
+}
+
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub(crate) struct FrameInfo {
     pub(crate) source: EndpointAddress,
-    pub(crate) broadcast: Option<BroadcastConfirmMode>,
+    pub(crate) destination: Destination,
     pub(crate) frame_type: FrameType,
     pub(crate) phys_addr: PhysAddr,
 }
@@ -140,13 +167,13 @@ pub(crate) struct FrameInfo {
 impl FrameInfo {
     pub(crate) fn new(
         source: EndpointAddress,
-        broadcast: Option<BroadcastConfirmMode>,
+        destination: Destination,
         frame_type: FrameType,
         phys_addr: PhysAddr,
     ) -> Self {
         Self {
             source,
-            broadcast,
+            destination,
             frame_type,
             phys_addr,
         }

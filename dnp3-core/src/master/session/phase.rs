@@ -140,6 +140,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         &mut self,
         tx: &mut Buffer,
         stack: &mut Stack,
+        source: EndpointAddress,
         associations: &mut AssociationMap<A, S>,
     ) -> PollOutcome {
         if self.takes_input() {
@@ -155,7 +156,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
             State::Sent => return due(stack, associations),
             // a transmission that has started offers its next frame, from where it got
             State::Sending(sending, span) => {
-                return self.offer(sending, span, tx, stack, associations);
+                return self.offer(sending, span, tx, stack, source, associations);
             }
             State::Staged(staged, span) => (staged, span),
             State::Waiting(waiting, span) => {
@@ -171,7 +172,7 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         let Some(sending) = span.in_scope(|| staged.format(tx, associations)) else {
             return due(stack, associations);
         };
-        self.offer(sending, span, tx, stack, associations)
+        self.offer(sending, span, tx, stack, source, associations)
     }
 
     /// Have `stack` offer the next frame of `sending`, from the fragment `tx` holds, in `span`, and
@@ -182,9 +183,10 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         span: Span,
         tx: &Buffer,
         stack: &mut Stack,
+        source: EndpointAddress,
         associations: &mut AssociationMap<A, S>,
     ) -> PollOutcome {
-        match span.in_scope(|| sending.next_frame(tx, stack)) {
+        match span.in_scope(|| sending.next_frame(tx, stack, source)) {
             Ok(frame) => {
                 self.state = State::Sending(sending, span);
                 PollOutcome::Transmit(frame)
@@ -713,8 +715,13 @@ impl<A: MasterApplication, S: Completions> Sending<A, S> {
         }
     }
 
-    /// What `stack` offers: the next frame, from the fragment `tx` holds
-    fn next_frame(&mut self, tx: &Buffer, stack: &mut Stack) -> Result<Frame, LinkFault> {
+    /// What `stack` offers: the next frame from `source`, from the fragment `tx` holds
+    fn next_frame(
+        &mut self,
+        tx: &Buffer,
+        stack: &mut Stack,
+        source: EndpointAddress,
+    ) -> Result<Frame, LinkFault> {
         let destination = self.tx.destination();
         // every fragment the master sends starts with an application header, so none is empty,
         // which the formatter would send as a segment with no data
@@ -725,7 +732,7 @@ impl<A: MasterApplication, S: Completions> Sending<A, S> {
             },
             None => Outbound::LinkStatusRequest { destination },
         };
-        stack.offer(&mut self.frames, outbound)
+        stack.offer(&mut self.frames, source, outbound)
     }
 }
 

@@ -15,9 +15,10 @@ use crate::app::parse::parser::{HeaderCollection, ParsedFragment};
 use crate::driver::PhysAddr;
 use crate::link::constant::LINK_HEADER_LENGTH;
 use crate::link::header::{
-    AnyAddress, BroadcastConfirmMode, ControlField, FrameInfo, FrameType, Header as LinkHeader,
+    AnyAddress, BroadcastConfirmMode, ControlField, Destination, FrameInfo, FrameType,
+    Header as LinkHeader,
 };
-use crate::link::layer::Layer;
+use crate::link::layer::{Layer, Local};
 use crate::link::parser::{FramePayload, LinkIdentity, Parser};
 use crate::link::reader::{Reader, Step};
 use crate::link::{EndpointAddress, LinkConfig, LinkErrorMode, LinkReadMode, LinkRole};
@@ -214,26 +215,40 @@ fn process_link_header(layer: &mut Layer, header: LinkHeader, addr: PhysAddr) ->
     }
 }
 
-/// a link layer configured from the input, given frame headers from the input
+/// Zero to three local addresses, as many as the low bits of `count` say, each three bytes of
+/// `data`: an address and whether it answers the self address. Returns them and the rest of `data`
+fn locals(count: u8, mut data: &[u8]) -> (Vec<Local>, &[u8]) {
+    let mut locals = Vec::new();
+    for _ in 0..count % 4 {
+        let [address_0, address_1, flags, rest @ ..] = data else {
+            break;
+        };
+        locals.push(Local {
+            address: EndpointAddress::raw(u16::from_le_bytes([*address_0, *address_1])),
+            self_address: flags & 0x01 != 0,
+        });
+        data = rest;
+    }
+    (locals, data)
+}
+
+/// a link layer configured from the input, with zero to three local addresses, given frame
+/// headers from the input
 fn link_headers(data: &[u8]) {
-    let [config, local_0, local_1, headers @ ..] = data else {
+    let [config, rest @ ..] = data else {
         return;
     };
-    let mut data = headers;
+    let (locals, mut data) = locals(config >> 2, rest);
     let role = if config & 0x01 == 0 {
         LinkRole::Master
-    } else if config & 0x02 == 0 {
-        LinkRole::Outstation {
-            self_address: false,
-        }
     } else {
-        LinkRole::Outstation { self_address: true }
+        LinkRole::Outstation
     };
     let mut layer = Layer::new(
         LinkConfig::stream(LinkErrorMode::Discard),
         2048,
         role,
-        EndpointAddress::raw(u16::from_le_bytes([*local_0, *local_1])),
+        &locals,
     );
     while let [control, dest_0, dest_1, source_0, source_1, flags, rest @ ..] = data {
         let header = LinkHeader::new(
@@ -360,12 +375,13 @@ fn receive_side(receiver: &mut Receiver, read: &Read) -> bool {
     }
 }
 
-/// a master's or outstation's receive side configured from the input, given reads from the input,
-/// each with an independent count
+/// a master's or outstation's receive side configured from the input, with zero to three local
+/// addresses, given reads from the input, each with an independent count
 fn receive_side_steps(data: &[u8]) {
-    let [config, size, local_0, local_1, rest @ ..] = data else {
+    let [config, size, count, rest @ ..] = data else {
         return;
     };
+    let (locals, rest) = locals(*count, rest);
     let datagram_socket = config & 0x04 != 0;
     let receive = if datagram_socket {
         let read_mode = if config & 0x02 == 0 {
@@ -380,14 +396,12 @@ fn receive_side_steps(data: &[u8]) {
     let role = if config & 0x08 == 0 {
         LinkRole::Master
     } else {
-        LinkRole::Outstation {
-            self_address: config & 0x10 != 0,
-        }
+        LinkRole::Outstation
     };
     let mut receiver = Receiver::new(
         receive,
         role,
-        EndpointAddress::raw(u16::from_le_bytes([*local_0, *local_1])),
+        &locals,
         usize::from(*size).saturating_mul(16),
     );
     for read in reads(rest, datagram_socket) {
@@ -407,23 +421,23 @@ fn link_identity(data: &[u8]) {
     }
 }
 
-/// segments cut from the input, each with a source, broadcast mode and physical address from
-/// the input
+/// segments cut from the input, each with a source, destination and physical address from the
+/// input
 fn segments(mut data: &[u8]) {
     let mut assembler = Assembler::new(black_box(2048));
     while let [length, source, flags, rest @ ..] = data {
         let (segment, next) = rest
             .split_at_checked(usize::from(*length).min(rest.len()))
             .unwrap_or((rest, &[]));
-        let broadcast = match flags % 4 {
-            0 => Some(BroadcastConfirmMode::Optional),
-            1 => Some(BroadcastConfirmMode::Mandatory),
-            2 => Some(BroadcastConfirmMode::NotRequired),
-            _ => None,
+        let destination = match flags % 4 {
+            0 => Destination::Broadcast(BroadcastConfirmMode::Optional),
+            1 => Destination::Broadcast(BroadcastConfirmMode::Mandatory),
+            2 => Destination::Broadcast(BroadcastConfirmMode::NotRequired),
+            _ => Destination::Station(EndpointAddress::raw(u16::from(flags >> 4))),
         };
         let info = FrameInfo::new(
             EndpointAddress::raw(u16::from(*source)),
-            broadcast,
+            destination,
             FrameType::Data,
             phys_addr(*flags),
         );

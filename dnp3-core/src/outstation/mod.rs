@@ -6,6 +6,7 @@
 
 pub use config::*;
 pub use session::*;
+pub use setup::*;
 pub use traits::*;
 
 /// database API to add/remove/update values
@@ -17,6 +18,7 @@ pub(crate) mod control;
 /// the diagnostics of a READ
 pub(crate) mod read_log;
 pub(crate) mod session;
+mod setup;
 /// the headers each function supports
 pub(crate) mod target;
 mod traits;

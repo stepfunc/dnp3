@@ -7,8 +7,8 @@
 use std::time::Duration;
 
 use crate::app::measurement::{BinaryInput, Flags, Time};
-use crate::decode::DecodeLevel;
 use crate::outstation::database::{Add, BinaryInputConfig, EventClass, Update, UpdateOptions};
+use crate::outstation::OutstationChannelConfig;
 use crate::util::test_support::watchdog;
 
 use super::harness::*;
@@ -28,9 +28,9 @@ const BINARY_0_UNSOLICITED_SEQ_1: &[u8] = &[
 #[tokio::test(start_paused = true)]
 async fn outstation_without_keep_alive_sends_an_unsolicited_response_after_a_long_idle() {
     watchdog(async {
-        let mut harness = LinkHarness::new(
-            config().unsolicited(true).keep_alive(None),
-            DecodeLevel::nothing(),
+        let mut harness = LinkHarness::with_channel(
+            OutstationChannelConfig::default().keep_alive(None),
+            config().unsolicited(true),
         );
         harness.expect_response(NULL_UNSOLICITED_SEQ_0).await;
         harness.check_events(&[Event::EnterUnsolicitedConfirmWait(0)]);

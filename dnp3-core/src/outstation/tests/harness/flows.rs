@@ -11,12 +11,12 @@ use core::time::Duration;
 use crate::app::measurement::{BinaryInput, Flags, Time};
 use crate::app::Period;
 use crate::link::EndpointAddress;
-use crate::outstation::config::OutstationConfig;
+use crate::outstation::config::{ChannelConfig, OutstationConfig};
 use crate::outstation::database::{
     Add, BinaryInputConfig, Database, DatabaseConfig, EventBufferConfig, EventClass, Update,
     UpdateOptions,
 };
-use crate::outstation::tests::harness::Remaining;
+use crate::outstation::tests::harness::{ChannelOfOne, Remaining};
 use crate::outstation::{ClassCount, PointType};
 
 /// The library's default configuration of the harness outstation
@@ -43,18 +43,22 @@ pub(crate) fn default_database() -> DatabaseConfig {
 }
 
 /// `config` without link status requests, which would break silences and the model's timeline
-pub(crate) fn without_keep_alive(mut config: OutstationConfig) -> OutstationConfig {
-    config.keep_alive = None;
-    config
+/// `config` on a channel that sends no keep-alives
+pub(crate) fn without_keep_alive(config: OutstationConfig) -> ChannelOfOne {
+    ChannelOfOne {
+        channel: ChannelConfig::default().keep_alive(None),
+        outstation: config,
+    }
 }
 
-/// `config` with a link status request after `period` without link activity
-pub(crate) fn with_keep_alive(mut config: OutstationConfig, period: Duration) -> OutstationConfig {
-    config.keep_alive = Some(Period::saturating(period));
-    config
+/// `config` on a channel that sends a keep-alive after `period` without a message from the master
+pub(crate) fn with_keep_alive(config: OutstationConfig, period: Duration) -> ChannelOfOne {
+    ChannelOfOne {
+        channel: ChannelConfig::default().keep_alive(Some(Period::saturating(period))),
+        outstation: config,
+    }
 }
 
-/// class 1 binary input 0, updated to true with an event
 pub(crate) fn add_binary_event(db: &mut Database) {
     db.add(0, Some(EventClass::Class1), BinaryInputConfig::default());
     db.update(

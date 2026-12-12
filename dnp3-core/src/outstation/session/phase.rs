@@ -19,9 +19,9 @@ use crate::fmt::{Instrument, Span};
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::BroadcastAction;
 use crate::outstation::traits::OutstationApplication;
-use crate::transport::reader::{Receiver, Stack};
+use crate::transport::reader::Stack;
 use crate::transport::writer::Transmission;
-use crate::transport::{FragmentAddr, Outbound};
+use crate::transport::{Fragment, FragmentAddr, Outbound};
 use crate::util::clock::MonotonicTime;
 
 /// Encapsulated outstation application-layer phase state machine.
@@ -59,86 +59,112 @@ impl Phase {
         }
     }
 
-    /// Have `stack` process the frames read so far, then run timers and staged output, and have
-    /// `stack` offer the next span of what is staged.
-    ///
-    /// The frames go first while waiting, before any timer runs, so a confirm that was read in
-    /// time isn't lost to a timeout noticed by a poll that comes late. A staged transmission goes
-    /// before them. A phase left in flight by a dropped `input` is recovered before either, so
-    /// what was read with the input it dropped isn't left behind.
+    /// Recover a phase that a dropped `input` left in flight, then have `stack` offer the next
+    /// span of the transmission staged, if any, from the station of `ctx`.
     ///
     /// A returned [`PollOutcome::Transmit`] leaves its transmission staged, until
     /// [`Self::written`] commits the post-send phase once its last span is written. Until then,
-    /// the next `poll` offers the same transmission from where it got, unless [`Self::reset`]
-    /// discards it first.
-    pub(super) fn poll<A: OutstationApplication, D: DatabaseAccess>(
+    /// this offers the same transmission from where it got, unless [`Self::reset`] discards it
+    /// first. Returns `None` once the phase is waiting.
+    pub(super) fn offer_staged<A: OutstationApplication, D: DatabaseAccess>(
         &mut self,
         slots: &mut Slots,
         stack: &mut Stack,
         ctx: &mut SessionContext<A, D>,
-    ) -> PollOutcome {
+    ) -> Option<PollOutcome> {
         let active = self.begin(slots, ctx);
-        if let Active::Waiting(_) = active {
-            if let Some(outcome) = PollOutcome::received(stack) {
-                self.state = active.into();
-                return outcome;
-            }
-        }
-        let waiting = match active.on_poll(slots, ctx) {
-            Active::Waiting(waiting) => waiting,
-            Active::Staged(mut staged) => {
-                let offered = match staged.kind.outbound(slots, ctx.destination) {
-                    Some(outbound) => stack
-                        .offer(&mut staged.frames, outbound)
-                        .inspect_err(|err| {
-                            error!("unable to format staged transmission: {err}");
-                        })
-                        .ok(),
-                    None => {
-                        error!("staged response missing from slot");
-                        None
-                    }
-                };
-                if let Some(frame) = offered {
-                    self.state = State::Staged(staged);
-                    return PollOutcome::Transmit(frame);
-                }
-                // unreachable: a staged response is in its slot, and a frame of it fits the
-                // formatter's buffer. The transmission is dropped, and the frames that `stack`
-                // wasn't asked to process while it was staged go before the wait
-                let waiting = staged.kind.unstage();
-                if let Some(outcome) = PollOutcome::received(stack) {
-                    self.state = State::Waiting(waiting);
-                    return outcome;
-                }
-                waiting
-            }
-        };
-        let outcome = PollOutcome::Wait(waiting.deadline(ctx.state.unsolicited, ctx.keep_alive));
-        self.state = State::Waiting(waiting);
-        outcome
+        self.offer(active, slots, stack, ctx)
     }
 
-    /// Process the fragment or link-layer message `receiver` has ready, if any, leaving `self` in
-    /// [`State::InFlight`] while awaiting callbacks. It's taken when the future is first polled.
+    /// Run the timers and idle work of a waiting phase, with the channel's `keep_alive`, and have
+    /// `stack` offer the first span of what that stages, as [`Self::offer_staged`] offers the
+    /// next. Returns `None` when nothing is staged.
+    ///
+    /// The channel has its stack process the frames read so far before this runs, so a confirm
+    /// that was read in time isn't lost to a timeout noticed by a poll that comes late.
+    pub(super) fn run_timers<A: OutstationApplication, D: DatabaseAccess>(
+        &mut self,
+        slots: &mut Slots,
+        stack: &mut Stack,
+        ctx: &mut SessionContext<A, D>,
+        keep_alive: &KeepAlive,
+    ) -> Option<PollOutcome> {
+        let active = self.begin(slots, ctx).on_poll(slots, ctx, keep_alive);
+        self.offer(active, slots, stack, ctx)
+    }
+
+    /// The next timer deadline of a waiting phase, with the channel's `keep_alive`
+    pub(super) fn deadline<A: OutstationApplication, D: DatabaseAccess>(
+        &self,
+        ctx: &SessionContext<A, D>,
+        keep_alive: &KeepAlive,
+    ) -> Option<MonotonicTime> {
+        match &self.state {
+            State::Waiting(waiting) => waiting.deadline(ctx, keep_alive),
+            State::Staged(_) | State::InFlight => None,
+        }
+    }
+
+    /// Put back the phase `active` if it's waiting; otherwise have `stack` offer the next span of
+    /// its transmission, keeping it staged, or drop it and wait if it can't be formatted
+    fn offer<A: OutstationApplication, D: DatabaseAccess>(
+        &mut self,
+        active: Active,
+        slots: &Slots,
+        stack: &mut Stack,
+        ctx: &SessionContext<A, D>,
+    ) -> Option<PollOutcome> {
+        let mut staged = match active {
+            Active::Waiting(waiting) => {
+                self.state = State::Waiting(waiting);
+                return None;
+            }
+            Active::Staged(staged) => staged,
+        };
+        let offered = match staged.kind.outbound(slots, ctx.destination) {
+            Some(outbound) => stack
+                .offer(&mut staged.frames, ctx.config.address, outbound)
+                .inspect_err(|err| {
+                    error!("unable to format staged transmission: {err}");
+                })
+                .ok(),
+            None => {
+                error!("staged response missing from slot");
+                None
+            }
+        };
+        match offered {
+            Some(frame) => {
+                self.state = State::Staged(staged);
+                Some(PollOutcome::Transmit(frame))
+            }
+            // unreachable: a staged response is in its slot, and a frame of it fits the
+            // formatter's buffer. The transmission is dropped
+            None => {
+                self.state = State::Waiting(staged.kind.unstage());
+                None
+            }
+        }
+    }
+
+    /// Process `fragment`, a request or confirm for the station of `ctx`, leaving `self` in
+    /// [`State::InFlight`] while awaiting callbacks. A fragment from the master restarts the
+    /// channel's `keep_alive`.
     ///
     /// Input arrives only while waiting, so a processed input stages whatever answers it, and an
-    /// ignored one leaves the phase waiting. The future logs in `span`, the span of the confirm
-    /// awaited, if any.
+    /// ignored one leaves the phase waiting. The future logs in `span`, the station's span.
     pub(super) fn input<'a, A: OutstationApplication, D: DatabaseAccess>(
         &'a mut self,
         slots: &'a mut Slots,
         ctx: &'a mut SessionContext<A, D>,
-        receiver: &'a mut Receiver,
+        keep_alive: &'a mut KeepAlive,
+        fragment: Fragment<'a>,
         app_decode_level: AppDecodeLevel,
         span: Span,
     ) -> impl Future<Output = ()> + 'a {
         async move {
-            let Some(input) = receiver.pop() else {
-                return;
-            };
             let waiting = self.begin(slots, ctx).into_waiting();
-            let next = match ctx.receive(input, app_decode_level) {
+            let next = match ctx.receive(fragment, keep_alive, app_decode_level) {
                 Some(intake) => Active::on_input(waiting, slots, ctx, intake).await,
                 None => Active::Waiting(waiting),
             };
@@ -147,12 +173,14 @@ impl Phase {
         .instrument(span)
     }
 
-    /// The span [`Self::poll`] returned was written at `now`. Returns true while the transmission
-    /// continues; after its last span, commits the post-send transition. The phase stays staged
-    /// until then.
+    /// The span [`Self::offer_staged`] or [`Self::run_timers`] offered was written at `now`.
+    /// Returns true while the transmission continues; after its last span, commits the post-send
+    /// transition, which restarts the channel's `keep_alive` after a link status request. The
+    /// phase stays staged until then.
     pub(super) fn written<A: OutstationApplication, D: DatabaseAccess>(
         &mut self,
         ctx: &mut SessionContext<A, D>,
+        keep_alive: &mut KeepAlive,
         now: MonotonicTime,
     ) -> bool {
         let State::Staged(staged) = &mut self.state else {
@@ -164,7 +192,7 @@ impl Phase {
         }
         let kind = staged.kind;
         ctx.enter(now);
-        self.state = State::Waiting(kind.on_sent(ctx));
+        self.state = State::Waiting(kind.on_sent(ctx, keep_alive));
         false
     }
 
@@ -255,6 +283,7 @@ impl StagedState {
     fn on_sent<A: OutstationApplication, D: DatabaseAccess>(
         self,
         ctx: &mut SessionContext<A, D>,
+        keep_alive: &mut KeepAlive,
     ) -> Waiting {
         let confirm_deadline = ctx.deadline(ctx.config.confirm_timeout.into());
         match self {
@@ -278,7 +307,7 @@ impl StagedState {
                 })
             }
             Self::Idle(IdleTx::LinkStatus) => {
-                ctx.keep_alive.on_activity(ctx.now);
+                keep_alive.on_activity(ctx.now);
                 Waiting::Idle
             }
             Self::Idle(IdleTx::Solicited(SolTx { awaits: None, .. }) | IdleTx::Transient(_)) => {
@@ -346,6 +375,7 @@ impl Active {
         self,
         slots: &mut Slots,
         ctx: &mut SessionContext<A, D>,
+        keep_alive: &KeepAlive,
     ) -> Self {
         let waiting = match self {
             Self::Staged(staged) => return Self::Staged(staged),
@@ -361,17 +391,17 @@ impl Active {
                     .on_solicited_confirm_timeout(wait.series.ecsn);
                 warn!("confirm timeout");
                 ctx.db.with_database(|db| db.reset());
-                Self::idle_poll(slots, ctx)
+                Self::idle_poll(slots, ctx, keep_alive)
             }
 
             Waiting::UnsolConfirmWait(wait) => {
                 if !ctx.has_reached(wait.deadline) {
                     return Self::unsol_wait(wait);
                 }
-                Self::unsol_confirm_timeout(wait, slots, ctx)
+                Self::unsol_confirm_timeout(wait, slots, ctx, keep_alive)
             }
 
-            Waiting::Idle => Self::idle_poll(slots, ctx),
+            Waiting::Idle => Self::idle_poll(slots, ctx, keep_alive),
         }
     }
 
@@ -399,9 +429,12 @@ impl Active {
         }
     }
 
+    /// The idle work, where only the station the channel's `keep_alive` names sends link status
+    /// requests
     fn idle_poll<A: OutstationApplication, D: DatabaseAccess>(
         slots: &mut Slots,
         ctx: &mut SessionContext<A, D>,
+        keep_alive: &KeepAlive,
     ) -> Self {
         // Priority order in Idle: deferred READ -> keep-alive -> unsolicited.
         // Keep-alive runs before unsolicited so an unconfirmed NULL unsolicited loop cannot starve
@@ -410,7 +443,7 @@ impl Active {
             return Self::stage_idle(IdleTx::Solicited(sol));
         }
 
-        if ctx.keep_alive.is_due(ctx.now) {
+        if keep_alive.is_due(ctx.config.address, ctx.now) {
             return Self::stage_idle(IdleTx::LinkStatus);
         }
 
@@ -427,6 +460,7 @@ impl Active {
         wait: UnsolConfirmWait,
         slots: &mut Slots,
         ctx: &mut SessionContext<A, D>,
+        keep_alive: &KeepAlive,
     ) -> Self {
         match wait.kind {
             UnsolicitedWaitKind::Null => {
@@ -434,7 +468,7 @@ impl Active {
                     .on_unsolicited_confirm_timeout(wait.seq, false);
                 ctx.db.with_database(|db| db.reset());
                 ctx.state.unsolicited = UnsolicitedState::NullRequired;
-                Self::idle_poll(slots, ctx)
+                Self::idle_poll(slots, ctx, keep_alive)
             }
             UnsolicitedWaitKind::Events { mut retries } => {
                 let retry = !ctx.state.deferred_read.is_set() && retries.decrement();
@@ -452,7 +486,7 @@ impl Active {
                 ctx.state.unsolicited = UnsolicitedState::Ready {
                     retry_at: Some(ctx.new_unsolicited_retry_deadline()),
                 };
-                Self::idle_poll(slots, ctx)
+                Self::idle_poll(slots, ctx, keep_alive)
             }
         }
     }
@@ -699,21 +733,22 @@ impl Waiting {
         }
     }
 
-    /// Next timer deadline relevant while waiting.
-    fn deadline(
+    /// Next timer deadline relevant while waiting, with the channel's `keep_alive`, whose
+    /// deadline counts only for the station it names
+    fn deadline<A: OutstationApplication, D: DatabaseAccess>(
         &self,
-        unsolicited: UnsolicitedState,
-        keep_alive: KeepAlive,
+        ctx: &SessionContext<A, D>,
+        keep_alive: &KeepAlive,
     ) -> Option<MonotonicTime> {
         match *self {
             Self::SolConfirmWait(wait) => Some(wait.deadline),
             Self::UnsolConfirmWait(wait) => Some(wait.deadline),
             Self::Idle => {
-                let unsol = match unsolicited {
+                let unsol = match ctx.state.unsolicited {
                     UnsolicitedState::Ready { retry_at } => retry_at,
                     UnsolicitedState::Disabled | UnsolicitedState::NullRequired => None,
                 };
-                match (unsol, keep_alive.next_deadline()) {
+                match (unsol, keep_alive.next_deadline(ctx.config.address)) {
                     (Some(a), Some(b)) => Some(a.min(b)),
                     (a, b) => a.or(b),
                 }

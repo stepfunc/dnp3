@@ -157,11 +157,11 @@
 //!
 //! - Never race the future. Once it has started, dropping it loses the input and cuts the
 //!   callbacks off: a master drops the task in progress without reporting it, and an outstation
-//!   resets the session's protocol state at its next poll. A request to stop waits until the
-//!   future finishes.
+//!   whose callback was cut off resets the session's protocol state at the next poll. A request
+//!   to stop waits until the future finishes.
 //! - The core takes the time when `handle` is called, not when the future is first polled.
 //! - The future borrows the core, so nothing is read or written and no timer runs until the
-//!   callbacks return. Keep them short.
+//!   callbacks return, for any of the outstations of a channel. Keep them short.
 //! - On an async executor a callback can wait. On a blocking thread or bare metal, where no
 //!   callback waits, the future is ready the first time it's polled: poll it once with a waker
 //!   that does nothing, as the examples do, and treat a pending future as a bug.
@@ -254,8 +254,8 @@
 //! **Beginning.** [`Master::begin_session`] and [`Outstation::begin_session`] start the
 //! connection over: nothing is received yet, no reply is owed, and the transport sequence starts
 //! again. A master runs each association's startup sequence again. Pass `None` to either, unless
-//! you need what the argument offers. An outstation's names the master this session answers, if
-//! it isn't the configured one. A master's is the [`LinkIdentity`] of a connection that a server
+//! you need what the argument offers. An outstation's names the master every outstation of the
+//! channel answers in this session, if it isn't each one's configured master. A master's is the [`LinkIdentity`] of a connection that a server
 //! accepted and identified by the first link header it received, which the session then
 //! processes as if it had read it.
 //!
@@ -273,25 +273,25 @@
 //! - [`EndReason::Shutdown`]: your application is stopping. Dropping the session without calling
 //!   `end`, as when the future of an I/O loop is dropped, also ends it this way.
 //!
-//! **Ending an outstation's session.** Drop the [`outstation::Session`]. The outstation has
-//! nothing to report, so it takes no reason.
+//! **Ending an outstation's session.** Drop the [`outstation::Session`]. The outstation channel
+//! has nothing to report, so it takes no reason.
 //!
 //! **What a session's end forgets.** What belongs to the connection: the bytes read and the
 //! reply owed to them, a transmission that was staged, even one whose bytes weren't all written,
 //! and the transport sequence. A master also forgets how far each association's startup had got.
-//! An outstation also forgets the last request, which it would have recognized if repeated, a
-//! select that awaited its operate, and a read it had deferred.
+//! Each outstation of a channel also forgets the last request, which it would have recognized if
+//! repeated, a select that awaited its operate, and a read it had deferred.
 //!
 //! **What survives.** The rest, which belongs to the peer and not to the connection:
 //!
 //! - A master keeps its associations and their polls, whose deadlines and demands carry over to
 //!   the next session, and its decode level.
-//! - An outstation keeps its database and its decode level. It also keeps the unsolicited
-//!   classes its master enabled, whether its first, empty unsolicited response was confirmed,
-//!   its unsolicited sequence number, the restart indication until a master clears it, and its
-//!   keep-alive timer. So a new session can begin with an unsolicited response for classes that
-//!   were enabled in the one before.
-//! - Ending an outstation's session re-arms its database. Events that were sent but not
+//! - Each outstation keeps its database. It also keeps the unsolicited classes its master
+//!   enabled, whether its first, empty unsolicited response was confirmed, its unsolicited
+//!   sequence number, and the restart indication until a master clears it. So a new session can
+//!   begin with an unsolicited response for classes that were enabled in the one before. The
+//!   channel keeps its decode level and its keep-alive timer.
+//! - Ending an outstation channel's session re-arms every database. Events that were sent but not
 //!   confirmed can be sent again: by a read that asks for them, or by unsolicited reporting if
 //!   their class is enabled.
 //!
@@ -312,9 +312,9 @@
 //!   [`Master::refusal`] gives the error to complete it with.
 //! - **A master's associations and polls** are added, removed and demanded through
 //!   [`Session::manage`] during a session and [`Master::manage`] between sessions.
-//! - **An outstation's database** is reached through [`outstation::Session::manage`] during a
-//!   session and [`Outstation::manage`] between sessions, or shared with the application through
-//!   your own [`DatabaseAccess`]. The outstation sees a change at its next poll, and isn't told
+//! - **An outstation's database** is reached by its address through
+//!   [`outstation::Session::manage`] during a session and [`Outstation::manage`] between
+//!   sessions, or shared with the application through your own [`DatabaseAccess`]. The outstation sees a change at its next poll, and isn't told
 //!   of one: when the application changes the database, end the wait and poll, so new events go
 //!   out.
 //! - **The decode level** of either role, which says how much of what is sent and received is

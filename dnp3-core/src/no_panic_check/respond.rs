@@ -69,6 +69,7 @@ use crate::app::parse::parser::{HeaderCollection, ParsedFragment};
 use crate::app::EventClasses;
 use crate::app::{Iin2, QualifierCode, Sequence, Variation};
 use crate::driver::PhysAddr;
+use crate::link::header::Destination;
 use crate::link::EndpointAddress;
 use crate::outstation::database::details::attrs::{write_attr_list, write_attribute};
 use crate::outstation::database::details::budget::{OverBudget, Pool, WorkBudget};
@@ -645,7 +646,10 @@ fn fragment_info(source: &mut Source) -> FragmentInfo {
         link: EndpointAddress::raw(source.u16()),
         phys: PhysAddr::NONE,
     };
-    FragmentInfo::new(addr, None)
+    FragmentInfo::new(
+        addr,
+        Destination::Station(EndpointAddress::raw(source.u16())),
+    )
 }
 
 fn event_buffer_config(source: &mut Source) -> EventBufferConfig {

@@ -19,7 +19,7 @@ use crate::master::{
     FileAction, FileError, FileReader, MasterApplication, MasterBuilder, MasterChannel,
     MasterChannelConfig, MasterConfig, NoReader, ReadHandler,
 };
-use crate::outstation::{OutstationConfig, OutstationHandle};
+use crate::outstation::{OutstationChannel, OutstationConfig};
 use crate::phys::{PhysAddr, PhysLayer, PhysSettings, DEFAULT_WRITE_TIMEOUT};
 use crate::tcp::client::BLACK_HOLE;
 #[cfg(feature = "enable-tls")]
@@ -122,10 +122,10 @@ fn outstation_config() -> OutstationConfig {
 }
 
 /// Spawn a disabled outstation with handlers that do nothing on `client`
-fn spawn_outstation_on(client: TcpClient) -> OutstationHandle {
-    let (handle, task) = outstation_builder(outstation_config()).tcp_client(client);
-    spawn_null_outstation(task);
-    handle
+fn spawn_outstation_on(client: TcpClient) -> OutstationChannel {
+    let (builder, channel, _) = outstation_builder(outstation_config());
+    spawn_null_outstation(builder.tcp_client(client));
+    channel
 }
 
 /// The application of the masters spawned here, whose file reads report how they're aborted
@@ -368,7 +368,7 @@ mod tls {
     }
 
     /// Spawn an outstation TLS client that reports its states
-    fn spawn_tls_outstation(endpoints: EndpointList) -> (OutstationHandle, Timeline<ClientState>) {
+    fn spawn_tls_outstation(endpoints: EndpointList) -> (OutstationChannel, Timeline<ClientState>) {
         let (listener, timeline) = Timeline::new();
         let handle = spawn_outstation_on(
             TcpClient::new(endpoints.connect_strategy(strategy()))

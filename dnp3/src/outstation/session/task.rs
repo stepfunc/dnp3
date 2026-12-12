@@ -8,15 +8,17 @@ use std::future::Future;
 use std::sync::Arc;
 
 use dnp3_core::outstation::database::Database;
-use dnp3_core::outstation::{Outstation, OutstationTransport};
+use dnp3_core::outstation::{Outstation, OutstationSetup, OutstationTransport};
 use tokio::sync::Notify;
 
 use super::driver::Driver;
-use crate::app::Timeout;
 use crate::decode::DecodeLevel;
 use crate::link::EndpointAddress;
 use crate::outstation::database::{DatabaseHandle, SilentDatabase};
-use crate::outstation::{OutstationApplication, OutstationConfig, OutstationHandle};
+use crate::outstation::{
+    OutstationApplication, OutstationChannel, OutstationChannelConfig, OutstationConfig,
+    OutstationError,
+};
 use crate::phys::{PhysLayer, PhysSettings};
 use crate::util::channel::RequestReceiver;
 use crate::util::clock::TokioClock;
@@ -28,71 +30,72 @@ pub(super) type Core<A> = Outstation<A, SilentDatabase>;
 /// A session of the core the driver runs
 pub(super) type Session<'a, A> = dnp3_core::outstation::Session<'a, A, SilentDatabase>;
 
-/// Thin Tokio driver wiring [`Outstation`] to a [`PhysLayer`] and [`DatabaseHandle`].
+/// Thin Tokio driver wiring [`Outstation`] to a [`PhysLayer`] and the databases of its outstations
 pub(crate) struct OutstationTask<A: OutstationApplication> {
     core: Core<A>,
     driver: Driver,
 }
 
-/// What an outstation session is made from, apart from its transport and handlers: the user's
-/// configuration and database, the queue its handle sends to, its decode level and its write
-/// timeout
-pub(crate) struct OutstationSetup {
-    config: OutstationConfig,
-    /// The session's access to the database the handles share
-    database: SilentDatabase,
-    /// Notified of the changes made through the outstation's database handles
+/// What an outstation channel's task is built from: its settings, its outstations, the
+/// notification that every database of the channel shares, and the queue its handles send to
+pub(crate) struct ChannelSetup<A: OutstationApplication> {
+    config: OutstationChannelConfig,
+    outstations: OutstationSetup<A, SilentDatabase>,
+    /// notified of the changes made through the handles of every database of the channel
     database_changes: Arc<Notify>,
     messages: RequestReceiver<DecodeLevel>,
-    decode_level: DecodeLevel,
-    write_timeout: Timeout,
 }
 
-impl OutstationSetup {
-    /// The setup of an outstation with the database of `database`, and the handle that controls it
-    pub(crate) fn new(
-        config: OutstationConfig,
-        database: Database,
-        decode_level: DecodeLevel,
-        write_timeout: Timeout,
-    ) -> (Self, OutstationHandle) {
-        let handle = DatabaseHandle::new(database);
-        let (database, database_changes) = handle.parts();
-        let (handle, messages) = OutstationHandle::create(handle);
+impl<A: OutstationApplication> ChannelSetup<A> {
+    /// The setup of a channel with `config`'s settings and no outstations yet, and the handle that
+    /// controls it
+    pub(crate) fn new(config: OutstationChannelConfig) -> (Self, OutstationChannel) {
+        let (channel, messages) = OutstationChannel::create();
         let setup = Self {
             config,
-            database,
-            database_changes,
+            outstations: OutstationSetup::new(),
+            database_changes: Arc::new(Notify::new()),
             messages,
-            decode_level,
-            write_timeout,
         };
-        (setup, handle)
+        (setup, channel)
     }
 
-    /// The outstation's configuration
-    pub(crate) fn config(&self) -> &OutstationConfig {
+    /// The channel's settings
+    pub(crate) fn config(&self) -> &OutstationChannelConfig {
         &self.config
     }
 
-    /// The task that runs the outstation with `application`, reaching its master over `transport`
-    pub(crate) fn into_task<A: OutstationApplication>(
-        self,
-        transport: OutstationTransport,
-        application: A,
-    ) -> OutstationTask<A> {
+    /// Add the outstation `config` describes, over `database`, with the application that
+    /// `application` builds from the handle to that database, and return the handle
+    ///
+    /// Fails if the channel already has an outstation with the same address.
+    pub(crate) fn add_outstation<F: FnOnce(&DatabaseHandle) -> A>(
+        &mut self,
+        config: OutstationConfig,
+        database: Database,
+        application: F,
+    ) -> Result<DatabaseHandle, OutstationError> {
+        let handle = DatabaseHandle::with_notify(database, self.database_changes.clone());
+        let application = application(&handle);
+        self.outstations
+            .add_outstation(config, handle.silent(), application)?;
+        Ok(handle)
+    }
+
+    /// The task that runs the channel, reaching its master over `transport`
+    pub(crate) fn into_task(self, transport: OutstationTransport) -> OutstationTask<A> {
         let clock = TokioClock::new();
         let mut core = Outstation::new(
-            &self.config,
+            &self.config.channel,
+            self.outstations,
             transport,
-            self.database,
-            application,
             clock.now(),
         );
-        core.manage().set_decode_level(self.decode_level.core());
+        core.manage()
+            .set_decode_level(self.config.decode_level.core());
         let phys = PhysSettings {
-            level: self.decode_level.physical,
-            write_timeout: self.write_timeout,
+            level: self.config.decode_level.physical,
+            write_timeout: self.config.write_timeout,
         };
         let driver = Driver::new(clock, self.database_changes, self.messages, phys);
         OutstationTask { core, driver }

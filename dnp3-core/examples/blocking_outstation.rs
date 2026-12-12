@@ -29,11 +29,12 @@ use dnp3_core::app::measurement::{AnalogInput, Flags, Time};
 use dnp3_core::driver::{Action, MonotonicTime, Now, PhysAddr, Read, Transmit};
 use dnp3_core::link::{EndpointAddress, LinkErrorMode};
 use dnp3_core::outstation::database::{
-    Add, AnalogInputConfig, Database, DatabaseAccess, DatabaseConfig, EventBufferConfig,
-    EventClass, Update, UpdateOptions,
+    Add, AnalogInputConfig, Database, DatabaseConfig, EventBufferConfig, EventClass, Update,
+    UpdateOptions,
 };
 use dnp3_core::outstation::{
-    Outstation, OutstationApplication, OutstationConfig, OutstationTransport, Session,
+    ChannelConfig, Outstation, OutstationApplication, OutstationConfig, OutstationSetup,
+    OutstationTransport,
 };
 
 /// The application: every callback has a default, which suits this example
@@ -50,20 +51,16 @@ const UPDATE_PERIOD: Duration = Duration::from_secs(1);
 
 fn main() -> Result<(), Box<dyn Error>> {
     // unsolicited responses let the master enable them, so a change goes out without a poll
-    let config = OutstationConfig::new(
-        EndpointAddress::try_new(1024)?,
-        EndpointAddress::try_new(1)?,
-    )
-    .unsolicited(true);
+    let address = EndpointAddress::try_new(1024)?;
+    let config = OutstationConfig::new(address, EndpointAddress::try_new(1)?).unsolicited(true);
     let mut database = Database::new(DatabaseConfig::new(EventBufferConfig::all_classes(100)));
     database.add(0, Some(EventClass::Class1), AnalogInputConfig::default());
 
     let clock = Clock::new();
     let mut outstation = Core::new(
-        &config,
+        &ChannelConfig::default(),
+        OutstationSetup::single(config, database, Application),
         OutstationTransport::stream(LinkErrorMode::Close),
-        database,
-        Application,
         clock.monotonic(),
     );
 
@@ -71,7 +68,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     loop {
         let (stream, peer) = listener.accept()?;
         println!("master connected from {peer}");
-        match run_session(&mut outstation, stream, &clock) {
+        match run_session(&mut outstation, address, stream, &clock) {
             Ok(()) => println!("master disconnected"),
             Err(err) => println!("session ended: {err}"),
         }
@@ -86,6 +83,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 /// nothing between two polls.
 fn run_session(
     outstation: &mut Core,
+    address: EndpointAddress,
     mut stream: TcpStream,
     clock: &Clock,
 ) -> Result<(), Box<dyn Error>> {
@@ -95,7 +93,9 @@ fn run_session(
         // this loop applies what its application wants between polls: here, a change to the
         // database, which the next poll sees. A loop that can be asked to stop can look here too,
         // or where it writes and reads
-        updates.apply_due(&mut session, clock.instant());
+        if let Some(database) = session.manage().database(address) {
+            updates.apply_due(database, clock.instant());
+        }
         match session.poll(clock.now()) {
             // a link-layer reply, or the frames of a response. This loop lets a write take as
             // long as it takes: a write that fails ends the session
@@ -182,16 +182,14 @@ impl Updates {
         }
     }
 
-    /// Change the value through `session`'s access to the database, if it's due at `now`
-    fn apply_due(&mut self, session: &mut Session<'_, Application, Database>, now: Instant) {
+    /// Change the value in `database`, if it's due at `now`
+    fn apply_due(&mut self, database: &mut Database, now: Instant) {
         if now < self.next {
             return;
         }
         self.value += 1.0;
         let measurement = AnalogInput::new(self.value, Flags::ONLINE, wall_time());
-        session.manage().with_database(|db| {
-            db.update(0, &measurement, UpdateOptions::default());
-        });
+        database.update(0, &measurement, UpdateOptions::default());
         self.next += UPDATE_PERIOD;
     }
 }

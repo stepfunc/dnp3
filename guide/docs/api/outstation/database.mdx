@@ -32,7 +32,7 @@ Structure any common update code to operate on the `Database` type and not depen
 
 ## Adding points
 
-Initialize points before the outstation exposes measurement data: add them through the `OutstationBuilder`'s `database` method, before the outstation starts. You can also add points to a running outstation in a `transaction`. Each measurement type has unique configuration:
+Initialize points before the outstation exposes measurement data: add them through the `OutstationBuilder`'s `database` method, before the outstation starts (in Rust, add them to the `Database` you pass to `add_outstation`). You can also add points to a running outstation in a `transaction`. Each measurement type has unique configuration:
 
 * An optional event class assignment for the point, which a master can change at runtime (see [saving what the master changes](./outstation_application.mdx#saving-what-the-master-changes))
 * Default static and event variations for the type
