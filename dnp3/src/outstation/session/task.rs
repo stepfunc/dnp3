@@ -65,6 +65,12 @@ impl<A: OutstationApplication> ChannelSetup<A> {
         &self.config
     }
 
+    /// The channel's settings, to change before the task is built, which is when they're read
+    #[cfg_attr(not(feature = "ffi"), expect(dead_code))]
+    pub(crate) fn config_mut(&mut self) -> &mut OutstationChannelConfig {
+        &mut self.config
+    }
+
     /// Add the outstation `config` describes, over `database`, with the application that
     /// `application` builds from the handle to that database, and return the handle
     ///

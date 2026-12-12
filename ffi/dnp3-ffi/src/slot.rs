@@ -55,6 +55,22 @@ impl<T> Slot<T> {
         Ok(())
     }
 
+    /// Apply `change` to the value, and return what it returns
+    ///
+    /// `change` runs with the value out of the instance, as in [`Self::update`], since dropping
+    /// what it refuses may call foreign code.
+    pub(crate) unsafe fn with<R, F: FnOnce(&mut T) -> R>(
+        instance: *mut Self,
+        change: F,
+    ) -> Result<R, ParamError> {
+        let mut value = Self::take_from(instance)?;
+        let result = change(&mut value);
+        if let Some(slot) = instance.as_mut() {
+            slot.0 = Some(value);
+        }
+        Ok(result)
+    }
+
     /// Take the value of a checked instance, leaving a shell
     ///
     /// Check every other argument of the call before taking, so a call that fails takes nothing.
