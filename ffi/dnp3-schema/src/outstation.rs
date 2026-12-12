@@ -1155,7 +1155,7 @@ fn define_outstation_application(
         .returns_nothing_by_default()?
         .end_callback()?
         // event cleared
-        .begin_callback("event_cleared", doc("Called when an event is cleared from the buffer due to master acknowledgement"))?
+        .begin_callback("event_cleared", doc("Called when an event is cleared from the buffer due to master acknowledgement").warning("This runs with the outstation's database locked: it must not call {class:outstation.transaction()} on the same outstation, which would block the channel and every outstation on it."))?
         .param("id", Primitive::U64, "Unique identifier previously assigned to the event by the database in an update method")?
         .returns_nothing_by_default()?
         .end_callback()?
