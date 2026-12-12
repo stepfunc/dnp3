@@ -761,6 +761,46 @@ fn every_task_fails_with_the_reason_its_session_ends() {
     }
 }
 
+// catches a session end that drops a task with more to request, whose response was handled while
+// its next request, or the confirm the response asked for before it, waits to be sent: its
+// requester would never hear how it ended. And one that fails it with another error than the
+// reason, or settles it as if its last response had arrived
+#[test]
+fn every_unfinished_task_fails_with_the_reason_its_session_ends_before_its_next_transmission() {
+    // the kinds whose first response leads to another request
+    const NEXT_REQUEST: [Kind; 3] = [
+        Kind::SelectBeforeOperate,
+        Kind::TimeSync,
+        Kind::ReadDirectory,
+    ];
+    let cases = NEXT_REQUEST
+        .into_iter()
+        .flat_map(|kind| [(kind, false), (kind, true)])
+        .chain([(Kind::Read, true)]);
+    for (kind, con) in cases {
+        named_case(format!("{kind:?} con: {con}"), || {
+            let mut owner = owner();
+            let mut started = start(&mut owner, kind);
+            let response = if kind.is_read() {
+                // a first fragment that isn't the last
+                read_fragment(Sequence::new(0), true, false, con)
+            } else {
+                let response = kind.first_response(&started.request);
+                if con {
+                    with_con(response)
+                } else {
+                    response
+                }
+            };
+            started.harness.process_response_without_running(&response);
+
+            started.harness.end_session(EndReason::Disabled);
+            started.expect_failure(TaskErrorDetail::Disabled);
+            started.harness.expect_nothing_sent();
+        });
+    }
+}
+
 // catches an automatic task, the DISABLE_UNSOLICITED that starts up the association or the
 // integrity poll after it, that isn't failed with the reason its session ends, or is reported as
 // another type
