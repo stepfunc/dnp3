@@ -19,10 +19,10 @@ connection gives you the channel's `OutstationChannel`, which enables, disables 
 ```mermaid
 flowchart LR
     config["Configuration"] --> builder
-    interfaces(["Your application"]):::user --> builder
+    app(["Your application"]):::user --> builder
     builder["OutstationBuilder"] -- "add outstation" --> handle["Outstation"]
     builder -- "start on a connection" --> channel["OutstationChannel"]
-    app(["Your application"]):::user -- "transactions" --> handle
+    app -- "transactions" --> handle
     handle --> db[("Database")]
     classDef user fill:#ffffff,stroke:#888888,stroke-dasharray:4 4,color:#333333
 ```

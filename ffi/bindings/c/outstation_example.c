@@ -776,6 +776,7 @@ dnp3_outstation_application_t get_outstation_application(void)
         .assign_class_range = &assign_class_range,
         .end_assign_class = &end_assign_class,
         .write_string_attr = &write_string_attr,
+        // ANCHOR: control_registration
         .select_g12v1 = &select_g12v1,
         .operate_g12v1 = &operate_g12v1,
         .select_g41v1 = &select_g41v1,
@@ -786,6 +787,7 @@ dnp3_outstation_application_t get_outstation_application(void)
         .operate_g41v3 = &operate_g41v3,
         .select_g41v4 = &select_g41v4,
         .operate_g41v4 = &operate_g41v4,
+        // ANCHOR_END: control_registration
         .on_destroy = &free,
         .ctx = application,
     };

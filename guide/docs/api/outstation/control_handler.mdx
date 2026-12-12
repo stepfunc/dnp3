@@ -82,7 +82,9 @@ values={[
 
 ```c
 {{#include ../ffi/bindings/c/outstation_example.c:control_handler}}
-// check error
+
+// the control callbacks in the initializer of the dnp3_outstation_application_t
+{{#include ../ffi/bindings/c/outstation_example.c:control_registration}}
 ```
 
 </TabItem>
@@ -90,7 +92,6 @@ values={[
 
 ```cpp
 {{#include ../ffi/bindings/c/outstation_example.cpp:control_handler}}
-// check error
 ```
 
 </TabItem>
