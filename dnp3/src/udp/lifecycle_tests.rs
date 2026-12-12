@@ -184,23 +184,16 @@ async fn master_shutdown_during_a_retry_wait_ends_the_task_at_once() {
 }
 
 fn spawn_outstation(local: SocketAddr, remote: SocketAddr) -> OutstationChannel {
-    spawn_outstation_with(
-        UdpSocketMode::OneToMany,
-        outstation_config(1024, 1),
-        local,
-        remote,
-    )
+    let udp_config = OutstationUdpConfig::new(local, remote)
+        .socket_mode(UdpSocketMode::OneToMany)
+        .retry(RetryStrategy::new(secs(2), secs(3)));
+    spawn_outstation_with(outstation_config(1024, 1), udp_config)
 }
 
 fn spawn_outstation_with(
-    socket_mode: UdpSocketMode,
     config: OutstationConfig,
-    local: SocketAddr,
-    remote: SocketAddr,
+    udp_config: OutstationUdpConfig,
 ) -> OutstationChannel {
-    let udp_config = OutstationUdpConfig::new(local, remote)
-        .socket_mode(socket_mode)
-        .retry(RetryStrategy::new(secs(2), secs(3)));
     let (builder, handle, _) = outstation_builder(config);
     let task = builder.udp(udp_config);
     handle.enable();
@@ -409,19 +402,18 @@ fn assert_nothing_received(socket: UdpSocket) {
     );
 }
 
+/// An outstation configured with the default socket mode answers only its remote endpoint
+///
+/// Catches a default of `OneToMany`, which would answer `other` too.
 #[tokio::test]
-async fn one_to_one_outstation_ignores_datagrams_from_other_addresses() {
+async fn outstation_by_default_ignores_datagrams_from_other_addresses() {
     watchdog(async {
         let (local, reservation) = reserve();
         let master = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let other = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         drop(reservation);
-        let _handle = spawn_outstation_with(
-            UdpSocketMode::OneToOne,
-            outstation_config(1024, 1),
-            local,
-            master.local_addr().unwrap(),
-        );
+        let udp_config = OutstationUdpConfig::new(local, master.local_addr().unwrap());
+        let _handle = spawn_outstation_with(outstation_config(1024, 1), udp_config);
         expect_null_unsolicited(&master, local).await;
 
         other.send_to(&MASTER_REQUEST, local).await.unwrap();
@@ -537,7 +529,7 @@ async fn master_udp_association_added_before_the_run_reads_from_its_destination(
 /// Outstation 1024 at `local`, answering master 1 and sending no unsolicited responses
 fn spawn_quiet_outstation(local: SocketAddr, master: SocketAddr) -> OutstationChannel {
     let config = outstation_config(1024, 1).support_unsolicited(false);
-    spawn_outstation_with(UdpSocketMode::OneToMany, config, local, master)
+    spawn_outstation_with(config, OutstationUdpConfig::new(local, master))
 }
 
 /// An enabled master at `local` with a quiet association to outstation 1024 at `destination`
@@ -589,7 +581,7 @@ async fn master_udp_association_accepts_a_response_from_another_port() {
         let destination = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let relay = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         drop((master_reservation, outstation_reservation));
-        let _outstation = spawn_quiet_outstation(outstation, master);
+        let _outstation = spawn_quiet_outstation(outstation, relay.local_addr().unwrap());
         let (_channel, association) =
             spawn_associated_master(master, destination.local_addr().unwrap()).await;
 

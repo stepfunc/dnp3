@@ -1,0 +1,77 @@
+---
+id: udp_outstation
+title: UDP
+sidebar_label: UDP
+slug: /api/outstation/udp_outstation
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+Create an `OutstationUdpConfig` with the local address and port the socket binds and the master's address and port.
+Start the outstation channel on it with `OutstationBuilder::startUdp` in the bindings, or `OutstationBuilder::udp` in
+Rust. The channel starts disabled, like any other. Once [enabled](./outstation.mdx), it opens the socket in the
+background, retrying as needed.
+
+The socket mode decides who the outstation talks to:
+
+| Mode | Reads from | Answers | Sends unsolicited to |
+| --- | --- | --- | --- |
+| `OneToOne` (default) | The master | The master | The master |
+| `OneToMany` | Any endpoint | Each request's source | The master |
+
+With `OneToOne`, the outstation reads from and answers only the master's address and port. Bind the local address the
+master sends to, not a wildcard address: the socket then receives only on the local address that the route to the
+master uses.
+
+`OneToMany` accepts requests from any UDP endpoint and replies to the source address and port of each accepted request.
+Unsolicited responses and link status requests still go to the master's configured address and port. Choose it when the
+master's source address or port can vary: a master that sends from another port, through NAT, or as one of a redundant
+pair.
+
+<Tabs
+groupId="language"
+defaultValue="Rust"
+values={[
+{label: 'Rust', value: 'Rust'},
+{label: 'C', value: 'C'},
+{label: 'C++', value: 'C++'},
+{label: 'Java', value: 'Java'},
+{label: 'C#', value: 'C#'},
+]}>
+<TabItem value="Rust">
+
+```rust
+{{#include ../examples/outstation/src/main.rs:create_udp}}
+```
+
+</TabItem>
+<TabItem value="C">
+
+```c
+{{#include ../ffi/bindings/c/outstation_example.c:create_udp}}
+```
+
+</TabItem>
+<TabItem value="C++">
+
+```cpp
+{{#include ../ffi/bindings/c/outstation_example.cpp:create_udp}}
+```
+
+</TabItem>
+<TabItem value="Java">
+
+```java
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/dnp3/examples/OutstationExample.java:create_udp}}
+```
+
+</TabItem>
+<TabItem value="C#">
+
+```csharp
+{{#include ../ffi/bindings/dotnet/examples/outstation/Program.cs:create_udp}}
+```
+
+</TabItem>
+</Tabs>

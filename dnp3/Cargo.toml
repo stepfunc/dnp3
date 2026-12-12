@@ -32,6 +32,10 @@ tokio-rustls = { version = "0.26.0", features = ["tls12"], default-features = fa
 # serial dependencies
 tokio-serial = { version = "5.5.0", default-features = false, optional = true }
 
+# error numbers std leaves uncategorized, for the ICMP errors a UDP read skips
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2.191", default-features = false }
+
 [dev-dependencies]
 sfio-tokio-mock-io = "0.2.0"
 tokio = { version = "1", features = ["test-util"] }

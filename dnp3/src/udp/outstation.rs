@@ -13,10 +13,6 @@ use crate::udp::UdpSocketMode;
 use dnp3_core::outstation::OutstationTransport;
 
 /// The UDP socket of an outstation
-///
-/// With [`UdpSocketMode::OneToOne`], the outstation only reads and writes datagrams from and to
-/// the remote endpoint. With [`UdpSocketMode::OneToMany`], it accepts datagrams from any source
-/// and responds to the sender, using the remote endpoint only for unsolicited responses.
 #[derive(Copy, Clone, Debug)]
 pub struct OutstationUdpConfig {
     pub(crate) local: SocketAddr,
@@ -27,19 +23,24 @@ pub struct OutstationUdpConfig {
 }
 
 impl OutstationUdpConfig {
-    /// A socket bound to `local`, sending unsolicited responses to `remote`
+    /// A socket bound to `local`, for the master at `remote`
+    ///
+    /// With [`UdpSocketMode::OneToOne`], the default, the outstation reads from and answers only
+    /// `remote`, matching its address and port. With [`UdpSocketMode::OneToMany`], it answers each
+    /// request at its source address and port, and sends unsolicited responses and link status
+    /// requests to `remote`.
     pub fn new(local: SocketAddr, remote: SocketAddr) -> Self {
         Self {
             local,
             remote,
-            socket_mode: UdpSocketMode::OneToMany,
+            socket_mode: UdpSocketMode::OneToOne,
             read_mode: LinkReadMode::Datagram,
             retry: RetryStrategy::default(),
         }
     }
 
-    /// Whether the socket talks only to the remote endpoint (default:
-    /// [`UdpSocketMode::OneToMany`])
+    /// Which remote endpoints the socket exchanges datagrams with (default:
+    /// [`UdpSocketMode::OneToOne`])
     #[must_use]
     pub fn socket_mode(self, value: UdpSocketMode) -> Self {
         Self {
@@ -57,7 +58,8 @@ impl OutstationUdpConfig {
         }
     }
 
-    /// Delays between failed attempts to bind the socket (default: [`RetryStrategy::default`])
+    /// Delays before opening the socket again after binding or connecting it fails, or after its
+    /// session fails (default: [`RetryStrategy::default`])
     #[must_use]
     pub fn retry(self, value: RetryStrategy) -> Self {
         Self {
