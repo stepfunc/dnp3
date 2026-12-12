@@ -302,11 +302,15 @@ impl OutstationConfig {
     /// The most controls of one request that are selected or operated; `None` means no limit
     /// (default: `None`)
     ///
-    /// Controls past it don't reach the application and are echoed with
-    /// [`CommandStatus::TooManyOps`](crate::app::control::CommandStatus::TooManyOps). Without it,
-    /// a control request is still bounded: the outstation accepts one, even a
+    /// The controls past it don't reach the application and are echoed with
+    /// [`CommandStatus::TooManyOps`](crate::app::control::CommandStatus::TooManyOps). A SELECT
+    /// with any of them selects nothing, so the OPERATE that follows it echoes every control with
+    /// [`CommandStatus::NoSelect`](crate::app::control::CommandStatus::NoSelect).
+    ///
+    /// Whatever the limit, the outstation accepts a control request, even a
     /// DIRECT_OPERATE_NO_RESPONSE, only if the echo of its controls fits a solicited response
-    /// ([`solicited_buffer_size`](Self::solicited_buffer_size)).
+    /// ([`solicited_buffer_size`](Self::solicited_buffer_size)). It refuses a longer one whole,
+    /// without passing any of its controls to the application.
     #[must_use]
     pub fn max_controls_per_request(self, value: Option<u16>) -> Self {
         Self {

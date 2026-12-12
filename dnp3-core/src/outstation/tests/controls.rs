@@ -42,24 +42,15 @@ fn select_timeout_starts_when_a_slow_select_completes() {
 const MAX_CONTROLS_IN_RESPONSE: u8 = 61;
 const RESPONSE_BUFFER_SIZE: usize = 252;
 
-fn config_with_small_response_buffer() -> OutstationConfig {
-    config_with_response_buffer(RESPONSE_BUFFER_SIZE)
-}
-
 fn config_with_response_buffer(size: usize) -> OutstationConfig {
     let mut config = get_default_config();
     config.solicited_buffer_size = BufferSize::new(size).unwrap();
     config
 }
 
-// g41v2 with a 1-byte count and index, value 513 at indices 0 to count - 1, status SUCCESS
-fn counted_g41v2_request(seq: u8, function: FunctionCode, count: u8) -> Vec<u8> {
-    let mut request = vec![0xC0 | seq, function.as_u8(), 41, 2, 0x17, count];
-    for index in 0..count {
-        request.extend_from_slice(&[index, 0x01, 0x02, 0x00]);
-    }
-    request
-}
+/// g41v2 headers without controls, with a 1-byte and a 2-byte count, which an echo leaves out
+const EMPTY_G41V2_COUNT8: &[u8] = &[41, 2, 0x17, 0];
+const EMPTY_G41V2_COUNT16: &[u8] = &[41, 2, 0x28, 0, 0];
 
 // response with restart IIN that echoes counted_g41v2_request with every status set to `status`
 fn counted_g41v2_response(seq: u8, count: u8, status: u8) -> Vec<u8> {
@@ -96,7 +87,7 @@ fn g41v2_operate_events(count: u8, operate_type: OperateType) -> Vec<Event> {
 
 #[test]
 fn direct_operate_whose_response_fits_exactly_operates() {
-    let mut outstation = TestOutstation::new(config_with_small_response_buffer());
+    let mut outstation = TestOutstation::new(config_with_response_buffer(RESPONSE_BUFFER_SIZE));
     let mut harness = outstation.begin();
 
     harness.test_request_response(
@@ -110,9 +101,30 @@ fn direct_operate_whose_response_fits_exactly_operates() {
     ));
 }
 
+// catches an echo that writes headers without controls, which doesn't fit then
+#[test]
+fn direct_operate_echo_leaves_out_headers_without_controls() {
+    let mut outstation = TestOutstation::new(config_with_response_buffer(RESPONSE_BUFFER_SIZE));
+    let mut harness = outstation.begin();
+
+    let mut request =
+        counted_g41v2_request(0, FunctionCode::DirectOperate, MAX_CONTROLS_IN_RESPONSE);
+    request.extend_from_slice(EMPTY_G41V2_COUNT8);
+    request.extend_from_slice(EMPTY_G41V2_COUNT16);
+    harness.test_request_response(
+        &request,
+        &counted_g41v2_response(0, MAX_CONTROLS_IN_RESPONSE, status::SUCCESS),
+    );
+
+    harness.check_events(&g41v2_operate_events(
+        MAX_CONTROLS_IN_RESPONSE,
+        OperateType::DirectOperate,
+    ));
+}
+
 #[test]
 fn select_and_operate_whose_responses_fit_exactly_operate() {
-    let mut outstation = TestOutstation::new(config_with_small_response_buffer());
+    let mut outstation = TestOutstation::new(config_with_response_buffer(RESPONSE_BUFFER_SIZE));
     let mut harness = outstation.begin();
 
     harness.test_request_response(
@@ -147,7 +159,7 @@ fn control_request_with_a_non_control_object_gets_object_unknown() {
 // catches the echo checked before the header types, which answers PARAMETER_ERROR
 #[test]
 fn control_request_with_a_non_control_object_after_controls_too_long_to_echo_gets_object_unknown() {
-    let mut outstation = TestOutstation::new(config_with_small_response_buffer());
+    let mut outstation = TestOutstation::new(config_with_response_buffer(RESPONSE_BUFFER_SIZE));
     let mut harness = outstation.begin();
 
     // g41v2 controls one too many to echo, then g2v1 at index 0 with flags ONLINE
@@ -160,7 +172,7 @@ fn control_request_with_a_non_control_object_after_controls_too_long_to_echo_get
 
 #[test]
 fn direct_operate_whose_headers_fit_alone_but_not_together_is_rejected_without_operating() {
-    let mut outstation = TestOutstation::new(config_with_small_response_buffer());
+    let mut outstation = TestOutstation::new(config_with_response_buffer(RESPONSE_BUFFER_SIZE));
     let mut harness = outstation.begin();
 
     // g41v2 with a 1-byte count and index, then g41v2 with a 2-byte count and index, 30
@@ -215,42 +227,54 @@ fn control_whose_response_does_not_fit_is_rejected_without_a_callback() {
     }
 }
 
-/// A DIRECT_OPERATE_NO_ACK of [`MAX_CONTROLS_IN_RESPONSE`] g41v2 controls, with `empty_headers`
-/// after them, to a response buffer of `buffer_size`
+/// A DIRECT_OPERATE_NO_ACK of [`MAX_CONTROLS_IN_RESPONSE`] g41v2 controls, then `empty_header`,
+/// to a response buffer of `buffer_size`
 struct NoAckCase {
     name: &'static str,
     buffer_size: usize,
-    empty_headers: bool,
+    empty_header: &'static [u8],
     operates: bool,
 }
 
-const NO_ACK_CASES: [NoAckCase; 4] = [
+const NO_ACK_CASES: [NoAckCase; 6] = [
     // catches an echo compared with one byte less than a response's objects can take
     NoAckCase {
         name: "echo fits exactly",
         buffer_size: RESPONSE_BUFFER_SIZE,
-        empty_headers: false,
+        empty_header: &[],
         operates: true,
     },
     // catches a no-ack whose echo isn't checked, since it has no response
     NoAckCase {
         name: "echo one byte too long",
         buffer_size: RESPONSE_BUFFER_SIZE - 1,
-        empty_headers: false,
+        empty_header: &[],
         operates: false,
     },
-    // catches empty headers counted toward the echo, or counted as the same size at both widths
+    // each of the next four catches an empty header of its width counted toward the echo, or
+    // discounted by the other width's length
     NoAckCase {
-        name: "echo fits exactly, with empty headers",
+        name: "echo fits exactly, with an empty header with a 1-byte count",
         buffer_size: RESPONSE_BUFFER_SIZE,
-        empty_headers: true,
+        empty_header: EMPTY_G41V2_COUNT8,
         operates: true,
     },
-    // catches more bytes discounted for an empty header than it takes
     NoAckCase {
-        name: "echo one byte too long, with empty headers",
+        name: "echo one byte too long, with an empty header with a 1-byte count",
         buffer_size: RESPONSE_BUFFER_SIZE - 1,
-        empty_headers: true,
+        empty_header: EMPTY_G41V2_COUNT8,
+        operates: false,
+    },
+    NoAckCase {
+        name: "echo fits exactly, with an empty header with a 2-byte count",
+        buffer_size: RESPONSE_BUFFER_SIZE,
+        empty_header: EMPTY_G41V2_COUNT16,
+        operates: true,
+    },
+    NoAckCase {
+        name: "echo one byte too long, with an empty header with a 2-byte count",
+        buffer_size: RESPONSE_BUFFER_SIZE - 1,
+        empty_header: EMPTY_G41V2_COUNT16,
         operates: false,
     },
 ];
@@ -269,10 +293,7 @@ fn direct_operate_no_ack_operates_only_if_its_echo_would_fit_a_response() {
                 FunctionCode::DirectOperateNoResponse,
                 MAX_CONTROLS_IN_RESPONSE,
             );
-            if case.empty_headers {
-                // g41v2 with a 1-byte count and index, then with a 2-byte count and index
-                request.extend_from_slice(&[41, 2, 0x17, 0, 41, 2, 0x28, 0, 0]);
-            }
+            request.extend_from_slice(case.empty_header);
             harness.send_and_process(&request);
 
             harness.expect_nothing_sent();

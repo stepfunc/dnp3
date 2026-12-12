@@ -22,12 +22,7 @@ fn control_echo(seq: u8, iin2: u8, status: CommandStatus) -> Vec<u8> {
 
 /// a SELECT of 70 g41v2 controls, whose echo doesn't fit in a minimum fragment
 fn select_that_does_not_fit(seq: u8) -> Vec<u8> {
-    let count = 70;
-    let mut select = vec![0xC0 | seq, FunctionCode::Select.as_u8(), 41, 2, 0x17, count];
-    for index in 0..count {
-        select.extend_from_slice(&[index, 0x01, 0x02, 0x00]);
-    }
-    select
+    counted_g41v2_request(seq, FunctionCode::Select, 70)
 }
 
 fn set_processing_delay(harness: &CoreHarness, delay: u16) {

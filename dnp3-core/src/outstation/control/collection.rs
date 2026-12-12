@@ -12,7 +12,7 @@ use crate::app::parse::count::CountSequence;
 use crate::app::parse::parser::{HeaderCollection, HeaderIterator, ObjectHeader};
 use crate::app::parse::prefix::Prefix;
 use crate::app::parse::traits::Index;
-use crate::app::{Iin2, QualifierCode, ResponseHeader, Variation};
+use crate::app::{QualifierCode, ResponseHeader, Variation};
 use crate::outstation::control::control_type::{AnyControl, ControlType};
 use crate::outstation::control::prefix::PrefixWriter;
 use crate::outstation::database::DatabaseAccess;
@@ -203,16 +203,6 @@ pub(crate) enum NotControls {
     EchoTooLong { echo: usize, capacity: usize },
 }
 
-impl NotControls {
-    /// The bit a response sets to refuse the request
-    pub(crate) fn iin2(&self) -> Iin2 {
-        match self {
-            Self::Header(_) => Iin2::OBJECT_UNKNOWN,
-            Self::EchoTooLong { .. } => Iin2::PARAMETER_ERROR,
-        }
-    }
-}
-
 pub(crate) struct ControlCollection<'a> {
     inner: HeaderCollection<'a>,
 }
@@ -232,8 +222,8 @@ impl<'a> ControlCollection<'a> {
     ) -> Result<Self, NotControls> {
         let mut empty = 0usize;
         for header in headers.iter() {
-            let header = header.to_control_header().map_err(NotControls::Header)?;
-            empty = empty.saturating_add(header.visit(&mut EmptyHeaderLength));
+            header.to_control_header().map_err(NotControls::Header)?;
+            empty = empty.saturating_add(empty_length(&header));
         }
 
         // The echo is the request's objects with their statuses set, less the empty headers,
@@ -306,6 +296,17 @@ impl<'a> ControlCollection<'a> {
     }
 }
 
+/// The length of a control header without controls, which the echo leaves out, or 0 for one with
+/// any
+fn empty_length(header: &ObjectHeader) -> usize {
+    match header {
+        // the object group, variation and qualifier, then a 1-byte or 2-byte count
+        ObjectHeader::CountAndPrefix8(0, _) => 4,
+        ObjectHeader::CountAndPrefix16(0, _) => 5,
+        _ => 0,
+    }
+}
+
 #[derive(Copy, Clone)]
 pub(crate) struct ControlHeaderIterator<'a> {
     inner: HeaderIterator<'a>,
@@ -341,25 +342,6 @@ trait AsyncControlVisitor {
         &mut self,
         seq: &CountSequence<Prefix<I, V>>,
     ) -> impl Future<Output = Self::Output>;
-}
-
-/// The length of a header without controls, which the echo leaves out, or 0 for a header with any
-struct EmptyHeaderLength;
-
-impl ControlVisitor for EmptyHeaderLength {
-    type Output = usize;
-
-    fn visit<I: Index, V: ControlType>(
-        &mut self,
-        seq: &CountSequence<Prefix<I, V>>,
-    ) -> Self::Output {
-        if seq.is_empty() {
-            // the object group, variation and qualifier, then the count
-            usize::from(I::SIZE).saturating_add(3)
-        } else {
-            0
-        }
-    }
 }
 
 /// Echoes each control with a fixed status

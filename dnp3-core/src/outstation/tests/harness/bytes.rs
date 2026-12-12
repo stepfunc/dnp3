@@ -201,6 +201,16 @@ pub(crate) const fn g41v2_object(index: u8, status: u8) -> [u8; 8] {
     [41, 2, 0x17, 0x01, index, 0x01, 0x02, status]
 }
 
+/// a request of `count` g41v2 controls with a 1-byte count and index: value 513 at indices 0 to
+/// `count - 1`, status SUCCESS
+pub(crate) fn counted_g41v2_request(seq: u8, function: FunctionCode, count: u8) -> Vec<u8> {
+    let mut request = vec![0xC0 | seq, function.as_u8(), 41, 2, 0x17, count];
+    for index in 0..count {
+        request.extend_from_slice(&[index, 0x01, 0x02, 0x00]);
+    }
+    request
+}
+
 /// a request for g41v2 at `index` with value 513
 pub(crate) fn g41v2_control(function: FunctionCode, seq: u8, index: u8) -> Vec<u8> {
     with_objects(

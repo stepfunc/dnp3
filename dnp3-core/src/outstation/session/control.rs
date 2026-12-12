@@ -98,17 +98,22 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
         object_headers: HeaderCollection<'h>,
     ) -> Result<ControlCollection<'h>, Iin2> {
         ControlCollection::new(object_headers, self.config.solicited_buffer_size.value())
-            .inspect_err(|err| match err {
-                NotControls::Header(header) => warn!(
-                    "ignoring control request containing non-control object header {} - {}",
-                    header.variation, header.qualifier
-                ),
-                NotControls::EchoTooLong { echo, capacity } => warn!(
-                    "ignoring control request whose echo of {} bytes is longer than the {} bytes of objects a response holds",
-                    echo, capacity
-                ),
+            .map_err(|err| match err {
+                NotControls::Header(header) => {
+                    warn!(
+                        "ignoring control request containing non-control object header {} - {}",
+                        header.variation, header.qualifier
+                    );
+                    Iin2::OBJECT_UNKNOWN
+                }
+                NotControls::EchoTooLong { echo, capacity } => {
+                    warn!(
+                        "ignoring control request whose echo of {} bytes is longer than the {} bytes of objects a response holds",
+                        echo, capacity
+                    );
+                    Iin2::PARAMETER_ERROR
+                }
             })
-            .map_err(|err| err.iin2())
     }
 
     /// Execute the controls and build the response that echoes them, returning their overall
