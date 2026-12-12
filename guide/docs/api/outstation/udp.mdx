@@ -1,0 +1,66 @@
+---
+id: udp_outstation
+title: UDP
+sidebar_label: UDP
+slug: /api/outstation/udp_outstation
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+Create an `OutstationUdpConfig` with the local address and port the socket binds and the master's address and port,
+where unsolicited responses go. Start the outstation channel on it with `OutstationBuilder::startUdp` in the bindings,
+or `OutstationBuilder::udp` in Rust. The channel starts disabled, like any other. Once [enabled](./outstation.mdx), it
+binds the socket in the background, retrying as needed.
+
+By default the outstation exchanges datagrams only with the master's address and port. Choose the `OneToMany` socket
+mode when the master sends from a different port than the one configured: the outstation then answers each request at
+the address and port it came from. It also answers anyone who can send datagrams to the socket, at whatever source
+address the datagram carries, so keep the default when the master's address and port are fixed.
+
+<Tabs
+groupId="language"
+defaultValue="Rust"
+values={[
+{label: 'Rust', value: 'Rust'},
+{label: 'C', value: 'C'},
+{label: 'C++', value: 'C++'},
+{label: 'Java', value: 'Java'},
+{label: 'C#', value: 'C#'},
+]}>
+<TabItem value="Rust">
+
+```rust
+{{#include ../examples/outstation/src/main.rs:create_udp}}
+```
+
+</TabItem>
+<TabItem value="C">
+
+```c
+{{#include ../ffi/bindings/c/outstation_example.c:create_udp}}
+```
+
+</TabItem>
+<TabItem value="C++">
+
+```cpp
+{{#include ../ffi/bindings/c/outstation_example.cpp:create_udp}}
+```
+
+</TabItem>
+<TabItem value="Java">
+
+```java
+{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/dnp3/examples/OutstationExample.java:create_udp}}
+```
+
+</TabItem>
+<TabItem value="C#">
+
+```csharp
+{{#include ../ffi/bindings/dotnet/examples/outstation/Program.cs:create_udp}}
+```
+
+</TabItem>
+</Tabs>

@@ -1153,12 +1153,12 @@ fn define_analog_command_type(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle
 fn define_udp_socket_mode(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
     let value = lib
         .define_enum("udp_socket_mode")?
-        .push("one_to_one", "The UDP endpoint will only communicate with the specified remote endpoint")?
+        .push("one_to_one", "Read and write datagrams only from and to the configured remote endpoint, matching both its address and its port")?
         .push("one_to_many",
-              doc("The UDP endpoint will accept packets any remote endpoint.")
-                  .details("When this mode is used with an outstation, the outstation will respond to the address from which the request was sent. It will use the supplied remote endpoint only for sending unsolicited responses.")
+              doc("Accept datagrams from any source address and port")
+                  .details("The outstation answers each request at the address and port it came from, and uses the configured remote endpoint only for unsolicited responses. A master that sends from a different port than the one configured needs this mode. It also lets anyone who can send datagrams to the outstation direct its responses to an address of their choosing.")
         )?
-        .doc("Describes how the UDP socket reads and writes datagrams from remote endpoint(s)")?
+        .doc("Which remote endpoints a UDP outstation exchanges datagrams with")?
         .build()?;
 
     Ok(value)

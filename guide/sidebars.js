@@ -47,6 +47,7 @@ module.exports = {
                         'api/outstation/tcp_server',
                         'api/outstation/tls_server',
                         'api/outstation/serial_outstation',
+                        'api/outstation/udp_outstation',
                     ],
                     Running: [
                         'api/outstation/outstation',

@@ -25,7 +25,7 @@ use tokio_util::codec::LinesCodec;
 
 use dnp3::serial::*;
 use dnp3::tcp::tls::*;
-use dnp3::udp::{OutstationUdpConfig, UdpSocketMode};
+use dnp3::udp::OutstationUdpConfig;
 use dnp3_cli_utils::serial::{DataBitsArg, FlowControlArg, ParityArg, StopBitsArg};
 use dnp3_cli_utils::LogLevel;
 
@@ -307,12 +307,13 @@ async fn run_udp(
     remote_endpoint: SocketAddr,
     cli: &CliArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    // ANCHOR: create_udp
     let (mut builder, channel) = OutstationBuilder::new(channel_config());
     let outstation = add_outstation(&mut builder, cli.outstation_address, cli)?;
 
-    let udp_config = OutstationUdpConfig::new(local_endpoint, remote_endpoint)
-        .socket_mode(UdpSocketMode::OneToOne);
+    let udp_config = OutstationUdpConfig::new(local_endpoint, remote_endpoint);
     tokio::spawn(builder.udp(udp_config).run());
+    // ANCHOR_END: create_udp
     run_outstation(channel, vec![outstation]).await
 }
 

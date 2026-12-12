@@ -403,7 +403,7 @@ fn define_outstation_udp_config(
         .define_method("set_socket_mode", config.clone())?
         .param("value", shared.udp_socket_mode.clone(), "Socket mode")?
         .fails_with(shared.error_type.clone())?
-        .doc(doc("Set whether the socket talks only to the remote address (default: {enum:udp_socket_mode.one_to_many})").details("With {enum:udp_socket_mode.one_to_one}, the outstation only reads and writes datagrams from and to the remote address. With {enum:udp_socket_mode.one_to_many}, it accepts datagrams from any source and responds to the sender, using the remote address only for unsolicited responses."))?
+        .doc(doc("Set which remote endpoints the socket exchanges datagrams with (default: {enum:udp_socket_mode.one_to_one})").details("See {enum:udp_socket_mode} for when to accept datagrams from any source with {enum:udp_socket_mode.one_to_many}."))?
         .build()?;
 
     let set_read_mode = lib

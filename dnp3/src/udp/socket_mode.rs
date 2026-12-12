@@ -4,14 +4,17 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-/// Describes how the UDP socket reads and writes datagrams from remote endpoint(s)
+/// Which remote endpoints a UDP outstation exchanges datagrams with
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum UdpSocketMode {
-    /// The UDP endpoint will only communicate with the specified remote endpoint
+    /// Read and write datagrams only from and to the configured remote endpoint, matching both
+    /// its address and its port
     OneToOne,
-    /// The UDP endpoint will accept packets any remote endpoint.
+    /// Accept datagrams from any source address and port
     ///
-    /// When this mode is used with an outstation, the outstation will respond to the address from which the request was sent.
-    /// It will use supplied remote endpoint only for sending unsolicited responses.
+    /// The outstation answers each request at the address and port it came from, and uses the
+    /// configured remote endpoint only for unsolicited responses. A master that sends from a
+    /// different port than the one configured needs this mode. It also lets anyone who can send
+    /// datagrams to the outstation direct its responses to an address of their choosing.
     OneToMany,
 }
