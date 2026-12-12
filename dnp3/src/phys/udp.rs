@@ -216,14 +216,14 @@ fn is_connected_icmp_error(err: &std::io::Error) -> bool {
 }
 
 /// The ICMP errors that a connected socket's read also skips: fragmentation needed, an unknown or
-/// isolated host, a parameter problem, and on IPv6 a prohibited destination. A write can report
-/// these for a local failure, such as a datagram too large to send or a firewall rule, so a write
-/// fails on them.
+/// isolated host, and a parameter problem. A write can report these for a local failure, such as
+/// a datagram too large to send, so a write fails on them.
+///
+/// IPv6's prohibited destination arrives as a permission error, which isn't skipped: a host policy
+/// that denies the read reports the same error on every read, which would spin the loop.
 fn is_connected_icmp_read_error(err: &std::io::Error) -> bool {
-    err.kind() == ErrorKind::PermissionDenied
-        || err
-            .raw_os_error()
-            .is_some_and(|code| ICMP_READ_ERRNOS.contains(&code))
+    err.raw_os_error()
+        .is_some_and(|code| ICMP_READ_ERRNOS.contains(&code))
 }
 
 /// The Windows error for a received datagram larger than the buffer, which it discards
@@ -830,7 +830,6 @@ mod tests {
     /// The ICMP errors that only a connected socket's read skips, on this platform
     fn connected_icmp_read_faults() -> Vec<Fault> {
         let mut faults = connected_icmp_faults();
-        faults.push(Fault::Kind(ErrorKind::PermissionDenied));
         faults.extend(ICMP_READ_ERRNOS.iter().copied().map(Fault::Os));
         faults
     }
@@ -849,6 +848,17 @@ mod tests {
                 (fault, Ok((Some(vec![2]), PhysAddr::NONE)))
             );
         }
+    }
+
+    /// A host policy that denies reads fails every read the same way. Catches a read that skips
+    /// a permission error, which would spin on it.
+    #[tokio::test]
+    async fn read_on_a_connected_socket_fails_on_a_permission_error() {
+        let fault = Fault::Kind(ErrorKind::PermissionDenied);
+        let outcome = read_after(Some(peer()), fault)
+            .await
+            .map_err(|err| err.kind());
+        assert_eq!(outcome, Err(ErrorKind::PermissionDenied));
     }
 
     #[tokio::test]
