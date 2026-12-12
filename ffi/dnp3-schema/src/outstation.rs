@@ -614,6 +614,14 @@ fn define_outstation_config(
         doc("Set the maximum number of controls in a single request (default: no limit)")
             .details("The maximum value means no limit."),
     )?;
+    let set_max_non_read_headers = setter(
+        lib,
+        "set_max_non_read_headers",
+        Primitive::U16.into(),
+        "Number of object headers",
+        doc("Set the most object headers a request other than a READ may carry (default: 128)")
+            .details("A request with more is rejected whole: none of it is processed. It's answered with IIN2.2 (PARAMETER_ERROR), unless it's a broadcast or its function has no response."),
+    )?;
     let set_parse_zero_length_strings = setter(lib, "set_parse_zero_length_strings", Primitive::Bool.into(), "Whether zero-length strings are parsed", doc("Parse zero-length octet strings, such as g110v0, instead of rejecting them (default: false)").details("Off by default because accepting them makes resource exhaustion easier."))?;
 
     let config = lib
@@ -633,6 +641,7 @@ fn define_outstation_config(
         .method(set_unsolicited_hold)?
         .method(set_max_controls_per_request)?
         .method(set_parse_zero_length_strings)?
+        .method(set_max_non_read_headers)?
         .doc(doc("Configuration of one outstation, independent of its database and of the channel it is on").details("{class:outstation_builder.add_outstation()} copies it, so it can be reused or destroyed afterwards. Not safe to use from more than one thread at a time."))?
         .build()?;
 
@@ -1400,6 +1409,7 @@ fn define_broadcast_action(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
         .push("ignored_by_configuration", "Outstation ignored the broadcast message b/c it is disabled by configuration")?
         .push("bad_object_headers", "Outstation was unable to parse the object headers and ignored the request")?
         .push("unsupported_function", "Outstation ignore the broadcast message b/c the function is not supported via Broadcast")?
+        .push("over_budget", "Outstation ignored the broadcast because the request exceeded its work budget")?
         .doc("Enumeration describing how the outstation processed a broadcast request")?
         .build()?;
 

@@ -605,6 +605,13 @@ pub(crate) unsafe fn outstation_config_set_max_controls_per_request(
     Config::update(instance, |x| x.max_controls_per_request(value))
 }
 
+pub(crate) unsafe fn outstation_config_set_max_non_read_headers(
+    instance: *mut crate::OutstationConfig,
+    value: u16,
+) -> Result<(), ffi::ParamError> {
+    Config::update(instance, |x| x.max_non_read_headers(value))
+}
+
 pub(crate) unsafe fn outstation_config_set_parse_zero_length_strings(
     instance: *mut crate::OutstationConfig,
     value: bool,
