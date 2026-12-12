@@ -86,6 +86,12 @@ impl UdpType {
     fn is_icmp_error(&self, err: &std::io::Error) -> bool {
         is_icmp_error(err) || (!self.is_bound() && is_connected_icmp_error(err))
     }
+
+    /// Whether a read error reports an ICMP error about an earlier datagram. The read that
+    /// reports one consumes it, so the next read waits for a datagram.
+    fn is_icmp_read_error(&self, err: &std::io::Error) -> bool {
+        self.is_icmp_error(err) || (!self.is_bound() && is_connected_icmp_read_error(err))
+    }
 }
 
 fn destination(addr: PhysAddr) -> Result<SocketAddr, std::io::Error> {
@@ -121,7 +127,7 @@ impl UdpLayer {
                     buffer.len()
                 ),
                 Err(err) => {
-                    if self.inner.is_icmp_error(&err) {
+                    if self.inner.is_icmp_read_error(&err) {
                         tracing::warn!("Trapped ICMP error on UDP read: {}", err);
                     } else {
                         return Err(err);
@@ -177,9 +183,9 @@ fn is_icmp_error(err: &std::io::Error) -> bool {
     ) || (cfg!(windows) && err.raw_os_error() == Some(WSAENETRESET))
 }
 
-/// Linux's error for an ICMP protocol unreachable, which std leaves uncategorized. MIPS and SPARC
-/// number it differently.
-const ENOPROTOOPT: Option<i32> = if cfg!(all(
+/// Whether the target numbers the errors std leaves uncategorized as Linux does on most
+/// architectures. MIPS and SPARC number them differently.
+const LINUX_ERRNO: bool = cfg!(all(
     any(target_os = "linux", target_os = "android"),
     not(any(
         target_arch = "mips",
@@ -189,24 +195,35 @@ const ENOPROTOOPT: Option<i32> = if cfg!(all(
         target_arch = "sparc",
         target_arch = "sparc64"
     ))
-)) {
-    Some(92)
-} else {
-    None
-};
+));
+
+/// Linux's error for an ICMP protocol unreachable, which std leaves uncategorized
+const ENOPROTOOPT: Option<i32> = if LINUX_ERRNO { Some(92) } else { None };
+
+/// Linux's errors for an ICMP fragmentation needed (`EMSGSIZE`), unknown host (`EHOSTDOWN`),
+/// isolated host (`ENONET`) and parameter problem (`EPROTO`), which std leaves uncategorized
+const ICMP_READ_ERRNOS: &[i32] = if LINUX_ERRNO { &[90, 112, 64, 71] } else { &[] };
 
 /// The other ICMP errors a connected socket reports on its next read or write: an unreachable
 /// host or network, including one that a firewall prohibits, or protocol. A bound socket doesn't
 /// see these. On a write, an unreachable host or network can also mean there's no route to the
 /// remote, which is handled the same way: the datagram is retried once, then lost.
-///
-/// An ICMP "fragmentation needed" arrives as a message size error, which isn't included: on a
-/// write it can also be a local error.
 fn is_connected_icmp_error(err: &std::io::Error) -> bool {
     matches!(
         err.kind(),
         ErrorKind::HostUnreachable | ErrorKind::NetworkUnreachable
     ) || (ENOPROTOOPT.is_some() && err.raw_os_error() == ENOPROTOOPT)
+}
+
+/// The ICMP errors that a connected socket's read also skips: fragmentation needed, an unknown or
+/// isolated host, a parameter problem, and on IPv6 a prohibited destination. A write can report
+/// these for a local failure, such as a datagram too large to send or a firewall rule, so a write
+/// fails on them.
+fn is_connected_icmp_read_error(err: &std::io::Error) -> bool {
+    err.kind() == ErrorKind::PermissionDenied
+        || err
+            .raw_os_error()
+            .is_some_and(|code| ICMP_READ_ERRNOS.contains(&code))
 }
 
 /// The Windows error for a received datagram larger than the buffer, which it discards
@@ -576,6 +593,22 @@ mod tests {
         }
     }
 
+    /// A write can report these errors for a local failure, such as a datagram too large to send.
+    /// Catches a write that treats them as ICMP errors, as a read does.
+    #[tokio::test]
+    async fn write_fails_on_an_error_only_a_read_skips_on_a_connected_socket() {
+        let only_read = connected_icmp_read_faults()
+            .into_iter()
+            .filter(|fault| !connected_icmp_faults().contains(fault));
+        for fault in only_read {
+            let kind = std::io::Error::from(fault).kind();
+            assert_eq!(
+                (fault, connected_write(&[fault]).await),
+                (fault, WriteOutcome::new(Err(kind), (1, 0), &[]))
+            );
+        }
+    }
+
     #[tokio::test]
     async fn write_retries_once_after_an_icmp_error_on_a_connected_socket() {
         for fault in all_connected_icmp_faults() {
@@ -794,11 +827,20 @@ mod tests {
         assert!(result.is_err(), "read should wait for data, got {result:?}");
     }
 
-    /// A connected socket reports an ICMP host, network or protocol unreachable on its next read,
-    /// as it does a refusal. Catches a read that returns these errors, which ends the session.
+    /// The ICMP errors that only a connected socket's read skips, on this platform
+    fn connected_icmp_read_faults() -> Vec<Fault> {
+        let mut faults = connected_icmp_faults();
+        faults.push(Fault::Kind(ErrorKind::PermissionDenied));
+        faults.extend(ICMP_READ_ERRNOS.iter().copied().map(Fault::Os));
+        faults
+    }
+
+    /// A connected socket reports an ICMP error, such as a host, network or protocol unreachable
+    /// or a fragmentation needed, on its next read, as it does a refusal. Catches a read that
+    /// returns these errors, which ends the session.
     #[tokio::test]
     async fn read_on_a_connected_socket_skips_an_unreachable_error() {
-        for fault in connected_icmp_faults() {
+        for fault in connected_icmp_read_faults() {
             let outcome = read_after(Some(peer()), fault)
                 .await
                 .map_err(|err| err.kind());
