@@ -13,6 +13,7 @@ use core::time::Duration;
 
 use crate::app::measurement::OctetString;
 use crate::app::{BufferSize, Period};
+use crate::driver::token::Action;
 use crate::link::EndpointAddress;
 use crate::outstation::config::OutstationConfig;
 use crate::outstation::database::{
@@ -305,6 +306,33 @@ fn an_event_in_the_unsolicited_confirm_wait_starts_its_hold_when_it_arrives() {
     harness.advance(ms(1000));
     harness.confirm_unsolicited(1, 0..1, class_1_binaries(1));
 
+    harness.expect_silence_for(ms(999));
+    harness.advance(ms(1));
+    harness.expect_unsolicited(2, iin1::RESTART, &g2v1_events(1..2));
+    harness.confirm_unsolicited(2, 1..2, empty_buffer_state());
+}
+
+/// Catches the expired deadline of a series that sent every held event left behind it, which an
+/// event that arrives while the response is still being written would inherit, going right after
+/// the confirm instead of a hold after it arrived. Only leftovers that didn't fit go at once
+#[test]
+fn an_event_while_the_last_response_is_written_starts_a_new_hold() {
+    let mut outstation = outstation(holding(None), default_database());
+    let mut harness = outstation.begin_unsolicited();
+
+    harness.transaction(|db| add_binaries(db, 2, 1));
+    // at the hold, the response is staged, and the event arrives before it's written
+    harness.set_time(harness.deadline().unwrap());
+    let now = harness.now();
+    let Action::Transmit { .. } = harness.session().poll(now) else {
+        panic!("expected the held event's response");
+    };
+    harness.transaction(|db| set_binary(db, 1, true));
+    harness.expect_unsolicited(1, iin1::RESTART, &g2v1_events(0..1));
+
+    // confirmed at 3 s, and the new event goes at 4 s, a hold after it arrived
+    harness.advance(ms(1000));
+    harness.confirm_unsolicited(1, 0..1, class_1_binaries(1));
     harness.expect_silence_for(ms(999));
     harness.advance(ms(1));
     harness.expect_unsolicited(2, iin1::RESTART, &g2v1_events(1..2));
