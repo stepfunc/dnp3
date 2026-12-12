@@ -47,6 +47,10 @@ where
         }
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
     pub(crate) fn iter(&self) -> CountIterator<'a, T> {
         CountIterator {
             remaining: self.count,

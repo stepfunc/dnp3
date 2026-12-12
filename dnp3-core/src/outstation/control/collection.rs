@@ -12,7 +12,7 @@ use crate::app::parse::count::CountSequence;
 use crate::app::parse::parser::{HeaderCollection, HeaderIterator, ObjectHeader};
 use crate::app::parse::prefix::Prefix;
 use crate::app::parse::traits::Index;
-use crate::app::{QualifierCode, Variation};
+use crate::app::{Iin2, QualifierCode, ResponseHeader, Variation};
 use crate::outstation::control::control_type::{AnyControl, ControlType};
 use crate::outstation::control::prefix::PrefixWriter;
 use crate::outstation::database::DatabaseAccess;
@@ -193,6 +193,26 @@ impl BadControlHeader {
     }
 }
 
+/// Why the headers of a control request aren't executed
+#[derive(Debug, PartialEq)]
+pub(crate) enum NotControls {
+    /// a header that isn't a control, which includes a control object with a qualifier the
+    /// control functions don't support
+    Header(BadControlHeader),
+    /// the echo of the controls is longer than the objects of a response can be
+    EchoTooLong { echo: usize, capacity: usize },
+}
+
+impl NotControls {
+    /// The bit a response sets to refuse the request
+    pub(crate) fn iin2(&self) -> Iin2 {
+        match self {
+            Self::Header(_) => Iin2::OBJECT_UNKNOWN,
+            Self::EchoTooLong { .. } => Iin2::PARAMETER_ERROR,
+        }
+    }
+}
+
 pub(crate) struct ControlCollection<'a> {
     inner: HeaderCollection<'a>,
 }
@@ -202,13 +222,26 @@ impl<'a> ControlCollection<'a> {
         self.inner.hash()
     }
 
-    pub(crate) fn from(headers: HeaderCollection<'a>) -> Result<Self, BadControlHeader> {
-        // do one pass to ensure that all headers are control headers
-        let non_control_header: Option<BadControlHeader> =
-            headers.iter().find_map(|x| x.to_control_header().err());
+    /// The controls of a request whose every header is a control and whose echo fits a response
+    /// of `response_capacity` bytes, header included. A request without a response is bound the
+    /// same way. The header types are checked first, so a header that isn't a control refuses the
+    /// request however long it is.
+    pub(crate) fn new(
+        headers: HeaderCollection<'a>,
+        response_capacity: usize,
+    ) -> Result<Self, NotControls> {
+        let mut empty = 0usize;
+        for header in headers.iter() {
+            let header = header.to_control_header().map_err(NotControls::Header)?;
+            empty = empty.saturating_add(header.visit(&mut EmptyHeaderLength));
+        }
 
-        if let Some(err) = non_control_header {
-            return Err(err);
+        // The echo is the request's objects with their statuses set, less the empty headers,
+        // which it leaves out
+        let echo = headers.len().saturating_sub(empty);
+        let capacity = response_capacity.saturating_sub(ResponseHeader::LENGTH);
+        if echo > capacity {
+            return Err(NotControls::EchoTooLong { echo, capacity });
         }
 
         Ok(ControlCollection { inner: headers })
@@ -308,6 +341,25 @@ trait AsyncControlVisitor {
         &mut self,
         seq: &CountSequence<Prefix<I, V>>,
     ) -> impl Future<Output = Self::Output>;
+}
+
+/// The length of a header without controls, which the echo leaves out, or 0 for a header with any
+struct EmptyHeaderLength;
+
+impl ControlVisitor for EmptyHeaderLength {
+    type Output = usize;
+
+    fn visit<I: Index, V: ControlType>(
+        &mut self,
+        seq: &CountSequence<Prefix<I, V>>,
+    ) -> Self::Output {
+        if seq.is_empty() {
+            // the object group, variation and qualifier, then the count
+            usize::from(I::SIZE).saturating_add(3)
+        } else {
+            0
+        }
+    }
 }
 
 /// Echoes each control with a fixed status

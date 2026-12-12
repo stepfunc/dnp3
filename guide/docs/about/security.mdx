@@ -160,9 +160,9 @@ as a `ReadHandler` or an `OutstationApplication`.
 ## Bounded resources
 
 The buffers that receive DNP3 data are allocated once, at fixed sizes, when a session starts. The outstation caps how
-many READ headers and controls it processes per request (the READ selection limit, `max_controls_per_request`), and
-budgets the work it spends on a READ or ASSIGN_CLASS, scaled to its database, so a pathological request is answered
-with an error instead of consuming the CPU.
+many READ headers it processes per request (the READ selection limit), accepts a control request only if the echo of its
+controls fits a response, and budgets the work it spends on a READ or ASSIGN_CLASS, scaled to its database, so a
+pathological request is answered with an error instead of consuming the CPU.
 
 ## Protocol validation
 

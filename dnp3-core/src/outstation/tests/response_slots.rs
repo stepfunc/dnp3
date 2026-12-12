@@ -120,12 +120,12 @@ fn control_response_that_does_not_fit_is_resent_without_objects() {
     harness.test_request_response(&select, &error);
 }
 
-// ---------- the control-response fit probe ----------
+// ---------- control responses ----------
 
-/// the fit probe echoes every control with SUCCESS; the response is the echo of the statuses the
-/// controls returned
+/// the response echoes the statuses the controls returned, not SUCCESS, and a repeat sends it again
+/// without executing them
 #[test]
-fn control_response_is_the_executed_echo_not_the_fit_probe() {
+fn control_response_is_the_executed_echo() {
     let mut outstation = TestOutstation::new(get_default_config());
     let mut harness = outstation.begin();
     harness.set_control_status(7, CommandStatus::NotSupported);
@@ -139,10 +139,10 @@ fn control_response_is_the_executed_echo_not_the_fit_probe() {
     harness.test_request_response(&direct_operate, &expected);
 }
 
-/// the fit probe writes into the solicited slot, so the unsolicited response it interrupts is
-/// sent again unchanged
+/// a control refused because its echo doesn't fit is answered from the solicited slot, so the
+/// unsolicited response it interrupts is sent again unchanged
 #[test]
-fn fit_probe_in_the_unsolicited_confirm_wait_leaves_the_unsolicited_response() {
+fn refused_control_in_the_unsolicited_confirm_wait_leaves_the_unsolicited_response() {
     let mut config = get_default_unsolicited_config();
     config.solicited_buffer_size = BufferSize::min();
     let mut outstation = TestOutstation::with_database(config, default_database());
@@ -163,8 +163,8 @@ fn fit_probe_in_the_unsolicited_confirm_wait_leaves_the_unsolicited_response() {
     harness.test_request_response(&select, &error);
 }
 
-/// a control whose fit probe succeeds but that the handler fails, during the unsolicited confirm
-/// wait: its response and repeats are the executed echo, and the unsolicited retry is unchanged
+/// a control that the handler fails, during the unsolicited confirm wait: its response and repeats
+/// are the executed echo, and the unsolicited retry is unchanged
 #[test]
 fn failed_control_in_the_unsolicited_confirm_wait_repeats_the_executed_echo() {
     let mut outstation =

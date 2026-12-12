@@ -611,7 +611,8 @@ fn define_outstation_config(
         "set_max_controls_per_request",
         Primitive::U16.into(),
         "Number of controls",
-        doc("Set the maximum number of controls in a single request (default: no limit)")
+        doc("Set the most controls of one request that are selected or operated (default: no limit)")
+            .details("Controls past it don't reach the application and are echoed with {enum:command_status.too_many_ops}. Without it, a control request is still bounded: the outstation accepts one, even a DIRECT_OPERATE_NO_RESPONSE, only if the echo of its controls fits a solicited response ({class:outstation_config.set_solicited_buffer_size()}).")
             .details("The maximum value means no limit."),
     )?;
     let set_max_non_read_headers = setter(

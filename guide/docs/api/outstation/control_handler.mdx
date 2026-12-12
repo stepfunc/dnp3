@@ -21,6 +21,12 @@ Each `select` or `operate` callback returns a `CommandStatus` enum. The outstati
 the status returned for each control. If an `OPERATE` doesn't match a
 prior `SELECT`, no callbacks are made and the same failure status is returned for every control in the message.
 
+The outstation accepts a control request only if the echo of its controls fits a solicited response, even a
+`DIRECT_OPERATE_NO_RESPONSE`, which gets no response. It refuses a longer one without calling the application, answering
+with IIN2.2 (parameter error) unless the request has no response. The outstation configuration's
+`max_controls_per_request` limits how many controls of a request are selected or operated, and the rest are echoed with
+`TOO_MANY_OPS`.
+
 Return `NOT_SUPPORTED` for an index that doesn't exist. A callback that throws an exception answers `HARDWARE_ERROR`.
 
 ## Handling SELECT
