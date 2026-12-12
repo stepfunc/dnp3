@@ -82,7 +82,7 @@ values={[
 ## Adding outstations
 
 You can now add one or more outstation channels to the server. `OutstationServer::addChannel` takes the channel's `OutstationBuilder`, with its outstations already added, an `AddressFilter` and a `ConnectionStateListener`, and returns the channel's `OutstationChannel`. The filter determines which masters are allowed to connect to the channel's outstations. Since each connection goes to one channel, the outstations' link addresses need only be unique on their own channel.
-If the filter allows the same address(es) as the filter of a channel already on the server, then `OutstationServer::addChannel` fails and leaves the builder as it was, so you can add it again with another filter. The channel starts disabled, like any other: once the server is bound, it closes the connections it's handed until you [enable](./outstation.mdx) it.
+If the filter allows the same address(es) as the filter of a channel already on the server, then `OutstationServer::addChannel` fails. In the bindings, it leaves the builder as it was, so you can add it again with another filter; in Rust, the builder was moved into the call and is gone. The channel starts disabled, like any other: once the server is bound, it closes the connections it's handed until you [enable](./outstation.mdx) it.
 
 <Tabs
 groupId="language"

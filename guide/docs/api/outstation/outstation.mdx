@@ -8,9 +8,9 @@ slug: /api/outstation/outstation_handle
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-Adding an outstation to an `OutstationBuilder` gives you its `Outstation` (in Rust, its `OutstationHandle`), and
-starting the builder on a connection, or adding it to an `OutstationServer`, gives you the channel's
-`OutstationChannel`. Behind them, an asynchronous task runs the channel's outstations and answers the requests of their
+Adding an outstation to an `OutstationBuilder` gives you its `Outstation` (in Rust, its `OutstationHandle`). In the
+bindings, starting the builder on a connection, or adding it to an `OutstationServer`, gives you the channel's
+`OutstationChannel`; in Rust, `OutstationBuilder::new` returns it with the builder. Behind them, an asynchronous task runs the channel's outstations and answers the requests of their
 master. Your application keeps them for as long as the channel runs and uses them to:
 
 | Do this | With |
