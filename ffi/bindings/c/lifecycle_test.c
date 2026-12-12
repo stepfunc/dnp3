@@ -467,8 +467,8 @@ static bool server_closes_the_connection(dnp3_connection_handler_t handler, cons
 }
 
 // catches an outstation channel destructor that shuts the channel down, and an outstation that
-// doesn't keep its channel running: the outstation's connection to the master stays up while
-// either wrapper lives, and closes once both are destroyed
+// doesn't keep its channel running: with only the outstation's wrapper left, the channel still
+// answers a read, and once that is destroyed too, it closes its connection
 static bool a_channel_runs_until_its_last_wrapper_is_destroyed(void)
 {
     const char *endpoint = "127.0.0.1:20148";
@@ -515,9 +515,25 @@ static bool a_channel_runs_until_its_last_wrapper_is_destroyed(void)
 
     dnp3_outstation_channel_destroy(channel);
     if (ok) {
-        sleep_ms(500);
+        dnp3_association_config_t *association_config = dnp3_association_config_create();
+        // no startup integrity poll or unsolicited setup, so only the test's own read is made
+        dnp3_association_config_set_disable_unsol_classes(association_config, dnp3_event_classes_none());
+        dnp3_association_config_set_enable_unsol_classes(association_config, dnp3_event_classes_none());
+        dnp3_association_config_set_startup_integrity_classes(association_config, dnp3_classes_none());
+        dnp3_read_handler_t read_handler = {.handle_binary_input = &record_binary_input, .ctx = &state};
+        dnp3_association_handler_t association_handler = {0};
+        dnp3_association_information_t association_information = {0};
+        dnp3_association_id_t association;
+        dnp3_param_error_t err = dnp3_master_channel_add_association(state.channel, OUTSTATION_ADDRESS, association_config, read_handler,
+                                                                     association_handler, association_information, &association);
+        dnp3_association_config_destroy(association_config);
+        ok = check_param(err, DNP3_PARAM_ERROR_OK, "add the association") &&
+             check_param(start_read(state.channel, association, &state), DNP3_PARAM_ERROR_OK, "start the read") &&
+             wait_for(&state, &is_read_done, "the read");
+    }
+    if (ok) {
         lock(&state);
-        ok = check(!state.disconnected_after_connect, "the outstation stays connected while its wrapper lives");
+        ok = check(state.read_succeeded && state.binary_value, "the channel answers while only its outstation's wrapper lives");
         unlock(&state);
     }
     dnp3_outstation_destroy(outstation);
