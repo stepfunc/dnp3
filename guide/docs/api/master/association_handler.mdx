@@ -5,9 +5,6 @@ sidebar_label: Time synchronization
 slug: /api/master/association_handler
 ---
 
-import Tabs from '@theme/Tabs';
-import TabItem from '@theme/TabItem';
-
 An outstation timestamps its events with its own clock, and many outstations rely on the master to set it. The master
 synchronizes the outstation's time automatically when the outstation asks for it, if you configure automatic time
 synchronization in the [AssociationConfig](./association_config.mdx). You can also synchronize it on demand with
@@ -34,58 +31,8 @@ Typically you return the system time, synchronized by NTP. You can use another c
 that receives its time from an upstream DNP3 master.
 
 Return an invalid timestamp from `getCurrentTime` (`None` in Rust) when you don't have a trustworthy time. The sync then
-fails with "system time not available" instead of sending a wrong time.
+fails with "system time not available" instead of sending a wrong time: an automatic sync reports it to `taskFail`, and
+`synchronizeTime` fails with it.
 
-The examples return the system time:
-
-<Tabs
-groupId="language"
-defaultValue="Rust"
-values={[
-{label: 'Rust', value: 'Rust'},
-{label: 'C', value: 'C'},
-{label: 'C++', value: 'C++'},
-{label: 'Java', value: 'Java'},
-{label: 'C#', value: 'C#'},
-]}>
-<TabItem value="Rust">
-
-```rust
-{{#include ../examples/master/src/main.rs:master_application}}
-```
-
-:::note
-In Rust, `current_time` returns the system time it's given by default, so the example doesn't implement it. Override it
-to return another time, or `None` when you don't have a trustworthy one.
-:::
-
-</TabItem>
-<TabItem value="C">
-
-```c
-{{#include ../ffi/bindings/c/master_example.c:master_application}}
-```
-
-</TabItem>
-<TabItem value="C++">
-
-```cpp
-{{#include ../ffi/bindings/c/master_example.cpp:master_application}}
-```
-
-</TabItem>
-<TabItem value="Java">
-
-```java
-{{#include ../ffi/bindings/java/examples/src/main/java/io/stepfunc/dnp3/examples/MasterExample.java:master_application}}
-```
-
-</TabItem>
-<TabItem value="C#">
-
-```csharp
-{{#include ../ffi/bindings/dotnet/examples/master/Program.cs:master_application}}
-```
-
-</TabItem>
-</Tabs>
+The examples on the [MasterApplication](./association_information.mdx) page return the system time. In Rust,
+`current_time` returns the system time it's given by default, so the Rust example doesn't implement it.

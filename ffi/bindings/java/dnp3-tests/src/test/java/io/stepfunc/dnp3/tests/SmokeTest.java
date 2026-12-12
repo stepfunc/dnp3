@@ -88,14 +88,6 @@ class SmokeTest {
     }
   }
 
-  // supplies no time; the task callbacks keep their default
-  static class TestMasterApplication implements MasterApplication {
-    @Override
-    public UtcTimestamp getCurrentTime() {
-      return UtcTimestamp.invalid();
-    }
-  }
-
   // no startup integrity poll or unsolicited setup, so only the test's own requests are made
   static AssociationConfig quietAssociation() {
     AssociationConfig config = new AssociationConfig();
@@ -157,7 +149,7 @@ class SmokeTest {
       TestReadHandler readHandler = new TestReadHandler();
       AssociationId association =
           channel.addAssociation(
-              OUTSTATION_ADDRESS, quietAssociation(), readHandler, new TestMasterApplication());
+              OUTSTATION_ADDRESS, quietAssociation(), readHandler, UtcTimestamp::invalid);
       channel.enable();
       connected.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
 
@@ -249,10 +241,10 @@ class SmokeTest {
       TestReadHandler secondReads = new TestReadHandler();
       AssociationId first =
           channel.addAssociation(
-              OUTSTATION_ADDRESS, quietAssociation(), firstReads, new TestMasterApplication());
+              OUTSTATION_ADDRESS, quietAssociation(), firstReads, UtcTimestamp::invalid);
       AssociationId second =
           channel.addAssociation(
-              secondAddress, quietAssociation(), secondReads, new TestMasterApplication());
+              secondAddress, quietAssociation(), secondReads, UtcTimestamp::invalid);
       channel.enable();
       connected.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
 

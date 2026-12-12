@@ -33,8 +33,9 @@ flowchart LR
     end
 ```
 
-Only the values go to the handler you pass. The read is still a task of the association, so its `MasterApplication`
-reports its start and outcome.
+The handler you pass receives the whole response, from `begin_fragment` to `end_fragment`, and the association's
+`ReadHandler` receives none of it. The read is still a task of the association, so its `MasterApplication` reports its
+start and outcome.
 
 The `begin_fragment` and `end_fragment` callbacks receive a read type that tells you which of these the values came from:
 

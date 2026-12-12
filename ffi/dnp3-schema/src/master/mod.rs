@@ -332,7 +332,7 @@ pub(crate) fn define(
         .doc(
             doc("Perform a read on the association.")
                 .details("The callback will be called once the read is completely received, but the actual values will be sent to the {interface:read_handler} passed as a parameter.")
-                .details("The read's task callbacks still go to the {interface:master_application} of the association.")
+                .details("The handler receives the whole response, from {interface:read_handler.begin_fragment()} to {interface:read_handler.end_fragment()}. The read's task callbacks still go to the {interface:master_application} of the association.")
         )?
         .build()?;
 
@@ -1021,15 +1021,16 @@ fn define_master_application(
     let handle = lib
         .define_interface(
             "master_application",
-            doc("The callbacks of one association: the time it synchronizes the outstation to, and the progress of its tasks")
-                .details("The association's measurements go to the {interface:read_handler} it was added with. The task callbacks report every task of the association, reads made with a handler of their own included.")
-                .details("{interface:master_application.get_current_time()} has no default. The other callbacks report the progress of the association's tasks, for statistics or health monitoring: the master doesn't rely on them, and each does nothing by default. In C, a NULL callback does what its default does, and a NULL {interface:master_application.get_current_time()} supplies no time.")
+            doc("The callbacks of one association: the time it synchronizes the outstation to, the progress of its tasks, and its unsolicited responses")
+                .details("The association's measurements go to the {interface:read_handler} it was added with, except those of a read made with {class:master_channel.read_with_handler()}: the handler of that read receives its whole response, from {interface:read_handler.begin_fragment()} to {interface:read_handler.end_fragment()}, while its task callbacks still come here.")
+                .details("The task callbacks report every task the master starts for the association. Keep-alives and link status checks aren't reported, and neither is a request that fails before it starts, for example because the channel isn't connected: only its caller sees that error.")
+                .details("{interface:master_application.get_current_time()} has no default. The other callbacks are for statistics or health monitoring: the master doesn't rely on them, and each does nothing by default. In C, a NULL callback does what its default does, and a NULL {interface:master_application.get_current_time()} supplies no time.")
                 .details("The callbacks are called synchronously and must return promptly: the master's fair turns between associations, and the times it sends to outstations, assume they don't block. The task callbacks can run while the master is shutting down, so they must not wait for another unfinished request on the same channel."),
         )?
         .begin_callback(
             "get_current_time",
             doc("Returns the time to synchronize the outstation to")
-                .details("The master calls it whenever it synchronizes the outstation's time, automatically or with {class:master_channel.synchronize_time()}. Return the system clock or another clock's time, or an invalid {struct:utc_timestamp} when there's no trustworthy time, which fails the synchronization with {enum:task_error.system_time_not_available}.")
+                .details("The master calls it whenever it synchronizes the outstation's time, automatically or with {class:master_channel.synchronize_time()}. Return the system clock or another clock's time, or an invalid {struct:utc_timestamp} when there's no trustworthy time, which fails the synchronization: an automatic one reports {interface:master_application.task_fail()} with {enum:task_error.system_time_not_available}, while {class:master_channel.synchronize_time()} fails with {enum:time_sync_error.system_time_not_available} and reports no task callbacks.")
                 .details("It has no default: an application that never synchronizes time can return an invalid time. In C, a NULL callback is the same as returning an invalid time."),
         )?
         .returns(timestamp_utc, "The current time")?

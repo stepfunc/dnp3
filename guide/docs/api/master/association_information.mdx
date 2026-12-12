@@ -9,9 +9,9 @@ import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
 `MasterApplication` supplies the time the master synchronizes an outstation to, and tells you what the master does with
-it: every task it runs, whether yours or [automatic](./scheduling.mdx), and every unsolicited response it receives. Each
-association has one, which you supply when you create it, beside the [ReadHandler](./read_handler.mdx) that receives its
-values.
+it: the tasks it starts, whether yours or [automatic](./scheduling.mdx), and the unsolicited responses it processes.
+Each association has one, which you supply when you create it, beside the [ReadHandler](./read_handler.mdx) that
+receives its values.
 
 | Callback | Called when |
 |----------|-------------|
@@ -37,7 +37,8 @@ A failure can be reported while the channel shuts down, so `taskFail` must not w
 the same channel. The same goes for a `FileReader`'s `aborted`.
 
 Keep-alives and link status checks aren't reported, and neither is a request that fails before it starts, for example
-because the channel isn't connected: only its caller sees that error.
+because the channel isn't connected: only its caller sees that error. An unsolicited response that the master discards
+without confirming, because it's invalid or arrives before the startup procedure completes, isn't reported either.
 
 A successful file read task doesn't mean that the transfer succeeded. The [FileReader](./file_transfer.mdx) is the source
 of truth for the transfer.

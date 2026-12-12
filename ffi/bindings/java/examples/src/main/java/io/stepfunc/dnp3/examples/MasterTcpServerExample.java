@@ -86,7 +86,8 @@ public class MasterTcpServerExample {
                     request.source,
                     new AssociationConfig(),
                     new NullReadHandler(),
-                    new NullMasterApplication()
+                    // no time: the default config doesn't synchronize time
+                    UtcTimestamp::invalid
             );
             request.channel.enable();
         } catch (ParamException ex) {
@@ -155,10 +156,3 @@ class ConnectionHandler implements io.stepfunc.dnp3.ConnectionHandler {
 // ANCHOR_END: connection_handler
 
 class NullReadHandler implements ReadHandler {}
-// no time for time synchronization, which the default association config doesn't do
-class NullMasterApplication implements MasterApplication {
-    @Override
-    public UtcTimestamp getCurrentTime() {
-        return UtcTimestamp.invalid();
-    }
-}
