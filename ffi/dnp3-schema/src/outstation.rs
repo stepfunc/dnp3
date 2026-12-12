@@ -337,7 +337,9 @@ fn define_outstation_builder(
             .param(param, ty, param_doc)?
             .returns(channel.declaration(), "The running channel")?
             .fails_with(shared.error_type.clone())?
-            .doc(docs.details("The builder and the connection are consumed. A call that fails consumes neither."))?
+            .doc(docs.details(
+                "The builder and the connection are consumed. A call that fails consumes neither.",
+            ))?
             .build()
     };
 
