@@ -586,6 +586,25 @@ fn define_outstation_config(
         doc("Set the number of non-regenerated unsolicited retries (default: no limit)"),
     )?;
     let set_unsolicited_retry_delay = setter(lib, "set_unsolicited_retry_delay", DurationType::Milliseconds.into(), "Delay", doc("Set how long to wait after a failed series of unsolicited responses before starting another (default: 5 seconds)"))?;
+    let set_unsolicited_hold = lib
+        .define_method("set_unsolicited_hold", config.clone())?
+        .param(
+            "hold",
+            DurationType::Milliseconds,
+            "How long to gather events after the first one, or 0 to send as soon as an event is queued",
+        )?
+        .param(
+            "count",
+            Primitive::U16,
+            "How many events queued in the enabled classes send before the hold expires, or 0 for no count",
+        )?
+        .fails_with(shared.error_type.clone())?
+        .doc(
+            doc("Set how long to gather events before starting a series of unsolicited responses (default: no hold)")
+                .details("The first event queued in a class the master enabled starts the hold, and later events don't restart it. When the hold expires, the outstation reports every event queued in the enabled classes. With a count, it reports them as soon as that many are queued in the enabled classes together. The null unsolicited response at startup, retries, and the series after a failed one's retry delay aren't held.")
+                .details("Fails with {enum:param_error.unsolicited_count_without_hold} if the count isn't 0 when the hold is."),
+        )?
+        .build()?;
     let set_max_controls_per_request = setter(
         lib,
         "set_max_controls_per_request",
@@ -610,6 +629,7 @@ fn define_outstation_config(
         .method(set_respond_to_any_master)?
         .method(set_max_unsolicited_retries)?
         .method(set_unsolicited_retry_delay)?
+        .method(set_unsolicited_hold)?
         .method(set_max_controls_per_request)?
         .method(set_parse_zero_length_strings)?
         .doc(doc("Configuration of one outstation, independent of its database and of the channel it is on").details("{class:outstation_builder.add_outstation()} copies it, so it can be reused or destroyed afterwards. Not safe to use from more than one thread at a time."))?

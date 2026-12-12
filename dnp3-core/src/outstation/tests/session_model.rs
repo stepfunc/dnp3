@@ -8,8 +8,8 @@
 //! waits
 //!
 //! The model keeps every buffered event by id and state, the solicited and unsolicited confirm
-//! waits with their deadlines, the unsolicited retry delay, the enabled classes, the restart IIN
-//! and the last broadcast. From those it predicts every response the outstation sends after each
+//! waits with their deadlines, the unsolicited retry delay and hold, the enabled classes, the
+//! restart IIN and the last broadcast. From those it predicts every response the outstation sends after each
 //! input, and every information and confirm callback, in order:
 //! - an update creates an event with the next id, evicting the oldest event of its class, whatever
 //!   its type and state, when the class is full. In a class whose limit is 0 it creates none and
@@ -30,6 +30,12 @@
 //!   new series waits for the retry delay. The null response is sent again with a new sequence
 //!   number until it's confirmed. A DISABLE_UNSOLICITED during the wait ends it on timeout without
 //!   a retry (TB2015-002a);
+//! - with a hold, the events of the enabled classes that no response carries start it when the
+//!   outstation first sees them, after an input or at a deadline, in any phase, and later ones
+//!   don't restart it; when none are left (a READ took them, or a DISABLE removed their classes),
+//!   it ends. A series starts when the hold expires, or once the enabled classes together hold
+//!   the count, and the leftovers of a batch that doesn't fit one response go at the batch's
+//!   deadline, after each confirm. The series after a retry delay isn't held (4.6.2.2);
 //! - a repeated request other than a READ gets the stored response's bytes, and a
 //!   repeated READ in the solicited confirm wait gets the current fragment's bytes and restarts the
 //!   wait. Elsewhere a repeated READ is answered as a new one, a deliberate deviation. A request
@@ -71,8 +77,9 @@
 //! DISABLE_UNSOLICITED, the same functions to each of the three broadcast addresses, requests with
 //! the last request's sequence number, exact repeats, confirms (the one awaited, another sequence
 //! number, the other kind), clock advances to, just before and just past the next deadline, and new
-//! connections. The setup varies the confirm timeout, the retry delay and limit, the limit of each
-//! class (sometimes 0), the fragment sizes and whether broadcasts are processed. Besides single
+//! connections. The setup varies the confirm timeout, the retry delay and limit, the unsolicited
+//! hold (none in half the cases) and its count, the limit of each class (sometimes 0), the
+//! fragment sizes and whether broadcasts are processed. Besides single
 //! inputs, runs of them reach cases that single inputs rarely do:
 //! - a new request, a repeat or a broadcast in the solicited confirm wait, while an unsolicited
 //!   response is due (Table 6-1 rows 15 and 18), including a READ whose response asks for no
@@ -111,6 +118,7 @@
 
 use crate::app::Period;
 use alloc::collections::VecDeque;
+use core::num::NonZeroU16;
 use core::ops::Range;
 use core::time::Duration;
 
@@ -119,6 +127,7 @@ use proptest::prelude::*;
 use crate::app::measurement::{AnalogInput, Counter, Flags, Time};
 use crate::app::{BufferSize, FunctionCode, Timeout};
 use crate::link::header::BroadcastConfirmMode;
+use crate::outstation::config::UnsolicitedHold;
 use crate::outstation::database::{
     Add, AnalogInputConfig, CounterConfig, Database, DatabaseConfig, EventBufferConfig, EventClass,
     Update, UpdateInfo, UpdateOptions,
@@ -339,6 +348,9 @@ struct Setup {
     max_retries: Option<usize>,
     confirm_ms: u64,
     retry_ms: u64,
+    /// the unsolicited hold, if any, and the count that ends it early, if any
+    hold_ms: Option<u64>,
+    count: Option<u16>,
     /// the most events of each class, which the counters and analogs of the class share
     max_events: [u16; 3],
     solicited_size: usize,
@@ -379,11 +391,15 @@ struct Awaited {
     reported: Option<u64>,
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 enum UnsolicitedState {
     NullRequired,
-    /// ready to send, from the end of the retry delay if there is one
-    Ready(Option<u64>),
+    /// ready to send, or with a hold, to start one when events arrive
+    Ready,
+    /// holding events until the time, or until the count is reached
+    Holding(u64),
+    /// the next series starts at the time, with no hold
+    RetryDelay(u64),
 }
 
 #[derive(Clone, Debug)]
@@ -548,10 +564,10 @@ impl Model {
         match self.wait {
             Wait::Solicited { deadline, .. } | Wait::Unsolicited { deadline, .. } => Some(deadline),
             Wait::Idle => match self.unsolicited {
-                UnsolicitedState::Ready(Some(retry_at))
-                    if self.setup.unsolicited && retry_at > self.now =>
+                UnsolicitedState::Holding(at) | UnsolicitedState::RetryDelay(at)
+                    if self.setup.unsolicited && at > self.now =>
                 {
-                    Some(retry_at)
+                    Some(at)
                 }
                 _ => None,
             },
@@ -604,6 +620,10 @@ impl Model {
             Input::Confirm { uns, seq } => self.confirm(*uns, *seq),
             Input::Advance(ms) => self.advance(*ms),
             Input::Reconnect => self.reconnect(),
+        }
+        // the poll after the input, which an advance makes only at each deadline
+        if !matches!(input, Input::Advance(_)) {
+            self.track_hold();
         }
 
         assert!(
@@ -1095,10 +1115,12 @@ impl Model {
                 if uns && seq == expected {
                     self.callbacks.push(Event::UnsolicitedConfirmReceived(seq));
                     self.confirmed(reported);
-                    if !null {
+                    if null {
+                        self.unsolicited = UnsolicitedState::Ready;
+                    } else {
+                        // the state the response left: leftovers keep the batch's deadline
                         self.clear_written();
                     }
-                    self.unsolicited = UnsolicitedState::Ready(None);
                     self.end_unsolicited_wait();
                 } else if !uns {
                     // Table 6-1 rows 20, 21 and 30: only the confirm awaited, before its timeout,
@@ -1146,10 +1168,14 @@ impl Model {
                 self.expect_write(&response, "null unsolicited response");
                 self.enter_unsolicited_wait(seq, true, Some(0), response, reported);
             }
-            UnsolicitedState::Ready(retry_at) => {
-                if retry_at.is_some_and(|retry_at| self.now < retry_at)
-                    || !self.classes.contains(&true)
-                {
+            UnsolicitedState::Ready
+            | UnsolicitedState::Holding(_)
+            | UnsolicitedState::RetryDelay(_) => {
+                let Some(batch_deadline) = self.due_batch() else {
+                    return;
+                };
+                self.unsolicited = UnsolicitedState::Ready;
+                if !self.classes.contains(&true) {
                     return;
                 }
                 // each series starts its selection from a reset
@@ -1165,8 +1191,12 @@ impl Model {
                 if !selected {
                     return;
                 }
-                let (bytes, _, _) =
+                let (bytes, _, complete) =
                     self.event_response(self.setup.unsolicited_size, "unsolicited response");
+                // the leftovers of a held batch go at its deadline, after the confirm
+                if !complete && self.setup.hold_ms.is_some() {
+                    self.unsolicited = UnsolicitedState::Holding(batch_deadline);
+                }
                 let seq = self.take_unsolicited_seq();
                 let ([iin1, iin2], reported) = self.response_iin(0);
                 assert_eq!(
@@ -1178,6 +1208,57 @@ impl Model {
                 self.enter_unsolicited_wait(seq, false, self.setup.max_retries, bytes, reported);
             }
         }
+    }
+
+    /// With unsolicited responses with events allowed, the deadline of the batch due now: at the
+    /// end of a retry delay, with no hold; with no hold, now; with one, the deadline of the hold
+    /// once it's reached, or once the enabled classes hold the count of unwritten events
+    fn due_batch(&mut self) -> Option<u64> {
+        match self.unsolicited {
+            UnsolicitedState::RetryDelay(at) => (self.now >= at).then_some(self.now),
+            _ if self.setup.hold_ms.is_none() => Some(self.now),
+            _ => {
+                self.track_hold();
+                let unwritten = self.unwritten_enabled();
+                let count_reached = self
+                    .setup
+                    .count
+                    .is_some_and(|count| unwritten >= usize::from(count));
+                match self.unsolicited {
+                    UnsolicitedState::Holding(at) if self.now >= at || count_reached => Some(at),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// the events of the enabled classes that no response awaiting a confirm carries
+    fn unwritten_enabled(&self) -> usize {
+        self.events
+            .iter()
+            .filter(|event| {
+                self.classes[usize::from(event.class)] && event.state != EventState::Written
+            })
+            .count()
+    }
+
+    /// With a hold, which polls track in every phase, the first unwritten events of the enabled
+    /// classes start it and the end of them ends it; later events don't restart it
+    fn track_hold(&mut self) {
+        let Some(hold_ms) = self.setup.hold_ms else {
+            return;
+        };
+        if !self.setup.unsolicited {
+            return;
+        }
+        let unwritten = self.unwritten_enabled();
+        self.unsolicited = match self.unsolicited {
+            UnsolicitedState::Ready | UnsolicitedState::Holding(_) if unwritten == 0 => {
+                UnsolicitedState::Ready
+            }
+            UnsolicitedState::Ready => UnsolicitedState::Holding(self.now + hold_ms),
+            state => state,
+        };
     }
 
     fn take_unsolicited_seq(&mut self) -> u8 {
@@ -1213,6 +1294,7 @@ impl Model {
         while let Some(deadline) = self.next_deadline().filter(|deadline| *deadline <= target) {
             self.now = deadline;
             self.timeout();
+            self.track_hold();
         }
         self.now = target;
     }
@@ -1263,7 +1345,7 @@ impl Model {
                     self.unsolicited = if null {
                         UnsolicitedState::NullRequired
                     } else {
-                        UnsolicitedState::Ready(Some(self.now + self.setup.retry_ms))
+                        UnsolicitedState::RetryDelay(self.now + self.setup.retry_ms)
                     };
                     self.end_unsolicited_wait();
                 }
@@ -1650,6 +1732,23 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
     prop::collection::vec(run, 1..40).prop_map(|runs| runs.concat())
 }
 
+/// No hold in half the cases, which is the default. Otherwise a hold, a period that's never
+/// shorter than 1 ms, as short as a step or longer than the confirm timeout, with a count in half
+/// of them: one event, a few, or more than one response of the minimum size carries
+fn hold() -> impl Strategy<Value = (Option<u64>, Option<u16>)> {
+    let count = prop_oneof![
+        2 => Just(None),
+        1 => Just(Some(1u16)),
+        1 => (2u16..8).prop_map(Some),
+        1 => (60u16..120).prop_map(Some),
+    ];
+    let hold_ms = prop_oneof![1 => 1u64..10, 3 => 10u64..5000];
+    prop_oneof![
+        1 => Just((None, None)),
+        1 => (hold_ms, count).prop_map(|(hold_ms, count)| (Some(hold_ms), count)),
+    ]
+}
+
 fn setup() -> impl Strategy<Value = Setup> {
     // small limits evict often, middle ones evict during a series of several fragments, and 0
     // takes no events. Each class's limit is 0 in one case in ten, so about three cases in four have
@@ -1670,6 +1769,7 @@ fn setup() -> impl Strategy<Value = Setup> {
         prop_oneof![Just(1u64), 2u64..3000],
         // a retry delay is a period, which is never shorter than 1 ms
         1u64..3000,
+        hold(),
         [limit(), limit(), limit()],
         size(),
         size(),
@@ -1681,6 +1781,7 @@ fn setup() -> impl Strategy<Value = Setup> {
                 max_retries,
                 confirm_ms,
                 retry_ms,
+                (hold_ms, count),
                 max_events,
                 solicited_size,
                 unsolicited_size,
@@ -1695,6 +1796,8 @@ fn setup() -> impl Strategy<Value = Setup> {
                 } else {
                     retry_ms
                 },
+                hold_ms,
+                count,
                 max_events,
                 solicited_size,
                 unsolicited_size,
@@ -1709,6 +1812,13 @@ fn config(setup: Setup) -> ChannelOfOne {
     config.confirm_timeout = Timeout::from_millis(setup.confirm_ms).unwrap();
     config.unsolicited_retry_delay = Period::saturating(Duration::from_millis(setup.retry_ms));
     config.max_unsolicited_retries = setup.max_retries;
+    config.unsolicited_hold = setup.hold_ms.map(|hold_ms| {
+        let hold = UnsolicitedHold::new(Period::saturating(Duration::from_millis(hold_ms)));
+        match setup.count {
+            Some(count) => hold.or_count(NonZeroU16::new(count).unwrap()),
+            None => hold,
+        }
+    });
     config.solicited_buffer_size = BufferSize::new(setup.solicited_size).unwrap();
     config.unsolicited_buffer_size = BufferSize::new(setup.unsolicited_size).unwrap();
     without_keep_alive(config)
@@ -1853,6 +1963,8 @@ fn due_in_the_solicited_wait_case(request: Op) -> (Setup, Vec<Op>) {
         max_retries: Some(0),
         confirm_ms: 2047,
         retry_ms: 2,
+        hold_ms: None,
+        count: None,
         max_events: [1, 1, 1],
         solicited_size: BufferSize::<249, 2048>::MIN,
         unsolicited_size: BufferSize::<249, 2048>::MIN,
@@ -1906,6 +2018,8 @@ fn solicited_only() -> Setup {
         max_retries: None,
         confirm_ms: 1000,
         retry_ms: 5000,
+        hold_ms: None,
+        count: None,
         max_events: [100, 1, 1],
         solicited_size: BufferSize::<249, 2048>::MIN,
         unsolicited_size: BufferSize::<249, 2048>::MIN,
@@ -1990,6 +2104,8 @@ fn unsolicited_with_retries(max_retries: Option<usize>) -> Setup {
         max_retries,
         confirm_ms: 2000,
         retry_ms: 11000,
+        hold_ms: None,
+        count: None,
         max_events: [100, 1, 1],
         solicited_size: BufferSize::<249, 2048>::MIN,
         unsolicited_size: BufferSize::<249, 2048>::MIN,

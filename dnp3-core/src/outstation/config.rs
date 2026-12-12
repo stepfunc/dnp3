@@ -7,10 +7,12 @@
 use crate::app::parse::options::ParseOptions;
 use crate::app::{BufferSize, Period, Timeout};
 use core::net::SocketAddr;
+use core::num::NonZeroU16;
 
 use crate::driver::PhysAddr;
 use crate::link::{EndpointAddress, LinkErrorMode, LinkReadMode};
 use crate::transport::reader::ReceiveConfig;
+use crate::util::clock::MonotonicTime;
 
 /// The settings of a channel, which its outstations share
 ///
@@ -72,8 +74,51 @@ pub struct OutstationConfig {
     pub(crate) respond_to_any_master: bool,
     pub(crate) max_unsolicited_retries: Option<usize>,
     pub(crate) unsolicited_retry_delay: Period,
+    pub(crate) unsolicited_hold: Option<UnsolicitedHold>,
     pub(crate) max_controls_per_request: Option<u16>,
     pub(crate) parse_zero_length_strings: bool,
+}
+
+/// How long the outstation gathers events before it starts an unsolicited response series
+///
+/// The first event queued in a class the master enabled starts the hold, and later events don't
+/// restart it. When the hold expires, the outstation reports every event queued in the enabled
+/// classes. With a count, it reports them as soon as that many are queued in the enabled classes
+/// together, without waiting for the hold to expire.
+///
+/// The hold applies only to the start of a new series: the null unsolicited response at startup,
+/// retries, and the series after a failed one's retry delay aren't held.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct UnsolicitedHold {
+    hold: Period,
+    count: Option<NonZeroU16>,
+}
+
+impl UnsolicitedHold {
+    /// Gather events for `hold` after the first one before sending
+    pub const fn new(hold: Period) -> Self {
+        Self { hold, count: None }
+    }
+
+    /// Also send once `count` events are queued in the enabled classes, before the hold expires
+    #[must_use]
+    pub const fn or_count(self, count: NonZeroU16) -> Self {
+        Self {
+            hold: self.hold,
+            count: Some(count),
+        }
+    }
+
+    /// The time the hold of events first seen at `now` expires
+    pub(crate) fn deadline(self, now: MonotonicTime) -> MonotonicTime {
+        self.hold.deadline(now)
+    }
+
+    /// Whether `queued` events reach the count, if there is one
+    pub(crate) fn is_count_reached(self, queued: usize) -> bool {
+        self.count
+            .is_some_and(|count| queued >= usize::from(count.get()))
+    }
 }
 
 impl OutstationConfig {
@@ -106,6 +151,7 @@ impl OutstationConfig {
             respond_to_any_master: false,
             max_unsolicited_retries: None,
             unsolicited_retry_delay: Self::DEFAULT_UNSOLICITED_RETRY_DELAY,
+            unsolicited_hold: None,
             max_controls_per_request: None,
             parse_zero_length_strings: false,
         }
@@ -227,6 +273,16 @@ impl OutstationConfig {
     pub fn unsolicited_retry_delay(self, value: Period) -> Self {
         Self {
             unsolicited_retry_delay: value,
+            ..self
+        }
+    }
+
+    /// How long to gather events before starting an unsolicited response series; `None` sends as
+    /// soon as an event is queued (default: `None`)
+    #[must_use]
+    pub fn unsolicited_hold(self, value: Option<UnsolicitedHold>) -> Self {
+        Self {
+            unsolicited_hold: value,
             ..self
         }
     }
