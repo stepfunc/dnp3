@@ -58,7 +58,7 @@ use crate::util::test_support::Sent;
 use core::time::Duration;
 
 use crate::app::attr::{var, AttrSet, BadAttribute, OwnedAttrValue, OwnedAttribute};
-use crate::app::control::{Group12Var1, OpType};
+use crate::app::control::{CommandStatus, Group12Var1, OpType};
 use crate::app::{
     ControlField, FunctionCode, Iin, Iin1, Iin2, ObjectParseError, PermissionSet, Permissions,
     Sequence, Variation,
@@ -785,17 +785,19 @@ enum Unsent {
 const UNSENT: [Unsent; 2] = [Unsent::SessionEnds, Unsent::Removed];
 
 impl Unsent {
-    /// Leave the staged confirm unsent, returning the error a task with more to request fails with
-    fn apply(self, harness: &mut MasterHarness) -> TaskErrorDetail {
+    /// The error a task with more to request fails with
+    fn error(self) -> TaskErrorDetail {
         match self {
-            Unsent::SessionEnds => {
-                harness.end_session(EndReason::Disabled);
-                TaskErrorDetail::Disabled
-            }
-            Unsent::Removed => {
-                harness.remove_association(OUTSTATION);
-                TaskErrorDetail::NoSuchAssociation(OUTSTATION)
-            }
+            Unsent::SessionEnds => TaskErrorDetail::Disabled,
+            Unsent::Removed => TaskErrorDetail::NoSuchAssociation(OUTSTATION),
+        }
+    }
+
+    /// Leave the staged confirm unsent
+    fn apply(self, harness: &mut MasterHarness) {
+        match self {
+            Unsent::SessionEnds => harness.end_session(EndReason::Disabled),
+            Unsent::Removed => harness.remove_association(OUTSTATION),
         }
     }
 
@@ -809,6 +811,30 @@ impl Unsent {
     }
 }
 
+/// Start a task of `kind` and process, without running the core, the response `respond` returns
+/// with CON set; then leave its confirm unsent with `unsent`. `respond` also returns, given the
+/// error `unsent` fails a task with more to request with, the reply the requester gets and the
+/// event that ends the task, which the application's diagnostics see unless the association was
+/// removed. Nothing is sent
+fn leave_confirm_unsent<F>(kind: Kind, unsent: Unsent, respond: F)
+where
+    F: FnOnce(&mut Started<'_>, TaskErrorDetail) -> (Vec<u8>, Reply, AssocInfoEvent),
+{
+    named_case(format!("{unsent:?} {kind:?}"), || {
+        let mut owner = owner();
+        let mut started = start(&mut owner, kind);
+        let (response, reply, end) = respond(&mut started, unsent.error());
+        started
+            .harness
+            .process_response_without_running(&with_con(response));
+
+        unsent.apply(&mut started.harness);
+        assert_eq!(started.reply.take(), Some(reply));
+        assert_eq!(started.harness.assoc_events.pop(), unsent.events(end));
+        started.harness.expect_nothing_sent();
+    });
+}
+
 // catches a session end or an association's removal that fails a task whose final response was
 // processed, with only the confirm that response asked for unsent, with its own error: the task's
 // requester would be led to retry what already ran, such as an OPERATE. And one that drops the
@@ -818,63 +844,63 @@ impl Unsent {
 fn every_task_settles_with_its_final_responses_outcome_when_its_confirm_is_left_unsent() {
     for unsent in UNSENT {
         for kind in KINDS {
-            named_case(format!("{unsent:?} {kind:?} succeeds"), || {
-                let mut owner = owner();
-                let mut started = start(&mut owner, kind);
+            leave_confirm_unsent(kind, unsent, |started, _| {
                 let (response, last) =
                     kind.final_response(&mut started.harness, &started.request, true);
-                started
-                    .harness
-                    .process_response_without_running(&with_con(response));
-
-                unsent.apply(&mut started.harness);
-                assert_eq!(started.reply.take(), Some(kind.ok()));
-                assert_eq!(
-                    started.harness.assoc_events.pop(),
-                    unsent.events(kind.success_event(last))
-                );
-                started.harness.expect_nothing_sent();
+                (response, kind.ok(), kind.success_event(last))
             });
-            named_case(format!("{unsent:?} {kind:?} rejected"), || {
-                let mut owner = owner();
-                let mut started = start(&mut owner, kind);
-                let response = empty_response_custom_iin(Sequence::new(0), REJECTED);
-                started
-                    .harness
-                    .process_response_without_running(&with_con(response));
-
-                unsent.apply(&mut started.harness);
+            leave_confirm_unsent(kind, unsent, |_, _| {
                 let rejected = TaskErrorDetail::RejectedByIin2(REJECTED);
-                assert_eq!(started.reply.take(), Some(kind.failed(rejected)));
-                assert_eq!(
-                    started.harness.assoc_events.pop(),
-                    unsent.events(kind.failure_event(rejected))
-                );
-                started.harness.expect_nothing_sent();
+                let response = empty_response_custom_iin(Sequence::new(0), REJECTED);
+                (
+                    response,
+                    kind.failed(rejected),
+                    kind.failure_event(rejected),
+                )
+            });
+        }
+        for kind in [Kind::DirectOperate, Kind::SelectBeforeOperate] {
+            leave_confirm_unsent(kind, unsent, |started, _| {
+                // the echo of the CROB, with the status, its last byte, NOT_SUPPORTED
+                let mut response = echo(&started.request);
+                *response.last_mut().unwrap() = CommandStatus::NotSupported.as_u8();
+                let status = CommandResponseError::BadStatus(CommandStatus::NotSupported);
+                let unexpected = TaskErrorDetail::UnexpectedResponseHeaders;
+                (
+                    response,
+                    Reply::Command(Err(status.into())),
+                    kind.failure_event(unexpected),
+                )
             });
         }
     }
 }
 
-// catches a removal that settles a task with more to request, whose response's confirm it leaves
-// unsent, as if that response had finished it, or fails it with another error than the removal
+// catches a session end or an association's removal that settles a task with more to request,
+// whose response's confirm it leaves unsent, as if that response had finished it: a read given
+// only its first fragment would complete. And one that drops the task, or fails it with another
+// error than the session's reason or the removal
 #[test]
-fn removal_fails_a_task_with_more_to_request_whose_confirm_it_leaves_unsent() {
-    for kind in [
-        Kind::SelectBeforeOperate,
-        Kind::TimeSync,
-        Kind::ReadDirectory,
-    ] {
-        named_case(format!("{kind:?}"), || {
-            let mut owner = owner();
-            let mut started = start(&mut owner, kind);
-            let response = with_con(kind.first_response(&started.request));
-            started.harness.process_response_without_running(&response);
-
-            let err = Unsent::Removed.apply(&mut started.harness);
-            assert_eq!(started.reply.take(), Some(kind.failed(err)));
-            assert_eq!(started.harness.assoc_events.pop(), []);
-            started.harness.expect_nothing_sent();
+fn every_task_with_more_to_request_fails_when_its_confirm_is_left_unsent() {
+    for unsent in UNSENT {
+        for kind in [
+            Kind::SelectBeforeOperate,
+            Kind::TimeSync,
+            Kind::ReadDirectory,
+        ] {
+            leave_confirm_unsent(kind, unsent, |started, err| {
+                let response = kind.first_response(&started.request);
+                (response, kind.failed(err), kind.failure_event(err))
+            });
+        }
+        leave_confirm_unsent(Kind::Read, unsent, |_, err| {
+            // a first fragment that isn't the last
+            let response = read_fragment(Sequence::new(0), true, false, true);
+            (
+                response,
+                Kind::Read.failed(err),
+                Kind::Read.failure_event(err),
+            )
         });
     }
 }

@@ -12,9 +12,7 @@ use crate::master::association::{Association, AssociationMap};
 use crate::master::completion::{Complete, Completions};
 use crate::master::error::{TaskError, TaskErrorDetail};
 use crate::master::tasks::command_no_ack::CommandNoAckTask;
-use crate::master::tasks::{
-    NonReadDone, NonReadStep, NonReadTask, ReadTask, RequestError, SolicitedTask,
-};
+use crate::master::tasks::{NonReadDone, NonReadTask, ReadTask, RequestError, SolicitedTask};
 use crate::master::{MasterApplication, TaskType};
 use crate::transport::FragmentAddr;
 
@@ -189,24 +187,6 @@ impl<A: MasterApplication, S: Completions> Started<NonReadDone<A, S>> {
                 let result = assoc.complete_non_read(now, done);
                 self.meta.notify_end(assoc, result.map(|()| seq));
             }
-        }
-    }
-}
-
-impl<A: MasterApplication, S: Completions> Started<NonReadStep<A, S>> {
-    /// Settle a task whose last response, which had `seq`, won't be confirmed: one that is done
-    /// completes with the outcome that response established, and one with another request to
-    /// send fails with `err`
-    pub(super) fn settle(
-        self,
-        associations: &mut AssociationMap<A, S>,
-        seq: Sequence,
-        err: TaskErrorDetail,
-    ) {
-        let meta = self.meta;
-        match self.task {
-            NonReadStep::Next(task) => Started { task, meta }.fail(associations, err),
-            NonReadStep::Done(task) => Started { task, meta }.complete(associations, seq),
         }
     }
 }

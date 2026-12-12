@@ -183,7 +183,7 @@ impl<A: MasterApplication, S: Completions> Master<A, S> {
         {
             let span = self.phase.span().clone();
             let _span = span.enter();
-            self.phase.fail(&mut self.associations, reason);
+            self.phase.settle(&mut self.associations, reason);
         }
         self.associations.end_session(reason);
     }
@@ -286,8 +286,9 @@ impl<A: MasterApplication, S: Completions> Management<'_, A, S> {
 ///
 /// It runs the master: [`Self::poll`] returns the tokens for its reads and writes, the user
 /// requests go through it, and [`Self::manage`] manages the master meanwhile. It ends in one of
-/// two ways, each of which fails the task in progress and then the queued requests, first in
-/// first out within each association, the associations in the order of their addresses:
+/// two ways, each of which settles the task in progress, as [`Self::end`] says, and fails the
+/// queued requests, first in first out within each association, the associations in the order of
+/// their addresses:
 ///
 /// - [`Self::end`] with the reason the connection is gone, such as
 ///   [`EndReason::Disconnected`] for a peer that went away, handing the master back for the next

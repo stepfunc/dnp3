@@ -78,8 +78,9 @@ polls first. Call `disable` to stop communicating without losing them. Neither c
 can fail:
 
 * `disable` ends whatever the channel is doing: a session, a connection attempt, or the wait before the next one. A
-  callback that is running finishes first, and requests in progress fail. A connection attempt that is cut short isn't
-  reported as a failed one.
+  callback that is running finishes first, and requests in progress fail, except one whose final response arrived and
+  only awaits its confirm, which keeps that response's outcome. A connection attempt that is cut short isn't reported as
+  a failed one.
 * `disable` followed by `enable` always closes the connection and opens a new one. `enable` followed by `disable`,
   before the master has started anything, starts nothing.
 * After `shutdown`, both do nothing.

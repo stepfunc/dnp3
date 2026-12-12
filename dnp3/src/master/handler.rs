@@ -305,7 +305,9 @@ impl<A: MasterApplication> MasterChannel<A> {
     ///
     /// Ends whatever the master is doing when this is called: a session, a connection attempt, or
     /// the wait before the next one. The task observes it at its next wait, after any application
-    /// callback that is running, closes the connection, and fails the requests in progress. It
+    /// callback that is running, closes the connection, and fails the requests in progress, except
+    /// one whose final response was processed and only awaits its confirm, which keeps that
+    /// response's outcome. It
     /// then waits to be enabled, so `disable()` followed by `enable()` always reconnects, while
     /// `enable()` followed by `disable()` before the task has seen either starts nothing.
     ///

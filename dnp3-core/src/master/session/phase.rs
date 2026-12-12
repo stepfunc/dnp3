@@ -65,15 +65,15 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
         }
     }
 
-    /// Fail the task with `err`, wherever the phase holds it, ending its span with it. A task whose
-    /// final response was processed, with only the confirm of it unsent, settles with the outcome
-    /// that response established instead
-    pub(super) fn fail(&mut self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
+    /// Settle the task wherever the phase holds it, as the session ends with `err`, ending its span
+    /// with it: a task whose final response was processed, with only the confirm of it unsent,
+    /// keeps the outcome that response established, and any other fails with `err`
+    pub(super) fn settle(&mut self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self.take() {
             State::Idle | State::Sent => {}
             State::Waiting(waiting, _) => waiting.fail(associations, err),
-            State::Staged(staged, _) => staged.fail(associations, err),
-            State::Sending(sending, _) => sending.tx.fail(associations, err),
+            State::Staged(staged, _) => staged.settle(associations, err),
+            State::Sending(sending, _) => sending.tx.settle(associations, err),
         }
     }
 
@@ -200,7 +200,9 @@ impl<A: MasterApplication, S: Completions> Phase<A, S> {
             Err(fault) => {
                 span.in_scope(|| {
                     error!("unable to format staged transmission: {fault}");
-                    sending.tx.fail(associations, TaskErrorDetail::Link(fault));
+                    sending
+                        .tx
+                        .settle(associations, TaskErrorDetail::Link(fault));
                 });
                 due(stack, associations)
             }
@@ -397,6 +399,11 @@ impl<A: MasterApplication, S: Completions> Next<A, S> {
     /// Transmit `confirm` to `to` if there is one, then continue with `then`: a task's, to its
     /// outstation, or an unsolicited response's, to where the response came from, after which
     /// `then` is for whatever the master was doing
+    ///
+    /// The confirm goes out before anything else the master sends, within the session and while
+    /// the association lasts. One still unsent when the session ends, or when its association is
+    /// removed, is dropped: after a reconnect, or once an association is added at the address
+    /// again, the next request goes first, without it
     fn confirm_then(
         confirm: Option<ControlField>,
         to: FragmentAddr,
@@ -846,9 +853,10 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
         }
     }
 
-    fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
+    /// Settle the transmission's task, as [`FragmentTx::settle`] does
+    fn settle(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self {
-            Self::Fragment(fragment) => fragment.fail(associations, err),
+            Self::Fragment(fragment) => fragment.settle(associations, err),
             Self::LinkStatus { check, .. } => check.fail(err),
         }
     }
@@ -885,7 +893,7 @@ impl<A: MasterApplication, S: Completions> StagedTx<A, S> {
                 if tx.destination().link != address {
                     return Settled::Kept(tx);
                 }
-                tx.fail(associations, TaskErrorDetail::NoSuchAssociation(address));
+                tx.settle(associations, TaskErrorDetail::NoSuchAssociation(address));
                 Settled::Dropped(Next::Idle)
             }
         }
@@ -944,7 +952,7 @@ impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
                     },
                 ..
             } => Started { task, meta }.fail_format(associations, err),
-            fragment => fragment.fail(associations, err),
+            fragment => fragment.settle(associations, err),
         }
     }
 
@@ -974,9 +982,9 @@ impl<A: MasterApplication, S: Completions> FragmentTx<A, S> {
         }
     }
 
-    /// Fail the task with `err`. A confirm that won't be sent leaves a task that the response it
-    /// confirms finished to settle with that response's outcome
-    fn fail(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
+    /// Settle the task of a transmission that won't be sent: a request's task fails with `err`, and
+    /// a confirm's goes on as [`Then::settle`] says
+    fn settle(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self {
             Self::Request { task, .. } => task.fail(associations, err),
             Self::NoResponse { task, .. } => task.fail(associations, err),
@@ -1071,22 +1079,29 @@ impl<A: MasterApplication, S: Completions> Then<A, S> {
     }
 
     /// Settle what goes on after a confirm that won't be sent, because the session ended or the
-    /// association was removed. A task the confirmed response finished settles with the outcome
-    /// that response established, so its requester isn't led to retry what already ran, such as an
-    /// OPERATE. One with more to do fails with `err`
+    /// association was removed, and is dropped: what the master would do once the confirm is written, unless that
+    /// is to wait for more of the task's responses or to send its next request, which fails it with
+    /// `err`. So a task the confirmed response finished keeps the outcome that response
+    /// established, and its requester isn't led to retry what already ran, such as an OPERATE
     fn settle(self, associations: &mut AssociationMap<A, S>, err: TaskErrorDetail) {
         match self {
-            Self::Idle => {}
             Self::Wait(waiting) => waiting.fail(associations, err),
             Self::Assemble(read) => read.read.fail(associations, err),
-            // the settling takes no time, so a periodic poll runs next one period after the
-            // response arrived
-            Self::FinishRead(read) => {
-                read.read
-                    .complete(associations, &read.outcome, read.seq, NextRun::FromEntry);
+            Self::NonRead(
+                Started {
+                    task: NonReadStep::Next(task),
+                    meta,
+                },
+                _,
+            ) => Started { task, meta }.fail(associations, err),
+            // what's finished leaves the master idle. The poll of a finished read runs next one
+            // period after the master's last entry
+            finished @ (Self::Idle
+            | Self::FinishRead(_)
+            | Self::NonRead(..)
+            | Self::FailLinkCheck(_)) => {
+                drop(finished.proceed(associations, NextRun::FromEntry));
             }
-            Self::NonRead(step, seq) => step.settle(associations, seq, err),
-            Self::FailLinkCheck(check) => check.fail(TaskErrorDetail::UnexpectedResponseHeaders),
         }
     }
 }
