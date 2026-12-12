@@ -19,12 +19,15 @@
 //!
 //! Checked, and what each covers:
 //!
-//! - [`select`]: `ReadHeaders` over any parsed request (the mapping of each header to what it
-//!   selects, and the error and summary for the ones READ doesn't support), the reset, the READ
-//!   budget scaled to the database, and event selection by class and by type with any count,
-//!   with its IIN2 bits and the records it visits charged to the budget. It dispatches the event
-//!   headers as `Database::select_read` does, and rejects the READ the same way
-//! - [`budget`]: `WorkBudget` with any sizes, charged any sequence of visits to either pool
+//! - [`select`]: admission of the event headers of any parsed request, as `Database::admit`
+//!   prices them: the rule mapping each header to the records it names, under the
+//!   request's function, the budget scaled to the database, and each event header charged the
+//!   buffer's capacity. Then, if it's admitted, `ReadHeaders` (the mapping of each header to what
+//!   it selects, and the error and summary for the ones READ doesn't support), the reset, and
+//!   event selection by class and by type with any count, with its IIN2 bits, dispatched as
+//!   `Database::select_read` does
+//! - [`budget`]: `WorkBudget` with any sizes, charged any sequence of counts to either pool, each
+//!   count stopped at the pool's limit as a range's count is
 //! - [`respond`]: the event writers for solicited responses, every variation, with and without
 //!   CTO, and the progress that decides whether a fragment continues
 //! - [`unsolicited`]: `unwritten_events`, which counts the events an unsolicited hold waits for,
@@ -52,8 +55,9 @@
 //! depending on inlining, so a proof can't rest on it; see #846. That leaves out static
 //! selection (class 0 and static headers, including snapshot copying, class 0 configuration and
 //! the push of each selected range), `StaticDatabase::write`'s walk and its loop over the
-//! selected ranges, attribute selection and the attribute writer's loop over the selection.
-//! Also not checked: `select_read`, `write_response_headers` and `DeferredRead::select` as
+//! selected ranges, attribute selection and the attribute writer's loop over the selection, and
+//! the count of the points installed in a range that admission makes. Also not checked:
+//! `Database::admit`, `select_read`, `write_response_headers` and `DeferredRead::select` as
 //! wholes, since they reach those maps, and `Database::update`, which finds the point in its map
 //! before inserting the event; allocating an octet string event's bytes; the database mutex and
 //! its notification; the session's assembly of READ responses and its logging; clocks; the
@@ -66,6 +70,7 @@ use scursor::WriteCursor;
 
 use crate::app::attr::{AttrItem, AttrProp, AttrSet, BadAttribute, OwnedAttribute};
 use crate::app::measurement::*;
+use crate::app::parse::cost::{names, Named};
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{HeaderCollection, ParsedFragment};
 use crate::app::EventClasses;
@@ -74,13 +79,13 @@ use crate::driver::PhysAddr;
 use crate::link::header::Destination;
 use crate::link::EndpointAddress;
 use crate::outstation::database::details::attrs::{write_attr_list, write_attribute};
-use crate::outstation::database::details::budget::{OverBudget, Pool, WorkBudget};
+use crate::outstation::database::details::budget::{Pool, WorkBudget};
 use crate::outstation::database::details::event::buffer::Event;
 use crate::outstation::database::details::family::Family;
 use crate::outstation::database::details::range::static_db::{
     write_dead_bands, write_points, IndexRange, VariationRange,
 };
-use crate::outstation::database::details::{Visits, WriteProgress};
+use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::read::{ReadHeader, ReadHeaders};
 use crate::outstation::database::*;
 use crate::outstation::read_log::ReadLog;
@@ -117,43 +122,40 @@ impl ReadLog for Quiet {
     fn deferred_capacity(max: usize, header: (Variation, QualifierCode), count: Count) {
         black_box((max, header, count));
     }
-
-    fn read_over_budget(over: OverBudget) {
-        black_box(over);
-    }
 }
 
 #[no_panic::no_panic]
-fn select(db: &mut Database, headers: &HeaderCollection) -> Iin2 {
-    db.inner.reset();
+fn select(db: &mut Database, headers: &HeaderCollection) -> Option<Iin2> {
     let mut budget = db.inner.work_budget();
+    for header in headers.iter() {
+        if let Some(Named::Read(ReadHeader::Event(target, _))) = names(headers.function(), header) {
+            let records = db.inner.event_records(target);
+            budget.charge(Pool::Event, records).ok()?;
+        }
+    }
+
+    db.inner.reset();
     let mut headers = ReadHeaders::new(headers);
     let mut iin2 = Iin2::default();
     for (header, _read_with) in headers.by_ref() {
         if let ReadHeader::Event(target, limit) = header {
-            let (selected, visits) = db.inner.select_events(target, limit);
-            if let Err(over) = budget.charge(Pool::Event, visits) {
-                Quiet::read_over_budget(over);
-                db.inner.reset();
-                iin2 = Iin2::PARAMETER_ERROR;
-                break;
-            }
-            iin2 |= selected;
+            iin2 |= db.inner.select_events(target, limit);
         }
     }
-    iin2 | headers.finish::<Quiet>()
+    Some(iin2 | headers.finish::<Quiet>())
 }
 
 #[no_panic::no_panic]
 fn budget(static_records: usize, event_capacity: usize, charges: &[(bool, usize)]) {
     let mut budget = WorkBudget::new(static_records, event_capacity);
-    for (is_static, visits) in charges {
+    for (is_static, records) in charges {
         let pool = if *is_static {
             Pool::Static
         } else {
             Pool::Event
         };
-        black_box(budget.charge(pool, Visits::new(*visits)).err());
+        let counted = (*records).min(budget.limit(pool));
+        black_box(budget.charge(pool, counted).err());
     }
 }
 

@@ -448,7 +448,7 @@ fn write_fragments(spec: &Spec, size: usize, max_fragments: usize) -> Vec<(Heade
     let request = spec.request();
     let headers =
         HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &request).unwrap();
-    select_read(&mut handle, &headers);
+    select_read(&mut handle, &headers, true).unwrap();
 
     let mut buffer = vec![0; size.checked_sub(ResponseHeader::LENGTH).unwrap()];
     let mut values = Vec::new();

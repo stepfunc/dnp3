@@ -19,7 +19,7 @@ use crate::util::BadWrite;
 use super::writer::EventWriter;
 
 use crate::outstation::database::details::family::Family;
-use crate::outstation::database::details::{Visits, WriteProgress};
+use crate::outstation::database::details::WriteProgress;
 use crate::outstation::{BufferState, ClassCount, PointType};
 use records::{EventRecord, EventState, Events};
 use scursor::WriteCursor;
@@ -91,7 +91,7 @@ mod records {
     use super::super::writer::EventWriter;
     use super::{decrement, increment, Event};
     use crate::app::EventClasses;
-    use crate::outstation::database::details::{Visits, WriteProgress};
+    use crate::outstation::database::details::WriteProgress;
     use crate::outstation::database::{EventBufferConfig, EventClass};
     use crate::outstation::{ClassCount, PointType, TypeCount};
 
@@ -247,16 +247,14 @@ mod records {
         }
 
         /// select unselected records the selector accepts, oldest first, up to the limit,
-        /// returning how many it selected and how many records it visited
-        pub(super) fn select<F>(&mut self, limit: Option<usize>, mut selector: F) -> (usize, Visits)
+        /// returning how many it selected
+        pub(super) fn select<F>(&mut self, limit: Option<usize>, mut selector: F) -> usize
         where
             F: FnMut(EventClass, &mut Event) -> bool,
         {
             let limit = limit.unwrap_or(usize::MAX);
             let mut count: usize = 0;
-            let mut visits = Visits::NONE;
             self.list.for_each_mut(|record| {
-                visits.increment();
                 if count >= limit {
                     return ControlFlow::Break(());
                 }
@@ -268,7 +266,7 @@ mod records {
                 }
                 ControlFlow::Continue(())
             });
-            (count, visits)
+            count
         }
 
         /// write the selected records in order until the cursor is full, marking them written,
@@ -533,12 +531,8 @@ impl EventBuffer {
         self.events.capacity()
     }
 
-    /// select events of the classes, returning how many it selected and how many it visited
-    pub(crate) fn select_by_class(
-        &mut self,
-        classes: EventClasses,
-        limit: Option<usize>,
-    ) -> (usize, Visits) {
+    /// select events of the classes, returning how many it selected
+    pub(crate) fn select_by_class(&mut self, classes: EventClasses, limit: Option<usize>) -> usize {
         self.events.select(limit, |class, event| {
             if classes.matches(class) {
                 event.select_default_variation();
@@ -553,7 +547,7 @@ impl EventBuffer {
         &mut self,
         specific_variation: Option<T::EventVariation>,
         limit: Option<usize>,
-    ) -> (usize, Visits)
+    ) -> usize
     where
         T: Family,
     {
@@ -567,7 +561,7 @@ impl EventBuffer {
         &mut self,
         limit: Option<usize>,
         variation: T::EventVariation,
-    ) -> (usize, Visits)
+    ) -> usize
     where
         T: Family,
     {
@@ -581,7 +575,7 @@ impl EventBuffer {
             })
     }
 
-    fn select_default_variation<T>(&mut self, limit: Option<usize>) -> (usize, Visits)
+    fn select_default_variation<T>(&mut self, limit: Option<usize>) -> usize
     where
         T: Family,
     {

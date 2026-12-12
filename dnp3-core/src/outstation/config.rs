@@ -76,6 +76,7 @@ pub struct OutstationConfig {
     pub(crate) unsolicited_retry_delay: Period,
     pub(crate) unsolicited_hold: Option<UnsolicitedHold>,
     pub(crate) max_controls_per_request: Option<u16>,
+    pub(crate) max_non_read_headers: u16,
     pub(crate) parse_zero_length_strings: bool,
 }
 
@@ -141,6 +142,9 @@ impl OutstationConfig {
     /// Default address of the master the outstation answers
     const DEFAULT_MASTER_ADDRESS: EndpointAddress = EndpointAddress::raw(1);
 
+    /// Default maximum of object headers in a request other than a READ
+    const DEFAULT_MAX_NON_READ_HEADERS: u16 = 128;
+
     /// An outstation at `outstation_address`, with defaults for everything else
     pub fn new(outstation_address: EndpointAddress) -> Self {
         Self {
@@ -158,6 +162,7 @@ impl OutstationConfig {
             unsolicited_retry_delay: Self::DEFAULT_UNSOLICITED_RETRY_DELAY,
             unsolicited_hold: None,
             max_controls_per_request: None,
+            max_non_read_headers: Self::DEFAULT_MAX_NON_READ_HEADERS,
             parse_zero_length_strings: false,
         }
     }
@@ -299,6 +304,18 @@ impl OutstationConfig {
     pub fn max_controls_per_request(self, value: Option<u16>) -> Self {
         Self {
             max_controls_per_request: value,
+            ..self
+        }
+    }
+
+    /// The most object headers a request other than a READ may carry (default: 128)
+    ///
+    /// A request with more is rejected whole: none of it is processed. It's answered with IIN2.2
+    /// (PARAMETER_ERROR), unless it's a broadcast or its function has no response.
+    #[must_use]
+    pub fn max_non_read_headers(self, value: u16) -> Self {
+        Self {
+            max_non_read_headers: value,
             ..self
         }
     }

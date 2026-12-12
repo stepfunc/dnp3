@@ -6,6 +6,8 @@
 
 pub(crate) mod harness;
 
+/// requests rejected whole over the header maximum or the work budget, and repeats of them
+mod admission;
 /// ASSIGN_CLASS: the response, the callbacks and the class of later events
 mod assign_class;
 /// device attributes (group 0)

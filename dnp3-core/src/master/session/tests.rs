@@ -412,7 +412,10 @@ fn send_request<A: MasterApplication, S: Completions>(
         .unwrap()
         .to_request()
         .unwrap();
-    let header = request.objects.ok().and_then(|x| x.get_only_header().ok());
+    let header = request
+        .objects
+        .ok()
+        .and_then(|(x, _)| x.get_only_header().ok());
     let time = match header.as_ref().and_then(|x| x.count()) {
         Some(CountVariation::Group50Var1(seq)) => seq.single().map(|x| x.time),
         Some(CountVariation::Group50Var3(seq)) => seq.single().map(|x| x.time),

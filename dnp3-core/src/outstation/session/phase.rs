@@ -343,6 +343,9 @@ pub(super) enum Answer {
     Silent,
     /// A broadcast request was processed with no response.
     Broadcast(BroadcastAction),
+    /// A request was rejected over budget with nothing in it run, and is answered with the
+    /// solicited response in `sol` if its function responds.
+    Rejected(Option<SolTx>),
 }
 
 /// A solicited response published in `sol`, ready to transmit to `to`.
@@ -520,8 +523,10 @@ impl Active {
             Intake::Request(received) => {
                 ctx.application.on_request_from_idle(received.header);
                 match ctx.accept_request(&mut slots.sol, received).await {
-                    Answer::Respond(sol) => Self::stage_idle(IdleTx::Solicited(sol)),
-                    Answer::Silent | Answer::Broadcast(_) => Self::idle(),
+                    Answer::Respond(sol) | Answer::Rejected(Some(sol)) => {
+                        Self::stage_idle(IdleTx::Solicited(sol))
+                    }
+                    Answer::Silent | Answer::Broadcast(_) | Answer::Rejected(None) => Self::idle(),
                 }
             }
         }
@@ -656,26 +661,44 @@ impl Active {
                 // answer asks for one, `on_sent` arms it again.
                 wait.solicited = None;
 
+                // a READ is admitted when it's deferred, and one that isn't is answered now
                 if let FragmentType::NewRead(hash, objects)
                 | FragmentType::RepeatRead(hash, objects) = received.fragment
                 {
-                    ctx.defer_read(hash, received.header.control.seq, received.info, objects);
-                    return Self::unsol_wait(wait);
+                    let (to, header) = (received.info.addr, received.header);
+                    return match ctx.admit(objects) {
+                        Ok(objects) => {
+                            ctx.defer_read(hash, header.control.seq, received.info, objects);
+                            Self::unsol_wait(wait)
+                        }
+                        Err(_) => match ctx.reject_over_budget(&mut slots.sol, to, header, hash) {
+                            Some(sol) => Self::stage_unsol(wait, UnsolTx::Solicited(sol)),
+                            None => Self::unsol_wait(wait),
+                        },
+                    };
                 }
 
                 let answer = ctx.accept_request(&mut slots.sol, received).await;
 
                 // TB2015-002a rule 15: a direct or processed broadcast DISABLE_UNSOLICITED stops
-                // retries for the active unsolicited wait.
+                // retries for the active unsolicited wait; one rejected over budget doesn't.
                 let stop_retries = function == FunctionCode::DisableUnsolicited
-                    && (direct || matches!(answer, Answer::Broadcast(BroadcastAction::Processed)));
+                    && match answer {
+                        Answer::Respond(_) | Answer::Silent => direct,
+                        Answer::Broadcast(action) => action == BroadcastAction::Processed,
+                        Answer::Rejected(_) => false,
+                    };
                 if stop_retries {
                     wait.kind.stop_retries();
                 }
 
                 match answer {
-                    Answer::Respond(sol) => Self::stage_unsol(wait, UnsolTx::Solicited(sol)),
-                    Answer::Silent | Answer::Broadcast(_) => Self::unsol_wait(wait),
+                    Answer::Respond(sol) | Answer::Rejected(Some(sol)) => {
+                        Self::stage_unsol(wait, UnsolTx::Solicited(sol))
+                    }
+                    Answer::Silent | Answer::Broadcast(_) | Answer::Rejected(None) => {
+                        Self::unsol_wait(wait)
+                    }
                 }
             }
         }

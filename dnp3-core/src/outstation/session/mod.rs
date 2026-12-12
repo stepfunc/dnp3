@@ -10,6 +10,7 @@
 //! state, response buffers, handler callbacks and the access to its database, and the frames they
 //! send and receive; it has no clock, so your I/O code passes the time.
 
+mod admission;
 mod broadcast;
 mod context;
 mod control;

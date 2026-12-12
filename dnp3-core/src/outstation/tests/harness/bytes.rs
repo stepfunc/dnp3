@@ -57,8 +57,12 @@ pub(crate) fn read(headers: &[&[u8]]) -> Vec<u8> {
     app_request(FunctionCode::Read, 0, headers)
 }
 
-/// object headers that READs in several files name
+/// object headers that requests in several files name
 pub(crate) mod header {
+    /// g1v0, binary inputs, all objects
+    pub(crate) const ALL_BINARY: &[u8] = &[1, 0, 0x06];
+    /// g20v0, counters, all objects
+    pub(crate) const ALL_COUNTERS: &[u8] = &[20, 0, 0x06];
     /// g60v1, class 0
     pub(crate) const CLASS_0: &[u8] = &[60, 1, 0x06];
     /// g60v2, class 1

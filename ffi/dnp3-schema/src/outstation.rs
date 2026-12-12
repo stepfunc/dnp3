@@ -614,6 +614,14 @@ fn define_outstation_config(
         doc("Set the maximum number of controls in a single request (default: no limit)")
             .details("The maximum value means no limit."),
     )?;
+    let set_max_non_read_headers = setter(
+        lib,
+        "set_max_non_read_headers",
+        Primitive::U16.into(),
+        "Number of object headers",
+        doc("Set the most object headers a request other than a READ may carry (default: 128)")
+            .details("A request with more is rejected whole: none of it is processed. It's answered with IIN2.2 (PARAMETER_ERROR), unless it's a broadcast or its function has no response."),
+    )?;
     let set_parse_zero_length_strings = setter(lib, "set_parse_zero_length_strings", Primitive::Bool.into(), "Whether zero-length strings are parsed", doc("Parse zero-length octet strings, such as g110v0, instead of rejecting them (default: false)").details("Off by default because accepting them makes resource exhaustion easier."))?;
 
     let config = lib
@@ -633,6 +641,7 @@ fn define_outstation_config(
         .method(set_unsolicited_hold)?
         .method(set_max_controls_per_request)?
         .method(set_parse_zero_length_strings)?
+        .method(set_max_non_read_headers)?
         .doc(doc("Configuration of one outstation, independent of its database and of the channel it is on").details("{class:outstation_builder.add_outstation()} copies it, so it can be reused or destroyed afterwards. Not safe to use from more than one thread at a time."))?
         .build()?;
 
@@ -675,7 +684,7 @@ fn define_database_config(
         .define_method("set_max_read_selection", config.clone())?
         .param("value", Primitive::U16, "Number of selections; a value below 64 is raised to 64")?
         .fails_with(shared.error_type.clone())?
-        .doc(doc("Limit the selections or headers processed in a READ request (default and minimum: 64)").details("Internally, this controls the size of pre-allocated buffers used to process requests.").details("A READ processed right away counts only the static selections it makes: one per static header that selects points, and one per class 0 type that has points. Event headers, and headers that select nothing, don't count. A READ that arrives while the outstation waits for an unsolicited confirm is held as pending, and holding it counts each header that parses, event headers included.").details("Past the limit, further selections or headers are ignored, the rest are answered, and the response sets the PARAMETER_ERROR IIN bit. Device attributes (group 0) have a separate, fixed limit of 32 selections per READ.").details("Independent of this limit, a READ whose selection visits more points, events or attribute sets than a fixed multiple of the database is answered with PARAMETER_ERROR and no objects."))?
+        .doc(doc("Limit the selections or headers processed in a READ request (default and minimum: 64)").details("Internally, this controls the size of pre-allocated buffers used to process requests.").details("A READ processed right away counts only the static selections it makes: one per static header that selects points, and one per class 0 type that has points. Event headers, and headers that select nothing, don't count. A READ that arrives while the outstation waits for an unsolicited confirm is held as pending, and holding it counts each header that parses, event headers included.").details("Past the limit, further selections or headers are ignored, the rest are answered, and the response sets the PARAMETER_ERROR IIN bit. Device attributes (group 0) have a separate, fixed limit of 32 selections per READ.").details("Independent of this limit, a request that names more points, events or attribute sets than a fixed multiple of the database, with each event header counted at the event buffer's capacity, is rejected: a READ is answered with PARAMETER_ERROR and no objects."))?
         .build()?;
 
     let config = lib
@@ -1400,6 +1409,7 @@ fn define_broadcast_action(lib: &mut LibraryBuilder) -> BackTraced<EnumHandle> {
         .push("ignored_by_configuration", "Outstation ignored the broadcast message b/c it is disabled by configuration")?
         .push("bad_object_headers", "Outstation was unable to parse the object headers and ignored the request")?
         .push("unsupported_function", "Outstation ignore the broadcast message b/c the function is not supported via Broadcast")?
+        .push("over_budget", "Outstation ignored the broadcast because the request exceeded its work budget")?
         .doc("Enumeration describing how the outstation processed a broadcast request")?
         .build()?;
 

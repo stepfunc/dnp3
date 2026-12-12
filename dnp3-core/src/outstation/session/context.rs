@@ -121,6 +121,7 @@ pub(super) struct SessionConfig {
     pub(super) unsolicited_retry_delay: Period,
     pub(super) unsolicited_hold: Option<UnsolicitedHold>,
     pub(super) max_controls_per_request: Option<u16>,
+    pub(super) max_non_read_headers: u16,
 }
 
 impl From<&OutstationConfig> for SessionConfig {
@@ -136,6 +137,7 @@ impl From<&OutstationConfig> for SessionConfig {
             unsolicited_retry_delay: config.unsolicited_retry_delay,
             unsolicited_hold: config.unsolicited_hold,
             max_controls_per_request: config.max_controls_per_request,
+            max_non_read_headers: config.max_non_read_headers,
         }
     }
 }

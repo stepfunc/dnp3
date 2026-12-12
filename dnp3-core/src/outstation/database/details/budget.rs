@@ -4,33 +4,52 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-//! The work a request may spend on the database: a READ selecting what it reports, or an
-//! ASSIGN_CLASS reassigning the classes of points
+//! The work one request may name in the database, which the outstation admits it against
+//! before anything in it runs
 //!
-//! Each counts the records it visits, and a request whose visits exceed an allowance scaled to
-//! the database is rejected. The allowances are generous multiples, so requests that are
-//! merely redundant (class 0 twice) are answered, while requests that repeat database-wide
-//! headers hundreds of times are not. Static and event work have separate allowances, so a
-//! large event buffer can't pay for repeated static headers, or the reverse.
+//! The records a request's headers name are counted against two pools scaled to the database:
+//! static points and attribute sets, and event slots. The allowances are generous multiples, so
+//! requests that are merely redundant (class 0 twice) are admitted, while requests that repeat
+//! database-wide headers hundreds of times are not. The pools are separate, so a large event
+//! buffer can't pay for repeated static headers, or the reverse.
 
 use crate::app::FunctionCode;
-use crate::outstation::database::details::Visits;
 
-/// Which allowance the work of a header counts against
+/// Which allowance the records a header names count against
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Pool {
     /// static points, class 0, analog input deadbands and device attributes
     Static,
-    /// event records
+    /// event slots
     Event,
 }
 
-/// A pool whose visits exceed its allowance
+/// Why a request was rejected before anything in it ran
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) struct OverBudget {
-    pub(crate) pool: Pool,
-    pub(crate) visits: usize,
-    pub(crate) allowance: usize,
+pub(crate) enum OverBudget {
+    /// more object headers outside a READ than the outstation accepts in one request
+    Headers { count: u32, max: u16 },
+    /// more records of a pool than the database allows one request: counting stopped one past
+    /// the allowance
+    Records { pool: Pool, allowance: usize },
+}
+
+impl OverBudget {
+    /// Log the rejection of a request with `function`
+    pub(crate) fn log(self, function: FunctionCode) {
+        match self {
+            Self::Headers { count, max } => warn!(
+                "{function:?} rejected: it has {count} object headers, more than the maximum of {max}"
+            ),
+            Self::Records { pool, allowance } => warn!(
+                "{function:?} rejected: it names more than {allowance} {} records",
+                match pool {
+                    Pool::Static => "static",
+                    Pool::Event => "event",
+                }
+            ),
+        }
+    }
 }
 
 #[derive(Copy, Clone)]
@@ -40,21 +59,24 @@ struct Allowance {
 }
 
 impl Allowance {
-    fn new(records: usize, visits_per_record: usize) -> Self {
+    fn new(records: usize, per_record: usize) -> Self {
         Self {
             used: 0,
             max: records
-                .saturating_mul(visits_per_record)
-                .max(WorkBudget::MIN_VISITS),
+                .saturating_mul(per_record)
+                .max(WorkBudget::MIN_RECORDS),
         }
     }
 
-    fn charge(&mut self, pool: Pool, visits: Visits) -> Result<(), OverBudget> {
-        self.used = self.used.saturating_add(visits.count());
+    fn limit(self) -> usize {
+        self.max.saturating_sub(self.used).saturating_add(1)
+    }
+
+    fn charge(&mut self, pool: Pool, records: usize) -> Result<(), OverBudget> {
+        self.used = self.used.saturating_add(records);
         if self.used > self.max {
-            return Err(OverBudget {
+            return Err(OverBudget::Records {
                 pool,
-                visits: self.used,
                 allowance: self.max,
             });
         }
@@ -62,49 +84,51 @@ impl Allowance {
     }
 }
 
-/// The allowances of one request, and the visits charged against them so far
+/// The allowances of one request, and the records charged against them so far
 pub(crate) struct WorkBudget {
     static_pool: Allowance,
     event_pool: Allowance,
 }
 
 impl WorkBudget {
-    /// Visits per installed static point or attribute set
-    const STATIC_VISITS_PER_RECORD: usize = 8;
-    /// Visits per slot of the event buffer
-    const EVENT_VISITS_PER_RECORD: usize = 16;
+    /// Records per installed static point or attribute set
+    const PER_STATIC_RECORD: usize = 8;
+    /// Records per slot of the event buffer
+    const PER_EVENT_SLOT: usize = 16;
     /// Work too small to be worth rejecting, whatever the size of the database
-    const MIN_VISITS: usize = 4096;
+    const MIN_RECORDS: usize = 4096;
 
     /// The allowances for a database with `static_records` points and attribute sets, and an
     /// event buffer of `event_capacity` slots
     pub(crate) fn new(static_records: usize, event_capacity: usize) -> Self {
         Self {
-            static_pool: Allowance::new(static_records, Self::STATIC_VISITS_PER_RECORD),
-            event_pool: Allowance::new(event_capacity, Self::EVENT_VISITS_PER_RECORD),
+            static_pool: Allowance::new(static_records, Self::PER_STATIC_RECORD),
+            event_pool: Allowance::new(event_capacity, Self::PER_EVENT_SLOT),
         }
     }
 
-    /// Charge the visits of one header, failing once its pool exceeds its allowance
-    pub(crate) fn charge(&mut self, pool: Pool, visits: Visits) -> Result<(), OverBudget> {
+    /// The most records of `pool` worth counting for the next header: one more than remain, so
+    /// a count that stops there still shows the request is over
+    pub(crate) fn limit(&self, pool: Pool) -> usize {
+        self.allowance(pool).limit()
+    }
+
+    /// Charge the records one header names, failing once its pool exceeds its allowance
+    pub(crate) fn charge(&mut self, pool: Pool, records: usize) -> Result<(), OverBudget> {
+        self.allowance_mut(pool).charge(pool, records)
+    }
+
+    fn allowance(&self, pool: Pool) -> Allowance {
         match pool {
-            Pool::Static => self.static_pool.charge(pool, visits),
-            Pool::Event => self.event_pool.charge(pool, visits),
+            Pool::Static => self.static_pool,
+            Pool::Event => self.event_pool,
         }
     }
-}
 
-pub(crate) fn log_over_budget(function: FunctionCode, over: OverBudget) {
-    let OverBudget {
-        pool,
-        visits,
-        allowance,
-    } = over;
-    warn!(
-        "{function:?} rejected: it visits more than {allowance} {} records ({visits})",
+    fn allowance_mut(&mut self, pool: Pool) -> &mut Allowance {
         match pool {
-            Pool::Static => "static",
-            Pool::Event => "event",
+            Pool::Static => &mut self.static_pool,
+            Pool::Event => &mut self.event_pool,
         }
-    );
+    }
 }

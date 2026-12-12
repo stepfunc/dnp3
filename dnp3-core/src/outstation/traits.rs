@@ -689,6 +689,8 @@ pub enum BroadcastAction {
     BadObjectHeaders,
     /// Outstation ignored the broadcast message b/c the function is not supported via Broadcast
     UnsupportedFunction(FunctionCode),
+    /// Outstation ignored the broadcast because the request exceeded its work budget
+    OverBudget,
 }
 
 /// enumeration describing how the master requested the control operation

@@ -6,6 +6,7 @@
 
 pub(crate) mod bit;
 pub(crate) mod bytes;
+pub(crate) mod cost;
 pub(crate) mod count;
 pub(crate) mod free_format;
 #[cfg(test)]

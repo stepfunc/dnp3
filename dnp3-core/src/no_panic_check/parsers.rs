@@ -466,7 +466,13 @@ fn parsers_with_unknown_input() {
         parse_zero_length_strings: data.first().is_some_and(|x| x & 0x01 != 0),
     };
     if let Ok(fragment) = ParsedFragment::parse(options, &data) {
-        black_box(fragment.to_request().is_ok());
+        // the cost too, which the outstation's request parse computes
+        black_box(
+            fragment
+                .to_request()
+                .ok()
+                .map(|request| request.objects.ok().map(|(_, cost)| cost)),
+        );
         black_box(fragment.to_response().is_ok());
         if let Ok(objects) = fragment.objects {
             black_box(validate(objects));

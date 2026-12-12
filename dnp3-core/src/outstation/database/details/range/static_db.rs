@@ -17,7 +17,7 @@ use crate::outstation::database::config::AnalogDeadband;
 use crate::outstation::database::details::family::Family;
 use crate::outstation::database::details::range::traits::StaticVariation;
 use crate::outstation::database::details::range::writer::RangeWriter;
-use crate::outstation::database::details::{Visits, WriteProgress};
+use crate::outstation::database::details::WriteProgress;
 use crate::outstation::database::read::StaticTarget;
 use crate::outstation::database::variations::*;
 use crate::outstation::database::DatabaseConfig;
@@ -238,23 +238,29 @@ where
         self.inner.is_empty()
     }
 
-    /// The points an assignment to the indices visits, counting them and then changing them, or
-    /// the error for a type without points (IIN2.1) or a range that isn't fully installed
-    /// (IIN2.2)
-    fn check_assignment(&self, indices: PointIndices) -> Result<Visits, Iin2> {
+    /// Check an assignment to the indices: the error for a type without points (IIN2.1) or a
+    /// range that isn't fully installed (IIN2.2)
+    fn check_assignment(&self, indices: PointIndices) -> Result<(), Iin2> {
         if self.inner.is_empty() {
             return Err(Iin2::OBJECT_UNKNOWN);
         }
         match indices {
-            // the count of all of them doesn't walk them
-            PointIndices::All => Ok(Visits::new(self.inner.len())),
+            PointIndices::All => Ok(()),
             PointIndices::Range(start, stop) => {
                 let range = IndexRange::new(start, stop).ok_or(Iin2::PARAMETER_ERROR)?;
                 match self.check_range(range) {
-                    (Ok(iin2), counted) if iin2 == Iin2::default() => Ok(counted.plus(counted)),
+                    Ok(iin2) if iin2 == Iin2::default() => Ok(()),
                     _ => Err(Iin2::PARAMETER_ERROR),
                 }
             }
+        }
+    }
+
+    /// The points installed: all of them, or those in a range, counting at most `limit` there
+    fn count(&self, range: Option<IndexRange>, limit: usize) -> usize {
+        match range {
+            None => self.inner.len(),
+            Some(range) => range.entries(&self.inner).take(limit).count(),
         }
     }
 
@@ -272,46 +278,41 @@ where
     }
 
     /// IIN2 bits for a read of a specific range of this type, or the error to
-    /// respond with if nothing in the range can be selected (TB2016-001), with the points
-    /// counted:
+    /// respond with if nothing in the range can be selected (TB2016-001):
     ///
     /// * IIN2.1 if there are no points of this type
     /// * IIN2.2 if some or all of the points in the range aren't installed
-    fn check_range(&self, range: IndexRange) -> (Result<Iin2, Iin2>, Visits) {
+    fn check_range(&self, range: IndexRange) -> Result<Iin2, Iin2> {
         if self.inner.is_empty() {
-            return (Err(Iin2::OBJECT_UNKNOWN), Visits::NONE);
+            return Err(Iin2::OBJECT_UNKNOWN);
         }
 
-        let installed = range.entries(&self.inner).count();
-        let result = match installed {
+        match range.entries(&self.inner).count() {
             0 => Err(Iin2::PARAMETER_ERROR),
             installed if installed < range.len() => Ok(Iin2::PARAMETER_ERROR),
             _ => Ok(Iin2::default()),
-        };
-        (result, Visits::new(installed))
+        }
     }
 
     fn select_range_with_variation(
         &mut self,
         range: IndexRange,
         variation: Option<T::StaticVariation>,
-    ) -> (VariationRange, Visits) {
-        let mut visits = Visits::NONE;
+    ) -> VariationRange {
         for (_index, point) in range.entries_mut(&mut self.inner) {
             // for every point in the range, we copy the current value into a distinct 'selected' cell
             // when writing the response(s) we use the selected value
             // this allows the outstation to send consistent snapshot of the values when a multi-fragment response is required
             point.selected = point.current.clone();
             point.was_selected = true;
-            visits.increment();
         }
-        (T::selection(variation).with(range), visits)
+        T::selection(variation).with(range)
     }
 
     fn select_all_with_variation(
         &mut self,
         variation: Option<T::StaticVariation>,
-    ) -> Option<(VariationRange, Visits)> {
+    ) -> Option<VariationRange> {
         let range = self.full_range()?;
 
         // as far at the processing goes, we treat this just like a range scan over all the values
@@ -320,13 +321,10 @@ where
 
     /// mark the points in the range selected without copying their values, for writing
     /// something other than their values
-    fn select_membership(&mut self, range: IndexRange) -> Visits {
-        let mut visits = Visits::NONE;
+    fn select_membership(&mut self, range: IndexRange) {
         for (_index, point) in range.entries_mut(&mut self.inner) {
             point.was_selected = true;
-            visits.increment();
         }
-        visits
     }
 }
 
@@ -395,8 +393,8 @@ impl StaticDatabase {
         self.selected.clear();
     }
 
-    /// The points an assignment visits, or its error; see [`PointMap::check_assignment`]
-    pub(crate) fn check_assignment(&self, assignment: Assignment) -> Result<Visits, Iin2> {
+    /// Check an assignment; see [`PointMap::check_assignment`]
+    pub(crate) fn check_assignment(&self, assignment: Assignment) -> Result<(), Iin2> {
         let indices = assignment.indices;
         match assignment.point_type {
             PointType::BinaryInput => self.binary.check_assignment(indices),
@@ -427,6 +425,84 @@ impl StaticDatabase {
             PointType::AnalogOutputStatus => self.analog_output_status.assign(indices, class),
             PointType::OctetString => self.octet_strings.assign(indices, class),
         }
+    }
+
+    /// The points a READ header of `target` names: all of them, or those installed in a range,
+    /// counting at most `limit` there; see [`PointMap::count`]
+    pub(crate) fn count(
+        &self,
+        target: StaticTarget,
+        range: Option<IndexRange>,
+        limit: usize,
+    ) -> usize {
+        match target {
+            StaticTarget::Binary(_) => self.binary.count(range, limit),
+            StaticTarget::DoubleBitBinary(_) => self.double_bit_binary.count(range, limit),
+            StaticTarget::BinaryOutputStatus(_) => self.binary_output_status.count(range, limit),
+            StaticTarget::Counter(_) => self.counter.count(range, limit),
+            StaticTarget::FrozenCounter(_) => self.frozen_counter.count(range, limit),
+            StaticTarget::Analog(_) | StaticTarget::AnalogInputDeadBand(_) => {
+                self.analog.count(range, limit)
+            }
+            StaticTarget::AnalogOutputStatus(_) => self.analog_output_status.count(range, limit),
+            StaticTarget::OctetString => self.octet_strings.count(range, limit),
+            // not stored, so a READ of them selects nothing
+            StaticTarget::FrozenAnalog(_) => 0,
+        }
+    }
+
+    /// The points of a type that `indices` names, counting at most `limit` in a range
+    pub(crate) fn count_points(
+        &self,
+        point_type: PointType,
+        indices: PointIndices,
+        limit: usize,
+    ) -> usize {
+        let range = match indices {
+            PointIndices::All => None,
+            PointIndices::Range(start, stop) => match IndexRange::new(start, stop) {
+                Some(range) => Some(range),
+                // names nothing
+                None => return 0,
+            },
+        };
+        match point_type {
+            PointType::BinaryInput => self.binary.count(range, limit),
+            PointType::DoubleBitBinaryInput => self.double_bit_binary.count(range, limit),
+            PointType::BinaryOutputStatus => self.binary_output_status.count(range, limit),
+            PointType::Counter => self.counter.count(range, limit),
+            PointType::FrozenCounter => self.frozen_counter.count(range, limit),
+            PointType::AnalogInput => self.analog.count(range, limit),
+            PointType::AnalogOutputStatus => self.analog_output_status.count(range, limit),
+            PointType::OctetString => self.octet_strings.count(range, limit),
+        }
+    }
+
+    /// The points of the types class 0 includes
+    pub(crate) fn class_zero_points(&self) -> usize {
+        let class_zero = &self.class_zero;
+        [
+            (class_zero.binary, self.binary.inner.len()),
+            (
+                class_zero.double_bit_binary,
+                self.double_bit_binary.inner.len(),
+            ),
+            (
+                class_zero.binary_output_status,
+                self.binary_output_status.inner.len(),
+            ),
+            (class_zero.counter, self.counter.inner.len()),
+            (class_zero.frozen_counter, self.frozen_counter.inner.len()),
+            (class_zero.analog, self.analog.inner.len()),
+            (
+                class_zero.analog_output_status,
+                self.analog_output_status.inner.len(),
+            ),
+            (class_zero.octet_string, self.octet_strings.inner.len()),
+        ]
+        .into_iter()
+        .filter_map(|(included, points)| included.then_some(points))
+        .fold(0, usize::saturating_add)
     }
 
     /// the number of installed points of every type
@@ -601,15 +677,11 @@ impl StaticDatabase {
         write_dead_bands(cursor, range, variation, dead_bands)
     }
 
-    /// Select the points a static header asks for, with the points visited
+    /// Select the points a static header asks for
     ///
     /// A header for a type that has points, while the selection is full, gets IIN2.2 without
     /// visiting them, since its range couldn't be pushed
-    pub(crate) fn select(
-        &mut self,
-        target: StaticTarget,
-        range: Option<IndexRange>,
-    ) -> (Iin2, Visits) {
+    pub(crate) fn select(&mut self, target: StaticTarget, range: Option<IndexRange>) -> Iin2 {
         match target {
             StaticTarget::Binary(variation) => self.select_by_type::<BinaryInput>(variation, range),
             StaticTarget::DoubleBitBinary(variation) => {
@@ -627,37 +699,33 @@ impl StaticDatabase {
                 self.select_by_type::<AnalogOutputStatus>(variation, range)
             }
             StaticTarget::OctetString => self.select_by_type::<OctetString>(None, range),
-            StaticTarget::FrozenAnalog(_) => {
-                // we know what it is, but don't support it
-                (Iin2::OBJECT_UNKNOWN, Visits::NONE)
-            }
+            // we know what it is, but don't support it
+            StaticTarget::FrozenAnalog(_) => Iin2::OBJECT_UNKNOWN,
             StaticTarget::AnalogInputDeadBand(var) => {
                 if self.analog.is_empty() {
-                    return (Iin2::OBJECT_UNKNOWN, Visits::NONE);
+                    return Iin2::OBJECT_UNKNOWN;
                 }
                 if self.selected.is_full() {
-                    return (Iin2::PARAMETER_ERROR, Visits::NONE);
+                    return Iin2::PARAMETER_ERROR;
                 }
 
-                let (range, iin2, counted) = match range {
+                let (range, iin2) = match range {
                     None => match self.analog.full_range() {
-                        Some(range) => (range, Iin2::default(), Visits::NONE),
+                        Some(range) => (range, Iin2::default()),
                         // no analog inputs
-                        None => return (Iin2::OBJECT_UNKNOWN, Visits::NONE),
+                        None => return Iin2::OBJECT_UNKNOWN,
                     },
                     Some(range) => match self.analog.check_range(range) {
-                        (Ok(iin2), counted) => (range, iin2, counted),
-                        (Err(iin2), counted) => return (iin2, counted),
+                        Ok(iin2) => (range, iin2),
+                        Err(iin2) => return iin2,
                     },
                 };
 
-                let marked = self.analog.select_membership(range);
-                let iin2 = iin2
-                    | self.push_selection(VariationRange::new(
-                        range,
-                        SpecificVariation::AnalogDeadBand(var),
-                    ));
-                (iin2, counted.plus(marked))
+                self.analog.select_membership(range);
+                iin2 | self.push_selection(VariationRange::new(
+                    range,
+                    SpecificVariation::AnalogDeadBand(var),
+                ))
             }
         }
     }
@@ -666,7 +734,7 @@ impl StaticDatabase {
         &mut self,
         variation: Option<T::StaticVariation>,
         range: Option<IndexRange>,
-    ) -> (Iin2, Visits)
+    ) -> Iin2
     where
         T: Family,
     {
@@ -674,28 +742,25 @@ impl StaticDatabase {
         let map = T::points_mut(self);
 
         if map.is_empty() {
-            return (Iin2::OBJECT_UNKNOWN, Visits::NONE);
+            return Iin2::OBJECT_UNKNOWN;
         }
         if is_full {
-            return (Iin2::PARAMETER_ERROR, Visits::NONE);
+            return Iin2::PARAMETER_ERROR;
         }
 
-        let (selected, iin2, visits) = match range {
+        let (selected, iin2) = match range {
             Some(range) => match map.check_range(range) {
-                (Ok(iin2), counted) => {
-                    let (selected, snapshot) = map.select_range_with_variation(range, variation);
-                    (selected, iin2, counted.plus(snapshot))
-                }
-                (Err(iin2), counted) => return (iin2, counted),
+                Ok(iin2) => (map.select_range_with_variation(range, variation), iin2),
+                Err(iin2) => return iin2,
             },
             None => match map.select_all_with_variation(variation) {
-                Some((selected, snapshot)) => (selected, Iin2::default(), snapshot),
+                Some(selected) => (selected, Iin2::default()),
                 // no points of this type
-                None => return (Iin2::OBJECT_UNKNOWN, Visits::NONE),
+                None => return Iin2::OBJECT_UNKNOWN,
             },
         };
 
-        (iin2 | self.push_selection(selected), visits)
+        iin2 | self.push_selection(selected)
     }
 
     /// true if at least one point of the type is installed
@@ -727,21 +792,20 @@ impl StaticDatabase {
         T::points_mut(self)
     }
 
-    /// Select every point of a type that class 0 includes, as a header for all of them does,
-    /// with the points visited
+    /// Select every point of a type that class 0 includes, as a header for all of them does
     ///
     /// Class 0 skips a type that has no points, rather than setting IIN2.1
-    fn select_class_zero_type<T>(&mut self) -> (Iin2, Visits)
+    fn select_class_zero_type<T>(&mut self) -> Iin2
     where
         T: Family,
     {
         if !T::in_class_zero(&self.class_zero) || !self.has_points::<T>() {
-            return (Iin2::default(), Visits::NONE);
+            return Iin2::default();
         }
         self.select_by_type::<T>(None, None)
     }
 
-    pub(crate) fn select_class_zero(&mut self) -> (Iin2, Visits) {
+    pub(crate) fn select_class_zero(&mut self) -> Iin2 {
         [
             self.select_class_zero_type::<BinaryInput>(),
             self.select_class_zero_type::<DoubleBitBinaryInput>(),
@@ -753,9 +817,7 @@ impl StaticDatabase {
             self.select_class_zero_type::<OctetString>(),
         ]
         .into_iter()
-        .fold((Iin2::default(), Visits::NONE), |(iin2, visits), (i, v)| {
-            (iin2 | i, visits.plus(v))
-        })
+        .fold(Iin2::default(), |iin2, i| iin2 | i)
     }
 }
 
@@ -1554,7 +1616,7 @@ mod tests {
                 StaticTarget::Counter(Some(StaticCounterVariation::Group20Var5)),
                 None
             ),
-            (Iin2::default(), Visits::new(3))
+            Iin2::default()
         );
 
         let mut buffer = [0u8; 12]; // can only fit one header at a time
@@ -1615,7 +1677,7 @@ mod tests {
         // no points of the type
         assert_eq!(
             db.binary.check_range(IndexRange::new(0, 0).unwrap()),
-            (Err(Iin2::OBJECT_UNKNOWN), Visits::NONE)
+            Err(Iin2::OBJECT_UNKNOWN)
         );
 
         for index in [0, 1, 2, 4] {
@@ -1625,22 +1687,22 @@ mod tests {
         // every index installed
         assert_eq!(
             db.binary.check_range(IndexRange::new(0, 2).unwrap()),
-            (Ok(Iin2::default()), Visits::new(3))
+            Ok(Iin2::default())
         );
         // missing index in the middle
         assert_eq!(
             db.binary.check_range(IndexRange::new(2, 4).unwrap()),
-            (Ok(Iin2::PARAMETER_ERROR), Visits::new(2))
+            Ok(Iin2::PARAMETER_ERROR)
         );
         // past the last point
         assert_eq!(
             db.binary.check_range(IndexRange::new(4, 5).unwrap()),
-            (Ok(Iin2::PARAMETER_ERROR), Visits::new(1))
+            Ok(Iin2::PARAMETER_ERROR)
         );
         // no installed index
         assert_eq!(
             db.binary.check_range(IndexRange::new(5, 10).unwrap()),
-            (Err(Iin2::PARAMETER_ERROR), Visits::NONE)
+            Err(Iin2::PARAMETER_ERROR)
         );
     }
 
@@ -1667,16 +1729,10 @@ mod tests {
 
         let full = IndexRange::new(0, u16::MAX).unwrap();
         assert_eq!(full.len(), 65536);
-        assert_eq!(
-            db.binary.check_range(full),
-            (Ok(Iin2::default()), Visits::new(65536))
-        );
+        assert_eq!(db.binary.check_range(full), Ok(Iin2::default()));
 
         assert!(db.remove::<BinaryInput>(1000));
-        assert_eq!(
-            db.binary.check_range(full),
-            (Ok(Iin2::PARAMETER_ERROR), Visits::new(65535))
-        );
+        assert_eq!(db.binary.check_range(full), Ok(Iin2::PARAMETER_ERROR));
     }
 
     #[test]
@@ -1685,29 +1741,29 @@ mod tests {
 
         assert_eq!(
             db.select(StaticTarget::Binary(None), None),
-            (Iin2::OBJECT_UNKNOWN, Visits::NONE)
+            Iin2::OBJECT_UNKNOWN
         );
         assert_eq!(
             db.select(
                 StaticTarget::Counter(None),
                 Some(IndexRange::new(0, 0).unwrap())
             ),
-            (Iin2::OBJECT_UNKNOWN, Visits::NONE)
+            Iin2::OBJECT_UNKNOWN
         );
         assert_eq!(
             db.select(StaticTarget::AnalogInputDeadBand(None), None),
-            (Iin2::OBJECT_UNKNOWN, Visits::NONE)
+            Iin2::OBJECT_UNKNOWN
         );
         assert_eq!(
             db.select(
                 StaticTarget::AnalogInputDeadBand(None),
                 Some(IndexRange::new(0, 0).unwrap())
             ),
-            (Iin2::OBJECT_UNKNOWN, Visits::NONE)
+            Iin2::OBJECT_UNKNOWN
         );
         assert_eq!(
             db.select(StaticTarget::FrozenAnalog(None), None),
-            (Iin2::OBJECT_UNKNOWN, Visits::NONE)
+            Iin2::OBJECT_UNKNOWN
         );
 
         // nothing selected
@@ -1725,7 +1781,7 @@ mod tests {
                 StaticTarget::Counter(None),
                 Some(IndexRange::new(1, 2).unwrap())
             ),
-            (Iin2::PARAMETER_ERROR, Visits::NONE)
+            Iin2::PARAMETER_ERROR
         );
         assert_eq!(db.selection_count(), 0);
     }
@@ -1736,29 +1792,28 @@ mod tests {
 
         assert!(db.add(0, counter_config(StaticCounterVariation::Group20Var1)));
 
-        // every index installed, so only running out of selections sets IIN2.2; the point is
-        // counted and then snapshot
+        // every index installed, so only running out of selections sets IIN2.2
         let range = Some(IndexRange::new(0, 0).unwrap());
         for _ in 0..db.selection_capacity() {
             assert_eq!(
                 db.select(StaticTarget::Counter(None), range),
-                (Iin2::default(), Visits::new(2))
+                Iin2::default()
             );
         }
-        // once the selection is full, the point isn't visited
+        // once the selection is full, the point isn't selected
         assert_eq!(
             db.select(StaticTarget::Counter(None), range),
-            (Iin2::PARAMETER_ERROR, Visits::NONE)
+            Iin2::PARAMETER_ERROR
         );
         // but a type without points still sets IIN2.1
         assert_eq!(
             db.select(StaticTarget::Binary(None), None),
-            (Iin2::OBJECT_UNKNOWN, Visits::NONE)
+            Iin2::OBJECT_UNKNOWN
         );
     }
 
     #[test]
-    fn an_assignment_visits_its_points_to_count_and_change_them() {
+    fn an_assignment_needs_every_point_of_its_range() {
         let mut db = StaticDatabase::default();
         assert_eq!(
             db.binary.check_assignment(PointIndices::All),
@@ -1768,14 +1823,10 @@ mod tests {
             assert!(db.add(index, binary_config(StaticBinaryInputVariation::Group1Var2)));
         }
 
-        // all of them are changed without counting
-        assert_eq!(
-            db.binary.check_assignment(PointIndices::All),
-            Ok(Visits::new(4))
-        );
+        assert_eq!(db.binary.check_assignment(PointIndices::All), Ok(()));
         assert_eq!(
             db.binary.check_assignment(PointIndices::Range(0, 2)),
-            Ok(Visits::new(6))
+            Ok(())
         );
         // a range with a missing index, or reversed
         assert_eq!(
@@ -1796,7 +1847,7 @@ mod tests {
         }
         assert_eq!(
             db.binary.check_assignment(PointIndices::Range(0, u16::MAX)),
-            Ok(Visits::new(2 * 65536))
+            Ok(())
         );
     }
 
@@ -1831,32 +1882,49 @@ mod tests {
     }
 
     #[test]
-    fn dead_band_selection_visits_each_point_it_marks() {
-        let mut db = StaticDatabase::default();
-        for index in 0..3 {
+    fn a_header_names_the_points_installed_where_it_selects() {
+        let mut db = StaticDatabase::new(
+            DatabaseConfig::DEFAULT_MAX_READ_SELECTION,
+            ClassZeroConfig::default().counter(false),
+        );
+        for index in [0, 1, 2, 4, 7] {
+            assert!(db.add(index, binary_config(StaticBinaryInputVariation::Group1Var2)));
             assert!(db.add(
                 index,
                 analog_config(StaticAnalogInputVariation::Group30Var1)
             ));
+            assert!(db.add(index, counter_config(StaticCounterVariation::Group20Var1)));
         }
+        let range = |start, stop| IndexRange::new(start, stop);
 
-        // all of them are marked; a range is counted and then marked
+        // all of them, or those installed in a range, where absent indices count nothing
+        assert_eq!(db.count(StaticTarget::Binary(None), None, 3), 5);
+        assert_eq!(db.count(StaticTarget::Binary(None), range(1, 6), 10), 3);
+        // a range stops counting at the limit
+        assert_eq!(db.count(StaticTarget::Binary(None), range(0, 7), 4), 4);
+        assert_eq!(db.count(StaticTarget::Binary(None), range(0, 7), 0), 0);
+        // dead-bands are those of the analog inputs, and frozen analogs aren't stored
         assert_eq!(
-            db.select(StaticTarget::AnalogInputDeadBand(None), None),
-            (Iin2::default(), Visits::new(3))
+            db.count(StaticTarget::AnalogInputDeadBand(None), range(2, 4), 10),
+            2
+        );
+        assert_eq!(db.count(StaticTarget::FrozenAnalog(None), None, 10), 0);
+        // a point type, as a freeze or an assignment names it
+        assert_eq!(
+            db.count_points(PointType::Counter, PointIndices::Range(4, 9), 10),
+            2
         );
         assert_eq!(
-            db.select(
-                StaticTarget::AnalogInputDeadBand(None),
-                Some(IndexRange::new(0, 2).unwrap())
-            ),
-            (Iin2::default(), Visits::new(6))
+            db.count_points(PointType::DoubleBitBinaryInput, PointIndices::All, 10),
+            0
         );
+        // class 0 leaves out the counters
+        assert_eq!(db.class_zero_points(), 10);
     }
 
     #[test]
     fn class_zero_with_one_selection_left_selects_the_first_type_with_points() {
-        // populations differ, so the visits show which type was selected
+        // populations differ, so which points are selected shows which type was
         let mut db = StaticDatabase::default();
         for index in 0..3 {
             assert!(db.add(index, binary_config(StaticBinaryInputVariation::Group1Var2)));
@@ -1867,17 +1935,24 @@ mod tests {
         let range = Some(IndexRange::new(0, 0).unwrap());
         for _ in 1..db.selection_capacity() {
             assert_eq!(
-                db.select(StaticTarget::Counter(None), range).0,
+                db.select(StaticTarget::Counter(None), range),
                 Iin2::default()
             );
         }
 
-        // the binary inputs take the last selection, and the counters don't fit, unvisited
-        assert_eq!(
-            db.select_class_zero(),
-            (Iin2::PARAMETER_ERROR, Visits::new(3))
-        );
+        // the binary inputs take the last selection, and the counters don't fit
+        assert_eq!(db.select_class_zero(), Iin2::PARAMETER_ERROR);
         assert_eq!(db.selection_count(), db.selection_capacity());
+        assert_eq!(selected(&db.binary), 3);
+        assert_eq!(selected(&db.counter), 1);
+    }
+
+    /// the points of a map that a READ has selected
+    fn selected<T: Family>(map: &PointMap<T>) -> usize {
+        map.inner
+            .values()
+            .filter(|point| point.was_selected)
+            .count()
     }
 
     #[test]
@@ -1891,7 +1966,7 @@ mod tests {
                 StaticTarget::Counter(None),
                 Some(IndexRange::new(0, 1).unwrap())
             ),
-            (Iin2::PARAMETER_ERROR, Visits::new(2))
+            Iin2::PARAMETER_ERROR
         );
         assert_eq!(
             write_selection(&mut db),
@@ -1909,17 +1984,16 @@ mod tests {
         assert!(db.add(0, counter_config(StaticCounterVariation::Group20Var1)));
         assert!(db.add(2, counter_config(StaticCounterVariation::Group20Var1)));
 
-        // the snapshot visits only the installed points
         assert_eq!(
             db.select(StaticTarget::Counter(None), None),
-            (Iin2::default(), Visits::new(2))
+            Iin2::default()
         );
     }
 
     fn selections_until_parameter_error(db: &mut StaticDatabase) -> usize {
         let range = Some(IndexRange::new(0, 0).unwrap());
         core::iter::from_fn(|| {
-            (db.select(StaticTarget::Counter(None), range).0 == Iin2::default()).then_some(())
+            (db.select(StaticTarget::Counter(None), range) == Iin2::default()).then_some(())
         })
         .count()
     }

@@ -515,7 +515,7 @@ mod tests {
         .unwrap();
         task.write(&mut writer).unwrap();
         let request = writer.to_parsed().to_request().unwrap();
-        let header = request.objects.unwrap().get_only_header().unwrap();
+        let header = request.objects.unwrap().0.get_only_header().unwrap();
         let Some(CountVariation::Group50Var1(seq)) = header.count() else {
             panic!("expected g50v1");
         };
@@ -765,7 +765,7 @@ mod tests {
             let request = writer.to_parsed().to_request().unwrap();
 
             assert_eq!(request.header.function, FunctionCode::Write);
-            let header = request.objects.unwrap().get_only_header().unwrap();
+            let header = request.objects.unwrap().0.get_only_header().unwrap();
             match header.count().unwrap() {
                 CountVariation::Group50Var1(seq) => {
                     assert_eq!(
@@ -901,7 +901,7 @@ mod tests {
             let request = writer.to_parsed().to_request().unwrap();
 
             assert_eq!(request.header.function, FunctionCode::Write);
-            let header = request.objects.unwrap().get_only_header().unwrap();
+            let header = request.objects.unwrap().0.get_only_header().unwrap();
             match header.count().unwrap() {
                 CountVariation::Group50Var3(seq) => {
                     assert_eq!(seq.single().unwrap().time, system_time);
@@ -936,7 +936,7 @@ mod tests {
             task.write(&mut writer).unwrap();
             let request = writer.to_parsed().to_request().unwrap();
 
-            let header = request.objects.unwrap().get_only_header().unwrap();
+            let header = request.objects.unwrap().0.get_only_header().unwrap();
             match header.count().unwrap() {
                 CountVariation::Group50Var1(seq) => {
                     assert_eq!(seq.single().unwrap().time, system_time);

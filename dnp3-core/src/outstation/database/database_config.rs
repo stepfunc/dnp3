@@ -161,9 +161,9 @@ impl DatabaseConfig {
     /// the response sets the PARAMETER_ERROR IIN bit. Device attributes (group 0) have a
     /// separate, fixed limit of 32 selections per READ.
     ///
-    /// Independent of this limit, a READ whose selection visits more points, events or attribute
-    /// sets than a fixed multiple of the database is answered with PARAMETER_ERROR and no
-    /// objects.
+    /// Independent of this limit, a request that names more points, events or attribute sets than
+    /// a fixed multiple of the database, with each event header counted at the event buffer's
+    /// capacity, is rejected: a READ is answered with PARAMETER_ERROR and no objects.
     #[must_use]
     pub fn max_read_selection(self, value: u16) -> Self {
         Self {

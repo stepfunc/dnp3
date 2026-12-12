@@ -4,28 +4,59 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
+use super::admission::Priced;
 use super::context::SessionContext;
-use crate::app::parse::parser::HeaderCollection;
 use crate::app::{FunctionCode, ObjectParseError, RequestHeader};
 use crate::outstation::database::DatabaseAccess;
 use crate::outstation::traits::OutstationApplication;
 use crate::outstation::traits::{BroadcastAction, FreezeType};
 
+/// What a broadcast of a function the outstation processes does
+#[derive(Copy, Clone)]
+enum Broadcast {
+    Write,
+    DirectOperateNoResponse,
+    Freeze(FreezeType),
+    FreezeAtTime,
+    RecordCurrentTime,
+    Unsolicited { enable: bool },
+}
+
+impl Broadcast {
+    /// What a broadcast of `function` does, if the outstation processes it
+    fn get(function: FunctionCode) -> Option<Self> {
+        let broadcast = match function {
+            FunctionCode::Write => Self::Write,
+            FunctionCode::DirectOperateNoResponse => Self::DirectOperateNoResponse,
+            FunctionCode::ImmediateFreezeNoResponse => Self::Freeze(FreezeType::ImmediateFreeze),
+            FunctionCode::FreezeClearNoResponse => Self::Freeze(FreezeType::FreezeAndClear),
+            FunctionCode::FreezeAtTimeNoResponse => Self::FreezeAtTime,
+            FunctionCode::RecordCurrentTime => Self::RecordCurrentTime,
+            FunctionCode::DisableUnsolicited => Self::Unsolicited { enable: false },
+            FunctionCode::EnableUnsolicited => Self::Unsolicited { enable: true },
+            _ => return None,
+        };
+        Some(broadcast)
+    }
+}
+
 impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     pub(super) async fn process_broadcast(
         &mut self,
         header: RequestHeader,
-        objects: Result<HeaderCollection<'_>, ObjectParseError>,
+        objects: Result<Priced<'_>, ObjectParseError>,
     ) -> BroadcastAction {
         let action = self.process_broadcast_get_action(header, objects).await;
         self.application.on_broadcast(header.function, action);
         action
     }
 
+    /// Process a broadcast, which is admitted only once the configuration and its function
+    /// say it's processed, so a broadcast the outstation ignores costs nothing
     async fn process_broadcast_get_action(
         &mut self,
         header: RequestHeader,
-        objects: Result<HeaderCollection<'_>, ObjectParseError>,
+        objects: Result<Priced<'_>, ObjectParseError>,
     ) -> BroadcastAction {
         if !self.config.broadcast {
             warn!(
@@ -46,48 +77,40 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
             }
         };
 
+        let Some(broadcast) = Broadcast::get(header.function) else {
+            warn!("unsupported broadcast function: {:?}", header.function);
+            return BroadcastAction::UnsupportedFunction(header.function);
+        };
+
+        let Ok(objects) = self.admit(objects) else {
+            return BroadcastAction::OverBudget;
+        };
+        let objects = objects.headers();
+
         let seq = header.control.seq;
 
-        match header.function {
-            FunctionCode::Write => {
+        match broadcast {
+            Broadcast::Write => {
                 self.handle_write(seq, objects).await;
-                BroadcastAction::Processed
             }
-            FunctionCode::DirectOperateNoResponse => {
+            Broadcast::DirectOperateNoResponse => {
                 self.handle_direct_operate_no_ack(objects).await;
-                BroadcastAction::Processed
             }
-            FunctionCode::ImmediateFreezeNoResponse => {
-                self.handle_freeze(seq, objects, header.function, FreezeType::ImmediateFreeze)
+            Broadcast::Freeze(freeze_type) => {
+                self.handle_freeze(seq, objects, header.function, freeze_type)
                     .await;
-                BroadcastAction::Processed
             }
-            FunctionCode::FreezeClearNoResponse => {
-                self.handle_freeze(seq, objects, header.function, FreezeType::FreezeAndClear)
-                    .await;
-                BroadcastAction::Processed
-            }
-            FunctionCode::FreezeAtTimeNoResponse => {
+            Broadcast::FreezeAtTime => {
                 self.handle_freeze_at_time(seq, objects, header.function)
                     .await;
-                BroadcastAction::Processed
             }
-            FunctionCode::RecordCurrentTime => {
+            Broadcast::RecordCurrentTime => {
                 self.handle_record_current_time(seq);
-                BroadcastAction::Processed
             }
-            FunctionCode::DisableUnsolicited => {
-                self.handle_enable_or_disable_unsolicited(false, seq, objects);
-                BroadcastAction::Processed
-            }
-            FunctionCode::EnableUnsolicited => {
-                self.handle_enable_or_disable_unsolicited(true, seq, objects);
-                BroadcastAction::Processed
-            }
-            _ => {
-                warn!("unsupported broadcast function: {:?}", header.function);
-                BroadcastAction::UnsupportedFunction(header.function)
+            Broadcast::Unsolicited { enable } => {
+                self.handle_enable_or_disable_unsolicited(enable, seq, objects);
             }
         }
+        BroadcastAction::Processed
     }
 }
