@@ -37,11 +37,12 @@
 //!   must start by the earliest of those times, or as soon as the events waiting reach the count,
 //!   and not before. The leftovers of a series that doesn't fit one response are due at once, so
 //!   they go right after its confirm, whatever released the series, and the series after a retry
-//!   delay isn't held (4.6.2.2). The outstation notices that no events wait only when it looks
-//!   after an input or at a deadline, and counts the events a READ of several fragments is still
-//!   taking, so new events that start to wait while such a READ takes events, or when the events
-//!   waiting before were replaced within one input, may keep the earlier hold: there the model
-//!   accepts a series any time from when they started to wait, and checks only the latest;
+//!   delay isn't held (4.6.2.2). A held event can go sooner when the events held before it leave
+//!   the queue (taken by a READ, returned and read again, disabled, or dropped when their class
+//!   overflows) before the outstation looks again, after an input or at a deadline, since it
+//!   then keeps their deadline; a READ of several fragments counts as taking its events until
+//!   its last one. When new events start to wait in that case, the model accepts a series any
+//!   time from when they started to wait, and checks only the latest;
 //! - a repeated request other than a READ gets the stored response's bytes, and a
 //!   repeated READ in the solicited confirm wait gets the current fragment's bytes and restarts the
 //!   wait. Elsewhere a repeated READ is answered as a new one, a deliberate deviation. A request

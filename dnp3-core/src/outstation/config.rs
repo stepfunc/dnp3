@@ -90,9 +90,9 @@ pub struct OutstationConfig {
 /// start of a new series: the null unsolicited response at startup, retries, and the series after
 /// a failed one's retry delay aren't held.
 ///
-/// An event never goes later than its hold, but it can go sooner when it arrives while a READ is
-/// still taking the events held before it, or a request that disables and enables their classes
-/// is processed: it may then go when their hold expires.
+/// An event never goes later than its hold. It can go sooner when the events held before it leave
+/// the queue (taken by a READ, returned and read again, disabled, or dropped when their class
+/// overflows) before the outstation looks again, since it then keeps their deadline.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct UnsolicitedHold {
     hold: Period,
