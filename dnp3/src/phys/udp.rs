@@ -462,6 +462,7 @@ mod tests {
     }
 
     /// An ICMP error on a read, which a write can also report for a local failure
+    #[cfg(unix)]
     fn icmp_on_read(fault: Fault) -> ConnectedCase {
         ConnectedCase {
             fault,
@@ -479,26 +480,44 @@ mod tests {
         }
     }
 
-    /// The errors a connected socket handles differently from a bound one, with this target's
-    /// numbers for those that std leaves uncategorized
+    /// The errors a connected socket handles differently from a bound one
     fn connected_cases() -> Vec<ConnectedCase> {
-        let mut cases = vec![
+        let categorized = [
             icmp(Fault::Kind(ErrorKind::HostUnreachable)),
             icmp(Fault::Kind(ErrorKind::NetworkUnreachable)),
             fatal(Fault::Kind(ErrorKind::PermissionDenied)),
         ];
-        #[cfg(unix)]
-        cases.extend([
+        [categorized.as_slice(), uncategorized_cases().as_slice()].concat()
+    }
+
+    /// The errors that std leaves uncategorized, with this target's numbers
+    #[cfg(unix)]
+    fn uncategorized_cases() -> Vec<ConnectedCase> {
+        let common = [
             icmp(Fault::Os(libc::ENOPROTOOPT)),
             icmp_on_read(Fault::Os(libc::EMSGSIZE)),
             icmp_on_read(Fault::Os(libc::EHOSTDOWN)),
             icmp_on_read(Fault::Os(libc::EPROTO)),
             fatal(Fault::Os(libc::EACCES)),
             fatal(Fault::Os(libc::EPERM)),
-        ]);
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        cases.push(icmp_on_read(Fault::Os(libc::ENONET)));
-        cases
+        ];
+        [common.as_slice(), linux_only_cases().as_slice()].concat()
+    }
+
+    #[cfg(not(unix))]
+    fn uncategorized_cases() -> Vec<ConnectedCase> {
+        Vec::new()
+    }
+
+    /// An isolated host, whose error only Linux defines
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn linux_only_cases() -> Vec<ConnectedCase> {
+        vec![icmp_on_read(Fault::Os(libc::ENONET))]
+    }
+
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+    fn linux_only_cases() -> Vec<ConnectedCase> {
+        Vec::new()
     }
 
     fn ttl_expired() -> std::io::Error {
