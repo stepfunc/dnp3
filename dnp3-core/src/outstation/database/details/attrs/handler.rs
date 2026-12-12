@@ -147,19 +147,38 @@ impl AttrHandler {
         self.map.set_count()
     }
 
+    /// The attribute sets a header names, which admission counts: every set, or the one set it
+    /// names, and none if selecting it is an error
+    pub(crate) fn sets_named(&self, header: AttrHeader) -> usize {
+        match header {
+            AttrHeader::All(var) => match Self::in_every_set(var) {
+                Some(_) => self.set_count(),
+                None => 0,
+            },
+            AttrHeader::Specific(_, range) => usize::from(range.to_attr_set().is_some()),
+        }
+    }
+
+    /// What an all-objects header of the variation selects in each set, if a READ can ask for it
+    /// that way
+    fn in_every_set(var: u8) -> Option<fn(AttrSet) -> Selected> {
+        let selected: fn(AttrSet) -> Selected = match var {
+            // list of variations for every set
+            255 => |set| Selected::single(set, 255),
+            // all attributes in every set
+            254 => Selected::all,
+            _ => return None,
+        };
+        Some(selected)
+    }
+
     /// Select the attributes a header asks for
     pub(crate) fn select<L: ReadLog>(&mut self, header: AttrHeader) -> Iin2 {
         match header {
             AttrHeader::All(var) => {
-                let selected: fn(AttrSet) -> Selected = match var {
-                    // list of variations for every set
-                    255 => |set| Selected::single(set, 255),
-                    // all attributes in every set
-                    254 => Selected::all,
-                    _ => {
-                        L::attr_variation_with_all_objects(var);
-                        return Iin2::PARAMETER_ERROR;
-                    }
+                let Some(selected) = Self::in_every_set(var) else {
+                    L::attr_variation_with_all_objects(var);
+                    return Iin2::PARAMETER_ERROR;
                 };
                 let mut iin2 = Iin2::default();
                 for set in self.map.sets() {

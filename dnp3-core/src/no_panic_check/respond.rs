@@ -20,7 +20,7 @@
 //! Checked, and what each covers:
 //!
 //! - [`select`]: admission of the event headers of any parsed request, as `Database::admit`
-//!   prices them: the cost rule's mapping of each header to the records it names, under the
+//!   prices them: the rule mapping each header to the records it names, under the
 //!   request's function, the budget scaled to the database, and each event header charged the
 //!   buffer's capacity. Then, if it's admitted, `ReadHeaders` (the mapping of each header to what
 //!   it selects, and the error and summary for the ones READ doesn't support), the reset, and
@@ -70,7 +70,7 @@ use scursor::WriteCursor;
 
 use crate::app::attr::{AttrItem, AttrProp, AttrSet, BadAttribute, OwnedAttribute};
 use crate::app::measurement::*;
-use crate::app::parse::cost::{cost, Named};
+use crate::app::parse::cost::{names, Named};
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::{HeaderCollection, ParsedFragment};
 use crate::app::EventClasses;
@@ -128,9 +128,7 @@ impl ReadLog for Quiet {
 fn select(db: &mut Database, headers: &HeaderCollection) -> Option<Iin2> {
     let mut budget = db.inner.work_budget();
     for header in headers.iter() {
-        if let Some(Named::Read(ReadHeader::Event(target, _))) =
-            cost(headers.function(), header).names
-        {
+        if let Some(Named::Read(ReadHeader::Event(target, _))) = names(headers.function(), header) {
             let records = db.inner.event_records(target);
             budget.charge(Pool::Event, records).ok()?;
         }

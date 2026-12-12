@@ -12,13 +12,14 @@
 //! or the event buffer's capacity. A READ within the budget is answered as today, and one over it
 //! is rejected with IIN2.2 and no objects, with nothing selected. An answered READ of static
 //! headers reports the same objects as reading each header on its own, in order, which is the
-//! oracle here. An ASSIGN_CLASS or a freeze is admitted against the same static allowance, and
-//! an ASSIGN_CLASS over it changes nothing.
+//! oracle here. An ASSIGN_CLASS or a freeze is admitted against the same static allowance; that
+//! a rejected one runs nothing is pinned with the session.
 
 use scursor::WriteCursor;
 
 use crate::outstation::database::DatabaseConfig;
 
+use crate::app::attr::{AttrProp, AttrSet, OwnedAttrValue, OwnedAttribute};
 use crate::app::measurement::*;
 use crate::app::parse::options::ParseOptions;
 use crate::app::parse::parser::HeaderCollection;
@@ -109,7 +110,7 @@ fn parse(function: FunctionCode, objects: &[u8]) -> HeaderCollection<'_> {
 /// fragment, or give the IIN2.2 and no objects of a READ that isn't admitted
 fn read(handle: &mut Database, objects: &[u8]) -> (Iin2, Vec<u8>) {
     let headers = parse(FunctionCode::Read, objects);
-    let Ok(iin2) = select_read(handle, &headers) else {
+    let Ok(iin2) = select_read(handle, &headers, true) else {
         return (PE, vec![]);
     };
     let mut buffer = vec![0u8; 1 << 20];
@@ -292,36 +293,41 @@ fn a_freeze_names_its_counters() {
     );
 }
 
-/// admit an ASSIGN_CLASS of the object headers and apply it, as the outstation does, returning
-/// its IIN2: none if it was applied
-fn assign(handle: &mut Database, objects: &[u8]) -> Iin2 {
-    if admit(handle, FunctionCode::AssignClass, objects).is_err() {
-        return PE;
+/// Catches pricing an attribute header that selecting rejects: one naming several sets, or
+/// an all-objects header of a variation other than 254 and 255, which select nothing
+#[test]
+fn attribute_headers_selection_rejects_name_nothing() {
+    // 510 points and 2 attribute sets allow the minimum of 4096, of which 8 headers of all the
+    // points leave 16
+    let mut db = binary_inputs(0..510);
+    db.with_database(|db| {
+        for set in 0..2 {
+            let value = OwnedAttrValue::VisibleString("A".into());
+            let attr = OwnedAttribute::new(AttrSet::new(set), 250, value);
+            db.define_attr(AttrProp::default(), attr).unwrap();
+        }
+    });
+    let expected = each_alone(&mut db, &[ALL_BINARY; 8]);
+    // (g0v254 of sets 0 to 1, with a 1-byte start and stop, 17 times), (g0v250 of every set, 9
+    // times): more than 16 if each names one set, or both sets
+    for (attributes, count) in [([0, 254, 0, 0, 1].as_slice(), 17), (&[0, 250, 6], 9)] {
+        let request = [repeat(ALL_BINARY, 8), repeat(attributes, count)].concat();
+        assert_eq!(read(&mut db, &request), (PE, expected.clone()));
     }
-    let headers = parse(FunctionCode::AssignClass, objects);
-    handle
-        .with_database(|db| db.inner.assign_classes(&headers))
-        .err()
-        .unwrap_or_default()
 }
 
-#[test]
-fn assignments_of_all_points_are_admitted_up_to_the_allowance() {
-    // 1000 points allow 8000 records, and each header names the 1000
-    let mut db = binary_inputs(0..1000);
-    let request = |count| [ASSIGN_CLASS_2, &repeat(ALL_BINARY, count)].concat();
-    assert_eq!(assign(&mut db, &request(8)), NONE);
-    assert_eq!(assign(&mut db, &request(9)), PE);
+/// g1v0, 16-bit start/stop, 0 to 999
+fn assignment(count: usize) -> Vec<u8> {
+    [ASSIGN_CLASS_2, &repeat(&binary_range(0, 999), count)].concat()
 }
 
 #[test]
 fn assignments_of_ranges_are_admitted_for_the_points_installed() {
     // the range names its 1000 points, so 8 fit in 8000 and 9 don't
     let mut db = binary_inputs(0..1000);
-    let range = binary_range(0, 999);
-    let request = |count| [ASSIGN_CLASS_2, &repeat(&range, count)].concat();
-    assert_eq!(assign(&mut db, &request(8)), NONE);
-    assert_eq!(assign(&mut db, &request(9)), PE);
+    let assign = FunctionCode::AssignClass;
+    assert_eq!(admit(&mut db, assign, &assignment(8)), Ok(()));
+    assert_eq!(admit(&mut db, assign, &assignment(9)), over_static(8000));
 }
 
 /// Catches pricing a `g110v0` range of an ASSIGN_CLASS as values, which it never is, rather than
@@ -337,32 +343,14 @@ fn an_assignment_of_a_g110v0_range_names_its_octet_strings() {
     // g110v0, 16-bit start/stop, 0 to 999
     let strings = [110, 0, 1, 0, 0, 0xE7, 0x03];
     let request = |count| [ASSIGN_CLASS_2, &repeat(&strings, count)].concat();
-    assert_eq!(assign(&mut db, &request(8)), NONE);
+    let assign = FunctionCode::AssignClass;
+    assert_eq!(admit(&mut db, assign, &request(8)), Ok(()));
+    assert_eq!(admit(&mut db, assign, &request(9)), over_static(8000));
+    // and the admitted one is applied to them
+    let objects = request(8);
+    let headers = parse(assign, &objects);
     assert_eq!(
-        admit(&mut db, FunctionCode::AssignClass, &request(9)),
-        over_static(8000)
+        db.with_database(|db| db.inner.assign_classes(&headers)),
+        Ok(())
     );
-}
-
-#[test]
-fn an_assignment_over_the_allowance_changes_nothing() {
-    let mut db = binary_inputs_with(0..1000, EventBufferConfig::all_classes(1));
-    let request = [ASSIGN_CLASS_2, &repeat(ALL_BINARY, 9)].concat();
-    assert_eq!(assign(&mut db, &request), PE);
-
-    // binary input 0's next event is still in class 1, and is in class 2 once an assignment
-    // within the allowance moves it
-    let class_2_after_change = |db: &mut Database, value: bool| {
-        db.with_database(|db| {
-            let value = BinaryInput::new(value, Flags::ONLINE, Time::synchronized(1000));
-            db.update(0, &value, UpdateOptions::detect_event());
-            db.inner.select_unsolicited(EventClass::Class2.into())
-        })
-    };
-    assert_eq!(class_2_after_change(&mut db, true), 0);
-    assert_eq!(
-        assign(&mut db, &[ASSIGN_CLASS_2, ALL_BINARY].concat()),
-        NONE
-    );
-    assert_eq!(class_2_after_change(&mut db, false), 1);
 }

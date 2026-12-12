@@ -152,19 +152,22 @@ impl Database {
     }
 }
 
-/// Admit a READ's headers against the budget of `db`, and select them, in one access, returning
-/// the IIN2 bits of the headers it can't select and of those READ doesn't support, or why it
-/// wasn't admitted, in which case nothing is selected
+/// Admit a READ's headers against the budget of `db`, counting the records they name if any
+/// does, and select them, in one access, returning the IIN2 bits of the headers it can't select
+/// and of those READ doesn't support, or why it wasn't admitted, in which case nothing is selected
 ///
 /// Only admission and the selection hold the database lock: the rest of the headers are drained,
 /// and the unsupported ones logged, after it's released.
 pub(crate) fn select_read<D: DatabaseAccess>(
     db: &mut D,
     headers: &HeaderCollection,
+    names_records: bool,
 ) -> Result<Iin2, OverBudget> {
     let mut read = ReadHeaders::new(headers);
     let selected = db.with_database(|db| {
-        db.inner.admit(headers)?;
+        if names_records {
+            db.inner.admit(headers)?;
+        }
         Ok(db.select(&mut read))
     })?;
     Ok(selected | read.finish::<Tracing>())

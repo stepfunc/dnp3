@@ -275,7 +275,7 @@ fn check(spec: &Spec) -> Result<(), TestCaseError> {
     let headers = HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &request)
         .map_err(|err| TestCaseError::fail(format!("the READ doesn't parse: {err:?}")))?;
     handle.with_database(|db| db.reset());
-    select_read(&mut handle, &headers)
+    select_read(&mut handle, &headers, true)
         .map_err(|over| TestCaseError::fail(format!("the READ isn't admitted: {over:?}")))?;
     let mut pending = model.select(&spec.reads);
 

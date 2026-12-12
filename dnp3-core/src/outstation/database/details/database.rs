@@ -9,7 +9,7 @@ use crate::app::Iin2;
 use crate::outstation::database::details::event::buffer::{EventBuffer, InsertError};
 use crate::outstation::database::details::family::{Family, UpdatableFlags};
 use crate::outstation::database::details::range::static_db::{PointConfig, StaticDatabase};
-use crate::outstation::database::read::{AttrHeader, EventTarget, ReadHeader};
+use crate::outstation::database::read::{EventTarget, ReadHeader};
 use crate::outstation::database::{
     ClassZeroConfig, EventBufferConfig, ResponseInfo, UpdateFlagsType, UpdateInfo, UpdateOptions,
 };
@@ -18,7 +18,7 @@ use crate::app::measurement::{
     AnalogInput, AnalogOutputStatus, BinaryInput, BinaryOutputStatus, Counter,
     DoubleBitBinaryInput, Flags, FrozenCounter, OctetString, Time,
 };
-use crate::app::parse::cost::{cost, Named};
+use crate::app::parse::cost::{names, Named};
 use crate::app::parse::parser::HeaderCollection;
 use crate::outstation::database::assign::Assignments;
 use crate::outstation::database::details::attrs::map::SetMap;
@@ -109,7 +109,7 @@ impl Database {
         let function = headers.function();
         let mut budget = self.work_budget();
         for header in headers.iter() {
-            if let Some(named) = cost(function, header).names {
+            if let Some(named) = names(function, header) {
                 let pool = Self::pool(named);
                 budget.charge(pool, self.count(named, budget.limit(pool)))?;
             }
@@ -139,7 +139,8 @@ impl Database {
     /// class 0, the points installed in a range, the event buffer's capacity for events, and the
     /// attribute sets, all of them or one
     ///
-    /// A header that selects nothing, such as one for frozen analogs, names nothing.
+    /// A header that selects nothing, such as one for frozen analogs or an attribute header that
+    /// selecting rejects, names nothing.
     fn count(&self, named: Named, limit: usize) -> usize {
         match named {
             Named::Read(ReadHeader::Class0) => self.static_db.class_zero_points(),
@@ -147,8 +148,7 @@ impl Database {
                 self.static_db.count(target, range, limit)
             }
             Named::Read(ReadHeader::Event(target, _)) => self.event_records(target),
-            Named::Read(ReadHeader::Attr(AttrHeader::All(_))) => self.attrs.set_count(),
-            Named::Read(ReadHeader::Attr(AttrHeader::Specific(..))) => 1,
+            Named::Read(ReadHeader::Attr(header)) => self.attrs.sets_named(header),
             Named::Points(point_type, indices) => {
                 self.static_db.count_points(point_type, indices, limit)
             }

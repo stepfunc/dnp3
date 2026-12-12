@@ -76,12 +76,11 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
     }
 
     /// Admit a READ that executes now and select what it asks for, sharing one access to the
-    /// database, or reject it whole, logging why
+    /// database, or reject it whole, logging why. A READ's headers don't count toward the maximum,
+    /// so only the records they name are checked.
     pub(super) fn select_read(&mut self, request: Priced<'_>) -> Result<Iin2, OverBudget> {
-        let Priced { headers, .. } = request;
-        request
-            .check_headers(self.config.max_non_read_headers)
-            .and_then(|()| select_read(&mut self.db, &headers))
+        let Priced { headers, cost } = request;
+        select_read(&mut self.db, &headers, cost.names_records())
             .inspect_err(|over| over.log(headers.function()))
     }
 }

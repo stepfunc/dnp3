@@ -133,7 +133,7 @@ fn read(objects: &[u8]) -> Outcome {
     );
     handle.with_database(setup);
     handle.with_database(|db| db.reset());
-    let iin2 = select_read(&mut handle, &headers).unwrap();
+    let iin2 = select_read(&mut handle, &headers, true).unwrap();
     let mut buffer = [0u8; 4096];
     let mut cursor = WriteCursor::new(&mut buffer);
     let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
@@ -151,7 +151,7 @@ fn new_read_discards_attributes_left_by_an_unfinished_response() {
     handle.with_database(setup);
     let headers =
         HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &[0, 254, 6]).unwrap();
-    assert_eq!(select_read(&mut handle, &headers), Ok(NONE));
+    assert_eq!(select_read(&mut handle, &headers, true), Ok(NONE));
 
     // Only the serial-number attribute fits; the private-set attribute remains selected.
     let mut buffer = [0; 8];
@@ -163,7 +163,7 @@ fn new_read_discards_attributes_left_by_an_unfinished_response() {
 
     let headers =
         HeaderCollection::parse(ParseOptions::default(), FunctionCode::Read, &[]).unwrap();
-    assert_eq!(select_read(&mut handle, &headers), Ok(NONE));
+    assert_eq!(select_read(&mut handle, &headers, true), Ok(NONE));
     let mut cursor = WriteCursor::new(&mut buffer);
     let info = handle.with_database(|db| db.write_response_headers(&mut cursor));
     assert!(info.complete);
