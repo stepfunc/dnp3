@@ -272,6 +272,23 @@ fn deferred_read_is_held_to_the_header_limit() {
     }
 }
 
+/// An attribute header that READ doesn't support takes none of a deferred READ's header slots, so
+/// the headers after it are all answered, with PARAMETER_ERROR for it. Catches the header held in
+/// the deferred queue until it's selected, which drops the last of the headers that fill the queue
+#[test]
+fn deferred_read_keeps_no_slot_for_an_unsupported_attribute_header() {
+    let max = default_max();
+    // g0v240 with all objects, which only g0v254 and g0v255 may use, then the most headers
+    let mut headers: Vec<&[u8]> = vec![&[0x00, 0xF0, 0x06]];
+    headers.extend(core::iter::repeat_n(READ_BINARY_0, max));
+    let request = read(&headers);
+    check_deferred_read(
+        None,
+        &request,
+        &binary_0_response(PENDING, iin2::PARAMETER_ERROR, max),
+    );
+}
+
 /// A deferred READ that selects nothing is still answered, with the error its selection found:
 /// catches a deferred READ dropped when it queued no header, and a selection error reported as
 /// another

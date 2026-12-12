@@ -8,7 +8,7 @@ use crate::app::attr::BadAttribute;
 use crate::app::{QualifierCode, Variation};
 use crate::outstation::database::details::attrs;
 use crate::outstation::session::deferred;
-use crate::outstation::target;
+use crate::outstation::target::{self, Unsupported};
 use crate::util::skipped::Count;
 
 /// The diagnostics that selecting and writing the response to a READ can log
@@ -18,7 +18,7 @@ use crate::util::skipped::Count;
 /// [`Tracing`] logs each one from the module that raises it.
 pub(crate) trait ReadLog {
     /// The first header of the request that READ doesn't support, and how many
-    fn unsupported_headers(header: (Variation, QualifierCode), count: Count);
+    fn unsupported_headers(header: Unsupported, count: Count);
     /// The attribute selections of a READ refused because they exceed the maximum per request
     fn attr_selection_full(max: usize, refused: usize);
     /// An attribute that can't be encoded, which the response skips
@@ -31,7 +31,7 @@ pub(crate) trait ReadLog {
 pub(crate) struct Tracing;
 
 impl ReadLog for Tracing {
-    fn unsupported_headers(header: (Variation, QualifierCode), count: Count) {
+    fn unsupported_headers(header: Unsupported, count: Count) {
         target::log_unsupported(crate::app::FunctionCode::Read, header, count);
     }
 

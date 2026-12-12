@@ -4,13 +4,13 @@
 // Text and data mining rights, including for AI training, are reserved under
 // Directive (EU) 2019/790 Art. 4(3), subject to LICENSE.txt Section 3.3.
 
-use crate::app::attr::Attribute;
+use crate::app::attr::{AttrSet, Attribute};
 use crate::app::gen::count::CountVariation;
 use crate::app::gen::prefixed::PrefixedVariation;
 use crate::app::gen::ranged::RangedVariation;
 use crate::app::parse::bit::BitSequence;
 use crate::app::parse::count::CountSequence;
-use crate::app::parse::parser::ObjectHeader;
+use crate::app::parse::parser::{ObjectHeader, ReadQualifier};
 use crate::app::parse::prefix::Prefix;
 use crate::app::parse::range::RangedSequence;
 use crate::app::parse::traits::FixedSizeVariation;
@@ -33,8 +33,8 @@ pub(crate) trait Target: Copy {
     /// The target of a variation, or `None` if the function doesn't support it with any qualifier
     fn get(variation: Variation) -> Option<Self>;
 
-    /// What a header of this target selects, or `None` if the function doesn't support its
-    /// qualifier
+    /// What a header of this target selects, or `None` if the function doesn't support the
+    /// header (its qualifier, or what it selects)
     fn with(self, header: ObjectHeader<'_>) -> Option<Self::Header<'_>>;
 }
 
@@ -42,7 +42,7 @@ pub(crate) trait Target: Copy {
 /// the objects it refuses once each for the request
 pub(crate) struct Selector {
     function: FunctionCode,
-    unsupported: Skipped<(Variation, QualifierCode)>,
+    unsupported: Skipped<Unsupported>,
     refused: Skipped<Refusal>,
 }
 
@@ -56,17 +56,16 @@ impl Selector {
     }
 
     /// What a header in the request selects, or the error for one that the function doesn't
-    /// support: a variation that the function supports with another qualifier has an unsupported
-    /// qualifier, and any other is an unsupported object
+    /// support: a header of a variation that the function supports, but not with this header (its
+    /// qualifier, or what it selects), is a parameter error, and any other is an unsupported object
     pub(crate) fn select<'a, T: Target>(
         &mut self,
         header: ObjectHeader<'a>,
     ) -> Result<T::Header<'a>, Iin2> {
-        let variation = header.variation();
-        let qualifier = header.qualifier();
-        let target = T::get(variation);
+        let unsupported = Unsupported::of(&header);
+        let target = T::get(header.variation());
         target.and_then(|x| x.with(header)).ok_or_else(|| {
-            self.unsupported.add((variation, qualifier));
+            self.unsupported.add(unsupported);
             if target.is_some() {
                 Iin2::PARAMETER_ERROR
             } else {
@@ -76,7 +75,7 @@ impl Selector {
     }
 
     /// The first header that the function doesn't support and how many, if there were any
-    pub(crate) fn unsupported(&self) -> Option<((Variation, QualifierCode), Count)> {
+    pub(crate) fn unsupported(&self) -> Option<(Unsupported, Count)> {
         self.unsupported.first()
     }
 
@@ -98,11 +97,62 @@ impl Selector {
     }
 }
 
+/// A header that a function doesn't support, as the log describes it
+#[derive(Copy, Clone)]
+pub(crate) enum Unsupported {
+    /// a variation with a qualifier
+    Header(Variation, QualifierCode),
+    /// an attribute variation with a range that isn't one attribute set, the most an attribute
+    /// header can name with a range
+    AttrRange {
+        variation: Variation,
+        start: u16,
+        stop: u16,
+    },
+}
+
+impl Unsupported {
+    /// How the log describes `header`, if the function doesn't support it
+    fn of(header: &ObjectHeader<'_>) -> Self {
+        match header {
+            ObjectHeader::Read(
+                variation @ Variation::Group0(_),
+                ReadQualifier::Range(_, range),
+            ) if AttrSet::from_range(*range).is_err() => Self::AttrRange {
+                variation: *variation,
+                start: range.get_start(),
+                stop: range.get_stop(),
+            },
+            _ => Self::Header(header.variation(), header.qualifier()),
+        }
+    }
+}
+
+impl core::fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Header(variation, qualifier) => {
+                write!(f, "{variation} with qualifier {qualifier}")
+            }
+            Self::AttrRange {
+                variation,
+                start,
+                stop,
+            } => write!(
+                f,
+                "{variation} with the range {start} to {stop}, which isn't one attribute set"
+            ),
+        }
+    }
+}
+
 /// Why a function refuses objects of a header it supports
 #[derive(Copy, Clone)]
 pub(crate) enum Refusal {
     /// an attribute that can't be written
     Attribute(AttrError),
+    /// an attribute that the application didn't write
+    AttributeRejected { set: AttrSet, variation: u8 },
     /// a WRITE of an IIN bit other than the restart bit, or of the restart bit to one
     IinBit { index: u16, value: bool },
     /// a time header without exactly one object
@@ -122,7 +172,8 @@ impl Refusal {
     fn iin2(self) -> Iin2 {
         match self {
             Self::Attribute(err) => err.into(),
-            Self::IinBit { .. }
+            Self::AttributeRejected { .. }
+            | Self::IinBit { .. }
             | Self::NotOneTime(_)
             | Self::NoRecordedTime
             | Self::ClockRollback
@@ -136,6 +187,11 @@ impl core::fmt::Display for Refusal {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Attribute(err) => write!(f, "an attribute: {err}"),
+            Self::AttributeRejected { set, variation } => write!(
+                f,
+                "attribute variation {variation} of set {}, which the application didn't write",
+                set.value()
+            ),
             Self::IinBit { index, value } => write!(f, "a write of IIN index {index} to {value}"),
             Self::NotOneTime(variation) => write!(f, "{variation} without exactly one object"),
             Self::NoRecordedTime => f.write_str("g50v3 without a preceding RECORD_CURRENT_TIME"),
@@ -149,12 +205,8 @@ impl core::fmt::Display for Refusal {
 }
 
 /// Log the first header that a function doesn't support, and how many
-pub(crate) fn log_unsupported(
-    function: FunctionCode,
-    (variation, qualifier): (Variation, QualifierCode),
-    count: Count,
-) {
-    warn!("{function:?} doesn't support {variation} with qualifier {qualifier}{count}");
+pub(crate) fn log_unsupported(function: FunctionCode, header: Unsupported, count: Count) {
+    warn!("{function:?} doesn't support {header}{count}");
 }
 
 /// What a WRITE of a variation writes

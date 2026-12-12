@@ -90,6 +90,7 @@ use crate::outstation::database::read::{ReadHeader, ReadHeaders};
 use crate::outstation::database::*;
 use crate::outstation::read_log::ReadLog;
 use crate::outstation::session::deferred::DeferredRead;
+use crate::outstation::target::Unsupported;
 use crate::transport::{FragmentAddr, FragmentInfo};
 use crate::util::skipped::Count;
 
@@ -99,7 +100,7 @@ use super::Source;
 struct Quiet;
 
 impl ReadLog for Quiet {
-    fn unsupported_headers(header: (Variation, QualifierCode), count: Count) {
+    fn unsupported_headers(header: Unsupported, count: Count) {
         black_box((header, count));
     }
 

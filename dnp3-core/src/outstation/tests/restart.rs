@@ -77,18 +77,25 @@ fn write_of_the_restart_iin_to_one_sets_parameter_error_and_keeps_it_set() {
     harness.test_request_response(&read_class_0(1), &empty_response(1, 0));
 }
 
-/// Only the restart IIN can be written: the other indices of a g80v1 header set PARAMETER_ERROR
-/// whatever their value, and the restart IIN in the same header is still cleared. Catches a write
-/// of another index accepted without the error, or one that stops the header before index 7
+/// Only the restart IIN can be written: another index of a g80v1 header sets PARAMETER_ERROR
+/// whether it's set or clear, and the restart IIN in the same header is still cleared. Catches a
+/// write of another index accepted without the error for either value, and a header that stops
+/// before index 7
 #[test]
 fn write_of_iin_indices_other_than_restart_sets_parameter_error() {
-    let mut outstation = TestOutstation::new(get_default_config());
-    let mut harness = outstation.begin();
+    // indices 6 and 7 with a 1-byte start and stop, 7 clear
+    let cases = [("index 6 set", 0x01), ("index 6 clear", 0x00)];
 
-    // indices 4 to 7 with a 1-byte start and stop: 4 is set, 5 to 7 are clear
-    harness.test_request_response(
-        &[0xC0, 0x02, 80, 1, 0x00, 4, 7, 0x01],
-        &solicited(0, false, 0, iin2::PARAMETER_ERROR),
-    );
-    harness.check_events(&[Event::ClearRestartIIN]);
+    for (case, bits) in cases {
+        named_case(case, || {
+            let mut outstation = TestOutstation::new(get_default_config());
+            let mut harness = outstation.begin();
+
+            harness.test_request_response(
+                &[0xC0, 0x02, 80, 1, 0x00, 6, 7, bits],
+                &solicited(0, false, 0, iin2::PARAMETER_ERROR),
+            );
+            harness.check_events(&[Event::ClearRestartIIN]);
+        });
+    }
 }

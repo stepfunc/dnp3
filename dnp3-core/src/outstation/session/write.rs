@@ -84,7 +84,10 @@ impl<A: OutstationApplication, D: DatabaseAccess> SessionContext<A, D> {
 
         // Next, ask the application to validate and persist the value (outside DB lock).
         if !self.application.write_device_attr(attr).await {
-            return Iin2::PARAMETER_ERROR;
+            return selector.refuse(Refusal::AttributeRejected {
+                set: attr.set,
+                variation: attr.variation,
+            });
         }
 
         // This can't fail today: nothing removes an attribute or changes its type once defined.

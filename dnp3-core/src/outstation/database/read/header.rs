@@ -193,8 +193,8 @@ impl Target for ReadTarget {
             (Self::Attr(var), ReadQualifier::AllObjects) => {
                 InEverySet::get(var).map(|x| ReadHeader::Attr(AttrHeader::All(x)))
             }
-            (Self::Attr(var), ReadQualifier::Range(_, range)) => IndexRange::from(range)
-                .to_attr_set()
+            (Self::Attr(var), ReadQualifier::Range(_, range)) => AttrSet::from_range(range)
+                .ok()
                 .map(|set| ReadHeader::Attr(AttrHeader::Specific(var, set))),
             (Self::Class0, ReadQualifier::Range(_, _) | ReadQualifier::Count(_, _))
             | (Self::Static(_), ReadQualifier::Count(_, _))

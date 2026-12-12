@@ -206,10 +206,8 @@ impl OutstationApplication for Application {
                     let res = self.app.write_string_attr(set.value(), var, attr, &str);
                     ready(res.unwrap_or(false))
                 }
-                Err(err) => {
-                    tracing::warn!("Cannot convert string attribute to CString: {err}");
-                    ready(false)
-                }
+                // a string with a NUL can't be passed to the application, so it isn't written
+                Err(_) => ready(false),
             },
             FfiAttrValue::Float(attr, value) => {
                 let attr = attr.map(|x| x.into()).unwrap_or(ffi::FloatAttr::Unknown);
